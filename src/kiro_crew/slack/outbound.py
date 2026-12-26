@@ -119,7 +119,7 @@ def encode_options_token(session_key: str, row_ts: str) -> str | None:
 #: ``:`` separator, so the suffix can never be mistaken for token payload.
 OPTIONS_ROW_SEP = "~"
 # Room ``encode_options_token`` leaves for a row suffix: ``~9`` covers the
-# capped card (ten buttons, five to a row, so row 1 at most).
+# capped card (ten choices, five to a row, then Choose several: row 2 at most).
 _ROW_SUFFIX_RESERVE = OPTIONS_ROW_SEP + "9"
 
 
@@ -272,7 +272,7 @@ def options_answered(channel: str, ts: str) -> bool:
     """Whether the control posted as *ts* already has its answer (or was retired).
 
     A read only, for a click that opens something before answering -- the
-    "Choose several" menu -- so it can refuse at once instead of opening a form
+    "Choose several" button -- so it can refuse at once instead of opening a form
     whose submission would lose. The claim itself is still taken, under the edit
     lock, by whichever path actually answers."""
     return (channel, ts) in _ANSWERED

@@ -9,9 +9,17 @@ re-exports every name here.
 
 from __future__ import annotations
 
+import json
 import string
+from collections.abc import Iterable
 from dataclasses import dataclass
 
+from kiro_crew.acp._dispatch_parts.tool_call_provenance import MAX_ACTIVE_TOOL_CALLS
+from kiro_crew.acp.harness_tool_names import (
+    claude_fused_mcp_tool,
+    opencode_fused_mcp_tool,
+    pi_fused_mcp_tool,
+)
 from kiro_crew.acp.liveness_command import (
     MAX_RETAINED_NAME_CHARS,
     MAX_RETAINED_TITLE_CHARS,
@@ -27,6 +35,7 @@ from kiro_crew.acp.liveness_evidence import (
     WAIT_TOOL_SLACK_SECS,
 )
 from kiro_crew.acp.liveness_interactive import INTERACTIVE_NONE
+from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_OPENCODE, ACP_BACKEND_PI
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
 from kiro_crew.session_directive import CORE_MCP_SERVER
 
@@ -107,8 +116,9 @@ class ToolCallState:
     tool_name: str = ""
     # Trusted MCP server from the adapter identity channel, set only when the
     # tool_call frame's identity is provenance-verified
-    # (``AcpEvent.mcp_identity_trusted``) or is KAS's half-identity for a
-    # ``kirocrew-core`` call (:meth:`identity_of`); empty otherwise
+    # (``AcpEvent.mcp_identity_trusted``), is KAS's half-identity for a
+    # ``kirocrew-core`` call, or is opencode's, pi's or claude's fused name for
+    # one (:meth:`identity_of`); empty otherwise
     # (fail-closed). Read by
     # :meth:`is_trusted_wait`, and by the ``remote_flat`` scan, which reads only
     # the subtree of the server this names.
@@ -125,8 +135,9 @@ class ToolCallState:
     # ``silence_server`` is the MCP server the harness's frame named, kept only so
     # Kiro Crew's own keepalive can be matched to a call it served; it is never an
     # identity anything trusts. ``last_activity_ts`` is when a frame attributable
-    # to this call last arrived (monotonic; the dispatch instant until one does),
-    # and ``activity_parked`` is the turn's consumer park banked at that moment,
+    # to this call last arrived (on ``platform_compat.awake_now()``, which a host
+    # sleep does not advance; the dispatch instant until one does), and
+    # ``activity_parked`` is the turn's consumer park banked at that moment,
     # so the timer subtracts only parks that came after it.
     silence_class: str = ""
     silence_server: str = ""
@@ -134,19 +145,33 @@ class ToolCallState:
     activity_parked: float = 0.0
 
     @staticmethod
-    def identity_of(event: object) -> tuple[str, str]:
+    def identity_of(
+        event: object, *, backend: str | None = None, servers: Iterable[str] = ()
+    ) -> tuple[str, str]:
         """``(mcp_server_name, tool_name)`` a state retains for a dispatch *event*.
 
         A provenance-verified pair (``mcp_identity_trusted``) is kept as it is.
-        Otherwise the server is dropped, except for one shape: KAS names the
+        Otherwise the server is dropped, except for these shapes, all for the
+        ``kirocrew-core`` server alone. KAS names the
         server on a ``tool_call`` frame (``_meta.kiro.serverName``) but stamps
         no tool name there, so a Trust-mode call, which gets no permission
-        request, never carries the tool half. For the ``kirocrew-core`` server
-        alone, and only when the frame's server half names it, the tool half is
+        request, never carries the tool half. When the frame's server half
+        names ``kirocrew-core``, the tool half is
         then read from what KAS itself wrote about the call it runs: the Tool
         Search envelope's ``tool_id`` (``kirocrew-core::<tool>``, the id the
         engine dispatches on) or the wire title KAS stamps as
-        ``@kirocrew-core/<tool>``. The display ``title`` is never read.
+        ``@kirocrew-core/<tool>``. opencode names neither half apart: on a
+        *backend* of opencode the pair is read from the fused ``kirocrew-core_<tool>``
+        wire title opencode writes as the tool's id
+        (:func:`~kiro_crew.acp.harness_tool_names.opencode_fused_mcp_tool`).
+        pi and claude name the call only by a fused ``mcp__<server>__<tool>``:
+        pi in its wire title, claude in its adapter stamp
+        (``claude_mcp_tool_name``). On those backends the pair is read from it
+        only when ``kirocrew-core`` is one of *servers*, the servers this
+        session handed the harness, and on pi only when no other of them spells
+        the same (:func:`~kiro_crew.acp.harness_tool_names.pi_fused_mcp_tool`,
+        :func:`~kiro_crew.acp.harness_tool_names.claude_fused_mcp_tool`).
+        The display ``title`` is never read.
         """
         server = getattr(event, "mcp_server_name", "") or ""
         tool = getattr(event, "tool_name", "") or ""
@@ -156,6 +181,32 @@ class ToolCallState:
             return server, tool
         if tool or getattr(event, "is_shell", False) or server not in ("", CORE_MCP_SERVER):
             return "", tool
+        if backend == ACP_BACKEND_OPENCODE and not server:
+            title = getattr(event, "wire_title", "")
+            kind = getattr(event, "tool_kind", "")
+            named = (
+                opencode_fused_mcp_tool(title, kind, CORE_MCP_SERVER)
+                if isinstance(title, str) and isinstance(kind, str)
+                else ""
+            )
+            return (CORE_MCP_SERVER, named) if ToolCallState._is_core_tool_name(named) else ("", "")
+        if backend == ACP_BACKEND_PI and not server:
+            title = getattr(event, "wire_title", "")
+            kind = getattr(event, "tool_kind", "")
+            named = (
+                pi_fused_mcp_tool(title, kind, CORE_MCP_SERVER, servers)
+                if isinstance(title, str) and isinstance(kind, str)
+                else ""
+            )
+            return (CORE_MCP_SERVER, named) if ToolCallState._is_core_tool_name(named) else ("", "")
+        if backend == ACP_BACKEND_CLAUDE and not server:
+            stamp = getattr(event, "claude_mcp_tool_name", "")
+            named = (
+                claude_fused_mcp_tool(stamp, CORE_MCP_SERVER, servers)
+                if isinstance(stamp, str)
+                else ""
+            )
+            return (CORE_MCP_SERVER, named) if ToolCallState._is_core_tool_name(named) else ("", "")
         named = ToolCallState._kas_core_tool_name(event, server_named=server == CORE_MCP_SERVER)
         return (CORE_MCP_SERVER, named) if named else ("", "")
 
@@ -228,6 +279,81 @@ class ToolCallState:
             return False
         return _MCP_SEPARATOR_RE.split(self.tool_name)[-1] == _WAIT_TOOL_NAME
 
+    def refine_wait_input(self, tool_input: object, now: float | None = None) -> bool:
+        """Take a later frame's *tool_input* as a trusted ``wait``'s command, once.
+
+        opencode's ``tool_call`` carries ``rawInput: {}`` and the arguments only on
+        the ``in_progress`` update, so the declared seconds are unknown at dispatch.
+        Only a trusted wait whose command names no seconds yet takes an input that
+        names them, so a later frame cannot stretch a duration already read. With
+        *now* (``time.monotonic()``), the duration is counted from that frame: it is
+        the one that says the call runs, after any approval it waited on. Returns
+        whether the command was taken.
+        """
+        if not (
+            isinstance(tool_input, str)
+            and self.is_trusted_wait()
+            and parse_wait_seconds(self.command) is None
+        ):
+            return False
+        command = bounded_command_text(tool_input)
+        if parse_wait_seconds(command) is None:
+            return False
+        self.command = command
+        if now is not None:
+            self.dispatch_ts = now
+        return True
+
+    @staticmethod
+    def _names_no_command(rendered: str) -> bool:
+        """Whether a rendered shell input carries no command: empty, or a JSON
+        object whose top-level ``command`` is missing, blank, or not a string or
+        a list of non-blank strings. Any other text, a brace group that is not
+        JSON included, is a command as it stands."""
+        text = (rendered or "").strip()
+        if not text:
+            return True
+        if not text.startswith("{"):
+            return False
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            return False
+        if not isinstance(payload, dict):
+            return False
+        command = payload.get("command")
+        if isinstance(command, str):
+            return not command.strip()
+        if isinstance(command, list):
+            return not command or not all(isinstance(a, str) and a.strip() for a in command)
+        return True
+
+    def refine_shell_input(self, tool_input: object) -> bool:
+        """Take a later frame's *tool_input* as a shell call's command, once.
+
+        Some harnesses send a shell ``tool_call`` before its arguments: opencode's
+        carries only ``rawInput: {"cwd": ...}`` and claude-agent-acp's ``{}``, and
+        the command arrives on a ``tool_call_update``. Without it the oracle's
+        match key is whatever the first rendering held (opencode's working
+        directory path, which a compiler or test process under that path also
+        names). Only a shell call whose retained input names no ``command`` takes
+        an input that does, so a later frame cannot replace a command already read.
+
+        The command is taken as liveness evidence only. The refinement grants no
+        process-cleanup authority: before it the call could not match its own
+        shell root, so the latch, set before the command so a walk running off
+        the loop never reads one without the other, keeps what a tool-stall
+        recovery may signal as it was. ``interactive_risk`` stays the dispatch
+        frame's verdict. Returns whether the command was taken.
+        """
+        if not (self.is_shell and isinstance(tool_input, str)):
+            return False
+        if not self._names_no_command(self.command) or self._names_no_command(tool_input):
+            return False
+        self.shell_cleanup_disqualified = True
+        self.command = bounded_command_text(tool_input)
+        return True
+
     def is_trusted_keepalive_tool(self) -> bool:
         """True when the adapter-authored identity names a kirocrew-core tool
         that pings ``/api/session-keepalive`` while it runs.
@@ -274,6 +400,8 @@ class InFlightToolTracker:
     * **a terminal result** drops its call; if it was judged, the NEWEST
       remaining dispatch (insertion order) becomes judged, else none. Progress
       frames change nothing.
+    * **a refined shell input** (the command first named on an update) changes
+      the judged call's match key; see :meth:`refine_shell`.
     * **prompt start** clears everything.
 
     Every operation returns whether the JUDGED call changed. When it does the
@@ -291,7 +419,7 @@ class InFlightToolTracker:
     classification, or ``None``).
     """
 
-    __slots__ = ("_calls", "_current_id", "_evicted_count", "_idless", "_max_calls")
+    __slots__ = ("_spent", "_calls", "_current_id", "_evicted_count", "_idless", "_max_calls")
 
     def __init__(self, max_calls: int | None = None) -> None:
         # Insertion order IS dispatch order, so the newest remaining call is
@@ -299,6 +427,8 @@ class InFlightToolTracker:
         # any order and the judged call must fall back to the most recent one
         # still open, not the oldest.
         self._calls: dict[str, tuple[ToolCallState, object]] = {}
+        # The calls that vouch for no request (:meth:`spend`). None: no call does.
+        self._spent: set[str] | None = set()
         self._current_id: str = ""
         # An id-less dispatch (a backend that omits a toolCallId, or a sub-agent
         # native-child call that will never get a terminal frame here) is the
@@ -467,10 +597,40 @@ class InFlightToolTracker:
             self._current_id = next(reversed(self._calls))
         return True
 
+    def refine_shell(self, call_id: str, tool_input: object) -> bool:
+        """Give the stored call *call_id* the shell command a later frame names.
+
+        :meth:`ToolCallState.refine_shell_input` decides whether the input is
+        taken. Returns whether the JUDGED call's match key changed, so a refined
+        sibling leaves the caller's oracle alone.
+        """
+        entry = self._calls.get(call_id or "")
+        if entry is None or not entry[0].refine_shell_input(tool_input):
+            return False
+        return call_id == self._current_id
+
+    def spend(self, call_id: str) -> bool:
+        """Let *call_id* vouch for no request of its tool until the next prompt
+        (``agent_sdk.open_calls``), also when the harness repeats a frame. Past the bound
+        on the calls of one turn no call of it vouches for any. Returns whether this one
+        could."""
+        if self.is_spent(call_id):
+            return False
+        assert self._spent is not None
+        if len(self._spent) >= MAX_ACTIVE_TOOL_CALLS:
+            self._spent = None
+            return False
+        self._spent.add(call_id)
+        return True
+
+    def is_spent(self, call_id: str) -> bool:
+        return self._spent is None or call_id in self._spent
+
     def clear(self) -> bool:
         """Drop every call (prompt start). Returns whether a judged call existed."""
         had = bool(self._current_id) or bool(self._calls) or self._idless is not None
         self._calls.clear()
+        self._spent = set()
         self._current_id = ""
         self._idless = None
         self._evicted_count = 0

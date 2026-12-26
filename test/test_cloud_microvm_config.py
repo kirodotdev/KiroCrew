@@ -22,7 +22,7 @@ _COMPLETE = {
     "base_image_arn": "arn:aws:lambda:us-east-1:123456789012:microvm-image/al2023-base",
     "build_role_arn": "arn:aws:iam::123456789012:role/kirocrew-microvm-build",
     "recipe_bucket": "kirocrew-microvm-recipes-123456789012-us-east-1",
-    # The crew bundle ``packaging.build`` produced -- the same artifact the Fargate
+    # The crew bundle ``kirocrew crew-bundle`` produced -- the same artifact the Fargate
     # lane's crew layer is built from. Required on the build path, because a block
     # that can build and names no bundle would register a lane whose every launch
     # fails at preflight.
@@ -265,7 +265,10 @@ class TestProvisionerRegistration:
             defaults.DefaultRemoteProvisionerProvider, "_fargate_config", staticmethod(lambda: None)
         )
         provider = defaults.DefaultRemoteProvisionerProvider()
-        assert [row.id for row in provider.provisioners()] == [defaults.BUILTIN_PROVISIONER_ID]
+        assert [row.id for row in provider.provisioners()] == [
+            defaults.BUILTIN_PROVISIONER_ID,
+            defaults.LIGHTSAIL_PROVISIONER_ID,
+        ]
 
     def test_a_complete_block_offers_the_lane(self, monkeypatch):
         """Registration is what makes a lane reachable, and it is reachable now.
@@ -312,7 +315,7 @@ class TestProvisionerRegistration:
         )
         rows = {row.id: row for row in defaults.DefaultRemoteProvisionerProvider().provisioners()}
         assert defaults.MICROVM_PROVISIONER_ID not in rows
-        assert list(rows) == [defaults.BUILTIN_PROVISIONER_ID]
+        assert list(rows) == [defaults.BUILTIN_PROVISIONER_ID, defaults.LIGHTSAIL_PROVISIONER_ID]
 
     def test_the_descriptor_and_its_recipient_are_ready_for_that_commit(self):
         """What the row WILL carry, pinned so re-enabling it is one append.

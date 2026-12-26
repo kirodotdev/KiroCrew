@@ -70,6 +70,7 @@ OWNERS = (
 MOVED_MEMBERS = {
     "renderer_status": (
         "on_turn_start",
+        "on_person_wait",
         "_ensure_ladder",
         "_set_phase",
         "_note_progress",
@@ -82,6 +83,7 @@ MOVED_MEMBERS = {
     ),
     "renderer_live": (
         "on_text_chunk",
+        "on_refusal_hop",
         "_render_tables_for_delivery",
         "_convert_tables",
         "_take_canonical_options",
@@ -101,18 +103,20 @@ BASE_MEMBERS = {
     "channel_type": ("attribute", "'discord'"),
     "__init__": (
         "function",
-        "(self, client: \"'DiscordClient'\", channel_id: 'str', capabilities: 'TransportCapabilities', *, session_key: 'str' = '', uploads_allowed: 'bool' = False, upload_root: 'str' = '', react_message_id: 'str' = '', reactions_enabled: 'bool' = True, show_thinking: 'bool' = False, now: 'Callable[[], float] | None' = None) -> 'None'",
+        "(self, client: \"'DiscordClient'\", channel_id: 'str', capabilities: 'TransportCapabilities', *, session_key: 'str' = '', uploads_allowed: 'bool' = False, upload_root: 'str' = '', react_message_id: 'str' = '', reactions_enabled: 'bool' = True, show_thinking: 'bool' = False, show_timing_footer: 'bool' = True, now: 'Callable[[], float] | None' = None) -> 'None'",
     ),
     "on_turn_start": ("coroutine", "(self) -> 'None'"),
+    "on_person_wait": ("coroutine", "(self) -> 'None'"),
     "_ensure_ladder": ("function", "(self) -> 'PhaseReactionLadder | None'"),
     "_set_phase": ("function", "(self, phase: 'str') -> 'None'"),
     "_note_progress": ("function", "(self) -> 'None'"),
     "_typing_loop": ("coroutine", "(self) -> 'None'"),
     "_stop_typing": ("function", "(self) -> 'None'"),
     "on_text_chunk": ("coroutine", "(self, text: 'str') -> 'None'"),
+    "on_refusal_hop": ("coroutine", "(self, text: 'str') -> 'bool'"),
     "_render_tables_for_delivery": ("function", "(self, raw: 'str', *, final: 'bool') -> 'str'"),
     "_convert_tables": ("coroutine", "(self, *, final: 'bool') -> 'None'"),
-    "_take_canonical_options": ("function", "(self) -> 'list[str]'"),
+    "_take_canonical_options": ("function", "(self, *, hide_partial: 'bool') -> 'list[str]'"),
     "_materialize_chip": ("function", "(self) -> 'None'"),
     "on_steer_consumed": ("coroutine", "(self, summary: 'str' = '') -> 'None'"),
     "_rotate_at_markers": ("coroutine", "(self) -> 'None'"),

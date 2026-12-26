@@ -43,7 +43,7 @@ describe('TrustAppModal worker auto-approve disclosure', () => {
     expect(dialog.getByText(`${K}.worker_auto_approve_heading`)).toBeTruthy()
     expect(dialog.getByText(`${K}.worker_auto_approve_desc`)).toBeTruthy()
     // The three-row ceiling is still there, unchanged.
-    expect(dialog.getByText(`${K}.capability_note`)).toBeTruthy()
+    expect(dialog.getByText(`${K}.capability_shell`)).toBeTruthy()
   })
 
   it('shows no such box for an app that does not declare it', () => {
@@ -65,6 +65,39 @@ describe('TrustAppModal user-session reach disclosure', () => {
   it('shows no such box when nothing it knows is declared', () => {
     const dialog = renderModal({ ...BASE, reachableByUserSessions: ['close'] })
     expect(dialog.queryByText(`${K}.user_session_reach_heading`)).toBeNull()
+  })
+})
+
+describe('TrustAppModal desktop capabilities disclosure', () => {
+  it('names each declared capability the gateway knows, and only those', () => {
+    const dialog = renderModal({ ...BASE, desktopCapabilities: ['gatewayChoice', 'screenCapture', 'everything'] })
+    expect(dialog.getByText(`${K}.desktop_capabilities_heading`)).toBeTruthy()
+    expect(dialog.getByText(`${K}.desktop_capability_screen_capture`)).toBeTruthy()
+    expect(dialog.getByText(`${K}.desktop_capability_gateway_choice`)).toBeTruthy()
+    expect(dialog.queryByText(`${K}.desktop_capability_local_files`)).toBeNull()
+    expect(dialog.getByText(`${K}.desktop_capabilities_note`)).toBeTruthy()
+  })
+
+  it('shows no such box when nothing it knows is declared', () => {
+    const dialog = renderModal({ ...BASE, desktopCapabilities: ['everything'] })
+    expect(dialog.queryByText(`${K}.desktop_capabilities_heading`)).toBeNull()
+  })
+})
+
+describe('TrustAppModal browser verbs disclosure', () => {
+  it('names each declared verb, says install approves none, and says the preview is off', () => {
+    const dialog = renderModal({ ...BASE, browser: ['act', 'view', 'inject'] })
+    expect(dialog.getByText(`${K}.browser_heading`)).toBeTruthy()
+    expect(dialog.getByText(`${K}.browser_verb_view`)).toBeTruthy()
+    expect(dialog.getByText(`${K}.browser_verb_act`)).toBeTruthy()
+    expect(dialog.queryByText(`${K}.browser_verb_read`)).toBeNull()
+    expect(dialog.getByText(`${K}.browser_note`)).toBeTruthy()
+    expect(dialog.getByText(`${K}.browser_preview_off`)).toBeTruthy()
+  })
+
+  it('shows no such box when nothing it knows is declared', () => {
+    const dialog = renderModal({ ...BASE, browser: ['inject'] })
+    expect(dialog.queryByText(`${K}.browser_heading`)).toBeNull()
   })
 })
 
@@ -94,5 +127,19 @@ describe('useAppActions trust target', () => {
       expect(result.current.trustTarget('crew-app').workerAutoApprove).toBe(expected)
       unmount()
     }
+  })
+  it('carries the declared desktop capabilities from a registry row', () => {
+    const row = {
+      name: 'desk-app', displayName: 'Desk App', description: '', version: '1.0.0', author: '',
+      repo: '', origin: 'registry', manifest: { permissions: { desktopCapabilities: ['localFiles'] } },
+    }
+    const { result } = renderHook(
+      () => useAppActions({
+        apps: [] as never, browseApps: [row] as never, appsError: null, registryError: null,
+        announceAppsChanged: () => {}, sources: [], registriesUnknown: false,
+      }),
+      { wrapper },
+    )
+    expect(result.current.trustTarget('desk-app').desktopCapabilities).toEqual(['localFiles'])
   })
 })

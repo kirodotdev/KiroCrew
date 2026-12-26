@@ -34,6 +34,7 @@ from kiro_crew.pod.config import (
     POD_STOP_TIMEOUT_SECS,
     TERMINAL_BOOT_EXIT_CODES,
     PodConfig,
+    cli_data_home_env,
     environment_vars,
 )
 from kiro_crew.service.common import systemd_quote
@@ -85,6 +86,10 @@ LimitCORE=0
 # journalctl --user -u {unit_prefix}@<name>
 StandardOutput=journal
 StandardError=journal
+# A line that starts with `<N>` would set its own journal priority (sd-daemon(3)).
+# The pod writes no such prefix itself, so one can only come from a logged value
+# that holds a line break: every line is passed on as written.
+SyslogLevelPrefix=no
 
 [Install]
 WantedBy=default.target
@@ -118,10 +123,14 @@ def _environment_block(cfg: PodConfig) -> str:
     launchd backend pins the identical plane; this function only serialises it in
     systemd's syntax. Returns "" when everything is at defaults.
     """
-    return "".join(
-        f"Environment={systemd_quote(f'{key}={val}')}\n"
-        for key, val in environment_vars(cfg).items()
+    per_start = cli_data_home_env()
+    return _environment_lines(
+        {key: val for key, val in environment_vars(cfg).items() if key not in per_start}
     )
+
+
+def _environment_lines(env: dict[str, str]) -> str:
+    return "".join(f"Environment={systemd_quote(f'{key}={val}')}\n" for key, val in env.items())
 
 
 def render_unit(cfg: PodConfig) -> str:
@@ -191,6 +200,8 @@ def render_dropin(checkout: Path, limits: pod_limits.PodLimits | None = None) ->
     still wins.
     """
     text = _DROPIN_TEMPLATE.format(kirocrew_bin=systemd_quote(str(prov.venv_bin(checkout))))
+    # Rewritten at every start, unlike the shared template, so the CLI's data home is current.
+    text += _environment_lines(cli_data_home_env())
     if limits is None:
         return text
     lines = []
@@ -341,25 +352,24 @@ _REMOVED_DIRECTIVES: tuple[str, ...] = ("ExecStopPost=",)
 
 # The mirror of the above, for directives an older unit LACKS. ``_REMOVED_``
 # catches an upgrade that must drop something; this catches one that must gain
-# something, which the removal check alone silently missed.
+# something, which a removal-only check would report as "current".
 #
-# ``RestartPreventExitStatus`` is what makes a fail-closed boot refusal actually
-# terminal instead of a 5s restart loop (see
-# ``pod/config.TERMINAL_BOOT_EXIT_CODES``). It was ADDED, so on every machine that
-# already had a pod unit the removal-only test reported "current", the refresh was
-# skipped, and the directive would never have landed -- the refusal would still
-# loop. Found in live pod acceptance, not by the unit tests: a rendered-template
-# assertion passes while the INSTALLED unit is what systemd executes.
+# ``RestartPreventExitStatus`` makes a fail-closed boot refusal terminal instead
+# of a 5s restart loop (see ``pod/config.TERMINAL_BOOT_EXIT_CODES``). An installed
+# unit without it must be refreshed: systemd runs the INSTALLED unit, so a test
+# of the rendered template alone cannot catch this.
 #
 # ``LimitCORE`` is the same case: without it a crashed pod waits on its core.
 # ``TimeoutStopSec`` too: without it systemd's default stop timeout outlasts the
-# wait ``pod down`` gives ``systemctl stop``.
+# wait ``pod down`` gives ``systemctl stop``. ``SyslogLevelPrefix`` too: without
+# it a logged line that starts with ``<N>`` sets its own journal priority.
 #
 # Prefix-matched like the removed set, so a value change does not need a new entry.
 _REQUIRED_DIRECTIVES: tuple[str, ...] = (
     "RestartPreventExitStatus=",
     "LimitCORE=",
     "TimeoutStopSec=",
+    "SyslogLevelPrefix=",
 )
 
 

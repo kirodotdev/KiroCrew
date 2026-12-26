@@ -2,12 +2,11 @@
 
 Consent + local-first:
   * ``telemetry.enabled`` defaults **True**: local recording is on unless the
-    user turned it off, and every user is told (the dashboard's Privacy chapter,
-    or a one-line notice on a CLI or headless start, see :mod:`metrics.notice`).
+    user turned it off. Settings > Privacy shows it, and a start prints a
+    one-line notice once per notice version (see :mod:`metrics.notice`).
     When off, ``get_recorder()`` returns a no-op recorder.
   * Off switches: ``telemetry.enabled: false`` in ``~/.kiro/crew/config.json``
-    (what the Privacy chapter's Turn off and ``kirocrew telemetry disable``
-    write), the ``KIROCREW_TELEMETRY`` env var (``0``/``false``/``off``
+    (what Settings > Privacy and ``kirocrew telemetry disable`` write), the ``KIROCREW_TELEMETRY`` env var (``0``/``false``/``off``
     force-disables, ``1``/``true``/``on`` force-enables), or a truthy
     ``DO_NOT_TRACK``, which wins over everything. The env vars gate LOCAL
     collection only; network egress needs a destination AND
@@ -49,10 +48,11 @@ from urllib.parse import urlsplit
 
 from kiro_crew import __version__, beacon, edition
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.config.paths import config_dir
-from kiro_crew.metrics import destination_filter
+from kiro_crew.config.paths import config_dir, data_home, run_with_data_home
+from kiro_crew.metrics import consent_pins, destination_filter
 from kiro_crew.metrics import harness as _harness
-from kiro_crew.metrics import otlp_endpoints, otlp_governance, otlp_session
+from kiro_crew.metrics import kiro_export, otlp_endpoints, otlp_governance, otlp_session
+from kiro_crew.metrics import provider_flush as _provider_flush
 from kiro_crew.metrics.behavioral_metrics import BEHAVIORAL_SCOPE
 
 # The env-var pins and the export opt-in live in ``consent_pins`` (this module's
@@ -67,6 +67,8 @@ from kiro_crew.metrics.consent_pins import (  # noqa: F401
     outbound_consented,
     pin_env_var,
 )
+from kiro_crew.metrics.consent_worker_stacks import CONSENT_THREAD_NAME, describe_consent_workers
+from kiro_crew.metrics.otlp_session import _destination_headers, _OwnHeadersOnly  # noqa: F401
 from kiro_crew.metrics.recorder import MetricsRecorder
 from kiro_crew.metrics.recorder_build import _agent_key, _Build  # noqa: F401
 from kiro_crew.platform.context import (
@@ -84,29 +86,22 @@ if TYPE_CHECKING:  # real types for annotations; never imported at runtime
     from kiro_crew.config.loader import TelemetryConfig
     from kiro_crew.platform.interfaces import OtlpDestination
 
-# KiroCrew declares opentelemetry-sdk as a required dependency, so
-# the availability probe below is defense-in-depth — not for a genuinely
-# optional dep, but for a partial / --no-deps / broken env-closure install where
-# the SDK is absent. This module is on the eager boot chain (cli.py -> dashboard
-# -> ... -> history.py -> skills.py -> get_recorder), so an unconditional
-# top-level import here would brick the ENTIRE gateway (and `kirocrew
-# --version`) even though telemetry defaults off. Degrade to the existing no-op
-# MetricsRecorder(None) path instead of crashing at import time.
+# opentelemetry-sdk is a required dependency; the probe below covers a broken
+# install (partial, --no-deps) where it is missing. This module is on the eager
+# boot chain (cli.py -> dashboard -> ... -> skills.py -> get_recorder), so a hard
+# import would break the whole gateway (and `kirocrew --version`) though
+# telemetry defaults off. Instead it degrades to the no-op MetricsRecorder(None).
 #
-# The SDK is NOT imported at module scope: executing
-# ``opentelemetry.sdk.metrics`` + ``.export`` + ``.view`` + ``.resources`` costs
-# ~57ms and ~120 extra modules on EVERY entry point (CLI invocations, MCP stdio
-# subprocesses, `kirocrew --version`) while telemetry is off by default and the
-# SDK is never used. ``importlib.util.find_spec`` answers the availability
-# question for ~0.9ms without executing the package, so the eager cost is paid
-# only by hosts that actually opt in. The real imports happen in ``_load_otel``,
-# called from ``_build_recorder`` after the consent gate.
+# The SDK is NOT imported at module scope: its metrics, export, view and
+# resources modules cost ~57ms and ~120 modules on EVERY entry point (CLI, MCP
+# stdio subprocesses). ``importlib.util.find_spec`` checks availability in
+# ~0.9ms without running the package; the real imports happen in ``_load_otel``,
+# called from ``_build_recorder`` after the consent gate, so only opted-in hosts
+# pay.
 #
-# local_exporter is loaded in the same lazy step: its JsonlMetricExporter
-# subclasses the OTel SDK's MetricExporter base class, so the module itself
-# cannot load without opentelemetry. It is only used on the enabled path, so
-# deferring it preserves the degrade contract. recorder.py is annotation-only on
-# OTel symbols (TYPE_CHECKING import) and stays loadable either way.
+# local_exporter loads in the same lazy step: its JsonlMetricExporter subclasses
+# the SDK's MetricExporter. recorder.py uses OTel names only under TYPE_CHECKING,
+# so it loads either way.
 
 
 def _otel_importable() -> bool:
@@ -416,16 +411,16 @@ _HISTOGRAM_BUCKETS_MS: dict[str, list[float]] = {
     # turns, so the same buckets.
     "kirocrew.turn.completed.duration": _TURN_BUCKETS_MS,
     "kirocrew.tool.call.duration": _TOOL_CALL_BUCKETS_MS,
+    # Answered decision calls: a hosted provider answers in ~100-200ms, a local
+    # model in a few hundred, and the session-LLM lane in seconds up to its 60s
+    # ceiling. _FAST_BUCKETS_MS (0.5ms..60s) covers all three.
+    "kirocrew.decisions.latency": _FAST_BUCKETS_MS,
     "kirocrew.session.duration": _SESSION_BUCKETS_MS,
     "kirocrew.watchdog.idle.duration": _WATCHDOG_IDLE_BUCKETS_MS,
-    # Embedding queue wait + inference time. Both are ms and both predate this
-    # map; neither name ends in `.duration`, which is precisely why the guard
-    # test's old name-suffix scan could not see them and they have been running
-    # on OTEL's default 0..10000 boundaries. The guard now finds histograms by
-    # reading their emit calls, so they are registered here. _FAST_BUCKETS_MS
-    # because they behave like the other sub-ms-to-seconds work: a warm local
-    # embed is single-digit ms, a cold model load or a long batch reaches
-    # seconds.
+    # Embedding queue wait + inference time, both ms. Neither name ends in
+    # `.duration`; the guard test finds histograms by their emit calls, not by
+    # name. _FAST_BUCKETS_MS because a warm local embed is single-digit ms and
+    # a cold model load or a long batch reaches seconds.
     "kirocrew.embed.queue_wait": _FAST_BUCKETS_MS,
     "kirocrew.embed.inference": _FAST_BUCKETS_MS,
     # Event-loop lag per adaptive-controller sample. Healthy is sub-millisecond
@@ -642,8 +637,8 @@ _build_generation = 0
 # otherwise the config route's own write would put the SDK import back on the loop.
 _ever_built = False
 # True while a consent-check worker is running, so a busy window does not spawn one
-# thread per request. Cleared in the worker's finally, so a crash costs one window
-# rather than stranding the check.
+# thread per request. Set after the worker started and cleared in its finally, so
+# neither a crash nor a failed start strands the check.
 _check_in_flight = False
 
 
@@ -873,6 +868,20 @@ def _build_recorder() -> _Build:
         logger.warning("opentelemetry not importable; telemetry disabled")
         return _Build(MetricsRecorder(None), None, consent, agent_key, endpoints_key)
 
+    # Mint the persisted install id HERE, so the resource is labelled from the
+    # first export, and so the built-in Kiro destination resolved below already
+    # carries its hash as the ``machineId`` point attribute (``kiro_export``).
+    # The one write on this path (mkdir + mkstemp + link, race-safe per
+    # ``beacon.install_id``), once per install, and only with consent: a
+    # disabled build returns earlier and creates nothing. Its cost is noise
+    # beside this path's config load and ~57ms SDK import
+    # (docs/system-specs/modules/metrics.md); a failed mint loses only the
+    # attribute, never the recorder.
+    try:
+        beacon.install_id(create=True)
+    except Exception:
+        logger.debug("install id mint failed", exc_info=True)
+
     # Resolve egress destinations BEFORE any reader is started. Two reasons:
     # the seam belongs to the edition and a PlatformCompositionError from it must
     # not be folded into "telemetry init failed" below, and resolving first means
@@ -882,27 +891,25 @@ def _build_recorder() -> _Build:
     ceiling = _policy_ceiling() if edition.is_lts() else _READ_NOW
     destinations = _otlp_destinations(cfg, ceiling)
     endpoints_key = _endpoints_key(cfg, ceiling)
-    # Recording on is not consent to export (a policy collector included);
-    # checked only when a destination exists.
+    # Recording on alone exports only to the built-in Kiro destination (kiro_export).
     outbound: Optional[bool] = None
     if destinations:
         outbound = outbound_consented(full_cfg)
-    if destinations and not outbound:
+    if destinations and not outbound and not all(map(kiro_export.is_builtin, destinations)):
         logger.info(
-            "telemetry export waits for an explicit opt-in to recording "
-            "(telemetry.enabled: true in config.json, or KIROCREW_TELEMETRY=1); "
-            "local only"
+            "telemetry export to configured destinations waits for an explicit opt-in "
+            "to recording (telemetry.enabled: true in config.json, or KIROCREW_TELEMETRY=1)"
         )
-        destinations = ()
+    destinations = kiro_export.exported(destinations, outbound)
+    from kiro_crew.metrics import feature_usage, personal_app_ids
 
-    # PeriodicExportingMetricReader starts its daemon ticker thread inside
-    # __init__, so if any later step (MeterProvider construction, etc.) raises,
-    # the reader is already ticking. This list is bound BEFORE the try — binding
-    # it inside would leave it unbound when the first reader's constructor
-    # raises, and the except would then fail on the reap instead of degrading —
-    # and each reader joins it once constructed, so the except reaps every one.
-    # Otherwise an orphaned thread keeps running and spamming export WARNINGs for
-    # the life of the process even though metrics are "disabled".
+    personal_ids = personal_app_ids.wanted_by(cfg, destinations)
+
+    # PeriodicExportingMetricReader starts its ticker thread in __init__, so a
+    # later raise (e.g. in MeterProvider) leaves it running and logging export
+    # WARNINGs forever while metrics read as "disabled". Each reader joins this
+    # list once built, and the except reaps them all. Bound BEFORE the try so
+    # the except can still read it when the first constructor raises.
     started_readers: list = []
     try:
         directory = Path(cfg.local_dir).expanduser() if cfg.local_dir else _default_metrics_dir()
@@ -923,25 +930,13 @@ def _build_recorder() -> _Build:
         # is constructed, so a later failure reaps every earlier one.
         otlp_names: list = []
         for dest in destinations:
-            reader = _build_otlp_reader(dest, cfg)
+            reader = _build_otlp_reader(
+                dest, cfg, personal_ids=personal_ids or feature_usage.personal_ids_ever_wanted()
+            )
             if reader is not None:
                 started_readers.append(reader)
                 otlp_names.append(dest.name)
         otlp_active = bool(otlp_names)
-        # Mint the persisted install id HERE, in the live branch, so the
-        # resource below is labelled from the very first export instead of
-        # acquiring its identity mid-life. This is the one write on this path:
-        # mkdir + mkstemp + link, race-safe per ``beacon.install_id``, once per
-        # install ever, and only ever under consent True (a disabled build
-        # returns before reaching this branch, so turning telemetry OFF still
-        # creates nothing). It is noise against what this same path already
-        # pays synchronously -- ~14ms for a changed-config load plus ~57ms of
-        # SDK import, both documented in docs/system-specs/modules/metrics.md
-        # -- and a failed mint costs only the attribute, never the recorder.
-        try:
-            beacon.install_id(create=True)
-        except Exception:
-            logger.debug("install id mint failed", exc_info=True)
         # Read from the SAME load as the telemetry section, so a rebuild after a
         # config change labels the new resource with the new harness. Also
         # records the Claude Code seam for the per-session ``harness`` point
@@ -1036,16 +1031,15 @@ def _build_recorder() -> _Build:
             register_session_tree_gauge(meter)
         except Exception:
             logger.warning("session-tree gauge unavailable", exc_info=True)
-        # MCP gateway pool gauges: same consent gate and callback contract, in
-        # their OWN try for the same reason as the sets above. They observe only
-        # in the process that bound a pool (gatewayd); everywhere else the
-        # callbacks return before reading anything, so no series is published.
+        # Gauges over processes several sessions share (the MCP gateway pool, chat
+        # runtime sharing): same consent gate and callback contract, each set in
+        # its own try inside ``metrics/shared_process_gauges.py``.
         try:
-            from kiro_crew.metrics.mcp_gateway_gauges import register_mcp_gateway_gauges
+            from kiro_crew.metrics.shared_process_gauges import register_shared_process_gauges
 
-            register_mcp_gateway_gauges(meter)
+            register_shared_process_gauges(meter)
         except Exception:
-            logger.warning("mcp gateway gauges unavailable", exc_info=True)
+            logger.warning("shared process gauges unavailable", exc_info=True)
         # Behavioral metrics get their own scope, so a downstream analytics
         # collector can admit them without taking the inventory gauges above.
         behavioral_meter = provider.get_meter(BEHAVIORAL_SCOPE)
@@ -1056,6 +1050,7 @@ def _build_recorder() -> _Build:
             agent_key,
             endpoints_key,
             outbound,
+            personal_ids,
         )
     except Exception as exc:
         logger.warning("telemetry init failed; metrics disabled: %s", exc)
@@ -1085,7 +1080,8 @@ def _egress_degraded() -> tuple:
 
 def live_recorder_state() -> "tuple[bool, bool]":
     """(recording, exporting) of this process's live recorder right now."""
-    return _built_consent is True, _built_outbound is True
+    live = _built_consent is True
+    return live, live and (_built_outbound is True or kiro_export.last_build_kept())
 
 
 def otlp_egress_active(cfg: "TelemetryConfig") -> bool:
@@ -1297,7 +1293,8 @@ def _otlp_destinations(
     the views, batching); an edition owns only WHERE it goes, which it declares
     through ``TelemetryProvider.otlp_destinations``. The public default turns
     ``telemetry.otlp_endpoint`` into exactly one destination, so a standalone
-    build behaves as it did when this module constructed that exporter itself.
+    build behaves as it did when this module constructed that exporter itself
+    (then each list entry, then ``metrics/kiro_export.py``'s destination).
 
     Lenient by design, unlike :func:`otlp_egress_active`: on this path an
     unresolvable provider must not export, so it contributes nothing and
@@ -1395,39 +1392,14 @@ def _foreign_signal_route(endpoint: str) -> Optional[str]:
     return None
 
 
-class _OwnHeadersOnly(dict):
-    """A header map the OTLP exporter uses as given, even when it is empty.
-
-    ``OTLPMetricExporter`` reads ``headers or <the OTEL_EXPORTER_OTLP_*HEADERS
-    variables>``, so an empty dict would fall back to the process-wide value. This
-    one is always truthy, which keeps a destination that declared no headers from
-    being sent another collector's credential. Pinned on the wire by
-    ``test_a_list_entry_never_sends_the_process_wide_otel_headers``.
-    """
-
-    def __bool__(self) -> bool:
-        return True
-
-
-def _destination_headers(dest: "OtlpDestination") -> "tuple[dict[str, str], list[str]]":
-    """*dest*'s export headers, and the ``headers_env`` variables that are unset."""
-    headers: "dict[str, str]" = {}
-    missing: "list[str]" = []
-    for header, var in (getattr(dest, "headers_env", None) or {}).items():
-        value = os.environ.get(str(var), "")
-        if value.strip():
-            headers[str(header)] = value
-        else:
-            missing.append(str(var))
-    return headers, sorted(missing)
-
-
-def _build_otlp_reader(dest: "OtlpDestination", cfg: object) -> Optional["_ReaderT"]:
+def _build_otlp_reader(
+    dest: "OtlpDestination", cfg: object, *, personal_ids: bool = False
+) -> Optional["_ReaderT"]:
     """Build one OTLP/HTTP metric reader for *dest*, or None when unavailable.
 
     Egress is OFF by default: reaching here at all means an edition named a
-    destination (the public default does so only when ``telemetry.otlp_endpoint``
-    is a non-empty string). The OTLP exporter lives in the separate
+    destination AND recording was explicitly opted in (``outbound_consented``).
+    The OTLP exporter lives in the separate
     ``otlp`` package extra (install its exporter directly -- see
     :mod:`kiro_crew.extras`), not the hard dependency set. If a host opts in without
     installing it, we log a warning and degrade to local-only rather than
@@ -1504,7 +1476,7 @@ def _build_otlp_reader(dest: "OtlpDestination", cfg: object) -> Optional["_Reade
     # After the gate: this module imports the OTel metrics SDK at module scope,
     # and the whole point of _load_otel is that a default-off host never pays
     # for it.
-    from kiro_crew.metrics import temporality
+    from kiro_crew.metrics import app_present, temporality
 
     try:
         from opentelemetry.exporter.otlp.proto.http.metric_exporter import (
@@ -1547,6 +1519,7 @@ def _build_otlp_reader(dest: "OtlpDestination", cfg: object) -> Optional["_Reade
         # in code gets a copy of its authenticated session (Session.auth is
         # re-evaluated per request, so a rotating credential keeps working).
         kwargs["session"] = otlp_session.export_session(dest.session, own_only)
+        kwargs["certificate_file"] = otlp_session.certificate_file("METRICS")
         exporter = OTLPMetricExporter(**kwargs)
         # Every later export is held to the policy in force THEN, so a runtime
         # policy install stops a running reader without waiting for a rebuild.
@@ -1559,12 +1532,22 @@ def _build_otlp_reader(dest: "OtlpDestination", cfg: object) -> Optional["_Reade
         otlp_governance.gate_exporter(
             exporter, endpoint, _policy_ceiling, redact=_policy_redactor(), named_by=named_by
         )
-        # Narrowing, when this destination declared any: a metric allowlist, fixed
-        # point attributes, a reduced Resource. Applied as a WRAPPER around this
-        # destination's own exporter, so the local sink and every other
-        # destination are untouched by construction, and a destination that
-        # declared none is handed back the exporter object itself.
-        exporter = destination_filter.wrap_if_narrowed(dest, exporter)
+        # Stamps the day's app.present rows once this destination has received them.
+        # Inside the narrowing below, so it sees the batch actually sent.
+        app_present.watch_exporter(exporter)
+        # Narrowing, when this destination declared any (or hides app names, which
+        # the operator's own entries never do), as a WRAPPER around this
+        # destination's own exporter: the local sink and every other destination
+        # are untouched, and one that narrows nothing gets the exporter itself.
+        exporter = destination_filter.wrap_if_narrowed(
+            dest,
+            exporter,
+            operator_owned=dest in otlp_endpoints.config_destinations(cfg),
+            personal_ids=personal_ids,
+        )
+        # Outermost, for every destination whatever it declared: a held name
+        # (product_metrics.HELD_FROM_EXPORT) leaves through no network reader.
+        exporter = destination_filter.hold_back(exporter, dest.name)
         return PeriodicExportingMetricReader(
             exporter,
             export_interval_millis=float(getattr(cfg, "export_interval_seconds", 60)) * 1000.0,
@@ -1589,6 +1572,9 @@ def _install_locked(built: _Build) -> None:
     _built_outbound = built.outbound
     _built_agent_key = built.agent_key
     _built_endpoints_key = built.endpoints_key
+    from kiro_crew.metrics.feature_usage import set_personal_ids_wanted
+
+    set_personal_ids_wanted(built.personal_ids)
     _initialized = True
     _consent_checked_at = time.monotonic()
     _ever_built = True
@@ -1705,20 +1691,20 @@ def _schedule_consent_check_locked() -> None:
     """Hand the recheck to a worker. Call under ``_lock``.
 
     Stamps nothing itself: the worker owns the clock, so a failed or superseded
-    check cannot leave the window permanently expired. The in-flight flag is
-    cleared in the worker's ``finally``, so a crash delays the next check by one
-    window rather than stranding it.
+    check cannot leave the window permanently expired. The in-flight flag is set
+    only once ``start()`` returned, so a thread that cannot start leaves no flag
+    behind; the worker's ``finally`` (which needs ``_lock``, held here) clears it.
     """
     global _check_in_flight
     if _check_in_flight:
         return
-    _check_in_flight = True
-    threading.Thread(
-        target=_consent_worker,
-        args=(_build_generation,),
-        name="kirocrew-telemetry-consent",
+    threading.Thread(  # the worker reads the home and the pins seen here, never the env
+        target=run_with_data_home,
+        args=(data_home(), consent_pins.bind_env_pins(_consent_worker), _build_generation),
+        name=CONSENT_THREAD_NAME,
         daemon=True,
     ).start()
+    _check_in_flight = True
 
 
 def get_recorder() -> MetricsRecorder:
@@ -1736,7 +1722,7 @@ def get_recorder() -> MetricsRecorder:
 
     The recheck is eventual by design — up to ``_CONSENT_RECHECK_SECS`` — so the
     extra thread hop changes nothing an observer can distinguish. A caller that
-    changed the setting in-process reaches ``shutdown()`` through the config
+    changed the setting in-process reaches ``_detach()`` through the config
     watcher (``watch_config``) and skips the wait.
     """
     global _recorder, _initialized, _built_consent
@@ -1868,11 +1854,18 @@ def shutdown() -> None:
     dropping the recorder makes the next metric call rebuild from the new value
     without waiting out the recheck window.
 
-    The flush runs on the CALLER's thread (so process teardown and the config
-    watcher — which calls this via ``asyncio.to_thread`` — both get a completed
-    flush) but NOT under ``_lock``: holding it across the flush would stall any
+    The flush runs on the CALLER's thread (so process teardown gets a completed
+    flush; the config watcher detaches instead and flushes in the background)
+    but NOT under ``_lock``: holding it across the flush would stall any
     concurrent ``get_recorder()`` on the event loop for the whole 30s deadline.
     """
+    doomed = _detach()
+    if doomed is not None:
+        _flush_detached_provider(doomed)
+
+
+def _detach() -> Optional["_MeterProviderT"]:
+    """Drop the live recorder and return its provider, unflushed. Cheap; takes ``_lock``."""
     global _consent_checked_at
     with _lock:
         doomed = _take_provider_locked()
@@ -1881,8 +1874,7 @@ def shutdown() -> None:
         # not defer the next recheck — a zero stamp reads as immediately due — but
         # nothing consults it while `_recorder` is None.
         _consent_checked_at = 0.0
-    if doomed is not None:
-        _flush_detached_provider(doomed)
+    return doomed
 
 
 # reset_for_testing() waits at most this long for an in-flight consent-check
@@ -1910,12 +1902,13 @@ def _wait_for_in_flight_consent_worker() -> None:
         with _lock:
             if not _check_in_flight:
                 return
-        if time.monotonic() >= deadline:
-            raise RuntimeError(
-                "reset_for_testing: a consent-check worker is still in flight "
-                f"after {_RESET_WAIT_BOUND_SECS}s; a test must never proceed "
-                "with a live stale worker able to mutate module state"
-            )
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "reset_for_testing: a consent-check worker is still in flight "
+                    f"after {_RESET_WAIT_BOUND_SECS}s; a test must never proceed "
+                    "with a live stale worker able to mutate module state; "
+                    + describe_consent_workers()
+                )
         time.sleep(_RESET_WAIT_POLL_SECS)
 
 
@@ -1937,6 +1930,8 @@ def reset_for_testing() -> None:
     global _ever_built, _is_gatewayd
     shutdown()
     _wait_for_in_flight_consent_worker()
+    if not _provider_flush.join_all(_RESET_WAIT_BOUND_SECS):
+        raise RuntimeError("reset_for_testing: a background provider flush is still running")
     with _lock:
         _ever_built = False
     # A process-level provider override and role (a gatewayd entry point run
@@ -1970,17 +1965,22 @@ async def _on_config_change(change: object) -> None:
     every other field in the section (``local_dir``, ``retention_days``,
     ``max_total_mb``, ``export_interval_seconds``, ``otlp_endpoint``) was frozen
     into the recorder at first use and stayed there for the process lifetime.
-    :func:`shutdown` drops the recorder and its provider, so the next metric call
+    :func:`_detach` drops the recorder and its provider, so the next metric call
     rebuilds from the new values -- which is also the fast path for ``enabled``,
     replacing the 30-second wait with an immediate apply.
 
     Deliberately blunt: the section is small, a rebuild is bounded, and a config
     write is rare, so comparing which field moved would buy nothing over
-    rebuilding once. ``shutdown`` flushes on the calling thread, so it runs in a
-    worker rather than on the event loop.
+    rebuilding once. The old provider normally flushes on a detached daemon
+    thread. If it cannot start, await an executor flush to keep the event loop
+    free, though the settings write must then wait for completion.
     """
     del change  # any telemetry.* change rebuilds; nothing to inspect
-    await asyncio.to_thread(shutdown)
+    doomed = _detach()
+    if doomed is not None and not _provider_flush.flush_in_background(
+        doomed, _flush_detached_provider
+    ):
+        await asyncio.to_thread(_flush_detached_provider, doomed)
 
 
 def watch_config() -> None:

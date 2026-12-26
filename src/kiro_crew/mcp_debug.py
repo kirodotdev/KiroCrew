@@ -83,7 +83,8 @@ import logging
 from typing import Any
 from urllib.parse import urlencode
 
-from kiro_crew.mcp_core import _get, _resolve_session_key, require_strict_session_key
+from kiro_crew.mcp_core_parts.gateway import _get
+from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.validation import MCP_DEBUG_SCHEMAS, validate_tool_args
@@ -174,7 +175,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "of budget, so the path was refused WITHOUT being judged — "
                 "transient, retry the identical call), 'denied_rule' (a deny rule, "
                 "carrying its refusal-diagnostic id), 'governance' (a profile "
-                "ceiling) and 'tool_policy_timeout'. Filters: 'session' ('self' for "
+                "ceiling), 'tool_policy_timeout' and 'batch_guard' (the batch write "
+                "guard declined the call for its parallel batch: no policy refusal, "
+                "send it again on its own). Filters: 'session' ('self' for "
                 "your own session and the sessions you spawned), 'since' and "
                 "'last'. Read from the security event log, which is the gateway's "
                 "own record — so this answers for calls your session never saw. "

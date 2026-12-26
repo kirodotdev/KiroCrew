@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import type { UpdateState } from './useUpdateSubscription'
+import { useAppRelaunch } from './useAppRelaunch'
 
 /**
  * The desktop "Install update & restart" action, shared by every surface that
@@ -35,18 +36,39 @@ export function useInstallDispatch(update: UpdateState | null | undefined) {
   const installMutation = useMutation({ mutationFn: () => window.updateAPI!.install() })
   const [installFor, setInstallFor] = useState<string | undefined>(undefined)
   // Restart now: a plain quit and relaunch. Absent on a shell that predates it.
-  const relaunchMutation = useMutation({
-    mutationFn: async () => {
-      const relaunch = window.updateAPI?.relaunch
-      if (typeof relaunch !== 'function') throw new Error('relaunch is unavailable')
-      const result = await relaunch()
-      if (result && result.ok === false) throw new Error(result.error || 'relaunch refused')
-      return result
-    },
-  })
+  const relaunchMutation = useAppRelaunch()
   const state = update?.state
   const stateVersion = update?.version
   const armed = state === 'downloaded' && update?.armed === true
+  // The shell refuses a relaunch from a window it does not count as the local
+  // dashboard, so ask it before offering Restart now. Asked when the update
+  // arms, the only time the action shows, and again whenever the window comes
+  // back into view: the shell's port-owner probe can change its answer with
+  // nothing happening to the page, and one flaky `false` must not hide the
+  // action for the rest of the session. An older shell without the question
+  // keeps offering it whenever `relaunch` exists.
+  const hasRelaunchCheck = typeof window !== 'undefined' && typeof window.updateAPI?.canRelaunch === 'function'
+  const [relaunchAccepted, setRelaunchAccepted] = useState(false)
+  useEffect(() => {
+    if (!armed || !hasRelaunchCheck) return
+    let live = true
+    let latest = 0
+    const ask = () => {
+      // Only the newest answer counts, so a slow probe cannot overwrite a fresher one.
+      const asked = ++latest
+      const settle = (ok: boolean) => { if (live && asked === latest) setRelaunchAccepted(ok) }
+      window.updateAPI!.canRelaunch!().then(ok => settle(ok === true), () => settle(false))
+    }
+    const askWhenVisible = () => { if (document.visibilityState === 'visible') ask() }
+    ask()
+    window.addEventListener('focus', ask)
+    document.addEventListener('visibilitychange', askWhenVisible)
+    return () => {
+      live = false
+      window.removeEventListener('focus', ask)
+      document.removeEventListener('visibilitychange', askWhenVisible)
+    }
+  }, [armed, hasRelaunchCheck])
   useEffect(() => {
     if (!installMutation.isSuccess && !installMutation.isError) return
     const dispatchStillLive = state === 'installing'
@@ -72,8 +94,9 @@ export function useInstallDispatch(update: UpdateState | null | undefined) {
      * bridge advertises `armsOnQuit`.
      */
     canArmOnQuit: typeof window !== 'undefined' && window.updateAPI?.armsOnQuit === true,
-    /** Restart now is offered only when the shell exposes `relaunch`. */
-    canRestartNow: typeof window !== 'undefined' && typeof window.updateAPI?.relaunch === 'function',
+    /** Restart now is offered only when the shell exposes `relaunch` and would accept it here. */
+    canRestartNow: typeof window !== 'undefined' && typeof window.updateAPI?.relaunch === 'function'
+      && (!hasRelaunchCheck || relaunchAccepted),
     restartNow: () => relaunchMutation.mutate(),
     restartNowPending: relaunchMutation.isPending || relaunchMutation.isSuccess,
     restartNowFailed: relaunchMutation.isError,

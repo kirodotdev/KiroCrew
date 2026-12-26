@@ -1,12 +1,17 @@
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
+import { OwnerOnlyNotice } from './OwnerOnly'
 import { Check, ChevronDown, ChevronRight, Cloud, TriangleAlert } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api, type ProjectAwsProfile } from '../api/client'
 import { ApiError } from '../api/apiError'
-import { isDeadlineError, retryThroughRestart } from '../api/queryClient'
+import { isDeadlineError, refetchWhileFailed, retryThroughRestart } from '../api/queryClient'
 import { i18nT } from '../i18n/t'
+import { uiLocation } from '../uiLocations/uiLocation'
+import { queryReadFailed } from '../utils/queryReadFailed'
 import ErrorNotice from './ErrorNotice'
+import TruncatedText from './TruncatedText'
 
 /** The AWS profile-name charset the server enforces (`AWS_PROFILE_NAME_RE`). A UX hint only:
  *  the PUT re-validates and refuses anything else. */
@@ -25,21 +30,33 @@ function useProjectAwsProfile(project: string) {
     // A failure is a standing notice, so a gateway restart or a dropped link is
     // ridden out first (see `retryThroughRestart`).
     retry: retryThroughRestart,
+    // Re-read while failed, so a read that failed during a restart recovers on its own.
+    refetchInterval: refetchWhileFailed,
     enabled: !!project,
   })
-  const refused = query.error instanceof ApiError && query.error.status === 403
-  return { ...query, refused }
+  // A re-read with nothing cached clears `error` while it runs, so the failure
+  // would blink out of the pill and the picker for each re-read. Hold the last
+  // error for that span, for this project only: the pill stays mounted when the
+  // chat's project changes, which `useHeldReadError` would not tell apart.
+  const [held, setHeld] = useState<{ project: string; error: Error } | null>(null)
+  if (query.error && query.error !== held?.error) setHeld({ project, error: query.error })
+  const error = query.error ?? (queryReadFailed(query) && held?.project === project ? held.error : null)
+  const refused = error instanceof ApiError && error.status === 403
+  return { ...query, error, refused }
 }
 
 /** The headline for a failed read. A timeout, a dropped connection or a proxy's
  *  502/503/504 means the gateway did not answer, which says nothing about the project's
  *  AWS profile; saying "could not read the profile" sends the user to fix credentials
  *  that are fine. A 500 is the handler itself failing to read, so it keeps that text. */
-function readFailureText(error: Error): string {
-  const unreachable = isDeadlineError(error)
+function isUnreachable(error: Error): boolean {
+  return isDeadlineError(error)
     || error instanceof TypeError
     || (error instanceof ApiError && [502, 503, 504].includes(error.status))
-  return i18nT(unreachable
+}
+
+function readFailureText(error: Error): string {
+  return i18nT(isUnreachable(error)
     ? 'components.projectAwsProfile.read_unreachable'
     : 'components.projectAwsProfile.read_failed')
 }
@@ -64,8 +81,11 @@ function statusTitle(data: ProjectAwsProfile, profile: string): string {
  * (`ProjectAwsProfileSection`). Renders nothing for an unbound project or a refused read.
  */
 export default function ProjectAwsProfileStatus({ project, shelfCompact }: { project: string; shelfCompact?: boolean }) {
-  const { data, error, refused } = useProjectAwsProfile(project)
-  if (error && !refused) {
+  const { data, error, errorUpdateCount, refused } = useProjectAwsProfile(project)
+  // Keep cached data when the gateway does not answer. Without cached data, keep
+  // the first settled failure quiet through one 30s re-read; a second unanswered
+  // read shows the failure so a lasting outage cannot look like an unbound project.
+  if (error && !refused && (!isUnreachable(error) || (!data && errorUpdateCount >= 2))) {
     // A failed read must not look like an unbound project. Compact on purpose: the pill
     // has no room for a sentence, so the reason rides the tooltip.
     // No hand-off: this segment renders inside the chat composer (ChatInput), whose unsent
@@ -116,6 +136,7 @@ export default function ProjectAwsProfileStatus({ project, shelfCompact }: { pro
 export function ProjectAwsProfileSection({ project, errorHandoff = false, onHandoff }: { project: string; errorHandoff?: boolean; onHandoff?: () => void }) {
   const queryClient = useQueryClient()
   const { data, error, refused } = useProjectAwsProfile(project)
+  const held = useOwnerOnlyAction('saved_credentials.write')
   const [expanded, setExpanded] = useState(false)
   const [custom, setCustom] = useState('')
   // Whether the save in flight (or last failed) came from the typed-name field, so a
@@ -183,7 +204,7 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
         type="button"
         role="radio"
         aria-checked={checked}
-        disabled={disabled || save.isPending}
+        disabled={held || disabled || save.isPending}
         onClick={() => pick(name)}
         className={`w-full flex items-center gap-2 px-2 py-1 rounded-md text-left bg-transparent border-none cursor-pointer hover:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-50 ${checked ? 'text-accent' : 'text-text'}`}
       >
@@ -196,6 +217,7 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
   return (
     <div className="px-3 py-1.5 border-t border-border flex flex-col gap-1 text-[12px] max-h-[55%] overflow-y-auto shrink-0" data-testid="pp-aws-profile">
       <button
+        {...uiLocation('composer.project-aws-profile')}
         type="button"
         aria-expanded={expanded}
         aria-controls={listId}
@@ -214,6 +236,7 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
       </button>
       {expanded && (
         <div id={listId} className="flex flex-col gap-1 pl-4">
+          {held && <OwnerOnlyNotice />}
           {/* At the moment of choice, above the choices: what a pick does and does not do. */}
           <div className="text-[11px] leading-snug text-text">{i18nT('components.projectAwsProfile.applies_next')}</div>
           {inherited && (
@@ -221,7 +244,7 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
               {i18nT('components.projectAwsProfile.inherited_note', { dir: data.boundDir })}
             </div>
           )}
-          <div className="text-[11px] font-mono text-muted truncate" title={data.path}>{data.path}</div>
+          <TruncatedText full={data.path} className="block text-[11px] font-mono text-muted" />
           {warn && (
             <div className="flex gap-1.5 items-start text-[11px] leading-snug text-warn">
               <TriangleAlert size={12} className="shrink-0 mt-px" aria-hidden="true" />
@@ -244,12 +267,13 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
               aria-label={i18nT('components.projectAwsProfile.other_profile')}
               placeholder={i18nT('components.projectAwsProfile.other_profile')}
               maxLength={128}
+              disabled={held}
               spellCheck={false}
               className="flex-1 min-w-0 px-1.5 py-1 font-mono rounded bg-bg border border-border text-text"
             />
             <button
               type="submit"
-              disabled={!customValid || save.isPending}
+              disabled={held || !customValid || save.isPending}
               className="px-2 py-1 text-[11px] bg-accent/20 text-accent rounded hover:bg-accent/30 disabled:opacity-40 disabled:cursor-not-allowed border-none cursor-pointer"
             >
               {i18nT('components.projectAwsProfile.bind')}

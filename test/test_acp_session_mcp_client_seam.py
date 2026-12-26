@@ -33,11 +33,28 @@ from acp_session_mcp_helpers import (
 
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp import session_mcp
-from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.client import AcpClient, ClaudeAcpClient
+from kiro_crew.acp.raw_sdk_tasks import RAW_SDK_MESSAGE_FILTER
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
 from kiro_crew.providers.mirrors import claude_code as claude_mirror
 from kiro_crew.providers.mirrors import registry as mirrors_registry
 from kiro_crew.providers.mirrors.claude_code import ClaudeCodeMirror
+from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
+
+#: What a claude session asks for beside its options (``acp.raw_sdk_tasks``).
+_RAW_SDK_FILTER = list(RAW_SDK_MESSAGE_FILTER)
+#: The ask rules every Crew seed carries for Claude Code's own scheduler tools.
+_SCHEDULER_ASKS = ("CronCreate", "CronDelete", "ScheduleWakeup")
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_ASKS, *_GATE_ASKS]
+#: The options of an ordinary claude session envelope: the scheduler ask rules alone.
+_SCHEDULER_ONLY_OPTIONS = {
+    "settingsDelivery": "argv",
+    "settings": {"permissions": {"ask": list(_CREW_ASKS)}, "idleCompaction": False},
+}
 
 
 class TestClientSeam:
@@ -46,8 +63,10 @@ class TestClientSeam:
 
         Without a Crew-authored ``settings.local.json`` the array is withheld, so a test
         skipping the seed would hit the withhold path (see ``_resolve_session_mcp_servers``).
+        Built as the class that seeds that file, whatever backend *kw* names, so a test
+        can widen the capability set for a backend that is not claude.
         """
-        client = AcpClient(work_dir=tmp_path, **kw)
+        client = ClaudeAcpClient(work_dir=tmp_path, **kw)
         client._write_claude_local_settings()
         assert client._claude_settings_authored is True
         return client
@@ -414,7 +433,7 @@ class TestClientSeam:
         ask = client._claude_session_meta()["claudeCode"]["options"]["settings"]["permissions"][
             "ask"
         ]
-        assert ask == ["Bash(git push:*)", "mcp__foo__write"]
+        assert ask == [*_CREW_ASKS, "Bash(git push:*)", "mcp__foo__write"]
 
     @pytest.mark.asyncio
     async def test_an_ask_rule_gained_before_the_first_prompt_stops_the_session(
@@ -436,6 +455,36 @@ class TestClientSeam:
         with pytest.raises(client_mod.AcpError, match="gained deny or ask rules"):
             await client._initialize_session()
         assert killed == [True]
+
+    @pytest.mark.asyncio
+    async def test_a_gained_rule_stops_the_session_through_its_driver_hook(
+        self, tmp_path, agents_dir, monkeypatch
+    ):
+        """The re-read stops the session through ``_claude_stop_session`` only.
+
+        A driver serving several sessions on one process overrides that hook to
+        close this one session; a re-read that killed the process itself would
+        stop every session on it.
+        """
+        client = self._excluded_client(tmp_path, agents_dir, {"permissions": {}})
+        client._write_claude_local_settings()
+        client._claude_session_meta()
+        (tmp_path / ".claude" / "settings.json").write_text(
+            json.dumps({"permissions": {"ask": ["Bash(git push:*)"]}}), encoding="utf-8"
+        )
+        stopped: list[bool] = []
+
+        async def _stop() -> None:
+            stopped.append(True)
+
+        async def _no_kill(*_a, **_kw):
+            raise AssertionError("the re-read killed the process directly")
+
+        monkeypatch.setattr(client, "_claude_stop_session", _stop)
+        monkeypatch.setattr(client, "_kill_process", _no_kill)
+        with pytest.raises(client_mod.AcpError, match="gained deny or ask rules"):
+            await client._verify_claude_project_denies_unchanged()
+        assert stopped == [True]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("version", ["0.84.0", "0.83.0", None])
@@ -510,7 +559,12 @@ class TestClientSeam:
         assert client._claude_local_settings_excluded is False
         assert client._claude_inline_settings is None
         assert "foo" in _by_name(client._session_mcp_servers())
-        assert client._claude_session_meta() == {"claudeCode": {"options": {}}}
+        assert client._claude_session_meta() == {
+            "claudeCode": {
+                "options": _SCHEDULER_ONLY_OPTIONS,
+                "emitRawSDKMessages": _RAW_SDK_FILTER,
+            }
+        }
 
     def test_the_envelope_follows_the_array_it_shipped_with(self, tmp_path, agents_dir):
         """An array projected under the exclusion carries it even once the flag clears."""
@@ -547,11 +601,8 @@ class TestClientSeam:
         from kiro_crew import model_registry
 
         substitute = "global.anthropic.claude-sonnet-4-6[1m]"
-        monkeypatch.setattr(
-            model_registry,
-            "_ADVERTISED_MODELS",
-            {"claude_code": ["global.anthropic.claude-opus-5[1m]", substitute]},
-        )
+        # The pin is not advertised, so the retry adopts the substitute.
+        monkeypatch.setattr(model_registry, "_ADVERTISED_MODELS", {"claude_code": [substitute]})
         _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
         client = AcpClient(
             work_dir=tmp_path,
@@ -591,7 +642,12 @@ class TestClientSeam:
         await client._new_session_following_substitution()
 
         assert len(sent) == 2
-        assert sent[0]["_meta"] == {"claudeCode": {"options": {}}}
+        assert sent[0]["_meta"] == {
+            "claudeCode": {
+                "options": _SCHEDULER_ONLY_OPTIONS,
+                "emitRawSDKMessages": _RAW_SDK_FILTER,
+            }
+        }
         retry = sent[1]
         assert "foo" in _by_name(retry["mcpServers"])
         options = retry["_meta"]["claudeCode"]["options"]
@@ -608,7 +664,12 @@ class TestClientSeam:
         client = self._seeded(tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
         params = await self._session_new_params(client, tmp_path, monkeypatch)
         assert "foo" in _by_name(params["mcpServers"])
-        assert params["_meta"] == {"claudeCode": {"options": {}}}
+        assert params["_meta"] == {
+            "claudeCode": {
+                "options": _SCHEDULER_ONLY_OPTIONS,
+                "emitRawSDKMessages": _RAW_SDK_FILTER,
+            }
+        }
 
     _pin_harness = staticmethod(_pin_harness)
     _recorded_results = staticmethod(_recorded_results)
@@ -670,16 +731,16 @@ class TestClientSeam:
         assert killed == []
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("mode", ["default", "plan", "acceptEdits", "dontAsk"])
+    @pytest.mark.parametrize("mode", ["default", "plan", "acceptEdits"])
     async def test_a_mode_that_still_asks_about_crew_tools_is_kept(
         self, tmp_path, agents_dir, monkeypatch, mode
     ):
         """An operator's stricter or narrower mode is never widened to ``default``.
 
         ``plan`` is read-only and ``acceptEdits`` approves only file edits; each
-        still asks the host about an MCP call. ``dontAsk`` refuses what is not
-        pre-approved, so it runs nothing ``default`` would not. Each is left
-        exactly as the session started it.
+        still asks the host about an MCP call. Each is left exactly as the session
+        started it. ``dontAsk`` would refuse the shell and edit asks every such
+        session carries, so it is moved (``test_claude_gate_ask_rules.py``).
         """
         client = self._excluded_client(tmp_path, agents_dir, {"permissions": {}})
         sent, killed = self._pin_harness(client, monkeypatch)
@@ -786,7 +847,12 @@ class TestClientSeam:
         client._write_claude_local_settings()
         assert client._claude_local_settings_excluded is False
         assert client._session_mcp_servers() == []
-        assert client._claude_session_meta() == {"claudeCode": {"options": {}}}
+        assert client._claude_session_meta() == {
+            "claudeCode": {
+                "options": _SCHEDULER_ONLY_OPTIONS,
+                "emitRawSDKMessages": _RAW_SDK_FILTER,
+            }
+        }
 
     @pytest.mark.parametrize("version", ["0.84.0", "0.85.2-preview.3", "1.0.0"])
     def test_an_installed_adapter_at_or_above_the_floor_keeps_the_tools(
@@ -849,7 +915,7 @@ class TestClientSeam:
             claude_mod, "_resolve_claude_acp_bin", lambda: (["/opt/bin/claude-agent-acp"], "")
         )
         monkeypatch.setattr(claude_mod, "_claude_adapter_installed_version", _version)
-        monkeypatch.setattr(AcpClient, "_write_claude_local_settings", _write)
+        monkeypatch.setattr(ClaudeAcpClient, "_write_claude_local_settings", _write)
         monkeypatch.setattr(AcpClient, "_resolve_session_mcp_servers", _resolve)
         try:
             asyncio.run(
@@ -869,6 +935,33 @@ class TestClientSeam:
 
         assert steps == [("read", ""), ("seed", "0.84.0"), ("warm", "")]
         assert client._session_mcp_cache == []
+        assert client._claude_adapter_argv == ("/opt/bin/claude-agent-acp",)
+
+    def test_a_wrapper_is_judged_on_the_version_its_last_handshake_reported(
+        self, tmp_path, monkeypatch
+    ):
+        """A wrapper script has no package.json beside it, so the version the same
+        argv reported at its latest handshake stands in; a manifest still wins."""
+        from kiro_crew.acp.harness import claude as claude_mod
+
+        monkeypatch.setattr(claude_mod, "_claude_adapter_handshake_versions", {})
+        wrapper = tmp_path / "bin" / "claude-agent-acp"
+        wrapper.parent.mkdir()
+        wrapper.write_text('#!/bin/sh\nexec node /elsewhere/dist/index.js "$@"\n', encoding="utf-8")
+        argv = [str(wrapper)]
+        assert client_mod._claude_adapter_known_version(argv) == ""
+
+        claude_mod._claude_adapter_handshake_versions[tuple(argv)] = "0.87.0"
+        assert client_mod._claude_adapter_known_version(argv) == "0.87.0"
+        assert client_mod._claude_adapter_known_version([str(tmp_path / "other")]) == ""
+
+        pkg = wrapper.parent / "node_modules" / "@agentclientprotocol" / "claude-agent-acp"
+        pkg.mkdir(parents=True)
+        (pkg / "package.json").write_text(
+            json.dumps({"name": client_mod.CLAUDE_ACP_NPM_PKG, "version": "0.88.0"}),
+            encoding="utf-8",
+        )
+        assert client_mod._claude_adapter_known_version(argv) == "0.88.0"
 
     def test_the_installed_version_is_read_from_the_adapters_own_manifest(self, tmp_path):
         pkg = tmp_path / "node_modules" / "@agentclientprotocol" / "claude-agent-acp"
@@ -1044,13 +1137,14 @@ class TestClientSeam:
             json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}), encoding="utf-8"
         )
         monkeypatch.setenv("HOME", str(home))
+        # Windows resolves the home from USERPROFILE, so name the user tier directly.
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
         _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
         work = tmp_path / "work"
         work.mkdir()
         client = self._seeded(work, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
-        assert "permissions" not in json.loads(
-            (work / ".claude" / "settings.local.json").read_text()
-        )
+        seed = json.loads((work / ".claude" / "settings.local.json").read_text())
+        assert "defaultMode" not in seed["permissions"]
         if path == "load":
             client._resume_session_id = "s-old"
         sent, killed = self._adapter_transport(
@@ -1107,7 +1201,9 @@ class TestClientSeam:
         import inspect
 
         source = inspect.getsource(client_mod.AcpClient._initialize_session)
-        assert source.count("await self._pin_claude_starting_mode(") == 2
+        assert source.count("await self._pin_starting_mode(") == 2
+        hook = inspect.getsource(client_mod.ClaudeAcpClient._pin_starting_mode)
+        assert "await self._pin_claude_starting_mode(resp)" in hook
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("path", ["new", "load"])
@@ -1221,6 +1317,72 @@ class TestClientSeam:
         assert options.get("strictMcpConfig", False) is worker
         assert killed == []
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["new", "load"])
+    @pytest.mark.parametrize(
+        ("key", "strict"),
+        [("subagent:abc123", True), ("dashboard_chat-1", False), ("cron:nightly", False)],
+        ids=["subagent", "chat", "cron"],
+    )
+    async def test_a_spawned_subagent_mounts_only_the_wire_array(
+        self, tmp_path, agents_dir, monkeypatch, path, key, strict
+    ):
+        """A ``spawn_run`` sub-agent keeps the user's, the project's and plugins' servers out.
+
+        Its spec's ``tools`` allowlist filters the wire array, so a server the
+        spec does not grant must not arrive through the harness's own config.
+        """
+        _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
+        client = self._seeded(
+            tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE, session_key=key
+        )
+        if path == "load":
+            client._resume_session_id = "s-old"
+        sent, killed = self._adapter_transport(client, monkeypatch, started_mode="default")
+
+        await client._initialize_session()
+
+        params = dict(sent)["session/load" if path == "load" else "session/new"]
+        assert "foo" in _by_name(params["mcpServers"])
+        options = params["_meta"]["claudeCode"]["options"]
+        assert options.get("strictMcpConfig", False) is strict
+        assert killed == []
+
+    @pytest.mark.parametrize("key, bypassed", [("subagent:c1", True), ("dashboard:c1", False)])
+    def test_a_kept_sub_agent_run_on_claude_never_takes_a_pooled_session(self, key, bypassed):
+        """A pooled claude child sent its session/new with no session key, so it runs
+        without ``strictMcpConfig``; a kept sub-agent run cold-starts instead."""
+        from test_kas_parent_limits import _pool_decision
+
+        decisions = asyncio.run(_pool_decision(key, "kirocrew", ACP_BACKEND_CLAUDE))
+        assert ("bypass_subagent_mcp" in decisions) is bypassed, decisions
+
+    @pytest.mark.parametrize(
+        ("agent", "strict"),
+        [
+            (MATE_CONDUCTOR_AGENT, True),
+            *((conductor, True) for conductor in sorted(INSTALLER_MERGED_TEMPLATES)),
+            ("kirocrew-team-lead", False),
+            ("kirocrew", False),
+        ],
+    )
+    @pytest.mark.parametrize("session_key", ["dashboard_chat-bot-1", None], ids=["chat", "pooled"])
+    def test_a_bots_own_chat_and_a_conductor_keep_the_harness_own_servers_out(
+        self, tmp_path, agent, strict, session_key
+    ):
+        """A Bot's own chat and a conductor run only Crew's servers, which the wire array
+        carries, so the user's own, the project's and plugins' servers stay out, also on a
+        warm-pool child, which starts with no session key. Another chat keeps the
+        adapter's default."""
+        client = ClaudeAcpClient(
+            work_dir=tmp_path,
+            agent=agent,
+            acp_backend=ACP_BACKEND_CLAUDE,
+            session_key=session_key,
+        )
+        options = client._claude_session_meta()["claudeCode"]["options"]
+        assert options.get("strictMcpConfig", False) is strict
+
     def test_a_side_read_only_session_keeps_the_exclusions_restrictions(self, tmp_path, agents_dir):
         """On the exclusion path the side shape is added to, never swapped for,
         the inline settings: the project's deny rules still ride along and only
@@ -1245,7 +1407,13 @@ class TestClientSeam:
         assert options["settingSources"] == ["user"]
         permissions = options["settings"]["permissions"]
         assert "Read(./secrets/**)" in permissions["deny"]
-        assert permissions["ask"] == ["WebFetch", "Read", "Grep", "Glob", "WebSearch"]
+        assert permissions["ask"] == [
+            *_CREW_ASKS,
+            "Read",
+            "Grep",
+            "Glob",
+            "WebSearch",
+        ]
         assert options["tools"] == ["Read", "Grep", "Glob", "WebFetch", "WebSearch"]
 
     @pytest.mark.parametrize(("side_read_only", "builtin"), [(True, "fs_read"), (False, "")])
@@ -1313,6 +1481,25 @@ class TestClientSeam:
             await client._initialize_session()
         assert killed == [True]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("version", ["0.87.0", None])
+    async def test_the_handshake_records_the_version_its_adapter_argv_reported(
+        self, tmp_path, agents_dir, monkeypatch, version
+    ):
+        """The next pre-spawn check reads it for that argv, and a handshake that
+        reports no version replaces an earlier answer rather than keeping it."""
+        from kiro_crew.acp.harness import claude as claude_mod
+
+        argv = ("/opt/bin/claude-agent-acp",)
+        monkeypatch.setattr(claude_mod, "_claude_adapter_handshake_versions", {argv: "0.85.0"})
+        client = self._seeded(tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
+        client._claude_adapter_argv = argv
+        self._adapter_transport(client, monkeypatch, started_mode=None, version=version)
+
+        await client._initialize_session()
+
+        assert claude_mod._claude_adapter_handshake_versions == {argv: version or ""}
+
     @staticmethod
     def _claude_reads_natively(path, *, deny, allow):
         """Whether Claude Code runs a Read of *path* without asking the host.
@@ -1362,7 +1549,8 @@ class TestClientSeam:
         monkeypatch.setenv("USERPROFILE", str(home))
         work = tmp_path / "work"
         work.mkdir()
-        monkeypatch.setattr(harness_claude, "_claude_acp_argv_cache", (["/x/claude-agent-acp"], ""))
+        # A file that exists: a cached path that is gone is resolved again.
+        monkeypatch.setattr(harness_claude, "_claude_acp_argv_cache", ([__file__], ""))
         monkeypatch.setattr(
             harness_claude, "_claude_adapter_installed_version", lambda _argv: "0.84.0"
         )
@@ -1399,7 +1587,7 @@ class TestClientSeam:
         def _unresolvable():
             raise RuntimeError("roots could not be canonicalised")
 
-        monkeypatch.setattr(client_mod, "sandbox_credential_targets", _unresolvable)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", _unresolvable)
         side = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE, side_read_only=True)
         with pytest.raises(client_mod.AcpError, match="could not be built"):
             await side._prepare_claude_side_read_denies()
@@ -1409,7 +1597,12 @@ class TestClientSeam:
         main = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
         await main._prepare_claude_side_read_denies()
         assert main._claude_side_read_denies == ()
-        assert main._claude_session_meta() == {"claudeCode": {"options": {}}}
+        assert main._claude_session_meta() == {
+            "claudeCode": {
+                "options": _SCHEDULER_ONLY_OPTIONS,
+                "emitRawSDKMessages": _RAW_SDK_FILTER,
+            }
+        }
 
     @pytest.mark.parametrize(
         ("target", "windows", "pattern"),
@@ -1432,10 +1625,12 @@ class TestClientSeam:
     )
     def test_side_chat_asks_the_installed_adapters_version(self, monkeypatch, version, expected):
         """Side Chat grants tools on claude only from an adapter at the floor."""
+        from kiro_crew.acp.harness import claude as claude_mod
         from kiro_crew.agent_sdk.drivers.acp import claude_adapter_honours_session_options
 
-        monkeypatch.setattr(client_mod, "_claude_acp_argv_cache", (["/x/claude-agent-acp"], ""))
+        monkeypatch.setattr(client_mod, "_claude_acp_argv_cache", ([__file__], ""))
         monkeypatch.setattr(client_mod, "_claude_adapter_installed_version", lambda argv: version)
+        monkeypatch.setattr(claude_mod, "_claude_adapter_handshake_versions", {})
         assert claude_adapter_honours_session_options() is expected
 
     def test_side_chat_sees_no_adapter_as_unverified(self, monkeypatch):
@@ -1443,6 +1638,23 @@ class TestClientSeam:
 
         monkeypatch.setattr(client_mod, "_claude_acp_argv_cache", (None, "PATH"))
         assert claude_adapter_honours_session_options() is False
+
+    def test_side_chat_on_a_wrapper_reads_the_version_its_last_handshake_reported(
+        self, monkeypatch
+    ):
+        """No package.json beside a wrapper script: Side Chat grants tools once the
+        same argv has reported a version at the floor at a handshake."""
+        from kiro_crew.acp.harness import claude as claude_mod
+        from kiro_crew.agent_sdk.drivers.acp import claude_adapter_honours_session_options
+
+        argv = [__file__]
+        monkeypatch.setattr(client_mod, "_claude_acp_argv_cache", (argv, ""))
+        monkeypatch.setattr(client_mod, "_claude_adapter_installed_version", lambda argv: "")
+        monkeypatch.setattr(claude_mod, "_claude_adapter_handshake_versions", {})
+        assert claude_adapter_honours_session_options() is False
+
+        claude_mod._claude_adapter_handshake_versions[tuple(argv)] = "0.87.0"
+        assert claude_adapter_honours_session_options() is True
 
     @pytest.mark.parametrize(
         "raw",
@@ -1477,7 +1689,12 @@ class TestClientSeam:
         )
         client._write_claude_local_settings()
         assert client._session_mcp_servers() == []
-        assert client._claude_session_meta() == {"claudeCode": {"options": {}}}
+        assert client._claude_session_meta() == {
+            "claudeCode": {
+                "options": _SCHEDULER_ONLY_OPTIONS,
+                "emitRawSDKMessages": _RAW_SDK_FILTER,
+            }
+        }
 
     def test_a_symlinked_project_file_still_withholds_the_array(self, tmp_path, agents_dir):
         _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
@@ -1489,7 +1706,12 @@ class TestClientSeam:
         client = AcpClient(work_dir=tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
         client._write_claude_local_settings()
         assert client._session_mcp_servers() == []
-        assert client._claude_session_meta() == {"claudeCode": {"options": {}}}
+        assert client._claude_session_meta() == {
+            "claudeCode": {
+                "options": _SCHEDULER_ONLY_OPTIONS,
+                "emitRawSDKMessages": _RAW_SDK_FILTER,
+            }
+        }
 
     def test_the_cached_array_is_not_aliased_to_callers(self, tmp_path, agents_dir):
         # The two call sites splat this list into their params; handing out the

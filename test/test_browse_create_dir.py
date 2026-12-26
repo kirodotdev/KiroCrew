@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -88,22 +89,160 @@ async def test_an_existing_name_is_a_conflict_and_left_alone(tmp_path, mock_sel)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "name",
+    ("name", "windows"),
     [
-        "",
-        ".",
-        "..",
-        "a/b",
-        "a\\b",
-        "nul\x00byte",
-        3,
-        "x" * 300,
+        ("", False),
+        (".", False),
+        ("..", False),
+        ("a/b", False),
+        ("a\\b", False),
+        ("nul\x00byte", False),
+        (3, False),
+        ("x" * 300, False),
+        # Windows drops trailing dots and spaces, so a name of only those is empty there.
+        ("...", True),
+        (" ", True),
+        (". .", True),
     ],
 )
-async def test_a_name_that_is_not_one_folder_name_is_refused(tmp_path, mock_sel, name):
+async def test_a_name_that_is_not_one_folder_name_is_refused(
+    request, tmp_path, mock_sel, name, windows
+):
+    if windows:
+        request.getfixturevalue("as_windows")
     status, data = await _post({"parent": str(tmp_path), "name": name})
     assert (status, data["code"]) == (400, "invalid_name")
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX keeps a trailing dot or space")
+@pytest.mark.parametrize("name", [" a", "a.b", ".hidden", "a.", "a..", "a ", "...", "café."])
+async def test_a_name_is_created_exactly_as_sent_on_posix(tmp_path, mock_sel, name):
+    status, data = await _post({"parent": str(tmp_path), "name": name})
+    assert status == 201
+    assert [p.name for p in tmp_path.iterdir()] == [name]
+    assert data == {"path": os.path.join(os.path.realpath(tmp_path), name)}
+
+
+@pytest.fixture()
+def as_windows(monkeypatch):
+    """Take the Windows naming branch on any host; the create itself stays the host's.
+
+    A Windows host already takes it, and keeps the real module for its pinned create.
+    """
+    if not platform_compat.IS_WINDOWS:
+        monkeypatch.setattr(files_mod, "platform_compat", SimpleNamespace(IS_WINDOWS=True))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["a.", "a ", "a. ", "a..", "a . "])
+async def test_windows_drops_a_trailing_dot_or_space_and_answers_the_real_path(
+    tmp_path, mock_sel, as_windows, name
+):
+    # Windows itself drops that ending, so the folder made is "a"; the answered
+    # path must be that folder, so the picker opens what exists.
+    status, data = await _post({"parent": str(tmp_path), "name": name})
+    assert status == 201
+    assert [p.name for p in tmp_path.iterdir()] == ["a"]
+    assert data == {"path": os.path.join(os.path.realpath(tmp_path), "a")}
+    assert os.path.isdir(data["path"])
+
+
+@pytest.mark.asyncio
+async def test_windows_a_trailing_dot_onto_an_existing_folder_is_a_conflict(
+    tmp_path, mock_sel, as_windows
+):
+    (tmp_path / "taken").mkdir()
+    status, data = await _post({"parent": str(tmp_path), "name": "taken."})
+    assert (status, data["code"]) == (409, "already_exists")
+    assert [p.name for p in tmp_path.iterdir()] == ["taken"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["a.b", ".hidden", " a"])
+async def test_windows_keeps_a_name_without_a_trailing_dot_or_space(
+    tmp_path, mock_sel, as_windows, name
+):
+    status, data = await _post({"parent": str(tmp_path), "name": name})
+    assert status == 201
+    assert data == {"path": os.path.join(os.path.realpath(tmp_path), name)}
+
+
+@pytest.fixture()
+def windows_create(tmp_path, monkeypatch):
+    """Take the Windows pinned create on any host, where ``mkdir`` of ``NUL`` makes nothing.
+
+    A Windows host keeps its real pin; elsewhere a plain descriptor stands in for it.
+    """
+    if not platform_compat.IS_WINDOWS:
+        monkeypatch.setattr(
+            files_mod,
+            "platform_compat",
+            SimpleNamespace(
+                IS_WINDOWS=True, pin_directory=lambda base, links_only: os.open(base, os.O_RDONLY)
+            ),
+        )
+        monkeypatch.setattr(
+            files_mod,
+            "pinned_fs",
+            SimpleNamespace(
+                supports_pinned_walk=lambda: False,
+                fd_real_path=lambda fd: os.path.realpath(tmp_path),
+                PinnedPathRefusal=files_mod.pinned_fs.PinnedPathRefusal,
+            ),
+        )
+    real_mkdir = os.mkdir
+
+    def device_mkdir(path, *args, **kwargs):
+        if os.path.basename(path) == "NUL":
+            return None
+        return real_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(files_mod.os, "mkdir", device_mkdir)
+
+
+@pytest.mark.asyncio
+async def test_windows_a_device_name_that_makes_no_folder_is_refused(
+    tmp_path, mock_sel, windows_create
+):
+    status, data = await _post({"parent": str(tmp_path), "name": "NUL"})
+    assert (status, data["code"]) == (400, "invalid_name")
+    assert list(tmp_path.iterdir()) == []
+
+
+_RESERVED_NAME_VARIES = pytest.mark.skipif(
+    sys.platform == "win32", reason="whether a reserved name makes a folder varies by Windows build"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("CON", marks=_RESERVED_NAME_VARIES),
+        pytest.param("NUL.txt", marks=_RESERVED_NAME_VARIES),
+        "new-project",
+    ],
+)
+async def test_windows_a_name_that_makes_a_folder_is_created(
+    tmp_path, mock_sel, windows_create, name
+):
+    status, data = await _post({"parent": str(tmp_path), "name": name})
+    assert status == 201
+    assert data == {"path": os.path.join(os.path.realpath(tmp_path), name)}
+    assert (tmp_path / name).is_dir()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hold a name ending in a space")
+async def test_the_parent_is_used_as_sent_not_trimmed(tmp_path, mock_sel):
+    spaced = tmp_path / "proj "
+    spaced.mkdir()
+    status, _ = await _post({"parent": str(spaced), "name": "x"})
+    assert status == 201
+    assert (spaced / "x").is_dir()
+    assert not (tmp_path / "proj").exists()
 
 
 @pytest.mark.asyncio

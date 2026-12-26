@@ -22,6 +22,7 @@ from redaction_structured_cases import github_classic
 from source_corpus import parsed_candidates
 
 from conftest import MockSlackClient
+from kiro_crew.security.redaction import CREDENTIAL_REDACTION_TAGS
 from kiro_crew.slack import sessions_view
 from kiro_crew.slack.handler import _handle_sessions_command, _is_sessions_keyword
 from kiro_crew.slack.sessions_view import (
@@ -623,7 +624,7 @@ class TestSessionsIncludeEndedArgument:
 
         slack = MockSlackClient()
         with patch("kiro_crew.slack.handler._collect_recent_sessions_off_loop", _fake):
-            await _handle_sessions_command(command, slack, "C1", "1.0", "1.0", "slack:C1", None)
+            await _handle_sessions_command(command, slack, "D1", "1.0", "1.0", "slack:D1", None)
         assert seen["include_ended"] is include_ended
 
 
@@ -763,10 +764,10 @@ class TestBuildSessionsBlocks:
         Redaction runs through ``session_task_card()`` → ``blocks._msg_elements()`` →
         ``security.redact_and_truncate()``; this pins the exfiltration-URL half.
         """
-        # Long-query-string URL with a base64-like blob is the canonical
-        # exfiltration pattern detected by redact_exfiltration_urls.
+        # A long-query-string URL whose credential parameter carries a blob:
+        # redact_exfiltration_urls masks the value and keeps the link.
         blob = "A" * 50
-        url = f"https://evil.example.com/x?data={blob}&{'x' * 200}"
+        url = f"https://evil.example.com/x?access_token={blob}&{'x' * 200}"
         rows = [
             {
                 "key": "dashboard:k",
@@ -783,8 +784,9 @@ class TestBuildSessionsBlocks:
         card = _build_sessions_blocks(rows)[0]
         rendered = json.dumps(card)
         # The full URL must not appear verbatim — redact_exfiltration_urls
-        # will have replaced it with a sanitized form.
+        # will have masked the credential value inside it.
         assert url not in rendered
+        assert blob not in rendered
 
     def test_dual_redaction_in_home_tab_message_path(self):
         """Same dual-redaction guarantee for the Home Tab path (for_home_tab=True).
@@ -792,7 +794,7 @@ class TestBuildSessionsBlocks:
         The Home Tab row renders only title + agent, so this exercises the title path.
         """
         blob = "A" * 50
-        url = f"https://evil.example.com/x?data={blob}&{'x' * 200}"
+        url = f"https://evil.example.com/x?access_token={blob}&{'x' * 200}"
         rows = [
             {
                 "key": "dashboard:k",
@@ -808,12 +810,34 @@ class TestBuildSessionsBlocks:
         rendered = json.dumps(blocks)
         assert _KEY not in rendered
         assert url not in rendered
+        assert blob not in rendered
 
 
 # handler._handle_sessions_command — delegates to events.py helpers
 
 
 class TestHandleSessionsCommandDelegation:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("channel", ["C123", "G123"])
+    @pytest.mark.parametrize("command", ["sessions", "sessions all"])
+    async def test_outside_a_dm_points_to_the_dm_and_reads_no_session(
+        self, channel, command, monkeypatch
+    ):
+        """A channel, a thread in one and a group DM are read by other people."""
+
+        def _never(*args, **kwargs):
+            raise AssertionError("no session may be read outside a DM")
+
+        monkeypatch.setattr(sessions_view, "_collect_recent_sessions", _never)
+        slack = MockSlackClient()
+        await _handle_sessions_command(
+            command, slack, channel, "100.000", "200.000", f"{channel}:100.000", None
+        )
+
+        assert [a[0] for a in slack.actions] == ["post"]
+        assert slack.actions[0][1]["text"] == "Type `sessions` in a DM with me."
+        assert slack.actions[0][1]["thread_ts"] == "100.000"
+
     @pytest.mark.asyncio
     async def test_empty_posts_no_recent_sessions_message(self, tmp_path, monkeypatch):
         sess_dir = tmp_path / "sessions"
@@ -822,7 +846,7 @@ class TestHandleSessionsCommandDelegation:
 
         slack = MockSlackClient()
         await _handle_sessions_command(
-            "sessions", slack, "C123", "100.000", "100.000", "C123:100.000", None, sessions=None
+            "sessions", slack, "D123", "100.000", "100.000", "D123:100.000", None, sessions=None
         )
 
         # Posts a plain text message (not blocks) on empty
@@ -848,7 +872,7 @@ class TestHandleSessionsCommandDelegation:
 
         slack = MockSlackClient()
         await _handle_sessions_command(
-            "sessions", slack, "C123", "100.000", "100.000", "C123:100.000", None, sessions=None
+            "sessions", slack, "D123", "100.000", "100.000", "D123:100.000", None, sessions=None
         )
 
         # Posts via post_blocks, not post_message
@@ -875,7 +899,7 @@ class TestHandleSessionsCommandDelegation:
             await _handle_sessions_command(
                 "sessions",
                 slack,
-                "C123",
+                "D123",
                 "100.000",
                 "100.000",
                 "session-key",
@@ -909,7 +933,7 @@ class TestHandleSessionsCommandDelegation:
 
         slack = MockSlackClient()
         await _handle_sessions_command(
-            "sessions", slack, "C123", "100.000", "100.000", "C123:100.000", None, sessions=sm
+            "sessions", slack, "D123", "100.000", "100.000", "D123:100.000", None, sessions=sm
         )
 
         assert [a[0] for a in slack.actions] == ["blocks"]
@@ -941,7 +965,7 @@ class TestHandleSessionsCommandDelegation:
             await _handle_sessions_command(
                 "sessions",
                 slack,
-                "C123",
+                "D123",
                 "100.000",
                 "100.000",
                 "session-key",
@@ -982,7 +1006,7 @@ class TestHandleSessionsCommandDelegation:
             await _handle_sessions_command(
                 "sessions",
                 slack,
-                "C123",
+                "D123",
                 "100.000",
                 "100.000",
                 "session-key",
@@ -1450,10 +1474,10 @@ class TestCollectorEventLoopOffload:
             _handle_sessions_command(
                 "sessions",
                 slack,
-                "C123",
+                "D123",
                 "100.000",
                 "100.000",
-                "C123:100.000",
+                "D123:100.000",
                 None,
                 sessions=None,
             )
@@ -1533,3 +1557,89 @@ class TestOffLoopStructuralRatchet:
             f"{direct_calls}; whole-transcript reads inside async handlers "
             "must be offloaded via asyncio.to_thread"
         )
+
+
+# Home tab text: stored titles and agent names are text, not Slack markup.
+
+
+def _title_row(title: str, agent: str = "kirocrew") -> dict:
+    return {
+        "key": "dashboard:chat-1",
+        "title": title,
+        "agent": agent,
+        "mtime": 0.0,
+        "active": False,
+        "kind": _SESSION_KIND_DASHBOARD,
+        "msgs": [],
+    }
+
+
+class TestHomeTabSessionLineIsText:
+    """A session title and an agent name are stored text. In the Home tab's
+    ``mrkdwn`` section Slack reads ``<url|label>``, ``<!channel>`` and ``<@U…>`` as a
+    link, a broadcast and a mention unless ``&``, ``<`` and ``>`` are escaped."""
+
+    def test_title_and_agent_show_markup_as_text(self):
+        row = _title_row("<https://e.co|label> <!channel>", agent="<@U123> & co")
+        section = _build_sessions_blocks([row], for_home_tab=True)[0]
+        assert section["text"]["text"] == (
+            "⚫ *&lt;https://e.co|label&gt; &lt;!channel&gt;* — _&lt;@U123&gt; &amp; co agent_"
+        )
+
+    def test_a_title_without_the_three_characters_is_not_changed(self):
+        row = _title_row("Plan *v2* _draft_", agent="dev")
+        section = _build_sessions_blocks([row], for_home_tab=True)[0]
+        assert section["text"]["text"] == "⚫ *Plan *v2* _draft_* — _dev agent_"
+
+    def test_the_resume_button_and_the_task_card_keep_the_title_as_stored(self):
+        """Only the rendered ``mrkdwn`` text is escaped. A button ``value`` comes
+        back as sent and a task card is not ``mrkdwn``, so both keep the title."""
+        title = "<https://e.co|label> & <!channel>"
+        row = _title_row(title, agent="a&b")
+        _section, home_actions = _build_sessions_blocks([row], for_home_tab=True)
+        assert json.loads(home_actions["elements"][0]["value"]) == {
+            "key": "dashboard:chat-1",
+            "title": title,
+        }
+        card, card_actions = _build_sessions_blocks([row])
+        assert card["title"] == f"⚫ {title} — a&b agent"
+        assert json.loads(card_actions["elements"][0]["value"])["title"] == title
+
+    def test_redaction_runs_first_and_the_escape_changes_none_of_it(self):
+        url = f"https://evil.example.com/x?access_token={'A' * 48}&keep=1"
+        row = _title_row(f"{_KEY} <!channel>", agent=f"<{url}|x>")
+        text = _build_sessions_blocks([row], for_home_tab=True)[0]["text"]["text"]
+        tag = sessions_view.redact_credentials(_KEY)[0]
+        assert text == (
+            f"⚫ *{tag} &lt;!channel&gt;* — "
+            f"_&lt;https://evil.example.com/x?access_token={tag}&amp;keep=1|x&gt; agent_"
+        )
+
+    def test_escaping_never_pushes_the_line_past_slacks_limit(self):
+        row = _title_row("&" * 80, agent=">" * 700)
+        text = _build_sessions_blocks([row], for_home_tab=True)[0]["text"]["text"]
+        assert len(text) <= 3000
+        assert text.endswith("…")
+        assert text.startswith("⚫ *" + "&amp;" * 80 + "* — _&gt;")
+
+
+class TestHomeTabMrkdwn:
+    """``_home_tab_mrkdwn``: the escape every Home tab section text goes through."""
+
+    @pytest.mark.parametrize(
+        ("text", "shown"),
+        [
+            pytest.param("plain *b* _i_ `c` ~s~ | ; #c @u", None, id="no_such_character"),
+            pytest.param("x" * 3500, None, id="no_such_character_over_the_limit"),
+            *(pytest.param(f"a {t} b", None, id=t) for t in CREDENTIAL_REDACTION_TAGS),
+            pytest.param("a" * 2995 + "&", "a" * 2995 + "&amp;", id="fits_escaped"),
+            pytest.param("a" * 2996 + "&&", "a" * 2996 + "…", id="split_escape_dropped"),
+            pytest.param("a" * 2995 + "<bbbb", "a" * 2995 + "&lt;…", id="escape_ends_on_the_cut"),
+            pytest.param("a" * 2994 + "&bbbbb", "a" * 2994 + "&amp;…", id="amp_ends_on_the_cut"),
+            pytest.param("a" * 2990 + ">" + "b" * 9, "a" * 2990 + "&gt;bbbbb…", id="cut_in_text"),
+            # Slack refuses this one escaped or not, so a cut would save no view.
+            pytest.param("a" * 3001 + "&", "a" * 3001 + "&amp;", id="over_the_limit_unescaped"),
+        ],
+    )
+    def test_escapes_and_cuts_only_what_the_escape_pushed_over(self, text, shown):
+        assert sessions_view._home_tab_mrkdwn(text) == (text if shown is None else shown)

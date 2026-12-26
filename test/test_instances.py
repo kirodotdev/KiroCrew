@@ -17,9 +17,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from closed_peer_helpers import refused_peer_connects  # noqa: F401
 from instances_helpers import _FakeTunnel, _patch_port_probe
 
 from kiro_crew.testing.wait import await_until, finished
+
+pytestmark = pytest.mark.usefixtures("refused_peer_connects")
 
 # ── SshTunnelManager (mocked) ─────────────────────────────────────────────────
 
@@ -146,6 +149,7 @@ class TestSshTunnelArgvCompression:
             ttl="20h",
             remote_port=None,
             embed_parent_port=None,
+            embed_forward_port=None,
             timeout_secs=None,
         ):
             return "SECRET_TOK"
@@ -381,13 +385,15 @@ class TestSshTunnelMultiplexing:
 
     _HOST = "kc-test-multiplex-host"
 
-    #: A user config that enables multiplexing for the instance host.
+    #: A user config that enables multiplexing for the instance host. The socket path
+    #: is double-quoted because ssh_config ends an unquoted value at the first space,
+    #: and the path sits under ``tmp_path``, which may hold one.
     _ADVERSARIAL_CONFIG = (
         "Host {host}\n"
         "  HostName 127.0.0.1\n"
         "  User probeuser\n"
         "  ControlMaster auto\n"  # wokeignore:rule=master
-        "  ControlPath {sock}\n"
+        '  ControlPath "{sock}"\n'
         "  ControlPersist 10m\n"
     )
 
@@ -513,6 +519,7 @@ class TestSshTunnelManager:
             ttl="20h",
             remote_port=None,
             embed_parent_port=None,
+            embed_forward_port=None,
             timeout_secs=None,
         ):
             return "SECRET_TOK"
@@ -749,6 +756,7 @@ class TestSshTunnelManager:
             ttl="20h",
             remote_port=None,
             embed_parent_port=None,
+            embed_forward_port=None,
             timeout_secs=None,
         ):
             raise TokenMintError("nope")
@@ -802,7 +810,7 @@ class TestSshTunnelManager:
 
     @pytest.mark.asyncio
     async def test_disconnect_clears_local_port(self, tmp_path):
-        # Regression: connect() records the allocated local_port, but
+        # connect() records the allocated local_port, but
         # disconnect() must reset it to the unallocated sentinel. Otherwise the
         # freed port stays recorded and reads as reserved forever.
         from kiro_crew.instances.registry import _UNALLOCATED_PORT

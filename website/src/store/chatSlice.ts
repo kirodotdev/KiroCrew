@@ -15,16 +15,20 @@ import { createSlice, createAsyncThunk, isDraft, original, type PayloadAction } 
 import { streamFlush, type StreamFlushPayload } from './streamFlush'
 import { jsonEqual } from '../utils/structuralEqual'
 import { whenScrollQuiet } from '../lib/scrollQuiet'
+import { withDeadline } from '../lib/withDeadline'
+import { asFrontRead } from '../api/readGate'
 import { nextActiveAfterClose } from '../lib/sessionTabs'
 import { api } from '../api/client'
+import { abortPendingSends, settleCancelledSends } from '../chat-core/transport/sendTurn'
 import { ApiError, apiErrorCode, isNotFoundError } from '../api/apiError'
 import { releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, removeSlotOptimistic, fetchSlots, slotSurfaceKey, sseSlotPatch } from './dashboardSlice'
 import { isClosedIncarnation, watchCloseOutcome } from './dashboard/closeWatch'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { isNoteRow } from '../lib/noteContract'
+import { stopCardStoppedTurn } from '../lib/stopEvent'
 import { isUntitledSession } from '../utils/sessionDisplayTitle'
 import type { RootState } from './index'
-import type { ChatMessage, SideSnapshot, TurnIdentityFields } from '../types'
+import type { ChatMessage, ChatSlot, SideSnapshot, TurnIdentityFields } from '../types'
 import { SOFT_STOP_DEBOUNCE_MS } from '../pages/chat/types'
 import { mergePreservedPastes } from '../utils/pasteTokens'
 import { forgetSlotUploadFailure } from '../utils/slotUploadFailures'
@@ -32,9 +36,9 @@ import { initialState, type ChatState } from './chat/state'
 import type { AgentSwitchNotice } from '../utils/agentSwitchFeedback'
 import { filterMessages, isUnsafeKey, safeKey } from './chat/wire'
 import { ensureMsgId, finalizeTrailingStreaming, floorForGen, isRedeliveredMessage, mintMsgId, reconcileOptimisticEcho } from './chat/transcript'
-import { OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, abortActiveOlderFetch, claimOlderFetchAbort, isSupersededPagingRejection, releaseOlderFetchAbort } from './chat/paging'
+import { OLDER_PAGE_DEADLINE_MS, OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, abortActiveOlderFetch, claimOlderFetchAbort, isSupersededPagingRejection, releaseOlderFetchAbort } from './chat/paging'
 import { reinsertThinkingOrphans } from './chat/thinking'
-import { isPendingCoordinatorApproval } from './chat/coordinatorApprovals'
+import { cardOutlivesTurn } from './chat/coordinatorApprovals'
 import { pruneDeliveredAttempts } from './chat/sendAttempts'
 import { rowSendIds } from '../utils/rowSendIds'
 import {
@@ -53,16 +57,17 @@ import { composerCardReducers } from './chat/composerCards'
 import { messageReducers } from './chat/messages'
 import { queueReducers } from './chat/queue'
 import { activityReducers } from './chat/activity'
-import { subagentReducers } from './chat/subagents'
+import { markParentStopped, subagentReducers } from './chat/subagents'
 import { automationReducers } from './chat/automations'
 import { sideReducers } from './chat/side'
 import { workflowReducers } from './chat/workflows'
 import { mcpAppReducers } from './chat/mcpApps'
 import { addSlotListCases, evictSlotState } from './chat/slotResidue'
-import { addSlotSwitchCases, switchSlot } from './chat/slotSwitch'
+import { addSlotSwitchCases, liftUnconfirmed, switchSlot } from './chat/slotSwitch'
 import { addSlotRefreshCases, withRefreshRevision } from './chat/slotRefresh'
 import { addLifecycleCases, historyNoticeReducers } from './chat/lifecycle'
 import { crewRootOf } from '../lib/crewMode'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Frame roles that retire a slot's pending STATELESS question card.
  *
@@ -156,12 +161,20 @@ export type BatchedChunkPart = { seq?: number; text: string }
  *  from the floor and the kept seqs, rather than carried in the parts: a gap
  *  the hook saw on the wire may be exactly what the snapshot filled in, and a
  *  marker inlined at arrival would then flag a chunk that is on screen.
+ *  A caller opening a NEW streaming row passes *opensRow*: the floor then
+ *  belongs to text this row does not hold (an earlier turn, kept past `_done`,
+ *  or an earlier segment), so a jump above it is not a hole in this reply and
+ *  gaps are measured only between the frame's own parts.
  *  Returns `undefined` when nothing survives so the caller leaves the slot
  *  untouched (no run-state bump, no streaming row). */
-export const batchedTextAboveFloor = (parts: BatchedChunkPart[], floor: number | undefined): string | undefined => {
+export const batchedTextAboveFloor = (
+  parts: BatchedChunkPart[],
+  floor: number | undefined,
+  opensRow = false,
+): string | undefined => {
   const kept = parts.filter(p => p.seq === undefined || floor === undefined || p.seq > floor)
   if (kept.length === 0) return undefined
-  let prev = floor
+  let prev = opensRow ? undefined : floor
   let text = ''
   for (const p of kept) {
     if (p.seq !== undefined) {
@@ -175,6 +188,26 @@ export const batchedTextAboveFloor = (parts: BatchedChunkPart[], floor: number |
 
 /** One `chat_message` frame as the WebSocket hook hands it to `sseChatMessage`. */
 type ChatFrame = TurnIdentityFields & { slot: string; role: string; content: string; ts?: string; seq?: number; gen?: string; cls?: string; meta?: Record<string, unknown>; kind?: string; batched?: boolean; parts?: BatchedChunkPart[] }
+
+/** A held row list as PLAIN store rows, for a read that only LOOKS.
+ *
+ *  A whole-list scan over the Immer draft mints a proxy per row it touches,
+ *  and another for that row's `meta`, so the same scan costs several times
+ *  what it costs over the base array -- paid again on every live frame, for
+ *  every row the tab holds. The reducers that rebuild the list wholesale read
+ *  it this way already; the live-frame appliers read it per scan.
+ *
+ *  Two rules make it safe, and both are the caller's:
+ *   - Only a read whose answer cannot have changed earlier in the SAME
+ *     dispatch. The base array carries no row appended, spliced or mutated
+ *     through the draft since the dispatch began -- `streamFlush` lands a
+ *     reasoning chunk and a content chunk for one slot in a single dispatch,
+ *     so a scan over `thinking` row CONTENT must stay on the draft.
+ *   - Take it at the read site. A view taken once per applier goes stale at
+ *     the first write, and the thinking filter REPLACES `state.messages`.
+ *
+ *  Writes always go through the draft. */
+const plainRows = (rows: ChatMessage[]): ChatMessage[] => (isDraft(rows) ? original(rows) ?? rows : rows)
 
 /**
  * Path B (native session grid): apply a WS chat frame for a NON-active slot
@@ -201,6 +234,7 @@ function applyNonActiveFrame(
     const msg: ChatMessage = ensureMsgId({ role, content, cls: cls || '', ts, meta: { ...meta, kind: 'stop_event' }, kind: 'stop_event' })
     if (idx >= 0) msgs[idx] = msg
     else msgs.push(msg)
+    if (stopCardStoppedTurn(meta)) markParentStopped(state, slot)
     return
   }
   if (role === '_segment') {
@@ -218,7 +252,11 @@ function applyNonActiveFrame(
     run.lastChunkSeq = floorForGen(run.lastChunkSeq, run.lastChunkGen, gen)
     if (gen !== undefined) run.lastChunkGen = gen
     if (batched && parts) {
-      const kept = batchedTextAboveFloor(parts, run.lastChunkSeq)
+      // Plain rows: the only writer that can precede this in one dispatch is
+      // `sseThinkingChunk`, which adds or extends a `thinking` row, so the
+      // base array answers "is a streaming row open" exactly as the draft does.
+      const opensRow = !plainRows(msgs).some(m => m.role === 'streaming')
+      const kept = batchedTextAboveFloor(parts, run.lastChunkSeq, opensRow)
       if (kept === undefined) return
       content = kept
     }
@@ -232,6 +270,10 @@ function applyNonActiveFrame(
     // `applyActiveFrame` path below), keeping content-bearing reasoning
     // blocks so a background pane's hydrated reasoning isn't silently deleted by
     // the next streamed chunk.
+    // On the DRAFT, not `plainRows`: one `streamFlush` dispatch lands this
+    // slot's reasoning chunk before its content chunk, and that chunk fills an
+    // empty placeholder in place, so the base array still reads it as empty and
+    // the filter would delete the reasoning that just arrived.
     if (msgs.some(m => m.role === 'thinking' && !m.content)) {
       const filtered = msgs.filter(m => !(m.role === 'thinking' && !m.content))
       msgs.length = 0
@@ -285,14 +327,16 @@ function applyNonActiveFrame(
     try {
       const parsed = JSON.parse(cls)
       if (parsed.request_id) {
-        effectiveMeta = { ...meta, approval_id: parsed.request_id, tool_input: parsed.tool_input ?? '', is_read_only: parsed.is_read_only ?? '', ...(parsed.tool_call_id ? { tool_call_id: parsed.tool_call_id } : {}), ...(parsed.resolved ? { resolved: parsed.resolved } : {}) }
+        effectiveMeta = { ...meta, approval_id: parsed.request_id, tool_input: parsed.tool_input ?? '', is_read_only: parsed.is_read_only ?? '', ...(parsed.outlives_turn ? { outlives_turn: '1' } : {}), ...(parsed.tool_call_id ? { tool_call_id: parsed.tool_call_id } : {}), ...(parsed.resolved ? { resolved: parsed.resolved } : {}) }
       }
     } catch { /* not JSON cls, ignore */ }
   }
   // Idempotent append — ONE chokepoint that dominates every branch below, which
   // is the point: each of those branches creates or mutates a row and returns,
   // so a guard placed after any of them is a guard some frame slips past.
-  if (isRedeliveredMessage(msgs, effectiveMeta)) { state._redeliveredFramesDropped += 1; return }
+  // Plain rows: a frame reaching this guard arrives as its own dispatch, so
+  // nothing has written this slot's rows yet (see `plainRows`).
+  if (isRedeliveredMessage(plainRows(msgs), effectiveMeta)) { state._redeliveredFramesDropped += 1; return }
   // A turn-consuming frame makes a pending stateless question card stale —
   // placed after the redelivery guard so a replayed frame cannot clear a
   // live card (see dropStaleStatelessQuestion).
@@ -323,7 +367,7 @@ function applyNonActiveFrame(
     return
   }
   if (role === 'thinking') {
-    if (!msgs.some(m => m.role === 'thinking')) msgs.push({ role: 'thinking', content: '', cls: '', meta: { clientTs: mintMsgId() } })
+    if (!plainRows(msgs).some(m => m.role === 'thinking')) msgs.push({ role: 'thinking', content: '', cls: '', meta: { clientTs: mintMsgId() } })
     return
   }
   if (role === 'assistant') {
@@ -348,9 +392,9 @@ function applyNonActiveFrame(
       bumpRunEpoch(state, slot)
       if (run.state === 'idle') run.lastChunkSeq = undefined
       sa.toolLog = []
-      // A coordinator card is not this turn's: it waits on the registry.
+      // A card that outlives its turn stays: only the server settles it.
       for (const m of msgs) {
-        if (m.role === 'permission' && !m.meta?.resolved && !isPendingCoordinatorApproval(m)) { if (m.meta) m.meta.resolved = 'rejected'; else m.meta = { resolved: 'rejected' } }
+        if (m.role === 'permission' && !m.meta?.resolved && !cardOutlivesTurn(m)) { if (m.meta) m.meta.resolved = 'rejected'; else m.meta = { resolved: 'rejected' } }
       }
     }
     // Reconcile the optimistic user bubble (appendSlotMessage) rather than
@@ -360,7 +404,10 @@ function applyNonActiveFrame(
     if (echoSendId && meta?.mid) {
       // A correlated echo proves delivery (see `pruneDeliveredAttempts`).
       pruneDeliveredAttempts(state, slot, rowSendIds(meta))
-      if (reconcileOptimisticEcho(msgs, echoSendId, meta as Record<string, unknown>, ts)) return
+      // The scan reads plain rows and the match is rewritten through the draft:
+      // the permission sweep above touched only `permission` rows, so no write
+      // of this dispatch is one the scan's predicate reads.
+      if (reconcileOptimisticEcho(msgs, echoSendId, meta as Record<string, unknown>, ts, plainRows(msgs))) return
     } else if (meta?.mid) {
       // Fallback: no sendId on the echo — use tail content match for paths
       // that don't generate a sendId (split-pane, queued promotions).
@@ -397,6 +444,7 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
     countLiveFrame(state)
     const msg: ChatMessage = ensureMsgId({ role, content, cls: cls || '', ts, meta: { ...meta, kind: 'stop_event' }, kind: 'stop_event' })
     if (idx >= 0) { state.messages[idx] = msg } else { state.messages.push(msg) }
+    if (stopCardStoppedTurn(meta)) markParentStopped(state, slot)
     return
   }
   // WS segment — finalize streaming into assistant without resetting sequence or slot state
@@ -418,7 +466,12 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
     state.lastChunkSeq = floorForGen(state.lastChunkSeq, state.lastChunkGen, gen)
     if (gen !== undefined) state.lastChunkGen = gen
     if (batched && parts) {
-      const kept = batchedTextAboveFloor(parts, state.lastChunkSeq)
+      // A chunk that opens a streaming row has no text before it to have a
+      // hole in; see `batchedTextAboveFloor`.
+      // Plain rows, as on the background path: only `sseThinkingChunk` can
+      // precede this in one dispatch, and it never opens a streaming row.
+      const opensRow = !plainRows(state.messages).some(m => m.role === 'streaming')
+      const kept = batchedTextAboveFloor(parts, state.lastChunkSeq, opensRow)
       if (kept === undefined) return
       content = kept
     }
@@ -436,6 +489,10 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
     // Drop only the empty "Thinking…" placeholder; keep content-bearing
     // reasoning blocks (from chat_thinking) so they persist as a collapsible
     // trace directly above the streamed answer.
+    // On the DRAFT, not `plainRows`: `streamFlush` lands this slot's reasoning
+    // chunk in the same dispatch, just before this frame, and it fills an empty
+    // placeholder in place -- the base array still reads that row as empty, so
+    // the filter would delete the reasoning that just arrived.
     if (state.messages.some(m => m.role === 'thinking' && !m.content)) {
       state.messages = state.messages.filter(m => !(m.role === 'thinking' && !m.content))
     }
@@ -492,7 +549,7 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
     try {
       const parsed = JSON.parse(cls)
       if (parsed.request_id) {
-        effectiveMeta = { ...meta, approval_id: parsed.request_id, tool_input: parsed.tool_input ?? '', is_read_only: parsed.is_read_only ?? '', ...(parsed.tool_call_id ? { tool_call_id: parsed.tool_call_id } : {}), ...(parsed.resolved ? { resolved: parsed.resolved } : {}) }
+        effectiveMeta = { ...meta, approval_id: parsed.request_id, tool_input: parsed.tool_input ?? '', is_read_only: parsed.is_read_only ?? '', ...(parsed.outlives_turn ? { outlives_turn: '1' } : {}), ...(parsed.tool_call_id ? { tool_call_id: parsed.tool_call_id } : {}), ...(parsed.resolved ? { resolved: parsed.resolved } : {}) }
       }
     } catch { /* not JSON cls, ignore */ }
   }
@@ -510,7 +567,9 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
   // past. The `assistant` branch is the sharpest case: it overwrites the
   // trailing `streaming` row, so a late redelivery of an OLD assistant frame
   // would clobber the live content of a NEW segment already streaming.
-  if (isRedeliveredMessage(state.messages, effectiveMeta)) { state._redeliveredFramesDropped += 1; return }
+  // Plain rows: a frame reaching this guard arrives as its own dispatch, so
+  // nothing has written the transcript yet (see `plainRows`).
+  if (isRedeliveredMessage(plainRows(state.messages), effectiveMeta)) { state._redeliveredFramesDropped += 1; return }
   countLiveFrame(state)
   // A turn-consuming frame makes a pending stateless question card stale —
   // placed after the redelivery guard so a replayed frame cannot clear a
@@ -549,7 +608,7 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
   }
   // Thinking — deduplicate, only keep one
   if (role === 'thinking') {
-    if (state.messages.some(m => m.role === 'thinking')) return
+    if (plainRows(state.messages).some(m => m.role === 'thinking')) return
     state.messages.push({ role: 'thinking', content: '', cls: '', meta: { clientTs: mintMsgId() } })
     return
   }
@@ -576,9 +635,9 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
       if (state.slotState === 'idle') state.lastChunkSeq = undefined
       state.toolLog = []
       // Auto-resolve any stale permissions from previous turn so they don't block the new turn.
-      // A coordinator card is not this turn's: it waits on the registry.
+      // A card that outlives its turn stays: only the server settles it.
       for (const m of state.messages) {
-        if (m.role === 'permission' && !m.meta?.resolved && !isPendingCoordinatorApproval(m)) {
+        if (m.role === 'permission' && !m.meta?.resolved && !cardOutlivesTurn(m)) {
           if (m.meta) m.meta.resolved = 'rejected'
           else m.meta = { resolved: 'rejected' }
         }
@@ -591,7 +650,10 @@ function applyActiveFrame(state: ChatState, p: ChatFrame): void {
     if (echoSendId && meta?.mid) {
       // A correlated echo proves delivery (see `pruneDeliveredAttempts`).
       pruneDeliveredAttempts(state, slot, rowSendIds(meta))
-      if (reconcileOptimisticEcho(state.messages, echoSendId, meta as Record<string, unknown>, ts)) return
+      // The scan reads plain rows and the match is rewritten through the draft:
+      // the permission sweep above touched only `permission` rows, so no write
+      // of this dispatch is one the scan's predicate reads.
+      if (reconcileOptimisticEcho(state.messages, echoSendId, meta as Record<string, unknown>, ts, plainRows(state.messages))) return
     } else if (meta?.mid) {
       // Fallback: no sendId on the echo — use tail content match for paths
       // that don't generate a sendId (split-pane, queued promotions).
@@ -675,10 +737,12 @@ export const deleteSlot = createAsyncThunk<
     if (root.chat.activeSlot === key) {
       // A Crew Mode worker is its conductor's, never where a close lands: not by
       // the sidebar's displayed order (where it may sit right under its root) and
-      // not by recency. Both sets leave it out.
-      const sameSurface = new Set(root.dashboard.slots.filter(s => !crewRootOf(s) && slotSurfaceKey(s) === deletedSurface).map(s => s.key))
+      // not by recency. Both sets leave it out, and a conversation the Slack list
+      // setting leaves out (`slack_list_hidden`) too, as `autoOpenRows` does.
+      const landable = (s: ChatSlot) => !crewRootOf(s) && !s.slack_list_hidden
+      const sameSurface = new Set(root.dashboard.slots.filter(s => landable(s) && slotSurfaceKey(s) === deletedSurface).map(s => s.key))
       const sidebarSurface = isChatPageSurface(deletedSurface)
-        ? new Set(root.dashboard.slots.filter(s => !crewRootOf(s) && isChatPageSurface(slotSurfaceKey(s))).map(s => s.key))
+        ? new Set(root.dashboard.slots.filter(s => landable(s) && isChatPageSurface(slotSurfaceKey(s))).map(s => s.key))
         : sameSurface
       // Land on the sidebar row below the closed one (above at the bottom): the
       // tab-strip landing rule, applied to the sidebar's displayed order. The
@@ -822,7 +886,12 @@ export const loadOlderMessages = createAsyncThunk(
       const isNarrow = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
         && window.matchMedia('(max-width: 640px)').matches
       const walkLimit = isNarrow ? OLDER_PAGE_LIMIT : OLDER_WALK_PAGE_LIMIT
-      const d = await api.chatSlotDetail(slot, walkLimit, state.slotOldestIndex, controller.signal)
+      // Bounded: a read that never answers is a failed page, not one still loading.
+      // The person is waiting on it, so it goes ahead of the background re-reads
+      // at the read gate. Its one deadline covers the wait in line and the request,
+      // and a reconnect that sends the read again does not move it.
+      const d = await withDeadline(OLDER_PAGE_DEADLINE_MS, controller.signal,
+        signal => asFrontRead(() => api.chatSlotDetail(slot, walkLimit, state.slotOldestIndex, signal)))
       // LANDING BUFFER: the fetch overlaps the reader's gesture, but the
       // MUTATION must not -- splicing rows mid-glide races the pre-paint
       // anchor machinery against the gesture's own pixel-addressed window
@@ -871,7 +940,8 @@ export const loadOlderSlotMessages = createAsyncThunk(
     const state = (getState() as { chat: ChatState }).chat
     const before = state.slotPaneNextBefore?.[safeKey(slot)] ?? 0
     try {
-      const d = await api.chatSlotDetail(slot, OLDER_PAGE_LIMIT, before)
+      // The same bound as the active walk: a stuck read leaves the pane's bar loading for good.
+      const d = await withDeadline(OLDER_PAGE_DEADLINE_MS, undefined, signal => asFrontRead(() => api.chatSlotDetail(slot, OLDER_PAGE_LIMIT, before, signal)))
       return { slot, before, nextBefore: d.next_before || 0, messages: filterMessages(d.messages || []), hasMore: d.has_more || false }
     } catch {
       return rejectWithValue({ slot })
@@ -907,6 +977,8 @@ export type StopFailure = { error: string; status?: number; code?: string; authR
 export const requestStop = createAsyncThunk<StopFailure, { slotId: string; force: boolean; rejectPending?: boolean }>(
   'chat/requestStop',
   async ({ slotId, force, rejectPending }, { getState, dispatch }) => {
+    // A send still waiting on the network must not start the stopped turn.
+    const sendCancelled = abortPendingSends(slotId)
     const state = (getState() as { chat: ChatState }).chat
     if (!force) {
       const lastPress = state.stopPressedAt[slotId] ?? 0
@@ -939,8 +1011,11 @@ export const requestStop = createAsyncThunk<StopFailure, { slotId: string; force
     // it as "Stop does not work" (#9547). `already_stopping` is the other
     // no-op (a cancel already in flight) and changes nothing here.
     if (reply?.info === 'not running' && !reply.already_stopping) {
-      dispatch(chatSlice.actions.settleStopNotRunning({ slot: slotId, epoch }))
+      dispatch(chatSlice.actions.settleStopNotRunning({ slot: slotId, epoch, sendCancelled }))
     }
+    // The gateway answered this press, so the cancel it carried is settled; a
+    // press still waiting on another cancel (`already_stopping`) keeps it.
+    if (!reply?.already_stopping) settleCancelledSends(slotId)
     // Only the cards on screen for the turn this press was about: a switch
     // to another chat, or a newer turn on this one, keeps its cards.
     const now = (getState() as { chat: ChatState }).chat
@@ -989,6 +1064,9 @@ const chatSlice = createSlice({
   reducers: {
     setCloseRefused(state, action: PayloadAction<ChatState['closeRefused']>) {
       state.closeRefused = action.payload
+    },
+    clearCrewItemsOverlay(state) {
+      delete state.crewItemsOverlay
     },
     ...runStateReducers,
     ...slotCacheReducers,
@@ -1096,13 +1174,24 @@ const chatSlice = createSlice({
           // Merge paste state into the older messages first, then prepend so
           // historical pastes re-tokenize from localStorage instead of showing
           // as fully-expanded text.
-          const merged = mergePreservedPastes(state.messages, action.payload.messages)
+          // The loaded view as plain store rows. Read through the Immer draft,
+          // each row would become a draft of its own, and the duplicate check
+          // below scanned the whole view once per page row, so every press
+          // cost more than the last as history piled up.
+          const view = isDraft(state.messages) ? original(state.messages) ?? [] : state.messages
+          const merged = mergePreservedPastes(view, action.payload.messages)
           // Invariant, not the fix: virtualKeyFor derives a row key from the
           // message ts, so an overlapping page would reach React as a duplicate
           // key. Identity is meta.mid only -- see isRedeliveredMessage on why a
           // ts tuple cannot express this without dropping legitimate rows.
-          const fresh = merged.filter(m => !isRedeliveredMessage(state.messages, m.meta))
-          state.messages = [...fresh, ...state.messages]
+          const loadedMids = new Set<unknown>()
+          for (const m of view) {
+            const mid = m.meta?.mid
+            if (typeof mid === 'string' && mid) loadedMids.add(mid)
+          }
+          const fresh = merged.filter(m => !loadedMids.has(m.meta?.mid))
+          // An unconfirmed send's client-only rows give way to the saved copy this page brings in.
+          state.messages = [...fresh, ...liftUnconfirmed(view, action.payload.messages, undefined, () => false).rows]
           // Paging older is exactly when a parked block's anchor becomes loaded.
           const parked = (state.thinkingOrphans ??= {})
           const key = safeKey(action.payload.slot)
@@ -1131,25 +1220,39 @@ const chatSlice = createSlice({
         // Became active mid-fetch: the switch owns the transcript and its cursor.
         if (slot === state.activeSlot) return
         if ((state.slotPaneNextBefore?.[k] ?? 0) !== before) return
-        const cur = state.slotMessages[k] ?? []
+        // The pane's rows as plain store rows, as the active walk reads them:
+        // through the Immer draft each row becomes a draft of its own, and the
+        // duplicate check below scanned the whole pane once per page row, so
+        // every press cost more than the last as the pane's history piled up.
+        const cur = plainRows(state.slotMessages[k] ?? [])
+        // The backend never stores `meta.pastes`, so re-collapse this page's sent pastes first.
+        const restored = mergePreservedPastes(cur, messages)
         // Identity is meta.mid only, as for the active walk: an overlapping
         // page must not reach the list as a duplicate row key.
-        const fresh = messages.filter(m => !isRedeliveredMessage(cur, m.meta))
-        const merged = [...fresh, ...cur]
+        const loadedMids = new Set<unknown>()
+        for (const m of cur) {
+          const mid = m.meta?.mid
+          if (typeof mid === 'string' && mid) loadedMids.add(mid)
+        }
+        const fresh = restored.filter(m => !loadedMids.has(m.meta?.mid))
+        // An unconfirmed send's client-only rows give way to the saved copy this page brings in.
+        const { rows: kept, held } = liftUnconfirmed(cur, messages, undefined, () => false)
+        const merged = [...fresh, ...kept]
         // Paging older is exactly when a parked block's anchor becomes loaded,
         // as on the active walk; without this a split pane showed the restored
         // answer bare until the slot was made active.
         const parked = (state.thinkingOrphans ??= {})
         const seated = reinsertThinkingOrphans(merged, parked[k] ?? [], !hasMore)
         parked[k] = seated.remaining
-        // The bounded length counts leading rows of `merged`, so it shifts with
-        // the prepend AND with every block seated inside that region. Seating
-        // only inserts, keeping every row of `merged` in order, so the region
-        // ends right after its last original row.
+        // The bounded length counts leading rows of `cur`, so it shifts with
+        // the prepend, with each `held` row it counted, AND with every block
+        // seated inside that region. Seating only inserts, keeping every row
+        // of `merged` in order, so the region ends right after its last
+        // original row.
         const boundedLen = state.slotPaneBounded?.[k]
         let seatedBoundedLen: number | undefined
         if (boundedLen !== undefined) {
-          const regionEnd = boundedLen + fresh.length
+          const regionEnd = boundedLen - held.filter(m => cur.indexOf(m) < boundedLen).length + fresh.length
           const original = new Set(merged)
           let seen = 0
           seatedBoundedLen = 0
@@ -1175,11 +1278,11 @@ const chatSlice = createSlice({
 })
 
 export const {
-  setCloseRefused,
-  setActiveSlot, dropActiveSlot, forkOpenStarted, forkOpenSettled, clearSlotState, setPendingInput, stagePendingSend, stageToMainComposer, setAgentSwitchNotice, clearUnresumableResume, clearUndeletableHistory, setQuestionCard, clearQuestionCard, setQuestionDraft, setQuestionNotice, setQuestionRequestInFlight, markQuestionSettled, resolveQuestionCard, setFollowupCard, clearFollowupCard, dismissFollowupItem, setFolderSuggestion, clearFolderSuggestion, ageFolderSuggestion, appendMessage, appendSlotMessage, updateStreamingMessage, finalizeAssistant,
-  removeThinking, confirmOptimisticSend, markSendUnconfirmed, dropUnconfirmedRow, recordSendAttempt, resolveOptimisticSteer, removeByApprovalId, retireSwappedRows, resolveApprovalRow, resolveShownApprovalRow, resolveNativeApprovalRows, resolveElicitationRow, clearSlotHydrated, holdHydratedSlotPane, clearPendingPermissions, setSlotRunning, setSlotStopping, settleStopNotRunning, startLocalTurn, startServerTurn, endLocalTurn, syncSlotRunningFromServer, setSlotState, setSlotStatusDetail, setStopPressedAt, clearMessages, clearSlotCache, truncateAfterIndex, replaceMessages, hydrateSlotMessages, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, sseThinkingChunk, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages,
+  setCloseRefused, clearCrewItemsOverlay,
+  setActiveSlot, dropActiveSlot, forkOpenStarted, forkOpenSettled, forkSourceStarted, forkSourceSettled, clearSlotState, setPendingInput, stagePendingSend, stageToMainComposer, setAgentSwitchNotice, clearUnresumableResume, clearUndeletableHistory, setQuestionCard, noteDisplacedQuestion, clearQuestionCard, setQuestionDraft, setQuestionNotice, setQuestionRequestInFlight, markQuestionSettled, resolveQuestionCard, setFollowupCard, clearFollowupCard, dismissFollowupItem, setFolderSuggestion, clearFolderSuggestion, ageFolderSuggestion, appendMessage, appendSlotMessage, updateStreamingMessage, finalizeAssistant,
+  removeThinking, confirmOptimisticSend, markSendUnconfirmed, dropUnconfirmedRow, retireRecoveredNotice, recordSendAttempt, resolveOptimisticSteer, removeByApprovalId, retireSwappedRows, resolveApprovalRow, resolveShownApprovalRow, resolveNativeApprovalRows, resolveElicitationRow, clearSlotHydrated, holdHydratedSlotPane, clearPendingPermissions, setSlotRunning, setSlotStopping, settleStopNotRunning, startLocalTurn, startServerTurn, endLocalTurn, syncSlotRunningFromServer, setSlotState, setSlotStatusDetail, setStopPressedAt, clearMessages, clearSlotCache, truncateAfterIndex, replaceMessages, hydrateSlotMessages, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, sseThinkingChunk, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages,
   sseContextUsage, setVoicePlaying, setVoicePreparing, setVoicePaused, setVoiceAudio,
-  toggleActivity, openActivityToTab, openActivityPanel, closeActivityPanel, setSidePanelAlwaysOpen, openActivityToTool, clearFocusToolCallId, requestSlotReveal, requestSlotFolderOpen, clearSlotReveal, requestFolderReveal, clearSubagentsForSnapshot, subagentReplayDone, sseSubagentPending, setSubagentApprovalTarget, markSubagentApproving, markSubagentApprovalGone, reconcileSubagentApprovalGone, sseSubagentSpawn, sseSubagentTool, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentQueued, reconcileSubagentQueuedFromSlots,
+  toggleActivity, openActivityToTab, openActivityPanel, closeActivityPanel, setSidePanelAlwaysOpen, openActivityToTool, clearFocusToolCallId, requestSlotReveal, requestSlotFolderOpen, clearSlotReveal, requestFolderReveal, clearSubagentsForSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentPending, setSubagentApprovalTarget, markSubagentApproving, markSubagentApprovalGone, reconcileSubagentApprovalGone, sseSubagentSpawn, sseSubagentTool, sseSubagentComputerUse, forgetDrivenRuns, sseSubagentToolResult, fillSubagentToolCalls, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentQueued, reconcileSubagentQueuedFromSlots,
   sseSubagentBatchUpdate, sseSubagentBatchChunks, selectSubagent, clearTerminalSubagents,
   setAutomations, sseAutomation, removeAutomation,
   sseSubagentSnapshot, sseToolActivity, sseToolResult, markToolReturned, sseActivityEvent,
@@ -1312,6 +1415,14 @@ export const awaitSideRestore = createAsyncThunk<'restored' | 'failed' | 'timeou
 
 /** The newest socket-open re-read sent per slot. */
 const latestSideResyncRead = new Map<string, object>()
+/** Test seam: no spawn inventory or Side Chat read in flight, as at load. */
+function __resetChatReadsForTests(): void {
+  spawnInventoryRead = null
+  sideRestoreReads.clear()
+  retiredSideRestoreReads.clear()
+  latestSideResyncRead.clear()
+}
+registerModuleStateReset(__resetChatReadsForTests)
 
 /**
  * Side Chat frames reach only the sockets connected when they are sent. While
@@ -1326,12 +1437,13 @@ const latestSideResyncRead = new Map<string, object>()
  * the slot is gone, so nothing of it still runs. A conversation closed and
  * replaced while the read was out keeps to its own frames. Only the newest read
  * sent for a slot is applied: an older one can answer after it, and would undo
- * what the newer one learned.
+ * what the newer one learned. Given a slot, only that slot's panel reads again
+ * (a Blocked link card's Allow or Undo there changed how its answers are served).
  */
-export const resyncWaitingSideConversations = createAsyncThunk<void, void, { state: RootState }>(
+export const resyncWaitingSideConversations = createAsyncThunk<void, string | undefined, { state: RootState }>(
   'chat/resyncWaitingSideConversations',
-  async (_, { dispatch, getState }) => {
-    const slots = new Set([...Object.keys(getState().chat.slotSide), ...sideRestoreReads.keys()])
+  async (only, { dispatch, getState }) => {
+    const slots = only !== undefined ? [only] : new Set([...Object.keys(getState().chat.slotSide), ...sideRestoreReads.keys()])
     await Promise.all([...slots].map(async slot => {
       await sideRestoreReads.get(slot)?.catch(() => undefined)
       const { slotSide, slotSideRestored } = getState().chat
@@ -1353,9 +1465,10 @@ export const resyncWaitingSideConversations = createAsyncThunk<void, void, { sta
   },
 )
 
-export { clampToolOutput, TOOL_OUTPUT_MAX_CHARS, normalizeQueueEntries, queueEntryAttachments, queueEntryBanner, queueEntryPastes, queueEntryQuote, type QueueEntryAttachments } from './chat/wire'
+export { clampToolOutput, TOOL_OUTPUT_MAX_CHARS, fetchSlotDetail, normalizeQueueEntries, normalizeSlotDetail, queueEntryAttachments, queueEntryBanner, queueEntryKnowledgeEnvelope, queueEntryPastes, queueEntryQuote, type QueueEntryAttachments } from './chat/wire'
+export { CREW_ITEMS_GRACE_MS, crewItemsRows, drawFromItems, getCrewItemsPreviewGeneration } from './chat/crewApiItems'
 export { hydrateQueuedBubbles } from './chat/queue'
-export { floorForGen, hasUnidentifiedDurableRow, isDurableRow, raiseChunkSeq, snapshotChunkGen, snapshotChunkSeq, transcriptTsMs } from './chat/transcript'
+export { deduplicateByMid, endsTrailingToolRun, floorForGen, hasUnidentifiedDurableRow, isDurableRow, raiseChunkSeq, snapshotChunkGen, snapshotChunkSeq, transcriptTsMs } from './chat/transcript'
 export {
   OLDER_PAGE_LIMIT, OLDER_WALK_PAGE_LIMIT, SLOT_DETAIL_MAX_LIMIT, PANE_HYDRATE_LIMIT, REFRESH_LIMIT_CEILING,
   slotSwitchFetchLimit, slotCoverageShortfall, countMatchedFetchLimit, isSupersededPagingRejection,
@@ -1366,17 +1479,17 @@ export { hasSavedActivityOpen } from './chat/state'
 export { FOLDER_SUGGESTION_MAX_TURNS, capturePendingAskId, isAnsweredQuestionEnding, pendingQuestionFor, shouldResolveAskOnSend } from './chat/composerCards'
 export { mcpAppKey } from './chat/mcpApps'
 export {
-  isActiveSubagent, isAwaitingSpawnApproval, isSpawnApprovalGone, isSpawnApprovalRetired, selectSidebarApprovalCounts, selectSidebarStartedSubagentCounts, selectSidebarSubagentCounts, selectSlotPendingSpawnApprovals,
-  selectSlotSubagents, selectSlotSubagentsActive, selectSubagentActivityCount,
+  isActiveSubagent, isChipSubagent, isAwaitingSpawnApproval, isSpawnApprovalGone, isSpawnApprovalRetired, selectSidebarApprovalCounts, selectSidebarStartedSubagentCounts, selectSidebarSubagentCounts, selectSlotPendingSpawnApprovals,
+  selectSlotSubagents, selectSlotSubagentsActive, selectSubagentActivityCount, selectSubagentsBySlot, SUBAGENT_THINKING_CAP, SUBAGENT_THINKING_KEEP,
 } from './chat/subagents'
 export { WORKFLOW_TERMINAL_STATUSES, isTerminalWorkflowStatus, selectSidebarWorkflowActive, selectSidebarWorkflowActiveKeys } from './chat/workflows'
 export { selectAutomationForSlot, selectSidebarAutomationRunningKeys } from './chat/automations'
 export { beginSideQueueEdit, finishSideQueueEdit, forgetSideSteerSubmittedText, noteSideQueueCancelWaiting, noteSideQueueDroppedByClose, queueEditBroadcastAt, readSideSteerSubmittedText, recordSideSteerSubmittedText, setSideQueueEditDraft, takeSideQueueDroppedByClose, takeSideQueueDroppedByResyncThenClose, takeSideSteerDroppedByClose, takeSideQueueEditForClose } from './chat/side'
 export {
-  selectActiveSlotProject, selectComposerBusy, selectContinuable, selectProjectChipLocked, selectSendAccepted, selectSendAttempts, selectSendConfirmed, selectSlotMessages,
-  selectPendingTurn, selectSlotPendingApproval, selectSlotRunEpoch, selectSlotStreamState, selectSlotToolLog, selectTrailingSendUnconfirmed,
-  selectSlotTurnFromWake, selectTurnInterrupted,
-  QUIET_END_SERVER, QUIET_END_TOOL,
+  selectActiveSlotProject, selectComposerBusy, selectSlotTurnRunning, selectContinuable, selectProjectChipLocked, selectSendAccepted, selectSendAttempts, selectSendConfirmed, selectSlotMessages,
+  selectPageLoaded, selectPendingTurn, selectSlotPendingApproval, selectSlotRunEpoch, selectSlotStreamState, selectSlotToolLog, selectTrailingSendUnconfirmed,
+  selectResumeInterrupted, selectSlotTurnFromWake, selectTurnInterrupted,
+  QUIET_END_SERVER, QUIET_END_TOOL, isRefusedQuietEnd,
 } from './chat/selectors'
 export { clearSwitchSlotGone, setSwitchSlotGone, switchSlot, switchSlotNoticeCopy, type SwitchSlotArg } from './chat/slotSwitch'
 export { refreshSlot, warmSlotCache } from './chat/slotRefresh'
@@ -1384,5 +1497,6 @@ export { wireTurnIdentity } from './chat/runState'
 export { WINDOW_WALK_MAX_PAGES } from './chat/windowWalk'
 export { PENDING_OPEN_LEASE_MS, captureForkOrigin, clearHistorySessions, createSlot, deleteHistorySession, fetchHistory, forkMayOpen, forkSlot, listForkedSlot, promoteSlot, resumeFromHistory, resumeStillOpening, type ForkOrigin } from './chat/lifecycle'
 export { openCreatedSlot } from './chat/openCreatedSlot'
+export { isBootChat, primeBootChat } from './chat/bootChat'
 
 export default withRefreshRevision(chatSlice.reducer)

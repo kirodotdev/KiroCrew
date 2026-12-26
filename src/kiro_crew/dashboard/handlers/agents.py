@@ -5,7 +5,7 @@ agents handler through this module. The handler families live in the
 ``agent_admin`` owners -- ``app_mcp_ownership``, ``agent_config``,
 ``default_agent``, ``capabilities``, ``template_lineage``, ``fork_publish``,
 ``agent_detail``, ``roster``, ``installed_agents``, ``crew_records``,
-``crew_update``, ``crew_removal`` and ``avatars`` -- and ``_facade_compose.compose``
+``crew_update``, ``crew_removal``, ``avatars`` and ``catalog_bounds`` -- and ``_facade_compose.compose``
 runs them on this module's globals, so a patch of ``agents.<name>`` reaches them.
 
 This module keeps the imports, constants and seams the owners read (``_err500``,
@@ -39,14 +39,16 @@ from pathlib import Path  # noqa: F401
 from typing import Any, cast  # noqa: F401  (cast: crew_records reads it)
 
 from aiohttp import BodyPartReader, web  # noqa: F401
+from aiohttp.http_exceptions import BadHttpMessage  # noqa: F401  (avatars reads it)
 
 from kiro_crew import agent_state  # noqa: F401
 from kiro_crew import crew_teams as teams_mod  # noqa: F401
-from kiro_crew import model_registry, model_scope
+from kiro_crew import model_registry, model_scope, workload_identity
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.acp.client import advertised_model_ids, model_is_unusable
 from kiro_crew.acp_backends import (  # noqa: F401 - selectable_backend_values is a facade name
     ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
     ACP_BACKEND_PROMPT_HANDLER_COMMANDS,
     ACP_BACKENDS_LOCAL_HARNESS_COMMANDS,
@@ -66,6 +68,7 @@ from kiro_crew.agent import (  # noqa: F401
     _spec_path_is_safe,
     agents_spec_lock,
     clear_model_pin,
+    dashboard_author_ownership_digest,
     emission_eligible_mcp_servers,
     get_shipped_tools,
     install_agent,
@@ -152,6 +155,7 @@ from kiro_crew.dashboard.agent_admin import agent_detail as _owner_agent_detail
 from kiro_crew.dashboard.agent_admin import app_mcp_ownership as _owner_app_mcp_ownership
 from kiro_crew.dashboard.agent_admin import avatars as _owner_avatars
 from kiro_crew.dashboard.agent_admin import capabilities as _owner_capabilities
+from kiro_crew.dashboard.agent_admin import catalog_bounds as _owner_catalog_bounds
 from kiro_crew.dashboard.agent_admin import crew_records as _owner_crew_records
 from kiro_crew.dashboard.agent_admin import crew_removal as _owner_crew_removal
 from kiro_crew.dashboard.agent_admin import crew_update as _owner_crew_update
@@ -171,6 +175,8 @@ from kiro_crew.dashboard.agent_admin.agent_config import (  # noqa: F401
 from kiro_crew.dashboard.agent_admin.agent_detail import (  # noqa: F401
     _agent_detail_candidates,
     _merge_resources_delta,
+    _pinned_claimant_only,
+    _redact_mcp_server_secrets,
     _reorder_named,
     api_agent_detail,
 )
@@ -219,6 +225,7 @@ from kiro_crew.dashboard.agent_admin.capabilities import (  # noqa: F401
     api_capability_skills_list,
     api_capability_skills_uninstall,
 )
+from kiro_crew.dashboard.agent_admin.catalog_bounds import _bounded_catalog  # noqa: F401
 from kiro_crew.dashboard.agent_admin.crew_records import (  # noqa: F401
     _api_kirocrew_agents_create,
     _created_response,
@@ -231,6 +238,8 @@ from kiro_crew.dashboard.agent_admin.crew_records import (  # noqa: F401
     api_kirocrew_agents_create,
 )
 from kiro_crew.dashboard.agent_admin.crew_removal import (  # noqa: F401
+    _close_member_thread_workers,
+    _delete_crew_member,
     _destroy_member_thread_sessions,
     _member_slug_is_claimed,
     _prune_private_copy_of_deleted_crew,
@@ -239,11 +248,14 @@ from kiro_crew.dashboard.agent_admin.crew_removal import (  # noqa: F401
     _reclaim_deleted_member_page_offer,
     _remove_goal_check_ins,
     _remove_member_leftovers,
+    _revoke_bot_messaging_keys,
     api_kirocrew_agent_delete,
 )
 from kiro_crew.dashboard.agent_admin.crew_update import (  # noqa: F401
     _apply_member_approval_to_live_thread,
     _effort_inputs,
+    _starters_masked,
+    _starters_masked_response,
     api_kirocrew_agent_update,
 )
 from kiro_crew.dashboard.agent_admin.default_agent import (  # noqa: F401
@@ -251,6 +263,7 @@ from kiro_crew.dashboard.agent_admin.default_agent import (  # noqa: F401
     _BackgroundOnlyTemplate,
     _default_template_ineligible_reason,
     _installed_template_alias,
+    _InternalTemplate,
     _is_app_registered,
     _set_default_template,
     _spec_lock_or_unlocked_read,
@@ -271,6 +284,7 @@ from kiro_crew.dashboard.agent_admin.installed_agents import (  # noqa: F401
 from kiro_crew.dashboard.agent_admin.roster import (  # noqa: F401
     _agent_roster_row,
     _carries_mask,
+    _crew_model_settings,
     _name_would_be_masked,
     _roster_avatar,
     _roster_mask,
@@ -338,14 +352,14 @@ from kiro_crew.dashboard.handlers.agents_session_commands import (
 from kiro_crew.dashboard.handlers.models_kas_bundle import (
     api_models_kas_bundle,
     api_models_kas_crew_relay,
+    api_models_kas_workload,
 )
-from kiro_crew.dashboard.handlers.source_providers import (  # noqa: F401
-    owner_view_for_request,
-)
+from kiro_crew.dashboard.handlers.source_providers import owner_view_for_request  # noqa: F401
 from kiro_crew.dashboard.kas_local_commands import local_harness_menu
 from kiro_crew.dashboard.kiro_readiness import (
     KIRO_PREREQUISITE_REQUIRED_CODE,
     kiro_latched_ready,
+    providers_for_live_account,
     reject_if_kiro_unverified,
 )
 from kiro_crew.dashboard.state import DashboardState
@@ -380,10 +394,12 @@ from kiro_crew.sandbox import (
     scrub_agent_subprocess_env,
     wrap_argv,
 )
+from kiro_crew.security import refuses  # noqa: F401
 from kiro_crew.user_json import loads_user_json  # noqa: F401
 from kiro_crew.validation import TEMPLATE_NAME_RE  # noqa: F401
 
 _MODEL_LIST_STDERR_TAIL_CHARS = 1000
+_MODEL_LIST_STDERR_HEAD_CHARS = 300  # logged only when the tail cut the start
 # How long one GET /api/models waits for a catalog before answering the degraded
 # 503. Unchanged: a remote hub still budgets its whole cold path against this
 # bound (see api_models), so raising it would move
@@ -464,9 +480,12 @@ async def _require_owner(request: web.Request, operation: str) -> web.Response |
 
 
 _CONFIG_SCHEMA_ACP_BACKEND = "agent.acp_backend"
+_CONFIG_SCHEMA_EXTRACTION_BACKEND = "knowledge.extraction_backend"
 
 
-def _supply_live_enum(entry: dict) -> None:
+def _supply_live_enum(
+    entry: dict, extraction_values: list[str] | None = None, extraction_default: str | None = None
+) -> None:
     """In place: give ``agent.acp_backend`` the values this build can actually serve.
 
     The field carries no static ``enum`` on purpose (see ``AgentConfig``): an
@@ -476,19 +495,33 @@ def _supply_live_enum(entry: dict) -> None:
 
     Resolved from the same owner as the PATCH allowlist and the config load path,
     so the three cannot disagree, and in the config-file vocabulary the PATCH
-    stores (Kiro CLI is ``"kiro"``). One binding today, so it is spelled once rather
-    than made a registry; turn it into a path -> callable map when a second
-    dynamic enum appears.
+    stores (Kiro CLI is ``"kiro"``).
+
+    ``knowledge.extraction_backend`` gets *extraction_values*, which the caller
+    reads off the loop: ``""`` (Default) and the harnesses the extraction pool can
+    run a pick on now (``extraction_backend.choices``). Two bindings, so two
+    branches rather than a registry. It also gets *extraction_default* as
+    ``defaultChoice``, the harness Default runs now (``default_choice``), when one is named.
     """
-    if entry.get("path") == _CONFIG_SCHEMA_ACP_BACKEND:
+    path = entry.get("path")
+    if path == _CONFIG_SCHEMA_ACP_BACKEND:
         entry["enumValues"] = selectable_stored_backend_values()
+    elif path == _CONFIG_SCHEMA_EXTRACTION_BACKEND and extraction_values is not None:
+        entry["enumValues"] = extraction_values
+        if extraction_default is not None:
+            entry["defaultChoice"] = extraction_default
 
 
 async def api_config_schema(request: web.Request) -> web.Response:
     """GET /api/config/schema — return config schema entries."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
     from kiro_crew.dashboard.handlers.config_all_settings import attach_descriptor
     from kiro_crew.edition_locks import LOCKED_BY_POLICY, config_path_locked
+    from kiro_crew.knowledge.extraction_backend import choices, default_choice
 
+    denied = await require_owner_for_dashboard_caller(request, "config.schema")
+    if denied is not None:
+        return denied
     entries = SCHEMA_REGISTRY
 
     # Filter by tags (comma-separated, intersection)
@@ -503,12 +536,16 @@ async def api_config_schema(request: web.Request) -> web.Response:
         entries = [e for e in entries if not e.deprecated]
 
     # Serialize; a sensitive or dataclass default (not JSON-serializable) is sent as None.
+    sessions = getattr(request.app.get("state"), "sessions", None)
+    # Off the loop: a harness's sandbox verdict can probe for a sandbox backend.
+    extraction_values = ["", *await asyncio.to_thread(choices, sessions)]
+    extraction_default = await asyncio.to_thread(default_choice, sessions)
     result = []
     for entry in entries:
         d = config_entry_to_dict(entry)
         if entry.sensitive or dataclasses.is_dataclass(d.get("defaultValue")):
             d["defaultValue"] = None
-        _supply_live_enum(d)
+        _supply_live_enum(d, extraction_values, extraction_default)
         # An LTS build ignores this local value (RFC D3, kiro_crew.edition_locks).
         if config_path_locked(entry.path):
             d["lockedByPolicy"] = LOCKED_BY_POLICY
@@ -620,7 +657,7 @@ def _advertised_cc_models(request: web.Request, namespace: str) -> list[dict]:
             continue
         try:
             advertised = getter()
-        except Exception:
+        except Exception:  # A provider whose list fails gives no evidence; ask the next one.
             continue
         rows = model_registry.live_advertised_model_rows(advertised) if advertised else []
         if rows:
@@ -684,12 +721,11 @@ async def _entitled_kiro_models(request: web.Request, models: list[dict]) -> lis
         return models
     advertised: list[str] = []
     catalog_ids = [m.get("model_name", "") for m in models]
-    # Newest session first. `active_providers()` walks a dict of live sessions, so
-    # forward order is creation order — and a session that started BEFORE a plan
-    # change still holds the advertised list it captured at its own session/new.
-    # Reading the oldest one would narrow the catalog to pre-downgrade
-    # entitlements, i.e. keep offering exactly the models this narrowing exists to
-    # hide. The most recently started session carries the most recent snapshot.
+    # Newest session first, none spawned under another account (its list is that
+    # account's). `active_providers()` is creation-ordered, and a session started BEFORE a
+    # plan change holds the list from its own session/new: reading the oldest would keep
+    # offering exactly the models this narrowing exists to hide.
+    providers = await providers_for_live_account(request, providers)
     for provider in reversed(providers):
         if capabilities_of(provider).model_id_namespace != model_registry_namespace(
             ACP_BACKEND_KIRO
@@ -700,7 +736,7 @@ async def _entitled_kiro_models(request: web.Request, models: list[dict]) -> lis
             continue
         try:
             ids = advertised_model_ids(getter())
-        except Exception:
+        except Exception:  # A provider whose list fails gives no evidence; ask the next one.
             continue
         if not ids:
             continue
@@ -869,15 +905,12 @@ def _cc_models(request: web.Request, configured_default: str = "") -> list[dict]
                     "description": "Configured default",
                 },
             )
-    # Enrich every row with a context_window via the central authority so the CC
-    # dropdown carries the same field the kiro branch does (the frontend picker
-    # + tooltip read it uniformly). None -> reference (never a silent 200k).
+    # A row carries only the window a source backs: the dashboard learns a row's
+    # window as the model's real one, so the 1M budget reference would read as fact.
     for entry in merged:
-        if "context_window" not in entry:
-            name = entry.get("model_name", "")
-            entry["context_window"] = (
-                model_registry.model_window(name) or model_registry.REFERENCE_WINDOW_TOKENS
-            )
+        window = model_registry.model_window(entry.get("model_name", ""))
+        if window and "context_window" not in entry:
+            entry["context_window"] = window
     return merged
 
 
@@ -921,11 +954,10 @@ def _advertised_backend_models(
         rows.insert(
             1, {"model_name": default, "display_name": default, "description": "Configured default"}
         )
-    for entry in rows:
-        entry["context_window"] = (
-            model_registry.model_window(entry["model_name"])
-            or model_registry.REFERENCE_WINDOW_TOKENS
-        )
+    for entry in rows:  # only a source's window, as in ``_cc_models``
+        window = model_registry.model_window(entry["model_name"])
+        if window:
+            entry["context_window"] = window
     return rows
 
 
@@ -1003,75 +1035,6 @@ class _CatalogUnavailable(Exception):
         self.error = error
         self.backoff = backoff
         self.code = code
-
-
-def _bounded_catalog(models: list[dict]) -> list[dict]:
-    """Clamp a parsed catalog to what the cache may safely retain.
-
-    The retention point (:data:`_catalog_cache`) holds the list past the request,
-    so it is bounded here before it is stored, through the SAME admission the
-    window / advertised stores use — ``model_registry.ADVERTISED_MODELS_MAX_IDS``
-    rows, each identifying field (``model_name`` / ``model_id``) at most
-    ``ADVERTISED_MODEL_ID_MAX_CHARS`` — so the cache cannot serve an id those
-    stores refused. An over-long id is REFUSED (its whole row skipped), never
-    truncated, matching :func:`model_registry.admit_catalog_rows`'s own
-    invariant; the picker reads the name, so a sliced name would name a different
-    model or none.
-
-    Each remaining scalar field (str / int / float / bool / None) is kept, with
-    strings clamped to the id-length bound and a row holding at most
-    :data:`_CATALOG_CACHE_MAX_FIELDS_PER_ROW`; a non-scalar field (nested object
-    or array) is dropped — no reader of the cached list consumes one, and it is
-    the unbounded edge the retention bound exists to close. Row ORDER is
-    preserved (readers treat catalog order as meaningful). Rows and fields
-    discarded for any reason are counted and logged once per snapshot.
-    """
-    max_rows = model_registry.ADVERTISED_MODELS_MAX_IDS
-    max_chars = model_registry.ADVERTISED_MODEL_ID_MAX_CHARS
-    bounded: list[dict] = []
-    dropped_rows = 0
-    dropped_fields = 0
-    for row in models:
-        if len(bounded) >= max_rows:
-            dropped_rows += 1
-            continue
-        if not isinstance(row, dict):
-            dropped_rows += 1
-            continue
-        # Refuse (skip) a row whose identifying field is over-long, rather than
-        # slicing it into an id no store retained.
-        ident = row.get("model_name") or row.get("model_id")
-        if isinstance(ident, str) and len(ident) > max_chars:
-            dropped_rows += 1
-            continue
-        kept: dict = {}
-        for key, value in row.items():
-            if len(kept) >= _CATALOG_CACHE_MAX_FIELDS_PER_ROW:
-                dropped_fields += 1
-                continue
-            # The KEY is a retained string too: refuse (skip) an over-long one
-            # rather than cache it, so no retained string is unbounded.
-            if isinstance(key, str) and len(key) > max_chars:
-                dropped_fields += 1
-                continue
-            if isinstance(value, bool) or value is None or isinstance(value, (int, float)):
-                kept[key] = value
-            elif isinstance(value, str):
-                kept[key] = value[:max_chars]
-            else:
-                # Non-scalar (nested dict/list): dropped — unbounded and unread.
-                dropped_fields += 1
-        bounded.append(kept)
-    if dropped_rows or dropped_fields:
-        logger.warning(
-            "api_models: catalog cache dropped %d row(s) and %d field(s) over the "
-            "retention bound (max_rows=%d, max_id_chars=%d)",
-            dropped_rows,
-            dropped_fields,
-            max_rows,
-            max_chars,
-        )
-    return bounded
 
 
 @dataclasses.dataclass
@@ -1216,6 +1179,10 @@ async def _fetch_kiro_catalog() -> list[dict]:
             stdout, stderr = await asyncio.wait_for(
                 proc.communicate(), timeout=_LIST_MODELS_BACKGROUND_TIMEOUT_SECS
             )
+        except asyncio.CancelledError:
+            # A gateway shutdown must not leave the call running with no owner.
+            await kill_and_reap(proc)
+            raise
         except asyncio.TimeoutError:
             # The whole group, while the supervisor still leads it: killing
             # only the leader would leave the command and its helpers running.
@@ -1232,13 +1199,24 @@ async def _fetch_kiro_catalog() -> list[dict]:
     if proc.returncode != 0:
         from kiro_crew.platform import redact_via_context  # noqa: F811
 
-        stderr_tail = stderr.decode(errors="replace").strip()
-        stderr_tail = redact_via_context(stderr_tail)[-_MODEL_LIST_STDERR_TAIL_CHARS:]
+        stderr_text = redact_via_context(stderr.decode(errors="replace").strip())
+        stderr_tail = stderr_text[-_MODEL_LIST_STDERR_TAIL_CHARS:]
         logger.warning(
             "api_models: --list-models exited %s: %s; returning 503",
             proc.returncode,
             stderr_tail or "<no stderr>",
         )
+        # A long stderr's first error can sit in the start the tail drops. Log only
+        # the part the tail cut, from the same redacted text, so nothing logs twice.
+        cut = len(stderr_text) - len(stderr_tail)
+        if cut:
+            head = stderr_text[: min(cut, _MODEL_LIST_STDERR_HEAD_CHARS)]
+            logger.warning(
+                "api_models: --list-models stderr began (first %d of %d chars cut above): %s",
+                len(head),
+                cut,
+                head,
+            )
         # Classify the ONE non-zero exit that is not a degraded backend blip: an
         # expired / signed-out kiro-cli login. ``--list-models`` fails that way
         # mid-session once the token lapses, and the generic 503 below rendered as
@@ -1416,10 +1394,15 @@ async def api_models(request: web.Request) -> web.Response:
 
     kiro-family backends read kiro-cli's ``--list-models`` catalog (narrowed to a
     live session's entitlement); advertised-selection backends read their own
-    adapter's namespace, because they do not accept ids from that catalog.
+    adapter's namespace, because they do not accept ids from that catalog. Each list
+    marks a row the wake judge's pin refuses ``judge_pinnable: false``
+    (``mark_judge_pin_refusals``; the KAS lists through ``_picker_row``).
     """
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     from kiro_crew.crewmate_harness import models_route  # ``?backend=``: the mate picker's list
+
+    # circular import: see _model_pin_rejected.
+    from kiro_crew.dashboard.handlers.core import mark_judge_pin_refusals
 
     route = await asyncio.to_thread(models_route, cfg, request.query)
     if route is None:
@@ -1429,17 +1412,19 @@ async def api_models(request: web.Request) -> web.Response:
         )
     backend, bundle_route = route
     if backend == ACP_BACKEND_CLAUDE:
-        return web.json_response(
-            _cc_models(request, configured_default=_scoped_default(cfg, backend))
-        )
+        rows = _cc_models(request, configured_default=_scoped_default(cfg, backend))
+        return web.json_response(mark_judge_pin_refusals(rows))
     if capabilities_for(backend).resolves_model_from_advertised_list or (
         backend in ACP_BACKENDS_MODEL_AT_LAUNCH
     ):
-        return web.json_response(
-            _advertised_backend_models(
-                request, backend, configured_default=_scoped_default(cfg, backend)
-            )
+        rows = _advertised_backend_models(
+            request, backend, configured_default=_scoped_default(cfg, backend)
         )
+        if backend == "strands":  # the user's own providers, as `<entry>/<model>`
+            from kiro_crew.config.strands_providers import strands_provider_model_rows
+
+            rows += strands_provider_model_rows(cfg.agent.strands_providers, rows)
+        return web.json_response(mark_judge_pin_refusals(rows))
     # KAS from Crew's own engine bundle: no kiro-cli to list models with, so the
     # readiness gate, the ``--list-models`` spawn and the ``_entitled_kiro_models``
     # narrowing below never apply (the engine's select is already the signed-in
@@ -1447,8 +1432,11 @@ async def api_models(request: web.Request) -> web.Response:
     # backend, which is why it is not a capability-set branch like the one above.
     if bundle_route:
         return await api_models_kas_bundle(request)
+    # No kiro-cli sign-in on a workload-identity host: the engine's own list, as above.
+    if backend == ACP_BACKEND_KAS and workload_identity.active():
+        return await api_models_kas_workload(request)
     # kiro-cli opens a browser login for ANY subcommand run signed out, and the
-    # frontend polls here every 8s while degraded, so no spawn below may run unless
+    # frontend polls here every 8s while degraded or cold, so no spawn below may run unless
     # reject_if_kiro_unverified passes (tight 30 s bound: the only server-side
     # cooldown is the short failure backoff). It runs inline on a cold miss, in the
     # background refresh right before it spawns, and while the latch says signed
@@ -1472,7 +1460,7 @@ async def api_models(request: web.Request) -> web.Response:
             if stale and _catalog_cache.recent_failure() is None:
                 _shared_catalog_fetch(gate_req=request)
             models = await _entitled_kiro_models(request, list(cached))
-            return web.json_response(models)
+            return web.json_response(mark_judge_pin_refusals(models))
 
         # No catalog yet. Join (or start) the one shared background fetch and wait
         # at most the per-request bound for it — the SAME 10s a request waited
@@ -1501,7 +1489,7 @@ async def api_models(request: web.Request) -> web.Response:
                 {"error": "model list timed out", "code": _CATALOG_UNAVAILABLE_CODE}, status=503
             )
         models = await _entitled_kiro_models(request, list(models))
-        return web.json_response(models)
+        return web.json_response(mark_judge_pin_refusals(models))
     except _CatalogUnavailable as exc:
         # A degraded fetch outcome (binary unresolved, timeout, non-zero exit,
         # empty / invalid output). The carried body is the 503 for that outcome,
@@ -1650,17 +1638,17 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
     # with `app == ""` and would have sailed through, which is the same
     # caller-class hole that keeps reappearing when this question is hand-rolled
     # per class instead of delegated to the one predicate that already answers
-    # it. `is_owner_dashboard_request` is what `_require_owner` resolves to for
-    # the mutating agents routes, so the read and write sides now agree
-    # on who the owner is.
+    # it. Masking asks `is_host_owner_dashboard_request`, the machine-owner half of
+    # the `is_owner_dashboard_request` gate the mutating agents routes use, so a
+    # Shared Crew teammate who may write still reads masked.
     #
     # Fails CLOSED -- treated as NOT the owner, so masked -- when the app carries
     # no state to resolve an owner against. The predicate subscripts
     # `app["state"]`, and for a disclosure control "unknown caller" must mean
     # "mask", not "show".
-    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 
-    redact = request.app.get("state") is None or not is_owner_dashboard_request(request)
+    redact = request.app.get("state") is None or not is_host_owner_dashboard_request(request)
     state: DashboardState | None = request.app.get("state")
 
     # A legacy built-in binding (``builtin``, no member id) is listed once its DM
@@ -1672,18 +1660,40 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
 
     hidden = await unchatted_legacy_bindings(cfg, state)
 
-    # Which rows are bound to their own mate file: one file stat per row, so it
-    # runs off the loop, against the config already in hand.
+    # Per row, which rows are bound to their own mate file and the model the
+    # agent sets itself (its crew pin, ``templates.<name>.model`` or its template
+    # file's ``model``: ``resolve_agent_tier_model``). Both read files, so one
+    # pass runs off the loop, against the config already in hand.
+    from kiro_crew.config.loader import resolve_agent_tier_model
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, pinned_entitlement_backend
     from kiro_crew.mate_capabilities import owns_mate_file
 
-    def _mate_file_owners() -> set[str]:
-        return {
-            name
-            for name, agent_cfg in cfg.agents.items()
-            if name not in hidden and owns_mate_file(name, agent_cfg.kiro_agent)
-        }
+    def _own_model(name: str) -> str:
+        # Judged where the Bot's chats start: its harness pin or worker-spec KAS, else
+        # its member route if it has a member id, else (or unstartable) Settings.
+        try:
+            backend: str | None = (
+                _pin_entitlement_backend(cfg, name)
+                if cfg.agents[name].member_id
+                else pinned_entitlement_backend(cfg, name, None)
+            )
+        except CrewmateHarnessUnavailable:
+            backend = None
+        return resolve_agent_tier_model(cfg, name, backend=backend)
 
-    mate_owners = await asyncio.to_thread(_mate_file_owners)
+    def _file_derived() -> tuple[set[str], dict[str, str], dict[str, str | None]]:
+        owners: set[str] = set()
+        own_models: dict[str, str] = {}
+        for name, agent_cfg in cfg.agents.items():
+            if name in hidden:
+                continue
+            if owns_mate_file(name, agent_cfg.kiro_agent):
+                owners.add(name)
+            own_models[name] = _own_model(name)
+        # The crew's default and fallback model, masked, or ``None`` where it cannot send one.
+        return owners, own_models, _crew_model_settings(cfg)
+
+    mate_owners, own_models, model_settings = await asyncio.to_thread(_file_derived)
     agents = []
     for name, agent_cfg in cfg.agents.items():
         if name in hidden:
@@ -1691,6 +1701,9 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
         row = _agent_roster_row(name, "global", agent_cfg, redact=redact)
         # Keyed on the config name: the row's own ``name`` may be masked.
         row["owns_mate_file"] = name in mate_owners
+        # Template files are agent- and package-writable, so this is record
+        # content like ``model`` and is masked the same way.
+        row["own_model"] = _roster_mask(own_models.get(name, ""))
         agents.append(row)
 
     # Project rows come from a directory scan, so it runs on the discovery
@@ -1745,15 +1758,15 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
         except Exception:
             logger.warning("Failed to sort agents by usage; using config order", exc_info=True)
 
-    return web.json_response(
-        {
-            "agents": agents,
-            "default_agent": cfg.default_agent,
-        }
-    )
+    reply = {"agents": agents, "default_agent": cfg.default_agent, **model_settings}
+    return web.json_response(reply)
 
 
 _config_lock = LoopBoundLock()
+
+#: Seconds a Bot's removal waits for each worker it closed to finish its close cleanup
+#: before the worktree step (``_close_member_thread_workers``).
+_CLOSED_WORKER_CLEANUP_WAIT_SECS = 10.0
 
 
 def _get_config_lock() -> LoopBoundLock:
@@ -1766,27 +1779,12 @@ def _pin_entitlement_backend(
 ) -> str:
     """The harness whose live catalog may judge a crew's model pin.
 
-    A Crew bot's own harness pin decides first and may raise (see
-    ``crewmate_harness.pinned_entitlement_backend``). With no pin, the answer is
-    always the Bot's own route: the resolved ``agent.member_acp_backend``, which
-    is what the Bot's DM slot (``member-<slug>``) runs on and what the editor's
-    Inherited option shows. It is never ``agent.acp_backend`` (a Kiro CLI install
-    runs its Bots on KAS). Returning that route (not ``None``) keeps the evidence
-    on the Bot's own namespace: a provider from an unrelated harness can neither
-    admit nor reject the pin, and when no provider for that route is live the
-    catalog is unknown (fail-open) rather than judged by another harness's ids.
+    One rule, owned by ``crewmate_harness.crew_model_pin_backend``: the Bot's own
+    harness pin (which may raise), else the Bot route ``agent.member_acp_backend``.
     """
-    from kiro_crew.crewmate_harness import pinned_entitlement_backend as pin_backend
+    from kiro_crew.crewmate_harness import crew_model_pin_backend
 
-    if (pinned := pin_backend(cfg, crew, acp_backend, for_workers=for_workers)) is not None:
-        return pinned
-    # The Bot's own route, the harness the editor's Inherited shows
-    # (``crewmate_harness.crewmate_inherited_source``): never the install's
-    # ``agent.acp_backend``, which a Bot does not run on (a Kiro CLI install runs
-    # its Bots on KAS).
-    from kiro_crew.acp_backends import resolve_selected_backend
-
-    return resolve_selected_backend(getattr(cfg.agent, "member_acp_backend", ""))
+    return crew_model_pin_backend(cfg, crew, acp_backend, for_workers=for_workers)
 
 
 async def _revalidate_crew_pin(
@@ -1807,24 +1805,26 @@ async def _revalidate_crew_pin(
     in flight past its deadline; ``None`` otherwise.
 
     Skips the cases the locked check answers without the live list -- inherit,
-    the retained claude_code seam and a known wrong-flavour spelling -- so no probe
-    is spent on a value the snapshot does not decide.
+    the retained claude_code seam and, only on a harness that reads kiro-cli's ids, a
+    spelling it corrects -- so no probe is spent on a value the snapshot does not decide.
 
     ``for_workers`` judges ``worker_model`` on its worker's harness; an unstartable pin denies.
     """
-    if not model or model == "auto" or model_registry.acp_id_correction(model):
+    if not model or model == "auto":
         return None
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if is_claude_code(cfg.agent.provider):
         return None
     # circular import: see _model_pin_rejected.
-    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, kiro_spelling_applies
     from kiro_crew.dashboard.handlers.core import _revalidate_role_pin_evidence
 
     try:
         backend = _pin_entitlement_backend(cfg, crew, acp_backend, for_workers=for_workers)
     except CrewmateHarnessUnavailable as exc:
         return str(exc)
+    if kiro_spelling_applies(backend) and model_registry.acp_id_correction(model):
+        return None
     return await _revalidate_role_pin_evidence(model, request, backend=backend)
 
 
@@ -1852,8 +1852,8 @@ def _model_pin_rejected(
     A known wrong-flavour registry spelling is reported before entitlement: a
     live advertised set would otherwise replace the actionable ACP-id mapping
     with a generic "not available" error. All other values delegate to the
-    per-role validator so the crew form, the role pins and the session-init
-    withhold apply one predicate. ``""``/``"auto"`` mean inherit and always
+    per-role validator, with the session start's spelling fold, so the crew form
+    and the session-init withhold agree. ``""``/``"auto"`` mean inherit and always
     pass; an unknown advertised set means entitlement is unknowable, and the
     validator accepts, except a pin on an ``acp``-namespace backend that
     ``lacks_acp_id`` flags.
@@ -1895,7 +1895,7 @@ def _model_pin_rejected(
     # so importing it at module scope would close the cycle.
     from kiro_crew.dashboard.handlers.core import _validate_role_model
 
-    return _validate_role_model(model, request, provider=provider, backend=backend)
+    return _validate_role_model(model, request, provider=provider, backend=backend, wire_folds=True)
 
 
 # ── Per-crew uploaded avatars ────────────────────────────────────────
@@ -1928,10 +1928,16 @@ async def api_kirocrew_agent_avatar_get(request: web.Request) -> web.Response:
     from the bytes served, so a replaced picture invalidates even when size
     and second-granularity mtime coincide.
     """
-    denied = await _require_owner(request, "agent.avatar_get")
-    if denied is not None:
-        return denied
-    if (name := agent_route_name(request)) is None:
+    name = agent_route_name(request)
+    # A team Crew teammate sees a person-created Bot's picture: their roster
+    # already names it, and the image is the same value.
+    from kiro_crew.dashboard.handlers.members import _teammate_admitted
+
+    if name is None or not await _teammate_admitted(request, "agent.avatar_get", name=name):
+        denied = await _require_owner(request, "agent.avatar_get")
+        if denied is not None:
+            return denied
+    if name is None:
         return invalid_agent_name_response()
     # The file is served only while the crew's config actually selects it —
     # a leftover file after an out-of-band config edit or a failed cleanup
@@ -1989,5 +1995,6 @@ _facade_compose(
         _owner_crew_update,
         _owner_crew_removal,
         _owner_avatars,
+        _owner_catalog_bounds,
     ),
 )

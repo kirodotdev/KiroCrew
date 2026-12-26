@@ -1,10 +1,10 @@
 """``capabilities.decisions`` ``models`` / ``points`` / ``endpoints``.
 
 RFC crew-lts-edition, appendix rows "Decision models", "Decision kinds" and
-"Decision endpoints". Each key parses with the catalog's matcher; a list that names
-X permits X and denies Y; a gate pinned off denies every item; no policy, or no
-list, permits as before. The call site, ``decide``, is pinned in
-``test_decisions_gate.py`` (``TestDecisionLists``).
+"Decision endpoints". The keys' parse and evaluator contract is in
+``test_governance_list_keys.py``; this file covers host readings and refused
+shapes. The call site, ``decide``, is pinned in ``test_decisions_gate.py``
+(``TestDecisionLists``).
 """
 
 from __future__ import annotations
@@ -14,15 +14,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from kiro_crew.platform.governance import CapabilityGate, parse_policy, resolve
-
-#: (scope, inner key, matcher, an item the list allows, an item it does not)
-_CASES = (
-    ("capabilities.decisions", "models", "identifier", "jev-1", "other-model"),
-    ("capabilities.decisions", "points", "identifier", "skills.select", "tool.risk"),
-    ("capabilities.decisions", "endpoints", "host", "jev.corp.example", "api.example"),
-)
-_IDS = [f"{scope}.{key}" for scope, key, *_ in _CASES]
+from kiro_crew.platform.governance import parse_policy, resolve
 
 
 def _policy(scope: str, body: dict) -> dict:
@@ -63,37 +55,6 @@ def _install_policy(monkeypatch, doc: dict | None) -> None:
     monkeypatch.setattr(provider, "current_context", lambda: ctx)
 
 
-# ── The keys, through the real evaluator ────────────────────────────────
-
-
-class TestListKeys:
-    @pytest.mark.parametrize(("scope", "key", "matcher", "yes", "no"), _CASES, ids=_IDS)
-    def test_each_key_parses_with_its_catalog_matcher(self, scope, key, matcher, yes, no) -> None:
-        gate = parse_policy(_allow(scope, key, yes)).get(scope)
-        assert isinstance(gate, CapabilityGate)
-        assert gate.enabled is True  # every one of these rows defaults on
-        assert gate.scopes[key].matcher == matcher
-
-    @pytest.mark.parametrize(("scope", "key", "matcher", "yes", "no"), _CASES, ids=_IDS)
-    def test_the_list_permits_what_it_names_and_denies_the_rest(
-        self, scope, key, matcher, yes, no
-    ) -> None:
-        ceiling = parse_policy(_allow(scope, key, yes))
-        assert resolve(ceiling, None, scope, f"{key}:{yes}").permitted is True
-        assert resolve(ceiling, None, scope, f"{key}:{no}").permitted is False
-
-    @pytest.mark.parametrize(("scope", "key", "matcher", "yes", "no"), _CASES, ids=_IDS)
-    def test_a_gate_pinned_off_denies_every_item(self, scope, key, matcher, yes, no) -> None:
-        ceiling = parse_policy(_policy(scope, {"enabled": False}))
-        assert resolve(ceiling, None, scope, f"{key}:{yes}").permitted is False
-
-    @pytest.mark.parametrize(("scope", "key", "matcher", "yes", "no"), _CASES, ids=_IDS)
-    def test_no_policy_or_no_list_permits_as_before(self, scope, key, matcher, yes, no) -> None:
-        assert resolve(None, None, scope, f"{key}:{no}").permitted is True
-        ceiling = parse_policy(_policy(scope, {"enabled": True}))
-        assert resolve(ceiling, None, scope, f"{key}:{no}").permitted is True
-
-
 class TestHostReadings:
     """An ASCII host with a character a DNS name does not use is still asked as
     read, so a deny glob over its domain refuses it."""
@@ -126,3 +87,40 @@ class TestWrongShape:
 
         with pytest.raises(PlatformCompositionError, match=f"scopes.{key} must be an object"):
             parse_policy(_policy("capabilities.decisions", {"scopes": {key: value}}))
+
+
+class TestARetiredPointName:
+    """A policy written while ``tool.risk`` shipped still loads and still governs.
+
+    ``points`` items are free identifiers, so a deny or allow list naming the
+    removed point parses. Denying it leaves every shipped point permitted, and an
+    allow list naming only it still refuses the rest, as any list naming no shipped
+    point does.
+    """
+
+    _SCOPE = "capabilities.decisions"
+
+    def test_a_deny_list_naming_it_loads_and_permits_every_shipped_point(self) -> None:
+        from kiro_crew.decisions.gate import DECISION_POINT_NAMES
+
+        doc = _policy(self._SCOPE, {"scopes": {"points": {"mode": "deny", "deny": ["tool.risk"]}}})
+        ceiling = parse_policy(doc)
+        assert resolve(ceiling, None, self._SCOPE, "points:tool.risk").permitted is False
+        for name in DECISION_POINT_NAMES:
+            assert resolve(ceiling, None, self._SCOPE, f"points:{name}").permitted is True
+
+    def test_an_allow_list_naming_only_it_still_refuses_the_shipped_points(self) -> None:
+        from kiro_crew.decisions.gate import DECISION_POINT_NAMES
+
+        ceiling = parse_policy(_allow(self._SCOPE, "points", "tool.risk"))
+        for name in DECISION_POINT_NAMES:
+            assert resolve(ceiling, None, self._SCOPE, f"points:{name}").permitted is False
+
+    def test_the_send_path_check_reads_a_deny_list_naming_it(
+        self, monkeypatch, isolated_home, fake_sel
+    ) -> None:
+        from kiro_crew.decisions import capability
+
+        doc = _policy(self._SCOPE, {"scopes": {"points": {"mode": "deny", "deny": ["tool.risk"]}}})
+        _install_policy(monkeypatch, doc)
+        assert capability.targets_denied(point="skills.select", model=None, endpoint=None) is False

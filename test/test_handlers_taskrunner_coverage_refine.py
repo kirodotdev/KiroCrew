@@ -23,6 +23,7 @@ from handlers_taskrunner_coverage_helpers import (  # noqa: F401 -- the autouse 
 )
 from taskrunner_switch_helpers import turn_task_runner_off
 
+from kiro_crew import session_directive
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
@@ -37,6 +38,9 @@ from kiro_crew.dashboard.handlers.taskrunner import (
     api_taskrunner_refine_cancel,
     api_taskrunner_refine_status,
 )
+
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
 
 # ── refine ──
 
@@ -282,6 +286,24 @@ class TestRunRefine:
         state.push_refresh.assert_called_once_with("taskrunner")
 
     @pytest.mark.asyncio
+    async def test_a_quoted_directive_marker_line_is_kept_out_of_the_spec(self) -> None:
+        """The refine turn runs the default spec, which pre-grants the directive tools,
+        so the draft may quote a marker line: protocol, kept out of the final text."""
+        quoted = session_directive.encode("autonudge_stop", {"reason": "done"}, "Stop REQUESTED.")
+        state = _refine_state()
+        state.sessions = self._sessions(
+            [
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="# Task: t\n" + quoted[:-9]),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text=quoted[-9:] + "\nDone."),
+                AcpEvent(kind=EVENT_COMPLETE),
+            ]
+        )
+        await _run_refine(state, "build a thing")
+        final = state.broadcast_ws.call_args.args[1]
+        assert final["status"] == "done"
+        assert final["text"] == "# Task: t\nStop REQUESTED.\nDone."
+
+    @pytest.mark.asyncio
     async def test_streaming_chunks_are_throttle_pushed(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -366,8 +388,16 @@ class TestRunRefine:
         assert state._refine_status == "cancelled"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("stop_reason", ["timeout", STOP_REASON_STALE_RECOVER])
-    async def test_a_refine_the_backend_never_finished_is_an_error(self, stop_reason) -> None:
+    @pytest.mark.parametrize(
+        ("stop_reason", "told"),
+        [
+            ("timeout", "did not finish the turn"),
+            (STOP_REASON_STALE_RECOVER, "did not finish the turn"),
+            ("max_tokens", "cut at a limit"),
+            ("max_turn_requests", "cut at a limit"),
+        ],
+    )
+    async def test_a_refine_the_backend_never_finished_is_an_error(self, stop_reason, told) -> None:
         """A cut-off refine is reported as an error that names the stop reason, and
         its partial spec is still broadcast, so it cannot pass for a finished one."""
         state = _refine_state()
@@ -382,7 +412,7 @@ class TestRunRefine:
         await _run_refine(state, "build a thing")
         final = state.broadcast_ws.call_args.args[1]
         assert final["status"] == "error"
-        assert "did not finish the turn" in final["error"]
+        assert told in final["error"]
         assert stop_reason in final["error"]
         assert final["text"].endswith("Wire the CL")
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import threading
 
 import pytest
 
@@ -74,11 +75,14 @@ def test_atomic_write_secret_locks_down_before_any_content_byte(tmp_path, monkey
     from kiro_crew import platform_compat
 
     events = []
+    test_thread = threading.get_ident()
     real_restrict = platform_compat.restrict_to_owner
     real_os_write = os.write
 
     def _spy(path):
-        events.append("restrict")
+        # This thread only: the SEL writer thread re-locks its non-empty log per append.
+        if threading.get_ident() == test_thread:
+            events.append("restrict")
         return real_restrict(path)
 
     def _tracking_write(fd, data):
@@ -340,9 +344,9 @@ def test_corrupt_config_does_not_clobber_an_existing_credential(tmp_path, monkey
 
 
 # ── QR image rendering ────────────────────────────────────────────────────────
-# Regression: iLink's `qrcode_img_content` is the scannable login URL, NOT image
-# bytes. The first release passed it straight to <img src>, so the panel showed
-# a broken image with alt text. The handler must render a real PNG data URI.
+# iLink's `qrcode_img_content` is the scannable login URL, NOT image bytes.
+# Passed straight to <img src>, the panel shows a broken image with alt text.
+# The handler must render a real PNG data URI.
 
 
 def test_render_qr_data_uri_is_a_loadable_png():
@@ -477,7 +481,7 @@ def test_prune_sessions_survives_a_client_whose_close_cannot_be_scheduled(monkey
 
 
 # ── Cross-process .env.lock exclusion ─────────────────────────────────────────
-# Regression: _commit_credential_and_config must acquire the shared .env.lock
+# _commit_credential_and_config must acquire the shared .env.lock
 # advisory lock (same sidecar file used by `secrets import --apply`) so that the
 # WeChat sign-in handler and the CLI importer cannot interleave their
 # read-modify-write cycles.  If the lock is already held, the handler must abort
@@ -566,13 +570,13 @@ def test_config_save_answers_only_after_the_watcher_applied_it(tmp_path, monkeyp
 
     async def _go():
         async with TestClient(TestServer(app)) as client:
-            resp = await client.put("/api/weixin/config", json={"allowed_user_ids": ["u-1"]})
+            resp = await client.put("/api/weixin/config", json={"allowed_user_ids": ["wxid_u-1"]})
             return resp.status, await resp.json()
 
     status, body = asyncio.run(_go())
     assert status == 200 and body["ok"] is True
     applied.assert_awaited_once()
-    assert json.loads(cp.read_text(encoding="utf-8"))["weixin"]["allowed_user_ids"] == ["u-1"]
+    assert json.loads(cp.read_text(encoding="utf-8"))["weixin"]["allowed_user_ids"] == ["wxid_u-1"]
 
 
 # ── the confirmed sign-in persists under a live-config hold ────────────────

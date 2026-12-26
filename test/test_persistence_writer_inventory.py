@@ -88,6 +88,12 @@ EXEMPT = {
     # An explicit semantic-memory write from the dashboard editor, like the
     # preference/project edits above.
     "dashboard/handlers/memory.py::api_memory_semantic_write": "explicit user edit",
+    # Crew's own memory through the provider contract: reached only from the owner's
+    # item routes, the owner's copy and import, and the conformance kit.
+    "memory_provider/builtin.py::blocking_put": "explicit user edit",
+    # Reached only from ``blocking_put``: an owner's move, import or item edit into
+    # Crew's own memory, never an automatic writer.
+    "memory_provider/builtin.py::_merge_lesson": "explicit user edit",
     # Internal helpers: they hold no policy and are reached through the callers
     # above, which are classified.
     "memory.py::add_preference": "internal helper, caller decides",
@@ -103,37 +109,22 @@ EXEMPT = {
     "vector_memory_member.py::seed_item_if_absent": "storage primitive",
     "vector_memory_runtime/bulk_ingest.py::import_memory": "explicit user-initiated import",
     "vector_memory_runtime/bulk_ingest.py::migrate_from_markdown": "explicit one-shot migration",
+    "vector_memory_runtime/bulk_ingest.py::write_once": "explicit one-shot migration",
     "vector_memory_runtime/bulk_ingest.py::promote_episodic_patterns": "explicit dashboard action",
     # A one-shot, user-initiated import (merge-only, never tombstones).
     "onboarding_import.py::_write_instruction": "user-initiated one-shot import",
     "onboarding_import.py::_write_memory": "user-initiated one-shot import",
+    "memory_import_text.py::_save": "user-initiated import, confirmed fact by fact",
     # Harnesses that seed their own isolated workspace, never the live store.
     "eval/runner.py::_seed_profile": "eval harness, isolated workspace",
     "eval/bench/ingest.py::ingest_instance": "bench harness, isolated workspace",
     "eval/bench/member_v2.py::_insert": "bench harness, isolated workspace",
     "eval/bench/member_v2.py::_edge_report": "bench harness, isolated workspace",
     "eval/bench/lesson_recall.py::_write_rules": "bench harness, isolated workspace",
-    # Ops-dispatch semantic-recall tests seed a VectorMemoryStore under their own
-    # tmp path (never the live store) to exercise the query-vector ranking and
-    # cold-model fallback paths.
-    "apps/builtins/ops_mission_control/tests/test_ledger_index.py::_real_store_with_semantic_pair": (
-        "test harness, isolated workspace"
-    ),
-    # Auto-improvement's member test seeds each role's private memory store under its
-    # own tmp path (never the live store) to prove an assignment reads only its own.
-    "apps/builtins/auto_improvement/tests/test_auto_improvement_members.py"
-    "::test_assignments_build_real_context_from_only_their_private_store": (
-        "test harness, isolated workspace"
-    ),
+    "eval/bench/lesson_budget.py::_write": "bench harness, isolated workspace",
     # The CLI's own explicit `kirocrew learn add`, which carries its own check
     # (a refusal message rather than a silent skip) — see cli_commands.
     "cli_commands_learn.py::_learn": "carries its own refusal",
-    # The app's nightly sweep gates its only caller, routes._index_ledger_safely,
-    # before constructing the vector store. This function stays policy-free so
-    # its isolated projection tests can inject a fake store directly.
-    "apps/builtins/ops_mission_control/backend/ledger_index.py::import_pending": (
-        "internal helper; automatic caller carries the persistence gate"
-    ),
 }
 
 

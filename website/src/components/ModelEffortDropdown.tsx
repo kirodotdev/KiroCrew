@@ -6,7 +6,8 @@ import ErrorNotice from './ErrorNotice'
 import ModelDropdownList, { type ModelItem } from './ModelDropdownList'
 import ReasoningEffortDropdown from './ReasoningEffortDropdown'
 import EffortOffOnAutoNote from './EffortOffOnAutoNote'
-import UltracodeToggle from './UltracodeToggle'
+import SessionSwitchToggle from './SessionSwitchToggle'
+import { KiroCliModelsSignInNotice, type KiroCliSignIn } from './KiroCliSignInInTerminal'
 import { routeModelPickerKeys } from './modelPickerKeyRouting'
 
 import { useImeGuard } from '../hooks/useImeGuard'
@@ -48,6 +49,10 @@ interface Props {
    *  refetch settles, so the Retry button disables and spins instead of
    *  sitting apparently dead under the unchanged error row. */
   retryingModels?: boolean
+  /** Set while the list is short because kiro-cli itself is signed out
+   *  (`/api/models` answered `kiro_prerequisite_required`): the picker says so
+   *  and its button signs kiro-cli in. Omit for no such row. */
+  kiroCliSignIn?: KiroCliSignIn
   filter: string
   setFilter: (v: string) => void
   onClose: () => void
@@ -71,9 +76,16 @@ interface Props {
   /** See ReasoningEffortDropdown's `onWriteError`. */
   onWriteError?: (message: string) => void
   /** This gateway's slot's ultracode switch, when its session advertises one
-   *  (`UltracodeToggle`). Omitted, no switch renders: a crew window's peer slot
+   *  (`SessionSwitchToggle`). Omitted, no switch renders: a crew window's peer slot
    *  is not this gateway's to write. */
   ultracode?: boolean
+  /** The same for the slot's Fast mode switch (the `fast` field). */
+  fastMode?: boolean
+  /** Why that switch cannot be turned on (the `fast_unavailable` field). */
+  fastUnavailable?: string
+  /** The same for the slot's Auto mode switch (the `auto_mode` field): it only
+   *  turns off, and reads off, disabled, until the session restarts. */
+  autoMode?: boolean
   onListKeyDown: (e: React.KeyboardEvent) => void
   /** Deep-link to the Settings row that sets the GLOBAL fallback model — the
    *  tier that applies to agents pinning no model of their own. Optional so
@@ -113,8 +125,8 @@ export default function ModelEffortDropdown({
   modelVisibilityError = false, onRetryModelVisibility,
   defaultEffort = '', effortLevelsOverride, onPinToAgent, agentName = '', pinModelName = '',
   pinModelUnavailable = false, pinnedToAgent = false, modelsLoading = false,
-  modelsFailed = false, modelsFailedMessage, onRetryModels, retryingModels = false,
-  writeEffort, onWriteError, ultracode,
+  modelsFailed = false, modelsFailedMessage, onRetryModels, retryingModels = false, kiroCliSignIn,
+  writeEffort, onWriteError, ultracode, fastMode, fastUnavailable, autoMode,
 }: Props) {
   const ime = useImeGuard()
   const [attachList, listEdges, remeasureList] = useScrollEdgesY<HTMLDivElement>()
@@ -193,6 +205,7 @@ export default function ModelEffortDropdown({
                 )}
               </div>
             )}
+            {kiroCliSignIn && <KiroCliModelsSignInNotice signIn={kiroCliSignIn} />}
             {/* Fade the list's bottom edge only while it has more rows below:
                 a row half-hidden under the effort block's border read as
                 overlap (see MORE_BELOW_MASK). */}
@@ -209,7 +222,9 @@ export default function ModelEffortDropdown({
               </div>
             )}
             {!hasEffort && effortOffOnAuto && <EffortOffOnAutoNote />}
-            {typeof ultracode === 'boolean' && slot && <UltracodeToggle key={slot} slot={slot} enabled={ultracode} />}
+            {typeof ultracode === 'boolean' && slot && <SessionSwitchToggle key={`ultracode:${slot}`} slot={slot} option="ultracode" enabled={ultracode} />}
+            {typeof fastMode === 'boolean' && slot && <SessionSwitchToggle key={`fast:${slot}`} slot={slot} option="fast" enabled={fastMode} unavailable={fastUnavailable} />}
+            {typeof autoMode === 'boolean' && slot && <SessionSwitchToggle key={`auto_mode:${slot}`} slot={slot} option="auto_mode" enabled={autoMode} />}
             {onPinToAgent && agentName && (
               <Btn
                 type="button"

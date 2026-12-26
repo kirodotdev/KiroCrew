@@ -13,7 +13,8 @@ unchanged, and nothing here registers or runs app code. Each attempt clones into
 a new folder of its own, ``<data home>/app-git-checkouts/<repository>-<random>/``,
 which is kept: the installed record names the app's folder inside it as its
 source, so ``git -C <checkout> pull`` followed by ``kirocrew app update <name>``
-updates the app.
+(on native Windows, Update or Sync on the app's page in the dashboard) updates
+the app.
 
 Before git runs, the URL must be an ``https://``, ``ssh://`` or scp-style
 ``user@host:path`` remote with no password or token in it: the transport allowlist
@@ -28,6 +29,7 @@ import logging
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -37,6 +39,7 @@ from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, get_app
 from kiro_crew.apps.manifest import app_name_error
 from kiro_crew.apps.registry import (
     _GIT_EXEC_NEUTRALIZER_PAIRS,
+    _git_target_is_option_shaped,
     _git_target_is_unsupported,
     _git_url_host,
     _is_supported_registry_transport,
@@ -44,7 +47,7 @@ from kiro_crew.apps.registry import (
 )
 from kiro_crew.config.loader import config_dir
 from kiro_crew.owner_only_files import ensure_directory
-from kiro_crew.platform_compat import rmtree_force
+from kiro_crew.platform_compat import kill_popen_tree, rmtree_force
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.user_json import loads_user_json
 
@@ -55,6 +58,8 @@ GIT_CHECKOUTS_DIRNAME = "app-git-checkouts"
 
 #: Seconds one ``git clone`` may take before it is stopped.
 CLONE_TIMEOUT_S = 600
+#: Seconds a stopped clone may take to exit once its tree is killed.
+_CLONE_EXIT_WAIT_S = 10
 #: Seconds the ``rev-parse`` that reads the cloned commit may take.
 _REV_PARSE_TIMEOUT_S = 30
 MAX_URL_LEN = 2048
@@ -160,6 +165,10 @@ def validate_git_url(url: str) -> str:
         raise GitInstallError("the git URL is empty or too long")
     if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
         raise GitInstallError("the git URL contains whitespace or a control character")
+    if _git_target_is_option_shaped(url):
+        raise GitInstallError(
+            "the git URL (or its ssh user name) starts with '-', which git would read as an option"
+        )
     if _git_target_is_unsupported(url):
         raise GitInstallError(
             "the git URL has a query (?), a fragment (#) or a colon in its user name, "
@@ -253,30 +262,62 @@ def _clone_env() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if key not in _GIT_LOCATION_ENV_KEYS}
 
 
+def _end_clone(proc: subprocess.Popen[bytes]) -> bool:
+    """End the clone *proc* and what it started; whether *proc* was seen to exit.
+
+    On Windows the process started is Git for Windows' ``cmd\\git.exe`` launcher,
+    and the real ``git.exe`` behind it holds the checkout's files open, so the
+    tree is ended (``taskkill /T``) while the launcher still anchors it. On POSIX
+    git shares the operator's terminal process group, so only git itself is
+    killed; a transport child it started (``ssh``) is not signalled and usually
+    ends when its pipes to git close. The kill is sent a second time when the
+    first wait expires, and only the direct child's exit is confirmed.
+    """
+    for _attempt in range(2):
+        kill_popen_tree(proc)
+        try:
+            proc.wait(timeout=_CLONE_EXIT_WAIT_S)
+            return True
+        except subprocess.TimeoutExpired:
+            continue
+    logger.warning("git clone pid %s did not exit after it was killed", proc.pid)
+    return False
+
+
 def _run_clone(url: str, dest: Path, ref: str | None) -> None:
     """Clone *url* into *dest* with the operator's terminal attached.
 
     stdin, stdout and stderr are inherited, so git's progress, its own error and
     any prompt the operator's setup raises (an SSH host key, a key passphrase)
     reach them as they would from a plain ``git clone``.
+
+    A clone stopped by the time limit (or any interruption) is ended with
+    :func:`_end_clone` and waited for before this returns, so the caller removes
+    *dest* only after git has exited; a git that did not exit is named in the
+    error instead.
     """
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             clone_argv(url, dest, ref),
             env=_clone_env(),
             cwd=str(dest.parent),
-            timeout=CLONE_TIMEOUT_S,
-            check=False,
         )
     except FileNotFoundError as exc:
         raise GitInstallError("installing from a git URL needs git, which is not on PATH") from exc
+    try:
+        returncode = proc.wait(timeout=CLONE_TIMEOUT_S)
     except subprocess.TimeoutExpired as exc:
+        exited = _end_clone(proc)
+        still_running = "" if exited else f"; git (pid {proc.pid}) is still running"
         raise GitInstallError(
-            f"git clone did not finish within {CLONE_TIMEOUT_S // 60} minutes"
+            f"git clone did not finish within {CLONE_TIMEOUT_S // 60} minutes{still_running}"
         ) from exc
-    if proc.returncode != 0:
+    except BaseException:
+        _end_clone(proc)
+        raise
+    if returncode != 0:
         raise GitInstallError(
-            f"git clone failed (exit {proc.returncode}); git's message is above. The "
+            f"git clone failed (exit {returncode}); git's message is above. The "
             "clone uses your own git setup, so check that `git clone` of this URL "
             "works in this shell"
         )
@@ -427,13 +468,25 @@ def fetch_app_from_git(
         app_dir = locate_app_dir(checkout, parts)
         name = _manifest_name(app_dir)
         if get_app(name) is not None:
+            # The same test as the `app update` refusal, so this never names a
+            # command that refuses on this platform.
+            if hasattr(socket, "AF_UNIX"):
+                how = f"update it with `kirocrew app update {name}`"
+            else:
+                how = "update it by pressing Update (or Sync) on the app's page in the dashboard"
             raise GitInstallError(
-                f"app {name!r} is already installed; update it with "
-                f"`kirocrew app update {name}`, or uninstall it first"
+                f"app {name!r} is already installed; {how}, or uninstall it first"
             )
         commit, branch = _cloned_head(checkout)
-    except BaseException:
+    except BaseException as exc:
         if checkout.exists() and not rmtree_force(checkout):
             logger.warning("could not remove the partial clone %s", checkout)
+            if isinstance(exc, GitInstallError):
+                # The CLI prints this reason, so the operator learns which folder
+                # was left, not only the log.
+                raise GitInstallError(
+                    f"{exc}; the partial clone {checkout} could not be removed, "
+                    "delete it by hand"
+                ) from exc
         raise
     return FetchedApp(name=name, checkout=checkout, app_dir=app_dir, commit=commit, branch=branch)

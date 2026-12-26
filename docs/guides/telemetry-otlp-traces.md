@@ -177,7 +177,45 @@ Each ledger write is a `kirocrew.work.<action>` span. Rounds of one goal share
 `kirocrew.work.goal_id`, and each round links to the one before it. To get one
 trace per turn instead, set `"traces_conductor_mode": "turn"` in `telemetry`; the turns
 of one run then share `kirocrew.crew.root`, and one item's `kirocrew.work.item_id`.
+A turn the work-ledger watch wakes links to each worker report written on its board
+since the last such turn, and a report that never reached its item is a
+`kirocrew.work.report_undelivered` span. A whole-board `work_ledger_read` puts the
+open, stale, orphaned, pending-overdue and undelivered counts on the reading turn.
+Creating or forking a session from a traced turn is a `kirocrew.session.create` or `.fork` span, and a
+handoff, adopt or release is a `kirocrew.session.manager_change` or
+`kirocrew.session.parent_change` span; these carry keyed hashes of the session keys.
 No goal, title or report text is ever on a span.
+
+## Reading one turn locally
+
+`kirocrew trace show <key>` prints the most recent trace holding the key as a
+waterfall, from the local span files alone (no collector, no gateway). The key is a
+turn id, a session key or id, an ACP session id or a trace id. Each row is one span
+with its start, its duration and a time bar; a `gap` row marks a stretch where
+nothing under a parent was running, such as time spent before the first model call.
+A span that failed shows its `error.type`. It prints names and timings only. When
+several traces match, it says how many others do; pass a trace id to pick one.
+A long trace stops after 500 rows and ends with the number of spans not shown.
+
+`kirocrew trace list` finds the key to pass: one row per trace in the same files,
+newest first, with its start, duration, span count, trace id and root span name,
+and `!` when a span of it failed. `--limit N` shows more or fewer than the default
+20, and `--json` prints the same rows as JSON.
+
+## Joining a caller's trace
+
+A service that calls Kiro Crew over HTTP can pass its W3C `traceparent` header on
+`POST /v1/chat/completions` or `POST /api/hooks/agent`. With `accept_traceparent` set
+to `true` in `telemetry` (default `false`) and Traces Enabled on, a valid version `00`
+header makes the turn span a child of the caller's span, so the turn's spans appear
+inside the caller's trace. The response carries a `traceparent` header whose span id is
+the turn span's; the response body is unchanged. The header is read only after the
+request has authenticated, a value that is not valid is ignored, and the caller's
+sampled flag never switches recording on. With tracing off nothing is recorded and no
+header is returned. The header names the turn's first attempt; an attempt retried
+within the same turn is recorded as another child of the caller's span, with the same
+`kirocrew.turn_id`. A turn that ends and queues a recovery turn is different: the
+recovery runs as a new turn with its own `kirocrew.turn_id`, outside the caller's trace.
 
 ## Checking it works
 

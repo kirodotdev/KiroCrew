@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
     ACP_BACKEND_COPILOT,
@@ -60,11 +61,18 @@ def _claude(name: str) -> NativeAllowStore:
     return NativeAllowStore(f".claude/{name}", (("CLAUDE_CONFIG_DIR", name), ("CLAUDE_HOME", name)))
 
 
-def _goose(name: str) -> NativeAllowStore:
-    # goose reads GOOSE_PATH_ROOT first (``acp.harness.goose.goose_config_dir``).
-    return NativeAllowStore(
-        f".config/goose/{name}",
-        (("GOOSE_PATH_ROOT", f"config/{name}"), ("XDG_CONFIG_HOME", f"goose/{name}")),
+def _goose(name: str) -> tuple[NativeAllowStore, ...]:
+    # goose reads GOOSE_PATH_ROOT first (``acp.harness.goose.goose_config_dir``), else
+    # ~/.config/goose on POSIX and, through its ``etcetera`` Windows app strategy,
+    # %APPDATA%\Block\goose\config on Windows.
+    overrides = (
+        ("GOOSE_PATH_ROOT", f"config/{name}"),
+        ("XDG_CONFIG_HOME", f"goose/{name}"),
+        ("APPDATA", f"Block/goose/config/{name}"),
+    )
+    return tuple(
+        NativeAllowStore(f"{home}/{name}", overrides)
+        for home in (".config/goose", "AppData/Roaming/Block/goose/config")
     )
 
 
@@ -76,7 +84,7 @@ NATIVE_ALLOW_STORES: Mapping[str, tuple[NativeAllowStore, ...]] = {
     ACP_BACKEND_CLAUDE: (_claude("settings.json"), _claude("settings.local.json")),
     # permission.yaml: tools under user.always_allow run without a permission request.
     # config.yaml: its extensions block decides what starts at the next spawn.
-    ACP_BACKEND_GOOSE: (_goose("permission.yaml"), _goose("config.yaml")),
+    ACP_BACKEND_GOOSE: (*_goose("permission.yaml"), *_goose("config.yaml")),
     ACP_BACKEND_OPENCODE: tuple(
         NativeAllowStore(f".config/opencode/{name}", (("XDG_CONFIG_HOME", f"opencode/{name}"),))
         for name in ("opencode.json", "opencode.jsonc", "config.json")
@@ -103,13 +111,17 @@ NATIVE_ALLOW_STORES: Mapping[str, tuple[NativeAllowStore, ...]] = {
 
 #: Harnesses with no row above, and why.
 NATIVE_ALLOW_STORES_NONE: Mapping[str, str] = {
-    ACP_BACKEND_KIRO: "its stores, ~/.kiro/agents and ~/.kiro/settings/mcp.json, are "
-    "fenced by name in security.paths_lists",
-    ACP_BACKEND_KAS: "it runs kiro-cli's engine and reads the same stores as kiro",
+    ACP_BACKEND_ANTIGRAVITY: "no on-disk tool allow list is known; verified sessions "
+    "remain in the required mode=default and ask through session/request_permission",
+    ACP_BACKEND_KIRO: "its stores, ~/.kiro/agents, ~/.kiro/settings/mcp.json and the "
+    "permissions.yaml / permissions.json rule files under ~/.kiro/settings and "
+    "~/.kiro/workspace-roots, are fenced by name in security.paths_lists",
+    ACP_BACKEND_KAS: "it runs kiro-cli's engine and reads the same stores as kiro, "
+    "the permissions rule files included",
     ACP_BACKEND_DEEPSEEK: "no on-disk allow list is known; every call goes through "
     "Crew's gate extension",
     ACP_BACKEND_STRANDS: "in the Python-project ACP mode Crew runs, the CLI consults "
-    "no allow list of its own (its ~/.strands/cli/config.json permissions apply to its "
+    "no allow list of its own (its ~/.strands/cli.toml permissions apply to its "
     "terminal UI only); every call raises Crew's gate module interrupt",
 }
 

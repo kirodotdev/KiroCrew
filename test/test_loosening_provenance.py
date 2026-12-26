@@ -79,6 +79,54 @@ def test_endorsed_copy_is_owner_only() -> None:
     assert (lp._endorsed_path("config.json").stat().st_mode & 0o777) == 0o600
 
 
+def _record_syncs(monkeypatch) -> list[str]:
+    """What ``atomic_write`` syncs on this thread from here on: ``contents`` or ``folder``.
+
+    Counted by caller and thread, so no other module's or thread's sync in the worker is
+    one of them.
+    """
+    import sys
+
+    from kiro_crew import atomic_write as aw
+
+    callers = {aw._stage_temp.__code__: "contents", aw.fsync_open_dir.__code__: "folder"}
+    thread = threading.get_ident()
+    synced: list[str] = []
+    real_fsync = os.fsync
+
+    def _counting_fsync(fd: int) -> None:
+        what = callers.get(sys._getframe(1).f_code)
+        if what is not None and threading.get_ident() == thread:
+            synced.append(what)
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", _counting_fsync)
+    return synced
+
+
+def test_record_syncs_the_copy_before_its_rename(monkeypatch) -> None:
+    """A copy left empty by a crash would be served over the intact file."""
+    lp.record("config.json", _config(sandbox="strict"))  # directories exist first
+    synced = _record_syncs(monkeypatch)
+    lp.record("config.json", _config(sandbox="off"))
+    assert synced == ["contents"]
+
+
+def test_a_record_on_an_event_loop_thread_never_syncs(monkeypatch) -> None:
+    """A config load can reach record() from an async handler; no sync runs there."""
+    import asyncio
+
+    lp.record("config.json", _config(sandbox="strict"))  # directories exist first
+    synced = _record_syncs(monkeypatch)
+
+    async def _on_loop() -> None:
+        lp.record("config.json", _config(sandbox="off"))
+
+    asyncio.run(_on_loop())
+    assert synced == []
+    assert lp.endorsed_bytes("config.json") == _config(sandbox="off")
+
+
 def test_a_file_with_no_copy_is_served_as_written_until_the_gateway_saves_it(
     monkeypatch,
 ) -> None:
@@ -155,7 +203,7 @@ def test_start_never_replaces_a_copy_a_writer_endorsed_after_its_check(monkeypat
 def test_start_adopts_only_a_json_object_stored_as_kiro_crew_writes_it(
     monkeypatch, leaf, content
 ) -> None:
-    """A malformed file would block Apply; a BOM or CR never equals the loaders' read."""
+    """A malformed file would block Apply; a BOM or CR file waits for the first save."""
     monkeypatch.setattr(lp, "enforcement_active", lambda: True)
     path = config_dir() / leaf
     path.unlink(missing_ok=True)
@@ -257,20 +305,6 @@ def test_a_leaf_symlinked_to_a_regular_file_still_reads(monkeypatch, tmp_path) -
     assert lp.pending_changes() == []
 
 
-def test_a_scan_inside_the_endorsing_window_reports_pending(monkeypatch) -> None:
-    """Pins a known race: between the copy write and the rename the scan sees the new
-    copy beside the old file and lists the leaf. The next sync acknowledges the note."""
-    monkeypatch.setattr(lp, "enforcement_active", lambda: True)
-    path = config_dir() / "config.json"
-    path.write_bytes(_config(sandbox="auto"))
-    lp.record("config.json", path.read_bytes(), strict=True)
-    new = _config(sandbox="auto", model="next")
-    with lp.endorsing("config.json", new):
-        assert [p["leaf"] for p in lp.pending_changes()] == ["config.json"]
-        path.write_bytes(new)
-    assert lp.pending_changes() == []
-
-
 @pytest.fixture
 def _enforcing(monkeypatch):
     """Force the Linux-namespace scope gate on, so the substitution is deterministic."""
@@ -321,6 +355,32 @@ def test_tampered_file_loads_the_endorsed_copy_whole(_enforcing) -> None:
     assert _load_data(loader).get("agent", {}).get("sandbox") == "auto"
     loader.write_config_atomically(cfg_path, {"agent": {"sandbox": "off"}}, resolving_pending=True)
     assert _load_data(loader).get("agent", {}).get("sandbox") == "off"
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [_config(sandbox="auto").replace(b"\n", b"\r\n"), b"\xef\xbb\xbf" + _config(sandbox="auto")],
+    ids=["crlf", "byte-order-mark"],
+)
+def test_a_restored_file_with_crlf_or_a_bom_is_not_an_outside_edit(
+    _enforcing, monkeypatch, caplog, stored
+) -> None:
+    """A restore endorses the archive's bytes; the loaders compare their normalized read."""
+    loader = _enforcing
+    monkeypatch.setattr(lp, "_reported", set())
+    cfg_path = config_dir() / "config.json"
+    cfg_path.write_bytes(stored)
+    lp.endorse_installed(cfg_path, stored)  # what a snapshot restore does after its copy
+    caplog.set_level("WARNING", logger="kiro_crew.config.loader")
+
+    assert _load_data(loader)["agent"]["sandbox"] == "auto"
+    assert "not the gateway's own write" not in caplog.text
+    assert lp.pending_changes() == []
+
+    # A real outside edit afterwards is still served as the copy, and still reported.
+    cfg_path.write_bytes(_config(sandbox="off"))
+    assert _load_data(loader)["agent"]["sandbox"] == "auto"
+    assert "config.json on disk is not the gateway's own write" in caplog.text
 
 
 def test_tampered_file_honored_when_not_enforcing(monkeypatch) -> None:

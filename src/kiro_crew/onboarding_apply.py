@@ -37,9 +37,15 @@ from typing import Any, Iterator
 # The module, not its names: the patch seams read from it here (``_is_link_like``)
 # live only in that module, so each is read off it at call time and a patch on
 # ``onboarding_import.<name>`` reaches this module too.
-from kiro_crew import onboarding_scan
-from kiro_crew.atomic_write import atomic_write
-from kiro_crew.config.loader import ConfigReadError, update_config_locked
+from kiro_crew import onboarding_scan, platform_compat
+from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
+from kiro_crew.config import write_provenance
+from kiro_crew.config.loader import (
+    ConfigReadError,
+    read_merged_config_files,
+    update_config_locked,
+)
+from kiro_crew.config.resolution import _deep_merge
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.onboarding_plan import _SAFE_NAME_RE, _merge_missing
 from kiro_crew.onboarding_scan import _Item
@@ -129,7 +135,11 @@ def _load_json_dict(path: Path, *, fail_closed: bool = False) -> dict[str, Any]:
 
 
 def _write_json(path: Path, data: Any) -> None:
-    atomic_write(path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+    # ``<data home>/mcp.json`` is sealed read-only in every sandbox, so its save is
+    # recorded for the launcher's pin like the MCP page's own saves
+    # (``config.write_provenance``); the hook is ``None`` for any other path.
+    on_staged = write_provenance.staging_hook(path) if os.name == "posix" else None
+    atomic_write(path, json.dumps(data, indent=2, sort_keys=True) + "\n", on_staged=on_staged)
 
 
 def _load_ledger(path: Path) -> dict[str, Any]:
@@ -237,6 +247,41 @@ def _preserve_replaced_json(payload: Any, destination: Path) -> str:
     return str(target)
 
 
+def _overlay_document(data_home: Path) -> dict[str, Any]:
+    """The ``config.local.json`` beside *data_home*'s ``config.json``, read as the load reads it.
+
+    The overlay deep-merges OVER ``config.json`` on every load, so a setting or
+    workspace it already holds decides what the person gets: a base write under
+    it is not what loads. Best-effort, like the load: the read retries the load's
+    Windows sharing window, then an absent, unreadable or malformed overlay
+    contributes nothing.
+    """
+    path = data_home / "config.local.json"
+    try:
+        return retry_read_sharing_window(lambda: read_merged_config_files(path, strict=True), path)
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def _not_set_by(incoming: dict[str, Any], overlay: Any) -> dict[str, Any]:
+    """*incoming* without the keys *overlay* sets, which the load takes from the overlay.
+
+    A non-object overlay value (``"dashboard": null`` included) replaces the whole
+    base subtree on merge, so everything under it is dropped too.
+    """
+    if not isinstance(overlay, dict):
+        return {}
+    kept: dict[str, Any] = {}
+    for key, value in incoming.items():
+        if key not in overlay:
+            kept[key] = value
+        elif isinstance(value, dict):
+            nested = _not_set_by(value, overlay[key])
+            if nested:
+                kept[key] = nested
+    return kept
+
+
 def _write_workspace(
     item: _Item,
     data_home: Path,
@@ -265,6 +310,12 @@ def _write_workspace(
     # landing between the read and the atomic write is silently reverted by this
     # import's whole-document publish.
     outcome: _WriteOutcome | None = None
+    overlay_workspaces = _overlay_document(data_home).get("workspaces")
+    if not isinstance(overlay_workspaces, dict):
+        # shortcut: an overlay "workspaces" that is not an object replaces the whole
+        # section on load, which no strategy here can resolve; read as no overlay
+        # entries until the results screen has an outcome for it.
+        overlay_workspaces = {}
 
     def _mutate(data: dict) -> dict | None:
         nonlocal outcome
@@ -277,7 +328,11 @@ def _write_workspace(
             return None
 
         canonical = str(workspace)
-        for existing in workspaces.values():
+        # The overlay's entries deep-merge over the base's on load, so the folder
+        # is already there only when the table that loads holds it: a base entry
+        # whose dir the overlay replaces does not load. A name either file holds is
+        # still taken below.
+        for existing in _deep_merge(workspaces, overlay_workspaces).values():
             if isinstance(existing, dict):
                 existing_dir = existing.get("dir")
             elif isinstance(existing, str):
@@ -286,16 +341,18 @@ def _write_workspace(
                 existing_dir = None
             if not isinstance(existing_dir, str):
                 continue
+            # A relative dir sits under the data home, the loader's placement rule.
             try:
-                if str(Path(existing_dir).expanduser().resolve()) == canonical:
+                placed = data_home / Path(existing_dir).expanduser()
+                if str(placed.resolve()) == canonical:
                     outcome = _WriteOutcome("existing")
                     return None
-            except (OSError, RuntimeError):
+            except (OSError, RuntimeError, ValueError):
                 continue
 
         base_name = _SAFE_NAME_RE.sub("-", workspace.name).strip("-._").lower()
         base_name = base_name[:64] or f"imported-{item.source_id}"
-        if base_name not in workspaces:
+        if base_name not in workspaces and base_name not in overlay_workspaces:
             workspaces[base_name] = {"dir": canonical}
             outcome = _WriteOutcome("imported")
             return data
@@ -310,7 +367,7 @@ def _write_workspace(
             f"{base_name}-{item.source_id}"[:64],
             f"{base_name[:55]}-{item.fingerprint[:8]}",
         ):
-            if candidate not in workspaces:
+            if candidate not in workspaces and candidate not in overlay_workspaces:
                 workspaces[candidate] = {"dir": canonical}
                 outcome = _WriteOutcome("imported", renamed_to=candidate)
                 return data
@@ -540,7 +597,13 @@ def _install_skill_tree(destination: Path, files: dict[str, str], data_home: Pat
             return "rejected"
         if destination.exists() or onboarding_scan._is_link_like(destination):
             return "conflict"
-        os.replace(staging, destination)
+        # No-replace publish: a racer that took the name after the check above keeps
+        # it. On Windows a scanner or indexer still holding a freshly written file
+        # refuses the folder rename, and the publish retries that brief hold.
+        try:
+            platform_compat.publish_dir_noreplace(staging, destination)
+        except FileExistsError:
+            return "conflict"
         return "imported"
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -638,7 +701,7 @@ def _write_skill(
                 # 99 leftovers means something is badly wrong; refuse rather than
                 # delete someone else's copy.
                 return _WriteOutcome("conflict")
-            os.replace(destination, retired)
+            platform_compat.publish_dir_noreplace(destination, retired)
         except OSError:
             logger.warning(
                 "Could not move the skill being replaced out of the way; " "refusing to overwrite",
@@ -650,7 +713,7 @@ def _write_skill(
             # Put the original back so a failed replace is a no-op, not data loss.
             with contextlib.suppress(OSError):
                 if not destination.exists():
-                    os.replace(retired, destination)
+                    platform_compat.publish_dir_noreplace(retired, destination)
 
         try:
             status = _install_skill_tree(destination, files, data_home)
@@ -678,10 +741,13 @@ def _write_settings(item: _Item, data_home: Path) -> _WriteOutcome:
     # ONE locked read-modify-write -- see the workspace importer above for why a
     # raw read+write pair loses concurrent updates.
     changed = False
+    # A setting config.local.json already sets loads from there, so merging it into
+    # the base would report a value the person never gets.
+    incoming = _not_set_by(item.payload, _overlay_document(data_home))
 
     def _mutate(data: dict) -> dict | None:
         nonlocal changed
-        changed = _merge_missing(data, item.payload)
+        changed = _merge_missing(data, incoming)
         return data if changed else None
 
     try:

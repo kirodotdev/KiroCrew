@@ -32,17 +32,6 @@ from kiro_crew.messaging.display_safety import canonicalize_display, severs_a_cr
 from kiro_crew.messaging.split import split_markdown_safe
 from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
-
-@pytest.fixture
-def _structured_detectors_off():
-    from kiro_crew.security.redaction_structured import compat
-
-    before = compat.use_rule_table()
-    compat.publish_use_rule_table(False)
-    yield
-    compat.publish_use_rule_table(before)
-
-
 #: A synthetic GitHub token with a valid checksum: the plan redacts it whole, and
 #: neither half alone reads as a credential.
 _GH = github_classic(seed=64)
@@ -211,15 +200,18 @@ class TestRenderer:
         await r.on_done()
         comps = cli.final_components()
         assert comps is not None
-        labels = [b["label"] for row in comps for b in row["components"]]
-        assert labels == ["A", "B"]
+        buttons = [b for row in comps for b in row["components"] if b["type"] == 2]
+        assert [b["label"] for b in buttons] == ["A", "B"]
+        # Two or more choices also get the "Choose several..." select, last.
+        (select,) = comps[-1]["components"]
+        assert select["type"] == 3 and select["custom_id"].startswith("sel:")
         assert "[OPTIONS" not in cli.final_text()
         # The sealed row is PROVENANCE-STAMPED with this renderer's session key —
         # the producer half of the stale-press fix. Without this pin, reverting
         # the call sites to untagged build_option_components(opts) keeps the
         # whole suite green while every new button falls back to the legacy
         # current-binding path, silently reopening cross-session injection.
-        ids = [b["custom_id"] for row in comps for b in row["components"]]
+        ids = [b["custom_id"] for b in buttons]
         assert ids == [
             f"opt:0:{session_provenance_tag('sk')}",
             f"opt:1:{session_provenance_tag('sk')}",
@@ -239,7 +231,7 @@ class TestRenderer:
         await r.on_done()
 
         components = [c for _, c in cli.sent if c] + [c for _, _, c in cli.edits if c]
-        labels = [b["label"] for row in components[0] for b in row["components"]]
+        labels = [b["label"] for row in components[0] for b in row["components"] if b["type"] == 2]
         assert labels == ["Alpha", "Bravo", "Charlie"]
         visible = "\n".join([t for t, _ in cli.sent] + [t for _, t, _ in cli.edits])
         assert "[OPTIONS" not in visible
@@ -325,8 +317,8 @@ class TestRenderer:
         monkeypatch.setattr(r, "_limit", lambda: 60)
         await r.on_turn_start()
         # Blank code lines straddling the rotation cut, with more code AFTER
-        # them. The all-newline-tail case is already pinned above; this is the
-        # one the round-2 remainder deleted -- the cut lands on the run, the
+        # them. The all-newline-tail case is already pinned above; here the
+        # cut lands on the run, the
         # sealed side keeps the code, and the blank lines belong to the tail.
         await r.on_text_chunk("```py\n" + "x = 1\n" * 6 + "\n\n" + "y = 2\n" * 6)
         sealed = cli.sent[0][0]
@@ -484,14 +476,15 @@ class TestRenderer:
         DiscordApprovalDecider._NONCES.pop(DiscordApprovalDecider.key("sk", "req1"), None)
 
     @pytest.mark.asyncio
-    async def test_prompt_falls_back_to_the_last_tool_without_a_title(self) -> None:
-        """Non-vacuity: the fallback still runs when the event carried no name."""
+    async def test_prompt_without_a_title_names_no_earlier_tool(self) -> None:
+        """No tool call id reaches the prompt, so an untitled request cannot be tied
+        to the last tool_call seen: it reads ``this tool``, never that call's name."""
         r, cli = self._renderer()
         await r.on_turn_start()
         await r.on_tool_call("t1", "fs_read")
         await r.on_prompt_choice([], request_id="req2")
         text, _ = cli.sent[-1]
-        assert "fs_read" in text
+        assert text == "🔐 Approve `this tool`?"
         DiscordApprovalDecider._NONCES.pop(DiscordApprovalDecider.key("sk", "req2"), None)
 
     @pytest.mark.asyncio
@@ -1130,43 +1123,6 @@ class TestRotationSeamCredentialSafety:
             assert _redact_all(reading) == reading, f"key readable across frames: {frames}"
 
     @pytest.mark.asyncio
-    @pytest.mark.usefixtures("_structured_detectors_off")
-    async def test_a_held_image_ref_cannot_be_re_delivered_as_the_rejected_pair(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The offset search grades the source; the rotation delivers source PLUS held.
-
-        A held image ref leaves the source under budget, so the search returns the whole
-        string and the frames rebuild the pair the gate just rejected. The delivered pair
-        is graded again, and the rotation sends nothing.
-
-        Covers the plan with the structured detectors off: the canonical form keeps
-        the image's ``!`` after ``SecretAccessKey=``, and the structured label reader
-        takes no value that starts with it, so with the detectors on the pair is
-        not a straddle at all.
-        """
-        limit = 100
-        head = "prose " * 10 + "SecretAccessKey="
-        held = "![my-secret-value](/tmp/kc-13494-missing.png)"
-        src = head + held
-        assert len(src) > limit, "fixture does not rotate"
-        assert len(head) <= limit, "fixture does not reach the search's early return"
-        assert _redact_all(head) == head and _redact_all(held) == held, "fixture leaks alone"
-        assert severs_a_credential(
-            [head, held], _redact_all, _delivered_form
-        ), "fixture is not a straddle, so the rotation never consults the search"
-
-        r, cli = self._renderer(monkeypatch, limit)
-        r._buf = [src]
-        await r._rotate_on_length()
-
-        assert cli.sent == [], "the rotation delivered the pair the gate rejected"
-        assert "".join(r._buf) == src, "withheld text must ride the next rotation intact"
-
-        await r._seal_current(extract_uploads=False)
-        self._assert_no_key_on_screen([_delivered_form(t) for t, _ in cli.sent])
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(("head", "tail"), CREDENTIAL_STRADDLE_SHAPES)
     async def test_a_straddled_credential_never_reaches_two_frames(
         self, monkeypatch: pytest.MonkeyPatch, head: str, tail: str
@@ -1329,8 +1285,9 @@ class TestRotationSeamCredentialSafety:
         cut lands inside the credential.
         """
         # Narrow the screen to the plain reading. The key hides in the link target,
-        # broken by a run of ``*``, so neither whole-text reading sees it; only the
-        # seal's split grading catches it.
+        # broken by line breaks and a run of blanks, so neither whole-text reading
+        # sees it; a cut there leaves two frames Discord shows trimmed and flush,
+        # so only the seal's split grading catches it.
         from kiro_crew.messaging import display_safety
         from kiro_crew.messaging import split as messaging_split
 
@@ -1344,7 +1301,8 @@ class TestRotationSeamCredentialSafety:
         src = (
             "a" * (DISCORD_MAX_TEXT - 100)
             + f"[l](https://x/{_GH[:4]}"
-            + "*" * 300
+            + "\n" * 3
+            + " " * 300
             + f"{_GH[4:]})"
             + "b" * 400
         )

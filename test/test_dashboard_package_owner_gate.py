@@ -16,6 +16,7 @@ import pytest
 from body_stream_helpers import JsonBodyRequest
 
 from kiro_crew.artifact_store import dashboard_package as dp
+from kiro_crew.security.redaction_structured.checks import base62_crc32
 
 
 def _install_roster(monkeypatch: pytest.MonkeyPatch, slugs: dict[str, str]) -> None:
@@ -123,11 +124,9 @@ class TestAMalformedBinding:
             assert "work_report" not in said, f"{bad!r} was answered as an ownership refusal"
 
 
-# --------------------------------------------------------------------------- #
-# Two ways the gate was skippable. Both were reported by review on
-# e1f2ce06cb and both are authorization bypasses, so each gets a test that
-# fails without the fix rather than a comment saying it is handled.
-# --------------------------------------------------------------------------- #
+# Two ways the gate could be skipped. Both are authorization bypasses, so each
+# gets a test that fails when the gate is skippable, not a comment saying it
+# is handled.
 
 
 class _Req:
@@ -264,6 +263,22 @@ class TestTheStoredBindingIsAuthorizedToo:
             == ""
         )
 
+    def test_an_agent_socket_caller_is_gated_like_one_with_the_secret(self, worker: None) -> None:
+        """The agent socket carries no secret; token auth marks it ``internal_auth``.
+        Read as "no secret = the person", a worker on an enforced backend skipped the
+        stored-binding check and could rebind another crewmate's page."""
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew.dashboard.handlers import member_dashboard_fields as mdf
+
+        request = make_mocked_request("PUT", "/api/artifacts/atlas")
+        request["internal_auth"] = True
+        said = mdf.package_write_refusal(
+            request, _package_text("crewmate:nyx"), _package_text("crewmate:atlas")
+        )
+        assert said, "an agent-socket worker passes the gate as the person"
+        assert "atlas" in said
+
 
 class TestAnAppTokenCannotWriteAPackage:
     """An app token carries no internal secret, so the person's exemption must not be
@@ -276,7 +291,7 @@ class TestAnAppTokenCannotWriteAPackage:
     class _AppReq:
         """An app-token request: an app claim, and no internal secret."""
 
-        def __init__(self, app: str = "code-review-sage") -> None:
+        def __init__(self, app: str = "issue-radar") -> None:
             self.headers: dict[str, str] = {}
             self._store = {"app": app}
 
@@ -1376,6 +1391,17 @@ def _agent_request(*, crew: str) -> Any:
     return req
 
 
+def _field_name_token() -> str:
+    """A checksummed GitHub classic token whose characters all fit a field name.
+
+    A token is read only with its checksum, and a field name admits only lowercase
+    letters, digits and ``_``, so the body is one of the bodies whose checksum is
+    lowercase too. Assembled at runtime so no source line holds a whole token.
+    """
+    body = "ylnkmkfjsa23hb7k52t5" + "fqkute8xcn"
+    return "ghp_" + body + base62_crc32(body)
+
+
 class TestOwnershipDoesNotDependOnLayoutValidity:
     """A STORED PACKAGE THE VALIDATOR REJECTS STILL HAS AN OWNER.
 
@@ -1389,7 +1415,7 @@ class TestOwnershipDoesNotDependOnLayoutValidity:
     #: Its `bound_to` is perfectly readable.
     STALE_BUT_OWNED = (
         '{"kind": "dashboard", "bound_to": "crewmate:atlas", '
-        '"model": {"types": {"ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": '
+        '"model": {"types": {"' + _field_name_token() + '": '
         '{"type": "text", "label": "L", "description": "d", '
         '"source": {"fold": "work", "path": "goal"}}}}, '
         '"view": {"html": "<p>x</p>"}, "theme": {"tokens": {}}}'
@@ -1544,7 +1570,7 @@ class TestAnUndeclaredBindingNameIsRedactedInTheRefusal:
     def test_an_undeclared_credential_shaped_binding_is_not_echoed(self) -> None:
         from kiro_crew.artifact_store import dashboard_package as dp
 
-        secret = "ghp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        secret = _field_name_token()
         package = {
             "kind": "dashboard",
             "bound_to": "crewmate:atlas",

@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import re
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 
 from kiro_crew.instances import run_marker
-from kiro_crew.loopback_http import deadline_expired, http_error_reason, loopback_urlopen
+from kiro_crew.loopback_http import (
+    deadline_expired,
+    gateway_socket_kwargs,
+    http_error_reason,
+    loopback_urlopen,
+    unix_socket_urlopen,
+)
 
 _JOB_ID_RE = re.compile(r"[a-f0-9]{6,12}")
 _TIMEOUT_SECS = 10  # endpoint returns immediately after starting execution
@@ -18,31 +27,77 @@ _TIMEOUT_SECS = 10  # endpoint returns immediately after starting execution
 
 #: HTTP status the run endpoint answers when the job already has a run in flight.
 ALREADY_RUNNING_STATUS = 409
+#: The ``code`` of the gateway's 409 for a job already running. Only that 409 is
+#: :data:`ALREADY_RUNNING_STATUS`: a busy store or a restart answers 409 too, and no
+#: run started for either.
+ALREADY_RUNNING_CODE = "already_running"
+
+#: ``code`` of the run endpoint's 404 for a job that ran and was then removed.
+RAN_AND_REMOVED_CODE = "job_removed_after_run"
+_NOT_FOUND_BODY_BYTES = 4096
 
 
-def trigger_cron_job(job_id: str, port: int, secret_path: Path) -> tuple[bool, str]:
+def _not_found_message(job_id: str, err: urllib.error.HTTPError) -> str:
+    """The 404 line, naming the run when the gateway says the job ran and was removed."""
+    try:
+        body = json.loads(err.read(_NOT_FOUND_BODY_BYTES))
+    except (OSError, ValueError, TypeError, http.client.HTTPException):
+        body = None
+    ran_at = None
+    if isinstance(body, dict) and body.get("code") == RAN_AND_REMOVED_CODE:
+        ran_at = body.get("last_run_at")
+    if not isinstance(ran_at, (int, float)) or isinstance(ran_at, bool) or ran_at <= 0:
+        return f"Job not found: {job_id}"
+    try:
+        when = datetime.fromtimestamp(ran_at).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+    except (OverflowError, OSError, ValueError):
+        return f"Job not found: {job_id}"
+    return f"Job not found: {job_id} (it already ran at {when} and was removed)"
+
+
+def trigger_cron_job(
+    job_id: str,
+    port: int,
+    secret_path: Path,
+    identity_headers: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
     """POST to the gateway dashboard to trigger a cron job immediately.
 
     Returns (success, message) tuple.
     """
-    ok, message, _status = trigger_cron_job_status(job_id, port, secret_path)
+    ok, message, _status = trigger_cron_job_status(
+        job_id, port, secret_path, identity_headers=identity_headers
+    )
     return ok, message
 
 
 def trigger_cron_job_status(
-    job_id: str, port: int, secret_path: Path
+    job_id: str,
+    port: int,
+    secret_path: Path,
+    identity_headers: Mapping[str, str] | None = None,
+    *,
+    via_socket: bool = False,
 ) -> tuple[bool, str, int | None]:
     """:func:`trigger_cron_job` plus the HTTP status of a refused trigger.
 
     The status is ``None`` on success and when no HTTP answer arrived, so a caller
     can tell "already running" (:data:`ALREADY_RUNNING_STATUS`) from a failure
     without reading the message text.
+
+    *identity_headers* names the session the trigger acts for (the cron MCP
+    server passes its own key and token; the CLI in an agent's sandboxed shell its
+    session's). *via_socket* keeps the gateway's Unix socket for a caller that
+    names a session, so the kernel attests a key that arrives without a token. It
+    goes over the socket ONLY: the request carries the session's token, which a
+    process holding the TCP port must never receive, so a missing socket is an
+    unreachable gateway rather than a TCP retry.
     """
     if not _JOB_ID_RE.fullmatch(job_id):
         return False, f"Invalid job ID format: {job_id}", None
 
     url = f"http://127.0.0.1:{port}/api/crons/{job_id}/run"
-    headers: dict[str, str] = {}
+    headers: dict[str, str] = dict(identity_headers or {})
     # Credential for the LISTENER first: the shared file has one slot per data
     # home and a second gateway generation replaces it, so reading a home-wide
     # file while another generation owns *port* is a guaranteed 403.
@@ -85,7 +140,18 @@ def trigger_cron_job_status(
     try:
         # data=b"" is required by urllib to send a POST (not GET)
         req = urllib.request.Request(url, method="POST", data=b"", headers=headers)
-        with loopback_urlopen(req, timeout=_TIMEOUT_SECS) as resp:
+        if via_socket:
+            # Socket only (see above): ``unix_socket_urlopen`` has no TCP handler.
+            from kiro_crew.dashboard.urls import dashboard_socket_path
+
+            opened = unix_socket_urlopen(
+                req, _TIMEOUT_SECS, socket_path=dashboard_socket_path(port)
+            )
+        else:
+            # A caller that names a session is placed by that; the CLI names none.
+            over = {} if identity_headers else gateway_socket_kwargs(port)
+            opened = loopback_urlopen(req, timeout=_TIMEOUT_SECS, **over)
+        with opened as resp:
             try:
                 body = json.loads(resp.read())
             except (ValueError, http.client.HTTPException):
@@ -103,11 +169,25 @@ def trigger_cron_job_status(
             return False, f"Error: {body.get('error', 'unknown')}", None
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            return False, f"Job not found: {job_id}", e.code
+            return False, _not_found_message(job_id, e), e.code
+        status: int | None = e.code
+        if e.code == ALREADY_RUNNING_STATUS:
+            # Read once: the code decides the status, the reason is shown.
+            try:
+                raw = e.read(8192)
+            except (OSError, http.client.HTTPException):
+                raw = b""
+            try:
+                code = json.loads(raw).get("code") if raw else None
+            except (ValueError, AttributeError):
+                code = None
+            if code != ALREADY_RUNNING_CODE:
+                status = None  # a 409 for any other reason: no run is in progress
+            e = urllib.error.HTTPError(e.url, e.code, e.msg, e.hdrs, io.BytesIO(raw))
         reason = http_error_reason(e)
         if reason:
-            return False, f"Error: HTTP {e.code}: {reason}", e.code
-        return False, f"Error: HTTP {e.code}", e.code
+            return False, f"Error: HTTP {e.code}: {reason}", status
+        return False, f"Error: HTTP {e.code}", status
     except (urllib.error.URLError, OSError) as e:
         # A timeout means the gateway took the trigger and is still working, so
         # it is up but busy, not gone. The trigger POST is not idempotent, so

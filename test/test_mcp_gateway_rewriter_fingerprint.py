@@ -54,6 +54,12 @@ def test_rewrite_agents_signature_is_pinned_to_fingerprint_inputs() -> None:
         "approvals",
         # Fingerprinted as the ``mate_sources`` input.
         "mate_source_dir",
+        # Fingerprinted through the ``roots_excluded`` input they decide.
+        "cwd_answers",
+        "cwd_bindings",
+        "folder_free",
+        # Fingerprinted as part of the ``roots_excluded`` input it widens.
+        "per_chat",
     }
 
 
@@ -556,7 +562,7 @@ def test_a_kept_overlay_from_before_the_vendor_denylist_drops_the_vendor_stub(
 
     stub_servers = frozenset({"creds-agent"})
     with monkeypatch.context() as patch:
-        # The pass as it ran before this change: schema 10, empty denylist.
+        # An older rewriter pass: schema 10, empty denylist.
         patch.setattr(rewriter, "_FINGERPRINT_SCHEMA", 10)
         patch.setattr(rewriter_spec, "UNPOOLABLE_SERVERS", frozenset())
         _rewrite(tmp_path, stub_servers=stub_servers)

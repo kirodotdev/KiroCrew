@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import type { ReactNode } from 'react'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -137,6 +137,7 @@ Object.defineProperty(window, 'matchMedia', {
 
 import ChatPage from '../pages/ChatPage'
 import { api } from '../api/client'
+import { pressMouse } from './mousePress'
 
 function makeStore(activeSlot: string, slots: { key: string; project?: string; executor?: string }[]) {
   return configureStore({
@@ -162,6 +163,18 @@ function makeStore(activeSlot: string, slots: { key: string; project?: string; e
   })
 }
 
+// ChatPage lazy-loads these parts. A chunk's first load is a transform that can outlast
+// the test that asked for it, and its late resolve is an update outside act in whichever
+// test is running then. Loaded once here, a part resolves within a few ticks, and each
+// render settles them inside act with this same call.
+const loadLazyParts = () => Promise.all([
+  import('../pages/chat/page/UnrestoredTabsNotice'),
+  import('../components/SessionEnvironmentChip'),
+  import('../components/SessionAutomationPopover'),
+  import('../pages/chat/ThinkingTip'),
+])
+beforeAll(async () => { await loadLazyParts() })
+
 async function renderPage(store: ReturnType<typeof makeStore>) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   let result!: ReturnType<typeof render>
@@ -177,6 +190,7 @@ async function renderPage(store: ReturnType<typeof makeStore>) {
     )
   })
   await waitFor(() => expect(screen.getByLabelText('Message input')).toBeTruthy())
+  await act(async () => { await loadLazyParts() })
   return result
 }
 
@@ -186,7 +200,7 @@ async function stageFolder() {
   fireEvent.change(ta, { target: { value: '@wid' } })
   // 200ms debounce before the search fires; findByText waits it out.
   const row = await screen.findByText('widgets/', undefined, { timeout: 3000 })
-  fireEvent.mouseDown(row)
+  pressMouse(row)
   // Chip render is the staging signal (remove control carries the aria-label).
   await screen.findByLabelText('Remove folder')
   return ta
@@ -319,7 +333,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(ta, { target: { value: '@mai' } })
     const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(row)
+    pressMouse(row)
 
     // The pick inserted the token and staged the file chip.
     await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
@@ -338,7 +352,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(ta, { target: { value: '@mai' } })
     const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
     await screen.findByLabelText('Remove')
 
@@ -363,7 +377,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(ta, { target: { value: '@mai' } })
     const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
     await screen.findByLabelText('Remove')
 
@@ -382,7 +396,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(ta, { target: { value: '@mai' } })
     const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
     await screen.findByLabelText('Remove')
 
@@ -426,7 +440,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     // Clicked the moment a row shows, as a user would: the picker must never
     // offer slot-a's rows (relativized against slot-a's root) as slot-b's.
     const rowB = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(rowB)
+    pressMouse(rowB)
     // Under slot-b's project the SAME absolute file relativizes to a bare
     // `@main.ts`, overwriting pickedFileTokens' shared entry for this path.
     await waitFor(() => expect(taB.value).toContain('@main.ts'))
@@ -456,7 +470,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const taA = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(taA, { target: { value: '@mai' } })
     const rowA = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(rowA)
+    pressMouse(rowA)
     await waitFor(() => expect(taA.value).toContain('@src/main.ts'))
     await screen.findByLabelText('Remove')
 
@@ -508,7 +522,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const taB = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(taB, { target: { value: '@mai' } })
     const rowB = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(rowB)
+    pressMouse(rowB)
     await waitFor(() => expect(taB.value).toContain('@src/main.ts'))
     await screen.findByLabelText('Remove')
 
@@ -542,7 +556,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(ta, { target: { value: '@mai' } })
     const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
     await screen.findByLabelText('Remove')
 
@@ -593,7 +607,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(ta, { target: { value: '@mai' } })
     const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
     await screen.findByLabelText('Remove')
 
@@ -603,9 +617,9 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     act(() => { store.dispatch(updateSlot({ key: 'slot-a', project: '/elsewhere' })) })
 
     fireEvent.change(ta, { target: { value: 'now referencing @src/main.ts' } })
-    // Give the reconciliation effect a beat to (not) act, then assert no
-    // chip was resurrected for the stale, wrong-project absolute path.
-    await new Promise(r => setTimeout(r, 50))
+    // Reconciliation runs in the edit's own commit, so it is done when
+    // `fireEvent` returns (here and in the cases below): no chip was
+    // resurrected for the stale, wrong-project absolute path.
     expect(screen.queryByLabelText('Remove')).not.toBeInTheDocument()
   })
 
@@ -676,7 +690,7 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     await waitFor(() => {
       const opt = [...document.querySelectorAll('[role="option"]')].find(el => el.textContent?.includes('main.ts'))
       if (!opt) throw new Error('main.ts option row not found yet')
-      fireEvent.mouseDown(opt)
+      pressMouse(opt)
     }, { timeout: 3000 })
     await waitFor(() => expect(ta.value).toContain('@main.ts'))
     expect(ta.value).toContain('@src/main.ts')
@@ -1354,7 +1368,6 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
 
     fireEvent.change(ta, { target: { value: 'see (@src/main.ts:42) here' } })
-    await new Promise(r => setTimeout(r, 50))
     expect(screen.getByLabelText('Remove')).toBeTruthy()
 
     fireEvent.click(screen.getByLabelText('Remove'))
@@ -1380,7 +1393,6 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
 
     fireEvent.change(ta, { target: { value: 'keep (@a.ts:42) and @a.ts done' } })
-    await new Promise(r => setTimeout(r, 50))
     expect(screen.getAllByLabelText('Remove')).toHaveLength(2)
 
     // Remove the SHORTER file's chip (staged first).
@@ -1632,7 +1644,6 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     await waitFor(() => expect(screen.getAllByLabelText('Remove')).toHaveLength(1))
     // Stable across a further keystroke.
     fireEvent.change(ta, { target: { value: 'check @win\\report, please!' } })
-    await new Promise(r => setTimeout(r, 50))
     expect(screen.getAllByLabelText('Remove')).toHaveLength(1)
   })
 
@@ -1660,12 +1671,10 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
 
     // Type a comma right after the staged mention -- must NOT revive `report,`.
     fireEvent.change(ta, { target: { value: 'see @report, and more' } })
-    await new Promise(r => setTimeout(r, 50))
     expect(screen.getAllByLabelText('Remove')).toHaveLength(1)
 
     // A further keystroke must not swap the attachment either.
     fireEvent.change(ta, { target: { value: 'see @report, and more!' } })
-    await new Promise(r => setTimeout(r, 50))
     expect(screen.getAllByLabelText('Remove')).toHaveLength(1)
 
     // Identity check: the survivor is `report` -- and because `report,`
@@ -1702,7 +1711,6 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     await waitFor(() => expect(screen.getAllByLabelText('Remove')).toHaveLength(1))
     // Still exactly one after a further keystroke (the effect re-runs).
     fireEvent.change(ta, { target: { value: 'please check @report, now' } })
-    await new Promise(r => setTimeout(r, 50))
     expect(screen.getAllByLabelText('Remove')).toHaveLength(1)
   })
 
@@ -1719,7 +1727,6 @@ describe('ChatPage file-chip remove parity', { timeout: 15_000 }, () => {
     await screen.findByLabelText('Remove')
 
     fireEvent.change(ta, { target: { value: `${ta.value.trim()} plus @main.ts ` } })
-    await new Promise(r => setTimeout(r, 50))
     fireEvent.click(screen.getByLabelText('Remove'))
 
     await waitFor(() => expect(screen.queryByLabelText('Remove')).toBeNull())
@@ -1754,7 +1761,8 @@ describe('ChatPage terminal session identity', () => {
     vi.spyOn(terminalPopout, 'bringBack').mockImplementation(() => {})
   })
   afterEach(() => {
-    terminalRegistry.setTerminalEnabledFlag(false)
+    // The page is still mounted here and reads the flag.
+    act(() => { terminalRegistry.setTerminalEnabledFlag(false) })
     vi.restoreAllMocks()
   })
 

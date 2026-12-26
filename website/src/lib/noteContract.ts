@@ -20,7 +20,9 @@ export const RECONCILE_NOTE_CLS = 'reconcile-note'
  */
 export function isReconcileNote(cls: string | undefined | null): boolean {
   if (typeof cls !== 'string' || cls.length === 0) return false
-  return cls.trim().split(/\s+/).includes(RECONCILE_NOTE_CLS)
+  // A class list splits on ASCII whitespace only, as the DOM's does and the gateway's
+  // `is_posted_note_row` does.
+  return cls.split(/[\t\n\f\r ]+/).includes(RECONCILE_NOTE_CLS)
 }
 
 /**

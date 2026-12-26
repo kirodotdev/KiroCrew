@@ -23,8 +23,13 @@ execs the real command with those values added to its environment.
 The leaf is sandbox-READONLY (the KAS child reads it, a sandboxed write is
 refused) and on the agent file tools' read+write floor
 (``security.paths_lists``), the treatment ``pi-gate`` gets. A sandboxed shell can
-still read it; the same values are in the user's own agent file, which that shell
-could already read, so no new reader gains them.
+still read it. A literal there is also in the file the entry came from, the
+user's agent file or a settings ``mcp.json`` whose ``${env:NAME}`` KAS does not
+expand (:mod:`kiro_crew.acp.kas_settings_mcp_env` hands such a server here), and
+that shell could already read either. A resolved ``${NAME}`` or ``${env:NAME}``
+is the gateway's own value, from its filtered view (credential names dropped),
+which that shell's environment need not hold, so it is at rest here and in no
+file: the residual of resolving a reference on this machine instead of on the wire.
 
 A stdio launch and a header bridge are SHARED: KAS runs one MCP pool per
 process and restarts a server whose declaration changed, so the reference names
@@ -51,6 +56,7 @@ import json
 import logging
 import os
 import secrets
+import stat
 import threading
 from collections import Counter
 from pathlib import Path
@@ -125,9 +131,11 @@ def inherited_auth_env(forward_ssh_auth_sock: bool) -> dict[str, str]:
     """The gateway's own ``KRB5CCNAME`` and ``SSH_AUTH_SOCK``, for a server KAS starts.
 
     kiro-cli's MCP children inherit its environment, so they see the two pointers
-    the gateway armed for it. KAS starts a stdio server with a fixed minimal
-    environment instead, so the launcher hands the server the same two, read from
-    the gateway's live environment under the rules the KAS spawn applies:
+    the gateway armed for it. KAS hands a stdio server its own environment too
+    (``kas_env_withhold._ENV_REFERENCE``), whatever that holds; the launcher also
+    writes the same two into the snapshot, read from the gateway's live
+    environment under the rules the KAS spawn applies, so a server it starts gets
+    them as kiro-cli's would:
 
     * ``KRB5CCNAME`` as :func:`kiro_crew.env.resolve_krb5_ccname` settles it. On
       Linux an unset or keyring value becomes the user's own ``FILE:`` cache when
@@ -137,10 +145,12 @@ def inherited_auth_env(forward_ssh_auth_sock: bool) -> dict[str, str]:
       tail applied to the running engine's own environment (``acp.launch``, as
       :func:`kiro_crew.sandbox.wrap_argv` re-judged it), never one re-derived
       now, after a config or governance change. A server never gets a socket
-      its engine was denied.
+      its engine was denied. Off Windows, a path that is not there is left
+      out, so the server keeps the socket its engine's spawn found in its place.
 
     Both name where a credential lives; neither is one, and the cache file and
-    the socket stay behind the same sandbox. Blocking: it stats the cache.
+    the socket stay behind the same sandbox. Blocking: it stats the cache and
+    the socket.
     """
     # Call-time, like the config loader below: this leaf keeps the env resolver
     # off its import graph.
@@ -152,7 +162,7 @@ def inherited_auth_env(forward_ssh_auth_sock: bool) -> dict[str, str]:
     if krb5.get("KRB5CCNAME"):
         out["KRB5CCNAME"] = krb5["KRB5CCNAME"]
     sock = os.environ.get("SSH_AUTH_SOCK", "")
-    if sock and forward_ssh_auth_sock:
+    if sock and forward_ssh_auth_sock and (platform_compat.IS_WINDOWS or os.path.exists(sock)):
         out["SSH_AUTH_SOCK"] = sock
     return out
 
@@ -169,24 +179,81 @@ def launch_through_shim(
     """*projected* rewritten to start through the launcher, its snapshot written.
 
     *env* is what the wire withheld (:func:`withheld_env`); placeholders in it are
-    expanded here, against the same filtered view the gateway's own sidecar uses,
-    because the launcher runs with the engine's reduced environment. *inherited*
-    (:func:`inherited_auth_env`) is written under it as given: those are the
-    gateway's own values, not text to expand, and a key *env* names wins. Raises
-    ``OSError`` when the snapshot cannot be written.
+    expanded here (:func:`_resolved_env`). *inherited* (:func:`inherited_auth_env`)
+    is written under it as given: those are the gateway's own values, not text to
+    expand, and a key *env* names wins. Raises ``OSError`` when the snapshot cannot
+    be written.
     """
-    from kiro_crew.mcp_gateway.rewriter_env import _expand_env_map
-
     args = projected.get("args")
     launch: dict[str, Any] = {
         "command": projected["command"],
         "args": [a for a in args if isinstance(a, str)] if isinstance(args, list) else [],
-        "env": {**(inherited or {}), **_expand_env_map(dict(env), server=server)},
+        "env": {**(inherited or {}), **_resolved_env(env, agent_id=agent_id, server=server)},
     }
     version = _write_snapshot(
         launch, session_key=SHARED_SESSION, agent_id=agent_id, server=server, shared=True
     )
     return _shim_entry(projected, SHARED_SESSION, agent_id, server, version)
+
+
+#: ``(agent, server, keys)`` :func:`_resolved_env` already logged, so a server every
+#: session of a shared runtime projects is named once per gateway process.
+_LEFT_OUT_LOGGED: set[tuple[str, str, tuple[str, ...]]] = set()
+_LEFT_OUT_LOGGED_LOCK = threading.Lock()
+
+
+def _resolved_env(env: Mapping[str, str], *, agent_id: str, server: str) -> dict[str, str]:
+    """*env* with its ``${NAME}`` and ``${env:NAME}`` references expanded, for the snapshot.
+
+    A reference resolves against the filtered view the gateway's own sidecar uses
+    (``rewriter_env._placeholder_source_env``: its environment and ``agent.env``,
+    credential names dropped), and a miss stays the literal, as on kiro-cli. One
+    exception: a key whose whole value names that key itself (``K: ${K}``) and
+    misses here is left out. The launcher lays the snapshot over the environment
+    the engine starts it with, which is the engine's own and can hold a value the
+    gateway never has (a credential broker's per-process session file, say); the
+    literal would cover it, and leaving the key out hands the server the engine's
+    own ``K``, if it has one. Any other miss keeps its literal, so no fixed text
+    around a reference is lost. Logged once per agent, server and key set, at
+    ``INFO``: it is the expected path for such a key, not a fault.
+    """
+    from kiro_crew.acp.kas_env_literals import _loggable_key_names
+    from kiro_crew.mcp_gateway.rewriter_env import (
+        _ENV_VAR_PLACEHOLDER,
+        _expand_env_placeholders,
+        _placeholder_key,
+        _placeholder_source_env,
+        _placeholder_value,
+    )
+
+    source = _placeholder_source_env()
+    out: dict[str, str] = {}
+    left: list[str] = []
+    for key, value in env.items():
+        ref = _ENV_VAR_PLACEHOLDER.fullmatch(value)
+        if (
+            ref is not None
+            and _placeholder_key(ref.group(1)) == _placeholder_key(key)
+            and _placeholder_value(source, ref.group(1)) is None
+        ):
+            left.append(key)
+            continue
+        out[key] = _expand_env_placeholders(value, source=source, server=server)
+    if left:
+        mark = (agent_id, server, tuple(sorted(left)))
+        with _LEFT_OUT_LOGGED_LOCK:
+            first = mark not in _LEFT_OUT_LOGGED
+            _LEFT_OUT_LOGGED.add(mark)
+        if first:
+            logger.info(
+                "agent %r: MCP server %r: env %s: a reference to the same name, which the "
+                "gateway does not have; left out of the launch, so the server gets the "
+                "engine's own value, if any",
+                agent_id,
+                server,
+                _loggable_key_names(left),
+            )
+    return out
 
 
 #: The session part of a shared launch reference. KAS keeps one MCP pool
@@ -249,16 +316,53 @@ def _write_snapshot(
         "version": version,
     }
     with _SHARE_LOCK if shared else contextlib.nullcontext():
-        # Owner-only before any byte is written, and it raises if that lockdown fails.
-        atomic_write(
-            directory / name,
-            json.dumps(doc, sort_keys=True).encode("utf-8"),
-            fsync=True,
-            restrict_to_owner=True,
-        )
+        data = json.dumps(doc, sort_keys=True).encode("utf-8")
+        # A shared name recurs for every projection of the same launch, so the file
+        # is often already there with these very bytes: then it is left as it is.
+        if not (shared and _holds_exactly(directory / name, data)):
+            # Owner-only before any byte is written, and it raises if that lockdown fails.
+            atomic_write(directory / name, data, fsync=True, restrict_to_owner=True)
         if shared:
             _SHARED_HOLDS[str(directory / name)] += 1
     return version
+
+
+def _holds_exactly(path: Path, data: bytes) -> bool:
+    """Whether *path* is already this user's owner-only regular file holding *data*.
+
+    Compared by content, never by a timestamp, and read without following a link.
+    Every doubt answers ``False``, so the caller writes as before: a missing,
+    different, linked, foreign or group-readable file, any error, and every file on
+    Windows, where the owner-only lock is an ACL that a mode cannot show.
+    """
+    if not platform_compat.IS_POSIX:
+        return False
+    try:
+        # Non-blocking, so a FIFO at the name is refused by the type check below
+        # instead of holding the share lock while it waits for a writer.
+        fd = platform_compat.open_file_no_reparse(path, nonblocking=True)
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_uid != platform_compat.effective_uid()
+            or st.st_mode & 0o077
+            or st.st_size != len(data)
+        ):
+            return False
+        held = b""
+        while len(held) <= len(data):
+            chunk = os.read(fd, len(data) + 1 - len(held))
+            if not chunk:
+                break
+            held += chunk
+        return held == data
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
 
 
 #: The version a refused launch carries. ``secrets.token_hex`` only yields hex, so
@@ -285,8 +389,8 @@ def _shim_entry(
         "--version",
         version,
     ]
-    # The data home is a path, not a secret, and the engine passes only its
-    # default environment to a server, so the launcher learns it here.
+    # The data home is a path, not a secret. The entry names it so the launcher
+    # reads this gateway's snapshots whatever the engine's own environment holds.
     out["env"] = {**(projected.get("env") or {}), "KIROCREW_HOME": data_home}
     return out
 
@@ -307,12 +411,13 @@ def relay_withheld_env(
 
     A pointer goes under the server's own env: a key the spec sets, or one the
     wire kept (a relayed ``${NAME}``), wins. *complete* says every withheld value
-    went into the snapshot, so the caller's "not relaying env" log line has
-    nothing left to name. When the snapshot cannot be written the entry still
-    points at the launcher, with a reference no snapshot answers, so the server
-    refuses to start rather than run without its env. A server that only had
-    pointers pending is handed back as projected, so it starts as it would
-    without them.
+    went into the snapshot or, as a ``K: ${K}`` the gateway cannot resolve, was left
+    to the engine (:func:`_resolved_env`, which names it), so the caller's "not
+    relaying env" log line has nothing left to name. When the snapshot cannot be
+    written the entry still points at the launcher, with a reference no snapshot
+    answers, so the server refuses to start rather than run without its env. A
+    server that only had pointers pending is handed back as projected, so it
+    starts as it would without them.
     """
     if not session_key or not launchable(projected):
         return projected, False, False
@@ -406,31 +511,47 @@ def bridge_url(url: str) -> str:
 def refuses_plain_http_headers() -> bool:
     """Whether ``agent.kas_refuse_plain_http_mcp_headers`` is a JSON ``true``.
 
-    Off by default, and off when the config cannot be loaded, so a header-bearing
-    ``http://`` server on another host keeps connecting through the bridge.
+    Off by default and when absent, so a header-bearing ``http://`` server on another
+    host keeps connecting through the bridge. Read from the gateway's last applied
+    config when there is one, else from disk. On when that read cannot establish the
+    owner's choice (``config.json`` or ``config.local.json`` present but unreadable,
+    or the ``agent`` section discarded), so a broken config never drops the opt-in.
     """
     try:
         # Call-time: the config loader pulls in the config plane this leaf stays off.
+        from kiro_crew.config import live
         from kiro_crew.config.loader import KiroCrewConfig
 
-        return KiroCrewConfig.load().agent.kas_refuse_plain_http_mcp_headers is True
+        cfg = live.snapshot() or KiroCrewConfig.load()
+        if cfg._base_unreadable or cfg._overlay_unreadable or "agent" in cfg.degraded_sections:
+            logger.warning(
+                "could not establish agent.kas_refuse_plain_http_mcp_headers from degraded "
+                "config; refusing plain-http MCP headers"
+            )
+            return True
+        return cfg.agent.kas_refuse_plain_http_mcp_headers is True
     except Exception:
-        logger.debug("config unavailable; relaying plain-http MCP headers", exc_info=True)
-        return False
+        # An unreadable config must not drop an opted-in refusal.
+        logger.warning(
+            "could not read agent.kas_refuse_plain_http_mcp_headers; refusing plain-http "
+            "MCP headers",
+            exc_info=True,
+        )
+        return True
 
 
 def bridgeable(entry: Mapping[str, Any]) -> bool:
     """Whether a projected entry is a remote server the launcher can bridge to.
 
-    Streamable HTTP only: an ``sse`` entry speaks the older two-endpoint transport,
-    which the bridge (:mod:`kiro_crew.kas_http_bridge`) does not, so its headers
-    stay withheld. A url KAS itself would accept (:func:`kas_accepts_url`) is
-    bridged. So is plain ``http`` to another host, which KAS refuses but reaches
-    as the bridge's local stdio server, unless :func:`refuses_plain_http_headers`:
-    that bridge sends the headers in cleartext.
+    Its ``type`` does not matter: like KAS, the bridge (:mod:`kiro_crew.kas_http_bridge`)
+    speaks streamable HTTP and falls back to the older ``sse`` transport. A url KAS
+    itself would accept (:func:`kas_accepts_url`) is bridged. So is plain ``http``
+    to another host, which KAS refuses but reaches as the bridge's local stdio
+    server, unless :func:`refuses_plain_http_headers`: that bridge sends the
+    headers in cleartext.
     """
     url = entry.get("url")
-    if not isinstance(url, str) or entry.get("command") or entry.get("type") == "sse":
+    if not isinstance(url, str) or entry.get("command"):
         return False
     url = url.strip()  # as kas_accepts_url and bridge_url read it
     if not url.lower().startswith(("https://", "http://")):
@@ -760,6 +881,23 @@ def batch_snapshot_names(custom_agents: Any) -> list[str]:
             if all(ref):
                 names.append(snapshot_name(*ref))
     return names
+
+
+def retain_batch(custom_agents: Any) -> None:
+    """Take one more hold on each shared snapshot *custom_agents* references.
+
+    For an entry that repeats another entry's declaration without a projection of
+    its own (the KAS helper repeats its parent's block). A batch lists a name once
+    per entry that references it and :func:`discard_batch` releases it as often,
+    so the repeat must hold it too: releases then equal holds. A name nobody holds
+    (a per-write file, a projection that fell back to withholding) is left alone.
+    """
+    with _SHARE_LOCK:
+        for name in batch_snapshot_names(custom_agents):
+            for leaf in (SNAPSHOT_LEAF, BRIDGE_LEAF):
+                key = str(snapshot_dir(leaf) / name)
+                if key in _SHARED_HOLDS:
+                    _SHARED_HOLDS[key] += 1
 
 
 def discard_batch(custom_agents: Any, written: Any = ()) -> None:

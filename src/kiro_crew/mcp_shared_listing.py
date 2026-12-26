@@ -56,6 +56,15 @@ logger = logging.getLogger("kiro_crew.mcp_shared")
 #: The MCP revision every Kiro Crew stdio server answers ``initialize`` with.
 PROTOCOL_VERSION = "2024-11-05"
 
+#: The largest ``maxLength`` any advertised tool schema may state. The OpenAI
+#: Responses API refuses a request whose tool list carries a string ``maxLength``
+#: over 1,000,000 (``'maxLength' must not exceed 1000000``), and the harness turns
+#: that 400 into an empty reply, so one larger hint silences every session on that
+#: provider that mounts the server. A tool whose real cap is higher advertises
+#: ``min(cap, ADVERTISED_MAX_LENGTH_CAP)`` and keeps enforcing the real cap itself;
+#: ``test_mcp_tool_schema_max_length.py`` walks every server's list.
+ADVERTISED_MAX_LENGTH_CAP = 1_000_000
+
 #: Longest :func:`serve_before_handlers` waits for the client's next frame. A client
 #: sends ``initialize`` as it starts the server and lists the tools as soon as that is
 #: answered, so the wait normally ends at once. It bounds the case where the client does
@@ -200,11 +209,44 @@ def within_policy(
     relay (``kiro_crew.mcp_listing_relay``), so the two cannot filter differently.
     """
     if policy.excluded:
-        tools = [t for t in tools if t.get("name") not in policy.excluded]
+        tools = [t for t in tools if not policy.excludes(server_name, t.get("name"))]
     included = policy.include_for(server_name)
     if included is not None:
         tools = [t for t in tools if t.get("name") in included]
+    if policy.desktop_tools:
+        tools = _with_desktop_tools(server_name, tools, policy)
+    if policy.result_tool is None:
+        return tools
+    name = policy.result_tool["name"]
+    if policy.gives_result_tool(server_name, name):
+        # The gateway gives this one session the tool its turn's answer is handed in
+        # (``mcp_tools.catalog.result``) past a non-empty include list: it reaches
+        # nothing but that turn. ``ToolPolicy.gives_result_tool`` is the rule, so a
+        # call is judged as the list is.
+        tools = [*(t for t in tools if t.get("name") != name), dict(policy.result_tool)]
     return tools
+
+
+def _with_desktop_tools(
+    server_name: str, tools: list[dict[str, Any]], policy: ToolPolicy
+) -> list[dict[str, Any]]:
+    """*tools* and the desktop agent's own tools (``ToolPolicy.desktop_tools``).
+
+    As this process declares them (``mcp_tools.catalog``, the ``given_domains``), in their
+    own order, as the agent's own spec narrows them (``ToolPolicy.gives_desktop_tool``).
+    """
+    import importlib
+
+    from kiro_crew.mcp_tools import given_domains
+
+    given = []
+    for domain in given_domains():
+        catalog = importlib.import_module(f"kiro_crew.mcp_tools.catalog.{domain}")
+        given += [t for t in catalog.schemas() if policy.gives_desktop_tool(server_name, t["name"])]
+    if not given:
+        return tools
+    names = {t["name"] for t in given}
+    return [*(t for t in tools if t.get("name") not in names), *given]
 
 
 class EarlyFrames:

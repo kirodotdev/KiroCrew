@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import json
 
-from kiro_crew.hooks import _normalize_tool_name
+from kiro_crew.hooks import _normalize_tool_name, is_fetch_url_text
 from kiro_crew.platform.tool_paths import edit_target_candidates
 from kiro_crew.security import (
     MAX_SCANNABLE_COMMAND_CHARS,
+    MAX_SCANNABLE_SOURCE_BODY_CHARS,
+    enabled_rule_ids,
     is_denied,
     is_sensitive_bash_command,
     is_unverifiable_path_refusal,
@@ -156,8 +158,11 @@ def _extract_tool_input_strings(tool_input: str, *, split_oversize_diff: bool = 
 # its target path instead (``_edit_target_denial``), and every other non-shell
 # tool with trusted provenance has its document-body fields skipped
 # (``platform.tool_paths.command_shaped_strings``), so neither reaches this
-# ceiling on a body; the residual is the unclassified frame, which keeps the
-# full scan by design. Tracked in https://github.com/kirodotdev/KiroCrew/issues/8053.
+# ceiling on a body. A trusted MCP tool's message-body field named in
+# ``security.mcp_body_fields`` is split out too and judged by the path tier
+# under the 256 KiB source-body ceiling. The residual is the
+# unclassified frame and any other MCP field, which keep the full scan by
+# design. Tracked in https://github.com/kirodotdev/KiroCrew/issues/8053.
 #
 # One number for both tiers: the shell gate refuses a command above
 # ``security.MAX_SCANNABLE_COMMAND_CHARS`` on its own (every caller, not only
@@ -204,8 +209,12 @@ def _title_denial(
     denied_regexes: list[str] | None,
     *,
     exempt_command: str | None = None,
+    exempt_url: str = "",
     identity_exempt: bool = False,
     bash_subject: str | None = None,
+    waived: "frozenset[str]" = frozenset(),
+    posix_shell: bool = False,
+    posix_shell_only: bool = False,
 ) -> tuple[str, str] | None:
     """Return the always-enforced denial for the tool *title*, or ``None``.
 
@@ -222,6 +231,11 @@ def _title_denial(
     a title rebuilt around the whole command (``untruncated_shell_title``) is
     scanned there without its display prefix, so the prefix cannot carry a
     command that fits the size ceiling past it.
+
+    *waived* are deny-rule keys the regex tier steps aside for (``is_denied``),
+    each audited as it is used: a cron job's allowed rules (``cron_deny_allow``).
+    *posix_shell* is ``is_denied``'s: a POSIX ``sh`` runs the command. So is
+    *posix_shell_only*: only the guest's ``sh`` runs it.
     """
     # The path tier reads a PATH. A shell tool's recovered COMMAND is command text,
     # which the gate deliberately does not match paths in (``hooks.on_tool_call``
@@ -234,10 +248,13 @@ def _title_denial(
     # ``identity_exempt`` is the same reasoning for a tool NAME: the caller sets
     # it only when the title is exactly the call's own verified ``@server/tool``
     # identity (``title_is_trusted_mcp_identity``), which names a tool, not a
-    # file. The bash and regex tiers below still read it.
+    # file. The bash and regex tiers below still read it. ``exempt_url`` is the
+    # same again for a proven fetch's URL (``hooks.proven_fetch_url``).
     path_refusal = (
         None
-        if identity_exempt or _is_exempt_command_text(title, exempt_command)
+        if identity_exempt
+        or _is_exempt_command_text(title, exempt_command)
+        or is_fetch_url_text(title, exempt_url)
         else sensitive_path_refusal(title)
     )
     if path_refusal:
@@ -246,10 +263,20 @@ def _title_denial(
         if is_unverifiable_path_refusal(path_refusal):
             return ("path", path_refusal)
         return ("path", f"Blocked: sensitive path: {title}")
-    bash_reason = is_sensitive_bash_command(title if bash_subject is None else bash_subject)
+    # The IMDS branch is a catalog row's: it follows the same effective set.
+    bash_reason = is_sensitive_bash_command(
+        title if bash_subject is None else bash_subject,
+        enabled_ids=enabled_rule_ids(denied_regexes),
+    )
     if bash_reason:
         return ("bash", bash_reason)
-    deny_reason = is_denied(title, denied_regexes=denied_regexes)
+    deny_reason = is_denied(
+        title,
+        denied_regexes=denied_regexes,
+        waived=waived,
+        posix_shell=posix_shell,
+        posix_shell_only=posix_shell_only,
+    )
     if deny_reason:
         return ("regex", deny_reason)
     return None
@@ -329,6 +356,11 @@ def _first_tool_input_denial(
     *,
     exempt_command: str | None = None,
     command_rules: bool = True,
+    path_rule: bool = True,
+    prose: "frozenset[str]" = frozenset(),
+    waived: "frozenset[str]" = frozenset(),
+    posix_shell: bool = False,
+    posix_shell_only: bool = False,
 ) -> tuple[str, str, str] | None:
     """Return the first tool_input denial among *strings*, or ``None``.
 
@@ -347,24 +379,36 @@ def _first_tool_input_denial(
     denied rather than scanned or skipped.
 
     ``command_rules=False`` applies the size ceiling and the path tier only:
-    the caller passes it for a named MCP document body
-    (``platform.tool_paths.MCP_DOCUMENT_BODY_FIELDS``), which is stored text
-    and not a command line.
+    the caller passes it for every MCP document or message body (a Kiro Crew
+    row in ``platform.tool_paths.MCP_DOCUMENT_BODY_FIELDS`` and a third-party
+    row in ``security.mcp_body_fields``), which is stored or delivered text and
+    not a command line. The 20 KiB ceiling bounds the command matchers, which
+    this path never runs, so it uses the 256 KiB
+    :data:`~kiro_crew.security.MAX_SCANNABLE_SOURCE_BODY_CHARS` instead.
+    *prose* names the strings the caller proved are a document body of a
+    non-shell call (``tool_approval``): the always-on root/home rm floor does not
+    read them, every other tier does. ``path_rule=False`` is its mirror: every tier but the path tier, for the
+    strings of a proven web fetch that are never opened as a file
+    (``platform.tool_paths.FETCH_PATH_FREE_FIELDS``). *posix_shell* and
+    *posix_shell_only* are ``is_denied``'s.
 
     The tuple is ``(kind, reason, matched_string)`` where *kind* is
     ``"path"`` / ``"bash"`` / ``"regex"`` / ``"oversize"``. Mechanism
     classification stays with the caller on the event loop, because it consults
     the HookManager.
     """
+    limit = _MAX_SCANNABLE_TOOL_INPUT_CHARS if command_rules else MAX_SCANNABLE_SOURCE_BODY_CHARS
+    # The IMDS branch is a catalog row's: it follows the same effective set.
+    enabled_ids = enabled_rule_ids(denied_regexes)
     for s in strings:
-        if len(s) > _MAX_SCANNABLE_TOOL_INPUT_CHARS:
+        if len(s) > limit:
             # Fail closed: too long to scan inside the loop's liveness budget,
             # so it cannot be shown safe and is refused.
             return (
                 "oversize",
                 (
                     "Blocked: a tool_input string is too large to security-scan "
-                    f"({len(s)} chars > {_MAX_SCANNABLE_TOOL_INPUT_CHARS} limit); "
+                    f"({len(s)} chars > {limit} limit); "
                     "refused rather than left unscanned"
                 ),
                 s[:64],
@@ -374,7 +418,9 @@ def _first_tool_input_denial(
         # ``use_aws`` argument naming a path) stay path-gated -- see
         # :func:`_path_tier_exempt`.
         path_refusal = (
-            None if _is_exempt_command_text(s, exempt_command) else sensitive_path_refusal(s)
+            None
+            if not path_rule or _is_exempt_command_text(s, exempt_command)
+            else sensitive_path_refusal(s)
         )
         if path_refusal:
             if is_unverifiable_path_refusal(path_refusal):
@@ -382,10 +428,17 @@ def _first_tool_input_denial(
             return ("path", f"Blocked: sensitive path in tool_input: {s}", s)
         if not command_rules:
             continue
-        _input_bash = is_sensitive_bash_command(s)
+        _input_bash = is_sensitive_bash_command(s, enabled_ids=enabled_ids)
         if _input_bash:
             return ("bash", _input_bash, s)
-        _input_deny = is_denied(s, denied_regexes=denied_regexes)
+        _input_deny = is_denied(
+            s,
+            denied_regexes=denied_regexes,
+            rm_floor=s not in prose,
+            waived=waived,
+            posix_shell=posix_shell,
+            posix_shell_only=posix_shell_only,
+        )
         if _input_deny:
             return ("regex", _input_deny, s)
     return None

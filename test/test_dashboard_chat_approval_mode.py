@@ -10,6 +10,8 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
+from kiro_crew.dashboard import chat_yolo
+
 # ── Mode/approval policy propagation (HTTP handlers) ──
 
 
@@ -18,6 +20,8 @@ class TestApiChatModePropagation:
 
     @pytest.mark.asyncio
     async def test_yolo_mode_propagates_auto_policy(self, tmp_path, monkeypatch):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         state.push_slots_update = MagicMock()
@@ -462,6 +466,8 @@ class TestApproveYoloPropagation:
 
     @pytest.mark.asyncio
     async def test_yolo_approve_propagates_to_all_slots(self, tmp_path, monkeypatch):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
         state.push_slots_update = MagicMock()
@@ -549,6 +555,8 @@ class TestApproveYoloPropagation:
 
     @pytest.mark.asyncio
     async def test_yolo_on_a_live_card_still_turns_yolo_on(self, tmp_path, monkeypatch):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         from kiro_crew.safety_override import safety_override
 
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
@@ -566,6 +574,93 @@ class TestApproveYoloPropagation:
 
         assert safety_override().is_active() is True
         assert fut.result() == "approved"
+
+    @pytest.mark.asyncio
+    async def test_yolo_on_a_live_card_is_refused_while_yolo_is_off_in_settings(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.safety_override import safety_override
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.push_slots_update = MagicMock()
+        s1 = state.get_or_create_slot("s1")
+        fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        s1._approval_futures["live"] = fut
+        refusals: list[tuple] = []
+        monkeypatch.setattr(
+            chat_yolo, "audit_off_refusal", lambda *a, **k: refusals.append((*a, k.get("source")))
+        )
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/s1/approve", json={"action": "yolo", "request_id": "live"}
+            )
+            assert resp.status == 409
+            assert (await resp.json())["code"] == chat_yolo.YOLO_OFF_CODE
+
+        assert refusals == [("dashboard:s1", "tool_approval:yolo", "live", None)]
+
+        assert safety_override().is_active() is False
+        # The card still waits: the person can still answer it.
+        assert not fut.done()
+        state.sessions.set_approval_policy.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_yolo_on_a_live_card_is_never_armed_while_a_policy_masks_yolo(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.safety_override import SafetyOverride, safety_override
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        # A verdict still resolving reads as Off too: no arm that could commit later.
+        monkeypatch.setattr(chat_yolo, "_policy_permits", lambda: False)
+        arms: list[str] = []
+        monkeypatch.setattr(SafetyOverride, "activate", lambda _self, src, *a: arms.append(src))
+        state = _make_state(tmp_path)
+        state.push_slots_update = MagicMock()
+        s1 = state.get_or_create_slot("s1")
+        fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        s1._approval_futures["live"] = fut
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/s1/approve", json={"action": "yolo", "request_id": "live"}
+            )
+            assert resp.status == 403
+            assert (await resp.json())["code"] == "mode_disabled_by_policy"
+
+        assert arms == [] and not fut.done()
+        assert safety_override().is_active() is False
+
+    @pytest.mark.asyncio
+    async def test_yolo_on_a_live_card_reads_the_scope_on_the_loop(self, tmp_path, monkeypatch):
+        # A lapsed timed grant's expiry callback runs where the read runs, and it
+        # stops background jobs through the running loop.
+        import threading
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        readers: list[int] = []
+
+        def _scope() -> str:
+            readers.append(threading.get_ident())
+            return chat_yolo.SCOPE_OFF
+
+        monkeypatch.setattr(chat_yolo, "scope", _scope)
+        monkeypatch.setattr(chat_yolo, "_policy_permits", lambda: True)
+        monkeypatch.setattr(chat_yolo, "audit_off_refusal", lambda *a, **k: None)
+        state = _make_state(tmp_path)
+        state.push_slots_update = MagicMock()
+        s1 = state.get_or_create_slot("s1")
+        s1._approval_futures["live"] = asyncio.get_running_loop().create_future()
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/s1/approve", json={"action": "yolo", "request_id": "live"}
+            )
+            assert resp.status == 409
+
+        assert readers == [threading.get_ident()]
 
     @pytest.mark.asyncio
     async def test_trust_approve_propagates_to_slot(self, tmp_path, monkeypatch):
@@ -606,6 +701,8 @@ class TestBulkApproveBroadcast:
 
     @pytest.mark.asyncio
     async def test_mode_yolo_broadcasts_for_pending(self, tmp_path, monkeypatch):
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         monkeypatch.setattr("kiro_crew.dashboard.chat.sel", lambda: MagicMock())
         state = _make_state(tmp_path)

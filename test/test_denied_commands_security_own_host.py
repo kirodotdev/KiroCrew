@@ -8,6 +8,7 @@ warm-up, the DNS-alias verdict layer, and dotless names a hosts file maps.
 from __future__ import annotations
 
 import asyncio
+import socket
 import sys
 import threading
 
@@ -18,6 +19,7 @@ from denied_commands_security_helpers import _REAL_RESOLVED_HOST_VERDICT, _denie
 from kiro_crew import security
 from kiro_crew.security import argv_floor as _argv_floor
 from kiro_crew.security import argv_floor_hosts as _argv_floor_hosts
+from kiro_crew.security import ssh_config_route as _ssh_config_route
 from kiro_crew.testing.wait import async_wait_until, wait_until
 
 # This file replaces ctypes.CDLL, find_library or a cached libc handle for a test,
@@ -113,6 +115,73 @@ class TestSandboxEscapeSshSelfOwnHost:
         resolved, _complete = security._resolve_own_host_names()
         assert "fe80::1" in resolved
         assert "fe80::1%eth0" not in resolved
+
+    def _resolve_with(self, monkeypatch, literal, answer):
+        """Resolve with *literal* as the only interface address; return the set and lookups.
+
+        The stubbed ``getaddrinfo`` answers a literal with *answer*, as the real call
+        spells it, and the host name ``myhost`` with a documentation address.
+        """
+        looked_up: list[str] = []
+
+        def _getaddrinfo(host, *_args, **_kwargs):
+            looked_up.append(host)
+            addr = "198.51.100.20" if host == "myhost" else answer
+            return [(None, None, None, None, (addr, 0))]
+
+        monkeypatch.setattr(security.socket, "gethostname", lambda: "myhost")
+        monkeypatch.setattr(security.socket, "getfqdn", lambda: "myhost")
+        monkeypatch.setattr(security, "_own_interface_addresses", lambda: {literal}, raising=False)
+        monkeypatch.setattr(_argv_floor, "_linux_netlink_addresses", set)
+        # On Linux an empty read counts a miss; teardown puts the process-wide count back.
+        monkeypatch.setattr(_argv_floor, "_NETLINK_MISSES", 0)
+        monkeypatch.setattr(security.socket, "getaddrinfo", _getaddrinfo)
+        resolved, _complete = security._resolve_own_host_names()
+        return resolved, looked_up
+
+    @pytest.mark.parametrize(
+        ("literal", "answer", "spelling"),
+        [
+            ("192.0.2.10", "192.0.2.10", "192.0.2.10"),
+            ("2001:DB8:0:0::10", "2001:db8::10", "2001:db8::10"),
+            ("fe80::10%en0", "fe80::10%en0", "fe80::10"),
+            ("::ffff:c000:20a", "::ffff:192.0.2.10", "::ffff:192.0.2.10"),
+        ],
+    )
+    def test_resolver_adds_address_literals_without_a_lookup(
+        self, monkeypatch, literal, answer, spelling
+    ):
+        # On macOS a getaddrinfo on one of this machine's link-local addresses
+        # counts as local-network access, so the app that started the gateway
+        # shows the Local Network prompt.  The set must hold what that lookup
+        # would have added (*answer* with its zone dropped), with only the host
+        # name looked up.
+        resolved, looked_up = self._resolve_with(monkeypatch, literal, answer)
+        assert resolved == {"myhost", "198.51.100.20", literal, spelling}
+        assert looked_up == ["myhost"]
+
+    def test_resolver_looks_up_a_literal_it_cannot_spell(self, monkeypatch):
+        # Fail closed: when the literal cannot be formatted, it is looked up as a
+        # name is, so the set still gains the spelling getaddrinfo returns.
+        def _no_ntop(*_args):
+            raise OSError("inet_ntop unavailable")
+
+        monkeypatch.setattr(security.socket, "inet_ntop", _no_ntop)
+        resolved, looked_up = self._resolve_with(monkeypatch, "2001:DB8:0:0::10", "2001:db8::10")
+        assert "2001:db8::10" in resolved
+        assert looked_up == ["2001:DB8:0:0::10", "myhost"]
+
+    def test_resolver_cases_restore_the_netlink_miss_count(self, monkeypatch):
+        # On Linux the helper's empty netlink read counts a miss on a
+        # process-wide counter whose third miss in a row logs a warning, so the
+        # helper must restore it.  The Linux branch is forced to run on every OS.
+        monkeypatch.setattr(_argv_floor, "_NETLINK_MISSES", 2)
+        with pytest.MonkeyPatch.context() as inner:
+            inner.setattr(sys, "platform", "linux")
+            inner.setattr(socket, "AF_NETLINK", getattr(socket, "AF_NETLINK", 16), raising=False)
+            self._resolve_with(inner, "192.0.2.10", "192.0.2.10")
+            assert _argv_floor._NETLINK_MISSES == 1  # the pass counted from a fresh 0
+        assert _argv_floor._NETLINK_MISSES == 2
 
     def test_first_command_knows_interface_addresses(self, monkeypatch):
         # Interface addresses belong to the SYNCHRONOUS seed: the very first
@@ -346,6 +415,57 @@ class TestSandboxEscapeSshSelfOwnHost:
             release.set()
             self._join_resolver()
 
+    @pytest.mark.parametrize(
+        ("target", "lands", "allowed"),
+        [
+            ("198.51.100.9", True, True),
+            ("3325256713", True, True),  # 198.51.100.9, numeric
+            ("203.0.113.66", True, False),  # an own secondary only the table lists
+            ("3405803842", True, False),  # the same address, numeric
+            ("198.51.100.9", False, False),  # the wait ends before the table lands
+        ],
+    )
+    def test_an_ip_literal_checked_off_the_loop_waits_for_the_netlink_table(
+        self, monkeypatch, target, lands, allowed
+    ):
+        # A fresh process with no warm: the first IP-literal check starts the
+        # worker that reads the table.  On the event loop it is refused at once;
+        # off the loop it waits for the read, then judges the literal against
+        # it.  The netlink read is held until the check asks for its wait
+        # budget, so the check provably starts before the table lands.  The
+        # off-loop check is one ``_host_is_self`` call: the gate may read a
+        # line more than once, and a later reading answers from the landed table.
+        release = threading.Event()
+
+        def _held_netlink():
+            release.wait(self._PUBLISH_DEADLINE_SECS)
+            return {"203.0.113.66"}
+
+        def _budget():
+            if not lands:
+                return 0.05
+            release.set()
+            return self._PUBLISH_DEADLINE_SECS
+
+        # A neighbour's resolver exiting mid-wait would end this wait early.
+        for t in threading.enumerate():
+            if t.name == self._RESOLVER_THREAD:
+                t.join(self._RESOLVER_JOIN_SECS)
+        self._open_window(monkeypatch, netlink=_held_netlink)
+        monkeypatch.setattr(_argv_floor, "_host_verdict_wait_left", _budget)
+
+        async def _on_loop():
+            return _denied_by(f"ssh {target} id")
+
+        try:
+            assert asyncio.run(_on_loop()) == self._RULE
+            assert _argv_floor._NETLINK_ADDRS_PUBLISHED is False
+            assert _argv_floor._host_is_self(target) is (not allowed)
+            assert _argv_floor._NETLINK_ADDRS_PUBLISHED is lands
+        finally:
+            release.set()
+            self._join_resolver()
+
     @staticmethod
     def _hook(monkeypatch, warm):
         from kiro_crew.dashboard import server as _server
@@ -447,6 +567,8 @@ class TestSandboxEscapeSshSelfOwnHost:
         # The check reads the names, the publisher lands, then the check
         # reads the flag: it must judge by the flag it saw BEFORE the names.
         monkeypatch.setattr(_argv_floor, "_NETLINK_ADDRS_PUBLISHED", False)
+        # No worker to wait for: a neighbour's resolver thread must not open a wait.
+        monkeypatch.setattr(_argv_floor, "_OWN_HOST_RESOLVE_IN_FLIGHT", False)
 
         def stale_names():
             monkeypatch.setattr(_argv_floor, "_NETLINK_ADDRS_PUBLISHED", True)
@@ -644,6 +766,139 @@ class TestSandboxEscapeSshSelfOwnHost:
         assert "alias.example" not in cache
         assert "alias.example" not in _argv_floor._HOST_VERDICT_PENDING
 
+    def test_a_name_with_no_such_address_is_not_self(self, monkeypatch):
+        # "No such name" is cached as not-self only when ssh's own config
+        # route is proven not self too; without that proof it caches nothing.
+        # A TEMPORARY failure caches nothing either, so the next call retries.
+        def _gai_error(code):
+            def _gai(host, *args, **kwargs):
+                raise socket.gaierror(code, "resolver error")
+
+            return _gai
+
+        for code, route_clear, cached in (
+            (socket.EAI_NONAME, True, "route"),
+            (socket.EAI_NONAME, False, None),
+            (socket.EAI_AGAIN, True, None),
+        ):
+            cache: "dict[str, bool]" = {}
+            monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_CACHE", cache)
+            monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_PENDING", {"proxy-only.example"})
+            monkeypatch.setattr(security.socket, "getaddrinfo", _gai_error(code))
+            monkeypatch.setattr(
+                _ssh_config_route, "route_is_not_self", lambda _h, clear=route_clear: clear
+            )
+            _argv_floor._resolve_host_verdict_into_cache("proxy-only.example")
+            assert cache.get("proxy-only.example") == cached, (code, route_clear)
+            assert "proxy-only.example" not in _argv_floor._HOST_VERDICT_PENDING
+
+    def test_a_name_with_no_such_address_is_still_refused_when_it_is_this_host(self, monkeypatch):
+        # The not-self answer covers only the DNS layer: this host's own name
+        # is refused by the own-name set before DNS is asked, so it stays
+        # refused even when the resolver has no record for it.
+        monkeypatch.setattr(_argv_floor, "_resolved_host_verdict", _REAL_RESOLVED_HOST_VERDICT)
+        monkeypatch.setattr(_argv_floor, "_OWN_HOST_RESOLVE_DONE", True)
+        monkeypatch.setattr(_argv_floor, "_OWN_HOST_NAMES_CACHE", frozenset({"myhost.example.com"}))
+        monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_CACHE", {})
+        monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_STAMP", {})
+        monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_PENDING", set())
+
+        def _no_such_name(host, *args, **kwargs):
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+        monkeypatch.setattr(security.socket, "getaddrinfo", _no_such_name)
+        monkeypatch.setattr(_ssh_config_route, "route_is_not_self", lambda _h: True)
+        for host in ("proxy-only.example", "myhost.example.com"):
+            _argv_floor._resolve_host_verdict_into_cache(host)
+        assert _denied_by("ssh proxy-only.example id") is None
+        assert _denied_by("ssh myhost.example.com id") == self._RULE
+
+    def test_route_and_dns_allows_have_outer_config_parity(self, monkeypatch, manual_clock):
+        host = "proxy-only.example"
+        manual_clock.install(monkeypatch, _argv_floor_hosts)
+        monkeypatch.setattr(_argv_floor, "_resolved_host_verdict", _REAL_RESOLVED_HOST_VERDICT)
+        monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_CACHE", {})
+        monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_STAMP", {host: manual_clock.monotonic()})
+        monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_PENDING", set())
+        monkeypatch.setattr(_argv_floor_hosts, "_hosts_file_verdict", lambda _h: False)
+        answers = []
+        for cached in (False, "route"):
+            monkeypatch.setitem(_argv_floor._HOST_VERDICT_CACHE, host, cached)
+            answers.append(_denied_by(f"ssh -F f {host}"))
+        assert answers == [None, None]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ssh user@devbox id",
+            "ssh -p 2222 devbox id",
+            "scp -P 2222 f devbox:",
+            "rsync -avP x devbox:",
+        ],
+    )
+    def test_route_cleared_dotless_alias_allows_normal_options(
+        self, monkeypatch, manual_clock, command
+    ):
+        manual_clock.install(monkeypatch, _argv_floor_hosts)
+        monkeypatch.setattr(_argv_floor, "_OWN_HOST_NAMES_CACHE", frozenset({"own-host"}))
+        monkeypatch.setattr(_argv_floor, "_resolved_host_verdict", _REAL_RESOLVED_HOST_VERDICT)
+        monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_CACHE", {"devbox": "route"})
+        monkeypatch.setattr(
+            _argv_floor, "_HOST_VERDICT_STAMP", {"devbox": manual_clock.monotonic()}
+        )
+        monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_PENDING", set())
+        monkeypatch.setattr(
+            _argv_floor_hosts,
+            "_hosts_file_verdict",
+            lambda host: None if host == "devbox" else False,
+        )
+        assert _denied_by(command) is None
+
+    @pytest.mark.parametrize("failure", ["self-route", "dns-failure"])
+    def test_failed_route_revalidation_removes_the_old_allow(
+        self, monkeypatch, manual_clock, failure
+    ):
+        host = "proxy-only.example"
+        manual_clock.install(monkeypatch, _argv_floor_hosts)
+        monkeypatch.setattr(_argv_floor, "_resolved_host_verdict", _REAL_RESOLVED_HOST_VERDICT)
+        monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_CACHE", {})
+        monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_STAMP", {})
+        monkeypatch.setattr(_argv_floor, "_HOST_VERDICT_PENDING", set())
+        code = socket.EAI_NONAME
+
+        def no_dns(*_a, **_k):
+            raise socket.gaierror(code, "resolver error")
+
+        monkeypatch.setattr(security.socket, "getaddrinfo", no_dns)
+        monkeypatch.setattr(_ssh_config_route, "route_is_not_self", lambda _h: True)
+        _argv_floor._resolve_host_verdict_into_cache(host)
+        assert _argv_floor._HOST_VERDICT_CACHE[host] == "route"
+        assert _denied_by(f"ssh {host} cmd") is None
+        started = []
+
+        class RecordingThread:
+            def __init__(self, *args, **kwargs):
+                if kwargs.get("name") == "kirocrew-host-verdict":
+                    started.append(kwargs["args"][0])
+
+            def start(self):
+                pass
+
+            def is_alive(self):
+                return False
+
+        monkeypatch.setattr(_argv_floor_hosts.threading, "Thread", RecordingThread)
+        monkeypatch.setattr(_ssh_config_route, "route_is_not_self", lambda _h: False)
+        if failure == "dns-failure":
+            code = socket.EAI_AGAIN
+        manual_clock.advance(_argv_floor._HOST_VERDICT_ALLOW_TTL + 1)
+        _argv_floor._resolved_host_verdict(host)
+        assert started == [host]
+        _argv_floor._resolve_host_verdict_into_cache(host)
+        assert host not in _argv_floor._HOST_VERDICT_CACHE
+        assert host not in _argv_floor._HOST_VERDICT_STAMP
+        assert _denied_by(f"ssh {host} cmd") == self._RULE
+
     def test_resolver_thread_start_failure_answers_from_seed(self, monkeypatch):
         # ``Thread.start`` can fail under resource exhaustion; the
         # permission decision must then come from the synchronous seed
@@ -723,6 +978,8 @@ class TestSandboxEscapeSshSelfOwnHost:
         # The netlink layer lives on the owning module; the facade's patch
         # mirroring does not create absent attributes, so stub it directly.
         monkeypatch.setattr(_argv_floor, "_linux_netlink_addresses", set)
+        # On Linux an empty read counts a miss; teardown puts the process-wide count back.
+        monkeypatch.setattr(_argv_floor, "_NETLINK_MISSES", 0)
         resolved, complete = security._resolve_own_host_names()
         assert resolved == frozenset()
         assert complete is False
@@ -825,10 +1082,10 @@ class TestSandboxEscapeSshSelfOwnHost:
         monkeypatch.setattr(_argv_floor, "_OWN_HOST_RESOLVE_DONE", False)
         monkeypatch.setattr(_argv_floor, "_OWN_HOST_NAMES_CACHE", None)
         monkeypatch.setattr(_argv_floor, "_OWN_HOST_RESOLVE_NEXT_TRY", 0.0)
-        # raising=False so this test also runs against pre-fix code (which lacks
-        # the attribute) and fails on the behavioral overlap assert, not on a
-        # missing attribute -- the parent's proof pass reverts the hunk and
-        # expects THIS test to fail there.
+        # raising=False so this test also runs against code that lacks the
+        # attribute and fails on the behavioral overlap assert, not on a missing
+        # attribute -- a proof pass that reverts the fix expects THIS test to
+        # fail there.
         monkeypatch.setattr(_argv_floor, "_OWN_HOST_RESOLVE_IN_FLIGHT", False, raising=False)
 
         spawned: list[threading.Thread] = []
@@ -910,8 +1167,8 @@ class TestSandboxEscapeSshSelfOwnHost:
         # still names this machine, so the resolver must union in
         # ``_own_interface_addresses``.  The DNS halves are stubbed to fixed
         # values so the test is network-free; raising=False so it also runs
-        # against the pre-fix tree (where the helper is absent) and fails on the
-        # missing address rather than on a patch error.
+        # against a tree without the helper and fails on the missing address
+        # rather than on a patch error.
         monkeypatch.setattr(security.socket, "gethostname", lambda: "myhost")
         monkeypatch.setattr(security.socket, "getfqdn", lambda: "myhost.example.com")
         monkeypatch.setattr(security.socket, "getaddrinfo", lambda *a, **k: [])
@@ -1061,14 +1318,15 @@ class TestHostAddressesPlatformReaders:
             return ctypes.addressof(buf)
 
         # sockaddr_in: family + port(2..4) + v4 addr at 4..8; sockaddr_in6:
-        # family + port + flowinfo, v6 addr at 8..24.  An unknown family and
-        # a NULL lpSockaddr entry cover the walker's skip branches.
+        # family + port + flowinfo, v6 addr at 8..24, scope id at 24..28.  An
+        # unknown family and a NULL lpSockaddr entry cover the walker's skip branches.
         sa4 = sockaddr(socket.AF_INET, bytes([10, 11, 12, 13]), 4)
         sa6 = sockaddr(socket.AF_INET6, socket.inet_pton(socket.AF_INET6, "2001:db8::7"), 8)
+        ll6 = socket.inet_pton(socket.AF_INET6, "fe80::9") + (12).to_bytes(4, "little")
         sa_odd = sockaddr(99, bytes(4), 4)
         u_odd = unicast(sa_odd, 0)
         u_null = unicast(0, u_odd)
-        u6 = unicast(sa6, u_null)
+        u6 = unicast(sa6, unicast(sockaddr(socket.AF_INET6, ll6, 8), u_null))
         u4 = unicast(sa4, u6)
         adapter2 = adapter(0, 0)
 
@@ -1103,7 +1361,7 @@ class TestHostAddressesPlatformReaders:
         fake = self._fake_iphlpapi([111, 0], writer)
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setattr(ctypes, "WinDLL", lambda name: fake, raising=False)
-        assert ha._windows_interface_addresses() == {"10.11.12.13", "2001:db8::7"}
+        assert ha._windows_interface_addresses() == {"10.11.12.13", "2001:db8::7", "fe80::9%12"}
 
     def test_windows_reader_error_paths_are_empty(self, monkeypatch):
         import ctypes

@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import stat
 import zipfile
 import zlib
@@ -25,6 +26,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from change_cards_helpers import AGENT, Clock, _card_headers
 from named_cases_helpers import named_cases
 
+from conftest import requires_symlinks
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew import crewmate_bundle, crewmate_carried, crewmate_stage
 from kiro_crew.crewmate_bundle import crewmate_import_params, read_crewmate_file
@@ -39,6 +41,7 @@ from kiro_crew.dashboard.change_cards import (
 from kiro_crew.dashboard.handlers import change_cards as routes
 from kiro_crew.dashboard.handlers import crewmate_import_files as files_route
 from kiro_crew.dashboard.state_parts.slot_directory import _normalize_slot_key
+from kiro_crew.security import paths
 
 world = change_cards_helpers.world
 
@@ -159,6 +162,10 @@ def test_a_whole_file_reads_into_one_card_of_every_part():
                 ({"crons/sub/x.py": "x"}, "invalid_path"),
                 ({"crons/x.sh": "x"}, "invalid_path"),
                 ({"skills/.hidden/SKILL.md": "x"}, "invalid_path"),
+                # Windows drops a trailing dot on write.
+                ({"skills/notes./SKILL.md": "x"}, "invalid_path"),
+                ({"skills/notes/a.md.": "x"}, "invalid_path"),
+                ({"crons/x.py.": "x"}, "invalid_path"),
                 ({"page.html": "<script></script>"}, "unknown_entry"),
                 ({"memory.db": b"\0"}, "unknown_entry"),
                 ({".env": "KEY=1"}, "unknown_entry"),
@@ -193,6 +200,34 @@ def test_a_whole_file_reads_into_one_card_of_every_part():
             ],
             ids=["file-cap", "skill-folder-cap", "avatar-cap", "json-cap", "entry-cap"],
         ),
+        *named_cases(
+            "test_a_folder_entry_is_refused",
+            ("entries", "code"),
+            [
+                # Only an empty skills/, crons/ or skills/<name>/ folder entry is skipped.
+                ({"other/": b""}, "invalid_path"),
+                ({"Skills/": b""}, "invalid_path"),
+                ({"skills/notes/extra/": b""}, "invalid_path"),
+                ({"crons/sub/": b""}, "invalid_path"),
+                ({"skills/con/": b""}, "invalid_path"),
+                ({"skills/": b"x"}, "invalid_path"),
+                ({"skills/a/": b"", "skills/A/": b""}, "invalid_bundle"),
+                (
+                    {f"skills/s{i}/": b"" for i in range(crewmate_bundle.ENTRY_MAX - 4)},
+                    "too_many_entries",
+                ),
+            ],
+            ids=[
+                "other",
+                "case",
+                "nested",
+                "cron-sub",
+                "device",
+                "carries-bytes",
+                "twice",
+                "entry-cap",
+            ],
+        ),
     ],
 )
 def test_a_bad_bundle_is_refused(entries, code):
@@ -204,8 +239,27 @@ def test_a_symlink_entry_is_refused():
     assert _refused(data) == "invalid_entry"
 
 
-def test_a_folder_entry_is_refused():
-    assert _refused(_zip({**_bundle(), "skills/": b""})) == "invalid_path"
+def test_the_empty_folder_entries_an_archiver_writes_are_skipped(tmp_path):
+    """zip, tar.exe, 7-Zip and shutil.make_archive add one per folder; the file still imports."""
+    tree = tmp_path / "bot"
+    for name, data in _carrying().items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_bytes(data if isinstance(data, bytes) else data.encode())
+    made = Path(shutil.make_archive(str(tmp_path / "bot"), "zip", tree)).read_bytes()
+    assert {"skills/", "skills/notes/", "crons/"} <= set(
+        zipfile.ZipFile(io.BytesIO(made)).namelist()
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, data in {"skills/": b"", **_carrying()}.items():
+            zf.writestr(name, data)  # an empty deflated entry still stores two bytes
+    control = {**_params(_zip(_carrying())), "bundle_sha256": ""}
+    for data in (made, buf.getvalue()):
+        try:
+            params = _params(data)
+        except catalog.CardCatalogError as exc:
+            pytest.fail(f"a file with folder entries was refused: {exc}")
+        assert {**params, "bundle_sha256": ""} == control
 
 
 def test_one_name_twice_is_refused_even_by_case():
@@ -266,7 +320,9 @@ def test_a_bundled_skill_must_pair_with_its_folder_and_its_skill_md():
 
 
 def test_a_carried_file_with_a_credential_is_refused():
-    token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    token = github_classic(seed=411)  # the GitHub row checks the CRC32 checksum
     data = _zip({**_carrying(), "crons/run.py": f"TOKEN = '{token}'\n"})
     assert _refused(data) == "invalid_text"
 
@@ -574,7 +630,9 @@ def _fill(step: dict, responses: list[dict]) -> tuple[str, dict]:
     return path, body
 
 
-async def _press(c, store: CardStore, card_id: str, op: str = "apply") -> list[int]:
+async def _press(
+    c, store: CardStore, card_id: str, op: str = "apply", after_first=None
+) -> list[int]:
     card = store.public(store.get(card_id))
     plan = card["plan"][op]
     statuses, responses = [], []
@@ -584,10 +642,12 @@ async def _press(c, store: CardStore, card_id: str, op: str = "apply") -> list[i
             step["method"], path, json=body or None, headers=_card_headers(card, op=op, step=i)
         )
         statuses.append(r.status)
-        responses.append(await r.json())
         if r.status >= 300:
             break
+        responses.append(await r.json())
         card = store.public(store.get(card_id))
+        if i == 0 and after_first is not None:
+            after_first()
     return statuses
 
 
@@ -657,13 +717,15 @@ def test_only_the_owner_can_import(world, monkeypatch, tmp_path, auth):
         (_zip(_bundle(agent_DOT_json={"allowedTools": ["*"]})), ZIP, "grant_in_bundle"),
         (_zip(_bundle()), {"Content-Type": "text/plain"}, "invalid_content_type"),
         (_zip(_bundle()), {"Content-Type": "application/octet-stream"}, "invalid_content_type"),
-        (b"x" * (crewmate_bundle.FILE_MAX_BYTES + 1), ZIP, "too_large"),
+        # Built in the test: a parametrize literal is held by every worker all run.
+        (lambda: b"x" * (crewmate_bundle.FILE_MAX_BYTES + 1), ZIP, "too_large"),
     ],
     ids=["grant", "text-plain", "octet-stream", "over-8-mib"],
 )
 def test_a_refused_file_raises_no_card_and_keeps_nothing(
     world, monkeypatch, tmp_path, data, headers, code
 ):
+    data = data() if callable(data) else data
     store, writes = CardStore(tmp_path / "c.json"), _Writes()
 
     async def go(c, app):
@@ -807,6 +869,26 @@ def test_the_press_writes_carried_files_only_into_the_new_crewmate(world, monkey
     # Applied: the staged copy is gone.
     with pytest.raises(crewmate_stage.StageError):
         crewmate_stage.load(sha)
+
+
+def test_a_resolver_stall_over_the_data_home_still_adds_the_carried_script_cron(
+    world, monkeypatch, tmp_path
+):
+    # The script check runs off the event loop, where the path gate answers inline:
+    # a stall cooldown over the data home's prefix is not a refusal there.
+    store, writes = CardStore(tmp_path / "c.json"), _Writes()
+
+    async def go(c, app):
+        card_id = await _raise(c, _zip(_carrying()))
+        paths._mark_stalled(paths._stall_prefix(str(tmp_path / "home")), 2.0)
+        return card_id, await _press(c, store, card_id), app
+
+    card_id, statuses, app = _go(world, store, writes, monkeypatch, tmp_path, go)
+    assert statuses == [200, 200, 200, 200, 200]
+    (job,) = app["state"].crons.jobs.values()
+    assert job.enabled is False
+    assert job.script == f"{tmp_path / 'home' / 'crons' / 'imported' / 'm1' / 'run.py'}:main"
+    assert store.get(card_id)["status"] == "applied"
 
 
 def test_a_staged_copy_swapped_after_the_card_refuses_the_file_step(world, monkeypatch, tmp_path):
@@ -1019,7 +1101,7 @@ def test_route_tables_register_the_import_routes():
     assert ("POST", "/api/members/{slug}/import-files") not in catalog.MEMORY_ROUTES
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@requires_symlinks
 def test_skills_land_under_the_workspace_and_a_linked_skills_folder_is_refused(tmp_path):
     from kiro_crew.config.loader import WorkspaceConfig
 
@@ -1516,3 +1598,100 @@ def test_an_upload_waits_for_the_start_up_sweep_before_it_stages(world, monkeypa
 
     sha = _go(world, store, writes, monkeypatch, tmp_path, go)
     assert crewmate_stage.load(sha)
+
+
+def _pin_bot_share(monkeypatch, denied: bool) -> None:
+    """Install (or lift) a boot-frozen ceiling that pins ``capabilities.bot_share`` off."""
+    from kiro_crew.platform import context as pc
+    from kiro_crew.platform.governance import parse_policy
+
+    doc = {
+        "version": 1,
+        "boot": {"fail_closed": True},
+        "capabilities": {"bot_share": {"enabled": False}},
+    }
+    ceiling = parse_policy(doc) if denied else None
+
+    class _Ctx:
+        governance = ceiling
+
+    monkeypatch.setattr(pc, "current_context", lambda: _Ctx())
+
+
+def test_a_card_raised_before_a_policy_landed_cannot_be_pressed_under_it(
+    world, monkeypatch, tmp_path
+):
+    """The ceiling is read at boot and a card lives a day: the press asks the gate again."""
+    store, writes = CardStore(tmp_path / "c.json"), _Writes()
+    _pin_bot_share(monkeypatch, denied=False)
+
+    async def go(c, app):
+        card_id = await _raise(c)
+        _pin_bot_share(monkeypatch, denied=True)
+        refused = await _press(c, store, card_id)
+        still_pending = store.get(card_id)["status"], dict(writes.crews)
+        _pin_bot_share(monkeypatch, denied=False)
+        allowed = await _press(c, store, card_id)
+        return card_id, refused, still_pending, allowed
+
+    card_id, refused, still_pending, allowed = _go(world, store, writes, monkeypatch, tmp_path, go)
+
+    assert refused == [403]
+    # Refused before the step was admitted: nothing was created and the card is unused.
+    assert still_pending == ("pending", {})
+    assert all(s < 300 for s in allowed), allowed
+    assert store.get(card_id)["status"] == "applied"
+
+
+def test_a_policy_that_lands_mid_import_lets_the_admitted_import_finish(
+    world, monkeypatch, tmp_path
+):
+    """Only a new apply is gated: a deny between steps must not strand the card in applying."""
+    store, writes = CardStore(tmp_path / "c.json"), _Writes()
+    _pin_bot_share(monkeypatch, denied=False)
+
+    async def go(c, app):
+        card_id, seen = await _raise(c), []
+
+        def deny_after_the_create() -> None:
+            seen.append(store.get(card_id)["status"])
+            _pin_bot_share(monkeypatch, denied=True)
+
+        statuses = await _press(c, store, card_id, after_first=deny_after_the_create)
+        return card_id, seen, statuses
+
+    card_id, seen, statuses = _go(world, store, writes, monkeypatch, tmp_path, go)
+
+    assert seen == ["applying"]
+    assert statuses == [200, 200, 200, 200]
+    assert [p for _m, p, _b in writes.calls][0] == "/api/agents" and len(writes.calls) == 4
+    assert store.get(card_id)["status"] == "applied"
+
+
+def test_a_denied_fleet_can_still_undo_an_import_that_was_already_applied(
+    world, monkeypatch, tmp_path
+):
+    store, writes = CardStore(tmp_path / "c.json"), _Writes()
+    _pin_bot_share(monkeypatch, denied=False)
+
+    async def go(c, app):
+        card_id = await _raise(c)
+        assert all(s < 300 for s in await _press(c, store, card_id))
+        _pin_bot_share(monkeypatch, denied=True)
+        return await _press(c, store, card_id, op="undo")
+
+    undone = _go(world, store, writes, monkeypatch, tmp_path, go)
+
+    # Leaving is never what the policy withdraws.
+    assert undone and all(s < 300 for s in undone), undone
+
+
+def test_an_app_cannot_raise_an_import_card_on_a_denied_fleet(monkeypatch):
+    from kiro_crew.apps.crewmate_sdk import CrewmateProposalError, CrewmateSDK
+
+    _pin_bot_share(monkeypatch, denied=True)
+
+    with pytest.raises(CrewmateProposalError) as refused:
+        asyncio.run(CrewmateSDK("some-app", None).propose({}))
+
+    assert refused.value.code == "governance_denied"

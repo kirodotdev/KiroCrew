@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -13,6 +14,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew.testing.wait import wait_until
 
@@ -82,6 +85,12 @@ class TestCIProgress(unittest.TestCase):
             for p in self.logs.glob("*.jsonl")
         }
 
+    def assert_names_machine(self, record):
+        self.assertEqual(record["event"], "machine")
+        self.assertIsInstance(record["cpu_model"], str)
+        self.assertTrue(record["cpu_model"])
+        self.assertGreaterEqual(record["cpus"], 1)
+
     def test_disabled_registers_nothing_and_does_no_io(self):
         config = SimpleNamespace(getoption=lambda _: None)
         with (
@@ -123,11 +132,11 @@ class TestCIProgress(unittest.TestCase):
         self.assertEqual({r["phase"] for r in phases}, {"setup", "call", "teardown"})
         self.assertTrue(any(r["outcome"] == "failed" for r in phases))
         for records in logs.values():
-            self.assertEqual(records[0]["event"], "collection_start")
+            self.assertEqual(records[1]["event"], "collection_start")
             self.assertEqual(
                 next(r["selected"] for r in records if r["event"] == "collection_end"), 2
             )
-            self.assertGreaterEqual(records[1]["elapsed"], 0)
+            self.assertGreaterEqual(records[2]["elapsed"], 0)
             self.assertIs(records[-1]["channel_closed"], False)
         summaries = [
             line[line.index("CI_PROGRESS ") + 12 :]
@@ -139,6 +148,19 @@ class TestCIProgress(unittest.TestCase):
         self.assertNotIn(CANARY, encoded)
         self.assertNotIn(str(self.root), encoded)
         self.assertLess(max(len(json.dumps(r)) for r in rows), 2048)
+        # The controller logs one machine line, before any worker is ready.
+        logged = [json.loads(summary) for summary in summaries]
+        self.assertEqual([r["event"] for r in logged].count("machine"), 1, result.stdout)
+        # Each worker's file starts with its own.
+        for record in [logged[0], *(records[0] for records in logs.values())]:
+            self.assert_names_machine(record)
+        # Absent off Linux, and on a Linux host whose /proc has no readable stat file.
+        self.assertEqual(logged[-1]["event"], "session_end", result.stdout)
+        for record in [logged[-1], *(records[-1] for records in logs.values())]:
+            if "steal_share" in record:
+                self.assertEqual(sys.platform, "linux")
+                self.assertGreaterEqual(record["steal_share"], 0)
+                self.assertLessEqual(record["steal_share"], 1)
 
     def test_dynamic_node_names_never_supply_identity(self):
         (self.root / "conftest.py").write_text(
@@ -165,15 +187,16 @@ class TestCIProgress(unittest.TestCase):
             "    time.sleep(30)\n",
             encoding="utf-8",
         )
-        proc = subprocess.Popen(
-            self.command("-n0"),
-            cwd=self.root,
-            env=self.environment(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-        )
+        with unblocked_signals():
+            proc = subprocess.Popen(
+                self.command("-n0"),
+                cwd=self.root,
+                env=self.environment(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+            )
         try:
             wait_until(
                 lambda: (self.root / "ready").exists() or proc.poll() is not None,
@@ -189,7 +212,10 @@ class TestCIProgress(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             rows = next(iter(self.records().values()))
             self.assertFalse(any(r["event"] == "session_end" for r in rows))
-            self.assertIn("CI_PROGRESS", output)
+            # A run cut off at its time limit has still named its machine, in both places.
+            self.assert_names_machine(rows[0])
+            logged = next(line for line in output.splitlines() if "CI_PROGRESS " in line)
+            self.assert_names_machine(json.loads(logged[logged.index("CI_PROGRESS ") + 12 :]))
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -204,8 +230,14 @@ class TestCIProgress(unittest.TestCase):
         result = self.run_pytest("-n2", "-p", "pytest_split.plugin", "--splits=4", "--group=3")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         logs = self.records()
+        # The child's output and every record file show which process wrote no collection_end.
+        detail = result.stdout + result.stderr + json.dumps(logs, indent=1)
         for rows in logs.values():
-            self.assertEqual(next(r["selected"] for r in rows if r["event"] == "collection_end"), 2)
+            self.assertEqual(
+                next((r["selected"] for r in rows if r["event"] == "collection_end"), None),
+                2,
+                detail,
+            )
         starts = [r for rows in logs.values() for r in rows if r["event"] == "test_start"]
         self.assertEqual(len(starts), 2)
         self.assertEqual({r["case"] for r in starts}, {0, 1})
@@ -234,7 +266,10 @@ class TestCIProgress(unittest.TestCase):
         # test_close runs test_held[1] is in, or about to enter, its queue.
         # Swapping in a queue that starts with the shutdown mark right after the
         # close leaves test_held[1] assigned but never run, whatever the
-        # controller sends later. Without it, a
+        # controller sends later. The worker's own "shutdown" command handler
+        # puts that mark, so the test names no xdist-private marker object; the
+        # worker module runs as execnet's __channelexec__, so its marker cannot
+        # be imported from xdist.remote either. Without the swap, a
         # controller that sent nothing after the close finds no assigned work
         # and raises "no active workers" instead.
         (self.root / "test_cut.py").write_text(
@@ -245,9 +280,8 @@ class TestCIProgress(unittest.TestCase):
             "                  if type(p).__name__ == 'WorkerInteractor')\n"
             "    worker.channel.gateway._channelfactory._local_close(\n"
             "        worker.channel.id, sendonly=True)\n"
-            "    held = worker._make_queue()\n"
-            "    held.put(worker.SHUTDOWN_MARK)\n"
-            "    worker.torun = held\n"
+            "    worker.torun = worker._make_queue()\n"
+            "    worker.handle_command(('shutdown', {}))\n"
             "@pytest.mark.xdist_group('cut')\n"
             "@pytest.mark.parametrize('n', range(2))\n"
             "def test_held(n): pass\n"
@@ -322,6 +356,46 @@ class TestCIProgress(unittest.TestCase):
             self.assertEqual(notice.call_count, 1)
         self.assertEqual(len(next(iter(self.records().values()))), 1000)
 
+    def test_steal_share_is_the_stolen_part_of_cpu_time_since_start(self):
+        recorder = self.recorder()
+        recorder.cpu_ticks = (100, 10_000)
+        with patch.object(PLUGIN, "_cpu_times", return_value=(150, 12_000)):
+            self.assertEqual(recorder.steal_fields(), {"steal_share": 0.025})
+        # An unreadable end, or no start off Linux, records no share rather than a guess.
+        with patch.object(PLUGIN, "_cpu_times", return_value=None):
+            self.assertEqual(recorder.steal_fields(), {})
+        recorder.cpu_ticks = None
+        with patch.object(PLUGIN, "_cpu_times", side_effect=AssertionError("read off Linux")):
+            self.assertEqual(recorder.steal_fields(), {})
+
+    def test_proc_stat_totals_eight_fields_and_rejects_short_lines(self):
+        stat = self.root / "stat"
+        # Guest time (7) is already inside user time, so it is not added again.
+        stat.write_text(
+            "cpu  10 1 5 100 2 0 1 3 7 0\ncpu0 10 1 5 100 2 0 1 3 7 0\n", encoding="ascii"
+        )
+        self.assertEqual(PLUGIN._cpu_times(stat), (3, 122))
+        stat.write_text("cpu  10 1 5\n", encoding="ascii")
+        self.assertIsNone(PLUGIN._cpu_times(stat))
+        stat.write_text("", encoding="ascii")
+        self.assertIsNone(PLUGIN._cpu_times(stat))
+        self.assertIsNone(PLUGIN._cpu_times(self.root / "missing"))
+
+    @unittest.skipIf(sys.platform == "win32", "Windows names its CPU from the registry")
+    def test_cpu_model_is_the_first_model_name_in_printable_ascii(self):
+        info = self.root / "cpuinfo"
+        info.write_text(
+            "processor\t: 0\nvendor_id\t: GenuineIntel\n"
+            "model name\t: Intel(R) Xeon(R)   Platinum 8375C\x07 CPU @ 2.90GHz\n"
+            "processor\t: 1\nmodel name\t: other\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(PLUGIN._cpu_model(info), "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz")
+        info.write_text("model name\t: " + "x" * 300 + "\n", encoding="utf-8")
+        self.assertEqual(PLUGIN._cpu_model(info), "x" * 100)
+        # An Arm host's cpuinfo names no model; the architecture stands in for it.
+        self.assertEqual(PLUGIN._cpu_model(self.root / "missing"), platform.machine() or "unknown")
+
     def test_io_failure_does_not_replace_test_outcome(self):
         blocked = self.root / "not_a_directory"
         blocked.write_text("occupied", encoding="utf-8")
@@ -345,7 +419,7 @@ class TestCIProgress(unittest.TestCase):
         self.assertEqual(job["strategy"]["matrix"]["group"], list(range(1, count + 1)))
         command = next(s["run"] for s in job["steps"] if s.get("name", "").startswith("Run tests"))
         for flag in [
-            "-n auto",
+            '-n "$WORKERS"',
             "--timeout=180",
             "--no-cov",
             "--max-worker-restart=0",
@@ -353,26 +427,62 @@ class TestCIProgress(unittest.TestCase):
             "-p scripts.ci_file_shards",
         ]:
             self.assertIn(flag, command)
+        # The shard sizes its own workers rather than taking the xdist budget,
+        # and logs both the count and the host's peak memory.
+        self.assertNotIn("-n auto", command)
+        self.assertIn('echo "pytest workers: $WORKERS"', command)
+        # One worker per 1.5 GiB after 2 GiB for the host: 8 on the 16,111 MiB
+        # fleet runner. Still capped by the core count and never below 1.
+        self.assertIn("by_mem=$(( (mem_mib - 2048) / 1536 ))", command)
+        self.assertIn("WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))", command)
+        self.assertIn('[ "$WORKERS" -ge 1 ] || WORKERS=1', command)
+        peak = next(s for s in job["steps"] if s.get("name") == "Report peak memory")
+        self.assertEqual(peak["if"], "${{ always() }}")
+        # A job cancel leaves a running always() step alone, so only the step's
+        # own timeout bounds a hang there; it only reports, so it never fails the shard.
+        self.assertEqual((peak["timeout-minutes"], peak["continue-on-error"]), (2, True))
+        self.assertIn('"$RUNNER_TEMP/mem-peak-mib"', command)
+        self.assertIn('"$RUNNER_TEMP/mem-peak-mib"', peak["run"])
         self.assertIn("-p scripts.ci_pytest_progress", command)
         self.assertTrue(
             all(
                 "ci_pytest_progress" not in json.dumps(value)
                 for name, value in workflow["jobs"].items()
-                if name not in {"backend-test-windows", "backend-test"}
+                if name not in {"backend-test-windows", "backend-test", "new-test-stability"}
             )
         )
+
+    def test_stability_wiring_records_progress_and_keeps_its_verdict(self):
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        job = workflow["jobs"]["new-test-stability"]
+        step = next(s for s in job["steps"] if s.get("name", "").startswith("Run test files"))
+        command = step["run"]
+        # A lost runner leaves no result; the recorder leaves a trace.
+        self.assertIn("-p scripts.ci_pytest_progress", command)
+        self.assertIn('--ci-progress-dir="$RUNNER_TEMP/pytest-progress"', command)
+        for flag in [
+            "-p scripts.explicit_file_targets",
+            "-n auto",
+            "--timeout=${{ matrix.pytest_timeout }}",
+            "--no-cov",
+            "--max-worker-restart=0",
+        ]:
+            self.assertIn(flag, command)
+        self.assertNotIn("continue-on-error", step)
 
     def test_linux_wiring_preserves_scope_and_failure_verdict(self):
         import yaml
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
         job = workflow["jobs"]["backend-test"]
-        # 60 on CodeBuild, 70 on a non-fleet runner that shards four-wide and
-        # needs the longer per-shard budget.
+        # 65 on CodeBuild (5 of them for shard 1's measure step), 70 on a
+        # non-fleet runner that shards four-wide and needs the longer per-shard budget.
         self.assertEqual(
             job["timeout-minutes"],
             "${{ startsWith(needs.changes.outputs.linux_runner_large, "
-            "'codebuild-') && 60 || 70 }}",
+            "'codebuild-') && 65 || 70 }}",
         )
         self.assertEqual(job["env"]["SHARD_COUNT"], 8)
         step = next(s for s in job["steps"] if s.get("name", "").startswith("Run tests"))
@@ -395,10 +505,19 @@ class TestCIProgress(unittest.TestCase):
         self.assertGreater(int(dump_after.group(1)), 0)
         self.assertEqual(command.count('-n "$WORKERS"'), 4)
         self.assertNotIn("-n auto", command)
+        # One worker per 2.5 GiB after 2 GiB for the host: 5 on the 15,738 MiB
+        # fleet runner. At 2 GiB (6 workers) shard 6 peaked at 15,101 MiB and
+        # the host stalled every worker at once.
+        self.assertIn("by_mem=$(( (mem_mib - 2048) / 2560 ))", command)
+        self.assertIn("WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))", command)
         self.assertEqual(command.count("-p scripts.ci_file_shards"), 3)
-        self.assertIn("--cov=kiro_crew --cov=sage_lib", command)
-        self.assertIn("--cov=src/kiro_crew/apps/builtins/aws_control/crew/packaging", command)
-        self.assertIn("--cov=src/kiro_crew/apps/builtins/code_review_sage/tests", command)
+        self.assertIn("--cov=kiro_crew", command.split())
+        self.assertIn("--cov=src/kiro_crew/crew_packaging", command)
+        # The full-suite run writes its data file and prints no terminal table;
+        # the reduced and leaf runs carry --no-cov, so the flag appears once.
+        full = command.rsplit("exit 0", 1)[1]
+        self.assertIn("--cov-report=", full.split())
+        self.assertEqual(command.count("--cov-report"), 1)
         upload = next(s for s in job["steps"] if s.get("name") == "Upload Linux pytest progress")
         self.assertEqual(upload["if"], "${{ always() }}")
         self.assertEqual(upload["with"]["name"], "linux-pytest-progress-${{ matrix.group }}")

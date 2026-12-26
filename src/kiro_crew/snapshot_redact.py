@@ -25,17 +25,38 @@ Two properties make the difference between a redacted bundle and a broken one:
 
 from __future__ import annotations
 
+import functools
 import json
 import re
-from contextlib import closing
+import sys
+import unicodedata
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from types import ModuleType
 from typing import Iterator
 
+from kiro_crew import memory_record_metadata
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.config.loader import config_dir
+from kiro_crew.default_ignorable import DEFAULT_IGNORABLE_RUN_RE
 from kiro_crew.memory import INDEX_DB_FILE
-from kiro_crew.memory_stores import MEMORY_DB_FILE, named_store_product_file
+from kiro_crew.memory_graph_files import is_graph_layout_file
+from kiro_crew.memory_index import changelog as memory_index_changelog
+from kiro_crew.memory_stores import (
+    MEMORY_DB_FILE,
+    MEMORY_STORES_DIR_NAME,
+    named_store_product_file,
+)
+from kiro_crew.snapshot import (
+    LeftOut,
+    _component_payload_absent,
+    lost_in_staging,
+    never_missed,
+    read_left_out,
+    take_out,
+)
 
 # Suffixes read as text. Everything else is either a database (handled through SQL) or
 # opaque bytes, and guessing at an unknown binary format is how a bundle gets corrupted.
@@ -65,7 +86,8 @@ _DERIVED_INDEXES = frozenset({"memory_index.db"})
 # rest of the budget is for chained triggers; past it, the database is not settling.
 _MAX_SETTLE_PASSES = 10
 
-_PRODUCT_DATABASES = frozenset({"memory.db", "workspace/knowledge/knowledge.db"})
+_KNOWLEDGE_LIBRARY = "workspace/knowledge/knowledge.db"
+_PRODUCT_DATABASES = frozenset({"memory.db", _KNOWLEDGE_LIBRARY})
 
 
 def _named_store_role(rel: str) -> str:
@@ -82,11 +104,27 @@ def _named_store_role(rel: str) -> str:
 
 
 def _is_derived_index(rel: str) -> bool:
-    return rel in _DERIVED_INDEXES or _named_store_role(rel) == INDEX_DB_FILE
+    # The memory graph's layout file is rebuilt from the store on the next graph read.
+    return (
+        rel in _DERIVED_INDEXES
+        or _named_store_role(rel) == INDEX_DB_FILE
+        or is_graph_layout_file(PurePosixPath(rel).parts)
+    )
 
 
 def _is_product_database(rel: str) -> bool:
     return rel in _PRODUCT_DATABASES or _named_store_role(rel) == MEMORY_DB_FILE
+
+
+def _can_hold_product_database(rel: str) -> bool:
+    """Whether *rel* is a product database or a folder that has one at a known place."""
+    path = PurePosixPath(rel)
+    return (
+        _is_product_database(rel)
+        or any(path in PurePosixPath(database).parents for database in _PRODUCT_DATABASES)
+        or rel == MEMORY_STORES_DIR_NAME
+        or _is_product_database(f"{rel}/{MEMORY_DB_FILE}")
+    )
 
 
 class _SchemaCarriesCredential(Exception):
@@ -112,6 +150,19 @@ class OpaqueFilesPresent(Exception):
     Raised instead of deleting them: an operator's own file missing from a restore that
     reported success is worse than an upload that refuses and says which files to deal
     with. Public because the upload path reports it to the operator.
+    """
+
+    def __init__(self, paths: list[str]) -> None:
+        self.paths = paths
+        super().__init__(", ".join(paths))
+
+
+class CredentialInPath(Exception):
+    """Names of files or folders in an app's copy that hold a credential.
+
+    Such a file is not left out: the list of what is missing could not name it, and a key in
+    a name is for the person to deal with. *paths* are masked, each judged by itself as it was
+    found, so a rule for the end of a path masks it here too.
     """
 
     def __init__(self, paths: list[str]) -> None:
@@ -146,6 +197,10 @@ class _FileUnreadable(OSError):
     """
 
 
+class _FileTooLarge(_FileUnreadable):
+    """A file past the size this pass can hold in memory, so it was not read."""
+
+
 class _TableNotInspectable(Exception):
     """A table this pass cannot read row-by-row, so its database cannot be cleared."""
 
@@ -158,6 +213,8 @@ class RedactionReport:
     dropped: list[str] = field(default_factory=list)
     rebuilt_indexes: list[str] = field(default_factory=list)
     skipped_unreadable: list[str] = field(default_factory=list)
+    #: Files an app's copy goes without, because they cannot be shown free of credentials.
+    left_out: LeftOut = field(default_factory=LeftOut)
 
     @property
     def total(self) -> int:
@@ -170,6 +227,7 @@ class RedactionReport:
             "dropped": sorted(self.dropped),
             "indexes_needing_rebuild": sorted(self.rebuilt_indexes),
             "skipped_unreadable": sorted(self.skipped_unreadable),
+            **self.left_out.as_manifest_entry(),
         }
 
 
@@ -315,17 +373,43 @@ def outbound_redaction_enabled() -> bool:
     )
 
 
+#: Set by :func:`for_app_policy` while a copy bound for an app's own folder is redacted:
+#: every scrub then also runs the active credential policy an app's text runs through
+#: (``apps.app_redaction``), a loaded companion's patterns included. Per call, never
+#: process state.
+_FOR_APP: ContextVar[bool] = ContextVar("snapshot_redact_for_app", default=False)
+
+
+@contextmanager
+def for_app_policy(enabled: bool = True) -> Iterator[None]:
+    """Within, :func:`redact_bundle_for_egress` also runs the active credential policy."""
+    token = _FOR_APP.set(enabled)
+    try:
+        yield
+    finally:
+        _FOR_APP.reset(token)
+
+
 def _scrub(text: str) -> tuple[str, int]:
     """Both mandatory outbound redactors, in the order the rest of the repo applies them.
 
     The shared pair runs first so its warnings stay the primary signal; the egress-only
-    pass then closes the shapes it does not recognise.
+    pass then closes the shapes it does not recognise. For an app's copy the active
+    credential policy runs last; a policy that cannot be composed raises, so the copy is
+    refused rather than handed over unredacted.
     """
     from kiro_crew.security import redact_with_findings
 
     cleaned, cred_warnings, url_warnings = redact_with_findings(text)
     cleaned, extra = _scrub_unrecognised(cleaned)
-    return cleaned, len(cred_warnings) + len(url_warnings) + extra
+    hits = len(cred_warnings) + len(url_warnings) + extra
+    if _FOR_APP.get():
+        from kiro_crew.apps.app_redaction import redacted_for_app  # noqa: PLC0415
+
+        composed = redacted_for_app(cleaned)
+        if composed != cleaned:
+            cleaned, hits = composed, hits + 1
+    return cleaned, hits
 
 
 # A text file that records its own extents cannot survive a variable-length rewrite: the
@@ -348,7 +432,45 @@ def _declares_its_own_extents(text: str) -> bool:
     return any(marker in lowered for marker in _EXTENT_DECLARATIONS)
 
 
-_WIDE_ENCODINGS = ("utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be")
+#: Each wide encoding with the bytes one character takes.
+_WIDE_ENCODINGS = (("utf-16-le", 2), ("utf-16-be", 2), ("utf-32-le", 4), ("utf-32-be", 4))
+
+#: Three characters in a row in UTF-32, at any offset: the upper two bytes of each say a plane
+#: that exists. Few other bytes do, and a UTF-32 decode of those is slow.
+_UTF32_SHAPE_RES = (
+    re.compile(rb"\x00[\x00-\x10]..\x00[\x00-\x10]..\x00[\x00-\x10]..", re.DOTALL),
+    re.compile(rb"[\x00-\x10]\x00..[\x00-\x10]\x00..[\x00-\x10]\x00", re.DOTALL),
+)
+
+#: Where other bytes, read as a character, touch the text: a letter there would hide a word's
+#: edge from the scanners.
+_TEXT_START_RE = re.compile(r"(?<=[^\x00-\x7f])(?=[ -~])")
+_TEXT_EDGE_RE = re.compile(r"(?<=[^\x00-\x7f])(?=[ -~])|(?<=[ -~])(?=[^\x00-\x7f])")
+
+
+@functools.lru_cache(maxsize=1)
+def _four_ascii_re() -> re.Pattern[str]:
+    """Four characters in a row that the scanners can read as ASCII.
+
+    They read a text in NFKC and without ignorable characters too. So a character counts when
+    its NFKC form is ASCII, a full-width letter for one, and ignorable ones between do not end
+    the run.
+    """
+    runs: dict[bool, list[list[int]]] = {False: [], True: []}
+    for code in range(0x80, sys.maxunicode + 1):
+        char = chr(code)
+        if unicodedata.decomposition(char) and unicodedata.normalize("NFKC", char).isascii():
+            found = runs[code > 0xFFFF]
+            if found and found[-1][1] == code - 1:
+                found[-1][1] = code
+            else:
+                found.append([code, code])
+    # Two classes: ``re`` tests one that holds a character past U+FFFF range by range.
+    basic, beyond = (
+        "".join(f"\\U{low:08x}-\\U{high:08x}" for low, high in found) for found in runs.values()
+    )
+    ignorable = DEFAULT_IGNORABLE_RUN_RE.pattern
+    return re.compile(rf"(?:(?:[\t\n\r -~{basic}]|[{beyond}])(?:{ignorable})?){{4}}")
 
 
 def _carries_wide_encoded_credential(raw: bytes) -> bool:
@@ -365,17 +487,30 @@ def _carries_wide_encoded_credential(raw: bytes) -> bool:
     UTF-16LE is still NUL-separated, so it survives a UTF-16-only scan exactly as it
     survives an ASCII one.
 
+    A value that decodes as a whole is scanned whatever it holds. Then it is read at every
+    offset a character can start at, and what does not decode there becomes a replacement
+    character, so other bytes around the text do not hide it.
+
     A hit here can only ever REFUSE, never rewrite: the real encoding is a guess, and a
     replacement of a different length shifts every byte after it. Used as a detector for that
     reason, returning a bool rather than a cleaned copy.
     """
-    for encoding in _WIDE_ENCODINGS:
+    for encoding, width in _WIDE_ENCODINGS:
         try:
-            wide = raw.decode(encoding)
-        except (UnicodeDecodeError, LookupError, ValueError):
-            continue
-        if _scrub(wide)[1]:
+            whole = raw.decode(encoding)
+        except (UnicodeDecodeError, ValueError):
+            whole = ""
+        if whole and _scrub(whole)[1]:
             return True
+        if width == 4 and not any(shape.search(raw) for shape in _UTF32_SHAPE_RES):
+            continue
+        for offset in range(width):
+            wide = raw[offset : len(raw) - (len(raw) - offset) % width].decode(encoding, "replace")
+            if not _four_ascii_re().search(wide):
+                continue  # noise: the characters do not start here
+            readings = {wide, _TEXT_START_RE.sub(" ", wide), _TEXT_EDGE_RE.sub(" ", wide)}
+            if any(_scrub(reading)[1] for reading in readings - {whole}):
+                return True
     return False
 
 
@@ -445,14 +580,17 @@ def _redact_text_file(path: Path, report: RedactionReport, rel: str) -> bool:
         # at once, so an archive-sized member exhausts memory and the process dies with
         # nothing uploaded. Refusing names the file and leaves the local archive intact.
         if path.stat().st_size > _MAX_REDACTABLE_TEXT_BYTES:
-            raise _FileUnreadable(
+            raise _FileTooLarge(
                 f"{rel}: {path.stat().st_size} bytes is larger than this pass can hold in "
                 f"memory ({_MAX_REDACTABLE_TEXT_BYTES}); refusing rather than risking an "
                 "out-of-memory kill mid-upload"
             )
         original = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
     except UnicodeDecodeError:
         return False
+    except _FileTooLarge:
+        raise
     except OSError as e:
         raise _FileUnreadable(f"{rel}: {e}") from e
     # A NUL in decoded text means the scanners cannot be trusted on this file: no credential
@@ -475,9 +613,10 @@ def _redact_text_file(path: Path, report: RedactionReport, rel: str) -> bool:
     # honest outcome, which refuses the upload and names the file. UTF-32 is covered as well as
     # UTF-16: a UTF-32LE credential read as UTF-16LE is STILL NUL-separated, so a UTF-16-only
     # scan misses it exactly as the original scan did.
-    if "\x00" in original and _carries_wide_encoded_credential(
-        original.encode("utf-8", errors="surrogatepass")
-    ):
+    #
+    # The bytes as they are: reading a file as text turns the byte 0D into 0A, and that makes
+    # another character of any wide one that has it.
+    if "\x00" in original and _carries_wide_encoded_credential(raw):
         return False
     cleaned, hits = _scrub(original)
     if hits:
@@ -743,15 +882,20 @@ def _refuse_generated_columns_with_credentials(
         for row in cursor:
             for value in row:
                 if isinstance(value, (bytes, bytearray)):
-                    text = bytes(value).decode("utf-8", errors="replace")
+                    raw = bytes(value)
+                    text = raw.decode("utf-8", errors="replace")
                 elif isinstance(value, str):
+                    raw = value.encode("utf-8", errors="surrogatepass")
                     text = value
                 else:
                     continue
                 if not text:
                     continue
                 _scrubbed, hits = _scrub(text)
-                if hits:
+                if hits or (
+                    (b"\x00" in raw or not isinstance(value, str))
+                    and _carries_wide_encoded_credential(raw)
+                ):
                     raise _SchemaCarriesCredential(
                         f"{rel}: table {table!r} has a GENERATED column among "
                         f"{', '.join(sorted(generated))} whose value carries a credential. A "
@@ -764,8 +908,32 @@ def _refuse_generated_columns_with_credentials(
         raise _TableNotInspectable(f"{table}: {e}") from e
 
 
+def _knowledge_store_module() -> ModuleType:
+    """The store that made the knowledge library, which says what in it is its own."""
+    from kiro_crew.knowledge import store
+
+    return store
+
+
+def _refuse_unless_all_clean_text(
+    conn: "sqlite3.Connection", table: str, cols: list[str], rel: str
+) -> None:
+    """Refuse unless every value of *table*, which has no row ids, is text with no credential.
+
+    Its rows cannot be rewritten, only read. Any other type is refused unread.
+    """
+    quoted = ", ".join(_quote_ident(c) for c in cols)
+    for row in conn.execute(f"SELECT {quoted} FROM {_quote_ident(table)}"):
+        for value in row:
+            if not isinstance(value, str) or "\x00" in value or _scrub(value)[1]:
+                raise _TableNotInspectable(
+                    f"{rel}: table {table!r} has no row ids, so it cannot be rewritten, and "
+                    "one of its values is not clean text"
+                )
+
+
 def _refuse_update_triggers_that_destroy_rows(
-    conn: "sqlite3.Connection", rel: str, fts_names: set[str]
+    conn: "sqlite3.Connection", rel: str, fts_names: set[str], own: frozenset[str]
 ) -> None:
     """Refuse a database whose UPDATE triggers DELETE rows.
 
@@ -811,11 +979,16 @@ def _refuse_update_triggers_that_destroy_rows(
     maintenance is exactly such a trigger; refusing every body containing an `UPDATE` then
     fails the mirror-column case above. The trade is deliberate: cleaning a propagated value
     serves the operator, refusing to back up at all does not.
+
+    *own* holds the stored text of the knowledge library's own counter triggers, which
+    overwrite nothing a person stored. A trigger passes for it by its whole text.
     """
     suspects: list[str] = []
     for name, tbl_name, sql in conn.execute(
         "SELECT name, tbl_name, sql FROM sqlite_schema WHERE type='trigger'"
     ).fetchall():
+        if sql in own:
+            continue
         body = (sql or "").lower()
         header, _, actions = body.partition("begin")
         if "update" not in header:
@@ -885,10 +1058,30 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
     """
     try:
         with closing(sqlite3.connect(str(path))) as conn:
+            if product:
+                # The staged copy only: the startup reconcile's triggers would note every
+                # key this pass rewrites, and a restore of the copy rebuilds them anyway.
+                memory_record_metadata.strip_reconcile_state(conn)
+                # Same for the memory index's change log: a key rewrite would copy
+                # the original key into it, and the restored copy rebuilds its index.
+                memory_index_changelog.strip(conn)
+                # The memory_rate version key: a copy that keeps it lets its holder
+                # check guesses against the versions a recall reply shows.
+                from kiro_crew import memory_verdicts
+
+                memory_verdicts.strip_key(conn)
+                conn.commit()
             _refuse_credential_in_schema(conn, rel)
             fts_tables, skip_tables = _fts_layout(conn)
+            library = _knowledge_store_module() if rel == _KNOWLEDGE_LIBRARY else None
             # BEFORE any UPDATE runs: a trigger's effects cannot be undone once fired.
-            _refuse_update_triggers_that_destroy_rows(conn, rel, set(fts_tables) | skip_tables)
+            _refuse_update_triggers_that_destroy_rows(
+                conn,
+                rel,
+                set(fts_tables) | skip_tables,
+                library.own_counter_triggers(conn) if library else frozenset(),
+            )
+            own_text_writers = library is not None and library.has_own_text_writers(conn)
             tables = [
                 r[0]
                 for r in conn.execute(
@@ -949,6 +1142,10 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
                         # No enumerable columns means no way to read the table's values, which
                         # is the same position as a missing rowid: uninspectable, so refused.
                         raise _TableNotInspectable(f"{table}: no readable columns")
+                    if own_text_writers and table == "entity_text_writers":
+                        # In every pass, so a value a trigger writes here later is read too.
+                        _refuse_unless_all_clean_text(conn, table, cols, rel)
+                        continue
                     quoted = ", ".join(_quote_ident(c) for c in cols)
                     # The row id is the update handle. A `WITHOUT ROWID` table has none and
                     # raises below — and a table this pass cannot inspect cannot be shown free
@@ -989,6 +1186,14 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
                                         "credential, and replacing it would shift every "
                                         "following byte of a value whose layout depends on "
                                         "position. Refusing rather than rewriting it."
+                                    )
+                                if "\x00" in value and _carries_wide_encoded_credential(
+                                    value.encode("utf-8", errors="surrogatepass")
+                                ):
+                                    raise _TableNotInspectable(
+                                        f"{table}.{col}: a text value carries a credential with "
+                                        "NULs between its characters, which cannot be rewritten. "
+                                        "Refusing the upload; the local archive is unaffected."
                                     )
                             elif isinstance(value, (bytes, bytearray)):
                                 # A column's declared type does not decide what it holds, so a
@@ -1088,6 +1293,11 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
                     f"INSERT INTO {_quote_ident(virtual)}({_quote_ident(virtual)}) "
                     f"VALUES('rebuild')"
                 )
+            if library and not library.mark_items_fts_rebuilt_from_rows(conn):
+                raise _TableNotInspectable(
+                    "the knowledge library was written by a newer Kiro Crew, whose search "
+                    "index this version does not know. Update Kiro Crew and try again"
+                )
             conn.commit()
             if hits:
                 report.replacements[rel] = report.replacements.get(rel, 0) + hits
@@ -1127,14 +1337,52 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
         raise _Unprovable(rel) from e
 
 
+#: The whole name of a cache file: its script's name, the tag of the Python that wrote it, and
+#: what that Python or pytest adds. The tag is taken from the end, so a name reads one way only.
+_BYTECODE_NAME_RE = re.compile(
+    r"(?P<script>.+)\.(?:cpython-[0-9]+t?|pypy[0-9]+)"
+    r"(?:\.opt-[12]|-pytest-[0-9]+(?:\.[0-9]+)*(?:[a-z]+[0-9]+)?(?:\.dev[0-9]+)?)?\.pyc"
+)
+
+
+def _drop_bytecode_caches(stage: Path, report: RedactionReport) -> None:
+    """Take the bytecode Python made out of the staged copy.
+
+    It is not text, so one ``__pycache__`` beside a skill's script refused the whole copy.
+    Only a file that Python writes again is taken: a regular ``.pyc`` in a ``__pycache__``
+    folder whose script stands beside that folder. Any other is judged like every file.
+    """
+    taken = 0
+    for path in list(stage.rglob("__pycache__/*.pyc")):
+        named = _BYTECODE_NAME_RE.fullmatch(path.name)
+        if not named:
+            continue
+        script = path.parent.parent / f"{named['script']}.py"
+        links = (path, path.parent, script)
+        if path.is_file() and script.is_file() and not any(p.is_symlink() for p in links):
+            path.unlink()
+            taken += 1
+    if taken:
+        # Counted, not named: other files in the same folder can stay.
+        report.dropped.append(f"Python cache files ({taken})")
+
+
 def redact_bundle_for_egress(stage: Path) -> RedactionReport:
     """Redact a staged bundle IN PLACE. *stage* must be a throwaway copy, never the original.
 
     Walks the staged tree rather than a declared file list: what leaves the host is exactly
-    what is on disk here, so the walk and the payload cannot disagree.
+    what is on disk here, so the walk and the payload cannot disagree. Inside
+    :func:`for_app_policy` every text it scrubs also runs the active credential policy, and
+    a file that cannot be shown clean is left out and counted, where any other copy is
+    refused: an app's backup runs with nobody there to choose, and one picture would stop
+    it for good.
     """
     report = RedactionReport()
+    _drop_bytecode_caches(stage, report)
     opaque: list[str] = []
+    #: The paths that hold a credential themselves, without it.
+    named: list[str] = []
+    hidden: tuple[str, ...] = ()
     unprovable_payload: list[str] = []
     # Directory members carry names too, and the archive stores them. A directory holding
     # files is already covered by those files' own paths, but an EMPTY one is a member no
@@ -1144,17 +1392,33 @@ def redact_bundle_for_egress(stage: Path) -> RedactionReport:
     # of member names.
     for directory in sorted(p for p in stage.rglob("*") if p.is_dir()):
         rel = directory.relative_to(stage).as_posix()
-        if _scrub(rel)[1]:
+        cleaned, hits = _scrub(rel)
+        if hits:
             opaque.append(rel)
-    for path in sorted(p for p in stage.rglob("*") if p.is_file()):
-        rel = path.relative_to(stage).as_posix()
-        if _scrub(rel)[1]:
+            # Once for the folder: a path below it can still show what a rule for the end of
+            # a path found here.
+            if not rel.startswith(hidden):
+                named.append(cleaned)
+                hidden += (f"{rel}/",)
+    files = [(p, p.relative_to(stage).as_posix()) for p in stage.rglob("*") if p.is_file()]
+    readable: list[tuple[Path, str]] = []
+    for path, rel in sorted(files):
+        cleaned, hits = _scrub(rel)
+        if hits:
             # The archive stores its member names, so a credential written into a PATH
             # leaves the host even when every byte of content is clean. Renaming is not
             # the answer — the restore would then produce a file the operator never had —
             # so the upload refuses and names it.
             opaque.append(rel)
+            if not rel.startswith(hidden):
+                named.append(cleaned)
             continue
+        readable.append((path, rel))
+    if named and _FOR_APP.get():
+        # Before any content is read: another refusal could give the full path of a file in
+        # such a folder.
+        raise CredentialInPath(named)
+    for path, rel in readable:
         if rel == "MANIFEST.json":
             # The ROOT manifest only. The caller rewrites that one once the report is
             # known, which is why skipping it here is safe; nothing rewrites a file that
@@ -1185,8 +1449,12 @@ def redact_bundle_for_egress(stage: Path) -> RedactionReport:
                 # an opaque file is.
                 opaque.append(rel)
             continue
-        if _redact_text_file(path, report, rel):
-            continue
+        try:
+            if _redact_text_file(path, report, rel):
+                continue
+        except _FileTooLarge:
+            if not _FOR_APP.get():
+                raise
         # Genuinely not text: the redactors work on strings, so this file cannot be shown
         # free of credentials. It is neither redacted nor deleted — deleting an operator's
         # file would make a restore quietly incomplete, so the UPLOAD is refused and the
@@ -1199,6 +1467,28 @@ def redact_bundle_for_egress(stage: Path) -> RedactionReport:
             unprovable_payload,
             [s for s in report.skipped_unreadable if s.split(" (", 1)[0] in unprovable_payload],
         )
+    if _FOR_APP.get():
+        lost = lost_in_staging(stage)
+        # The manifest names them, and as JSON writes it a name can look like a credential
+        # that it is not: ``token=`` before letters that are no ASCII. The message shows the
+        # spelling that matched, masked.
+        named = []
+        for rel in (*opaque, *lost):
+            shown, hits = _scrub(rel)
+            if not hits:
+                shown, hits = _scrub(json.dumps(rel))
+            if hits:
+                named.append(shown.strip('"'))
+        if named:
+            raise CredentialInPath(named)
+        # In any case of the letters: some disks open ``Knowledge.DB`` as the product's own.
+        payload = [rel for rel in opaque if _is_product_database(rel.casefold())]
+        payload += [rel for rel in lost if _can_hold_product_database(rel.casefold())]
+        if payload:
+            raise PayloadDatabaseUnprovable(payload)
+        take_out(stage, opaque, report.left_out)
+        report.left_out.names += lost
+        opaque = []
     if opaque:
         # Reported together so the operator sees the whole list, not the first offender.
         raise OpaqueFilesPresent(opaque)
@@ -1207,6 +1497,10 @@ def redact_bundle_for_egress(stage: Path) -> RedactionReport:
     # manifest is the one file guaranteed to leave the host, so leaving it unscanned put
     # the only certain payload outside the pass.
     _redact_manifest(stage, report)
+    left_out = report.left_out
+    if left_out.count and read_left_out(stage) != sorted(left_out.names):
+        # A Replace keeps the live files by what the manifest says, so it has to say it all.
+        raise ValueError("MANIFEST.json does not say every file left out")
     return report
 
 
@@ -1235,6 +1529,26 @@ def _redact_manifest(stage: Path, report: RedactionReport) -> None:
     report.replacements["MANIFEST.json"] = report.replacements.get("MANIFEST.json", 0) + hits
 
 
+_SIZED_FILES = {
+    "memory_db": "memory.db",
+    "memory_index_db": "memory_index.db",
+    "crons_json": "crons.json",
+    "config_json": "config.json",
+    "notifications_jsonl": "notifications.jsonl",
+}
+
+
+def _recount(contents: dict[str, object], stage: Path) -> None:
+    """Make the manifest's *contents* count what *stage* still holds."""
+    for key, folder in (("workspace_files", "workspace"), ("plan_memory_files", "plan_memory")):
+        if key in contents:
+            contents[key] = sum(p.is_file() for p in (stage / folder).rglob("*"))
+    for key, name in _SIZED_FILES.items():
+        if key in contents:
+            path = stage / name
+            contents[key] = path.stat().st_size if path.is_file() else 0
+
+
 def _stamp_manifest(stage: Path, report: RedactionReport) -> None:
     """Record the redaction in the manifest so a restore can say what it is holding."""
     mf = stage / "MANIFEST.json"
@@ -1246,5 +1560,16 @@ def _stamp_manifest(stage: Path, report: RedactionReport) -> None:
         return
     if not isinstance(data, dict):
         return
-    data["redaction"] = report.as_manifest_entry()
+    entry = data["redaction"] = report.as_manifest_entry()
+    declared = data.get("components")
+    if (
+        report.left_out.count
+        and isinstance(declared, dict)
+        and _component_payload_absent(stage, "memory", besides=never_missed)
+    ):
+        # A restore refuses a bundle that declares memory and holds none.
+        entry["without_memory"] = declared.pop("memory", None) is not None
+    contents = data.get("contents")
+    if isinstance(contents, dict):
+        _recount(contents, stage)
     mf.write_text(json.dumps(data, indent=2), encoding="utf-8")

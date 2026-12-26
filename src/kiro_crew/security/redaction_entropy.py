@@ -22,13 +22,13 @@ from __future__ import annotations
 
 import base64
 import bisect
-import contextvars
 import math
 import re
 import urllib.parse
-import zlib
 from collections import Counter
 from collections.abc import Iterator
+
+from kiro_crew.default_ignorable import DEFAULT_IGNORABLE_RUN_RE
 
 from .redaction_patterns import (
     _PREFILTER_MIN_LEN,
@@ -70,56 +70,6 @@ _BARE_SECRET_RUN_RE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{40,}(?![A-Za-
 # (rather than ">=40") is what lets the structural gates below cleanly separate
 # real keys from 64-char sha256 hex, base64 document blobs, etc.
 _SECRET_KEY_LEN = 40
-
-#: Inside code text (``redaction_switch.code_text``) pass 3 leaves a run alone only when it is
-#: one of two things that can be told from a key by what they are, never by a name near them.
-#: A data URI payload: a run of ``_DATA_URI_PAYLOAD_MIN`` characters or more that follows
-#: ``data:<type>;base64,``. An alphabet: every 40-character window of the run has at least
-#: ``_ALPHABET_STEPS`` adjacent pairs that step up by one character code (``abc...``,
-#: ``ABC...``, ``012...``), which a table a program indexes into has and a random key does
-#: not. Everything else, a glued run included, is judged exactly as outside the scope.
-_DATA_URI_BEFORE_RE = re.compile(
-    r"data:[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+(?:;[A-Za-z0-9=.+-]+)*;base64,\Z", re.IGNORECASE
-)
-#: How far back from a run the data URI header may start.
-_DATA_URI_REACH = 128
-#: A payload shorter than this is judged, so a lone key behind a ``data:`` header is masked.
-_DATA_URI_PAYLOAD_MIN = 64
-#: An alphabet run longer than this is judged, which bounds the cost of reading one.
-_ALPHABET_RUN_MAX = 4096
-#: Adjacent pairs in a 40-character window (39) that must step up by one. A table of the
-#: letters and digits has 59 of 61 per 62; a random key has one such pair in about 64.
-_ALPHABET_STEPS = 30
-
-
-def _steps_up(run: str, at: int) -> int:
-    """1 when the character after ``run[at]`` is the next character code, else 0."""
-    return 1 if ord(run[at + 1]) == ord(run[at]) + 1 else 0
-
-
-def _is_code_literal(text: str, start: int, run: str) -> bool:
-    """Whether the run at *start* is a data URI payload or an ordered alphabet.
-
-    Both are read off the run and the few characters before it, and a run that is neither
-    stops the read at the first window that fails, so the cost of one run is fixed by
-    ``_DATA_URI_REACH`` and ``_ALPHABET_RUN_MAX`` whatever the text holds. A run this cannot
-    place is judged, which is the side that masks.
-    """
-    if len(run) >= _DATA_URI_PAYLOAD_MIN and _DATA_URI_BEFORE_RE.search(
-        text, max(0, start - _DATA_URI_REACH), start
-    ):
-        return True
-    if not _SECRET_KEY_LEN <= len(run) <= _ALPHABET_RUN_MAX:
-        return False
-    window = _SECRET_KEY_LEN - 1
-    total = sum(_steps_up(run, i) for i in range(window))
-    if total < _ALPHABET_STEPS:
-        return False
-    for i in range(window, len(run) - 1):
-        total += _steps_up(run, i) - _steps_up(run, i - window)
-        if total < _ALPHABET_STEPS:
-            return False
-    return True
 
 
 # Shannon-entropy floor (bits/char). A uniformly-random 40-char base64 string
@@ -226,14 +176,6 @@ _HEX_ONLY_RE = re.compile(r"\A[0-9a-fA-F]+\Z")
 #: bytes past the directory letter can still yield a positive window below 24 and stays
 #: redacted, as without the exemption. A key glued across the id with less overlap is judged.
 _HOST_ID_EXEMPT_OVERLAP = 24
-_DARWIN_USER_DIR_PREFIX_RE = r"(?<![A-Za-z0-9+/])(?:/private)?/var/folders/"
-_DARWIN_USER_DIR_SUFFIX_RE = r"/[CT](?![A-Za-z0-9+])"
-# ``_CS_DARWIN_USER_TEMP_DIR`` in Darwin's ``<unistd.h>``; Python has no name for
-# it, and its answer is the temp root with a trailing separator.
-_CS_DARWIN_USER_TEMP_DIR = 65537
-_DARWIN_USER_TEMP_DIR_RE = re.compile(
-    r"\A(?:/private)?/var/folders/(?P<id>[a-z0-9_]{2}/[a-z0-9_]{30})/T/?\Z"
-)
 
 # The Shannon term ``(c / _SECRET_KEY_LEN) * log2(c / _SECRET_KEY_LEN)``, indexed by
 # the character count ``c``. Element 0 is a ``0.0`` placeholder that keeps ``c``
@@ -652,85 +594,131 @@ def _decode_b64_safe(text: str) -> str:
     return ""
 
 
+# One line of a wrapped base64 block: a run of the alphabet with its padding, or the
+# padding alone when the wrap cut in front of it. Same alphabet as `_B64_CHUNK_RE`,
+# no length floor: the last line of a block is short. The padding is spelled `=?=?`,
+# not `={0,2}`: CodeQL reads a counted repeat after `+` as required and reports the
+# pattern as polynomial. Nothing after the run can fail, so the scan is linear.
+_B64_WRAP_LINE_RE = re.compile(r"[A-Za-z0-9+/]+=?=?|==?")
+# The same line in the URL-safe alphabet, for a caller whose decoder reads that one too.
+_B64URL_WRAP_LINE_RE = re.compile(r"[A-Za-z0-9_-]+=?=?|==?")
+
+
+def _wrapped_b64_blocks(
+    text: str, line_re: re.Pattern[str] = _B64_WRAP_LINE_RE
+) -> Iterator[list[str]]:
+    """Yield the lines of each line-wrapped base64 block in *text*.
+
+    A block is what `base64`, `openssl base64`, MIME and PEM write: lines one LF
+    or CRLF apart, all of one width, then at most one shorter last line, which
+    alone may be padded. The first and the last line may be wider: text glued in
+    front of a block or behind it is part of its run. A last line also opens the
+    next block. A short second line can also end a two-line candidate; checking
+    that pair once before extending it keeps the scan linear.
+    """
+    block: list[str] = []
+    end = 0
+    for match in line_re.finditer(text):
+        line = match.group()
+        adjacent = (
+            bool(block)
+            and text[end : match.start()] in ("\n", "\r\n")
+            # Padding ends a block, unless the wrap cut it in two: `...=`, then `=`.
+            and (
+                not block[-1].endswith("=")
+                or (
+                    line == "="
+                    and not block[-1].endswith("==")
+                    and not (block[-1] == "=" and len(block) > 1 and block[-2].endswith("="))
+                )
+            )
+        )
+        end = match.end()
+        fits = adjacent and len(line) <= len(block[-1])
+        if adjacent and (len(block) == 1 or len(block[-1]) == len(block[1])):
+            if len(block) == 2 and len(block[1]) < len(block[0]):
+                yield block.copy()
+            # Every line so far is full width, so the block goes on: a line no wider
+            # joins it, and a wider one ends it as its last line with text behind.
+            if fits:
+                block.append(line)
+                continue
+            yield [*block, line]
+        elif len(block) > 1:
+            yield block
+        block = [block[-1], line] if fits else [line]
+    if len(block) > 1:
+        yield block
+
+
+def _wrapped_b64_runs(text: str, *, urlsafe: bool = False) -> Iterator[str]:
+    """Yield each line-wrapped base64 block of *text* as the run it wraps.
+
+    A run is a block with its line breaks removed, so a caller reads it as it
+    reads a single run and applies its own floor: a run can be shorter than a
+    `_B64_CHUNK_RE` match. A text with no line break holds no block and yields
+    nothing. With *urlsafe* the lines are read in the URL-safe alphabet instead.
+
+    A line next to a block looks like part of it: a wider line above it (or text
+    glued in front of its first line), and under a block that needs no padding a
+    word or an exit status (or text glued behind its last line). So a block whose
+    first line is wider than its width is also yielded without that line, and one
+    whose last line is not full width without that one: at most four runs. Text
+    glued to a block can leave its one-run form undecodable; its other lines are
+    then still a run by themselves.
+    """
+    if "\n" not in text:
+        return
+    line_re = _B64URL_WRAP_LINE_RE if urlsafe else _B64_WRAP_LINE_RE
+    for block in _wrapped_b64_blocks(text, line_re):
+        width = len(block[1]) if len(block) > 2 else 0
+        starts = (0, 1) if width and len(block[0]) > width else (0,)
+        stops = (None, -1) if width and len(block[-1]) != width else (None,)
+        for start in starts:
+            for stop in stops:
+                yield "".join(block[start:stop])
+
+
+def _wrapped_b64_credential(text: str) -> bool:
+    """Whether a line-wrapped base64 block of *text* decodes to a credential.
+
+    `_decode_b64_safe` reads one `_B64_CHUNK_RE` match at a time and a line break
+    ends a match, so a credential that crosses a line break is in no match. This
+    reads each run of :func:`_wrapped_b64_runs` through `_decode_b64_chunk`, so a
+    wrapped block answers as its single run does.
+    """
+    return any(
+        _B64_CHUNK_RE.fullmatch(run) and _decode_b64_chunk(run) for run in _wrapped_b64_runs(text)
+    )
+
+
+def _reads_as_fixed_credential(text: str) -> bool:
+    """The patterns, each base64 run, then each wrapped base64 block."""
+    if _contains_credential_pattern(text) or _decode_b64_safe(text):
+        return True
+    return _wrapped_b64_credential(text)
+
+
 def _contains_fixed_credential(text: str) -> bool:
     """Return True for canonical literal or base64-encoded credentials.
 
     Deliberately excludes the bare 40-character entropy heuristic. OAuth
     front-channel state and PKCE values are high-entropy by design, while the
-    canonical signatures and decoded credentials remain unambiguous.
+    canonical signatures and decoded credentials remain unambiguous. A text
+    holding a default-ignorable character is also read with those removed, as the
+    credential plan reads it: the credential still reads as written without them.
+    A base64 block wrapped over lines is read as the run it wraps.
     """
-    return bool(_contains_credential_pattern(text) or _decode_b64_safe(text))
+    if _reads_as_fixed_credential(text):
+        return True
+    if text.isascii() or not DEFAULT_IGNORABLE_RUN_RE.search(text):
+        return False
+    return _reads_as_fixed_credential(DEFAULT_IGNORABLE_RUN_RE.sub("", text))
 
 
 def _text_contains_bare_secret(text: str) -> bool:
     """Return True when *text* contains an isolated bare AWS-secret run."""
     return any(_contains_bare_secret(match.group()) for match in _BARE_SECRET_RUN_RE.finditer(text))
-
-
-# ── Document links the bare-secret pass leaves alone ──
-# `/` is in the run alphabet, so in `https://docs.google.com/document/d/<id>/edit`
-# the whole of `com/document/d/<id>/edit` is ONE run, and a Google document id is
-# ~44 uniformly random base64url characters: a 40-char window inside it clears
-# every gate of `_looks_like_secret_key`. No entropy or structural gate can tell
-# that id from a key, so the decision is made on the link instead. Pass 3 skips a
-# run only when the run lies wholly inside a match of `_DOCUMENT_LINK_RE`, which
-# admits nothing but a fixed route on a fixed host:
-#   * HTTPS, a lowercase literal host right after the scheme (no userinfo, no
-#     port), `docs.google.com`, `drive.google.com`, `<tenant>.atlassian.net`, or
-#     a PlantUML server: a host whose first label is `plantuml` (after an
-#     optional `www.`), such as `www.plantuml.com`;
-#   * every path segment fixed or drawn from a closed class: a Google id is
-#     25-72 chars of `[A-Za-z0-9_-]`, a Confluence space key is alphanumeric, a
-#     page id is digits, a PlantUML diagram is `[/plantuml]/<png|svg|txt|uml>/`
-#     then its deflate text in PlantUML's `[0-9A-Za-z_-]` alphabet;
-#   * no piece of the link is a whole key: a piece exactly 40 characters long
-#     voids the match when `_looks_like_secret_key` accepts it. Pieces are cut
-#     twice, once at every non-run character (`/`, `-`, `_`, `%`, `.`, `~`)
-#     and once also at `+`, the space of a Confluence title slug, so a key
-#     pasted in as the id or as a title word is still redacted. A PlantUML
-#     diagram is random-looking by construction, so it is judged by decoding
-#     instead: it must inflate, whole, to printable text with nothing after the
-#     stream but the encoder's zero padding, and every credential pass must
-#     leave that text unchanged. The text inflated per call is capped (see
-#     `_PLANTUML_SOURCE_CAP`). A key as the diagram, glued to one, or written
-#     in its source voids the match;
-#   * the link ends where the route ends, with one optional trailing `/`: a
-#     further base64-alphabet character (a glued key, another `/segment`)
-#     fails the match.
-# The query and fragment are outside the match, so a key there, a `?token=`
-# value and every pass-1 and pass-2 hit are judged exactly as before.
-#
-# ACCEPTED RESIDUAL: a markerless key without `/` glued to more letters or
-# digits inside the id or the page title, or carrying its own `+` inside a
-# title, is indistinguishable from the text it sits in and is not redacted.
-# About 2% of real Google ids carry a key-shaped 40-char piece between their
-# random `-`/`_` and stay redacted. That placement is not an accidental leak,
-# and pass 3 is no control against a deliberate one: a single `-` already
-# splits any run.
-_DOCUMENT_ID = r"[A-Za-z0-9_-]{25,72}"
-_PLANTUML_DIAGRAM = r"[A-Za-z0-9_-]{1,16384}"
-_GOOGLE_USER = r"(?:u/[0-9]{1,2}/)?"
-_RUN_PIECE_RES = (re.compile(r"[A-Za-z0-9+]+"), re.compile(r"[A-Za-z0-9]+"))
-_DOCUMENT_LINK_RE = re.compile(
-    r"(?<![A-Za-z0-9+.-])https://(?:"
-    r"docs\.google\.com/(?:document|spreadsheets|presentation|drawings|forms)/"
-    + _GOOGLE_USER
-    + r"d/(?:e/)?"
-    + _DOCUMENT_ID
-    + r"(?:/(?:edit|view|preview|copy|viewform|pub|pubhtml|htmlview))?"
-    r"|drive\.google\.com/"
-    + _GOOGLE_USER
-    + r"(?:file/d/"
-    + _DOCUMENT_ID
-    + r"(?:/(?:view|edit|preview))?"
-    r"|drive/" + _GOOGLE_USER + r"folders/" + _DOCUMENT_ID + r")"
-    r"|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net/wiki/spaces/~?[A-Za-z0-9]{1,64}/"
-    r"(?:overview|pages/(?:edit-v2/)?[0-9]{1,20}"
-    r"(?:/[A-Za-z0-9+%._~-]{1,255})?)"
-    r"|(?:www\.)?plantuml(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?:/plantuml)?/(?:png|svg|txt|uml)/"
-    r"(?P<diagram>" + _PLANTUML_DIAGRAM + r")"
-    r")/?(?![A-Za-z0-9+/_-])"
-)
 
 
 # ── Outlook on the web and Slack links, matched by structure ──
@@ -741,8 +729,8 @@ _DOCUMENT_LINK_RE = re.compile(
 # out of the text by fixed character sets, split by `urllib.parse.urlsplit`,
 # its host compared exactly against a fixed set, its path segments compared
 # as exact tokens, and its ids checked character by character:
-#   * `https://` right after a character that cannot glue onto a key (the
-#     same rule as `_DOCUMENT_LINK_RE`), then a lowercase literal host and a
+#   * `https://` right after a character that cannot glue onto a key, then a
+#     lowercase literal host and a
 #     path of `_LINK_PATH_CHARS` only. The link ends at the first other
 #     character, so the query, the fragment and a sentence's `.` are outside
 #     it and everything there is judged as before. A host with userinfo, a
@@ -1103,45 +1091,3 @@ def _is_guid_text(raw: bytes) -> bool:
         byte == ord("-") if i in _EXCHANGE_GUID_DASHES else byte in b"0123456789ABCDEFabcdef"
         for i, byte in enumerate(raw)
     )
-
-
-_PLANTUML_ALPHABET = {
-    c: i for i, c in enumerate("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_")
-}
-#: Decoded diagram text one call may inflate, in total, and per encoded
-#: character. Real diagrams stay under 10x; anything larger keeps its link
-#: masked, which is how it was judged before this route. The total bounds the
-#: extra scan a call can be made to do to that of a plain text this long.
-_PLANTUML_SOURCE_CAP = 16384
-_PLANTUML_RATIO_CAP = 16
-#: Set while a decoded diagram is being scanned, so a diagram link inside it is
-#: judged as any other link and decoding never nests.
-_IN_DIAGRAM_SCAN: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "_IN_DIAGRAM_SCAN", default=False
-)
-
-
-def _plantuml_source(encoded: str, limit: int) -> str | None:
-    """Return the diagram text *encoded* inflates to, whole, or None."""
-    if limit <= 0 or len(encoded) % 4:
-        return None
-    bits = [_PLANTUML_ALPHABET[c] for c in encoded]
-    raw = bytearray()
-    for i in range(0, len(bits), 4):
-        word = bits[i] << 18 | bits[i + 1] << 12 | bits[i + 2] << 6 | bits[i + 3]
-        raw += word.to_bytes(3, "big")
-    inflater = zlib.decompressobj(-zlib.MAX_WBITS)
-    try:
-        source = inflater.decompress(bytes(raw), limit).decode("utf-8")
-    except (zlib.error, UnicodeDecodeError):
-        return None
-    # The encoder emits whole 4-character groups and pads only the last one,
-    # with at most two zero bytes. A further group, a stream cut short, or one
-    # over the limit is not a whole diagram, so text glued after a diagram, or a
-    # diagram cut mid-group, is never kept.
-    padding = inflater.unused_data
-    if not inflater.eof or len(padding) > 2 or padding.strip(b"\0") or not source.strip():
-        return None
-    if not all(c.isprintable() or c in "\t\n\r" for c in source):
-        return None
-    return source

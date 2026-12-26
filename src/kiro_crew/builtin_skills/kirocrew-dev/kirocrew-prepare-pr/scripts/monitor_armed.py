@@ -36,9 +36,17 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 STORE_NAME = "autonudge.json"
+#: On Windows a backup or sync tool, or the gateway's own locked read, can refuse
+#: the open for a moment (a sharing or lock violation, ``PermissionError``). The
+#: gateway's reader (``atomic_write.retry_read_sharing_window``) waits that window
+#: out with the same budget; this script is stdlib-only, so it repeats the loop.
+_WINDOWS = os.name == "nt"
+_READ_ATTEMPTS = 10
+_READ_BACKOFF_SECONDS = 0.05
 #: Fields echoed for a matching loop - enough for the caller to confirm on a
 #: later cycle that ``cycle_count`` is advancing (a present-but-frozen loop is
 #: also a fallback case). This tuple is also the OUTPUT ALLOWLIST: a persisted
@@ -75,8 +83,7 @@ def store_path():
 
 def load_loops(path):
     """Return the store's loop dicts, or raise OSError/ValueError."""
-    with open(path, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
+    data = json.loads(_read_text(path))
     if isinstance(data, list):  # tolerate a bare-list store
         raw = data
     elif isinstance(data, dict):
@@ -84,6 +91,20 @@ def load_loops(path):
     else:
         raise ValueError("unexpected store shape: {}".format(type(data).__name__))
     return [lp for lp in raw if isinstance(lp, dict)]
+
+
+def _read_text(path):
+    """Read *path*, retrying a Windows open refused for a moment (see _WINDOWS)."""
+    for _ in range(_READ_ATTEMPTS - 1):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                return fh.read()
+        except PermissionError:
+            if not _WINDOWS:
+                raise
+            time.sleep(_READ_BACKOFF_SECONDS)
+    with open(path, "r", encoding="utf-8") as fh:
+        return fh.read()
 
 
 def pr_patterns(pr):

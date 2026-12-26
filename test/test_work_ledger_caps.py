@@ -86,7 +86,20 @@ def test_with_no_user_bound_the_goal_cap_is_the_stores_open_bound():
     assert header.concurrency_cap == wl.DEFAULT_GOAL_CONCURRENCY_CAP
     assert wl.DEFAULT_GOAL_CONCURRENCY_CAP == wl.MAX_ITEMS_PER_CONDUCTOR
     _create_n(wl.MAX_ITEMS_PER_CONDUCTOR)
-    assert _refused_create().code == wl.CODE_ITEM_CAP_EXCEEDED
+    refused = _refused_create()
+    assert refused.code == wl.CODE_ITEM_CAP_EXCEEDED
+    # The store's own bound is fixed, so it names no cap to set.
+    _assert_says_what_to_do_next(str(refused))
+    assert "concurrency_cap=" not in str(refused)
+
+
+def _assert_says_what_to_do_next(message: str) -> None:
+    """A cap refusal names the conductor's next move: nothing was created, so queue
+    the work and wait for a seat, or merge two lines. It never says to ask the user."""
+    assert "nothing was created" in message
+    assert "wait for a seat" in message and "create it again" in message
+    assert "merge them" in message and "reseed the surviving worker" in message
+    assert "ask the user" not in message
 
 
 def test_a_user_set_concurrency_cap_refuses_past_it_and_says_wait():
@@ -100,7 +113,8 @@ def test_a_user_set_concurrency_cap_refuses_past_it_and_says_wait():
     assert refused.field == "concurrency_cap"
     message = str(refused)
     assert "open items" in message and "action=goal concurrency_cap=" in message
-    assert "wait for a seat" in message and "ask the user" not in message
+    assert "Do not ask to raise it" in message
+    _assert_says_what_to_do_next(message)
     # A refusal writes nothing.
     assert sorted(p.name for p in wl.items_dir(CONDUCTOR).iterdir()) == before
     assert wl.read_conductor(CONDUCTOR).to_dict() == header_before
@@ -650,7 +664,7 @@ def test_an_oversized_acceptance_is_refused(monkeypatch):
 def test_a_record_lands_at_the_size_the_ceiling_measured(monkeypatch):
     """The whole-file writer pins ``newline`` so the stored bytes are the measured bytes.
 
-    :func:`_write_item_locked` and :func:`_read_json_record` both reason in the
+    :func:`_write_record` and :func:`_read_json_record` both reason in the
     ``\\n`` form ``_serialize`` produced. With the default newline translation
     Windows writes ``\\r\\n``, one byte per line more, so a record measured just
     under ``MAX_RECORD_BYTES`` would land over it and read back as absent. POSIX

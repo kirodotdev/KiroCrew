@@ -15,7 +15,7 @@ which is what an unconsented install does, so each is asserted as "the provider 
 never asked to switch" rather than as an exception.
 
 WHOSE TURN it is. The point runs for a normal dashboard chat turn of a slot whose
-owner picked ``Auto (Jev)``, and for nothing else: a cron delivery, a sub-agent
+owner picked ``Auto (decision model)``, and for nothing else: a cron delivery, a sub-agent
 turn, an app injection and an autonudge wake each already resolve their model
 through their own tier, and none has an owner watching what the answer costs.
 
@@ -217,7 +217,7 @@ class TestTheQuestion:
         from kiro_crew.decisions.points import skills_select as sel
 
         assert mr.MAX_MESSAGE_CHARS == sel.MAX_MESSAGE_CHARS == 2000
-        state = mr.build_state("x" * 5000)
+        state = mr.build_state("x " * 2500)
         assert len(state["message"]) == 2000
 
     def test_history_is_omitted_when_there_is_none(self):
@@ -539,8 +539,8 @@ class TestPriorTurns:
             session_key="chat-1",
             advertised=["model-c"],
             history_source=lambda: [
-                {"role": "user", "content": "a" * 300},
-                {"role": "assistant", "content": "b" * 400},
+                {"role": "user", "content": "a " * 150},
+                {"role": "assistant", "content": "b " * 200},
             ],
         )
         assert routed is not None

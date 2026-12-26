@@ -1,12 +1,12 @@
 ---
 title: Fewer review loops and fewer escaped bugs -- a PASS/BLOCK review gate, lint first, and six smaller changes
-status: accepted
+status: implemented
 author: unattributed (blameless study write-up)
 created: 2026-10-19
-last-audited: 2026-10-19
-audited-at: 2cf3d0d69
+last-audited: 2026-11-19
+audited-at: fc89562d69
 doc-pr: null
-implementation-prs: []
+implementation-prs: [22698, 22425, 22702, 22957, 22961, 22971, 22973, 22694]
 tracking-issues: []
 supersedes: []
 superseded-by: []
@@ -14,9 +14,9 @@ superseded-by: []
 
 # RFC: Fewer review loops and fewer escaped bugs
 
-- Status: accepted. The repository owner recorded all eight decisions on
+- Status: implemented. The repository owner recorded all eight decisions on
   2026-10-20 in section 2.2: D1 with an amendment, D2 to D8 as written. Each of
-  the eight decisions in section 2 is separable. Nothing is built yet.
+  the eight decisions in section 2 is separable. Implemented at `e51c773a0c`: D1 overrides (#22698), D2 lint first (#22425), D3 sibling list (#22957), D4 `Proof:` line (#22971), D5 sweep check (#22961), D6 PR Size (#22694, now a job in `pr-policy.yml` since #25186) and D7 the advisory `pre_push_gate.py` with the `Gate proof:` check in `diff_signals.py` (#22973) are on main. D8 metrics (#22702) shipped and were removed at `27641e7677` with the retired weekly `fix-loop-analysis.yml` and its `fix_loop_metrics.py`, so no report computes M1 to M5 today.
 - This document changes no code. The merged pull request adds this file and one
   row in [README.md](README.md).
 - Measured at `origin/main` commit `2cf3d0d69` (2026-10-19). Every repository
@@ -80,6 +80,9 @@ rules in [README.md](README.md).
 | # | Outcome (accept / reject / amend) | Recorded by (role) | Date | Amendment text |
 |---|---|---|---|---|
 | D1 | amend | repository owner | 2026-10-20 | Amended 2026-10-20: the rollout in section 4.1 (the replay on history, the shadow period with its kill rule and the `REVIEW_VERDICT_ENFORCED` switch, and enforcement one lane at a time) is replaced by direct enforcement on all lanes from the first merge. No replay, no shadow mode, no kill switch, no auto-rollback. The safety is a revert by pull request. The change is observed for one week after the merge. The same replacement applies to every other row that describes that rollout: the D1 rows in sections 2.1 and 2.3, the file-list, replay, shadow, enforce, cost, rollout and rollback rows of sections 4.1.6 to 4.1.8, the D1 rows of the alternatives table in section 5, releases 0, 1 and 3 and reasons 1 and 4 in section 7, and the answer to question 1 in section 8. Each is marked and its original text is kept beside the marker. |
+| D1 | amend | repository owner | 2026-12-25 | Amended 2026-12-25: a third outcome exists beside PASS and BLOCK, for one case. On a later review round, a new finding on code the author did not change since the last review is listed as `Later` and does not block, unless it is in a class the adjudication fence withholds from a downgrade: security, a crash, data loss or a removed guard. A script decides this, never the reviewer. Decision: [comment on #59226](https://github.com/kirodotdev/KiroCrew/pull/59226#issuecomment-8072810413). The reason: the median pull request had 2 rounds, but one in ten had 9 or more, and 60% of the late GPT findings were on code the push had not touched. Applies to the two GPT lanes first. |
+| D1 | amend | repository owner | 2026-12-25 | Amended 2026-12-25: the `Later` outcome now applies to the two Opus lanes too. Design and First Principles give one verdict and keep no list, so a pass of theirs stays until the goal changes or the author has changed most of the patch. A `BLOCK` of theirs is never kept. A maintainer's release of one of these two lanes stays on the same terms. Decisions: [the kept pass](https://github.com/kirodotdev/KiroCrew/pull/59226#issuecomment-8072810413) and [the kept release](https://github.com/kirodotdev/KiroCrew/pull/59226#issuecomment-8080182016). |
+| D1 | amend | repository owner | 2026-12-25 | Amended 2026-12-25: two more cases do not block. After round 5 of a GPT or Opus review, only the classes the adjudication fence withholds still block; every other finding is listed as `Later`, except an open one whose file the author has not changed since the last review. On a pull request from this repository, a security-class finding the adjudicator marks `FLAG` is released: it is confirmed, but every condition that reaches it is too extreme to hold a merge, and the comment gives the reason. A fork pull request releases none. Decision: [comment on #59226](https://github.com/kirodotdev/KiroCrew/pull/59226#issuecomment-8072810413). |
 | D2 | accept | repository owner | 2026-10-20 | None. |
 | D3 | accept | repository owner | 2026-10-20 | None. |
 | D4 | accept | repository owner | 2026-10-20 | None. |

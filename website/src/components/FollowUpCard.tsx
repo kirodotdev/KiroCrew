@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../utils/codePoints'
 import { memo, useEffect, useId, useRef, useState } from 'react'
 import { Trans } from 'react-i18next'
 import { ChevronDown, ChevronRight, GitBranch, Lightbulb, MessageSquarePlus, Plus, Send, X } from 'lucide-react'
@@ -90,7 +91,7 @@ function followupPromptLines(prompt: string): string[] {
  *  cut at PROMPT_PREVIEW_CHARS, with a trailing ellipsis that says more is hidden. */
 function followupPromptPreview(prompt: string): string {
   const head = followupPromptLines(prompt).slice(0, PROMPT_PREVIEW_LINES).join('\n')
-  return `${head.slice(0, PROMPT_PREVIEW_CHARS).trimEnd()}…`
+  return `${sliceCodePoints(head, 0, PROMPT_PREVIEW_CHARS).trimEnd()}…`
 }
 
 /** Whether the collapsed card hides any of the prompt, so it needs Show prompt. */

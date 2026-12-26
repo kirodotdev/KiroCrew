@@ -1,10 +1,10 @@
 ---
 title: Worker debate — record the protocol, make critics question harder, and keep one model by default
-status: accepted
+status: partial
 author: kirocrew agent session, directed by zejiangg
 created: 2026-11-08
-last-audited: 2026-11-09
-audited-at: b94f8cb3ac
+last-audited: 2026-11-20
+audited-at: cdb601611f
 doc-pr: null
 implementation-prs: [33783]
 tracking-issues: [33405]
@@ -14,13 +14,12 @@ superseded-by: []
 
 # RFC: Worker debate — record the protocol, make critics question harder, and keep one model by default
 
-Status: accepted. On 2026-11-09 the repository owner decided, in the conductor
+Status: partial. Phase 1, the skill change [#33783](https://github.com/kirodotdev/KiroCrew/pull/33783), is on main (`92ee944bb2`, verified at `1d08e941b3`); Phase 2 (measure the next real debate) has not run. Accepted: on 2026-11-09 the repository owner decided, in the conductor
 chat, to adopt Option B as amended by the §2.7 debate, together with its
 critic-role rule: "直接改 skill 实现这个方案" (change the skill directly to build
 this design). It takes effect when this document merges; the skill change,
 [#33783](https://github.com/kirodotdev/KiroCrew/pull/33783), rebases onto the
-base that carries it. Nothing built on main yet; this document changes no
-code. Every code reference was read on main at `b94f8cb3ac`.
+base that carries it. This document changes no code. Every code reference was read on main at `b94f8cb3ac`.
 
 ## Summary
 
@@ -95,7 +94,7 @@ another file is named.
 
 | Part | What it says | Where |
 |---|---|---|
-| When to use | One question where a lone answer would go unchallenged and a wrong answer is expensive. For a fixed answer set, first ask three independent workers and debate only where they disagree. | `:7-12` |
+| When to use | One question where a lone answer would go unchallenged and a wrong answer is expensive. For a fixed answer set, first ask independent workers and debate only where they disagree. | `:7-12` |
 | When to offer | The owner asks; or two or more plausible approaches AND a costly wrong choice (security, data, approval or trust boundary; a contract others use; a prior failed attempt or reviewer design block). Size alone is not a reason. About 45 minutes and several work items. Ask in one sentence when "discuss", "debate", "讨论" or "grill" is ambiguous. | `goal-conductor/SKILL.md:118-136` |
 | Roles | Proposers write and defend proposals. Critics each own one role. The Conductor relays, rules and stops. The human can steer at any time and gives the final ruling when stuck. | `:14-21` |
 | Critic roles | Derived from a list of the few ways this design is most likely to fail or mislead the owner. Roles that guard the same goal are merged. | `:23-30` |
@@ -148,8 +147,9 @@ Three grill sources were read.
   silently; only decisions are asked (`:33`). If the plan is simple, it says so
   instead of inventing questions (`:38`).
 - **The Research Lab grill tree**
-  (`src/kiro_crew/apps/builtins/auto_research/campaign/grill.py`). A question
-  tree, at most depth 4 and 5 children per node (`:23-24`). Its prompt asks for
+  (`backend/campaign/grill.py` in Research Lab's own repository,
+  [kirocrew-app-auto-research](https://github.com/KiroCrewCaptain/kirocrew-app-auto-research)). A question
+  tree, at most depth 4 and 5 children per node (`:24-25`). Its prompt asks for
   distinct, non-overlapping angles, one focused question per node, a
   recommended answer, and never a question the agent could look up (`:47-67`).
 - **An external "grill me" interviewer agent** that the owner uses (not in this

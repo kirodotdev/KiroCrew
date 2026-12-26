@@ -15,6 +15,7 @@ from kiro_crew.crew_log.session_tree_projection import projection
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound
 from kiro_crew.dashboard.chat_persistence import _TRANSIENT_ROLES as _PERSISTENCE_TRANSIENT_ROLES
 from kiro_crew.dashboard.chat_persistence import _recent_session_slot_name
+from kiro_crew.dashboard.session_activity import session_activity, session_execution_active
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     SessionControlError,
     _audit,
@@ -35,6 +36,7 @@ from kiro_crew.dashboard.session_control_parts.target_authorization import (
     refuse_caller_surface,
 )
 from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
+from kiro_crew.history_search import _has_user_content
 from kiro_crew.metrics.sessions import END_REASON_REMOVED
 from kiro_crew.metrics.turns import turn_outcome
 from kiro_crew.security import redact, redact_and_truncate
@@ -205,6 +207,15 @@ def _gone_slot_lifecycles(slots: "Sequence[str]") -> dict[str, dict[str, Any]]:
 #: a lost worker finished, so it stops looking for it.
 _FINISHED_CLOSE_REASONS = frozenset({END_REASON_REMOVED})
 
+#: ``(last_stop_reason, last_error)`` of the turn a self-close cancels. ``_close_slot``
+#: cancels ``slot.task`` bare, so the turn's ``finally`` closes it with
+#: ``on_turn_failed`` (``failed``, ``CancelledError``); a turn whose agent answered
+#: the cancel itself completes ``cancelled`` with no error. Any other stop reason or
+#: error is a turn that went wrong before the close, and still reads ``lost``. The
+#: closer's error is pinned by ``test/test_chat_runner_turn_cancel.py`` and its
+#: ``failed`` default by ``test/test_session_status_self_close.py``.
+_SELF_CLOSE_CANCELLED_TURNS = frozenset({("failed", "CancelledError"), ("cancelled", None)})
+
 
 def _lifecycle_is_closed(value: "Mapping[str, Any]") -> bool:
     """Whether a folded slot status means the worker finished and closed its tab.
@@ -226,7 +237,11 @@ def _lifecycle_is_closed(value: "Mapping[str, Any]") -> bool:
     cleanly (:func:`turn_outcome` other than ``"ok"``) therefore reads ``lost``.
     A clean ``end_turn`` and the ``None`` of a tab closed before any turn ran both
     classify ``"ok"`` -- a session that genuinely finished (or never started work)
-    stays ``closed``.
+    stays ``closed``. The one exception is a session that closed ITSELF
+    (``close_by_self``, ``session/closed`` ``by: self``): its close always runs in
+    its own turn and cancels it, so a newest turn ended by that cancel
+    (:data:`_SELF_CLOSE_CANCELLED_TURNS`) is the close, not cut-off work. Any other
+    abnormal end still reads ``lost``.
 
     A close whose reason is a recycle, a close with a turn still open, a newest
     turn that did not end cleanly, or any non-closed lifecycle all read as
@@ -239,7 +254,10 @@ def _lifecycle_is_closed(value: "Mapping[str, Any]") -> bool:
         # torn down -- the projection leaves the open turn set on a close for
         # exactly this reader to see (crew_log/projection_side_panel.py::_status_render).
         return False
-    if turn_outcome(value.get("last_stop_reason")) != "ok":
+    self_cancelled = value.get("close_by_self") is True and (
+        (value.get("last_stop_reason"), value.get("last_error")) in _SELF_CLOSE_CANCELLED_TURNS
+    )
+    if turn_outcome(value.get("last_stop_reason")) != "ok" and not self_cancelled:
         # The newest completed turn did not end cleanly. A deliberate mid-turn
         # close cancels the running turn, whose ``finally`` records a
         # ``turn/completed`` with an abnormal ``stop_reason`` and clears
@@ -399,6 +417,10 @@ def _created_history_roster(
             continue
         if str(meta.get("workspace", "default")) != caller_workspace:
             continue
+        if not _has_user_content(log, session, indexed=True):
+            # Never used: no title and no message, which is what a ready worker
+            # nobody took leaves behind. Older Sessions drops it by the same test.
+            continue
         if ownership_fenced:
             creator = _creation_parent(slot_key)
             if creator != caller_key:
@@ -544,19 +566,37 @@ async def created_session_status(
     # Zero when nothing was cut, so a reader distinguishes "no overflow" from a
     # cut whose size it must know to judge the roster it was handed.
     roster_omitted = max(0, len(roster) - MAX_SESSION_STATUS_ROWS)
-    retained = sorted(roster)[:MAX_SESSION_STATUS_ROWS]
     # A `gone` row -- the tree names it and the dashboard does not hold it -- splits
     # into `closed` and `lost`, and the two call for OPPOSITE actions: ignore a
     # worker that finished and closed its tab, re-dispatch one lost with its
     # process. The split is read from the ``session/closed`` edge the status fold
     # already projects, so it is a disk fold per gone slot and runs OFF the loop,
     # the same worker-thread discipline the history scan above keeps. Scoped to the
-    # retained, tree-attested, now-absent slots so no fold is paid for a row that
-    # will not carry the distinction.
-    gone_slots = [key for key in retained if key in tree_children and state.get_slot(key) is None]
+    # tree-attested, now-absent slots, and made BEFORE the cut below because the
+    # cut ranks on it; the tree read caps those slots at the row bound, so the fold
+    # count is never more than an uncut roster pays.
+    gone_slots = sorted(
+        key for key in roster if key in tree_children and state.get_slot(key) is None
+    )
     gone_lifecycles = (
         await asyncio.to_thread(_gone_slot_lifecycles, gone_slots) if gone_slots else {}
     )
+
+    # The cut keeps the sessions open now first, then the gone rows a patrol acts
+    # on (`lost`, and `unknown` history-only births), then the `closed` ones, each
+    # group in key order: an open worker is the one a patrol waits on, a lost one
+    # the one it re-dispatches, a closed one the one it can spare. The kept rows
+    # are then listed in key order, as an uncut roster is. A slot gone during the
+    # fold has no lifecycle and ranks with `lost`, the fail-safe reading below.
+    # shortcut: a live slot the `resolvable_keys` fence below drops still takes a
+    # kept place, so such a reply can hold fewer rows than the bound (never a wrong
+    # one); rank by fence membership if callers report short over-bound replies.
+    def cut_rank(key: str) -> tuple[int, str]:
+        if state.get_slot(key) is not None:
+            return 0, key
+        return (2 if gone_lifecycles.get(key, {}).get("status") == "closed" else 1), key
+
+    retained = sorted(sorted(roster, key=cut_rank)[:MAX_SESSION_STATUS_ROWS])
     # The gone fold above is the LAST suspension in this verb, and the live-row
     # containment must be computed after it, not before. A live worker can be moved
     # across the workspace boundary mid-fold -- `api_chat_slot_workspace` reassigns
@@ -667,24 +707,33 @@ async def created_session_status(
         queue_depth = len(slot._queue)
         # A restored card waits for a person, so a queue of only those is idle.
         queue_ready = any(not is_held_queue_entry(item) for item in slot._queue)
-        running = bool(slot.running)
-        from kiro_crew import ledger_wake
-        from kiro_crew.autonudge import get_instance as get_nudge
+        activity = session_activity(state, slot)
+        running = session_execution_active(activity)
+        from kiro_crew.dashboard import deferred_steer
 
         link = worker_dashboard_link(key) if via_code_channel else ""
+        steer_receipts = deferred_steer.receipts(slot)
         row = {
             "target": key,
             "title": _bounded_status_title(slot.display_title),
-            "status": "working" if running else ("queued" if queue_ready else "idle"),
+            "status": (
+                "working"
+                if running
+                else "queued" if queue_ready or "subagents_queued" in activity else "idle"
+            ),
             "running": running,
-            # Its own loop will wake it (``ledger_wake.worker_looping``): an
-            # ``idle`` row with it is waiting on something outside, not stopped.
-            "looping": not running and ledger_wake.worker_looping(get_nudge(), key),
+            "activity": list(activity),
+            # An active automation wakes the worker between checks. It remains
+            # distinct from execution, so a loop-only row is idle with this flag.
+            "looping": not running and "automation" in activity,
             "queue_depth": queue_depth,
             "process": process_state(state, slot),
             **_pending_approval_fields(state, slot),
             **(_activity_fields(slot) if via_code_channel else {}),
             **({"dashboard_link": link} if link else {}),
+            # Peer steers held for a tool boundary, and how recent ones settled:
+            # "pending-steer", then "delivered@<ts>" or "queued@<ts>".
+            **({"steer_receipts": steer_receipts} if steer_receipts else {}),
             "source": "+".join(sources),
         }
         if via_code_channel:
@@ -789,7 +838,39 @@ def read_messages(
     # Stop the cursor before the streaming tail (see ``TRANSIENT_ROLES``): those
     # rows are deleted when the segment flushes, so a cursor past them would sit
     # beyond the list that replaces them and never return the finished reply.
-    messages = [m for m in raw_window if m.get("role") not in TRANSIENT_ROLES]
+    # A stop card at the end of the window is not settled either while its
+    # segment can still flush: ``_flush_segment`` walks back over the open run
+    # (chunk rows, tool-group rows, stop cards) and lands the finished reply BEFORE
+    # every stop card in it, so each card moves one place down. A cursor past the
+    # card would then serve it twice and the reply never. The flush runs inside
+    # the turn, and a reply's text can reach it with no chunk row (the redaction
+    # buffer may hold it all), so the window stops at the first card in that run
+    # while the turn still runs or the run holds a chunk. Once the turn is over and
+    # no chunk is left, nothing moves and the card is served.
+    # shortcut: a card served while no turn ran (the end of an earlier turn) still
+    # moves if a later turn starts with no user row and streams straight after it
+    # (an agent-started turn): a read that lands while that reply streams is
+    # refused (409), and otherwise the card is served again and the reply skipped,
+    # as before. Keeping such a card in place is the flush's job, not the read's.
+    # Imported here, as ``deferred_steer`` is below: loading this module pulls in no turn code.
+    # The runner is the one import path for the turn owners' names.
+    from kiro_crew.dashboard.chat_runner import _TOOL_GROUP_ROLES
+    from kiro_crew.dashboard.state import is_stop_event_row
+
+    settled = run_start = len(raw_window)
+    open_reply = bool(getattr(slot, "turn_running", False))
+    for i in range(len(raw_window) - 1, -1, -1):
+        role = raw_window[i].get("role")
+        if role == "chunk":
+            open_reply = True
+        elif role not in _TOOL_GROUP_ROLES and not is_stop_event_row(raw_window[i]):
+            break
+        run_start = i
+    if open_reply:
+        settled = next(
+            (j for j in range(run_start, settled) if is_stop_event_row(raw_window[j])), settled
+        )
+    messages = [m for m in raw_window[:settled] if m.get("role") not in TRANSIENT_ROLES]
     durable_end = len(messages)
     total = base + durable_end
     if since is not None:
@@ -857,6 +938,8 @@ def read_messages(
             row["truncated"] = True
         out.append(row)
 
+    activity = session_activity(state, slot)
+    running = session_execution_active(activity)
     _audit(
         caller_session_key=caller_session_key,
         operation="read",
@@ -868,9 +951,10 @@ def read_messages(
         "ok": True,
         "target": slot.key,
         "title": sanitize_outbound(slot.display_title),
-        # Busy means "more output is coming", which is exactly what a poller needs
-        # to decide whether to wait.
-        "running": bool(slot.running),
+        # Busy means the target still owns execution; ``activity`` names which
+        # kind, ``turn`` for the model turn itself.
+        "running": running,
+        "activity": list(activity),
         # True when the target is mid-reply: rows exist that the cursor
         # deliberately does not cover yet, so "nothing new" here does not mean
         # "nothing happening".
@@ -994,7 +1078,6 @@ async def read_summary(
         )
 
     slot = _authorize(recheck=False)
-    running = bool(slot.running)
 
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     enabled = bool(cfg.session_summary.enabled)
@@ -1014,6 +1097,8 @@ async def read_summary(
             code="target_replaced",
         )
     bounded = _bounded_summary(payload or {})
+    activity = session_activity(state, slot)
+    running = session_execution_active(activity)
 
     _audit(
         caller_session_key=caller_session_key,
@@ -1031,6 +1116,7 @@ async def read_summary(
         "target": slot.key,
         "title": sanitize_outbound(slot.display_title),
         "running": running,
+        "activity": list(activity),
         "enabled": enabled,
         "stale": stale,
         "generated_at": (payload or {}).get("generated_at"),

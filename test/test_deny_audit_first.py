@@ -78,7 +78,7 @@ class _StalledRejectClient:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         return True
 
@@ -90,7 +90,7 @@ class _StalledRejectClient:
 class _StalledSteerClient(_StalledRejectClient):
     """The stall can hit the FIRST wire await of the path: the steer."""
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         await asyncio.Event().wait()
         return True
@@ -103,7 +103,7 @@ class _HealthyClient(_StalledRejectClient):
         super().__init__()
         self._order = order
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self._order.append("steer")
         return True
 
@@ -369,7 +369,8 @@ class TestEveryDenySiteAuditsBeforeTheWire:
     BOUNDARY = re.compile(r"^\s*(?:await client\.approve_tool\(|%s|async def )" % WIRE)
     #: The chokepoint's own reject: it audits nothing because each caller does.
     CHOKEPOINT = "async def _reject_attributed("
-    AUDIT = "log_tool_invocation("
+    #: The second spelling calls what ``approval_defer._decision_log`` binds for a card.
+    AUDIT = ("log_tool_invocation(", "_decision_log(turn, event)(")
 
     def _lines(self) -> list[str]:
         return "\n".join(
@@ -406,7 +407,7 @@ class TestEveryDenySiteAuditsBeforeTheWire:
         for site in self._reject_sites(lines):
             audited = False
             for j in range(site - 1, -1, -1):
-                if self.AUDIT in lines[j]:
+                if any(audit in lines[j] for audit in self.AUDIT):
                     audited = True
                     break
                 if self.BOUNDARY.match(lines[j]):
@@ -416,5 +417,5 @@ class TestEveryDenySiteAuditsBeforeTheWire:
         assert not unaudited, (
             "these deny sites answer the wire before their SEL audit write -- a "
             "stalled reader cancels the coroutine and the decision is never "
-            f"audited (issue #8621 invariant): lines {unaudited}"
+            f"audited: lines {unaudited}"
         )

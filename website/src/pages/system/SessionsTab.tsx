@@ -34,7 +34,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import InfoTip from '../../components/InfoTip'
 import { SettingRef } from '../../components/settingRef/SettingRef'
 import SegmentedControl, { type Segment } from '../../components/SegmentedControl'
-import { fmtNumber, fmtPercent } from '../../i18n/format'
+import { fmtList, fmtNumber, fmtPercent } from '../../i18n/format'
 import { MemoryBreakdownButton } from './MemoryBreakdown'
 import {
   buildTree,
@@ -50,10 +50,12 @@ import {
   aggregateOncePerRuntime,
   sumOncePerRuntime,
   sumGroupCredits,
+  sumGroupColumn,
   type SessionRow,
 } from './sessionRows'
 
 import { i18nT } from '../../i18n/t'
+import { channelLabel } from '../../utils/channelLabel'
 import type { PlaneState, SessionsPlaneState } from '../SystemPage'
 
 type Payload = Awaited<ReturnType<typeof api.sessionsMemory>>
@@ -210,7 +212,7 @@ export default function SessionsTab({ planeStateRef }: Props) {
         helper.accessor('rssMb', {
           header: i18nT('pages.sessionsTab.memory'),
           enableGrouping: false,
-          aggregationFn: 'sum',
+          aggregationFn: (_id, leafRows) => sumGroupColumn('rssMb', leafRows),
           size: 88,
           cell: c => fmtMb(c.getValue<number | null>()),
         }),
@@ -224,7 +226,7 @@ export default function SessionsTab({ planeStateRef }: Props) {
         helper.accessor('cpuCores', {
           header: i18nT('pages.sessionsTab.cpu_cores'),
           enableGrouping: false,
-          aggregationFn: 'sum',
+          aggregationFn: (_id, leafRows) => sumGroupColumn('cpuCores', leafRows),
           size: 88,
           cell: c => {
             const v = c.getValue<number | null>()
@@ -285,7 +287,7 @@ export default function SessionsTab({ planeStateRef }: Props) {
         helper.accessor('turns', {
           header: i18nT('pages.sessionsTab.turns'),
           enableGrouping: false,
-          aggregationFn: 'sum',
+          aggregationFn: (_id, leafRows) => sumGroupColumn('turns', leafRows),
           size: 68,
           cell: c => fmtTurns(c.getValue<number | null>()),
         }),
@@ -297,12 +299,19 @@ export default function SessionsTab({ planeStateRef }: Props) {
           cell: c => fmtUptime(c.getValue<number | null>()),
         }),
         helper.accessor('agent', { header: i18nT('pages.sessionsTab.agent'), size: 112 }),
-        helper.accessor('channel', { header: i18nT('pages.sessionsTab.channel'), size: 100 }),
+        helper.accessor('channel', { header: i18nT('pages.sessionsTab.channel'), size: 100, cell: c => {
+          // A group row of another column carries no channel; render it empty, as before.
+          const v = c.getValue<string | null | undefined>()
+          if (!v) return v
+          // A translated label can outgrow the 100px column; clip it, keep the whole word in the title.
+          const label = channelLabel(v)
+          return <span className="block truncate" title={label}>{label}</span>
+        } }),
         helper.accessor('rssMb', {
           id: 'share',
           header: i18nT('pages.sessionsTab.host_share'),
           enableGrouping: false,
-          aggregationFn: 'sum',
+          aggregationFn: (_id, leafRows) => sumGroupColumn('rssMb', leafRows),
           size: 88,
           cell: c => fmtHostPct(c.getValue<number | null>(), hostMb),
         }),
@@ -579,9 +588,12 @@ export default function SessionsTab({ planeStateRef }: Props) {
               // their own cell is never rendered. Without this the name cell fell
               // through to the first member's title and the row claimed to be a
               // session it merely contained.
-              const groupLabel = grouped && row.groupingColumnId != null
-                ? String(row.getGroupingValue(row.groupingColumnId) ?? '—')
-                : null
+              const groupValue = grouped && row.groupingColumnId != null ? row.getGroupingValue(row.groupingColumnId) : null
+              const groupLabel = !grouped || row.groupingColumnId == null
+                ? null
+                : groupValue == null ? '—'
+                : row.groupingColumnId === 'channel' ? channelLabel(String(groupValue))
+                : String(groupValue)
               const href = grouped ? null : r.href
               return (
                 <TableRow
@@ -595,8 +607,12 @@ export default function SessionsTab({ planeStateRef }: Props) {
                     // heatClass() picks one of the HEAT literals above; the lint
                     // cannot read through the call, so the values are checked at
                     // their declaration instead.
-                    const heat =
-                      cell.column.id === 'rssMb'
+                    // A group row's `original` is its first member's row, so its
+                    // own figures would tint the group's total with one member's
+                    // heat; the tint ranks rows, and a group header is not one.
+                    const heat = grouped
+                      ? ''
+                      : cell.column.id === 'rssMb'
                         // eslint-disable-next-line shadcn/require-static-classes -- see above
                         ? heatClass(r.rssMb, maxima.rssMb)
                         : cell.column.id === 'cpuCores'
@@ -811,6 +827,25 @@ export default function SessionsTab({ planeStateRef }: Props) {
                                   }
                                   return i18nT('pages.sessionsTab.created_by', { name })
                                 })()}
+                              </span>
+                            )}
+                            {/* The servers this runtime's harness starts from its own
+                                config (Codex's config.toml) beside Crew's, as visible
+                                text for the same reason as the line above. The row's
+                                memory and process figures already count them. */}
+                            {!grouped && (r.configMcp?.length ?? 0) > 0 && (
+                              <span className="block whitespace-normal break-words leading-tight text-[10.5px] text-muted cursor-default">
+                                {i18nT('pages.sessionsTab.config_mcp', {
+                                  names: fmtList(
+                                    [
+                                      ...(r.configMcp ?? []),
+                                      ...((r.configMcpMore ?? 0) > 0
+                                        ? [i18nT('pages.sessionsTab.config_mcp_more', { count: r.configMcpMore })]
+                                        : []),
+                                    ],
+                                    { type: 'unit' },
+                                  ),
+                                })}
                               </span>
                             )}
                           </span>

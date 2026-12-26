@@ -12,7 +12,7 @@ Instance fields written: ``_between_turn_credits``, ``_codex_compaction_pending`
 
 Instance fields read: ``_cancelled``, ``_compaction_terminal_seen``,
 ``_kas_compact_turn``, ``_last_stop_reason``, ``_model``, ``_native_compaction_states``, ``_queue``,
-``_resolved_model_id``, ``_runtime``, ``_turn_done``, ``last_prompt_stats``.
+``_resolved_model_id``, ``_runtime``, ``_session_id``, ``_turn_done``, ``last_prompt_stats``.
 """
 
 from __future__ import annotations
@@ -22,8 +22,10 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp._dispatch import (
     NATIVE_COMPACTION_CANCELLED,
+    add_credits,
     parse_codex_compaction_update,
     parse_metadata,
     parse_native_compaction_update,
@@ -43,6 +45,7 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_STRUCTURED_REFUSAL,
     ACP_BACKENDS_UNMARKED_COMPACTION_PAIR,
     EVENT_COMPACTION_STATUS,
+    METHOD_COMPACTION_STATUS,
     METHOD_KAS_SESSION_COMPACT,
     STOP_REASON_END_TURN,
     AcpEvent,
@@ -224,12 +227,13 @@ async def wait_for_compaction(
     cached = self._compact_result
     if cached is not None:
         self._compact_result = None
-        if cached.get("type") == "completed":
+        if cached.get("type") == "completed" and not self._compacts_inline():
             # The dispatch loop reset the stats when it captured this
             # mid-turn; kiro's fresh post-compaction metadata arrives ~1s
             # after the completed status — wait briefly so callers can
             # broadcast the REAL compacted usage instead of the unknown
-            # fallback.
+            # fallback. An inline harness sends no such metadata: its turn
+            # already carried the post-compaction reading.
             await self._drain_post_compaction_metadata()
         return cached
     if self._compacts_inline() and self._inline_turn_finished_cleanly():
@@ -265,8 +269,7 @@ async def wait_for_compaction(
                 # restored) so the live turn / next consumer also sees death.
                 poisoned = True
                 raise self._died("Runtime died while waiting for compaction")
-            # Check for compaction status
-            if msg.method == "_kiro.dev/compaction/status":
+            if msg.method == METHOD_COMPACTION_STATUS:
                 params = msg.params or {}
                 status = params.get("status", {})
                 s_type = status.get("type", "") if isinstance(status, dict) else str(status)
@@ -283,13 +286,24 @@ async def wait_for_compaction(
                     # Redact backend-echoed summary before it reaches callers
                     # (compact() surfaces this to the dashboard).
                     summary = redact_text(str(params.get("summary", "") or ""))
-                    if s_type == "failed" and not summary:
-                        # kiro-cli leaves `summary` empty on failure, so the
-                        # manual /compact notice would say nothing — carry
-                        # the notification's own reason, read by the same
-                        # extractor the dispatch loop uses for the streaming
-                        # notice. Mirrors AcpClient.wait_for_compaction.
-                        summary = compaction_failure_detail(params)
+                    if s_type == "failed":
+                        if not summary:
+                            # kiro-cli leaves `summary` empty on failure, so the
+                            # manual /compact notice would say nothing — carry
+                            # the notification's own reason, read by the same
+                            # extractor the dispatch loop uses for the streaming
+                            # notice. Mirrors AcpClient.wait_for_compaction.
+                            summary = compaction_failure_detail(params)
+                        # The same record the prompt dispatch loop writes.
+                        logger.warning(
+                            "Compaction failed on session %s: %s",
+                            self._session_id,
+                            (
+                                summary
+                                if self._runtime.recording_allowed
+                                else "reason not logged outside persistent memory"
+                            ),
+                        )
                     return {"type": s_type, "summary": summary}
                 continue
             # Track metadata if it arrives (also consumes it).
@@ -416,9 +430,12 @@ def _track_metadata(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
         self._backfill_context_window(pct_f)
     turn_done = getattr(self, "_turn_done", None)
     if credits and turn_done is not None and turn_done.is_set():
-        self._between_turn_credits = getattr(self, "_between_turn_credits", 0.0) + credits
+        self._between_turn_credits = add_credits(
+            getattr(self, "_between_turn_credits", 0.0), credits
+        )
     else:
-        self.last_prompt_stats.credits += credits
+        stats = self.last_prompt_stats
+        stats.credits = add_credits(stats.credits, credits)
         # Per-call context readings and the metered call count, shared with the
         # AcpClient tracker so both transports report the same turn. A
         # between-turns frame belongs to no turn's window, like its credits.
@@ -586,7 +603,7 @@ def _codex_compaction_event(self: AcpSessionHandle, update: dict[str, Any]) -> A
         # Arm the bounded post-failure wait, as every other failure producer
         # does: the backend may never answer the prompt this compaction was
         # for. A native frame carries its reason in the update itself.
-        self._compaction_failed_at = time.monotonic()
+        self._compaction_failed_at = platform_compat.awake_now()
         self.last_compaction_transient = compaction_failure_is_transient(update)
     title = compaction_failure_detail(update) if status_type == "failed" else ""
     return AcpEvent(kind=EVENT_COMPACTION_STATUS, text=status_type, title=title)

@@ -3,13 +3,37 @@
  *  `slotRun` entry with its receipt tick, the turn-start epoch, the failed-
  *  switch origin snapshot, and the navigation MRU. */
 import type { PayloadAction } from '@reduxjs/toolkit'
-import type { TurnIdentityFields } from '../../types'
+import type { ToolActivity, TurnIdentityFields } from '../../types'
 import type { ChatState, EndedTurn, SlotState, SlotStatusDetail } from './state'
+import { settleUnreturnedToolCalls } from './activity'
 import { isUnsafeKey, safeKey } from './wire'
 import { jsonEqual } from '../../utils/structuralEqual'
 import { boundSlotWindow, parkActiveTranscript, setPagingCursor } from './slotCache'
 
+/** A new parent turn on *slot* adopts its still-running subagents again, so the
+ *  "parent stopped" mark a Stop left on them is lifted. Both maps, as
+ *  `sseParentStopped` marks both. */
+function clearParentStopped(state: ChatState, slot: string) {
+  if (isUnsafeKey(slot)) return
+  const key = safeKey(slot)
+  const maps = [state.slotActivity[key]?.subagents, key === state.activeSlot ? state.subagents : undefined]
+  for (const subs of maps) {
+    for (const a of Object.values(subs ?? {})) if (a.parentStopped) delete a.parentStopped
+  }
+}
+
+/** *list* without *key*, or *list* itself when it does not hold *key*.
+ *
+ *  Components select these lists by reference, so a filter that removes
+ *  nothing must not hand them a new array: a slot closing elsewhere would then
+ *  re-render every reader of the navigation MRU for no change. */
+export function withoutKey<T extends string>(list: T[], key: string): T[] {
+  return list.includes(key as T) ? list.filter(k => k !== key) : list
+}
+
 export function pushHistory(history: string[], key: string): string[] {
+  // Already the newest entry and listed once: the MRU is unchanged.
+  if (history[history.length - 1] === key && history.indexOf(key) === history.length - 1) return history
   const deduped = history.filter(k => k !== key)
   deduped.push(key)
   return deduped.length > 50 ? deduped.slice(-50) : deduped
@@ -30,12 +54,16 @@ export function syncOriginRun(state: ChatState, slot: string, runState: SlotStat
   o.run = { state: runState, running: runState !== 'idle', stopping: runState === 'stopping' }
 }
 
-/** Count one turn START for `slot` (see `ChatState.runEpoch`). */
+/** Count one turn START for `slot` (see `ChatState.runEpoch`). Every detected
+ *  turn start comes through here (a local send, an inject frame, a cron or
+ *  Slack turn seen by the slots sync), so it also lifts the "parent stopped"
+ *  mark: the new parent turn owns the slot's subagents again. */
 export function bumpRunEpoch(state: ChatState, slot: string | null): void {
   if (!slot || isUnsafeKey(slot)) return
   if (!state.runEpoch) state.runEpoch = {}
   const k = safeKey(slot)
   state.runEpoch[k] = (state.runEpoch[k] ?? 0) + 1
+  clearParentStopped(state, slot)
 }
 
 /** The ONE writer of an OBSERVED `slotRun` state transition (see the field's
@@ -113,12 +141,15 @@ export const historyReportsRunning = (
   return running && !(identity && turnAlreadyEnded(state, slot, identity))
 }
 
-/** Finalize the last streaming row with turn-end semantics.
+/** Finalize the last streaming row with turn-end semantics, and settle the
+ *  turn's calls that never returned (`settleUnreturnedToolCalls`) in the
+ *  slot's tool log `log`.
  *
  *  Deliberately not `finalizeTrailingStreaming`: that segment-boundary helper
  *  drops placeholder rows such as "…" and "---", while `_done` preserves them.
  *  Live-slot settlement must leave the same transcript as `_done` alone. */
-const finalizeTurnTranscript = (messages: ChatState['messages']): void => {
+const finalizeEndedTurn = (messages: ChatState['messages'], log: ToolActivity[] | undefined): void => {
+  settleUnreturnedToolCalls(log)
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === 'streaming') {
       const msg = messages[i]
@@ -134,7 +165,7 @@ const finalizeTurnTranscript = (messages: ChatState['messages']): void => {
  *  the next turn starts. */
 export const finalizeActiveTurn = (state: ChatState): void => {
   state.slotState = 'idle'
-  finalizeTurnTranscript(state.messages)
+  finalizeEndedTurn(state.messages, state.toolLog)
   state.slotRunning = false
   state.slotStopping = false
 }
@@ -152,7 +183,7 @@ export const settleEndedBackgroundTurn = (state: ChatState, slot: string): void 
   // active slot's mark; the other background idle writers drop it too.
   delete settled.pendingTurn
   syncOriginRun(state, slot, 'idle')
-  finalizeTurnTranscript(messages)
+  finalizeEndedTurn(messages, state.slotActivity?.[key]?.toolLog)
   // A completed background turn is where this slot's array grows one assistant
   // row at a time -- a monitor loop in a background pane does it forever -- so
   // trim it to the retention window here (#11139). `boundSlotWindow` leaves a
@@ -294,8 +325,17 @@ export const runStateReducers = {
     state.requestBurst = (state.requestBurst ?? 0) + 1
   },
   forkOpenSettled(state: ChatState) { state.pendingForkOpens = Math.max(0, (state.pendingForkOpens ?? 0) - 1) },
+  /** A Fork chat of this session was sent (`forkingSources`). */
+  forkSourceStarted(state: ChatState, action: PayloadAction<string>) {
+    const sources = state.forkingSources ?? []
+    if (!sources.includes(action.payload)) state.forkingSources = [...sources, action.payload]
+  },
+  /** The Fork chat request of this session settled, whatever its outcome. */
+  forkSourceSettled(state: ChatState, action: PayloadAction<string>) {
+    state.forkingSources = (state.forkingSources ?? []).filter(k => k !== action.payload)
+  },
   clearSlotState(state: ChatState) {
-    state.messages = []; state.toolLog = []; state.subagents = {}; state.activityTab = 'changes'; state.slotRunning = false; state.slotStopping = false; state.slotState = 'idle'; setPagingCursor(state, false, 0); state.loadingOlder = false; state.lastChunkSeq = undefined; state.lastChunkGen = undefined; state._wsChunkedDuringFetch = false; if (state.activeSlot) delete state.slotStatusDetail[state.activeSlot]; state.voicePlaying = false; state.voiceAudio = null; if (state.activeSlot) delete state.pendingQuestions?.[state.activeSlot]
+    state.messages = []; state.toolLog = []; state.subagents = {}; state.activityTab = 'changes'; state.slotRunning = false; state.slotStopping = false; state.slotState = 'idle'; setPagingCursor(state, false, 0); state.loadingOlder = false; state.lastChunkSeq = undefined; state.lastChunkGen = undefined; state._wsChunkedDuringFetch = false; if (state.activeSlot) delete state.slotStatusDetail[state.activeSlot]; state.voicePlaying = false; state.voiceAudio = null; if (state.activeSlot) { delete state.pendingQuestions?.[state.activeSlot]; delete state.displacedQuestions?.[state.activeSlot] }
     // Only the active slot's status line goes: another slot's line is set by
     // its `chat_phase` and `tool_status` frames, sent once per change, so
     // wiping it would leave that sidebar row blank until its next transition.
@@ -305,6 +345,9 @@ export const runStateReducers = {
     state.pendingTurnSlot = null
   },
   setSlotRunning(state: ChatState, action: PayloadAction<boolean>) {
+    // Only an idle -> running flip is a new parent turn; a repeat `true` while a
+    // Stop is still settling must not lift the parent-stopped mark.
+    if (action.payload && !state.slotRunning && state.activeSlot) clearParentStopped(state, state.activeSlot)
     state.slotRunning = action.payload
     if (!action.payload) state.pendingTurnSlot = null
   },
@@ -394,7 +437,7 @@ export const runStateReducers = {
       // The `_done` this settlement stands in for would also have finalized
       // the trailing streaming row; a reply left as `streaming` hides its
       // final-only rendering and actions (GPT round 3).
-      finalizeTurnTranscript(state.slotMessages?.[safeKey(slot)] ?? [])
+      finalizeEndedTurn(state.slotMessages?.[safeKey(slot)] ?? [], state.slotActivity?.[safeKey(slot)]?.toolLog)
       return
     }
     if (running) {
@@ -422,8 +465,8 @@ export const runStateReducers = {
    *  it (the active mirror or a background slot's `slotRun`), so the
    *  composer stops offering a Stop button that can never do anything and
    *  the press has a visible result (#9547). */
-  settleStopNotRunning(state: ChatState, action: PayloadAction<{ slot: string; epoch?: number }>) {
-    const { slot, epoch } = action.payload
+  settleStopNotRunning(state: ChatState, action: PayloadAction<{ slot: string; epoch?: number; sendCancelled?: boolean }>) {
+    const { slot, epoch, sendCancelled } = action.payload
     if (isUnsafeKey(slot)) return
     // A turn that STARTED after the press was made is not the one the
     // backend answered about: a delayed reply must not idle it.
@@ -435,16 +478,24 @@ export const runStateReducers = {
       // the composer mid-send and invite a duplicate turn; the same guard
       // syncSlotRunningFromServer applies to a stale snapshot applies to this
       // answer. startLocalTurn/endLocalTurn and the first live frame own the
-      // mark's lifecycle.
-      if (state.pendingTurnSlot === slot) return
+      // mark's lifecycle. A Stop that cancelled that send settles it too: a
+      // POST that still reached the gateway turns the pane busy again with its
+      // first live frame.
+      if (state.pendingTurnSlot === slot) {
+        if (!sendCancelled) return
+        state.pendingTurnSlot = null
+      }
       state.slotRunning = false
       state.slotStopping = false
       state.slotState = 'idle'
       state.lastChunkSeq = undefined
-      finalizeTurnTranscript(state.messages)
+      finalizeEndedTurn(state.messages, state.toolLog)
       return
     }
     const run = state.slotRun?.[safeKey(slot)]
+    // A send this Stop cancelled leaves no pending mark behind, even when the
+    // slot was switched away from while the stop was in flight.
+    if (run && sendCancelled) delete run.pendingTurn
     if (!run || run.state === 'idle') return
     setRunState(run, 'idle')
     run.lastChunkSeq = undefined
@@ -452,7 +503,7 @@ export const runStateReducers = {
     syncOriginRun(state, slot, 'idle')
     // Stand-in for the `_done` that never came: finalize the trailing
     // streaming row as that frame would have (GPT round 3).
-    finalizeTurnTranscript(state.slotMessages?.[safeKey(slot)] ?? [])
+    finalizeEndedTurn(state.slotMessages?.[safeKey(slot)] ?? [], state.slotActivity?.[safeKey(slot)]?.toolLog)
   },
   setStopPressedAt(state: ChatState, action: PayloadAction<{ slotId: string; ts: number }>) {
     if (isUnsafeKey(action.payload.slotId)) return

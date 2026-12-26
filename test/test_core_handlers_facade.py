@@ -137,12 +137,12 @@ _BASE_IMPORTS = frozenset("""
     QUALIFIED_MODEL_PATTERN RECENT_TINT_COUNT_MAX RECENT_TINT_COUNT_MIN
     RESULT_FILE_MAX_BYTES SESSION_SORT_MODES SESSION_TIMEOUT_MAX SESSION_TIMEOUT_MIN
     SOFT_STOP_BUDGET_MAX SOFT_STOP_BUDGET_MIN STT_LANGUAGE_AUTO SUBAGENT_AUTO_MAX_CEILING
-    SUBAGENT_MAX_TURNS_CEILING SWEEP_CHUNK_BUDGET_MAX SttConfig
+    SWEEP_CHUNK_BUDGET_MAX SttConfig
     TITLE_REFRESH_EVERY_TURNS_MAX TRANSCRIBE_LANGUAGES_MAX TRANSCRIBE_LANGUAGES_MIN
     VOCABULARIES_ACCESS_DENIED VOCABULARIES_LIST_FAILED VOCABULARIES_LIST_PERMISSION
     VocabularyListError _CU_MAX_SCREENSHOT_MAX_PX _CU_MAX_TREE_NODES_LIMIT
     _CU_MIN_SCREENSHOT_MAX_PX _STREAMING_PROVIDERS _VALID_STT_PROVIDERS
-    _clamp_compact_wait_secs _ct_eq _find_ffmpeg _metrics_provider _owner_denial_response
+    _clamp_compact_wait_secs _ct_eq _find_ffmpeg _owner_denial_response
     _pip_install_channel_available _redact_external _resolution _unix_request_socket
     _whisper_language ack_explicit_write annotations asyncio audio_exceeds_secs
     availability_detail aws_consent batch_duration_cap_secs beacon

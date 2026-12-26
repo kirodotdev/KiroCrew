@@ -325,10 +325,14 @@ class TestSlackSubagentCompletionPersistence:
         assert assistant_call[0][2] == "synthesized response"
 
     @pytest.mark.asyncio
-    async def test_slack_subagent_redacts_response_before_persist(self):
-        """LLM response is redacted (credentials/exfil URLs) before persisting,
-        since the dashboard replay is an external surface."""
+    async def test_slack_subagent_redacts_response_before_persist(self, tmp_path):
+        """The sub-agent completion reaches disk through the write boundary, so a
+        credential in the LLM response is not stored: the dashboard replay is an
+        external surface."""
+        from kiro_crew.history import ConversationLog
+
         orch, mock_sm = self._setup()
+        orch.conv_log = ConversationLog(tmp_path)
         on_done = mock_sm.call_args[1]["on_done"]
         info = self._make_info()
         # Response carries a credential-shaped token that must not reach disk raw.
@@ -345,10 +349,10 @@ class TestSlackSubagentCompletionPersistence:
         ):
             await on_done(info)
 
-        assert orch.conv_log.append.call_count == 2
-        persisted_response = orch.conv_log.append.call_args_list[1][0][2]
-        # The raw secret value must not be persisted verbatim.
-        assert _AWS_SECRET not in persisted_response
+        rows = orch.conv_log.read_messages(info.parent_session_key)
+        assert [row["role"] for row in rows] == ["user", "assistant"]
+        assert rows[1]["content"].startswith("result ")
+        assert all(_AWS_SECRET not in row["content"] for row in rows)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -560,7 +564,7 @@ class TestSubagentChannelTransportDelivery:
             kind, _, value = target_id.partition(":")
             return (value, None) if kind == "user" and value else None
 
-        return SimpleNamespace(
+        transport = SimpleNamespace(
             channel_type=channel_type,
             capabilities=SimpleNamespace(
                 supports_proactive_send=proactive,
@@ -577,6 +581,9 @@ class TestSubagentChannelTransportDelivery:
             # test_channel_transport_outbound_authz owns the refusal path.
             may_send_to=lambda conversation_id, thread_id=None, principal="": True,
         )
+        # The base transport's ``send_markdown`` is the plain send.
+        transport.send_markdown = lambda *args, **kwargs: transport.send_message(*args, **kwargs)
+        return transport
 
     def _make_info(self, parent_key):
         info = MagicMock()
@@ -627,6 +634,31 @@ class TestSubagentChannelTransportDelivery:
         )
         orch.slack.post_message.assert_not_awaited()
         orch.slack.open_dm.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_synthesized_reply_is_sent_as_markdown(self):
+        """The reply is the agent's markdown, so it takes the transport's markdown send."""
+        transport = self._fake_transport("telegram")
+        transport.send_markdown = AsyncMock(return_value="mid-1")
+        orch, mock_sm = self._setup(parent_channel="telegram:12345", transport=transport)
+        orch.sessions.get_thread = MagicMock(return_value="")
+        on_done = mock_sm.call_args[1]["on_done"]
+        info = self._make_info("telegram:kirocrew:direct:12345")
+
+        with (
+            patch(
+                "kiro_crew.slack.gateway.stream_and_collect",
+                new_callable=AsyncMock,
+                return_value="**synthesized** reply",
+            ),
+            self._permit_governance(),
+        ):
+            await on_done(info)
+
+        transport.send_markdown.assert_awaited_once_with(
+            "12345", "**synthesized** reply", thread_id=None
+        )
+        transport.send_message.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_origin_link_wins_over_stored_channel(self):

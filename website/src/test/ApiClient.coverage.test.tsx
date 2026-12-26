@@ -40,6 +40,9 @@ import {
   SEARCH_MIN_CHARS,
 } from '../api/client'
 import { queryClient } from '../api/queryClient'
+import { refreshOnce } from '../api/refreshOnce'
+import { noteSignInCommand } from '../api/signInCommand'
+import enManual from '../i18n/locales/en.manual.json'
 import { recentErrors, reportForError, findReport, recordError, __resetErrorJournalForTests, TRANSPORT_REJECTION_COOLDOWN_MS, TRANSPORT_REJECTION_WINDOW_CAP } from '../utils/errorReport'
 import { buildErrorPrompt } from '../utils/errorReport.prompt'
 import { copyToClipboard } from '../utils/clipboard'
@@ -244,6 +247,14 @@ describe('client transport', () => {
     await api.deleteSteering('workspace/api.md', 'dashboard:chat-4')
     expect(call(2).method).toBe('DELETE')
     expect(call(2).headers['X-Session-Key']).toBe('dashboard:chat-4')
+  })
+
+  it('a steering update sends the read\'s hash as its edit base, and no base without one', async () => {
+    const base = 'f'.repeat(64)
+    await api.updateSteering('user/a.md', '# v2', undefined, undefined, undefined, base)
+    expect(call().body).toEqual({ content: '# v2', base_hash: base })
+    await api.updateSteering('user/a.md', '# v2')
+    expect(call(1).body).toEqual({ content: '# v2' })
   })
 
   it('a workspace write states which project the caller was listed', async () => {
@@ -601,6 +612,17 @@ describe('artifact write tracking', () => {
 
 /* ─────────────────────── auth-banner recovery lifecycle ─────────────────────── */
 
+/** Every catalog sentence that names `reauth_command` and goes through `signInSentence`. */
+const SIGN_IN_SENTENCES = [
+  'run_kirocrew_token_then_paste_sign_in_url',
+  'session_expired_sign_in_again',
+  'stale_owner_session_sign_in_again',
+  'token_not_accepted',
+  'not_a_sign_in_url',
+  'sign_in_url_not_verified_here',
+  'sign_in_page_gateway_id',
+] as const
+
 describe('session-expired banner', () => {
   const banner = () => document.getElementById('mc-session-expired')
 
@@ -629,7 +651,34 @@ describe('session-expired banner', () => {
     // and a field to paste the resulting URL into.
     expect(el.textContent).toContain('kirocrew token')
     expect(el.querySelector('input')).not.toBeNull()
-    expect(el.querySelector('button')?.textContent).toBe('✕')
+    expect(el.querySelector('button svg.lucide-x')).not.toBeNull()
+  })
+
+  it('tells a browser that never signed in so, without expiry wording', async () => {
+    fetchMock.mockResolvedValue(res(401, JSON.stringify({ error: 'no_refresh_cookie' })))
+    checkSessionExpired(res(403, '', { headers: { 'X-Auth-Required': 'true' } }))
+    await vi.waitFor(() => expect(banner()).not.toBeNull())
+    const el = banner() as HTMLElement
+    expect(el.querySelector('b')?.textContent).toBe(enManual.api.client.browser_not_signed_in)
+    expect(el.textContent).not.toMatch(/expired|no longer valid/i)
+    expect(el.querySelector('input')).not.toBeNull()
+  })
+
+  it('rejects a refused read with the sign-in sentence while the refresh it started never answers', async () => {
+    fetchMock.mockImplementation((url: string) => (url === '/api/auth/refresh'
+      ? new Promise<Response>(() => {})
+      : Promise.resolve(res(403, JSON.stringify({ error: 'Token required' }), {
+        headers: { 'X-Auth-Required': 'true' },
+      }))))
+    await expect(api.securityStats()).rejects.toThrow(enManual.api.client.session_expired_sign_in_again)
+    expect(fetchMock).toHaveBeenCalledWith('/api/auth/refresh', expect.anything())
+  })
+
+  it('keeps the expiry wording when the refresh chain was revoked', async () => {
+    fetchMock.mockResolvedValue(res(401, JSON.stringify({ error: 'refresh_chain_revoked' })))
+    checkSessionExpired(res(403, '', { headers: { 'X-Auth-Required': 'true' } }))
+    await vi.waitFor(() => expect(banner()).not.toBeNull())
+    expect(banner()?.querySelector('b')?.textContent).toBe(enManual.api.client.session_expired)
   })
 
   it('is idempotent — a second challenge does not stack a second banner', async () => {
@@ -684,7 +733,7 @@ describe('session-expired banner', () => {
       await vi.waitFor(() => expect(banner()).not.toBeNull())
 
       const dismiss = Array.from(banner()?.querySelectorAll('button') ?? []).find(
-        b => b.textContent === '✕',
+        b => b.querySelector('svg.lucide-x') !== null,
       )
       expect(dismiss).toBeDefined()
       dismiss?.click()
@@ -793,7 +842,22 @@ describe('session-expired banner', () => {
 
     it('does nothing on an empty field', async () => {
       expect(await pasteAndEnter('   ')).toBeNull()
+      expect(banner()!.querySelector('[role="status"]')!.textContent).toBe('')
     })
+
+    it.each(['http://localhost:5476/wrong', 'http://127.0.0.1:5476/'])(
+      'says a pasted URL with no token is not a sign-in link: %s',
+      async (value) => {
+        // Nothing is sent for it, so without this the paste reads as ignored.
+        expect(await pasteAndEnter(value)).toBeNull()
+        const live = banner()!.querySelector('[role="status"]')!
+        expect(live.textContent).toContain('That URL is not a sign-in link')
+        expect(live.textContent).toContain('kirocrew token prints')
+        const input = banner()!.querySelector('input') as HTMLInputElement
+        expect(input.value).toBe(value)
+        expect(input.disabled).toBe(false)
+      },
+    )
 
     it('ignores keys other than Enter', async () => {
       fetchMock.mockResolvedValue(res(401, 'revoked'))
@@ -811,13 +875,24 @@ describe('session-expired banner', () => {
      * Raise the banner and press Enter on *value*, with the exchange answering
      * *exchange*. Returns the banner so a case can read what it now says.
      */
-    async function pasteWithExchange(value: string, exchange: Response) {
+    async function pasteWithExchange(
+      value: string,
+      exchange: Response,
+      health?: Response | Error | Promise<Response>,
+    ) {
       fetchMock.mockResolvedValue(res(401, 'revoked'))
       checkSessionExpired(res(403, '', { headers: { 'X-Auth-Required': 'true' } }))
       await vi.waitFor(() => expect(banner()).not.toBeNull())
       const input = banner()!.querySelector('input') as HTMLInputElement
       fetchMock.mockClear()
       fetchMock.mockResolvedValue(exchange)
+      if (health) {
+        fetchMock.mockImplementation(async (url: string) => {
+          if (url !== '/api/health') return exchange
+          if (health instanceof Error) throw health
+          return health
+        })
+      }
       input.value = value
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled())
@@ -860,6 +935,122 @@ describe('session-expired banner', () => {
       expect(banner()!.querySelector('[role="status"]')!.textContent).toBe('')
     })
 
+    it('says this Kiro Crew could not verify a link whose signature it refused', async () => {
+      // A link another Kiro Crew signed, reached through a forwarded port, is not
+      // fixed by minting another one here, so this refusal names that case.
+      await pasteWithExchange('foreign-token', res(403, { error: 'invalid signature', code: 'invalid_signature' }))
+      await vi.waitFor(() => {
+        const live = banner()!.querySelector('[role="status"]')
+        expect(live?.textContent).toContain('This Kiro Crew could not verify that sign-in URL.')
+      })
+      const live = banner()!.querySelector('[role="status"]')!
+      expect(live.textContent).toContain('run kirocrew token there')
+      expect(live.textContent).not.toContain('sign-in URL was not accepted')
+    })
+
+    const NOT_VERIFIED_HERE =
+      'This Kiro Crew could not verify that sign-in URL. This address may reach a different Kiro Crew ' +
+      'than the one you meant, for example through a forwarded port, or the URL may not have been ' +
+      'copied in full. Make sure this address reaches the Kiro Crew you meant, run kirocrew token ' +
+      'there, and paste the new sign-in URL below.'
+    const healthCalls = () => fetchMock.mock.calls.filter(([url]) => url === '/api/health')
+
+    it('names the id of the Kiro Crew serving the page when it cannot verify a link', async () => {
+      // The reader compares this id with the one `kirocrew token` printed beside
+      // the URL, which is what tells them the address reaches another install.
+      const health = okJson({ ok: true, gateway_id: '1a2b3c4d' + '0'.repeat(24) })
+      await pasteWithExchange(
+        'foreign-token',
+        res(403, { error: 'invalid signature', code: 'invalid_signature' }),
+        health,
+      )
+      const live = () => banner()!.querySelector('[role="status"]')!
+      await vi.waitFor(() => expect(live().textContent).toContain('with id 1a2b3c4d.'))
+      expect(live().textContent).toBe(
+        NOT_VERIFIED_HERE +
+          ' This page is served by the Kiro Crew with id 1a2b3c4d. If kirocrew token printed a ' +
+          'different id with your URL, that URL is for another Kiro Crew.',
+      )
+      expect(live().textContent).not.toContain('0'.repeat(24))
+      expect(healthCalls()).toHaveLength(1)
+      // The instruction above the field keeps its one command chip.
+      expect(Array.from(banner()!.querySelectorAll('code'), (c) => c.textContent)).toEqual(['kirocrew token'])
+    })
+
+    it.each([
+      ['carries no id', () => okJson({ ok: true })],
+      ['carries an id that is not 32 lowercase hex', () => okJson({ ok: true, gateway_id: 'ABCDEF12'.repeat(4) })],
+      ['is not JSON', () => res(200, '<html>', { text: '<html>' })],
+      ['fails', () => new TypeError('network down')],
+    ])('keeps the unverified-link sentence alone when the health reply %s', async (_label, health) => {
+      await pasteWithExchange(
+        'foreign-token',
+        res(403, { error: 'invalid signature', code: 'invalid_signature' }),
+        health(),
+      )
+      await vi.waitFor(() => expect(healthCalls()).toHaveLength(1))
+      // The sentence is up before the read answers, so let the read answer
+      // first: every stub here settles on microtasks, which one task drains.
+      await new Promise((r) => setTimeout(r, 0))
+      expect(banner()!.querySelector('[role="status"]')!.textContent).toBe(NOT_VERIFIED_HERE)
+    })
+
+    it('shows the unverified-link sentence and sends the next URL while the health read is unanswered', async () => {
+      // The id is only a hint: a health read that never answers must neither
+      // keep the refusal blank nor hold the exchange, or the corrected URL
+      // pressed next would be dropped unsent.
+      const input = await pasteWithExchange(
+        'foreign-token',
+        res(403, { error: 'invalid signature', code: 'invalid_signature' }),
+        new Promise<Response>(() => {}),
+      )
+      const live = () => banner()!.querySelector('[role="status"]')!
+      await vi.waitFor(() => expect(live().textContent).toBe(NOT_VERIFIED_HERE))
+      expect(healthCalls()).toHaveLength(1)
+      const exchangeUrls = () =>
+        fetchMock.mock.calls
+          .map(([url]) => url as string)
+          .filter((url) => url.startsWith('/api/auth/me?token='))
+      input.value = 'corrected-token'
+      // Pressed until it is sent: the first exchange lets go just after its
+      // refusal shows, and a press while it is still held sends nothing.
+      await vi.waitFor(() => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        expect(exchangeUrls()).toEqual([
+          '/api/auth/me?token=foreign-token',
+          '/api/auth/me?token=corrected-token',
+        ])
+      })
+      await vi.waitFor(() => expect(live().textContent).toBe(NOT_VERIFIED_HERE))
+      expect(healthCalls()).toHaveLength(2)
+    })
+
+    it('fetches no health reply for a refusal coded forbidden', async () => {
+      const health = okJson({ ok: true, gateway_id: '1a2b3c4d' + '0'.repeat(24) })
+      await pasteWithExchange('stale-token', res(403, { error: 'token expired', code: 'forbidden' }), health)
+      await vi.waitFor(() =>
+        expect(banner()!.textContent).toContain('sign-in URL was not accepted'),
+      )
+      expect(healthCalls()).toEqual([])
+      expect(banner()!.textContent).not.toContain('1a2b3c4d')
+    })
+
+    it('keeps "not accepted" for a refusal coded forbidden', async () => {
+      await pasteWithExchange('stale-token', res(403, { error: 'token expired', code: 'forbidden' }))
+      await vi.waitFor(() =>
+        expect(banner()!.textContent).toContain('sign-in URL was not accepted'),
+      )
+      expect(banner()!.textContent).not.toContain('could not verify')
+    })
+
+    it('keeps "not accepted" for a refusal whose body is not JSON', async () => {
+      await pasteWithExchange('stale-token', res(403, '<html>refused</html>', { text: '<html>refused</html>' }))
+      await vi.waitFor(() =>
+        expect(banner()!.textContent).toContain('sign-in URL was not accepted'),
+      )
+      expect(banner()!.textContent).not.toContain('could not verify')
+    })
+
     it('sets the command as its own <code> element, not as prose', async () => {
       fetchMock.mockResolvedValue(res(401, 'revoked'))
       checkSessionExpired(res(403, '', { headers: { 'X-Auth-Required': 'true' } }))
@@ -874,12 +1065,27 @@ describe('session-expired banner', () => {
       expect(banner()!.textContent).toContain('press Enter')
     })
 
-    it('every catalog keeps the command its instruction is split on', async () => {
-      // The chip rests on a relationship between two catalog values that this
-      // module does not own: each locale's instruction must contain that same
-      // locale's `reauth_command` verbatim. Pin the RELATIONSHIP, so a
-      // translation that breaks it fails here instead of silently costing the
-      // chip.
+    it("names a container gateway's own command, in the chip and the sentence", async () => {
+      // A container's host has no `kirocrew token`, so the gateway sends the
+      // command run through `docker exec` and the banner names that instead.
+      noteSignInCommand('docker exec kirocrew kirocrew token')
+      try {
+        fetchMock.mockResolvedValue(res(401, 'revoked'))
+        checkSessionExpired(res(403, '', { headers: { 'X-Auth-Required': 'true' } }))
+        await vi.waitFor(() => expect(banner()).not.toBeNull())
+        expect(banner()!.querySelector('code')?.textContent).toBe('docker exec kirocrew kirocrew token')
+        expect(banner()!.textContent).toContain('Run docker exec kirocrew kirocrew token in a terminal')
+      } finally {
+        noteSignInCommand(undefined)
+      }
+    })
+
+    it('every catalog keeps the command its sign-in sentences are split on', async () => {
+      // The chip, and a container gateway's command, rest on a relationship
+      // between catalog values that this module does not own: each locale's
+      // sign-in sentences must contain that same locale's `reauth_command`
+      // verbatim. Pin the RELATIONSHIP, so a translation that breaks it fails
+      // here instead of silently costing the chip or the container's command.
       const catalogs = import.meta.glob<Record<string, unknown>>(
         '../i18n/locales/*.json',
         { eager: true },
@@ -897,7 +1103,9 @@ describe('session-expired banner', () => {
         const instruction = client?.run_kirocrew_token_then_paste_sign_in_url
         if (command === undefined || instruction === undefined) continue
         checked += 1
-        if (!instruction.includes(command)) broken.push(path)
+        for (const key of SIGN_IN_SENTENCES) {
+          if (!client?.[key]?.includes(command)) broken.push(`${path} ${key}`)
+        }
       }
       // A vacuous pass is the failure mode here: zero catalogs checked would
       // assert nothing at all.
@@ -1033,5 +1241,31 @@ describe('session-expired banner', () => {
     __resetAuthRecoveryStateForTests()
     fetchMock.mockResolvedValue(okJson({ ok: true }))
     await expect(attemptSilentRefresh()).resolves.toBe(true)
+  })
+
+  it('emits mc-auth-renewed once per rotation, silent or scheduled, never on a refused refresh', async () => {
+    // No banner was up, so `removeAuthBanner` never emits `mc-auth-recovered`
+    // for this recovery; a read that failed on the lapse hears this instead.
+    // `refreshOnce` sends it, so the scheduler's own rotations do too.
+    const renewed = vi.fn()
+    window.addEventListener('mc-auth-renewed', renewed)
+    try {
+      for (const refused of [res(401, 'revoked'), res(429, 'slow down'), res(503, 'restarting')]) {
+        fetchMock.mockResolvedValue(refused)
+        await refreshOnce()
+      }
+      await attemptSilentRefresh()
+      expect(renewed).not.toHaveBeenCalled()
+      __resetAuthRecoveryStateForTests()
+      fetchMock.mockResolvedValue(okJson({ ok: true }))
+      // The silent path, through the client.
+      await attemptSilentRefresh()
+      expect(renewed).toHaveBeenCalledTimes(1)
+      // The scheduler's path: `refreshOnce` alone.
+      await refreshOnce()
+      expect(renewed).toHaveBeenCalledTimes(2)
+    } finally {
+      window.removeEventListener('mc-auth-renewed', renewed)
+    }
   })
 })

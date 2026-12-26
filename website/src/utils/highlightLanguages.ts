@@ -36,7 +36,7 @@ export interface HighlightLanguageContribution {
   aliases?: string[]
   /** File extensions, with the leading dot, e.g. `.demo`. */
   extensions?: string[]
-  /** highlight.js grammar (md-notebook and Mochi code blocks). */
+  /** highlight.js grammar (Mochi code blocks). */
   hljs?: LanguageFn
   /** TextMate grammar(s) for Shiki/Pierre (chat code blocks, diffs, file viewer). */
   textmate?: () => Promise<{ default: LanguageRegistration[] }>

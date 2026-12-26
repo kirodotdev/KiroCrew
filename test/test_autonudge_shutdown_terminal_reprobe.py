@@ -190,6 +190,24 @@ async def _cancel_pending(*tasks: "asyncio.Task | None") -> None:
         )
 
 
+async def _settle_detached_writes(service: AutoNudgeService) -> None:
+    """Wait for every store write *service* started without awaiting it.
+
+    A timer tick re-arms through ``_persist_soon``, whose write lands after the tick
+    returns. A second service loading the same store meanwhile can read the row
+    before that write's rename and the digest record after its compaction, and then
+    holds the row as changed outside the gateway. One gateway owns a data home, so
+    only a test that restarts beside a live service has to settle these first.
+    """
+    pending = [
+        future
+        for future in {*service._inflight_adds, *service._inflight_persistence}
+        if not future.done()
+    ]
+    if pending:
+        await asyncio.wait_for(asyncio.gather(*pending), timeout=_LOST_RUN_SECS)
+
+
 def _stored_row(tmp_path) -> dict:
     stored = json.loads((tmp_path / "autonudge.json").read_text(encoding="utf-8"))
     return stored["loops"][0]
@@ -790,6 +808,7 @@ async def test_MUTATION_a_failed_holds_settlement_write_keeps_memory_store_and_r
     try:
         await asyncio.wait_for(service._timer(loop, delay=0.0), timeout=_LOST_RUN_SECS)
         service._cancel_timer(loop.id)
+        await _settle_detached_writes(service)
         assert writes == 1
         assert "expired" not in events, "a finish must not be announced unpersisted"
         assert loop.active is True, "the loop deactivated in memory only"

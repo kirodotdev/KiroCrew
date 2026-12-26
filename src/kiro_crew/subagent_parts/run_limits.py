@@ -10,7 +10,12 @@ from __future__ import annotations
 import math
 import os
 
-from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_TURNS, SUBAGENT_TIMEOUT_SECS
+from kiro_crew.constants import (
+    DEFAULT_SUBAGENT_MAX_CREDITS,
+    DEFAULT_SUBAGENT_MAX_TURNS,
+    DEFAULT_SUBAGENT_TIMEOUT_SECS,
+    SUBAGENT_TIMEOUT_SECS,
+)
 from kiro_crew.subagent_wait_reasons import MEMORY_PRESSURE_RECHECK_SECS
 
 _MAX_CONCURRENT = 3
@@ -38,13 +43,16 @@ _QUEUED_SPAWN_ATTEMPT_LIMIT = 1024
 
 
 # Wall-clock deadline for one subagent run: the fallback when config is
-# unavailable or ``agent.subagent_timeout_secs`` is 0. One owner in
-# ``constants`` because the MCP gateway's hard-wedge ceiling has to sit above
-# it (see ``mcp_gateway/backend_liveness.py``).
-_TIMEOUT_SECS = SUBAGENT_TIMEOUT_SECS
+# unavailable or ``agent.subagent_timeout_secs`` is 0. 0 is no deadline.
+_TIMEOUT_SECS = DEFAULT_SUBAGENT_TIMEOUT_SECS
 
 
 _TURN_LIMIT = DEFAULT_SUBAGENT_MAX_TURNS
+
+
+# Credits one run may spend before it is stopped with its partial result kept;
+# 0 is off. The fallback when config is unavailable.
+_MAX_CREDITS = DEFAULT_SUBAGENT_MAX_CREDITS
 
 
 # Successor-claim markers: a retry start in flight, and a start that raised
@@ -118,11 +126,22 @@ _RESET_TIMEOUT = 30.0  # max seconds for session reset in finally block
 
 # How long past ``_RESET_TIMEOUT`` the run's terminal report waits for its
 # teardown to decide the kill before publishing. The reset half of the
-# teardown is bounded by ``_RESET_TIMEOUT``; the kill half (the fallback's
-# executor hops, sequential over every handle) is not, so this is a grace,
-# not a bound on the teardown -- and a report whose wait runs out publishes
-# the record with the kill named UNDECIDED, never clean (``_report_terminal``).
+# teardown is bounded by ``_RESET_TIMEOUT`` and its kill half by
+# ``_TEARDOWN_KILL_TIMEOUT``, so an ordinary teardown decides inside this
+# grace. A report whose wait still runs out publishes the record with the kill
+# named UNDECIDED, never clean (``_report_terminal``).
 _TEARDOWN_REPORT_GRACE = 30.0
+
+
+# The teardown's kill half: the survivor probe and the fallback's executor
+# hops, sequential over every handle and queued behind whatever closes are
+# wedged there. Past it the kill is recorded as not confirmed, which hands a
+# standing process to the next start; it bounds the teardown's wait, and the
+# kill itself runs on. Held below ``_TEARDOWN_REPORT_GRACE``
+# minus the bounded tree walk ahead of the reset
+# (``process_identity.TREE_REFRESH_TIMEOUT``), so the teardown decides before
+# the report stops waiting for it.
+_TEARDOWN_KILL_TIMEOUT = 20.0
 
 
 _RECOVERY_SLOT_WAIT_SECS = 60.0
@@ -303,23 +322,18 @@ _SUPPRESS_CEILING = 4
 # Wave-digest HOLD DEADLINE: the maximum time a COMPLETED wave member's result
 # may sit undelivered while the gateway waits for the digest chunk to fill.
 #
-# The chunk-size trigger alone (``SUBAGENT_DIGEST_CHUNK_SIZE``, default 10) is
-# a COUNT trigger, and the concurrency cap makes typical waves 2-5 members —
-# so the count can never be reached and the only flush that ever fires is the
-# wave-close one. Every sibling's result is then withheld for the SLOWEST
-# member's entire remaining runtime; a member that HANGS rather than fails
-# withholds them for the full ``_TIMEOUT_SECS`` reap, which is
-# indistinguishable from a dead session.
+# The chunk-size trigger (``SUBAGENT_DIGEST_CHUNK_SIZE``, default 10) counts,
+# and the concurrency cap keeps typical waves at 2-5 members, so on its own only
+# the wave-close flush fires. Every result would then wait for the SLOWEST
+# member; one that HANGS holds them until it ends, which looks like a dead session.
 #
-# This deadline is the latency half of that one-knob-two-jobs split: the count
-# trigger keeps bounding digest SIZE for large waves, while the deadline caps
-# worst-case delivery LATENCY for every wave size. A wave whose members all
-# finish within the deadline of each other still delivers ONE consolidated
-# digest — the deliberate small-wave behavior is unchanged.
+# So the count trigger bounds digest SIZE for large waves, and this deadline
+# bounds delivery LATENCY for every wave. Members that all finish within the
+# deadline of each other still get ONE consolidated digest.
 #
 # Tunable via ``KIROCREW_SUBAGENT_DIGEST_HOLD_SECS``; 0/negative disables the
-# deadline (count-trigger-only, i.e. pre-fix behavior). Guarded parse: a
-# malformed value must never crash import.
+# deadline (count trigger only). Guarded parse: a malformed value must never
+# crash import.
 _DEFAULT_DIGEST_HOLD_SECS = 120.0
 
 
@@ -339,7 +353,7 @@ def _digest_hold_secs() -> float:
         return _DEFAULT_DIGEST_HOLD_SECS
     if val <= 0:
         return 0.0  # explicit opt-out
-    return min(val, float(_TIMEOUT_SECS))
+    return min(val, float(SUBAGENT_TIMEOUT_SECS))
 
 
 DIGEST_HOLD_SECS = _digest_hold_secs()
@@ -354,18 +368,29 @@ _RSS_SAMPLES_TO_SETTLE = 2
 
 
 # A row whose own session answered this long ago counts as settled even when no
-# sweep could measure it: macOS and Windows have no ``/proc`` subtree reading, so
+# sweep could measure it: macOS has no subtree reading, so
 # ``_rss_samples`` never advances there, and the native free-memory reading
 # already holds the runtime by then. Two sweep intervals, the same exposure the
 # sample count bounds where it can be read.
 _SETTLE_AFTER_SECS = 2 * _REAPER_INTERVAL
 
 
+# A task may ask its run for helpers of its own. The exception settles that case: against a
+# bare ban, a run read two orders that clash, followed this one and returned with nothing done.
 _SYSTEM_PREFIX = (
     "You are a focused sub-agent. Complete the following task concisely. "
-    "Do NOT create other agents. Report your result directly.\n"
+    "Do NOT create other agents unless the task tells you to. Report your result directly.\n"
     "IMPORTANT: Do NOT narrate your own process, failures, retries, or "
     "orchestration decisions. The user does not care how you got the answer. "
     "Do NOT include [OPTIONS: ...] tags. Do NOT use the AskUserQuestion tool. "
     "Only output meaningful, actionable results. Never output greetings or filler.\n\n"
+)
+
+# Opens the task of a run that continues an earlier run's conversation. The earlier task is in
+# the restored history, where a limit it put on its own reply ("do not name the file") reads as
+# still in force: without this note the run can refuse to report what the new task asks for. The
+# condition keeps it true for a run that a restart or a turn limit cut off before it replied.
+_NEXT_TASK_NOTE = (
+    "This is your next task in the same conversation. If the one before it is finished, its "
+    "limits on its reply were for that reply only, and what you learned in it carries over.\n"
 )

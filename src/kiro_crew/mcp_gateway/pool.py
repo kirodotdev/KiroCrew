@@ -16,12 +16,11 @@ fields labeled "security boundary" are in that class and are not key
 dimensions: ``sandbox_mode``, ``autoapprove_set_hash``, ``approval_mode``
 and ``trust_all_tools``.
 
-* **The sandbox is not applied to a pooled backend at all.** ``gatewayd``
-  spawns backends outside any mount namespace by design (see the security
-  boundary note in ``backend.spawn_backend``); the per-session sandbox wraps
-  kiro-cli, not a gateway-spawned server. Two sessions configured for
-  different sandbox tiers therefore get processes confined identically --
-  partitioning them buys a second unsandboxed process, not a second sandbox.
+* **A pooled backend has one tier whatever the session's.** ``gatewayd``
+  spawns it in the global ``standard`` sandbox (see the security boundary note
+  in ``backend.spawn_backend``), and a session confined beyond that tier never
+  attaches to it (``session_confinement.uses_shared_backends``: its stubs run
+  each server per chat). Partitioning by tier would buy a second process confined the same.
 * **Approval is decided before a call reaches the gateway.** Tool visibility,
   the ``allowedTools`` grants (a verb a server's autoApprove keeps among them, as
   an entry of the agent's skill view: kiro-cli has no autoApprove field), the
@@ -124,13 +123,14 @@ import json
 import logging
 import os
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.mcp_gateway import read_limits
 from kiro_crew.mcp_gateway.breaker import CircuitBreaker
 from kiro_crew.mcp_gateway.hashing import format_pool_label
+from kiro_crew.mcp_gateway.resident_slot import ResidentSlot
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
@@ -173,7 +173,7 @@ READ_BUFFER_LIMIT_BYTES: int = (
 # limit) get their text content spilled to file and truncated inline.
 # Config-driven via ``mcp_gateway.response_spill_threshold_bytes`` / env var
 # ``KIROCREW_MCP_SPILL_THRESHOLD``.
-_DEFAULT_SPILL_THRESHOLD = 256 * 1024  # 256 KiB
+_DEFAULT_SPILL_THRESHOLD = 256 * 1024
 
 
 def _resolve_spill_threshold(*, read_config: bool = True) -> int:
@@ -195,9 +195,12 @@ def _resolve_spill_threshold(*, read_config: bool = True) -> int:
     if not read_config:
         return _DEFAULT_SPILL_THRESHOLD
     try:
-        from kiro_crew.config.loader import _raw_config
+        from kiro_crew.config.loader import _raw_config, config_local_path, read_merged_config_files
+        from kiro_crew.config.resolution import _deep_merge
 
-        cfg_val = (_raw_config().get("mcp_gateway") or {}).get("response_spill_threshold_bytes")
+        # config.local.json merged over config.json, as the loader reads them.
+        merged = _deep_merge(_raw_config(), read_merged_config_files(config_local_path()))
+        cfg_val = (merged.get("mcp_gateway") or {}).get("response_spill_threshold_bytes")
         if isinstance(cfg_val, int) and not isinstance(cfg_val, bool) and cfg_val >= 0:
             return cfg_val
     except Exception:
@@ -215,8 +218,12 @@ def backend_rss_kb(pid: Optional[int]) -> int:
     :meth:`BackendPool.metrics_snapshot_async` and the exported pool gauges
     (``metrics/mcp_gateway_gauges.py``), with
     :meth:`BackendPool.live_pooled_backends` as the shared population, so both
-    report the same memory figure. Linux only (the subtree walk reads
-    ``/proc``); elsewhere it returns -1. Blocking: call it off the event loop.
+    report the same memory figure. Linux walks ``/proc``; Windows sums the
+    lineage-validated tree (``platform_compat.proc_rss_tree_mb_for_pid``) and
+    macOS the footprint tree (``platform_compat.darwin_footprint_tree_mb``,
+    which counts compressed and swapped pages), so a macOS figure is not a
+    Linux RSS.
+    Blocking: call it off the event loop.
 
     A pooled MCP backend is frequently a thin launcher (e.g.
     a ``slack-mcp`` launcher or an ``example-mcp`` shim) whose real
@@ -234,7 +241,16 @@ def backend_rss_kb(pid: Optional[int]) -> int:
     the summed KiB (descendants that vanish mid-walk are simply skipped, so the
     result degrades gracefully to parent-only when ``children`` is unreadable).
     """
-    return platform_compat.proc_subtree_sample(pid, jiffies=False, counts=False).rss_kb
+    rss_kb = platform_compat.proc_subtree_sample(pid, jiffies=False, counts=False).rss_kb
+    if rss_kb >= 0 or not pid or platform_compat.IS_LINUX:
+        return rss_kb
+    # No ``/proc``: the Windows lineage-validated walk, or the macOS footprint
+    # walk (a backend is a session leader, so its session is its own tree).
+    if platform_compat.IS_WINDOWS:
+        mb = platform_compat.proc_rss_tree_mb_for_pid(pid)
+    else:
+        mb = platform_compat.darwin_footprint_tree_mb(pid)
+    return -1 if mb is None else int(mb * 1024)
 
 
 # --- PoolKey ----------------------------------------------------------------
@@ -334,6 +350,12 @@ class PoolKey:
         payload = json.dumps(asdict(self), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
+    def without_build(self) -> "PoolKey":
+        """This key with ``binary_version`` blanked: the same server launched the
+        same way, whichever build of its binary. ``max_backends`` counts these,
+        so a server's older builds take no slot beside its newest one."""
+        return replace(self, binary_version="")
+
     def human_readable(self) -> str:
         """Short log-friendly label. NOT collision-resistant — use
         :meth:`stable_hash` as the actual pool dict key.
@@ -360,6 +382,7 @@ class BackendUnavailable(RuntimeError):
 class PoolAtCapacity(RuntimeError):
     """Raised by :meth:`BackendPool.add` when the pool is full and no idle
     backend can be evicted to make room (every slot is actively attached).
+    A new build of a server already in the pool is never refused for this.
     The connection handler turns this into a ``rejected`` reply of class
     ``capacity`` carrying ``retry_after_secs`` and NO ``fallback`` tag: this is
     a property of the host, not of the target, so authorising the stub's own
@@ -407,42 +430,21 @@ class _DrainingBackend:
     digest: str
 
 
-class ResidentSlot:
-    """One ``max_backends`` slot claimed BEFORE its backend is spawned.
+@dataclass(frozen=True)
+class ServerDrain:
+    """What :meth:`BackendPool.drain_server` did to one server's backends.
 
-    A capacity check that runs only in ``add`` runs AFTER the spawn: under
-    pressure the daemon forks a process it then has to reap, and a stub learns
-    it is refused only after paying for the fork. A slot is taken by
-    :meth:`BackendPool.reserve_resident_slot` while nothing is spawned yet,
-    counts against capacity from that moment, and is CONSUMED by ``add`` when
-    the backend lands (the slot becomes the pool entry). ``release`` gives
-    it back on any failure between the two and is idempotent; releasing a
-    consumed slot is a no-op, since the entry owns the capacity then.
+    ``evicted`` were idle and are already shut down. ``draining`` were in use
+    (or reserved mid-attach) and keep serving their in-flight calls until their
+    refcount reaches zero or the drain deadline passes. ``private`` are
+    connection-private backends of the same server, left alone: each belongs to
+    one session for that session's lifetime and no later acquire can reach it,
+    so it ends with its session rather than on a deadline.
     """
 
-    __slots__ = ("_pool", "digest", "_state")
-
-    def __init__(self, pool: "BackendPool", digest: str) -> None:
-        self._pool = pool
-        self.digest = digest
-        self._state = "pending"
-
-    @property
-    def pending(self) -> bool:
-        return self._state == "pending"
-
-    @property
-    def consumed(self) -> bool:
-        return self._state == "consumed"
-
-    def _consume(self) -> None:
-        self._state = "consumed"
-
-    def release(self) -> None:
-        if self._state != "pending":
-            return
-        self._state = "released"
-        self._pool._release_resident_slot(self)
+    evicted: int
+    draining: int
+    private: int
 
 
 class BackendPool:
@@ -490,12 +492,12 @@ class BackendPool:
         # burst of distinct keys cannot all pass ``add``'s door at once; at most
         # one per digest because the per-key spawn lock serialises spawns.
         self._resident_pending: dict[str, ResidentSlot] = {}
-        # Strong refs to fire-and-forget LRU-eviction shutdown tasks. The
-        # event loop keeps only a weak reference to a bare create_task, so
-        # without this an evicted backend's shutdown task can be GC'd before
+        # Strong refs to fire-and-forget shutdown tasks, each with the backend it
+        # reaps. The event loop keeps only a weak reference to a bare create_task,
+        # so without this an evicted backend's shutdown task can be GC'd before
         # it reaps the subprocess — leaking the process + its pipes, the exact
-        # exhaustion eviction exists to prevent. Discarded via a done-callback.
-        self._shutdown_tasks: set[asyncio.Task[None]] = set()
+        # exhaustion eviction exists to prevent. Dropped via a done-callback.
+        self._shutdown_tasks: dict[asyncio.Task[None], "Backend"] = {}
         # Counters surfaced via :meth:`stats` for tests and operator tooling.
         # Mutations happen under ``_lock`` (or inside the ``get_or_create``
         # spawn-lock for ``spawns``) so they are race-free.
@@ -525,6 +527,15 @@ class BackendPool:
         # cutover landed while it was suspended and refuse to pool its
         # (now stale-credential) backend as active. See ``get_or_create``.
         self._drain_epoch = 0
+        # The same guard scoped to ONE server: ``drain_server`` bumps only the
+        # named server's entry, so a spawn of that server that started before
+        # the recycle (reading its old boot-time input) is refused, while a
+        # spawn of any other server is not made to respawn for nothing. Keyed by
+        # server name; an entry exists only for a server an operator recycled.
+        self._server_drain_epochs: dict[str, int] = {}
+        # Set whenever a backend joins or leaves the sets live_backend_identities
+        # reads (a reaped one once it is down); the backend record writer waits on it.
+        self.live_set_changed = asyncio.Event()
 
     @property
     def max_backends(self) -> int:
@@ -579,8 +590,7 @@ class BackendPool:
                         "server": b.pool_key.server_name,
                         # No agent key. The agent is not a pool dimension, so a
                         # row describes a process one or several agents share and
-                        # there is no single agent to name. Dropped rather than
-                        # replaced by a list: nothing read the old key.
+                        # there is no single agent to name.
                         "pid": b.pid,
                         "stubs": b.refcount,
                         "idle_s": round(max(0.0, now - b.last_used_at), 1),
@@ -625,8 +635,9 @@ class BackendPool:
 
     def live_backend_identities(self) -> list[tuple[int, Optional[str]]]:
         """``(pid, start_id)`` of every pooled, draining and connection-private
-        backend. Each is a session leader (``start_new_session=True``, so
-        ``pid == pgid``), and the heartbeat persists these out-of-band so a
+        backend, and of every one a tracked shutdown (:meth:`spawn_shutdown`) is
+        still taking down. Each is a session leader (``start_new_session=True``, so
+        ``pid == pgid``), and the record writer persists these out-of-band so a
         supervising manager or the next daemon can reap survivors of a gatewayd
         that died without running :meth:`shutdown_all`.
 
@@ -642,6 +653,7 @@ class BackendPool:
         # the reuse index and the capacity budget does not make them any less
         # orphanable by a SIGKILLed gatewayd.
         backends.extend(self._exclusive.values())
+        backends.extend(self._shutdown_tasks.values())
         return [(b.pid, b.start_id) for b in backends if b.pid is not None]
 
     async def add(
@@ -650,7 +662,7 @@ class BackendPool:
         backend: "Backend",
         *,
         reserve: bool = False,
-        spawn_epoch: Optional[int] = None,
+        spawn_epoch: Optional[tuple[int, int]] = None,
         reusable: Optional[Callable[["Backend"], bool]] = None,
     ) -> None:
         """Register a freshly-spawned backend under ``key``.
@@ -663,14 +675,16 @@ class BackendPool:
         evicted via LRU policy (lowest ``last_used_at``) before insertion.
         A backend with active refcount is NOT a valid eviction target —
         :meth:`_pick_lru_idle_locked` returns ``None`` if every entry is
-        in use, and ``add`` then raises :class:`PoolAtCapacity`. The spawn path
+        in use, and ``add`` then raises :class:`PoolAtCapacity` unless a
+        server's other builds fill the pool (:meth:`_make_room_locked`). The spawn path
         in :meth:`get_or_create` translates that into a classed ``capacity``
         rejection the stub must WAIT on -- never an authorisation to run the
         backend unpooled, which would put the launch outside every budget.
 
-        ``spawn_epoch`` is the :attr:`_drain_epoch` value observed by the
-        caller immediately before it started spawning. If a blue-green
-        cutover advanced the epoch while the spawn was in flight, the backend
+        ``spawn_epoch`` is the :meth:`_spawn_epoch` value (the pool-wide
+        :attr:`_drain_epoch` and this server's own recycle epoch) observed by
+        the caller immediately before it started spawning. If a blue-green
+        cutover advanced either while the spawn was in flight, the backend
         was launched with the pre-rotation credential and MUST NOT be pooled
         as active — :class:`_DrainedDuringSpawn` is raised so
         :meth:`get_or_create` discards it and respawns fresh. ``None`` (the
@@ -681,7 +695,7 @@ class BackendPool:
         """
         digest = key.stable_hash()
         async with self._lock:
-            if spawn_epoch is not None and spawn_epoch != self._drain_epoch:
+            if spawn_epoch is not None and spawn_epoch != self._spawn_epoch(key.server_name):
                 raise _DrainedDuringSpawn(
                     f"blue-green cutover during spawn of {key.human_readable()}"
                 )
@@ -698,15 +712,10 @@ class BackendPool:
                 # The capacity check already ran when the slot was reserved,
                 # before the spawn; the slot now becomes the entry.
                 slot._consume()
-            elif len(self._backends) + len(self._resident_pending) >= self._max_backends:
-                evicted = await self._evict_lru_locked()
-                if evicted is None:
-                    self._capacity_rejects += 1
-                    raise PoolAtCapacity(
-                        f"pool at capacity ({self._max_backends}) and no idle "
-                        f"backend to evict for {key.human_readable()}"
-                    )
+            else:
+                await self._make_room_locked(key)
             self._backends[digest] = backend
+            self.live_set_changed.set()
             if reserve:
                 # Reserve UNDER the insert lock so a concurrent add() under
                 # capacity pressure can't LRU-evict this brand-new idle,
@@ -744,6 +753,7 @@ class BackendPool:
             return (
                 backend.is_alive
                 and not backend.quarantined
+                and not backend.unshareable_reason
                 and (reusable is None or reusable(backend))
             )
 
@@ -809,7 +819,8 @@ class BackendPool:
                     # and spawn a duplicate backend.
                     stale = await self.evict(key, keep_spawn_lock=True)
                     if stale is not None:
-                        await stale.shutdown(timeout=2.0)
+                        # Tracked, so the record keeps it until it is down.
+                        await asyncio.shield(self.spawn_shutdown(stale))
 
                 # Circuit breaker: refuse to respawn a server that is
                 # crash-looping, so the gateway stops churning spawns against a
@@ -838,7 +849,7 @@ class BackendPool:
                 # the stub retries against, never an unaccounted per-session exec —
                 # rather than pooling a possibly-stale backend.
                 for _attempt in range(_MAX_SPAWN_DRAIN_RETRIES + 1):
-                    spawn_epoch = self._drain_epoch
+                    spawn_epoch = self._spawn_epoch(key.server_name)
                     backend = await spawn()
                     try:
                         await self.add(
@@ -955,9 +966,14 @@ class BackendPool:
         returned task through ``asyncio.shield`` to preserve its own ordering.
         """
         task = asyncio.create_task(_safe_shutdown(backend))
-        self._shutdown_tasks.add(task)
-        task.add_done_callback(self._shutdown_tasks.discard)
+        self._shutdown_tasks[task] = backend
+        task.add_done_callback(self._shutdown_done)
         return task
+
+    def _shutdown_done(self, task: "asyncio.Task[None]") -> None:
+        # The backend is down: only now may the record drop it.
+        self._shutdown_tasks.pop(task, None)
+        self.live_set_changed.set()
 
     async def acquire_exclusive(
         self,
@@ -984,6 +1000,7 @@ class BackendPool:
             async with self._lock:
                 existing = self._exclusive.pop(stub_uuid, None)
                 self._exclusive[stub_uuid] = backend
+                self.live_set_changed.set()
                 self._spawns += 1
         except BaseException:
             # Between spawn() returning and registration completing the child is
@@ -1015,8 +1032,9 @@ class BackendPool:
         """Claim a ``max_backends`` slot for ``key`` BEFORE spawning into it.
 
         Raises :class:`PoolAtCapacity` when the pool is full of attached or
-        already-claimed entries and no idle one can be LRU-evicted -- with
-        nothing spawned, so the caller has nothing to reap. Idempotent per
+        already-claimed entries and no idle one can be LRU-evicted
+        (:meth:`_make_room_locked`) -- with nothing
+        spawned, so the caller has nothing to reap. Idempotent per
         digest while a claim is pending: the per-key spawn lock means one spawn
         per digest is in flight, and a blue-green retry inside it reuses the
         same slot. A digest that already has a live entry gets a consumed
@@ -1027,20 +1045,49 @@ class BackendPool:
             pending = self._resident_pending.get(digest)
             if pending is not None:
                 return pending
-            slot = ResidentSlot(self, digest)
+            slot = ResidentSlot(self, digest, key.without_build())
             if digest in self._backends:
                 slot._consume()
                 return slot
-            if len(self._backends) + len(self._resident_pending) >= self._max_backends:
-                evicted = await self._evict_lru_locked()
-                if evicted is None:
-                    self._capacity_rejects += 1
-                    raise PoolAtCapacity(
-                        f"pool at capacity ({self._max_backends}) and no idle "
-                        f"backend to evict for {key.human_readable()}"
-                    )
+            await self._make_room_locked(key)
             self._resident_pending[digest] = slot
             return slot
+
+    async def _make_room_locked(self, key: PoolKey) -> None:
+        """Make room for a new entry under ``key`` or raise :class:`PoolAtCapacity`.
+
+        Caller MUST hold ``self._lock``. The cap counts servers, not builds
+        (:meth:`PoolKey.without_build`): an upgrade re-keys a server while old
+        stubs stay attached, and counting every build refused the new one. So a
+        new build of a counted server, or another server while fewer than the
+        cap are counted, is admitted with nothing evicted. Only for a server with
+        no slot at a full count does the LRU evict another server's backends, and
+        only from a server whose entries can all go, since that frees a slot.
+        """
+        while (entries := len(self._backends) + len(self._resident_pending)) >= self._max_backends:
+            counted = {b.pool_key.without_build() for b in self._backends.values()}
+            counted.update(s.key for s in self._resident_pending.values())
+            if key.without_build() in counted or len(counted) < self._max_backends:
+                logger.info(
+                    "pool holds %d entries (cap %d); admitting %s, since a server's "
+                    "other builds take no slot of their own",
+                    entries,
+                    self._max_backends,
+                    key.human_readable(),
+                )
+                return
+            # A slot frees only once every entry of one server has gone, so the
+            # LRU takes from one server whose entries can all go; evicting part
+            # of a server still in use frees nothing.
+            if await self._evict_lru_locked(self._freeable_server_locked().__contains__) is None:
+                break
+        else:
+            return
+        self._capacity_rejects += 1
+        raise PoolAtCapacity(
+            f"pool at capacity ({self._max_backends}) and no idle "
+            f"backend to evict for {key.human_readable()}"
+        )
 
     def _release_resident_slot(self, slot: ResidentSlot) -> None:
         # Synchronous: a dict pop on the single event loop needs no lock, and
@@ -1122,6 +1169,7 @@ class BackendPool:
                 # do not evict the innocent freshly-installed newcomer.
                 return None
             backend = self._backends.pop(digest, None)
+            self.live_set_changed.set()
             if not keep_spawn_lock:
                 self._spawn_locks.pop(digest, None)
             # Do NOT clear _reserved_digests here. Reservations are a balanced
@@ -1160,8 +1208,10 @@ class BackendPool:
         ``keep_alive_servers`` names servers the operator asked to keep for the
         daemon's whole run (``mcp_gateway.keep_alive_servers``): their idle
         backends are skipped too, so a server that holds an OAuth sign-in only in
-        memory signs in once per run. The capacity LRU and the
-        credential drain still reclaim them.
+        memory signs in once per run. Only the build a stub attached to most
+        recently is kept per server (:meth:`PoolKey.without_build`); its other
+        builds, left behind by an upgrade, idle out like any backend. The
+        capacity LRU and the credential drain still reclaim them.
 
         Returns the number of backends evicted. The caller is NOT expected
         to shut down the returned backends (this method does that
@@ -1170,6 +1220,14 @@ class BackendPool:
         """
         cutoff = time.monotonic() - older_than_secs
         async with self._lock:
+            kept: dict[PoolKey, tuple[float, str]] = {}
+            for digest, backend in self._backends.items():
+                if backend.pool_key.server_name in keep_alive_servers:
+                    server = backend.pool_key.without_build()
+                    latest = kept.get(server)
+                    if latest is None or backend.last_attached_at >= latest[0]:
+                        kept[server] = (backend.last_attached_at, digest)
+            kept_digests = {digest for _, digest in kept.values()}
             stale = [
                 (digest, backend)
                 for digest, backend in self._backends.items()
@@ -1177,7 +1235,7 @@ class BackendPool:
                 and digest not in self._reserved_digests
                 and backend.last_used_at < cutoff
                 and (include_pinned or not backend.pinned)
-                and backend.pool_key.server_name not in keep_alive_servers
+                and digest not in kept_digests
             ]
             for digest, _ in stale:
                 del self._backends[digest]
@@ -1189,18 +1247,20 @@ class BackendPool:
                 backend.pool_key.human_readable(),
                 time.monotonic() - backend.last_used_at,
             )
-            try:
-                await backend.shutdown(timeout=2.0)
-            except Exception:  # pragma: no cover — shutdown is defensive
-                logger.exception("shutdown failed during idle eviction")
+        # Tracked reaps, handed out before the first await (as drain_server does).
+        reaps = [self.spawn_shutdown(backend) for _, backend in stale]
+        if reaps:
+            await asyncio.shield(asyncio.gather(*reaps))
         return len(stale)
 
-    async def _evict_lru_locked(self) -> Optional["Backend"]:
-        """Pick and remove the least-recently-used idle backend. Caller
-        MUST hold ``self._lock``. Returns the evicted backend (NOT yet
-        shut down) or ``None`` if no entry is evictable.
+    async def _evict_lru_locked(
+        self, eligible: Callable[[str], bool] = lambda _digest: True
+    ) -> Optional["Backend"]:
+        """Pick and remove the least-recently-used idle backend whose digest
+        ``eligible`` accepts. Caller MUST hold ``self._lock``. Returns the
+        evicted backend (NOT yet shut down) or ``None`` if no entry is evictable.
         """
-        victim = self._pick_lru_idle_locked()
+        victim = self._pick_lru_idle_locked(eligible)
         if victim is None:
             return None
         digest, backend = victim
@@ -1217,34 +1277,53 @@ class BackendPool:
             backend._now() - backend.last_used_at,
         )
         # Shut down outside the lock — but the caller is already inside it.
-        # Schedule on the event loop so we do not block ``add``; the task
-        # is fire-and-forget, errors logged via the backend's own code.
-        task = asyncio.create_task(_safe_shutdown(backend))
-        self._shutdown_tasks.add(task)
-        task.add_done_callback(self._shutdown_tasks.discard)
+        # A tracked task, so ``add`` is not blocked.
+        self.spawn_shutdown(backend)
         return backend
 
-    def _pick_lru_idle_locked(self) -> Optional[tuple[str, "Backend"]]:
-        """Find the idle (refcount=0, unreserved) entry with the smallest
-        ``last_used_at``. Returns ``None`` if every entry is in use or
-        reserved. Caller MUST hold ``self._lock``.
+    def _pick_lru_idle_locked(
+        self, eligible: Callable[[str], bool] = lambda _digest: True
+    ) -> Optional[tuple[str, "Backend"]]:
+        """Find the idle (refcount=0, unreserved) entry whose digest
+        ``eligible`` accepts with the smallest ``last_used_at``. Returns
+        ``None`` if every such entry is in use or reserved. Caller MUST hold
+        ``self._lock``.
         """
         oldest: Optional[tuple[str, "Backend"]] = None
         for digest, backend in self._backends.items():
-            if backend.refcount != 0:
-                continue
-            if digest in self._reserved_digests:
-                continue
-            # A pinned (prewarmed) backend is never the LRU victim under
-            # capacity pressure — it is the warm backend a later attach reuses.
-            # The pinned set is bounded by the prewarm count, so skipping it
-            # cannot deadlock the cap; a dead pinned slot is still recycled by
-            # the heartbeat sweeper.
-            if backend.pinned:
+            if not eligible(digest) or not self._lru_evictable_locked(digest, backend):
                 continue
             if oldest is None or backend.last_used_at < oldest[1].last_used_at:
                 oldest = (digest, backend)
         return oldest
+
+    def _lru_evictable_locked(self, digest: str, backend: "Backend") -> bool:
+        """Whether the capacity LRU may take ``backend``: idle and unreserved.
+
+        A pinned (prewarmed) backend is never the LRU victim under capacity
+        pressure — it is the warm backend a later attach reuses. The pinned set
+        is bounded by the prewarm count, so skipping it cannot deadlock the cap;
+        a dead pinned slot is still recycled by the heartbeat sweeper. Caller
+        MUST hold ``self._lock``.
+        """
+        return backend.refcount == 0 and digest not in self._reserved_digests and not backend.pinned
+
+    def _freeable_server_locked(self) -> set[str]:
+        """Digests of the least recently used server whose every entry the LRU
+        may take and which has no pending slot, or an empty set: evicting those
+        frees one ``max_backends`` slot. Caller MUST hold ``self._lock``."""
+        pending = {slot.key for slot in self._resident_pending.values()}
+        servers: dict[PoolKey, list[tuple[str, "Backend"]]] = {}
+        for digest, backend in self._backends.items():
+            servers.setdefault(backend.pool_key.without_build(), []).append((digest, backend))
+        best: Optional[tuple[float, set[str]]] = None
+        for server, entries in servers.items():
+            if server in pending or not all(self._lru_evictable_locked(d, b) for d, b in entries):
+                continue
+            last_used = max(b.last_used_at for _, b in entries)
+            if best is None or last_used < best[0]:
+                best = (last_used, {d for d, _ in entries})
+        return best[1] if best is not None else set()
 
     async def drain_all_to_bluegreen(
         self,
@@ -1325,6 +1404,72 @@ class BackendPool:
                 )
             )
 
+    def _spawn_epoch(self, server_name: str) -> tuple[int, int]:
+        """The generation a spawn of ``server_name`` is checked against in :meth:`add`.
+
+        The pool-wide credential-rotation epoch and the server's own recycle
+        epoch: a spawn is stale when EITHER moved while it was in flight.
+        """
+        return (self._drain_epoch, self._server_drain_epochs.get(server_name, 0))
+
+    async def drain_server(
+        self,
+        server_name: str,
+        deadline_secs: float = DRAIN_DEADLINE_SECS,
+    ) -> ServerDrain:
+        """Recycle every pooled backend of one server so the next acquire boots fresh.
+
+        For a server whose pool key did not change but whose boot-time input
+        did -- a token it reads from a file at start-up, or an env key the
+        pool-identity hash leaves out -- nothing else replaces the running
+        process short of restarting the whole daemon. Idle backends (refcount 0,
+        not reserved), prewarmed ones included, are shut down now. In-use or
+        reserved ones move to the blue-green draining list with the same
+        deadline the credential-rotation cutover uses, so their in-flight calls
+        finish and :meth:`reap_draining` takes them down. Either way the
+        backend leaves the acquire index at once, so the next session to attach
+        spawns a new process.
+
+        Only this server's recycle epoch is bumped, so a spawn of it already in
+        flight (started on the old input) is refused by :meth:`add` and
+        respawned, while spawns of other servers are untouched.
+        Connection-private backends are counted and left alone (see
+        :class:`ServerDrain`).
+        """
+        deadline = time.monotonic() + deadline_secs
+        idle: list["Backend"] = []
+        moved = 0
+        async with self._lock:
+            self._server_drain_epochs[server_name] = (
+                self._server_drain_epochs.get(server_name, 0) + 1
+            )
+            for digest in [
+                d for d, b in self._backends.items() if b.pool_key.server_name == server_name
+            ]:
+                backend = self._backends.pop(digest)
+                # Same spawn-lock rule as _drain_locked: only an idle
+                # lock is reaped, a held one belongs to an in-flight spawn.
+                lock = self._spawn_locks.get(digest)
+                if lock is not None and _lock_idle(lock):
+                    self._spawn_locks.pop(digest, None)
+                if backend.refcount == 0 and digest not in self._reserved_digests:
+                    idle.append(backend)
+                else:
+                    self._draining.append(
+                        _DrainingBackend(backend=backend, deadline=deadline, digest=digest)
+                    )
+                    moved += 1
+            private = sum(
+                1 for b in self._exclusive.values() if b.pool_key.server_name == server_name
+            )
+        # Hand every idle backend to spawn_shutdown before the first await:
+        # they already left _backends, so if teardown cancels this handler
+        # mid-drain, shutdown_all still finds and joins their reaps.
+        reaps = [self.spawn_shutdown(backend) for backend in idle]
+        if reaps:
+            await asyncio.shield(asyncio.gather(*reaps))
+        return ServerDrain(evicted=len(idle), draining=moved, private=private)
+
     async def reap_draining(self) -> list["Backend"]:
         """Reap draining backends whose refcount hit 0 or whose deadline
         expired.
@@ -1334,7 +1479,6 @@ class BackendPool:
         """
         now = time.monotonic()
         reaped: list["Backend"] = []
-        surviving: list[_DrainingBackend] = []
         async with self._lock:
             for entry in self._draining:
                 expired = now >= entry.deadline
@@ -1346,26 +1490,24 @@ class BackendPool:
                 reserved = entry.digest in self._reserved_digests
                 if expired or (entry.backend.refcount == 0 and not reserved):
                     reaped.append(entry.backend)
-                else:
-                    surviving.append(entry)
-            self._draining = surviving
-        started = 0
-        try:
-            for backend in reaped:
-                if backend.refcount > 0:
-                    # Deadline expired with stubs still attached — broadcast gone
-                    # so stubs can transparently respawn onto a fresh backend.
-                    await backend._broadcast_backend_gone(
-                        "draining deadline expired (credential-rotation cutover)"
-                    )
-                reap = self.spawn_shutdown(backend)
-                started += 1
-                # Track the reap so daemon shutdown can join it if this sweeper is cancelled.
-                await asyncio.shield(reap)
-        finally:
-            # A cancel above must still leave every removed backend with a tracked reap.
-            for backend in reaped[started:]:
-                self.spawn_shutdown(backend)
+        for backend in reaped:
+            if backend.refcount > 0:
+                # Deadline expired with stubs still attached — broadcast gone
+                # so stubs can transparently respawn onto a fresh backend.
+                await backend._broadcast_backend_gone(
+                    "draining deadline expired (credential-rotation cutover)"
+                )
+        async with self._lock:
+            # Only those still draining (shutdown_all may have taken the rest), by
+            # identity: Backend is a dataclass, so ``==`` would compare its fields.
+            chosen = {id(backend) for backend in reaped}
+            reaped = [e.backend for e in self._draining if id(e.backend) in chosen]
+            self._draining = [e for e in self._draining if id(e.backend) not in chosen]
+            # Each leaves _draining with a tracked reap and no await between, so the
+            # record keeps it until it is down and a cancel leaves none untracked.
+            reaps = [self.spawn_shutdown(backend) for backend in reaped]
+        if reaps:
+            await asyncio.shield(asyncio.gather(*reaps))
         return reaped
 
     @property

@@ -7,21 +7,25 @@ directory listing rather than a registry of name-to-executable mappings that a
 per-user hive can redirect. There is no equivalent of Windows'
 ``HKCU\\…\\App Paths``, and nothing here resolves through ``PATH``.
 
-The launcher is ``/usr/bin/open -a <bundle path>``, pinned by absolute path exactly as
+The launcher is ``/usr/bin/open -g -a <bundle path>``, pinned by absolute path exactly as
 ``platform_compat.reveal_in_file_manager`` pins it, and it is handed the PATH this
 module verified rather than a name or anything the caller supplied. The path matters:
 ``open -a`` given a NAME asks LaunchServices to resolve it again from its own database,
 which indexes bundles this module deliberately excludes — so the bundle that was checked
-and the bundle that runs need not be the same one. Two further consequences worth
+and the bundle that runs need not be the same one. Three further consequences worth
 stating:
 
-* ``open -a`` is idempotent by design — a second call activates the running copy
-  instead of starting another — so the "already running" refusal here is about
+* ``open -a`` is idempotent by design: a second call reaches the running copy
+  instead of starting another. So the "already running" refusal here is about
   telling the model something useful, not about preventing a duplicate process.
 * ``-a`` takes an application, never a document. The document form (``open <file>``)
   is deliberately not reachable: it would let this verb hand attacker-chosen input
   to whatever application claims that file type, which is a different capability
   from "open the drawing app".
+* ``-g`` asks LaunchServices not to bring the application forward, so it starts
+  behind the app the user is working in and their keyboard focus stays where it was.
+  It is a request about the launch only: an app can still activate itself once it has
+  started. Nothing here prevents that; the service watches for it and says so.
 
 **The resolved bundle is VERIFIED, not merely found**, which is what the ABC contract
 (:meth:`~kiro_crew.computer_use.backend.ComputerUseBackend.launch_app`) requires of
@@ -44,7 +48,7 @@ themselves cannot be launched by name. The refusal names the reason and tells th
 to open the application themselves, which is recoverable — where a launch verb that runs
 whatever the agent wrote is not.
 
-The no-arguments rule holds on top of both: ``open -a`` opens an application and can
+The no-arguments rule holds on top of both: ``open -g -a`` opens an application and can
 never be handed a document, so this stays "start an installed app" rather than "run one
 against attacker-chosen input".
 """
@@ -139,7 +143,7 @@ _WRITE_PROBE_NAME = ".kirocrew-launch-write-probe"
 #: the same caveat. It is a narrow guard against the one shape the no-arguments rule
 #: cannot bound: a terminal takes its work from a subsequent keystroke, so launching
 #: one and then typing into it with ``computer_type_text`` would reach a shell with
-#: none of the ``BUILTIN_DENIED_RULES`` a ``bash`` tool call passes. Matched on the
+#: none of the denied-command rules a ``bash`` tool call passes. Matched on the
 #: bundle name without its suffix, case-insensitively.
 _REFUSED_BUNDLES: frozenset[str] = frozenset(
     {"terminal", "iterm", "iterm2", "xterm", "alacritty", "kitty", "wezterm", "warp", "hyper"}
@@ -553,7 +557,7 @@ def target_identity(bundle_path: str, display: str) -> LaunchIdentity:
 
 
 def spawn_detached(bundle_path: str) -> None:
-    """``/usr/bin/open -a <bundle_path>`` — no document, no arguments.
+    """``/usr/bin/open -g -a <bundle_path>``: no document, no arguments.
 
     Takes the PATH :func:`resolve_target` verified, never a bundle name. A name would
     ask LaunchServices to resolve it again from its own database, which indexes bundles
@@ -563,6 +567,14 @@ def spawn_detached(bundle_path: str) -> None:
     ``open`` returns as soon as it has asked LaunchServices to start the application,
     so its exit status says nothing about whether a window appeared. That is why the
     caller confirms by polling the window list, exactly as on Windows.
+
+    ``-g`` starts the application without bringing it forward. Without it LaunchServices
+    activates the new app, which moves the user's keyboard focus into it and puts its
+    window over their work, so their next keystrokes go to an app they did not pick.
+    The flag covers the launch request only. An app may still activate itself when it
+    finishes starting, and that is the app's own call. ``-j`` (launch hidden) is never
+    used: the window list reads on-screen windows only, so a hidden app's window is
+    never found, and unhiding it later would bring it forward anyway.
 
     Detached from the gateway's pipes for the same reasons as
     :func:`launch_windows.spawn_detached`: an application that writes to stdout must
@@ -588,7 +600,7 @@ def spawn_detached(bundle_path: str) -> None:
     # here. Upgrade when that window must close: launch by a file reference
     # (LSOpenURLsWithRole on a file-reference URL) held from the check to the spawn.
     subprocess.Popen(  # noqa: S603 - fixed argv; bundle_name came from resolve_target
-        [_OPEN_BIN, "-a", bundle_path],
+        [_OPEN_BIN, "-g", "-a", bundle_path],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

@@ -16,6 +16,9 @@ from kiro_crew.dashboard.chat_utils import chunk_generation
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
 from kiro_crew.dashboard.state import _ChatSlot
 
+#: Contract: the wire keys of the ``to_dict`` projection, in order, that the REST and
+#: WebSocket snapshots send and the dashboard reads. Adding, dropping or moving a
+#: key changes what every client receives, so the record changes with it.
 _TO_DICT_KEYS = (
     "key",
     "title",
@@ -24,12 +27,13 @@ _TO_DICT_KEYS = (
     "crew_mode_agent",
     "effective_agent",
     "model",
-    # The owner's per-turn model-routing choice (the picker's "Auto (Jev)" entry).
+    # The owner's per-turn model-routing choice (the picker's "Auto (decision model)" entry).
     # Present on EVERY slot, so an absent key and "pinned by hand" are not the
     # same reading for a stale client.
     "jev_route",
     "model_withheld",
     "served_model",
+    "engine_promoted_model",
     "reasoning_effort",
     "mode",
     "surface",
@@ -39,6 +43,8 @@ _TO_DICT_KEYS = (
     # "runs locally" from "the field is missing on an older gateway".
     "executor",
     "instance_id",
+    # A cron run's transcript reopened read-only, also on every slot.
+    "cron_run_read_only",
     # The row's identity, resolved server-side. `<instance_id>:<peer_key>` for a
     # remote-bound session, the slot key otherwise. The peer's own slot key is NOT
     # projected; this is what the sidebar needs from it.
@@ -49,12 +55,21 @@ _TO_DICT_KEYS = (
     "welcome_message",
     "running",
     "admission_queued",
+    # The running turn still waits for a background-turn permit.
+    "background_queued",
+    # Epoch seconds the running run started.
+    "run_started_ts",
+    # Epoch seconds the running turn started, for the chat's live clock.
+    "turn_started_ts",
     "wake_starting",
     # Turn identity beside `running`: the slot's monotonic turn counter and the
     # gateway process generation it is comparable within. The dashboard uses the
     # pair to match an idle row to its `chat_done` and history reply.
     "turn",
     "turn_gen",
+    # The running turn's own project, which a mid-reply pick does not move.
+    "turn_project",
+    "turn_project_fallback",
     "compacting",
     "preparing",
     "preparing_text",
@@ -67,10 +82,16 @@ _TO_DICT_KEYS = (
     "pending_approval_info",
     "last_activity_ts",
     "last_agent_ts",
+    "unread_ts",
+    "unread_failed",
     "waiting_for_input",
+    "last_conv_role",
     "needs_input",
+    "needs_full_chat",
     "interrupted",
+    "has_conversation",
     "interrupted_stale",
+    "interrupted_by_sign_in",
     "stop_state",
     "wait_state",
     "created",
@@ -91,6 +112,8 @@ _TO_DICT_KEYS = (
     "trust",
     "trust_scope",
     "trust_reads",
+    "chat_yolo_remaining_secs",
+    "mode_own_pick",
     "trusted_patterns_count",
     "slack_linked",
     "slack_channel",
@@ -99,6 +122,7 @@ _TO_DICT_KEYS = (
     "pinned",
     "mutes_opened",
     "muted",
+    "source_links_off",
     "tags",
     "tags_revision",
     "color_index",
@@ -108,6 +132,9 @@ _TO_DICT_KEYS = (
     "theme_consent_sha",
     "memory_mode",
     "forked_from",
+    "fork_point_mid",
+    "fork_point_ts",
+    "fork_direction",
     "linked_session_key",
     # The transcript's session key, derived by ``slot_history_key``; the
     # reopen-closed-session shortcut resumes by it.
@@ -116,9 +143,11 @@ _TO_DICT_KEYS = (
     "origin",
     "created_by",
     "lineage_minted",
+    "nest_parent",
     "attribution",
     "participants",
     "participants_dropped",
+    "work_aggregate",
 )
 
 

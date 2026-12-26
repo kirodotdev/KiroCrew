@@ -18,13 +18,20 @@ and writes the state's own fields and calls its siblings through ``self``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
+import time
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
+from kiro_crew.dashboard.nest_parent import witnessed_nest_parent
+from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
+from kiro_crew.dashboard.slack_session_list import slack_row_stamper
+from kiro_crew.dashboard.slot_read_state import read_state_of
 from kiro_crew.dashboard.slot_row_memo import ROW_MEMO, RowMemoContext
 from kiro_crew.dashboard.state_parts.slot_directory import _is_genuine_slack_link
 from kiro_crew.messaging.link import (
@@ -145,6 +152,62 @@ def _published_queued_by_slot(subs: "SubagentManager | None") -> dict[str, int]:
             slot = subagent_event_slot(parent)
             by_slot[slot] = by_slot.get(slot, 0) + depth
     return by_slot
+
+
+def _running_by_slot(subs: "SubagentManager | None") -> frozenset[str]:
+    """The slots whose ``subagents_running_routed`` a running child sets.
+
+    Routed as the Subagents panel's frames are: ``subagent_event_slot`` of the
+    child's ``root_session_key``, else its parent. So a cron tab whose stateless or
+    agent-sequence runs (``cron:<job>:<run>``) have children running reads as
+    running, and a nested child (parent ``subagent:<id>``) counts on the chat it
+    descends from. A manager that offers no list (a test double) reads as none;
+    each row still asks ``running_agents_for`` its own key.
+
+    Only what the row SHOWS reads this set. ``subagents_running`` stays the
+    exact-key probe, because the Resume all count and the server's gates
+    (``chat_resume_all.collect_interrupted_idle``, Continue's attached-sub-agents
+    refusal) ask that one, and the button's count must equal the press's total.
+    """
+    running = getattr(subs, "running", None) if subs else None
+    if not isinstance(running, list):
+        return frozenset()
+    # circular import: chat_utils imports this module at load time.
+    from kiro_crew.dashboard.chat_utils import subagent_event_slot
+
+    return frozenset(
+        subagent_event_slot(origin)
+        for agent in running
+        if isinstance(
+            origin := getattr(agent, "root_session_key", "")
+            or getattr(agent, "parent_session_key", ""),
+            str,
+        )
+        and origin
+    )
+
+
+def _subagent_row_fields(
+    s: "_ChatSlot",
+    subs: "SubagentManager | None",
+    running_by_slot: frozenset[str],
+    queued_by_slot: dict[str, int],
+    session_key: str,
+) -> dict[str, Any]:
+    """*s*'s sub-agent fields, the same in the full frame and the sub-agent patch.
+
+    ``subagents_running`` is the exact-key probe the server's gates ask;
+    ``subagents_running_routed`` adds the children :func:`_running_by_slot` routes
+    to the tab; ``subagents_queued`` is the published depth routed the same way.
+    *session_key* is ``effective_session_key(s)``; the caller imports that once per
+    pass, since an import here would cost facade reads on every row.
+    """
+    running = bool(subs and subs.running_agents_for(session_key))
+    return {
+        "subagents_running": running,
+        "subagents_running_routed": running or s.key in running_by_slot,
+        "subagents_queued": queued_by_slot.get(s.key, 0),
+    }
 
 
 def _published_queued_reason_by_slot(subs: "SubagentManager | None") -> dict[str, dict]:
@@ -418,6 +481,7 @@ def _slots_ws_frame(
     slots_partial: bool = False,
     slots_held_keys: object = (),
     slots_hold_channels: bool = False,
+    slots_restoring: "tuple[int, int] | None" = None,
 ) -> str:
     """Serialize the dashboard-user ``slots`` WS frame.
 
@@ -453,6 +517,7 @@ def _slots_ws_frame(
             slots_partial=slots_partial,
             slots_held_keys=slots_held_keys,
             slots_hold_channels=slots_hold_channels,
+            slots_restoring=slots_restoring,
         ),
     }
     # Same offender diagnostic as the coalesced broadcast: the
@@ -479,6 +544,7 @@ def _slots_ws_envelope(
     slots_partial: bool = False,
     slots_held_keys: object = (),
     slots_hold_channels: bool = False,
+    slots_restoring: "tuple[int, int] | None" = None,
 ) -> dict[str, Any]:
     """The fields a ``slots`` WS frame carries beside ``type`` and ``data``, in frame order.
 
@@ -509,6 +575,10 @@ def _slots_ws_envelope(
         frame["slotsHeldKeys"] = slots_held_keys
     if slots_hold_channels:
         frame["slotsHoldChannels"] = True
+    if slots_restoring is not None:
+        # The startup restore is still adding chats: ``[tabs done, tabs to do]``,
+        # where 0 tabs to do means no count.
+        frame["slotsRestoring"] = slots_restoring
     return frame
 
 
@@ -760,12 +830,14 @@ def _build_slot_links(
         if isinstance(candidate, ChannelLink):
             mirror = candidate
     except Exception:
+        # No readable mirror link: the slot is shown without one.
         pass
     try:
         raw_ts, raw_channel = self.sessions.get_slack_link(session_key)
         persisted_ts = raw_ts if isinstance(raw_ts, str) else None
         persisted_channel = raw_channel if isinstance(raw_channel, str) else None
     except Exception:
+        # No readable Slack link: the in-memory values below are used.
         pass
 
     # Prefer persisted values, but retain explicit in-memory Slack links in
@@ -967,12 +1039,22 @@ def serialize_slot(
             "pin_rev": self._pinned_order_rev,
             "manual_rank": manual.rank(slot.key),
             "manual_rev": manual.rev,
+            "last_read_ts": read_state_of(self).row_read_ts(slot.key),
+            "read_epoch": read_state_of(self).row_read_epoch(),
             "links": links,
             "slack_linked": slack_linked,
             "slack_channel": slack_channel,
             "slack_thread_ts": slack_thread_ts,
         }
     )
+    # Present only while a "continue when the usage limit resets" wait is armed on
+    # this chat, so every other slot's frame is unchanged. Imported here: the module
+    # imports chat_utils, which imports this package.
+    from kiro_crew.dashboard.limit_continue import armed_resume_iso
+
+    resume_at = armed_resume_iso(slot)
+    if resume_at:
+        payload["limit_continue_at"] = resume_at
     # The thread a Slack-born session lives in. Not a mirror: `slack_linked`
     # stays False for it. See _slot_link_projection. Only a Slack-born slot
     # carries it, so every other slot's frame is unchanged by it.
@@ -1027,15 +1109,91 @@ def serialize_slots(
 ) -> list:
     """Serialize slots, optionally including owner-only provider status.
 
-    ``subagents_running`` and ``subagents_queued`` remain available to every
-    authenticated caller.
+    ``subagents_running``, ``subagents_running_routed`` and ``subagents_queued``
+    remain available to every authenticated caller.
     Credential-backed ``ci`` and ``state`` fields are omitted unless an
     authenticated owner boundary explicitly opts in — EXCEPT a link whose
     repository is known public, which any authenticated dashboard user
     (``dashboard_user=True``) may see because that lifecycle is already
     world-visible. Private/unknown repos and app tokens stay owner-only.
     """
-    out = []
+    out: list[dict] = []
+    saved_creators: dict[str, str] = {}
+    for _ in _build_rows(
+        self,
+        list(self._slots.values()),
+        out,
+        saved_creators,
+        include_check_status=include_check_status,
+        dashboard_user=dashboard_user,
+    ):
+        pass
+    return _finish_rows(
+        self,
+        out,
+        saved_creators,
+        include_check_status=include_check_status,
+        dashboard_user=dashboard_user,
+    )
+
+
+#: How long a yielding pass builds rows before it lets the loop run.
+SLOT_PASS_SLICE_S = 0.02
+
+
+async def serialize_slots_yielding(
+    self: DashboardState, *, include_check_status: bool = False, dashboard_user: bool = False
+) -> list:
+    """:meth:`serialize_slots` that lets the event loop run between rows.
+
+    A request handler that needs the whole stamped list (the Crew Mode routes)
+    awaits this instead of the synchronous pass: with a few hundred open sessions
+    one pass can outlast the loop-stall budget, more so when the transcripts it
+    reads have been paged out. The rows are built in slices of at most
+    :data:`SLOT_PASS_SLICE_S`; between slices the loop answers other requests and
+    the liveness probe. A slot closed before its row is built is left out; one
+    closed after keeps its row, as it would in a list taken just before it closed.
+    One opened during the pass waits for the next pass. The lineage stamp, which
+    reads every row, runs once after the last slice. A caller that acts on a slot
+    re-checks it is still registered after this await.
+    """
+    out: list[dict] = []
+    saved_creators: dict[str, str] = {}
+    slice_started = time.monotonic()
+    for _ in _build_rows(
+        self,
+        list(self._slots.values()),
+        out,
+        saved_creators,
+        include_check_status=include_check_status,
+        dashboard_user=dashboard_user,
+    ):
+        if time.monotonic() - slice_started >= SLOT_PASS_SLICE_S:
+            await asyncio.sleep(0)
+            slice_started = time.monotonic()
+    return _finish_rows(
+        self,
+        out,
+        saved_creators,
+        include_check_status=include_check_status,
+        dashboard_user=dashboard_user,
+    )
+
+
+def _build_rows(
+    self: DashboardState,
+    slots: list,
+    out: list[dict],
+    saved_creators: dict[str, str],
+    *,
+    include_check_status: bool,
+    dashboard_user: bool,
+) -> Iterator[None]:
+    """Append each live slot's row to *out*, yielding after each one.
+
+    The driver decides whether a yield lets the loop run. A slot not
+    registered when its turn comes (closed while the driver yielded) is skipped.
+    """
     subs = getattr(self, "subagents", None)
     # A slot that is registered but still under construction is not yet a
     # session: its transcript is mid-hydration and, for an import, its Layer B
@@ -1052,16 +1210,20 @@ def serialize_slots(
     from kiro_crew.dashboard.chat_utils import effective_session_key
 
     under_construction = getattr(self, "_slots_under_construction", None) or ()
+    # A ready worker is open but is no worker yet: it is listed once a dispatch takes it.
+    ready = unlisted_ready_workers(self)
     queued_by_slot = _published_queued_by_slot(subs)
     queued_reason_by_slot = _published_queued_reason_by_slot(subs)
-    saved_creators: dict[str, str] = {}
+    running_by_slot = _running_by_slot(subs)
+    # ``slack.show_in_session_list`` off: Slack-born rows carry the list filter's stamp.
+    stamp_slack = slack_row_stamper()
     # Per-slot row memos for this pass; their global key parts are read here,
     # once, BEFORE any row is built (see ``slot_row_memo``).
     memo_ctx = _row_memo_context(self)
     memo_token = ROW_MEMO.set(memo_ctx)
     try:
-        for s in self._slots.values():
-            if s.key in under_construction:
+        for s in slots:
+            if s.key in under_construction or s.key in ready or self._slots.get(s.key) is not s:
                 continue
             saved_creators[s.key] = getattr(s, "_saved_created_by", "") or ""
             self._drop_orphaned_mcp_report(s)
@@ -1070,17 +1232,32 @@ def serialize_slots(
                 include_check_status=include_check_status,
                 dashboard_user=dashboard_user,
             )
-            d["subagents_running"] = bool(
-                subs and subs.running_agents_for(effective_session_key(s))
+            d.update(
+                _subagent_row_fields(
+                    s, subs, running_by_slot, queued_by_slot, effective_session_key(s)
+                )
             )
-            d["subagents_queued"] = queued_by_slot.get(s.key, 0)
             if d["subagents_queued"] and s.key in queued_reason_by_slot:
                 d["subagents_queued_reason"] = queued_reason_by_slot[s.key]
+            if stamp_slack is not None:
+                stamp_slack(s, d)
             out.append(d)
+            yield
     finally:
         ROW_MEMO.reset(memo_token)
     if memo_ctx is not None and logger.isEnabledFor(logging.DEBUG):
         logger.debug("slot row memo pass: %s", dict(sorted(memo_ctx.counts.items())))
+
+
+def _finish_rows(
+    self: DashboardState,
+    out: list[dict],
+    saved_creators: dict[str, str],
+    *,
+    include_check_status: bool,
+    dashboard_user: bool,
+) -> list:
+    """The whole-list steps after every row is built: parents, stamps, badges."""
     # The slot-key/session-key correspondence the lineage join needs, read the same
     # way ``/api/sessions/memory`` reads it for the Sessions table. Handed over
     # UNCALLED: resolving it is pure dict work over the live registry, but it belongs
@@ -1479,22 +1656,25 @@ def _emit_member_slot_transitions(self: DashboardState) -> None:
 def _lineage_rows(self: DashboardState) -> list[dict[str, Any]]:
     """One row per live slot carrying exactly what the lineage join reads.
 
-    The key, plus the two mint-witness fields ``serialize_slot`` writes for the
-    full frame. A child dispatched and not yet run has no node in the fold, and
-    the join nests it from ``created_by`` only when ``lineage_minted`` vouches for
-    it, so a row with the key alone would answer ``parent: None`` for that child
-    and a patch would detach a session the full frame nests.
+    The key, plus the mint-witness fields ``serialize_slot`` writes for the full
+    frame. A child dispatched and not yet run has no node in the fold, and the
+    join nests it from ``created_by`` only when ``lineage_minted`` vouches for it,
+    and a tab the owner nested from its witnessed ``nest_parent``, so a row with
+    the key alone would answer ``parent: None`` for either and a patch would
+    detach a session the full frame nests.
     """
     under_construction = getattr(self, "_slots_under_construction", None) or ()
+    ready = unlisted_ready_workers(self)
     rows: list[dict[str, Any]] = []
     for k, slot in list(self._slots.items()):
-        if k in under_construction:
+        if k in under_construction or k in ready:
             continue
         rows.append(
             {
                 "key": k,
                 "created_by": getattr(slot, "_created_by", ""),
                 "lineage_minted": bool(getattr(slot, "_lineage_minted", False)),
+                "nest_parent": witnessed_nest_parent(slot),
             }
         )
     return rows

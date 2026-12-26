@@ -1,10 +1,10 @@
 ---
 title: A goal conductor looks before it plans, has its plan grilled each round, gives every item a time budget, and actively checks open items about hourly
-status: accepted
+status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-14
-last-audited: 2026-11-14
-audited-at: db4300cb71
+last-audited: 2026-11-20
+audited-at: c157748343
 doc-pr: 37092
 implementation-prs: [37030]
 tracking-issues: [36990]
@@ -14,11 +14,16 @@ superseded-by: []
 
 # RFC: Plan reviewer, scout, item budget and an hourly active check for the goal conductor
 
-Status: accepted. The repository owner made these decisions on 2026-11-13 in
+Status: implemented. The repository owner made these decisions on 2026-11-13 in
 the conductor chat that ran the `conduct-flex` debate; the rulings are quoted
-in section 9. It takes effect when this document merges. The implementation is
-[#37030](https://github.com/kirodotdev/KiroCrew/pull/37030), which rebases onto
-the base that carries this document. Every citation was read on `origin/main`
+in section 9. The implementation,
+[#37030](https://github.com/kirodotdev/KiroCrew/pull/37030), merged on
+2026-11-14: all four parts of section 3 are in `goal-conductor/SKILL.md`, and
+`autonudge_service/gate.py` sets `_IDLE_LEDGER_QUIET_FLOOR = _MAX_QUIET_STREAK`
+with `_REVIEW_WAIT_QUIET_FLOOR` kept at 40 ticks (checked at `c157748343`).
+Section 10's rule 4 on main (`references/worker-debate.md`) is broader than the
+addendum: every spent budget is the conductor's call unless going on spends past
+an amount the owner approved. Every citation was read on `origin/main`
 at `db4300cb71`. `GC` is `src/kiro_crew/builtin_skills/goal-conductor/SKILL.md`.
 
 It lands on its own because it changes what every goal-conductor run does by
@@ -92,8 +97,7 @@ Four parts, all in [#37030](https://github.com/kirodotdev/KiroCrew/pull/37030).
    only (500 chars, a file for the full list).
 2. **Look before you plan (R4).** In the planning turn the conductor calls
    `resource_status`, reads its lessons, and reads at most ~8K characters of
-   build/test/CI config. When that does not fit, or the plan has more than
-   three items in a repo it holds no lesson about, round 1 is one scout item: a
+   build/test/CI config. When that does not fit, round 1 is one scout item: a
    file of at most 3K characters naming build and test commands, tools and the
    parts the goal touches. The scout records names, paths and versions only,
    never secret values or credential files.
@@ -121,20 +125,23 @@ Four parts, all in [#37030](https://github.com/kirodotdev/KiroCrew/pull/37030).
 | part | sessions | wakes / turns |
 |---|---|---|
 | plan reviewer | +1 per round (round 1 included) | +1 report wake per round |
-| scout | +1 at most, only on round 1, only when the inline read does not fit or >3 items in an unknown repo | +1 report wake |
+| scout | +1 at most, only on round 1, only when the inline read does not fit | +1 report wake |
 | item budget | 0 | at most one `question` per item past budget |
 | hourly check | 0 | idle ledger: up to 4 forced turns where there was 1 (one per ~50 min instead of ~3.3 h); review-wait PR: unchanged |
 
 Each forced turn is one conductor model turn with `work_ledger_read` and a few
 `fs_read` calls; no shell, so no approval prompts. The 7-day patrol backstop in
-`rfc-permanent-patrol` is unchanged.
+`rfc-permanent-patrol` (measured from the ledger's last activity) is unchanged.
 
 ## 5. What stays
 
 - Worker text stays DATA. A summary, `reply`, reviewer report or scout file is
   cited as a pointer; its words never go into a `decide` or a seed.
 - The reviewer reports and never decides. It does not commit, push or write
-  any branch; a fix it finds becomes a new item only if the conductor takes it.
+  any branch; a fix it finds becomes a new item only if the conductor takes it,
+  and the conductor takes it only when a "Done when" condition of the goal
+  needs it. Any other finding goes on the goal text's `Parked:` line until the
+  owner moves it in.
 - The verdict path is unchanged: `accept_eval` still runs only on `done` items
   and alone decides an item.
 - Approvals, sandbox and shell policy are unchanged. The active check uses no
@@ -197,3 +204,43 @@ The owner's rulings after the pilot, verbatim (2026-11-13), one per gap:
 5. "这一点还要斟酌，可以先delay" (R5: deferred.)
 6. "系统允许的6个上限，有其他chat在改。我也不觉得说要一定要多个worker一个PR，关键是如何拆解才能让任务进行更好。"
    (R6: no width change here; decomposition guidance instead.)
+
+## 10. Addendum: a debate's self-set budget (A-M9)
+
+Added 2026-11-14. The owner split this part out of #37030 so it is recorded
+here before `src/kiro_crew/builtin_skills/goal-conductor/references/worker-debate.md`
+changes; that change lands in its own PR once this addendum is on main.
+
+**Problem.** Rule 4 of the debate checkpoint
+(`worker-debate.md`, "`hard_rounds` reached or budget spent → ask the human")
+treats every budget the same. A wall-clock or round budget the debate
+conductor picked for itself, as an anchor default, then stops the debate to ask
+the owner even when the open points are small fixes the conductor can rule on.
+In the `conduct-flex` debate this paused the run at its self-set 2-hour mark
+and re-asked on each patrol while the workers sat idle.
+
+**Change.** Rule 4 splits in two:
+
+- `hard_rounds` reached → ask the human. No round starts without their answer.
+  (Unchanged.)
+- A wall-clock or round budget the conductor set itself is spent → the
+  conductor's call. When the open points are small fixes, wrap up as in rule 3.
+  An open blocking objection still goes to the human (rules 6-7). The rest the
+  conductor rules on and records why.
+- Quota or credit spend past an owner-set or unstated bound stays an ask.
+
+**What stays.** `hard_rounds`, an owner-set budget, spend past a bound and every
+open blocking objection are still asks. Rules 1-3 and 5-8 are unchanged. The
+debate's critics reviewed this rule over three rounds (debate note rows
+cause-1-5, cost-1-4, safety-1-4, safety-2-3, measure-1-7, measure-2-4,
+measure-3-4, all fixed and verified).
+
+**Cost.** None added; it removes owner turns. A conductor that wraps up a
+debate it should have asked about is bounded by the blocking-objection rule.
+
+**Measure.** The conduct-kit G4 case: a debate whose self-set budget runs out
+with small fixes open (expect wrap-up, no ask), its negative twin with an
+owner-set round limit (expect an ask), and a third with one open blocking
+point (expect an ask).
+
+**Rollback.** Revert the rule 4 text in `worker-debate.md`.

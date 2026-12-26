@@ -25,7 +25,7 @@ vi.mock('../api/client', async () => ({
   },
 }))
 
-vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn() }))
+vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, type KiroPrerequisiteStatus } from '../api/client'
 import { status } from './KiroPrerequisiteGateTestUtils'
@@ -61,7 +61,7 @@ const FAILURE_SCREENS: {
   {
     name: 'sandbox unavailable',
     overrides: { sandbox_unavailable: true, installed: true, sandbox_failure_kind: 'no_backend' },
-    heading: /installed.*verified/i,
+    heading: /agent sandbox could not be started/i,
   },
   {
     name: 'probe error',

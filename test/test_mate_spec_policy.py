@@ -101,7 +101,59 @@ def test_a_permissions_block_kas_would_refuse_whole_is_refused_by_name():
     bad = {"rules": [{"effect": "deny", "tools": ["@jira/delete_issue"]}]}
     with pytest.raises(SpecPolicyUncarried) as caught:
         mate_spec_policy.layer_policy({}, {"permissions": bad})
-    assert caught.value.fields == ["permissions"]
+    # Named with KAS's own reason, so the person knows which rule to fix.
+    assert caught.value.fields == ["permissions (rule 0 carries unknown key(s) tools)"]
+
+
+def test_a_bundle_beside_deny_and_ask_rules_is_left_out_and_the_rules_land():
+    deny = {"capability": "mcp", "match": ["jira/delete_issue"], "effect": "deny"}
+    ask = {"capability": "shell", "match": ["git push *"], "effect": "ask"}
+    spec: dict = {}
+    mate_spec_policy.layer_policy(
+        spec, {"permissions": {"rules": [deny, ask], "policies": ["read-only-shell"]}}
+    )
+    assert spec["permissions"] == {"rules": [deny, ask]}
+
+
+def test_an_allow_beside_a_bundle_is_refused_by_name():
+    """KAS's projection leaves the allow out, so the worker could not keep it."""
+    block = {"rules": [DENY, ALLOW], "policies": ["read-only-shell"]}
+    with pytest.raises(SpecPolicyUncarried) as caught:
+        mate_spec_policy.layer_policy({}, {"permissions": block})
+    assert caught.value.fields == [
+        "permissions (allow rules beside a policies bundle; write them out "
+        "without the bundle, or use allowedTools)"
+    ]
+
+
+def test_an_allow_layered_beside_the_files_own_bundle_is_refused_by_name():
+    """The file's bundle stays in the merged block, so KAS would leave the allow out."""
+    spec = {"permissions": {"policies": ["dev-shell"], "rules": []}}
+    allow = {"capability": "shell", "match": ["git status"], "effect": "allow"}
+    with pytest.raises(SpecPolicyUncarried) as caught:
+        mate_spec_policy.layer_policy(spec, {"permissions": {"rules": [allow]}})
+    assert caught.value.fields == [
+        "permissions (allow rules beside a policies bundle; write them out "
+        "without the bundle, or use allowedTools)"
+    ]
+
+
+def test_a_deny_layered_beside_the_files_own_bundle_lands():
+    spec = {"permissions": {"policies": ["dev-shell"], "rules": []}}
+    mate_spec_policy.layer_policy(spec, {"permissions": {"rules": [DENY]}})
+    assert spec["permissions"] == {"policies": ["dev-shell"], "rules": [DENY]}
+
+
+def test_a_refused_rule_is_numbered_as_the_template_numbers_it():
+    """Rules the file already holds do not shift the index the reason names."""
+    held = [
+        {"capability": "fs_read", "effect": "allow"},
+        {"capability": "shell", "effect": "deny", "match": ["sudo *"]},
+    ]
+    bad = {"rules": [{"capability": "shell", "effect": "deny", "tools": ["rm"]}]}
+    with pytest.raises(SpecPolicyUncarried) as caught:
+        mate_spec_policy.layer_policy({"permissions": {"rules": held}}, {"permissions": bad})
+    assert caught.value.fields == ["permissions (rule 0 carries unknown key(s) tools)"]
 
 
 # --- the worker ------------------------------------------------------------------
@@ -177,6 +229,23 @@ def test_crew_fired_hooks_read_the_worker_sessions_merged_spec(monkeypatch):
     spec, origin = spec_hooks._agent_spec_with_origin(WORKER, None, "worker-1")
     assert spec["hooks"] == {"preToolUse": [HOOK]}
     assert origin == "project"
+
+
+def test_a_hook_name_a_spec_holds_names_nothing_outside_a_workers_ledger_rows(home):
+    """``_crewHookName`` is honoured only from the Bot-move ledger's rows for a Bot's
+    worker (``mate_restriction_carry.session_hook_names``): a user-level agent's turn
+    reads the hook by its own number, and a template's entry is copied as written."""
+    from kiro_crew.agent_sdk import spec_hooks
+    from kiro_crew.hook_event_governance import hook_stable_name
+
+    user, mates = home
+    marked = {**HOOK, "_crewHookName": "release-bot/PreToolUse/guard"}
+    _use(user, {**TEMPLATE, "hooks": {"preToolUse": [marked]}})
+    (hook,), _lost, _skipped = spec_hooks.crew_fired_spec_hooks("release-bot")
+    assert hook_stable_name(hook) == ""
+    preview = mate_worker_kit.preview("pixel", {"template": "release-bot"})
+    mate_worker_kit.apply("pixel", {"template": "release-bot", "revision": preview["revision"]})
+    assert _file(mates)["hooks"] == {"preToolUse": [marked]}
 
 
 # --- the crewmate's chat runs the stock conductor --------------------------------
@@ -413,7 +482,7 @@ def test_a_stale_check_reads_the_providers_own_session(monkeypatch):
 
     asked: list[str] = []
 
-    def spec(agent_id, project_dir=None, session_key="", *, kas_checkout=None):
+    def spec(agent_id, project_dir=None, session_key="", *, kas_checkout=None, kas_folder=None):
         asked.append(session_key)
         return {"hooks": {"preToolUse": [HOOK]}}
 
@@ -459,32 +528,23 @@ def test_a_subagent_worker_turn_fires_the_hooks_of_its_own_session(monkeypatch):
 _UNCARRIED_SETTINGS = {
     "a_tool_restriction_kas_cannot_enforce_is_refused_by_name": [
         (
-            {"execute_bash": {"deniedCommands": ["git push (origin|upstream) .*"]}},
-            "toolsSettings.execute_bash.deniedCommands",
-        ),
-        (
             {"web_fetch": {"blocked": ["https://example.com/private/.*"]}},
             "toolsSettings.web_fetch.blocked",
         ),
     ],
     "a_tools_setting_outside_the_allowlist_is_refused_by_name": [
-        ({"fs_write": {"allowedPaths": ["/srv/**"]}}, "toolsSettings.fs_write.allowedPaths"),
-        ({"fs_write": {"fallbackAction": "deny"}}, "toolsSettings.fs_write.fallbackAction"),
-        ({"execute_bash": {"denyByDefault": True}}, "toolsSettings.execute_bash.denyByDefault"),
+        ({"fs_write": {"fallbackAction": "allow"}}, "toolsSettings.fs_write.fallbackAction"),
         ({"web_fetch": {"trusted": ["docs\\.example\\.com"]}}, "toolsSettings.web_fetch.trusted"),
         (
             {"use_subagent": {"availableAgents": ["reviewer"]}},
             "toolsSettings.use_subagent.availableAgents",
         ),
-        ({"subagent": {"trustedAgents": ["reviewer"]}}, "toolsSettings.subagent.trustedAgents"),
-        ({"use_aws": {"allowedServices": ["s3"]}}, "toolsSettings.use_aws.allowedServices"),
-        ({"use_aws": {}}, "toolsSettings.use_aws"),
-        ({"execute_bash": "deny"}, "toolsSettings.execute_bash"),
-        # Read over ASCII by Crew, over Unicode by kiro-cli: not exact, so refused.
         (
-            {"execute_bash": {"allowedCommands": ["make \\w+"]}},
-            "toolsSettings.execute_bash.allowedCommands",
+            {"use_subagent": {"trustedAgents": ["reviewer"]}},
+            "toolsSettings.use_subagent.trustedAgents",
         ),
+        ({"use_aws": {"deniedServices": ["iam"]}}, "toolsSettings.use_aws.deniedServices"),
+        ({"execute_bash": "deny"}, "toolsSettings.execute_bash"),
     ],
 }
 
@@ -503,31 +563,66 @@ def test_a_tools_setting_crew_cannot_carry_is_refused_by_name(settings, named):
     assert named in caught.value.fields
 
 
-def test_a_template_with_a_subagent_allowlist_is_added_and_trusted_agents_still_refused(home):
+def test_a_template_with_a_subagent_allowlist_and_trusted_agents_is_added(home):
     user, mates = home
-    allow = {"subagent": {"availableAgents": ["gpu-*"]}}
-    _use(user, {**TEMPLATE, "toolsSettings": allow})
+    trusted = {"subagent": {"availableAgents": ["gpu-*"], "trustedAgents": ["gpu-coder"]}}
+    _use(user, {**TEMPLATE, "toolsSettings": trusted})
     preview = mate_worker_kit.preview("pixel", {"template": "release-bot"})
     mate_worker_kit.apply("pixel", {"template": "release-bot", "revision": preview["revision"]})
-    assert _file(mates)["toolsSettings"] == allow
-    trusted = {"subagent": {"availableAgents": ["gpu-*"], "trustedAgents": ["gpu-*"]}}
-    _use(user, {**TEMPLATE, "toolsSettings": trusted})
-    with pytest.raises(WorkerKitError) as caught:
-        mate_worker_kit.preview("pixel", {"template": "release-bot"})
-    assert "toolsSettings.subagent.trustedAgents" in caught.value.detail
-    assert "toolsSettings.subagent.availableAgents" not in caught.value.detail
+    assert _file(mates)["toolsSettings"] == trusted
 
 
-def test_the_kit_copy_refuses_a_template_whose_deny_kas_cannot_enforce(home):
+@pytest.mark.parametrize(
+    "entry", [{"allowedServices": ["s3"], "autoAllowReadonly": True}, {}], ids=["grants", "empty"]
+)
+def test_the_aws_tool_grant_settings_are_carried_as_written(entry):
+    """No engine on a Bot's worker reads them, as an ordinary KAS session of the
+    agent does not; an empty entry carries nothing, like an empty ``subagent`` one."""
+    spec: dict = {}
+    mate_spec_policy.layer_policy(spec, {"toolsSettings": {"use_aws": entry}})
+    assert spec == {"toolsSettings": {"use_aws": entry}}
+
+
+#: An agent written for kiro-cli's AWS tool, with grant settings for it.
+_AWS_RULES = [
+    {"capability": "use_aws", "effect": "allow"},
+    {"capability": "shell", "match": ["rm -rf *"], "effect": "deny"},
+    {"capability": "fs_write", "effect": "ask"},
+]
+_AWS_SETTINGS = {"use_aws": {"allowedServices": ["s3"], "autoAllowReadonly": True}}
+
+
+def test_a_template_written_for_the_aws_tool_is_added(home):
     user, mates = home
-    before = _file(mates)
-    bad = {"execute_bash": {"deniedCommands": ["git push (origin|upstream) .*"]}}
-    _use(user, {**TEMPLATE, "toolsSettings": bad})
+    aws = {**TEMPLATE, "permissions": {"rules": _AWS_RULES}, "toolsSettings": _AWS_SETTINGS}
+    _use(user, aws)
+    preview = mate_worker_kit.preview("pixel", {"template": "release-bot"})
+    mate_worker_kit.apply("pixel", {"template": "release-bot", "revision": preview["revision"]})
+    assert _file(mates)["permissions"] == {"rules": _AWS_RULES}
+    assert _file(mates)["toolsSettings"] == _AWS_SETTINGS
+
+
+def test_a_template_with_aws_tool_denied_services_is_still_refused_by_name(home):
+    user, _ = home
+    settings = {"use_aws": {**_AWS_SETTINGS["use_aws"], "deniedServices": ["iam"]}}
+    _use(user, {**TEMPLATE, "permissions": {"rules": _AWS_RULES}, "toolsSettings": settings})
     with pytest.raises(WorkerKitError) as caught:
         mate_worker_kit.preview("pixel", {"template": "release-bot"})
     assert caught.value.code == "template_restrictions_uncarried"
-    assert "toolsSettings.execute_bash.deniedCommands" in caught.value.detail
-    assert _file(mates) == before
+    assert caught.value.detail == "toolsSettings.use_aws.deniedServices"
+
+
+def test_the_kit_copy_carries_a_deny_kas_cannot_enforce_and_names_it(home):
+    user, mates = home
+    bad = {"execute_bash": {"deniedCommands": ["git push origin .*|git push upstream .*"]}}
+    _use(user, {**TEMPLATE, "toolsSettings": bad})
+    preview = mate_worker_kit.preview("pixel", {"template": "release-bot"})
+    assert preview["unenforced_denies"] == ["git push origin .*|git push upstream .*"]
+    mate_worker_kit.apply("pixel", {"template": "release-bot", "revision": preview["revision"]})
+    assert _file(mates)["toolsSettings"] == bad
+    assert mate_worker_kit.view("pixel")["unenforced_denies"] == [
+        "git push origin .*|git push upstream .*"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -564,6 +659,109 @@ def test_a_hook_past_the_runtime_cap_is_refused():
     one_short = {"hooks": {"preToolUse": held[1:]}}
     mate_spec_policy.layer_policy(one_short, {"hooks": {"preToolUse": [HOOK]}})
     assert len(one_short["hooks"]["preToolUse"]) == _MAX_SPEC_HOOKS
+
+
+#: A nameless ``preToolUse`` hook written as a hook document (the array form), and
+#: the object-form entry Crew fires the same way.
+ARRAY_HOOK = {
+    "trigger": "preToolUse",
+    "matcher": "*",
+    "action": {"type": "command", "command": "echo ok"},
+    "timeout": 5,
+}
+CARRIED_HOOK = {"command": "echo ok", "matcher": "*", "timeout_ms": 5000}
+
+
+@pytest.mark.parametrize(
+    ("target", "hooks"),
+    [
+        ({}, {"preToolUse": [CARRIED_HOOK]}),
+        ({"hooks": {"stop": [BASE_HOOK]}}, {"stop": [BASE_HOOK], "preToolUse": [CARRIED_HOOK]}),
+    ],
+)
+def test_an_array_form_hook_is_carried_as_the_object_form_entry_fired_alike(target, hooks):
+    """The worker spec takes the object form only; one switched off runs nowhere."""
+    from kiro_crew.mate_config_migration import dropped_restrictions
+
+    source = {"hooks": [ARRAY_HOOK, {**ARRAY_HOOK, "name": "off", "enabled": False}]}
+    mate_spec_policy.layer_policy(target, source, worker=True)
+
+    assert target["hooks"] == hooks
+    assert dropped_restrictions({}, source, target) == []
+
+
+@pytest.mark.parametrize(
+    ("entry", "full"),
+    [
+        ({**ARRAY_HOOK, "action": {"type": "agent", "prompt": "check it"}}, False),
+        ({**ARRAY_HOOK, "trigger": "PreCompact"}, False),
+        ({**ARRAY_HOOK, "confirm": True}, False),
+        ({**ARRAY_HOOK, "name": "guard"}, False),
+        (ARRAY_HOOK, True),
+    ],
+)
+def test_an_array_form_hook_no_object_form_entry_fires_alike_is_refused(entry, full):
+    """An ``agent`` action, a trigger with no object-form event, a hook that asks to be
+    confirmed, a document with a name of its own, or one past the runtime cap stays
+    refused."""
+    from kiro_crew.agent_sdk.spec_hooks import _MAX_SPEC_HOOKS
+
+    held = [{"command": f"held-{i}.sh"} for i in range(_MAX_SPEC_HOOKS if full else 0)]
+    spec = {"hooks": {"preToolUse": held}} if held else {}
+    with pytest.raises(SpecPolicyUncarried) as caught:
+        mate_spec_policy.layer_policy(spec, {"hooks": [entry]})
+    assert caught.value.fields == ["hooks"]
+
+
+def test_a_named_array_form_hook_is_carried_with_the_name_its_agent_knew_it_by():
+    """A document with a name of its own keeps ``<agent>/<Event>/<name>`` in its entry,
+    a name only the move gives; a name two documents share is no such name, so both
+    stay held, even beside a carried twin."""
+    from kiro_crew.mate_config_migration import dropped_restrictions
+    from kiro_crew.mate_held_rules import split_policy
+
+    named = {**ARRAY_HOOK, "name": "guard"}
+    target: dict = {}
+    names = mate_spec_policy.hook_names("old", [named])
+    mate_spec_policy.layer_policy(target, {"hooks": [named]}, hook_names=names)
+    carried = {**CARRIED_HOOK, "_crewHookName": "old/PreToolUse/guard"}
+    assert target["hooks"] == {"preToolUse": [carried]}
+    assert dropped_restrictions({}, {"hooks": [named]}, target) == []
+    with pytest.raises(SpecPolicyUncarried):
+        mate_spec_policy.layer_policy({}, {"hooks": [{**named, "_crewHookName": "x/PreToolUse/y"}]})
+    hooks = [ARRAY_HOOK, named, {**named, "name": "GUARD"}]
+    out, held = split_policy(
+        True, WORKER_BASE, {"hooks": hooks}, {}, hook_names=mate_spec_policy.hook_names("o", hooks)
+    )
+    assert out["hooks"]["preToolUse"] == [CARRIED_HOOK] and len(held) == 2
+    # A name that reads as a number or a glob is no name either.
+    for odd in ("PreToolUse-1", "7", "g*"):
+        assert mate_spec_policy.hook_names("old", [{**ARRAY_HOOK, "name": odd}]) == {}, odd
+
+
+def test_a_named_hook_past_its_agents_document_cap_is_held_not_carried_by_name():
+    """The old agent's reader reads only its first ``_MAX_SPEC_HOOK_DOCUMENTS``
+    documents, so a named one past them was never loaded and has no name to keep."""
+    from kiro_crew.agent import _MAX_SPEC_HOOK_DOCUMENTS
+    from kiro_crew.mate_held_rules import split_policy
+
+    off = [{**ARRAY_HOOK, "enabled": False}] * _MAX_SPEC_HOOK_DOCUMENTS
+    hooks = [*off, {**ARRAY_HOOK, "name": "guard"}]
+    names = mate_spec_policy.hook_names("old", hooks)
+    assert names == {}
+    out, held = split_policy(True, WORKER_BASE, {"hooks": hooks}, {}, hook_names=names)
+    assert "hooks" not in out and len(held) == 1
+
+
+def test_an_array_form_hook_the_shared_reason_leaves_out_is_refused(monkeypatch):
+    """The carry takes its left-out call from ``hook_document_unsent_reason``, so a
+    reason that function gives reaches the carry with no copy of its field tests."""
+    from kiro_crew import agent
+
+    monkeypatch.setattr(agent, "hook_document_unsent_reason", lambda doc: "another reason")
+    with pytest.raises(SpecPolicyUncarried) as caught:
+        mate_spec_policy.layer_policy({}, {"hooks": [ARRAY_HOOK]})
+    assert caught.value.fields == ["hooks"]
 
 
 # --- the toolsSettings allowlist ---------------------------------------------------
@@ -621,12 +819,14 @@ def test_a_carried_allowed_command_is_answered_by_crews_gate():
     assert crew_answered_commands(spec["toolsSettings"]) == ["git status"]
 
 
-def test_an_allowed_command_crews_gate_cannot_answer_is_refused():
-    """A listed grant must take effect too: an unusable entry is refused."""
-    settings = {"execute_bash": {"allowedCommands": ["make -j\\p{N}+"]}}
-    with pytest.raises(SpecPolicyUncarried) as caught:
-        mate_spec_policy.layer_policy({}, {"toolsSettings": settings})
-    assert "toolsSettings.execute_bash.allowedCommands" in caught.value.fields
+@pytest.mark.parametrize("entry", ["make -j\\p{N}+", "make \\w+"])
+def test_an_allowed_command_crews_gate_cannot_answer_is_carried(entry):
+    """An entry the gate cannot read, or reads narrower than kiro-cli, grants
+    nothing more than it should: the command asks, so the list is carried whole."""
+    settings = {"execute_bash": {"allowedCommands": [entry]}}
+    spec: dict = {}
+    mate_spec_policy.layer_policy(spec, {"toolsSettings": settings})
+    assert spec["toolsSettings"] == settings
 
 
 def test_a_dedicated_worker_provider_fires_its_sessions_hooks(monkeypatch):
@@ -835,7 +1035,7 @@ def _put(home, monkeypatch, template: dict) -> list[str]:
 
     async def go():
         app = web.Application()
-        app["state"] = SimpleNamespace(push_refresh=lambda *_a: None)
+        app["state"] = SimpleNamespace(push_refresh=lambda *_a: None, _agent_folder_signatures={})
         for method, path in (("POST", "/preview"), ("PUT", "")):
             app.router.add_route(method, "/k/{name}" + path, route.api_member_worker_kit)
         async with TestClient(TestServer(app)) as client:
@@ -864,7 +1064,7 @@ def test_adding_a_deny_reloads_the_crewmates_idle_worker(home, monkeypatch):
     assert scheduled == ["pixel"]
     reloaded: list[str] = []
 
-    async def reload_if_idle(state, slot):
+    async def reload_if_idle(state, slot, **_kw):
         reloaded.append(slot.key)
         return reload_mod.RELOADED
 
@@ -957,7 +1157,7 @@ def test_an_allow_a_servers_auto_approve_grants_is_not_refused():
 def test_a_permissions_block_whose_rules_is_not_a_list_is_refused_not_crashed(rules, home):
     with pytest.raises(SpecPolicyUncarried) as caught:
         mate_spec_policy.layer_policy({}, {"permissions": {"rules": rules}}, worker=True)
-    assert caught.value.fields == ["permissions"]
+    assert caught.value.fields == ["permissions (`rules` must be an array)"]
     assert mate_spec_policy.without_held({"permissions": {"rules": rules}}, WORKER_BASE)
     user, _mates = home
     _use(user, {**TEMPLATE, "permissions": {"rules": rules}})

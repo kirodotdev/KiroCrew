@@ -24,6 +24,7 @@ from push_guard_helpers import (
     _PG,
     _SUBPROCESS_TIMEOUT_S,
     PUSH_GUARD,
+    WindowsSys,
     _commit_tree,
     _feature,
     _fixture_git_env,
@@ -130,7 +131,7 @@ class TestPushGuardSquash:
         _git(clone_dir, "merge", "-q", "--no-ff", "-m", "merge side", "side")
 
         rc, _, stderr = _run_push_guard(clone_dir, ["--require-single-on-base"])
-        assert rc == 40 and "are not exactly origin/main" in stderr, stderr
+        assert rc == 40 and "are not one commit of origin/main" in stderr, stderr
 
     def test_squash_runs_the_history_checks_first(self, repo_pair):
         """No brief ordering can skip the count: --squash refuses what the guard refuses."""
@@ -353,8 +354,10 @@ class TestPushGuardSquash:
             '#!/bin/sh\nprintf "\\nChange-Id: I123\\n" >> "$1"\n', newline="\n"
         )
         gpg = tmp_path / "fake-gpg"
+        # In gpg's own status order: git 2.34 finds SIG_CREATED only after a newline.
         gpg.write_text(
             "#!/bin/sh\ncat >/dev/null\n"
+            "echo '[GNUPG:] BEGIN_SIGNING H8' >&2\n"
             "echo '[GNUPG:] SIG_CREATED D 1 8 00 0 FP' >&2\n"
             "printf -- '-----BEGIN PGP SIGNATURE-----\\nZmFrZQ==\\n-----END PGP SIGNATURE-----\\n'\n",
             newline="\n",
@@ -783,9 +786,11 @@ class TestPushGuardSquashMessage:
         assert rc == 40 and "commit-msg hook rejected" in stderr, stderr
         assert _rev(clone_dir, "HEAD") == head
 
-    def test_a_git_without_hook_run_refuses_when_hooks_exist(
+    def test_a_git_without_hook_run_refuses_on_windows_when_hooks_exist(
         self, repo_pair, tmp_path, monkeypatch
     ):
+        """Elsewhere the guard starts the hooks itself (test_push_guard_old_git); a Windows
+        hook is a ``#!`` script only git's own launcher starts."""
         clone_dir, _ = repo_pair
         head = _feature(clone_dir)
         _install_hooks(clone_dir, tmp_path, commit_msg="exit 0\n")
@@ -794,9 +799,9 @@ class TestPushGuardSquashMessage:
             monkeypatch,
             clone_dir,
             extra_args=["--squash"],
-            overrides={"_git_version": lambda: (2, 30)},
+            overrides={"_git_version": lambda: (2, 30), "sys": WindowsSys()},
         )
-        assert rc == 40 and "needs git 2.36" in stderr, stderr
+        assert rc == 40 and "needs git 2.36" in stderr and "on Windows" in stderr, stderr
         assert _rev(clone_dir, "HEAD") == head
 
     def test_an_old_git_squashes_when_the_hooks_path_has_no_message_hook(

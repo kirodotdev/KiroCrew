@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -34,16 +35,47 @@ from work_ledger_projection_helpers import _SLOTS, ACCEPTANCE, CONDUCTOR, _recor
 import kiro_crew
 from kiro_crew import work_ledger
 from kiro_crew.dashboard.handlers import remote_dispatch_routes as crew_routes
-from kiro_crew.dashboard.handlers import remote_ingest
+from kiro_crew.dashboard.handlers import remote_ingest, remote_ingest_peer
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.probes.work_ledger import WorkLedgerProbe
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 _isolated = helpers._isolated
-recorded = helpers.recorded
+
+
+def fold_recorded(calls: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+    """The work fold over the captured ``work/recorded`` entries, in order, through
+    the real fold step: what the crew log would hold had they been written."""
+    from kiro_crew.crew_log import projection_work
+    from kiro_crew.crew_log.entry_types import WORK_ENTRY_TYPE
+    from kiro_crew.crew_log.schema import Entry
+
+    state = projection_work._work_start()
+    for seq, (_unit, data) in enumerate(list(calls), start=1):
+        entry = Entry(type=WORK_ENTRY_TYPE, seq=seq, time=seq, src="gateway", data=dict(data))
+        projection_work._work_step(state, entry)
+    return state
+
+
+@pytest.fixture
+def recorded(monkeypatch) -> list[tuple[str, dict[str, Any]]]:
+    """``helpers.recorded``, with remote ingest reading its fold from the captured
+    entries instead of a crew log nothing was written to."""
+    calls: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
+    monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
+    monkeypatch.setattr(
+        routes.crew_log_emit,
+        "on_work_recorded",
+        lambda unit, data: calls.append((unit, data)) or True,
+    )
+    monkeypatch.setattr(remote_ingest_peer, "_read_work_state", lambda board: fold_recorded(calls))
+    return calls
+
 
 CREW = "inst-lab"
 PEER_SLOT = "chat-77-1793000000"
-PLANTED = "ghp_" + "Ab3x9" * 7 + "Z"
+PLANTED = github_classic(seed=139)  # a ghp_ without a valid checksum is no token
 
 
 class _Content:
@@ -71,6 +103,8 @@ class StubCrew:
         self.create_echo = True
         #: The GET reply's ``trust_active``; ``None`` leaves it out, as an older peer.
         self.trust_active: bool | None = None
+        #: Answer the ``work-item`` route with aiohttp's plain 404, as a crew without it.
+        self.no_work_item_route = False
 
     def status(self, instance_id: str):
         return SimpleNamespace(state=SimpleNamespace(value=self.state))
@@ -108,6 +142,14 @@ class StubCrew:
         body = json.loads(data) if data else None
         self.calls.append({"method": method, "path": path, "params": params, "body": body})
         status, reply = self._answer(method, path, body)
+        if self.no_work_item_route and path.endswith("/work-item"):
+            yield SimpleNamespace(
+                status=404, headers={"Content-Type": "text/plain"}, content=_Content(b"404")
+            )
+            return
+        if isinstance(reply, dict) and isinstance(reply.get("events"), list) and params:
+            # As the peer's route does: the newest ``limit`` events.
+            reply = {**reply, "events": reply["events"][-int(params.get("limit", 50)) :]}
         yield SimpleNamespace(
             status=status,
             headers={"Content-Type": "application/json"},
@@ -223,6 +265,7 @@ _MAIN_ROW_KEYS = {
     *work_ledger.WorkItem().to_dict(),
     "orphaned",
     "stale",
+    "awaits_person",
     "acceptance_concrete",
     "unpatrolled",
     "pending_overdue",
@@ -415,6 +458,51 @@ def test_a_remote_slot_missing_from_a_good_list_reads_closed(recorded, peer):
     asyncio.run(go())
 
 
+def _stale_in_an_hour(item: work_ledger.WorkItem) -> bool:
+    running, closed = work_ledger.remote_liveness(CONDUCTOR, item)
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    return work_ledger.is_stale(item, worker_running=running, worker_closed=closed, now=later)
+
+
+def test_a_running_remote_worker_on_a_crew_gone_down_goes_stale(recorded, peer):
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.slots = [{"key": PEER_SLOT, "running": True, "pending_approval": False}]
+        peer.report("progress", "building", "2026-10-29T10:00:00+00:00")
+        await _read(peer)
+        item = work_ledger.read_work_item(CONDUCTOR, item_id)
+        assert work_ledger.remote_liveness(CONDUCTOR, item) == (True, False)
+        assert _stale_in_an_hour(item) is False
+        peer.state = "disconnected"
+        await _read(peer)
+        # The record keeps the last answer, but a down crew's "running" counts for nothing.
+        assert work_ledger.read_remote_state(CONDUCTOR, item_id).running is True
+        assert work_ledger.remote_liveness(CONDUCTOR, item) == (False, False)
+        assert _stale_in_an_hour(item) is True
+
+    asyncio.run(go())
+
+
+def test_a_running_remote_worker_whose_last_pull_is_old_reads_not_running(recorded, peer):
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.slots = [{"key": PEER_SLOT, "running": True, "pending_approval": False}]
+        peer.report("progress", "building", "2026-10-29T10:00:00+00:00")
+        await _read(peer)
+        item = work_ledger.read_work_item(CONDUCTOR, item_id)
+        record = work_ledger.read_remote_state(CONDUCTOR, item_id)
+        old = datetime.now(timezone.utc) - timedelta(
+            seconds=work_ledger.REMOTE_PULL_FRESH_SECS + 60
+        )
+        record.ingested_at = old.isoformat()
+        work_ledger.write_remote_state(CONDUCTOR, item_id, record)
+        # Still "connected" on record, but no pull has reached it within the bound.
+        assert work_ledger.remote_liveness(CONDUCTOR, item) == (False, False)
+        assert _stale_in_an_hour(item) is True
+
+    asyncio.run(go())
+
+
 def test_no_ingest_yet_reads_neither_running_nor_closed():
     item = work_ledger.WorkItem(item_id="it_0000000a", worker_instance_id=CREW)
     assert work_ledger.remote_liveness(CONDUCTOR, item) == (False, False)
@@ -445,13 +533,13 @@ def test_tunnel_down_keeps_the_last_state_and_says_the_crew_is_down(recorded, pe
     asyncio.run(go())
 
 
-def test_a_version_skewed_crew_ingests_nothing(recorded, peer):
+def test_a_version_skewed_crew_still_ingests(recorded, peer):
     async def go() -> None:
         item_id = await _remote_item(peer)
         peer.version = "0.0.1"
         peer.report("done", "shipped", "2026-10-29T10:00:00+00:00", pr=1)
         row = _row(await _read(peer), item_id)
-        assert row["status"] is None and row["remote_error"] == "crew_version_mismatch"
+        assert row["status"] == "done" and row["remote_error"] is None
 
     asyncio.run(go())
 
@@ -473,6 +561,32 @@ def test_a_peer_that_ignores_work_item_has_its_slot_closed_and_is_refused(record
         assert peer.calls[-1]["method"] == "DELETE"
         assert peer.calls[-1]["path"] == f"api/chat/slots/{PEER_SLOT}"
         assert work_ledger.read_work_item(CONDUCTOR, item_id).worker_session_key is None
+
+    asyncio.run(go())
+
+
+def test_a_work_item_create_with_no_title_sends_the_items_title_in_the_create(recorded, peer):
+    """The item's scrubbed title rides the create; no rename follows it."""
+
+    async def go() -> None:
+        await _record(CONDUCTOR, {"action": "goal", "goal": "ship it", "round": 1})
+        _s, body = await _record(
+            CONDUCTOR,
+            {"action": "create", "title": f"port {PLANTED}", "acceptance": ACCEPTANCE},
+        )
+        item_id = body["item"]["item_id"]
+        state = _state(peer)
+        result = await crew_routes._create(
+            state, peer, CONDUCTOR, CREW, {"work_item": item_id}, board=CONDUCTOR
+        )
+        crew_routes._DISPATCHED.pop(state, None)
+        creates = [c for c in peer.calls if c["method"] == "POST"]
+        assert [c["path"] for c in creates] == ["api/chat/slots"]
+        sent = creates[0]["body"]
+        assert PLANTED not in sent["title"] and sent["title"].startswith("port ")
+        assert sent["title"] == sent["work_item"]["title"]
+        assert not [c for c in peer.calls if c["path"].endswith("/title")]
+        assert result["title"] == work_ledger.read_work_item(CONDUCTOR, item_id).title
 
     asyncio.run(go())
 
@@ -536,6 +650,21 @@ def test_a_failed_patch_is_reported_and_the_local_decide_stands(recorded, peer):
     asyncio.run(go())
 
 
+def test_a_crew_without_the_work_item_route_names_a_version_skew(recorded, peer):
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.no_work_item_route = True
+        row = _row(await _read(peer), item_id)
+        assert row["remote_error"] == "crew_peer_incompatible"
+        status, body = await _record_via(
+            peer, {"action": "decide", "item_id": item_id, "decision": "go"}
+        )
+        assert status == 200
+        assert body["remote_decide"] == {"ok": False, "code": "crew_peer_incompatible"}
+
+    asyncio.run(go())
+
+
 def test_a_stalled_peer_ends_the_decide_forward_inside_its_budget(recorded, peer, monkeypatch):
     async def go() -> None:
         item_id = await _remote_item(peer)
@@ -583,7 +712,7 @@ def test_the_decide_budget_fits_inside_the_record_tools_timeout():
 
 def test_a_rebuild_keeps_the_crew_pair_and_the_ingested_report(peer, monkeypatch):
     from kiro_crew import crew_log as lg
-    from kiro_crew.crew_log import CrewLog, projection
+    from kiro_crew.crew_log import CrewLog, projection, slot_prime
 
     monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
     monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: "u-conductor")
@@ -601,6 +730,11 @@ def test_a_rebuild_keeps_the_crew_pair_and_the_ingested_report(peer, monkeypatch
         item_id = await _remote_item(peer)
         peer.report("done", "shipped", "2026-10-29T10:00:00+00:00", pr=77)
         await _read(peer)
+        # Ingest reads the work fold warm-only: a cold cell asks the background
+        # prime and that pull files nothing. Wait for the prime, then pull again.
+        assert await asyncio.to_thread(slot_prime.drain, 30.0), "a background prime never finished"
+        await _read(peer)
+        assert work_ledger.read_work_item(CONDUCTOR, item_id).status == "done"
         work_ledger.item_path(CONDUCTOR, item_id).unlink()
         resp = await routes.api_work_ledger_rebuild(
             _req("POST", "/api/work-ledger/rebuild", peer, body={})
@@ -828,6 +962,89 @@ def test_a_same_second_report_with_new_fields_is_not_mistaken_for_one_filed(reco
     asyncio.run(go())
 
 
+def _deliverable_wakes(item_id: str) -> list[str]:
+    """The deliverable wakes one patrol tick of the hub's conductor names for *item_id*."""
+    probe = WorkLedgerProbe()
+    ctx = SimpleNamespace(
+        message=json.dumps({"conductor": CONDUCTOR}), job=SimpleNamespace(id="loop-1")
+    )
+    probe.identity(ctx)
+    return [
+        o.brief for o in probe.observe(ctx).observations if f"item={item_id} deliverable" in o.brief
+    ]
+
+
+def test_a_peer_deliverable_reaches_the_hub_item_and_wakes_its_conductor_once(recorded, peer):
+    at = "2026-10-29T10:00:00+00:00"
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.report(
+            "progress",
+            "shots saved",
+            at,
+            deliverables=[{"seq": 1, "ref": "/tmp/shots/a.png", "at": at}],
+        )
+        row = _row(await _read(peer), item_id)
+        assert [(d["seq"], d["ref"]) for d in row.get("deliverables", [])] == [
+            (1, "/tmp/shots/a.png")
+        ]
+        assert _deliverable_wakes(item_id) == [
+            f"[work-ledger wake] item={item_id} deliverable new=1 seq=1 status=progress"
+        ]
+        # A repeat read of the same copy files nothing and wakes nobody.
+        await _read(peer)
+        assert len([d for _u, d in recorded if d.get("actor") == "worker"]) == 1
+        assert _deliverable_wakes(item_id) == []
+        # The board copy carries the row, so the push reads its seq from the fold too.
+        assert fold_recorded(recorded)["items"][item_id]["deliverables"][0]["seq"] == 1
+
+    asyncio.run(go())
+
+
+def test_a_copy_that_differs_only_by_its_rows_is_not_filed_again(recorded, peer):
+    first, again = "2026-10-29T10:00:00+00:00", "2026-10-29T11:00:00+00:00"
+
+    def worker_entries() -> int:
+        return len([d for _u, d in recorded if d.get("actor") == "worker"])
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.report("done", "built", first)
+        await _read(peer)
+        status, body = await _record_via(
+            peer, {"action": "verdict", "item_id": item_id, "verdict": "fail"}
+        )
+        assert status == 200, body
+        filed = worker_entries()
+        # A row the copy held before this hub carried rows, at the stamp already
+        # filed: the same report, so nothing files again and the fail stands.
+        peer.work_item["deliverables"] = [{"seq": 1, "ref": "/tmp/a.png", "at": first}]
+        row = _row(await _read(peer), item_id)
+        assert row["verdict"] == "fail" and not row.get("deliverables")
+        assert worker_entries() == filed
+        # The next report brings every row in, numbered by the hub, with one wake.
+        peer.report(
+            "progress",
+            "rebuilding",
+            again,
+            deliverables=[
+                {"seq": 2, "ref": "/tmp/b.png", "at": again},
+                {"seq": 1, "ref": "/tmp/a.png", "at": first},
+            ],
+        )
+        row = _row(await _read(peer), item_id)
+        assert [(d["seq"], d["ref"]) for d in row.get("deliverables", [])] == [
+            (2, "/tmp/b.png"),
+            (1, "/tmp/a.png"),
+        ]
+        assert _deliverable_wakes(item_id) == [
+            f"[work-ledger wake] item={item_id} deliverable new=2 seq=1-2 status=progress"
+        ]
+
+    asyncio.run(go())
+
+
 def test_an_event_stamped_a_second_after_its_item_is_filed_once(recorded, peer):
     async def go() -> None:
         await _remote_item(peer)
@@ -931,7 +1148,7 @@ def test_a_peer_event_id_too_long_to_keep_is_never_offered(recorded, peer):
             event["id"] = event["id"] * 8
         for _ in range(3):
             await _read(peer)
-        # Only the snapshot (the newest state) is filed, once.
+        # An id no cursor can hold drops its event: only the snapshot is filed, once.
         assert [d["status"] for _u, d in recorded if d.get("actor") == "worker"] == ["question"]
         assert _row(await _read(peer), item_id)["status"] == "question"
 
@@ -1193,18 +1410,19 @@ def test_a_pull_files_nothing_once_the_item_names_another_crew(recorded, peer, m
     asyncio.run(go())
 
 
-def test_only_the_latest_peer_report_is_filed_between_two_reads(recorded, peer):
-    """Worker fields are latest-value: statuses the worker passed through between
-    two hub reads are not kept (a Known limit), and the latest lands with all its
-    fields."""
+def test_every_peer_report_between_two_reads_is_filed_in_order(recorded, peer):
+    """The tail's earlier reports land first, with their status and summary only
+    (the peer event carries no more); the latest lands last with all its fields."""
 
     async def go() -> None:
         item_id = await _remote_item(peer)
         peer.report("blocked", "need a login", "2026-10-29T10:00:00+00:00", reason="needs_human")
         peer.report("done", "shipped", "2026-10-29T10:05:00+00:00", artifacts={"pr": "9"}, pr=9)
         row = _row(await _read(peer), item_id)
-        assert [e["status"] for e in row["events"] if e["kind"] == "report"] == ["done"]
+        statuses = [e["status"] for e in row["events"] if e["kind"] == "report"]
+        assert statuses == ["blocked", "done"]
         assert row["status"] == "done" and row["artifacts"] == {"pr": "9"} and row["pr"] == 9
+        assert row["last_report_at"] == "2026-10-29T10:05:00+00:00"
 
     asyncio.run(go())
 
@@ -1361,12 +1579,14 @@ def test_the_create_asks_for_trust_only_from_a_trust_or_yolo_conductor(
     asyncio.run(go())
 
 
-def test_a_crew_mode_card_trust_is_not_carried(recorded, peer):
+def test_a_crew_mode_card_trust_is_carried_as_any_trust_is(recorded, peer):
+    """ "Trust this crew member" starts its workers trusted, on this machine and a peer."""
+
     async def go() -> None:
         state = _trust_state(peer, trust=True)
         helpers._SLOTS[CONDUCTOR]._trust_card_scoped = True
         await _bound_with(peer, state)
-        assert "trust" not in _create_body(peer)["work_item"]
+        assert _create_body(peer)["work_item"]["trust"] is True
 
     asyncio.run(go())
 
@@ -1416,6 +1636,33 @@ def test_closing_a_remote_item_revokes_its_grant(recorded, peer):
     asyncio.run(go())
 
 
+def test_a_failed_revoke_is_resent_when_the_retire_did_not_record(recorded, peer, monkeypatch):
+    """No ``retired`` entry means no sweep retries the close, so the PATCH is resent."""
+    answers = [False, False, True]
+    sent: list[str] = []
+
+    async def _revoke(mgr: Any, instance_id: str, slot: str) -> bool:
+        sent.append(slot)
+        return answers[len(sent) - 1]
+
+    async def _no_retire(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def go() -> None:
+        item_id = await _bound_with(peer, _trust_state(peer, trust=True))
+        monkeypatch.setattr(remote_ingest, "_record_retire", _no_retire)
+        monkeypatch.setattr(remote_ingest, "revoke_peer_trust", _revoke)
+        monkeypatch.setattr(remote_ingest, "CLOSE_RETRY_SECS", 0.0)
+        status, body = await _record_via(
+            peer, {"action": "close", "item_id": item_id, "state": "abandoned"}
+        )
+        assert status == 200, body
+        await asyncio.wait_for(asyncio.gather(*remote_ingest._CLOSE_TASKS), 60)
+        assert sent == [PEER_SLOT] * 3  # the first try, a failed resend, the one taken
+
+    asyncio.run(go())
+
+
 class _OlderPeer(StubCrew):
     """A peer that predates ``trust``: it refuses the field as an unknown one."""
 
@@ -1461,5 +1708,41 @@ def test_a_stalled_peer_revoke_does_not_fail_the_committed_close(recorded, peer,
         assert stalled.is_set()
         assert status == 200, body
         assert work_ledger.read_work_item(CONDUCTOR, item_id).state == "abandoned"
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    ("outcome", "note"),
+    [
+        (("armed", "no-loop"), None),
+        (("refused", "user-stopped"), "No patrol runs on your session."),
+    ],
+)
+def test_a_bound_create_carries_the_binds_patrol_outcome(
+    recorded, peer, monkeypatch, outcome, note
+):
+    """M4: the hub bind arms the default patrol as a local bind does; the create's
+    payload carries that outcome so the crew create reply can say it."""
+    from kiro_crew import conductor_patrol
+
+    async def ensure(state, key, **_kw):
+        assert key == CONDUCTOR
+        return outcome
+
+    monkeypatch.setattr(conductor_patrol, "ensure_patrol", ensure)
+    monkeypatch.setattr(conductor_patrol, "patrol_note", lambda *a, **k: note)
+
+    async def go() -> None:
+        await _record(CONDUCTOR, {"action": "goal", "goal": "ship it", "round": 1})
+        _s, body = await _record(
+            CONDUCTOR, {"action": "create", "title": "t", "acceptance": ACCEPTANCE}
+        )
+        item_id = body["item"]["item_id"]
+        _slot, payload, _item = await remote_ingest.create_bound(
+            _state(peer), peer, CONDUCTOR, CREW, item_id, {"memory_mode": "persistent"}
+        )
+        assert payload["patrol"] == outcome[0] and payload["patrol_reason"] == outcome[1]
+        assert payload.get("patrol_note") == note
 
     asyncio.run(go())

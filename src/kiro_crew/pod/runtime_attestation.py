@@ -22,6 +22,7 @@ from kiro_crew.platform_compat import (
     find_port_listeners,
     listening_pid_tool_available,
     loopback_owner_pids,
+    pid_is_zombie,
     process_start_time,
 )
 from kiro_crew.pod import runtime
@@ -43,10 +44,10 @@ from kiro_crew.pod.config import PodConfig
 # "this pod is up" therefore reports a crash-looping pod as healthy and points
 # the operator's browser at somebody else's instance.
 #
-# `instances/run_marker` states the rule this module was breaking: it
-# "deliberately does not offer a bare 'is something listening' helper, so no
-# caller can mistake reachability for identity". The pod probe is now held to it
-# — the reachability probe is private and every caller goes through `health`.
+# The same rule as `instances/run_marker`, which "deliberately does not offer a
+# bare 'is something listening' helper, so no caller can mistake reachability for
+# identity": the reachability probe is private and every caller goes through
+# `health`.
 # --------------------------------------------------------------------------- #
 #: Proven: the pod's own gateway process holds the port.
 OWNER_POD = "pod"
@@ -97,6 +98,10 @@ def _pod_recorded_pid(cfg: PodConfig, name: str, port: int) -> int | None:
         return None
     live_start = run_marker.pid_start_token(pid)
     if not live_start or live_start != recorded_start:
+        return None
+    if pid_is_zombie(pid) is True:
+        # An exited gateway nobody reaped keeps its start time (a host whose PID 1
+        # never reaps), and it holds no port.
         return None
     return pid
 

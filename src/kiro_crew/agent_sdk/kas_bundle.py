@@ -28,6 +28,7 @@ place (``test_mirrored_owner_storage``).
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 from collections.abc import Callable, Mapping
 from types import ModuleType
@@ -61,14 +62,18 @@ if TYPE_CHECKING:
         installed_versions,
         kas_engines_root,
         parse_manifest,
+        remove_version,
         sweep_stale_staging,
     )
 
 KAS_PIN_VERSION = _pin.KAS_PIN_VERSION
+KAS_PIN_AL2_VERSION = _pin.KAS_PIN_AL2_VERSION
 KAS_PIN_MANIFEST_SHA256 = _pin.KAS_PIN_MANIFEST_SHA256
+KAS_PIN_MANIFESTS = _pin.KAS_PIN_MANIFESTS
 KAS_SPEC_PERMISSIONS_MIN_ENGINE_VERSION = _pin.KAS_SPEC_PERMISSIONS_MIN_ENGINE_VERSION
 KAS_VERSION_OVERRIDE_ENV = _pin.KAS_VERSION_OVERRIDE_ENV
 pinned_version = _pin.pinned_version
+host_pin_version = _pin.host_pin_version
 engine_spec_permissions_supported = _pin.engine_spec_permissions_supported
 
 #: Attribute -> the dotted name of the module that owns it. Names, not modules: the
@@ -91,26 +96,35 @@ _OWNED: dict[str, str] = {
         "installed_bundle",
         "installed_versions",
         "kas_engines_root",
+        "remove_version",
         "sweep_stale_staging",
     )
 }
 
 __all__ = [
     "KAS_BUNDLE_SIGN_IN_REMEDY",
+    "KAS_PIN_AL2_VERSION",
     "KAS_PIN_MANIFEST_SHA256",
+    "KAS_PIN_MANIFESTS",
     "KAS_PIN_VERSION",
     "KAS_SPEC_PERMISSIONS_MIN_ENGINE_VERSION",
     "KAS_VERSION_OVERRIDE_ENV",
     "bundle_spawn_argv",
     "engine_install_snapshot",
+    "ensure_engine_at_startup",
     "engine_spec_permissions_supported",
+    "host_pin_version",
+    "host_unsupported_reason",
     "install_pinned_engine",
     "installed_engine_label",
     "kas_bundle_route",
     "kas_route",
+    "key_preload_path",
     "kas_spawn_takes_bundle",
     "last_kas_route",
+    "last_relay_takes_crew_sign_in",
     "pinned_version",
+    "relay_takes_crew_sign_in",
     "require_loadable_host",
     "sha256_bytes",
     "sha256_file",
@@ -174,7 +188,9 @@ def require_loadable_host() -> None:
     """Raise ``KasHostUnsupported`` when the engine cannot run on this host.
 
     The local checks :func:`install_bundle` runs before any transfer: the glibc
-    floor, then a published build for this OS and architecture. For a caller that
+    floor, then a published build for this OS and architecture, then a build in the
+    release pin's matrix (``require_pinned_build``). The one check the backend
+    probe, the bundle status and ``doctor`` share. For a caller that
     prints progress before calling it and must refuse first, and for ``doctor``,
     which names the cause instead of a download that is refused every time.
     """
@@ -182,6 +198,41 @@ def require_loadable_host() -> None:
     owner._require_loadable_glibc(None, None)
     owner.host_platform_key()
     owner.host_node_key()
+    owner.require_pinned_build()
+
+
+def host_unsupported_message(detail: str) -> str:
+    """``acp.kas_engine_install.host_unsupported_message``, for application code.
+
+    The agent-sdk boundary: code outside ``kiro_crew.acp`` reaches the install's
+    wording through here.
+    """
+    from kiro_crew.acp.kas_engine_install import host_unsupported_message as _message
+
+    return _message(detail)
+
+
+def unpinned_selection_message(selected: str, pin: str) -> str:
+    """``acp.kas_engine_install.unpinned_selection_message``, for application code."""
+    from kiro_crew.acp.kas_engine_install import unpinned_selection_message as _message
+
+    return _message(selected, pin)
+
+
+def host_unsupported_reason() -> str:
+    """Why the engine cannot run on this host, as the install would refuse; ``''`` when it can.
+
+    The same text a refused install reports, so the dashboard can say it before
+    anyone presses Install, and offer no Install or Retry on a host where every
+    attempt is refused.
+    """
+    from kiro_crew.acp.kas_engine_install import host_unsupported_message
+
+    try:
+        require_loadable_host()
+    except _owner("KasHostUnsupported").KasHostUnsupported as exc:
+        return host_unsupported_message(str(exc))
+    return ""
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -195,70 +246,128 @@ def bundle_spawn_argv(installed: InstalledKasBundle) -> list[str]:
     """The exact argv the harness spawns for *installed*, for diagnostics."""
     from kiro_crew.acp.kas_transport import build_kas_bundle_argv
 
-    return build_kas_bundle_argv(str(installed.node_bin), str(installed.acp_server))
+    return build_kas_bundle_argv(
+        str(installed.node_bin), str(installed.acp_server), environ=os.environ
+    )
 
 
-def kas_operator_override(binary: str, environ: Mapping[str, str]) -> bool:
-    """Whether the KAS harness treats *binary* as the operator's ``KIROCREW_KIRO_BIN``.
+def key_preload_path() -> str:
+    """Where a key-signed engine's ``--require`` preload lives, for diagnostics."""
+    from kiro_crew.acp.kas_key_preload import preload_path
 
-    The harness's own rule (``KasHarness.resolve_spawn`` never swaps that binary
-    for its ``kiro-cli-chat`` sibling), read at call time, so ``kirocrew doctor``
-    predicts the relay spawn with the same comparison instead of a copy.
+    return str(preload_path())
+
+
+def _kas_role_choices() -> list[object] | None:
+    """Every configured role's harness (``crewmate_harness.configured_harness_choices``),
+    or ``None`` when the config cannot be read. Blocking (reads config)."""
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.crewmate_harness import configured_harness_choices
+
+    try:
+        return configured_harness_choices(KiroCrewConfig.load())
+    except Exception:
+        return None
+
+
+def kas_selected_for_a_role() -> bool:
+    """Whether any configured role selects KAS, Crew's own engine.
+
+    The main or crewmate backend, a Bot's pin or an enabled failover member
+    (``crewmate_harness.configured_harness_choices``). :func:`kas_bundle_route`
+    asks about the next MAIN spawn; the readers that report the engine itself
+    (``kirocrew doctor``'s KAS section and engine row, the diagnostics bundle's
+    ``kas_engine:`` line) ask this instead, so a Claude main beside KAS crewmates
+    still reports the engine those crewmates need. Positive: a choice equal to
+    ``ACP_BACKEND_KAS``. Unreadable config answers False. Blocking (reads config).
     """
-    from kiro_crew.acp.harness.kas import _is_operator_override
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
-    return _is_operator_override(binary, environ)
+    choices = _kas_role_choices()
+    return bool(choices) and any(choice == ACP_BACKEND_KAS for choice in choices or ())
+
+
+def kas_selected_for_every_role() -> bool:
+    """Whether every configured role runs KAS, so nothing spawns on PATH's Node.
+
+    The KAS engine runs the Node its bundle ships; any other role (Claude Code's
+    adapter, say) spawns on the Node from PATH. Same read as
+    :func:`kas_selected_for_a_role`; unreadable config answers False. Blocking.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+    choices = _kas_role_choices()
+    return bool(choices) and all(choice == ACP_BACKEND_KAS for choice in choices or ())
 
 
 def kas_bundle_route() -> bool:
-    """Whether the next agent spawn runs Crew's own engine: KAS selected AND the bundle route.
+    """Whether the next agent spawn runs Crew's own engine: KAS is the selected harness.
 
-    The bundle route is ``agent.kas_bundle`` on, or the automatic switch when
-    kiro-cli's relay cannot run here (:func:`kas_route`, ``acp/kas_route.py``).
-
-    The one predicate the kiro-cli-facing diagnostics share -- ``kirocrew doctor``,
-    the diagnostics bundle's version line, the gateway self-update's ``kiro-cli
-    update`` step and the boot-time version warning -- so they agree on when
-    kiro-cli is not part of the installation they describe. Positive on both
-    halves: ``agent.kas_bundle`` alone says nothing when another harness is
-    selected (that harness may well be kiro-cli), and the backend alone is the
-    relay route, which IS kiro-cli. Read from the config at call time, never
-    remembered: a CLI command loads it once, and the gateway's unattended
-    callers run rarely enough that a reload costs nothing. Unreadable config
-    reads as the relay route, the answer that keeps every kiro-cli row as it
-    was. Blocking (reads config); the gateway's paths call it off the loop.
+    Every KAS spawn runs Crew's own engine (``acp/kas_route.py``), so the backend
+    alone answers. The one predicate the kiro-cli-facing diagnostics share --
+    ``kirocrew doctor``, the diagnostics bundle's version line, the gateway
+    self-update's ``kiro-cli update`` step and the boot-time version warning -- so
+    they agree on when kiro-cli is not part of the installation they describe.
+    Positive: ``== ACP_BACKEND_KAS``. Read from the config at call time;
+    unreadable config answers False, which keeps every kiro-cli row as it was.
+    Blocking (reads config).
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.config import KiroCrewConfig
 
     try:
-        agent = KiroCrewConfig.load().agent
-        return agent.acp_backend == ACP_BACKEND_KAS and kas_spawn_takes_bundle(agent)
+        return KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KAS
     except Exception:
         return False
 
 
-def kas_spawn_takes_bundle(agent: Any) -> bool:
-    """The route half of :func:`kas_bundle_route`, over a loaded ``agent`` section.
+def kas_spawn_takes_bundle(agent: Any, pin: str = "") -> bool:
+    """Whether a KAS spawn takes Crew's own engine: always True.
 
-    ``agent.kas_bundle`` on, or the automatic switch (:func:`kas_route`). No backend
-    half, for readers that ask about KAS whatever ``agent.acp_backend`` is. The flag
-    is read off the caller's section first, so a switch that is on answers without
-    resolving kiro-cli. Blocking, as :func:`kas_route` is.
+    Kept for the readers that ask about KAS whatever ``agent.acp_backend`` is;
+    neither *agent* (``agent.kas_bundle`` is ignored) nor *pin* changes the answer.
+    No IO.
     """
-    return bool(getattr(agent, "kas_bundle", False)) or bool(kas_route().bundle)
+    del agent, pin
+    return True
 
 
-def kas_route() -> Any:
-    """The route the next KAS spawn takes, computed fresh (``acp.kas_route.KasRoute``).
+def kas_route(
+    pin: str = "",
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Any:
+    """The route the next KAS spawn takes (``acp.kas_route.KasRoute``): Crew's own engine.
 
-    The bundle route is taken when ``agent.kas_bundle`` is on, or automatically
-    when kiro-cli's relay cannot run on this host. Blocking (reads config, resolves
-    kiro-cli, reads the sign-in stores); never raises.
+    The arguments are accepted for the callers that pass them; none changes the
+    answer. No IO; never raises.
     """
     from kiro_crew.acp.kas_route import resolve_kas_route
 
-    return resolve_kas_route()
+    return resolve_kas_route(environ=environ, home=home, pin=pin)
+
+
+def bundle_route_lacks_sign_in(pin: str = "") -> bool:
+    """Whether the next KAS spawn takes the bundle route with no usable Crew sign-in.
+
+    ``acp.kas_route.bundle_route_lacks_sign_in``, for the dashboard; *pin* is a
+    Bot's own pin. Blocking; never raises, and False when it cannot be worked out.
+    """
+    from kiro_crew.acp.kas_route import bundle_route_lacks_sign_in as lacks
+
+    return lacks(pin=pin)
+
+
+def crew_sign_in_lapsed(pin: str = "") -> bool:
+    """Whether the stored Kiro Crew sign-in a KAS spawn takes does not resolve.
+
+    ``acp.kas_route.crew_sign_in_lapsed``, for the dashboard; *pin* is a Bot's own
+    pin. Blocking; never raises, and False when it cannot be worked out.
+    """
+    from kiro_crew.acp.kas_route import crew_sign_in_lapsed as lapsed
+
+    return lapsed(pin=pin)
 
 
 def crew_sign_in_starts_spawn() -> bool:
@@ -270,6 +379,63 @@ def crew_sign_in_starts_spawn() -> bool:
     from kiro_crew.acp.kas_route import crew_sign_in_starts_spawn as starts
 
     return starts()
+
+
+def relay_runs_on_kiro_cli_sign_in() -> bool:
+    """Whether a KAS session with no Kiro Crew sign-in would run on kiro-cli's own: never.
+
+    No KAS session runs through kiro-cli (``acp/kas_route.py``), so the answer is
+    False; kept for the dashboard's sign-in sources. No IO.
+    """
+    return False
+
+
+def kiro_cli_api_key_set(environ: Mapping[str, str] | None = None) -> bool:
+    """``acp.kas_route.kiro_cli_api_key_set`` on *environ*, this process's environment
+    when omitted (the dashboard). Blocking file IO; an unreadable ``.env`` in the
+    data home reads as no key.
+    """
+    from kiro_crew.acp import kas_route
+
+    return kas_route.kiro_cli_api_key_set(os.environ if environ is None else environ)
+
+
+def kiro_cli_identity_store_is_relocated() -> bool:
+    """Whether kiro-cli's live store is outside the fixed home anchor.
+
+    Uses the launch check at call time without reading any redirected store.
+    """
+    from pathlib import Path
+
+    from kiro_crew.kiro_prerequisite import identity_store_is_relocated
+
+    return identity_store_is_relocated(sys.platform, Path.home(), dict(os.environ))
+
+
+def kiro_cli_signed_out() -> bool:
+    """``acp.kas_route.kiro_cli_signed_out`` on this process's environment, for the
+    dashboard: True only when kiro-cli's own sign-in is proven absent. Blocking file IO.
+    """
+    from pathlib import Path
+
+    from kiro_crew.acp import kas_route
+
+    return kas_route.kiro_cli_signed_out(environ=os.environ, home=Path.home())
+
+
+def last_relay_takes_crew_sign_in() -> bool | None:
+    """Whether Crew's own sign-in can start the relay the last KAS spawn took: ``None``.
+
+    No KAS spawn takes kiro-cli's relay, so there is no relay to answer for; kept
+    for the chat recovery's sign-in branch. No IO.
+    """
+    return None
+
+
+def relay_takes_crew_sign_in(route: Any) -> bool | None:
+    """:func:`last_relay_takes_crew_sign_in` for one *route*: ``None`` on every route."""
+    del route
+    return None
 
 
 def last_kas_route() -> dict[str, Any] | None:
@@ -294,6 +460,13 @@ def install_pinned_engine(
     from kiro_crew.acp.kas_engine_install import install_pinned_engine as _install
 
     return _install(base_url, caller=caller, on_progress=on_progress)
+
+
+def ensure_engine_at_startup() -> None:
+    """Install this release's pinned engine at gateway start when no root has it."""
+    from kiro_crew.acp.kas_engine_startup import ensure_engine_at_startup as _ensure
+
+    _ensure()
 
 
 def installed_engine_label() -> str | None:

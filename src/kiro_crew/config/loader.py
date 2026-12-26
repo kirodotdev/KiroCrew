@@ -3,10 +3,11 @@
 Config location: ~/.kiro/crew/config.json (overridden by KIROCREW_HOME)
 Credentials:    ~/.kiro/crew/.env (overridden by KIROCREW_HOME)
 
-KiroCrew is KiroACP-only: the sole provider is the ACP adapter driving the
-kiro-cli backend. This module handles session timeouts, hook rules, and the
-dashboard URL via the config file. (The dashboard *port* is set with the
-``KIROCREW_PORT`` env var, not a config key.)
+Kiro Crew is KiroACP-only: the sole provider is the ACP adapter driving the
+harness ``agent.acp_backend`` selects (KAS when it holds no choice). This module
+handles session timeouts, hook rules, and the dashboard URL via the config file.
+(The dashboard *port* is set with the ``KIROCREW_PORT`` env var, not a config
+key.)
 """
 
 from __future__ import annotations
@@ -82,12 +83,6 @@ from kiro_crew.config.fields import _coerce_bool, _safe_str  # noqa: F401
 # Historical loader names no builder reads any more (a section's defaults are its
 # DTO fields'), kept bound from their owners for the facade.
 from kiro_crew.config.integration_sections import (  # noqa: F401
-    _CU_DEFAULT_ATTACH_SCREENSHOT,
-    _CU_DEFAULT_MAX_TREE_DEPTH,
-    _CU_DEFAULT_MAX_TREE_NODES,
-    _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
-    _CU_DEFAULT_SCREENSHOT_MAX_PX,
-    _CU_DEFAULT_TEXT_LIMIT,
     _DEFAULT_BACKOFF_MAX,
     _DEFAULT_MAX_RECOVERY,
     _DEFAULT_PROBE_FAILS,
@@ -95,10 +90,11 @@ from kiro_crew.config.integration_sections import (  # noqa: F401
     _DEFAULT_TUNNEL_BASE_PORT,
     _DEFAULT_WARM_SET_CAP,
     AppSettingsConfig,
+    AppUpdatesConfig,
     AwsConfig,
 )
 from kiro_crew.config.loader_agents import resolve_agent_identity
-from kiro_crew.config.loader_config import KiroCrewConfig
+from kiro_crew.config.loader_config import KiroCrewConfig, template_model_pin
 from kiro_crew.config.migration import (  # noqa: F401
     _REPORTED_SUPERSEDED_KEYS,
     CONNECTIONS_UI_MIGRATION_MARKER,
@@ -176,9 +172,11 @@ from kiro_crew.config.section_builders import (  # noqa: F401
     _STT_MIN_TIMEOUT_SECS,
     _build_code_channel_defaults,
     _build_computer_use_config,
+    _build_cron_config,
     _build_cron_history_config,
     _build_discord_config,
     _build_feishu_config,
+    _build_heartbeat_config,
     _build_imessage_config,
     _build_instances_config,
     _build_knowledge_config,
@@ -190,6 +188,7 @@ from kiro_crew.config.section_builders import (  # noqa: F401
     _build_power_config,
     _build_publish_config,
     _build_session_summary_config,
+    _build_shared_access,
     _build_skills_config,
     _build_slack_config,
     _build_stt_config,
@@ -294,7 +293,6 @@ from kiro_crew.config.sections import (  # noqa: F401
     SOFT_STOP_BUDGET_MIN,
     STT_PROVIDER_LOCAL,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
     SWEEP_CHUNK_BUDGET_MAX,
     TELEGRAM_ACTIVATIONS,
     THRESHOLD_PCT_MAX,
@@ -397,6 +395,17 @@ from kiro_crew.config.sections import (  # noqa: F401
     yolo_duration_to_secs,
 )
 
+# Historical loader names no builder reads any more, kept bound from the owner of
+# the ``computer_use`` section for the facade.
+from kiro_crew.config.sections_computer_use import (  # noqa: F401
+    _CU_DEFAULT_ATTACH_SCREENSHOT,
+    _CU_DEFAULT_MAX_TREE_DEPTH,
+    _CU_DEFAULT_MAX_TREE_NODES,
+    _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
+    _CU_DEFAULT_SCREENSHOT_MAX_PX,
+    _CU_DEFAULT_TEXT_LIMIT,
+)
+
 # Superseded-default registry. Leaf module: stdlib only, so importing it
 # here creates no cycle. The same module owns the one-shot adoption of the
 # entries that opt into it; ``config.migration`` applies the drift readers, and
@@ -437,7 +446,6 @@ from kiro_crew.constants import (  # noqa: F401 - loader namespace compatibility
     DEFAULT_SUBAGENT_COST_GB,
     DEFAULT_SUBAGENT_MAX_TURNS,
     DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS,
-    SUBAGENT_TIMEOUT_MAX,
     SUBAGENT_TIMEOUT_MIN,
     SUBAGENT_TIMEOUT_SECS,
 )
@@ -482,6 +490,20 @@ def app_model_pin(config: KiroCrewConfig, app_name: str | None) -> str:
     return normalize_agent_model(getattr(entry, "model", ""))
 
 
+def _template_model(config: KiroCrewConfig, template: str, in_scope: Callable[[str], str]) -> str:
+    """The model *template* runs on: the user's ``templates.<name>.model``, else its pin.
+
+    ``""`` for the built-in ``kirocrew`` template, which tracks the global, and
+    when neither names a model the active harness can claim.
+    """
+    if not template or template == "kirocrew":
+        return ""
+    chosen = in_scope(template_model_pin(config, template))
+    if chosen:
+        return chosen
+    return in_scope(normalize_agent_model(config._resolve_named_agent_model(template)))
+
+
 def _agent_tier_model(
     config: KiroCrewConfig,
     agent_name: str | None,
@@ -492,9 +514,10 @@ def _agent_tier_model(
 ) -> str:
     """The model the agent itself pins: its crew's ``model``, else its template's.
 
-    Tiers 1 and 2 of :func:`resolve_effective_model`. ``""`` when neither pins a
-    model the active harness can claim. A *template* the caller names is the
-    template tier itself, with no crew above it.
+    Tiers 1 and 2 of :func:`resolve_effective_model`; the template tier is
+    :func:`_template_model`. ``""`` when neither pins a model the active harness
+    can claim. A *template* the caller names is the template tier itself, with no
+    crew above it.
     """
     if template is not None:
         kiro_agent, model_pin = template, ""
@@ -504,11 +527,27 @@ def _agent_tier_model(
         )
     if in_scope(model_pin):
         return model_pin
-    if kiro_agent and kiro_agent != "kirocrew":
-        pinned = normalize_agent_model(config._resolve_named_agent_model(kiro_agent))
-        if in_scope(pinned):
-            return pinned
-    return ""
+    return _template_model(config, kiro_agent or "", in_scope)
+
+
+def resolve_agent_tier_model(
+    config: KiroCrewConfig,
+    agent_name: str | None = None,
+    *,
+    selection_kind: str = "",
+    backend: str | None = None,
+) -> str:
+    """The model *agent_name* itself sets, or ``""`` when it leaves the choice to the tiers below.
+
+    Tiers 1 and 2 of :func:`resolve_effective_model` under the same backend scope and
+    *selection_kind*, so a non-empty answer is exactly the case where that resolver's
+    answer came from the agent (its crew ``model``, the user's ``templates.<name>.model``,
+    or the template file's own ``model``) rather than from an app setting or the
+    Default Model.
+    """
+    return _agent_tier_model(
+        config, agent_name, _model_scope_filter(config, backend), selection_kind=selection_kind
+    )
 
 
 def _model_scope_filter(config: KiroCrewConfig, backend: str | None = None) -> Callable[[str], str]:
@@ -528,8 +567,9 @@ def resolve_app_spawn_model(config: KiroCrewConfig, app_name: str, agent_name: s
     """The model an app's background spawn of *agent_name* runs on, or ``""``.
 
     The app's own ``apps.<name>.model`` when the user set one, unless the spawned
-    template itself pins a model, which wins as it does for an app session. That
-    pin is the spawn's whole agent tier: an app spawn is a template spawn, which
+    template has a model of its own (the user's ``templates.<name>.model``, else
+    its pin), which wins as it does for an app session. That model is the spawn's
+    whole agent tier: an app spawn is a template spawn, which
     allocates with ``crew_agent=""``, so its session (``session._session_model``)
     never reads a crew's pin, not even one of a crew that shares the template's
     name. ``""`` leaves the spawn exactly as it is without the setting.
@@ -538,9 +578,8 @@ def resolve_app_spawn_model(config: KiroCrewConfig, app_name: str, agent_name: s
     app_pin = in_scope(app_model_pin(config, app_name))
     if not app_pin:
         return ""
-    if agent_name and agent_name != "kirocrew":
-        if in_scope(normalize_agent_model(config._resolve_named_agent_model(agent_name))):
-            return ""
+    if _template_model(config, agent_name, in_scope):
+        return ""
     return app_pin
 
 
@@ -560,8 +599,9 @@ def resolve_effective_model(
     (``create_provider_factory._acp``) cannot drift apart. Tiers, highest first:
 
     1. the KiroCrew agent's own ``model``
-    2. the bound kiro agent's pinned ``model`` (skipped for the built-in
-       ``kirocrew`` agent, which tracks the global by design)
+    2. the bound kiro agent's model: the user's ``templates.<name>.model``, else
+       the template's pinned ``model`` (skipped for the built-in ``kirocrew``
+       agent, which tracks the global by design)
     3. for a session an app owns (*app_name*), the user's ``apps.<name>.model``
     4. the global ``agent.model`` default
     5. the installed ``kirocrew.json`` / bundled ``defaults.json`` model
@@ -732,7 +772,10 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _HARNESS_CHOICE_KEYS,
         _JSON_TYPE_LABELS,
         _MEMBER_HARNESS_KEY,
+        _POD_ENV,
         _SECURITY_BOUNDED_FIELDS,
+        _SUPERVISED_ENV,
+        KIRO_CLI_PICK_STORED_ATTR,
         MEMBER_BACKEND_INHERITED_ATTR,
         _agent_section_fields,
         _build_agent_config,
@@ -741,23 +784,27 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _build_telemetry_config,
         _builtin_adoption_markers,
         _builtin_adoption_nav,
+        _chat_runtime_sharing_harnesses,
         _clamp_compact_wait_secs,
         _clamp_security_bounds,
         _crew_mode_agent_or_default,
+        _default_approval_mode_from,
         _default_memory_mode_from,
         _default_session_folder_or_empty,
         _dict_or_default,
         _feature_previews,
         _folder_sort_from,
         _jira_auth_entry,
+        _jira_custom_field_list,
+        _kas_bundle_ignored_logged,
         _lane_weights_from,
         _load_background_hold_secs,
         _load_idle_exempt_keys,
         _log_config_clamp_event,
+        _market_registry_ids,
         _member_fallback_logged,
-        _member_remap_logged,
+        _note_kas_bundle_ignored,
         _note_member_fallback,
-        _note_member_remap,
         _otlp_endpoint_rows,
         _percent_list,
         _read_backend_choice,
@@ -771,6 +818,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _stored_agent_dict,
         _strands_str_or_empty,
         _subagent_timeout_from,
+        _title_instructions,
         _title_refresh_every_turns,
         _translucent_panels_from,
         consume_managed_service_launch_environment,
@@ -787,6 +835,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _KIRO_API_KEY_ONLY,
         _WIDE_BOMS,
         CRED_AZURE_DEVOPS_EXT_PAT,
+        CRED_BITBUCKET_ACCESS_TOKEN,
         CRED_BITBUCKET_API_TOKEN,
         CRED_BITBUCKET_EMAIL,
         CRED_DISCORD_BOT_TOKEN,
@@ -798,6 +847,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         CRED_MICROSOFT_APP_PASSWORD,
         CRED_MICROSOFT_APP_TENANT_ID,
         CRED_OWNER_ID,
+        CRED_POD_KIRO_API_KEY,
         CRED_SLACK_APP_TOKEN,
         CRED_SLACK_BOT_TOKEN,
         CRED_TELEGRAM_BOT_TOKEN,
@@ -811,6 +861,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         CREDENTIAL_KEYS,
         DASHBOARD_PORT,
         MANAGED_VAULT_FIXED_CONSUMERS,
+        UNEXPORTED_CREDENTIAL_KEYS,
         VAULT_CHANNEL_CREDENTIAL_KEYS,
         EnvFileWideEncodingError,
         _boot_raw_env,
@@ -835,6 +886,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         changed_env_keys,
         decode_env_bytes,
         discard_env_owned_key,
+        drop_unexported_credentials,
         enforce_env_permissions,
         env_bom_prefix,
         env_fingerprint,
@@ -842,6 +894,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         env_path,
         inject_kiro_cli_api_key,
         is_legal_env_name,
+        is_unexported_credential,
         jira_global_token_applicable,
         jira_host_token_name,
         normalize_jira_host,
@@ -866,8 +919,10 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _ABSENT_AGENT_KEY,
         _RESOLVED_DEFAULT_AGENT_KEYS,
         _SIDECAR_AGENTS_REPAIRED,
+        _SIDECAR_BASE_READ,
         _SIDECAR_BASE_SHADOW,
         _SIDECAR_BASE_UNREADABLE,
+        _SIDECAR_OVERLAY_KEYS,
         _SIDECAR_OVERLAY_UNREADABLE,
         ConfigReadError,
         ConfigWriteRefused,
@@ -883,8 +938,10 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _config_write_lock,
         _content_digest_of,
         _deepseek_env_on_disk,
+        _held_lock_paths,
         _invalidate_config_cache,
         _lock_target,
+        _locked_target,
         _notify_live_watch,
         _prior_document,
         _raw_agent_section,
@@ -895,11 +952,12 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _refuse_deepseek_env_plaintext,
         _refuse_unpublishable,
         _refuse_vault_env_plaintext,
+        _replace_keeping_unreadable,
         _shadowed_base_sections,
         _store_validated_data,
         _stored_agent_value,
         _type_names,
-        acp_backend_bundle_route,
+        _write_lock_held,
         acp_backend_declared,
         acp_backend_overlay_owned,
         acp_backend_stored_as_kiro,
@@ -907,22 +965,30 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         coerce_config_field,
         coerce_dict_section,
         config_content_stamp,
-        kas_bundle_build_default,
         member_acp_backend_declared,
+        merged_raw_agent_section,
         read_config_for_update,
         refresh_config_meta_stamp,
         stamp_config_meta,
         strip_undeclared_resolved_defaults,
+        try_config_write_lock,
         unsandboxed_exec_declared,
         unsandboxed_exec_platform_default,
         update_config_locked,
         write_config_atomically,
     )
     from kiro_crew.config.loader_locations import (  # noqa: F401
+        WORKSPACE_FALLBACK_ENV,
         WorkspaceDirUnusable,
+        _create_workspace_root,
+        _fall_back_from,
+        _fallen_back,
         _first_non_directory_on_path,
+        _is_broad_root,
+        _is_under_profile,
         _PinnedCreateRefusal,
         _read_saved_workspace_dir,
+        _refuse_too_deep,
         _resolve_workspace_root,
         _session_work_dir,
         _workspace_blocker_message,
@@ -934,12 +1000,19 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         credential_redaction_path,
         decisions_consent_path,
         denied_commands_path,
+        duplex_voice_choice_path,
+        env_without_workspace_fallback,
+        fallback_workspace_root,
         materialize_workspace_dir,
+        memory_provider_bench_dir,
+        memory_provider_consent_path,
+        memory_provider_migrations_dir,
         normalize_workspace_path,
         oauth_endpoints_path,
         outbox_dir,
         overlay_entry,
         overlay_pins,
+        pending_saved_workspace_root,
         project_hooks_consent_path,
         read_config_text,
         read_endorsed_config_text,
@@ -949,13 +1022,19 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         resolve_agent_config_path,
         shared_crew_preview_path,
         ssh_auth_sock_consent_path,
+        usable_workspace_dir_from_entry,
         workspace_dir_from_entry,
         workspace_root,
     )
     from kiro_crew.config.loader_pipeline import (  # noqa: F401
         _TOP_LEVEL_DEFAULTS,
         ConfigDocument,
+        _drop_unsafe_agent_rows,
+        _observe_ttl_hours,
+        _overlay_keeping_previews_off,
         _parse_app_settings,
+        _parse_app_updates,
+        _parse_template_settings,
         _recording_config_reader,
         build_config,
         default_project_dir,
@@ -1030,6 +1109,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         rescan_before_refusal,
         reset_dangling_default_agent,
         resolve_effective_agent,
+        retract_mate_agent,
         schedule_materialized_agents_refresh,
     )
     from kiro_crew.config.loader_writeback import (  # noqa: F401

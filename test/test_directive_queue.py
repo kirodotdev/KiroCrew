@@ -434,6 +434,34 @@ class TestEndpoint:
         assert json.loads(resp.text)["turn_wrote_text"] is wrote
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name,key",
+        [
+            ("task-review-tok", "taskrunner:task-7c2e:chat:tok"),
+            ("workflow-r1", "dashboard:chat-closed-42"),
+        ],
+        ids=["task-review", "workflow-result"],
+    )
+    async def test_the_reply_reads_text_from_an_open_result_tab(self, tmp_path, name, key):
+        import json
+
+        from chat_test_helpers import _make_state
+
+        from kiro_crew.session_surface import set_dashboard_surfaced
+
+        state = _make_state(tmp_path)
+        try:
+            slot = state.get_or_create_slot(name, linked_session_key=key)
+            slot._turn_wrote_text = True
+            req = _request({"X-Session-Key": key}, self._body("nothing_to_do", {}))
+            req.app = {"state": state}
+            resp = await api_session_directive(req)
+            assert resp.status == 200
+            assert json.loads(resp.text)["turn_wrote_text"] is True
+        finally:
+            set_dashboard_surfaced(())
+
+    @pytest.mark.asyncio
     async def test_a_session_with_no_dashboard_tab_reports_no_text(self):
         import json
 

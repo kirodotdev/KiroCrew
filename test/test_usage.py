@@ -31,6 +31,7 @@ from kiro_crew.dashboard.handlers.usage import (
     read_effective_model,
     read_turn_model,
 )
+from kiro_crew.testing.module_table import patched_sys_modules
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # ── _parse_sessions ─────────────────────────────────────────────────────
@@ -144,6 +145,31 @@ class TestParseSessions:
             r = _parse_sessions()
             assert r["total_sessions"] == 0
             assert r["all_time_sessions"] == 0
+
+    def test_a_line_nested_past_the_decoder_costs_only_that_line(self, tmp_path):
+        """One line nested past the recursion limit is skipped like any bad line.
+
+        ``json.loads`` raises ``RecursionError`` there, which is not a
+        ``ValueError``; left uncaught it escapes the reader and the whole
+        usage page fails over one stray line in a transcript.
+        """
+        from stray_line_helpers import too_deep_line
+
+        d = tmp_path / "cli"
+        d.mkdir()
+        rows = [{"kind": "Prompt"}, {"kind": "AssistantMessage"}]
+        body = (
+            json.dumps(rows[0]).encode()
+            + b"\n"
+            + too_deep_line()
+            + json.dumps(rows[1]).encode()
+            + b"\n"
+        )
+        (d / "s1.jsonl").write_bytes(body)
+        with patch.object(usage_mod, "_SESSIONS_DIR", d):
+            r = _parse_sessions()
+        assert r["total_sessions"] == 1
+        assert r["total_messages"] == 2
 
     def test_skips_invalid_path(self, tmp_path):
         d = tmp_path / "cli"
@@ -466,20 +492,19 @@ class TestParseSessions:
 class TestGetUsageCache:
     def test_returns_cache(self):
         mock_cache = {"credits_used": 42}
-        with patch.dict(
-            "sys.modules",
-            {"kiro_crew.dashboard.handlers.sessions": MagicMock(_usage_cache=mock_cache)},
+        with patched_sys_modules(
+            {"kiro_crew.dashboard.handlers.sessions": MagicMock(_usage_cache=mock_cache)}
         ):
             assert get_usage_cache() == {"credits_used": 42}
 
     def test_empty_cache(self):
-        with patch.dict(
-            "sys.modules", {"kiro_crew.dashboard.handlers.sessions": MagicMock(_usage_cache={})}
+        with patched_sys_modules(
+            {"kiro_crew.dashboard.handlers.sessions": MagicMock(_usage_cache={})}
         ):
             assert get_usage_cache() == {}
 
     def test_import_error(self):
-        with patch.dict("sys.modules", {"kiro_crew.dashboard.handlers.sessions": None}):
+        with patched_sys_modules({"kiro_crew.dashboard.handlers.sessions": None}):
             assert get_usage_cache() == {}
 
 

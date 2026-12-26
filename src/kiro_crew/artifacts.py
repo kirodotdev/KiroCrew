@@ -18,7 +18,8 @@ point the oldest are pruned.
 
 Security
 ~~~~~~~~
-- Slugs are validated against ``_SLUG_RE`` to block path-traversal attempts.
+- Slugs are validated against the store's slug grammar (``artifact_store.rules._SLUG_RE``)
+  to block path-traversal attempts.
 - All filesystem writes go through ``Path.resolve()`` + a parent-directory
   check to prevent escapes.
 - The sensitive-path fence is queried before any read/write, so the store
@@ -85,6 +86,7 @@ from typing import Iterable as _Iterable
 from typing import List as _List
 
 import kiro_crew._facade_mirror as _facade_mirror
+from kiro_crew import artifacts_canvas_assets as _artifacts_canvas_assets
 from kiro_crew import artifacts_comments as _artifacts_comments
 from kiro_crew import artifacts_disk as _artifacts_disk
 from kiro_crew import artifacts_scans as _artifacts_scans
@@ -94,6 +96,12 @@ from kiro_crew import hooks, pinned_fs, platform_compat  # noqa: F401 - facade s
 from kiro_crew.artifact_source import is_verifiable_root  # noqa: F401 - facade surface
 from kiro_crew.artifact_store import comments as _threads  # noqa: F401 - facade surface
 from kiro_crew.artifact_store import dashboard_package as _dashboard  # noqa: F401 - facade surface
+from kiro_crew.artifact_store import (  # noqa: F401 - loads owner
+    dashboard_refresh as _dashboard_refresh,
+)
+from kiro_crew.artifact_store import (  # noqa: F401 - loads owner
+    dashboard_widgets as _dashboard_widgets,
+)
 from kiro_crew.artifact_store import records as _records
 from kiro_crew.artifact_store import rules as _rules  # noqa: F401 - facade surface
 from kiro_crew.artifact_store.comments import (  # noqa: F401 - facade surface
@@ -220,7 +228,6 @@ _FORWARDS: dict[str, str] = {
     "_HTML_SNIFF_MARKERS": "kiro_crew.artifact_store.rules",
     "_MD_HEADING_RE": "kiro_crew.artifact_store.rules",
     "_SLUG_NORMALIZE_RE": "kiro_crew.artifact_store.rules",
-    "_SLUG_RE": "kiro_crew.artifact_store.rules",
     "_SVG_ROOT_RE": "kiro_crew.artifact_store.rules",
     "_strip_session_scope": "kiro_crew.artifact_store.rules",
 }
@@ -382,7 +389,7 @@ class ArtifactStore:
     _write_text = _artifacts_disk._write_text
     _read_bytes = _artifacts_disk._read_bytes
     _read_image_asset_bytes = _artifacts_disk._read_image_asset_bytes
-    _refuse_write_outside_root = _artifacts_disk._refuse_write_outside_root
+    _refuse_outside_root = _artifacts_disk._refuse_outside_root
     _write_bytes = _artifacts_disk._write_bytes
     _prune_versions = _artifacts_disk._prune_versions
     _iter_meta_paths = _artifacts_disk._iter_meta_paths
@@ -515,7 +522,30 @@ class ArtifactStore:
             # A copy never reads from disk: it records source_path purely as
             # provenance/dedup identity, so reading it would resurrect exactly
             # the dead-pointer bug source_missing exists to surface.
-            if meta.source_path and not meta.source_copy_only:
+            if meta.source_path and not meta.source_copy_only and meta.source_mirror_pending:
+                # The last save found the file held open: retry the mirror now,
+                # and persist an outcome that changed the record (written, or
+                # demoted to a copy). A failed persist still serves the read.
+                current = _artifacts_source_link.pending_save_text(self, meta)
+                old_form = _artifacts_source_link.holds_old_form(meta)
+                before = (meta.source_copy_only, meta.source_mirror_pending)
+                _artifacts_source_link.mirror_to_source(self, meta, current)
+                if (meta.source_copy_only, meta.source_mirror_pending) != before:
+                    try:
+                        self._write_meta(meta)
+                    except OSError:
+                        logger.warning(
+                            "artifact %s: could not record the mirror outcome", slug, exc_info=True
+                        )
+                    else:
+                        if old_form:
+                            _artifacts_source_link.rewrite_ended_hold(self, meta, current)
+            if meta.source_path and not meta.source_copy_only and meta.source_mirror_pending:
+                # Still held: the file has the text the save replaced, so serve
+                # the store's copy, which holds the save.
+                meta.content = _artifacts_source_link.pending_save_text(self, meta)
+                meta.content_token = None
+            elif meta.source_path and not meta.source_copy_only:
                 live = self._try_read_source_path(meta.source_path, meta.source_root)
                 if live is not None:
                     meta.content = live
@@ -548,8 +578,17 @@ class ArtifactStore:
             # versions/vN.html (an artifact from before snapshots), not dirty.
             latest_vfile = self._artifact_dir(slug) / "versions" / f"v{meta.version}.html"
             if latest_vfile.exists():
-                latest_snapshot = self._read_text(latest_vfile)
-                meta.live_dirty = (meta.content or "") != latest_snapshot
+                if meta.source_path and not meta.source_copy_only:
+                    # A linked read keeps the file's line endings. It is clean when it
+                    # equals the version as written, the version as an older Windows
+                    # store wrote it (os.linesep undone), or with every line ending as
+                    # "\n" (another machine's write).
+                    raw = self._read_bytes(latest_vfile).decode("utf-8", errors="replace")
+                    folded = raw.replace("\r\n", "\n").replace("\r", "\n")
+                    snapshots: tuple[str, ...] = (raw, raw.replace(os.linesep, "\n"), folded)
+                else:
+                    snapshots = (self._read_text(latest_vfile),)
+                meta.live_dirty = (meta.content or "") not in snapshots
             else:
                 meta.live_dirty = False
             if meta.source_missing:
@@ -557,6 +596,17 @@ class ArtifactStore:
                 # against the fallback SNAPSHOT, never the live state.
                 meta.live_dirty = True
             return meta
+
+    def get_meta(self, slug: str) -> Artifact:
+        """Return an artifact's record without its content, and write nothing.
+
+        For a caller that must decide whether it may read an artifact before any of
+        it is opened: unlike :meth:`get` it reads no body and no linked file, and
+        backfills no event log.
+        """
+        slug = _validate_slug(slug)
+        with self._lock:
+            return self._load_meta(slug)
 
     # The live ``source_path`` pointer: ``kiro_crew.artifacts_source_link``.
     allowed_source_roots = _artifacts_source_link.allowed_source_roots
@@ -624,10 +674,13 @@ class ArtifactStore:
     _is_sweepable_auto_widget = _artifacts_scans._is_sweepable_auto_widget
     prune_auto_widgets = _artifacts_scans.prune_auto_widgets
     migrate_kinds = _artifacts_scans.migrate_kinds
+    add_canvas_asset = _artifacts_canvas_assets.add_canvas_asset
+    read_canvas_asset = _artifacts_canvas_assets.read_canvas_asset
     find_by_artifact_id = _artifacts_scans.find_by_artifact_id
     artifact_index_key = staticmethod(_artifacts_scans.artifact_index_key)
     index_by_artifact_id = _artifacts_scans.index_by_artifact_id
     find_by_source_path = _artifacts_scans.find_by_source_path
+    kind_of = _artifacts_scans.kind_of
 
     def delete(
         self,
@@ -1070,6 +1123,7 @@ def get_default_folder_store() -> "ArtifactFolderStore":
 #: The store's owner modules, lowest layer first.
 _OWNERS: tuple[str, ...] = (
     "kiro_crew.artifacts_disk",
+    "kiro_crew.artifacts_canvas_assets",
     "kiro_crew.artifacts_source_link",
     "kiro_crew.artifacts_comments",
     "kiro_crew.artifacts_scans",
@@ -1118,7 +1172,6 @@ if TYPE_CHECKING:  # every forwarded name, for type checkers and IDEs
         _HTML_SNIFF_MARKERS,
         _MD_HEADING_RE,
         _SLUG_NORMALIZE_RE,
-        _SLUG_RE,
         _SVG_ROOT_RE,
         ALLOWED_KINDS,
         ALLOWED_SOURCES,

@@ -186,13 +186,15 @@ function actualNode(
  * run takes the run's own verdict: finished is ok, failed is failed, and a cancel is
  * `stopped`, because the run ended inside the phase and a check would claim the phase
  * completed. This mirrors the run tree's own rule so the two views cannot disagree
- * about the same run.
+ * about the same run. A row a retry of the same agent id cut (`stopped`) is skipped,
+ * as there: the retry decides.
  */
 function startedPhaseState(
-  agents: AgentRow[],
+  rows: AgentRow[],
   status: RunStatus | undefined,
   isLast: boolean,
 ): GraphPhaseState {
+  const agents = rows.filter(a => !a.stopped)
   if (agents.some(a => a.ok === false)) return 'failed'
   if (!isLast) return isTerminalRunStatus(status) && agents.some(a => a.ok === undefined) ? 'stopped' : 'ok'
   if (isTerminalRunStatus(status)) {

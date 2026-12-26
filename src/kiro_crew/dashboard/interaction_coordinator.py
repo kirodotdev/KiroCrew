@@ -20,10 +20,10 @@ from kiro_crew.shared_crew.decisions import (
     decisions_for,
     open_and_broadcast,
     question_decision_id,
+    running_turn_initiator,
     settle_after_wait,
     state_approval_decision_id,
     system_initiator,
-    turn_initiator,
 )
 
 _Redactor = Callable[[str], tuple[str, object]]
@@ -119,6 +119,19 @@ def settled_coordinator_target(state: Any, approval_id: str) -> tuple[str, str] 
     return targets.get(approval_id)
 
 
+#: Where :meth:`ApprovalCoordinator.resolve_state_override` puts an allow's scope,
+#: and who answered (``"person"``, or ``"yolo"`` when turning YOLO on did).
+_OVERRIDE_SCOPE = "deny_override_scope"
+_OVERRIDE_BY = "deny_override_by"
+
+
+def is_override_record(record: object) -> bool:
+    """Whether the coordinator *record* is a deny-rule override card."""
+    from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_META_KEY
+
+    return isinstance(record, dict) and bool(record.get(DENY_OVERRIDE_META_KEY))
+
+
 def _slot_decision(approved: bool, rejected_once: bool) -> str:
     """The decision string a slot's approval future carries."""
     if approved:
@@ -145,12 +158,35 @@ class ApprovalCoordinator:
         run_task_id: str = "",
         task_index: int | None = None,
         on_host_decision: Callable[[str], object] | None = None,
+        person_only: bool = False,
+        yolo_answers: bool = False,
+        aws_first_use: str = "",
+        soft_confirm: str = "",
+        soft_confirm_why: str = "",
+        session_allow: str = "",
+        deny_override: dict[str, str] | None = None,
+        requester: str = "",
     ) -> bool:
         """Wait for a person's answer; an expired or cancelled wait answers ``False``.
 
         A caller that records who decided passes *on_host_decision*: it is told
         ``DENY_CAUSE_APPROVAL_TIMEOUT`` before an expiry's ``False``, and a
-        cancellation is raised to it, because nobody refused.
+        cancellation is raised to it, because nobody refused. *person_only* marks
+        a request a trust grant's sweep must leave open (``person_ask``), and
+        *yolo_answers* one of those that turning YOLO on answers, as a live YOLO would have
+        drawn no card for it (``approval_posture.mode_answers_card``).
+        *aws_first_use* is a first-use AWS card's mark (``person_ask.aws_card_mark``);
+        *soft_confirm* and *soft_confirm_why* name a soft-confirm card's catalog row
+        and its reason (``person_ask.soft_card_mark``); *session_allow* says a yes covers
+        its kind for the chat's session (``session_approvals``). *deny_override* makes the
+        card a deny-rule override card: its display fields (``deny_override_*``,
+        already redacted) go on the record, only :meth:`resolve_state_override`
+        can allow it, and on an allow the answer's scope (``"once"`` /
+        ``"session"``) is written back to it under ``"scope"``. Its ``"key"``, the exact
+        refusal key, is kept with the future in memory only (``deny_override.hold_exact_key``),
+        never on the record. *requester* names what asked
+        (a cron job's id, agent and name); it is user-authored, so it is folded to
+        one line, redacted and bounded like the purpose.
         """
         loop = asyncio.get_running_loop()
         future: asyncio.Future[bool] = loop.create_future()
@@ -170,6 +206,33 @@ class ApprovalCoordinator:
             "slot": slot,
             "ts": time.time(),
         }
+        if requester:
+            one_line = " ".join("".join(c if c.isprintable() else " " for c in requester).split())
+            record["requester"] = _bounded_purpose(_redact(one_line, redact_url, redact_secret))
+        if person_only:
+            record["person_only"] = True
+            if yolo_answers:
+                record["yolo_answers"] = True
+        if aws_first_use:
+            record["aws_first_use"] = aws_first_use
+        if soft_confirm:
+            record["soft_confirm"] = soft_confirm
+            record["soft_confirm_why"] = soft_confirm_why
+        if session_allow:
+            record["session_allow"] = session_allow
+        if deny_override is not None:
+            from kiro_crew.dashboard.deny_override import hold_exact_key
+
+            # Redacted here like the record's other display fields.
+            record.update(
+                {
+                    k: _redact(v, redact_url, redact_secret)
+                    for k, v in deny_override.items()
+                    if k.startswith("deny_override_")
+                }
+            )
+            # The exact refusal key stays with the future, off the record.
+            hold_exact_key(future, deny_override.get("key", ""))
         if run_task_id and isinstance(task_index, int) and not isinstance(task_index, bool):
             # A task gate names its run and task as fields, so a project page
             # finds its own run's gate in the global listing without reading
@@ -182,18 +245,42 @@ class ApprovalCoordinator:
         open_and_broadcast(
             state, decision_id, DecisionKind.APPROVAL, slot or "state", system_initiator(source)
         )
+        # A code-channel conductor's worker: its channel's work board shows this
+        # wait too, and clears it when answered (one dict lookup otherwise).
+        from kiro_crew.slack.code_channels.board import note_session_turn
+
+        note_session_turn(slot)
+        future.add_done_callback(lambda _done: note_session_turn(slot))
         # The record names its owning slot, and the slot projection reads the
         # live records through ``pending_coordinator_approvals``: this push is
         # what moves the parent slot into the Needs Approval lane. Without it
         # the lane, the command palette and Crew Companion's session watch all
         # keep reading the slot as idle until some unrelated push happens.
         _push_slots(state)
-        timeout = (
+        from kiro_crew.dashboard import deferred_approvals, session_approvals
+        from kiro_crew.dashboard.approval_posture import was_mode_answered
+        from kiro_crew.late_approvals import card_secs, note_answered_by_mode, note_yes_holds
+
+        timeout = card_secs(
             state._BACKGROUND_APPROVAL_TIMEOUT_SECS if is_background else state._APPROVAL_TIMEOUT
         )
         try:
-            return await asyncio.wait_for(future, timeout=timeout)
+            approved = await asyncio.wait_for(future, timeout=timeout)
+            session_approvals.pass_session_yes(state, approval_id, future)
+            if was_mode_answered(state, approval_id):
+                note_answered_by_mode()
+            if (holds := deferred_approvals.holds_of(future)) is not None:
+                note_yes_holds(holds)
+            if deny_override is not None:
+                deny_override["scope"] = str(record.get(_OVERRIDE_SCOPE, "")) if approved else ""
+                deny_override["by"] = str(record.get(_OVERRIDE_BY, "")) if approved else ""
+            return approved
         except asyncio.TimeoutError:
+            # A tool permission request waiting on this prompt hears that nobody
+            # answered, rather than reading the ``False`` as a person's no.
+            from kiro_crew.llm_helpers import note_approval_expired
+
+            note_approval_expired()
             if on_host_decision is not None:
                 on_host_decision(DENY_CAUSE_APPROVAL_TIMEOUT)
             return False
@@ -323,6 +410,11 @@ class ApprovalCoordinator:
 
     @staticmethod
     def resolve_state(state: Any, approval_id: str, approved: bool) -> bool:
+        if approved and is_override_record(state._pending_approvals.get(approval_id)):
+            # Only ``resolve_state_override`` allows a deny-rule override card (the
+            # owner's override click, or turning YOLO on where YOLO would pass it): a
+            # plain approve, a sweep, a Slack button or a pinned card settles nothing.
+            return False
         future = state._approval_futures.get(approval_id)
         if future and not future.done():
             future.set_result(approved)
@@ -335,6 +427,41 @@ class ApprovalCoordinator:
             )
             return True
         return False
+
+    @staticmethod
+    def resolve_state_override(
+        state: Any, approval_id: str, action: str, *, by: str = "person"
+    ) -> bool:
+        """Allow the deny-rule override card *approval_id* with *action*.
+
+        *action* is one of ``deny_override.DENY_OVERRIDE_ACTIONS``; its scope, and
+        *by* (``"person"``, ``"yolo"`` for the sweep when YOLO is turned on, or
+        ``"session"`` for a yes to its kinds on another card), are
+        written on the record for the waiting request. False for any other card,
+        any other action, or a request already settled. The caller has checked the
+        owner's own click, or that a live YOLO would have drawn no card.
+        """
+        from kiro_crew.dashboard.deny_override import override_decision
+
+        record = state._pending_approvals.get(approval_id)
+        outcome, scope = override_decision(action)
+        future = state._approval_futures.get(approval_id)
+        if outcome != "approved" or not is_override_record(record) or not future:
+            return False
+        if future.done():
+            return False
+        record[_OVERRIDE_SCOPE] = scope
+        record[_OVERRIDE_BY] = by
+        future.set_result(True)
+        state._audit_and_broadcast_approval(
+            str(record.get("slot") or "state"),
+            approval_id,
+            True,
+            action,
+            origin="coordinator",
+            instance=_instance_of(state, approval_id),
+        )
+        return True
 
     @staticmethod
     def resolve(
@@ -375,8 +502,13 @@ class ApprovalCoordinator:
         rejected_once: bool,
         permission_marker: Callable[[list[dict], str, str], bool],
         expected_future: asyncio.Future[str] | None = None,
+        by_session: bool = False,
     ) -> bool:
         """Resolve *approval_id* on *slot*'s own future only; never a state-level one.
+
+        *by_session*: the owner's yes to the same question on another card answers this one
+        (``session_approvals.answered_with``), a security-rule override card by its Allow
+        once: the call is judged again, and the kept yes passes the rule.
 
         With *expected_future*, resolve only while the slot still holds THAT
         future under the id: request ids recur within one slot, so a caller that
@@ -387,20 +519,25 @@ class ApprovalCoordinator:
             return False
         if expected_future is not None and future is not expected_future:
             return False
+        decision = answer = _slot_decision(approved, rejected_once)
         if approved:
-            from kiro_crew.dashboard.deny_override import is_deny_override_card
+            from kiro_crew.dashboard.deny_override import (
+                DENY_OVERRIDE_ONCE,
+                is_deny_override_card,
+            )
 
             if is_deny_override_card(slot.messages, approval_id):
+                answer = DENY_OVERRIDE_ONCE
+            if answer == DENY_OVERRIDE_ONCE and not by_session:
                 # Only the owner's own override click on the slot route answers
                 # a security-rule override card; a plain approve from any other
                 # route would be recorded as approved and then refused, so it
                 # settles nothing and the card stays open.
                 return False
-        decision = _slot_decision(approved, rejected_once)
         # Read before the result lands: the row's mid is reported only while
         # its request is pending.
         mid = slot.approval_instance(approval_id) or ""
-        future.set_result(decision)
+        future.set_result(answer)
         if permission_marker(slot.messages, approval_id, decision):
             # The periodic flush skips clean slots; the resolved marker
             # must become durable before its future disappears.
@@ -413,9 +550,8 @@ class ApprovalCoordinator:
 
 
 def _question_initiator(state: Any, slot_key: str) -> Principal:
-    """Who started the turn that asked: the latest user message's author."""
-    slot = getattr(state, "_slots", {}).get(slot_key)
-    return turn_initiator(getattr(slot, "messages", None))
+    """Who started the turn that asked (``running_turn_initiator``)."""
+    return running_turn_initiator(getattr(state, "_slots", {}).get(slot_key))
 
 
 #: Retained outcomes cover one ask per live dashboard slot; terminal entries yield first.
@@ -438,6 +574,16 @@ def note_embed_poll(slot: Any) -> None:
 def _embed_is_polling(state: Any, slot_key: str) -> bool:
     polled = getattr(state._slots.get(slot_key), "_embed_question_polled_at", None)
     return polled is not None and _monotonic() - polled <= _EMBED_POLL_LIVE_SECS
+
+
+def _card_payload(fields: dict[str, Any], brief: dict[str, str]) -> dict[str, Any]:
+    """A blocking card's ``question_card`` payload: *fields*, its ``brief`` when it has
+    one, then ``ts``. A card with no brief is the payload it always was."""
+    payload = dict(fields)
+    if brief:
+        payload["brief"] = brief
+    payload["ts"] = time.time()
+    return payload
 
 
 class QuestionCoordinator:
@@ -477,12 +623,28 @@ class QuestionCoordinator:
         redact_url: _Redactor,
         redact_secret: _Redactor,
     ) -> list[dict]:
+        from kiro_crew.validation_parts.ask_question_card import (
+            _ASK_MAX_CONSEQUENCE_LEN,
+            _ASK_MAX_REASON_LEN,
+            brief_text_cut,
+        )
+
         safe_questions: list[dict] = []
         seen_questions: set[str] = set()
         for question in questions:
             safe_question = dict(question)
             for field in ("question", "header"):
                 safe_question[field] = _redact(safe_question.get(field), redact_url, redact_secret)
+            if "recommended_reason" in safe_question:
+                safe_question["recommended_reason"] = _redact(
+                    safe_question["recommended_reason"], redact_url, redact_secret
+                )
+            if "recommended_reason" in safe_question:
+                # The brief fields are cut after redaction (``validate_ask_user_question``
+                # leaves them whole within a bound).
+                safe_question["recommended_reason"] = brief_text_cut(
+                    str(safe_question["recommended_reason"] or ""), _ASK_MAX_REASON_LEN
+                )
             normalized = " ".join(str(safe_question.get("question") or "").split()).casefold()
             if normalized in seen_questions:
                 raise ValueError(
@@ -495,8 +657,15 @@ class QuestionCoordinator:
             seen_labels: set[str] = set()
             for option in safe_question.get("options") or []:
                 safe_option = dict(option)
-                for field in ("label", "description"):
-                    safe_option[field] = _redact(safe_option.get(field), redact_url, redact_secret)
+                for field in ("label", "description", "consequence"):
+                    if field in safe_option or field != "consequence":
+                        safe_option[field] = _redact(
+                            safe_option.get(field), redact_url, redact_secret
+                        )
+                if "consequence" in safe_option:
+                    safe_option["consequence"] = brief_text_cut(
+                        str(safe_option["consequence"] or ""), _ASK_MAX_CONSEQUENCE_LEN
+                    )
                 normalized_label = " ".join(str(safe_option.get("label") or "").split()).casefold()
                 if normalized_label in seen_labels:
                     raise ValueError(
@@ -506,8 +675,41 @@ class QuestionCoordinator:
                 seen_labels.add(normalized_label)
                 safe_options.append(safe_option)
             safe_question["options"] = safe_options
+            if "recommended" in safe_question:
+                # Redacted as its label is, so it still names that option; one it no
+                # longer names is dropped with its reason.
+                recommended = _redact(safe_question["recommended"], redact_url, redact_secret)
+                if recommended in {str(o.get("label") or "") for o in safe_options}:
+                    safe_question["recommended"] = recommended
+                else:
+                    safe_question.pop("recommended", None)
+                    safe_question.pop("recommended_reason", None)
             safe_questions.append(safe_question)
         return safe_questions
+
+    @staticmethod
+    def redact_brief(
+        brief: dict[str, str] | None,
+        *,
+        redact_url: _Redactor,
+        redact_secret: _Redactor,
+    ) -> dict[str, str]:
+        """The card's brief (``background``, ``why_you``) redacted like its questions."""
+        from kiro_crew.validation_parts.ask_question_card import (
+            _ASK_MAX_BACKGROUND_LEN,
+            _ASK_MAX_WHY_YOU_LEN,
+            brief_text_cut,
+        )
+
+        caps = {"background": _ASK_MAX_BACKGROUND_LEN, "why_you": _ASK_MAX_WHY_YOU_LEN}
+        # Redacted whole, then cut: a cut first could split a credential so its
+        # pattern does not match.
+        safe = {
+            field: brief_text_cut(_redact(brief.get(field), redact_url, redact_secret), cap)
+            for field, cap in caps.items()
+            if brief and brief.get(field)
+        }
+        return {field: value for field, value in safe.items() if value}
 
     @staticmethod
     async def post_card(
@@ -632,16 +834,15 @@ class QuestionCoordinator:
         slot_key: str,
         questions: list[dict],
         timeout: int | None,
+        brief: dict[str, str] | None = None,
     ) -> dict[str, str] | None:
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, str] | None] = loop.create_future()
         safe_questions = state._redact_questions(questions)
-        payload = {
-            "ask_id": ask_id,
-            "slot": slot_key,
-            "questions": safe_questions,
-            "ts": time.time(),
-        }
+        payload = _card_payload(
+            {"ask_id": ask_id, "slot": slot_key, "questions": safe_questions},
+            state._redact_brief(brief) if brief else {},
+        )
         state._pending_questions[ask_id] = payload
         state._question_futures[ask_id] = future
         state.mark_question_pending(slot_key, blocking=True, card_id=ask_id)
@@ -797,7 +998,8 @@ class QuestionCoordinator:
     # MCP subprocess can ping the session keepalive between slices. A single
     # request held for the whole ask is exactly what the legacy
     # ``request``'s ``_QUESTION_TIMEOUT_MAX`` exists to cap: the ACP tool-stall
-    # watchdog kills a tool call that stays silent for 600s.
+    # watchdog kills a tool call that stays silent for ``_TOOL_STALL_TIMEOUT``
+    # (720s).
 
     @staticmethod
     def _reserve_agent_ask_slot(state: Any) -> bool:
@@ -829,6 +1031,7 @@ class QuestionCoordinator:
         slot_key: str,
         session_key: str,
         questions: list[dict],
+        brief: dict[str, str] | None = None,
     ) -> int | None:
         """Show a blocking card for *session_key*'s own slot; return clients reached.
 
@@ -842,16 +1045,14 @@ class QuestionCoordinator:
         means only live asks occupy the retention cap, so this ask was not registered.
         """
         safe_questions = state._redact_questions(questions)
+        safe_brief = state._redact_brief(brief) if brief else {}
         if not QuestionCoordinator._reserve_agent_ask_slot(state):
             return None
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, str] | None] = loop.create_future()
-        payload = {
-            "ask_id": ask_id,
-            "slot": slot_key,
-            "questions": safe_questions,
-            "ts": time.time(),
-        }
+        payload = _card_payload(
+            {"ask_id": ask_id, "slot": slot_key, "questions": safe_questions}, safe_brief
+        )
         now = _monotonic()
         state._agent_asks[ask_id] = {
             "session_key": session_key,

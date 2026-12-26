@@ -50,9 +50,9 @@ if TYPE_CHECKING:
         load_window_off_loop,
         logger,
         mint_options_token,
+        post_reply_text,
         redact_credentials,
         redact_exfiltration_urls,
-        render_for_slack,
         run_in_embed_pool,
         save_conversation_turn_off_loop,
         session_store_for_turn,
@@ -66,7 +66,8 @@ def _delivered_inline(mgr: Any, carried: tuple[str, ...]) -> bool:
     The first question :func:`_inline_verdict` asks for every route. A member
     counts only when its live record carries ``_collected_inline``, which
     ``POST /api/spawn/mark-collected`` sets once the parent's own blocking
-    ``spawn_sub_agents`` reply holding it was written to the parent's pipe. An
+    ``spawn_sub_agents`` reply holding it was written to the parent's pipe, or
+    relayed into the MCP broker (then pending until kiro-cli reports it). An
     empty announce, an unknown or evicted record, or any unmarked member answers
     False, so the announce is delivered: a duplicate at worst, never a loss.
     """
@@ -207,15 +208,29 @@ def _settle_inline(
     whether to reset the session it is delivered into. A landed turn's marks also
     settle their children on a tab that shows the parent
     (``_settle_collected_on_slot``): a completion of theirs already queued there
-    is removed, never played as a second turn.
+    is removed, never played as a second turn. A relayed mark (``_inline_relay``)
+    is revoked even when the turn landed, unless kiro-cli reported, in the parent's
+    own session, a completed call with the reply (``kiro_crew.spawn_call_receipts``).
     """
+    from kiro_crew import spawn_call_receipts
+
     mgr = self.subagent_mgr
-    confirmed: dict[str, set[str]] = {}
+    records = {}
     for aid in child_ids:
         record = mgr.get(aid) if mgr is not None else None
-        if record is None or getattr(record, "_inline_token", None) != token:
-            continue
-        if landed:
+        if record is not None and getattr(record, "_inline_token", None) == token:
+            records[aid] = record
+    relays = {
+        aid: relay
+        for aid, record in records.items()
+        if isinstance(relay := getattr(record, "_inline_relay", None), tuple)
+    }
+    reported = spawn_call_receipts.take(set(relays.values()))
+    revoked = {aid for aid, key in relays.items() if key not in reported}
+    confirmed: dict[str, set[str]] = {}
+    for aid, record in records.items():
+        record._inline_relay = None
+        if landed and aid not in revoked:
             record._inline_state = INLINE_CONFIRMED
             confirmed.setdefault(str(record.parent_session_key), set()).add(aid)
         else:
@@ -229,11 +244,14 @@ def _settle_inline(
         # owed, its folders untombstoned, for the next start to re-announce.
         logger.warning("Settled %s off the event loop; its parked results wait", token[0])
         return
+    settled = {aid for ids in confirmed.values() for aid in ids}
     for completion in self._inline_parked.pop(token, []):
         # A cron parent's cron or tab route delivers into the cron session (the
         # tab's turn runs on it), so the cron turn's own cleanup must not reset
-        # it first. A channel route never serves a cron parent.
-        counted = not landed and completion.parent_key.startswith("cron:")
+        # it first. A channel route never serves a cron parent. Only a child
+        # confirmed here is not delivered: one whose record is gone is.
+        delivered = not landed or not settled.issuperset(completion.carried)
+        counted = delivered and completion.parent_key.startswith("cron:")
         if counted:
             key = completion.parent_key
             self._cron_injecting[key] = self._cron_injecting.get(key, 0) + 1
@@ -244,10 +262,11 @@ def _settle_inline(
     if state is None or not confirmed:
         return
     from kiro_crew.dashboard.handlers.messaging import _settle_collected_on_slot
+    from kiro_crew.dashboard.state import _displaying_slot
 
     for parent_key, ids in confirmed.items():
-        slot_name = dashboard_slot_key(parent_key)
-        slot = state.get_slot(slot_name) if slot_name else None
+        slot = _displaying_slot(state, parent_key)
+        slot_name = slot.key if slot is not None else dashboard_slot_key(parent_key)
         if slot is None:
             continue
         try:
@@ -391,23 +410,29 @@ async def _route_parked_in_tab(
 async def _parent_tab(self: GatewayOrchestrator, parent_key: str) -> tuple[str, Any, str]:
     """The tab showing *parent_key*: ``(slot name, slot, the slot its events carry)``.
 
-    The slot name is empty when no tab shows the parent. A tab restored as a
-    sidebar row loads its window first, off the loop, so a completion delivered
+    The slot name is empty when no tab shows the parent. The tab is asked for by
+    the parent key it runs on (``_slot_for_parent``, so a Task Runner result chat
+    and a workflow result tab are found), else the key folded. A tab restored as
+    a sidebar row loads its window first, off the loop, so a completion delivered
     into it lands in its transcript.
     """
     slot_name = dashboard_slot_key(parent_key)
     slot = None
-    if self.dashboard_state and slot_name:
+    if self.dashboard_state:
         from kiro_crew.dashboard.handlers.messaging import _slot_for_parent
 
         slot = _slot_for_parent(self.dashboard_state, parent_key)
-        if slot is None:
+        if slot is None and slot_name:
             slot = self.dashboard_state.get_slot(slot_name)
+        if slot is not None:
+            slot_name = getattr(slot, "key", "") or slot_name
         if getattr(slot, "window_pending", False) is True:
             await load_window_off_loop(slot)
             slot = _slot_for_parent(self.dashboard_state, parent_key) or (
-                self.dashboard_state.get_slot(slot_name)
+                self.dashboard_state.get_slot(slot_name) if slot_name else None
             )
+            if slot is not None:
+                slot_name = getattr(slot, "key", "") or slot_name
     key = getattr(slot, "key", "")
     return slot_name, slot, key if isinstance(key, str) and key else subagent_event_slot(parent_key)
 
@@ -627,6 +652,10 @@ async def _route_subagent_to_tab(
     own turn too: one the user stops before it lands still gets the result.
     """
     # Imported here: this body runs on the gateway's globals.
+    from kiro_crew.cron_turn_agents import report_agent_of
+    from kiro_crew.dashboard.chat_runner import stamp_reported_agent
+    from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
+    from kiro_crew.dashboard.external_turns import child_report_mark
     from kiro_crew.tracing import subagents as trace_subagents
 
     assert self.dashboard_state is not None
@@ -646,7 +675,11 @@ async def _route_subagent_to_tab(
     body, _ = redact_credentials(body)
 
     if _injection_slot:
-        # ── Fix 2 (B1): arm a one-shot post-fan-out synthesis turn ──
+        from kiro_crew.dashboard import stop_report_hold
+
+        # A hold the tab's binding overtook ends before this report arms anything.
+        stop_report_hold.end_if_rebound(self.dashboard_state, _injection_slot)
+        # ── Arm a one-shot post-fan-out synthesis turn ──
         # When this is the LAST outstanding sub-agent for the parent,
         # flag the slot so that once every completion has been
         # processed and the queue drains, _run_chat fires ONE
@@ -786,14 +819,21 @@ async def _route_subagent_to_tab(
                     # drained row is a card without re-parsing the
                     # prose; _start_next_queued_turn reads them. The trace
                     # remembers which runs the entry delivers (tracing/subagents.py).
-                    trace_subagents.note_delivery(
-                        _injection_slot.queue_append(
-                            announce,
-                            kind=SUBAGENT_COMPLETION_KIND,
-                            meta={SUBAGENT_COMPLETION_META_KEY: sub_meta},
-                        ),
-                        carried,
+                    # The completion is not the person's words, so the text
+                    # mark sends its turn as injected context: a picture the
+                    # result names stays a path.
+                    _queue_id = _injection_slot.queue_append(
+                        announce,
+                        kind=SUBAGENT_COMPLETION_KIND,
+                        meta={
+                            SUBAGENT_COMPLETION_META_KEY: sub_meta,
+                            TEXT_INJECTED_META_KEY: True,
+                            **child_report_mark(info),
+                        },
                     )
+                    # Its turn is judged as the cron turn's agent the run recorded.
+                    stamp_reported_agent(_injection_slot, _queue_id, report_agent_of(info))
+                    trace_subagents.note_delivery(_queue_id, carried)
                     # Queuing is not delivery. The announce promises
                     # result paths the parent can read on demand, but
                     # it will not be in the parent's context until a
@@ -806,6 +846,8 @@ async def _route_subagent_to_tab(
                     self._defer_queued_delivery(
                         _injection_slot, announce, info, flush_only=_flush_only
                     )
+                    # After a person's Stop it waits aside for the tab's next turn.
+                    stop_report_hold.set_aside(self.dashboard_state, _injection_slot)
                     self.dashboard_state.push_slots_update()
                     logger.info("Subagent %s → queued in %s", info.id, _slot_name)
                     return
@@ -833,7 +875,14 @@ async def _route_subagent_to_tab(
             # closing, or was replaced, while this waited for it would drop a
             # queued completion with the slot (a kinded entry is not saved), so
             # such a tab gets the bell instead, as one already gone does.
+            from kiro_crew.dashboard.chat_runner import (
+                _STARTED_QUEUE_IDS,
+                _STARTED_TURN_CONSUMPTION,
+            )
+
             _started = False
+            _started_ids: list[str] = []
+            _started_consumption: dict[str, list[bool]] = {}
             _queue_id = ""
             async with _injection_slot._lock:
                 if _injection_slot.is_closing or (
@@ -843,49 +892,81 @@ async def _route_subagent_to_tab(
                 else:
                     _tab_gone = False
                     _injection_slot._synthesis_completion_turns += 1
+                    # Marked as on the busy path: its turn is injected context.
                     _queue_id = _injection_slot.queue_append(
                         announce,
                         kind=SUBAGENT_COMPLETION_KIND,
-                        meta={SUBAGENT_COMPLETION_META_KEY: sub_meta},
+                        meta={
+                            SUBAGENT_COMPLETION_META_KEY: sub_meta,
+                            TEXT_INJECTED_META_KEY: True,
+                            **child_report_mark(info),
+                        },
                     )
+                    stamp_reported_agent(_injection_slot, _queue_id, report_agent_of(info))
                     trace_subagents.note_delivery(_queue_id, carried)
                     self._defer_queued_delivery(
                         _injection_slot, announce, info, flush_only=_flush_only
                     )
+                    # After a person's Stop it waits aside for the tab's next turn.
+                    stop_report_hold.set_aside(self.dashboard_state, _injection_slot)
                     # A refusal leaves the card queued; the next drain (a
                     # turn's end, the memory-preparation drain, Run now)
                     # delivers it in order.
                     if idle_slot_admits_drain(self.dashboard_state, _injection_slot):
                         _injection_slot._turn_admission_reserved = True
+                        collecting = _STARTED_QUEUE_IDS.set(_started_ids)
+                        watching = _STARTED_TURN_CONSUMPTION.set(_started_consumption)
                         try:
                             _started = await _start_next_queued_turn(
                                 self.dashboard_state, _injection_slot
                             )
                         finally:
                             _injection_slot._turn_admission_reserved = False
+                            # The slot list read the reservation as running; a
+                            # drain that started nothing has no task to publish
+                            # the idle slot.
+                            self.dashboard_state.push_slots_update()
+                            _STARTED_TURN_CONSUMPTION.reset(watching)
+                            _STARTED_QUEUE_IDS.reset(collecting)
             if _tab_gone:
                 _notify_subagent_tab_gone(self, info, title, body, parent_key, _slot_name)
                 return
             _task = _injection_slot.task
-            if (
-                _started
-                and _task is not None
-                and not any(item.get("id") == _queue_id for item in _injection_slot._queue)
-            ):
-                # A completion drains alone, so once its entry has left the
-                # queue the turn just started is this completion's.
+            if _started and _task is not None and _queue_id in _started_ids:
+                # A completion drains alone, so the turn the drain started for its
+                # entry is this completion's; another entry's turn (a Stop set this
+                # one aside) is not.
+                #
+                # That turn is the parent's whole turn, not the delivery step, so
+                # its failure is a failed delivery only while the model has not
+                # consumed the announce. The drain's per-turn cell says so, and it
+                # is read when the turn ENDS: the first empty reply retracts
+                # consumption to replay the same announce. A consumed result is in
+                # the parent's context and the drain settles its tombstone, so a
+                # later failure (the turn ceiling, a crash) is the turn's own and
+                # its own card shows it. With no cell (the drain wired no
+                # consumption hook) every failure is reported, the safe side.
+                _consumed = _started_consumption.get(_queue_id)
 
                 def _on_inject_done(t: asyncio.Task) -> None:  # type: ignore[type-arg]
-                    if not t.cancelled() and t.exception():
-                        logger.error("Subagent injection _run_chat failed: %s", t.exception())
-                        if self.subagent_mgr:
-                            _reason = str(t.exception())
-                            _reason, _ = redact_exfiltration_urls(_reason)
-                            _reason, _ = redact_credentials(_reason)
-                            self.subagent_mgr.notify_injection_failed(
-                                info,
-                                reason=_reason,
-                            )
+                    if t.cancelled() or t.exception() is None:
+                        return
+                    if _consumed is not None and _consumed[0]:
+                        logger.info(
+                            "Subagent %s: parent turn failed after consuming the result (%s)",
+                            info.id,
+                            type(t.exception()).__name__,
+                        )
+                        return
+                    logger.error("Subagent injection _run_chat failed: %s", t.exception())
+                    if self.subagent_mgr:
+                        _reason = str(t.exception())
+                        _reason, _ = redact_exfiltration_urls(_reason)
+                        _reason, _ = redact_credentials(_reason)
+                        self.subagent_mgr.notify_injection_failed(
+                            info,
+                            reason=_reason,
+                        )
 
                 _task.add_done_callback(_on_inject_done)
             self.dashboard_state.push_slots_update()
@@ -1036,6 +1117,14 @@ async def _inject_subagent_into_channel_parent(
             _sid = getattr(client, "session_id", "")
             _continuing = _completion_sent and isinstance(_sid, str) and _sid == _sent_session_id
             _provider = self._cfg.agent.provider if hasattr(self, "_cfg") else "acp"
+            # A Temporary thread reads no memory, and this turn runs in that
+            # thread. The durable record is restored first: after a restart the
+            # trackers start empty, and a completion can land before any message
+            # restores them. Temporary only: Incognito still reads.
+            from kiro_crew.messaging import privacy_mode
+
+            await privacy_mode.hydrate_inbound(self.sessions, parent_key)
+            _blocks_reads = is_thread_temporary(parent_key)
 
             async def _build(text: str) -> str:
                 if not self.ctx_builder:
@@ -1059,6 +1148,7 @@ async def _inject_subagent_into_channel_parent(
                     # not a person's request: it triggers no skill, as on
                     # the dashboard runner.
                     skill_trigger_text="",
+                    blocks_reads=_blocks_reads,
                 )
                 return built
 
@@ -1100,22 +1190,11 @@ async def _inject_subagent_into_channel_parent(
                 is_thread_temporary(parent_key) or is_thread_incognito(parent_key)
             ):
                 try:
-                    # Defense-in-depth: `announce` is composed from
-                    # already-redacted parts plus identifiers such as
-                    # `info.agent`; we re-redact before persisting to the
-                    # dashboard replay (an external surface), mirroring the
-                    # dashboard branch. `response` is fresh LLM output from
-                    # stream_and_collect and is NOT yet redacted, so its
-                    # redaction here is strictly required.
-                    safe_announce, _ = redact_exfiltration_urls(announce)
-                    safe_announce, _ = redact_credentials(safe_announce)
-                    safe_response, _ = redact_exfiltration_urls(response or "")
-                    safe_response, _ = redact_credentials(safe_response)
                     await save_conversation_turn_off_loop(
                         self.conv_log,
                         parent_key,
-                        safe_announce,
-                        safe_response,
+                        announce,
+                        response or "",
                         source_thread=parent_key,
                         source_user="subagent",
                         agent=_get_agent_for_session(parent_key),
@@ -1131,7 +1210,9 @@ async def _inject_subagent_into_channel_parent(
             # through the governed transport ladder; on failure
             # the dashboard notification below still fires.
             if _via_transport and response:
-                await self._deliver_channel_reply(parent_key, response, resolved_link=_reply_link)
+                await self._deliver_channel_reply(
+                    parent_key, response, resolved_link=_reply_link, markdown=True
+                )
             # Post only the LLM's synthesized response to Slack
             try:
                 if response and _via_slack and self.slack and self._owner_id:
@@ -1144,8 +1225,7 @@ async def _inject_subagent_into_channel_parent(
                         # conversion made the controls hostage to
                         # to_slack_mrkdwn's 39,000-char truncation.
                         reply_text, options = extract_options(response)
-                        for part in render_for_slack(reply_text):
-                            await self.slack.post_message(channel, part, _slack_thread)
+                        await post_reply_text(self.slack, channel, reply_text, _slack_thread)
                         try:
                             elapsed = (
                                 info.elapsed
@@ -1165,20 +1245,23 @@ async def _inject_subagent_into_channel_parent(
                                 footer_blocks.extend(
                                     build_options_blocks(options, staleness_token=_sub_token)
                                 )
-                            _footer_ts = await self.slack.post_blocks(
-                                channel,
-                                footer_blocks,
-                                footer_text,
-                                _slack_thread,
-                            )
-                            self._remember_options(
-                                parent_key,
-                                channel,
-                                _footer_ts,
-                                options,
-                                footer_blocks,
-                                footer_text,
-                            )
+                            # Nothing to post when the timing line is hidden
+                            # (slack.show_timing_footer off) and no choices ride it.
+                            if footer_blocks:
+                                _footer_ts = await self.slack.post_blocks(
+                                    channel,
+                                    footer_blocks,
+                                    footer_text,
+                                    _slack_thread,
+                                )
+                                self._remember_options(
+                                    parent_key,
+                                    channel,
+                                    _footer_ts,
+                                    options,
+                                    footer_blocks,
+                                    footer_text,
+                                )
                         except Exception:
                             logger.debug(
                                 "Failed to post timing footer for %s",
@@ -1345,7 +1428,13 @@ async def _finish_subagent_cron_or_notify(
         try:
             # A gone parent starts no session. Asked before the claim, and read off
             # the claim, which waits out the cron turn: a parent that ended meanwhile
-            # is a new session then.
+            # is a new session then. A key in a replay gap (the cron run's ACP retry,
+            # from before its reset until its re-run is done) is held by the gap's
+            # owner, so the gap is waited out first.
+            _gap = getattr(self.sessions, "await_replay_gap", None)
+            _gap_wait = _gap(parent_key) if not collected and callable(_gap) else None
+            if asyncio.iscoroutine(_gap_wait):
+                await _gap_wait
             parent_gone = not collected and not self.sessions.has_session(parent_key)
             if not collected and not parent_gone:
                 _memory_store = await session_store_for_turn(self.ctx_builder, parent_key)
@@ -1367,10 +1456,18 @@ async def _finish_subagent_cron_or_notify(
                 # The blocking tool's return value carried it.
                 info._report_delivered = True
             elif parent_gone:
+                # The claim runs only when a session was registered, so a claimed parent
+                # that is gone came back as a new session: it ended while the claim
+                # waited out its cron turn, or its provider had already died.
                 logger.warning(
-                    "Subagent %s: cron parent %s has no live session; only the bell has it",
+                    "Subagent %s: cron parent %s %s; only the bell has it",
                     info.id,
                     parent_key,
+                    (
+                        "came back as a new session when this completion claimed it"
+                        if acquired
+                        else "has no live session"
+                    ),
                 )
                 info._report_undelivered = True
             else:
@@ -1393,10 +1490,21 @@ async def _finish_subagent_cron_or_notify(
                     )
                 else:
                     msg = announce
-                cron_response = await asyncio.wait_for(
-                    self._inject_with_retry(info, client, msg, parent_key, "cron"),
-                    timeout=INJECTION_TIMEOUT,
-                )
+                from kiro_crew.agent_sdk import background_settle as _settle
+
+                # Registered while the report holds the kept session, so Kiro Crew's own
+                # job limits reach a job its turn starts; the run is over, so that job is
+                # stopped and named after the reply, and the run's end asks again.
+                _settle.admit(parent_key)
+                try:
+                    _settle.track(parent_key, client)
+                    cron_response = await asyncio.wait_for(
+                        self._inject_with_retry(info, client, msg, parent_key, "cron"),
+                        timeout=INJECTION_TIMEOUT,
+                    )
+                    cron_response = await _settle.stop_after_run(client, cron_response or "")
+                finally:
+                    _settle.release(parent_key)
         except asyncio.TimeoutError:
             logger.error(
                 "Subagent %s: cron injection timed out after %.0fs",
@@ -1515,7 +1623,11 @@ async def _reset_cron_parent_when_idle(
             # finished run's key is retired now.
             # skip_if_injecting: a hand-off that began after the read above
             # is seen under the reset's own lock; its own reset runs later.
-            reset = await self.sessions.reset(parent_key, skip_if_busy=True, skip_if_injecting=True)
+            from kiro_crew.kas_record_retirement import reset_cron_session
+
+            reset = await reset_cron_session(
+                self.sessions, parent_key, skip_if_busy=True, skip_if_injecting=True
+            )
             if not reset and self._cron_injecting.get(parent_key, 0) > 0:
                 logger.info(
                     "Cron session %s: last subagent done while another delivery began; "

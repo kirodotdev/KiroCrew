@@ -487,26 +487,50 @@ def test_windows_check_does_not_impersonate_the_pipe_client(
 # --- Client-side server principal check ---------------------------------------
 
 
+_LOW, _MEDIUM, _HIGH = 0x1000, 0x2000, 0x3000
+
+
 def _srv_check(
     monkeypatch: pytest.MonkeyPatch,
     *,
     our_sid: str | None,
     server_pid: int | None,
     server_sid: str | None,
+    server_level: int | None = _MEDIUM,
+    our_level: int | None = _MEDIUM,
 ) -> PeerCredResult:
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
     monkeypatch.setattr(pc, "current_user_sid", lambda: our_sid)
     monkeypatch.setattr(socketsec, "_windows_server_pid", lambda _h: server_pid)
+    # Both token readers answer for the same process, so a tree whose check reads
+    # only the SID gives the same verdicts except where the integrity rule decides.
     monkeypatch.setattr(pc, "process_owner_sid", lambda _p: server_sid)
+
+    def _token(pid: int | None) -> tuple[str, int] | None:
+        sid, level = (our_sid, our_level) if pid is None else (server_sid, server_level)
+        return None if sid is None or level is None else (sid, level)
+
+    # raising=False: the name is new with the integrity rule.
+    monkeypatch.setattr(pc, "process_owner_sid_and_integrity", _token, raising=False)
     return socketsec.check_server_is_self(7)
 
 
-def test_server_check_is_a_noop_on_posix(monkeypatch: pytest.MonkeyPatch) -> None:
-    """POSIX needs no client-side check: the endpoint sits in a 0700 directory, so
-    no other principal can create a socket at that path. Returning MATCH keeps
-    ``connect`` free of a platform branch."""
+def test_server_check_reads_the_listener_on_posix(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On POSIX the client-side check is the peer check read from the client end:
+    a configured socket path may sit in a directory others can write, so the
+    listener's uid is read rather than assumed."""
     monkeypatch.setattr(pc, "IS_WINDOWS", False)
-    assert socketsec.check_server_is_self(7) is PeerCredResult.MATCH
+    monkeypatch.setattr(pc, "IS_LINUX", True)
+    monkeypatch.setattr(pc, "IS_MACOS", False)
+    seen: list[object] = []
+
+    def _peer(obj: object) -> PeerCredResult:
+        seen.append(obj)
+        return PeerCredResult.MISMATCH
+
+    monkeypatch.setattr(socketsec, "check_peer_is_self", _peer)
+    assert socketsec.check_server_is_self(7) is PeerCredResult.MISMATCH
+    assert seen == [7]
 
 
 def test_server_check_matches_a_pipe_owned_by_us(
@@ -552,6 +576,42 @@ def test_server_check_never_matches_on_an_incomplete_lookup(
             server_sid=server_sid,
         )
         is PeerCredResult.UNVERIFIABLE
+    )
+
+
+@pytest.mark.parametrize(
+    "server_level,our_level,expected",
+    [
+        pytest.param(_LOW, _MEDIUM, PeerCredResult.MISMATCH, id="low-server-medium-client"),
+        pytest.param(_LOW, _HIGH, PeerCredResult.MISMATCH, id="low-server-high-client"),
+        pytest.param(_MEDIUM, _HIGH, PeerCredResult.MATCH, id="medium-server-high-client"),
+        pytest.param(_LOW, _LOW, PeerCredResult.MATCH, id="low-server-low-client"),
+        pytest.param(None, _MEDIUM, PeerCredResult.UNVERIFIABLE, id="server-level-unreadable"),
+        pytest.param(_LOW, None, PeerCredResult.UNVERIFIABLE, id="own-level-unreadable"),
+    ],
+)
+def test_server_check_refuses_our_own_user_below_medium_and_below_us(
+    monkeypatch: pytest.MonkeyPatch,
+    server_level: int | None,
+    our_level: int | None,
+    expected: PeerCredResult,
+) -> None:
+    """A Low process of our own user carries our SID, so it can create the pipe name
+    while no daemon holds it and pass a SID-only check. The daemon runs at its
+    gateway's level, never below Medium, so a server below Medium and below this
+    client is refused before any frame is written. A Medium daemon under an
+    elevated client, and a Low client with a Low daemon, are still matched."""
+    sid = "S-1-5-21-1-2-3-1001"
+    assert (
+        _srv_check(
+            monkeypatch,
+            our_sid=sid,
+            server_pid=99,
+            server_sid=sid,
+            server_level=server_level,
+            our_level=our_level,
+        )
+        is expected
     )
 
 
@@ -641,7 +701,9 @@ def test_macos_peercred_getsockopt_failure_degrades() -> None:
 def test_macos_check_matches_a_socket_we_connected_to_ourselves(
     tmp_path: Path,
 ) -> None:
-    """CANARY: the real LOCAL_PEERCRED call must land on MATCH for our own peer.
+    """CANARY: the real LOCAL_PEERCRED call must land on MATCH for our own peer,
+    read from both ends: the server's view of the client, and the client's view
+    of the server that ``transport.connect`` gates on.
 
     Asserts MATCH rather than 'not MISMATCH' on purpose -- the Windows equivalent
     of this test is the only thing that caught an admission gate which returned
@@ -659,6 +721,7 @@ def test_macos_check_matches_a_socket_we_connected_to_ourselves(
     sock = sock_base / "gw.sock"
     transport.prepare_dir(sock)
     outcome: list[PeerCredResult] = []
+    client_view: list[PeerCredResult] = []
     done = asyncio.Event()
 
     async def run() -> None:
@@ -669,7 +732,11 @@ def test_macos_check_matches_a_socket_we_connected_to_ourselves(
 
         server = await transport.serve(sock, on_connect, limit=1 << 16)
         try:
+            # connect() itself refuses a listener it cannot confirm, so a return
+            # here already means the client end read MATCH; asserting it again
+            # names the client-side read in the failure if it ever breaks.
             _reader, writer = await transport.connect(sock)
+            client_view.append(socketsec.check_server_is_self(writer))
             try:
                 await asyncio.wait_for(done.wait(), timeout=30)
             finally:
@@ -681,5 +748,6 @@ def test_macos_check_matches_a_socket_we_connected_to_ourselves(
     try:
         asyncio.run(run())
         assert outcome == [PeerCredResult.MATCH]
+        assert client_view == [PeerCredResult.MATCH]
     finally:
         shutil.rmtree(sock_base, ignore_errors=True)

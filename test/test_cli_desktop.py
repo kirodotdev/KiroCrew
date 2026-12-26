@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 
 import pytest
+from stray_line_helpers import cyclic_gc_quiesced  # noqa: F401 - fixture
+from stray_line_helpers import on_a_small_stack, too_deep_to_encode_depth
 
 from kiro_crew import cli_desktop, perf_sampler, platform_compat
 
@@ -311,6 +313,56 @@ class TestNonNumericValues:
         assert cli_desktop._num(float("inf")) == 0.0
         assert cli_desktop._num(float("nan")) == 0.0
         assert cli_desktop._fmt_pct(float("nan")) == "-"
+
+    def test_an_integer_past_float_range_is_junk_not_a_crash(self, monkeypatch, capsys, tmp_path):
+        """JSON integers are unbounded; one float cannot hold reads as junk, like a string."""
+        monkeypatch.setenv(perf_sampler.DEBUG_ENV_VAR, "1")
+        huge = 10**400
+        doc = _doc(intervalMs=huge)
+        doc["samples"][0]["totalCpuPercent"] = huge
+        doc["samples"][1]["totalWorkingSetKb"] = huge
+        art = tmp_path / "desktop-metrics.json"
+        art.write_text(json.dumps(doc), encoding="utf-8")
+        try:
+            outcome: object = cli_desktop.desktop_cmd(_args(art))
+        except OverflowError:
+            outcome = "escaped as OverflowError"
+        assert outcome == 0
+        out = capsys.readouterr().out
+        assert "latest total: cpu=1.0% rss=-" in out
+        assert " at " not in out.splitlines()[1]
+
+    def test_json_nested_past_the_parser_limit_is_reported_not_raised(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        monkeypatch.setenv(perf_sampler.DEBUG_ENV_VAR, "1")
+        art = tmp_path / "desktop-metrics.json"
+        art.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+        try:
+            outcome: object = cli_desktop.desktop_cmd(_args(art))
+        except RecursionError:
+            outcome = "escaped as RecursionError"
+        assert outcome == 5
+        assert "not valid JSON" in capsys.readouterr().err
+
+    @pytest.mark.usefixtures("cyclic_gc_quiesced")
+    @on_a_small_stack
+    def test_json_mode_nested_past_the_encoder_limit_is_reported_not_raised(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """The parser takes deeper nesting than ``--json`` can print back."""
+        monkeypatch.setenv(perf_sampler.DEBUG_ENV_VAR, "1")
+        art = tmp_path / "desktop-metrics.json"
+        depth = too_deep_to_encode_depth(indent=2)
+        text = '{"version": 1, "x": ' + '{"a": ' * depth + "1" + "}" * depth + "}"
+        assert json.loads(text)["version"] == 1, "the parser has to take what the encoder refuses"
+        art.write_text(text, encoding="utf-8")
+        try:
+            outcome: object = cli_desktop.desktop_cmd(_args(art, json=True))
+        except RecursionError:
+            outcome = "escaped as RecursionError"
+        assert outcome == 5
+        assert "not valid JSON" in capsys.readouterr().err
 
 
 class TestNightlyProductDirectory:

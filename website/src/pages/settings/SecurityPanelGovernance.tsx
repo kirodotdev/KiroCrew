@@ -7,12 +7,13 @@
 import React, { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
-  ShieldCheck, Lock, Terminal, Globe, AlertTriangle, Clock, Gavel, Building2, Gauge, ToggleRight,
+  ShieldCheck, Lock, Terminal, Globe, AlertTriangle, Clock, Building2, Gauge, ToggleRight,
   MessageSquare, ListChecks, Network, Package,
 } from 'lucide-react'
 import { Badge } from '../../components/ui'
 import { SettingsSection, SettingsCard } from '../../components/settings'
 import InfoTip from '../../components/InfoTip'
+import TruncatedText from '../../components/TruncatedText'
 import {
   api, type GovernanceDistributionData, type GovernancePolicyData, type GovernanceScope,
   type GovernanceScopeDetail,
@@ -53,6 +54,7 @@ export const SCOPE_LABEL_KEY: Record<string, string> = {
   'capabilities.script_hooks': 'pages.settings.securityPanel.gov_scope_script_hooks',
   'capabilities.theme_persona': 'pages.settings.securityPanel.gov_scope_theme_persona',
   'capabilities.theme_install': 'pages.settings.securityPanel.gov_scope_theme_install',
+  'capabilities.bot_self_apply': 'pages.settings.securityPanel.gov_scope_bot_self_apply',
   // Named "Anonymous telemetry", not the leaf's bare "Telemetry": this scope
   // governs ONLY the outbound anonymous heartbeat. The unrelated
   // `telemetry.enabled` config field is local-only OTEL collection, and a row
@@ -267,8 +269,8 @@ function GovernanceRow({ row }: { row: GovernanceScope }) {
           <>
             {/* min-w-0 + truncate so a long posture value shrinks/ellipsizes on
                 narrow (mobile) widths rather than overflowing; the full value
-                stays available via the title tooltip. */}
-            <span className="text-[12px] text-text-strong text-right truncate" title={label}>{label}</span>
+                shows in the tip. */}
+            <TruncatedText full={label} className="text-[12px] text-text-strong text-right" />
             <InfoTip text={i18nT(tipKey)} />
           </>
         ) : (
@@ -506,10 +508,7 @@ export function GovernancePolicyViewer() {
       <SettingsCard>
         {/* data-setting-label: deep-link anchor for the manual registry entry
             (settingsManual.ts) — the highlight hook queries the rendered label. */}
-        <div className="flex items-start gap-3 pb-1" data-setting-label={i18nT('pages.settings.securityPanel.governance_policy')}>
-          <div className="mt-0.5 shrink-0 w-7 h-7 rounded-md bg-accent-subtle flex items-center justify-center text-accent">
-            <Gavel size={14} className="lucide-inline" />
-          </div>
+        <div className="flex items-start gap-3" data-setting-label={i18nT('pages.settings.securityPanel.governance_policy')}>
           <div className="flex-1 min-w-0">
             <div className="text-[13px] font-semibold text-text-strong">{i18nT('pages.settings.securityPanel.effective_security_ceiling')}</div>
             <div className="text-[12px] text-muted mt-0.5 leading-relaxed">
@@ -556,7 +555,7 @@ export function GovernancePolicyViewer() {
               the scope rows instead, which say every scope is unrestricted, and the
               distribution block above says why. */
           !data?.has_policy && !data?.profile && unknownScopeRows.length === 0 && !distributionConfigured ? (
-          <div className="flex items-start gap-2.5 py-3 mt-1 rounded-md bg-bg-elevated border border-border px-3">
+          <div className="flex items-start gap-2.5">
             <ShieldCheck size={16} className="lucide-inline text-ok shrink-0 mt-0.5" />
             <div>
               <div className="text-[13px] font-semibold text-text">{i18nT('pages.settings.securityPanel.no_enterprise_policy_in_effect')}</div>

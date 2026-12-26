@@ -1,28 +1,31 @@
 """Run an ``AcpClient`` prompt turn and dispatch the frames it reads.
 
 The kiro prompt loop, ``send_message`` and ``send_message_stream``, ``stream_events`` and
-``stream_unsolicited``, the frame classifier and dispatcher, the prompt response reader, the
-opencode and MiMo Code shell-permission deferrals, the liveness consult and the redaction of a
-Claude native child's events, with the flush of their held text for a turn cut short.
+``stream_unsolicited``, the frame classifier and dispatcher, the prompt response reader,
+the liveness consult and the redaction of a Claude native child's events, with the flush
+of their held text for a turn cut short.
 Each function here whose first parameter is ``self`` is an ``AcpClient`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_active_run_id``, ``_active_tool_calls``, ``_between_turn_credits``, ``_cancelled``,
-``_claude_compaction_pending``, ``_claude_native_compaction_id``, ``_codex_compaction_pending``,
+Instance fields written: ``_active_run_id``, ``_active_tool_calls``,
+``_between_turn_credits``, ``_cancelled``, ``_codex_compaction_pending``,
 ``_compaction_failed_at``, ``_compaction_failed_turn``, ``_last_stop_reason``,
-``_native_child_redactors``, ``_oauth_emitted_servers``, ``_observed_tool_calls``, ``_permission_options``,
-``_prompt_or_tool_seen``, ``_sent_images_req``, ``_sent_images_staged``,
-``_skill_reads``, ``_stale_eligible``,
+``_native_child_redactors``, ``_oauth_emitted_servers``, ``_observed_tool_calls``,
+``_observed_tool_inputs``, ``_permission_options``, ``_prompt_or_tool_seen``, ``_sent_images_req``,
+``_sent_images_staged``, ``_skill_reads``, ``_stale_eligible``, ``_stale_idle_secs``,
 ``_steers_awaiting_echo``, ``_tool_call_diff_path``, ``_tool_call_harness_tool_name``,
-``_tool_call_identity_unreadable``, ``_tool_call_input_redacted``,
-``_tool_call_inputs``, ``_tool_call_is_shell``, ``_tool_call_mcp_server``,
-``_tool_call_params``, ``_tool_call_tool_name``, ``_tool_call_unclassified``,
-``_tool_dispatched``, ``_turn_done``, ``last_prompt_stats``.
+``_tool_call_identity_unreadable``, ``_tool_call_input_redacted``, ``_tool_call_inputs``,
+``_tool_call_is_shell``, ``_tool_call_mcp_server``, ``_tool_call_params``,
+``_tool_call_tool_name``, ``_tool_call_unclassified``, ``_tool_dispatched``, ``_turn_done``,
+``last_prompt_stats``, ``prompt_unanswered``.
 
-Instance fields read: ``_agent_accepts_image``, ``_batch_window``, ``_buffer``, ``_copilot_ambiguous_mcp_calls``, ``_copilot_unmatched_titles``, ``_engine_fallback``, ``_last_activity``, ``_liveness_oracle``,
-``_permission_gate_events``, ``_pid``, ``_process``, ``_sel_settled_tool_calls``, ``_sent_images``,
-``_session_id``, ``_session_key``, ``_steer_turn``, ``_turn_lock``.
+Instance fields read: ``_agent_accepts_image``, ``_batch_window``,
+``_copilot_ambiguous_mcp_calls``, ``_copilot_unmatched_titles``, ``_engine_fallback``,
+``_last_activity``, ``_liveness_oracle``, ``_model``, ``_permission_gate_events``, ``_pid``,
+``_process``, ``_registered_session``, ``_resolved_model_id``, ``_retryable_stderr_line``,
+``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
+``_session_key``, ``_steer_turn``, ``_turn_clock``, ``_turn_lock``.
 """
 
 from __future__ import annotations
@@ -33,26 +36,34 @@ import time
 from contextlib import aclosing
 from typing import TYPE_CHECKING, AsyncGenerator, AsyncIterator, Callable
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import (
     batch_guard,
-    claude_background_calls,
+    claude_queued_steer,
+    client_mimocode_session,
     disposed_session,
+    harness_notices,
     launch_tuning,
+    mcp_block_refresh,
     pi_steer_turn,
+    plan_checklist,
+    raw_sdk_tasks,
+    workflow_agent_calls,
+    workflow_steer,
 )
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     MAX_ACTIVE_TOOL_CALLS,
     _loggable_request_id,
+    add_credits,
     error_is_refusal_terminal,
     parse_message_id,
 )
+from kiro_crew.acp.client_native_children import running_native_children
 from kiro_crew.acp.client_timeouts import (
     _COMPACTION_FAILED_TURN_BUDGET,
     _EOF_EXIT_GRACE_SECS,
     _MAX_CONSECUTIVE_EMPTY,
-    _MIMOCODE_PERMISSION_REFINEMENT_TIMEOUT,
-    _OPENCODE_PERMISSION_REFINEMENT_TIMEOUT,
     _READ_TIMEOUT,
     _STALE_TURN_TIMEOUT,
     _TOOL_STALL_TIMEOUT,
@@ -61,7 +72,9 @@ from kiro_crew.acp.client_timeouts import (
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID, _is_safe_oauth_url
 from kiro_crew.acp.client_turn_control import format_command_result, parse_slash_command
 from kiro_crew.acp.elicitation import is_elicitation_request
+from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback, normalize_kiro_v2
+from kiro_crew.acp.failure_text_hold import hold_failure_text, hold_read_receipts
 from kiro_crew.acp.liveness import EVIDENCE_SAMPLING, VERDICT_WORKING, consult_offloaded
 from kiro_crew.acp.oauth_offline import with_google_offline_access
 from kiro_crew.acp.prompt_blocks import (
@@ -70,6 +83,11 @@ from kiro_crew.acp.prompt_blocks import (
     build_prompt_blocks,
     command_drops_pictures,
 )
+from kiro_crew.acp.session_handle_native_children import (
+    NATIVE_CHILD_ROSTER_CAP,
+    closed_child_sid,
+)
+from kiro_crew.acp.tool_call_facts import facts_event
 from kiro_crew.acp.transport_errors import (
     AcpError,
     AcpProcessDied,
@@ -80,7 +98,6 @@ from kiro_crew.acp.transport_errors import (
 )
 from kiro_crew.acp.types import (
     ACP_BACKEND_MIMOCODE,
-    ACP_BACKEND_OPENCODE,
     EVENT_AGENT_SWITCHED,
     EVENT_CLEAR_STATUS,
     EVENT_COMPACTION_STATUS,
@@ -111,18 +128,25 @@ from kiro_crew.acp.types import (
     TERMINAL_TOOL_STATUSES,
     AcpEvent,
     JsonRpcMessage,
+    claude_steer_runs,
 )
+from kiro_crew.acp.types_stop import engine_stop_reason
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_FORBIDDEN_MODES,
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
+    ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR,
     ACP_BACKENDS_INLINE_COMPACTION,
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
     prompt_command_issue,
 )
+from kiro_crew.computer_use.live_source import PromptStart
 from kiro_crew.executors import subprocess_executor
+from kiro_crew.metrics.chat_runtime_share import record_turn_started
+from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.security import StreamRedactor, redact_credentials, redact_exfiltration_urls
 from kiro_crew.tracing import turn_anomalies
 from kiro_crew.tracing import turns as trace_turns
+from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import AcpClient
@@ -152,17 +176,19 @@ def _redact_native_child_events(self: AcpClient, events: list[AcpEvent]) -> list
 
     A child's text streams through that child's own ``StreamRedactor``, as the
     parent's answer does at its sink: a chunk redacted alone would let a credential
-    split across two chunks through. When a roster reports a child done or
-    failed, the tail its redactor held back is flushed into one more activity event
-    placed before that roster, so the card's text is whole when the card closes. A
-    tool title is redacted whole, as a kiro-cli child's is below.
+    split across two chunks through. When a roster closes a child's card
+    (``closed_child_sid``, a kiro-cli roster's too), the tail its redactor held back
+    is flushed into one more activity event placed before that roster, so the card's
+    text is whole when the card closes. A tool title is redacted whole, as a kiro-cli
+    child's is below.
     """
     out: list[AcpEvent] = []
     for event in events:
         if event.kind == EVENT_SUBAGENT_LIST:
-            for row in event.subagents or []:
-                sid = row.get("sessionId")
-                if sid not in self._native_child_redactors or row["status"]["type"] == "working":
+            rows = event.subagents
+            for row in rows if isinstance(rows, list) else []:
+                sid = closed_child_sid(row)
+                if not sid or sid not in self._native_child_redactors:
                     continue
                 tail = self._native_child_redactors.pop(sid).flush()
                 if tail:
@@ -185,24 +211,23 @@ def _redact_native_child_events(self: AcpClient, events: list[AcpEvent]) -> list
 
 
 def flush_native_child_text(self: AcpClient) -> list[AcpEvent]:
-    """The text every Claude child's redactor still holds, flushed as activity events.
+    """The text the redactor of each Claude child that is done with holds, as activity events.
 
     For a turn cut short: the roster that flushes a child's tail never arrives, and
     the cards close. ``_dispatch_events`` calls this before a Stop's ``cancelled``
     completion and before a compaction-failed one, since a completion closes every
     card; the dashboard's release calls it for a turn that gets no completion (a
-    cancelled task, a timeout, a provider error). Claude Code stops its subagents at
-    an interrupt, so nothing will complete the held text. Every redactor is flushed
-    and dropped. A turn that ends normally does not call this: a background child
-    keeps running into the next turn, and its redactor must keep the held text.
+    cancelled task, a timeout, a provider error). A child that still runs outlives the
+    turn, however that ended, and its card stays open: its redactor keeps the held text,
+    so a credential split across the turn's end is still read whole. A turn that ends
+    normally does not call this.
     """
-    out = [
+    running = running_native_children(self)
+    return [
         AcpEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id=sid, text=tail)
-        for sid, redactor in self._native_child_redactors.items()
-        if (tail := redactor.flush())
+        for sid in [sid for sid in self._native_child_redactors if sid not in running]
+        if (tail := self._native_child_redactors.pop(sid).flush())
     ]
-    self._native_child_redactors.clear()
-    return out
 
 
 # ── Prompt Loop Helpers ──
@@ -215,6 +240,7 @@ def _process_message(self: AcpClient, msg: JsonRpcMessage, req_id: int) -> str:
     "metadata", "server_request_unknown", "skip".
     """
     if msg.is_response_for(req_id):
+        self.prompt_unanswered = bool(msg.error)
         return "error" if msg.error else "complete"
 
     steer_turn = getattr(self, "_steer_turn", None)
@@ -279,141 +305,6 @@ def _process_message(self: AcpClient, msg: JsonRpcMessage, req_id: int) -> str:
     return "skip"
 
 
-async def _defer_opencode_shell_permission(
-    self: AcpClient, msg: JsonRpcMessage, remaining: float
-) -> bool:
-    """Queue a matching command update before its OpenCode shell permission."""
-    params = msg.params if isinstance(msg.params, dict) else {}
-    tool_call = params.get("toolCall")
-    tool_call = tool_call if isinstance(tool_call, dict) else {}
-    tool_call_id = tool_call.get("toolCallId")
-    if not isinstance(tool_call_id, str) or self._tool_call_is_shell.get(tool_call_id) is not True:
-        return False
-    cached = self._tool_call_params.get(tool_call_id, {})
-    if isinstance(cached, dict) and cached.get("command"):
-        return False
-
-    # OpenCode can ask permission before its command-bearing update. Read
-    # only the next frame to preserve unrelated event order. The request's
-    # own rawInput must never fill the trusted security cache.
-    following = await self._read_message(
-        timeout=min(_OPENCODE_PERMISSION_REFINEMENT_TIMEOUT, remaining)
-    )
-    if following is None:
-        return False
-
-    follow_params = following.params if isinstance(following.params, dict) else {}
-    update = follow_params.get("update")
-    update = update if isinstance(update, dict) else {}
-    raw_input = update.get("rawInput")
-    buffer_capacity = self._buffer.maxlen
-    if not (
-        following.is_method(METHOD_SESSION_UPDATE)
-        and isinstance(params.get("sessionId"), str)
-        and follow_params.get("sessionId") == params.get("sessionId")
-        and update.get("sessionUpdate") == "tool_call_update"
-        and update.get("toolCallId") == tool_call_id
-        and update.get("status") == "in_progress"
-        and isinstance(raw_input, dict)
-        and isinstance(raw_input.get("command"), str)
-        and raw_input["command"]
-        and not update.get("content")
-        and not update.get("rawOutput")
-        and (buffer_capacity is None or len(self._buffer) <= buffer_capacity - 2)
-    ):
-        self._buffer.appendleft(following)
-        return False
-
-    # The normal dispatcher caches the command before building permission.
-    self._buffer.appendleft(msg)
-    self._buffer.appendleft(following)
-    return True
-
-
-#: The permission categories MiMo Code's shell tool asks under with NO metadata,
-#: so their request carries no command: ``tool/bash.ts:399-413`` on 0.1.15 asks
-#: ``external_directory`` and then ``bash`` with ``metadata: {}``, and the ACP layer
-#: forwards a request's metadata as its ``rawInput`` and its category as its
-#: ``title`` (``acp/agent.ts:198-205``). ``bash_delete`` is not one of them: it asks
-#: with ``{command, deletes}`` (``:424-432``), and only after ``bash`` was answered.
-_MIMOCODE_COMMANDLESS_SHELL_ASKS = frozenset({"bash", "external_directory"})
-
-
-def _is_mimocode_running_input(
-    update_frame: JsonRpcMessage, session_id: object, call_id: str
-) -> bool:
-    """Whether *update_frame* is MiMo Code's running-state update carrying the command.
-
-    MiMo Code sends one ``tool_call_update`` per state of a tool part, and the
-    running one carries the parsed input as ``rawInput`` and no output yet
-    (``acp/agent.ts:284-336`` on 0.1.15).
-    """
-    frame_params = update_frame.params if isinstance(update_frame.params, dict) else {}
-    update = frame_params.get("update")
-    update = update if isinstance(update, dict) else {}
-    raw_input = update.get("rawInput")
-    command = raw_input.get("command") if isinstance(raw_input, dict) else None
-    return (
-        update_frame.is_method(METHOD_SESSION_UPDATE)
-        and isinstance(session_id, str)
-        and frame_params.get("sessionId") == session_id
-        and update.get("sessionUpdate") == "tool_call_update"
-        and update.get("toolCallId") == call_id
-        and update.get("status") == "in_progress"
-        and isinstance(command, str)
-        and bool(command)
-        and not update.get("content")
-        and not update.get("rawOutput")
-    )
-
-
-async def _defer_mimocode_shell_permission(
-    self: AcpClient, msg: JsonRpcMessage, remaining: float
-) -> bool:
-    """Let MiMo Code's running shell update reach the cache before its permission.
-
-    On MiMo Code a shell permission NEVER carries the command: the categories in
-    :data:`_MIMOCODE_COMMANDLESS_SHELL_ASKS` ask with empty metadata, so the only
-    trusted source of the command is the part's running update, and the two are
-    published on separate bus events with no order between them. 0.1.15 delivered
-    them adjacent but in either order (``test/fixtures/acp_frames/mimocode/
-    session-live.jsonl``: update first on the first turn, request first on the
-    second). So when a command-less shell request arrives first, the next frame is
-    read, and if it is that update both are re-queued update first.
-
-    Keyed on MiMo Code's own request shape, not only on the tool being a shell: a
-    request of another category, or one for a call whose command is already
-    cached, goes straight to the dispatcher. ``external_directory`` and ``bash``
-    can both ask for one call; the first one reorders, and the second finds the
-    command cached. The request's own ``rawInput`` never fills the trusted cache.
-    """
-    params = msg.params if isinstance(msg.params, dict) else {}
-    tool_call = params.get("toolCall")
-    tool_call = tool_call if isinstance(tool_call, dict) else {}
-    call_id = tool_call.get("toolCallId")
-    if tool_call.get("title") not in _MIMOCODE_COMMANDLESS_SHELL_ASKS:
-        return False
-    if not isinstance(call_id, str) or self._tool_call_is_shell.get(call_id) is not True:
-        return False
-    cached = self._tool_call_params.get(call_id, {})
-    if isinstance(cached, dict) and cached.get("command"):
-        return False
-    following = await self._read_message(
-        timeout=min(_MIMOCODE_PERMISSION_REFINEMENT_TIMEOUT, remaining)
-    )
-    if following is None:
-        return False
-    room = self._buffer.maxlen is None or len(self._buffer) <= self._buffer.maxlen - 2
-    if not (room and _is_mimocode_running_input(following, params.get("sessionId"), call_id)):
-        # Not the update: hand it back untouched, ahead of everything still queued.
-        self._buffer.appendleft(following)
-        return False
-    # Update first, so the dispatcher caches the command before it builds the permission.
-    self._buffer.appendleft(msg)
-    self._buffer.appendleft(following)
-    return True
-
-
 async def _prompt_loop(
     self: AcpClient,
     req_id: int,
@@ -453,12 +344,18 @@ async def _prompt_loop(
         self._steers_awaiting_echo = {}
         self._compaction_failed_at = None
         self._compaction_failed_turn = False
-        self._claude_compaction_pending = False
-        self._claude_native_compaction_id = None
+        self._stale_idle_secs = None
+        self._reset_harness_compaction()
         self._codex_compaction_pending = False
         deadline = time.monotonic() + timeout
         consecutive_empty = 0
-        last_data_ts = time.monotonic()
+        mimo_answered = False  # a MiMo Code frame of this turn's answer was read
+        # The idle clocks below, and every stamp they measure from, are on
+        # platform_compat.awake_now(), which a host sleep does not advance: on
+        # Windows time.monotonic() counts a sleep, so a turn silent across one
+        # would be ended at wake. The consumer parks the budget subtracts are on
+        # it too, so a sleep inside a park is neither budget nor subtracted.
+        last_data_ts = platform_compat.awake_now()
         # Consumer park accounting (mirrors AcpSessionHandle._dispatch_events):
         # the interval between this generator's yield and its resume is
         # CONSUMER time — a human approval prompt parks the whole generator
@@ -499,7 +396,7 @@ async def _prompt_loop(
             if self._compaction_failed_at is not None and not self._tool_dispatched:
                 _compact_idle = max(
                     0.0,
-                    (time.monotonic() - max(self._compaction_failed_at, last_data_ts))
+                    (platform_compat.awake_now() - max(self._compaction_failed_at, last_data_ts))
                     - max(0.0, parked_total - parked_at_data),
                 )
                 if _compact_idle > _COMPACTION_FAILED_TURN_BUDGET:
@@ -526,7 +423,13 @@ async def _prompt_loop(
                 await asyncio.sleep(0)
                 _last_yield = time.monotonic()
 
-            msg = await self._read_message(timeout=min(remaining, _READ_TIMEOUT))
+            msg = await workflow_agent_calls.next_frame(
+                self,
+                lambda wait: self._read_message(timeout=wait),
+                min(remaining, _READ_TIMEOUT),
+                none_is_silence=True,
+                agent_turn_id=req_id if req_id == _AGENT_STARTED_REQUEST_ID else None,
+            )
             if msg is None:
                 consecutive_empty += 1
                 if consecutive_empty >= _MAX_CONSECUTIVE_EMPTY and not self._is_process_alive():
@@ -552,7 +455,13 @@ async def _prompt_loop(
                 # reasoning step, burning ~_STALE_TURN_TIMEOUT s per turn and
                 # reaping long subagent runs at the timeout.
                 last_seen = max(last_data_ts, self._last_activity)
-                if self._stale_eligible:
+                # A retryable provider error the backend logged since the last
+                # frame arms the cutoff before any text too, and ends the turn
+                # with that error instead of an empty success.
+                provider_line = self._retryable_stderr_line
+                if provider_line is not None and provider_line[0] <= last_data_ts:
+                    provider_line = None
+                if self._stale_eligible or provider_line is not None:
                     # Consult the liveness oracle on EVERY silent read once
                     # text has streamed — not only at the timeout. The oracle
                     # needs a prior sample to compute a movement delta (its
@@ -575,7 +484,7 @@ async def _prompt_loop(
                     # silent read could cross the cutoff carrying the only
                     # verdict the oracle can give before it has a baseline,
                     # and reap a turn that was streaming a moment earlier.
-                    _idle_secs = time.monotonic() - last_seen
+                    _idle_secs = platform_compat.awake_now() - last_seen
                     verdict, evidence = await self._consult_liveness_model_wait()
                     if _idle_secs > _STALE_TURN_TIMEOUT:
                         # Past the cutoff: a backend still doing work (CPU/IO
@@ -643,6 +552,23 @@ async def _prompt_loop(
                                 evidence,
                             )
                         else:
+                            if provider_line is not None:
+                                logged = redact_log_via_context(provider_line[1])
+                                logger.warning(
+                                    "Stale turn for req %d on session %s — no data for %.0fs "
+                                    "after the backend logged a retryable provider error: %s. "
+                                    "Cancelling it and raising that error.",
+                                    req_id,
+                                    self._session_key,
+                                    _idle_secs,
+                                    logged,
+                                )
+                                await self.cancel_session(recovery=True)
+                                _raise_acp_error(
+                                    {"message": provider_line[1], "data": provider_line[1]},
+                                    self._advertised_model_ids(),
+                                    backend=self.backend,
+                                )
                             logger.warning(
                                 "Stale turn detected for req %d on session %s — no data for %.0fs "
                                 "after text was streamed (liveness=%s: %s). Treating as complete.",
@@ -652,6 +578,7 @@ async def _prompt_loop(
                                 verdict,
                                 evidence,
                             )
+                            self._stale_idle_secs = _idle_secs
                             return
                 # Tool-stall watchdog: a tool was dispatched but NOTHING has
                 # come back (no result, no progress, no permission) for the
@@ -676,12 +603,8 @@ async def _prompt_loop(
                 # which ping /api/session-keepalive (wait, spawn_sub_agents)
                 # keep the watchdog satisfied even though no JSON-RPC frames
                 # arrive on stdout during their execution.
-                _tool_last_seen = max(last_data_ts, self._last_activity)
-                if (
-                    self._tool_dispatched
-                    and (time.monotonic() - _tool_last_seen) > _TOOL_STALL_TIMEOUT
-                ):
-                    _stall_idle = time.monotonic() - _tool_last_seen
+                _stall_idle = platform_compat.awake_now() - max(last_data_ts, self._last_activity)
+                if self._tool_dispatched and _stall_idle > _TOOL_STALL_TIMEOUT:
                     logger.warning(
                         "Tool stall detected for req %d — tool dispatched but no data for %.0fs. "
                         "Killing agent to recover the slot.",
@@ -692,24 +615,26 @@ async def _prompt_loop(
                     # stdin close, so kiro-cli gets the same bounded chance to
                     # exit on it that a shutdown gives.
                     if self._is_kiro:
-                        await self._kill_process(force=True, exit_grace=_EOF_EXIT_GRACE_SECS)
+                        await self._kill_process_ending_leftovers(
+                            force=True, exit_grace=_EOF_EXIT_GRACE_SECS
+                        )
                     else:
-                        await self._kill_process(force=True)
+                        await self._kill_process_ending_leftovers(force=True)
                     raise AcpProcessDied(
                         f"tool stalled — no data for {_stall_idle:.0f}s; agent killed to recover"
                     )
                 continue
 
             consecutive_empty = 0
-            last_data_ts = time.monotonic()
+            last_data_ts = platform_compat.awake_now()
             parked_at_data = parked_total
             # NB: do NOT clear _tool_dispatched here.  The last_data_ts reset
             # above already prevents false positives for tools that stream
             # progress frames (each frame restarts the _TOOL_STALL_TIMEOUT
             # countdown).  Clearing the flag on every inbound frame would
             # disarm the watchdog after a single progress frame, so a tool
-            # that emits one frame then silently stalls would hang anyway —
-            # exactly the bug this watchdog targets.  The flag is cleared
+            # that emits one frame then silently stalls would hang anyway,
+            # which is what this watchdog exists to catch.  The flag is cleared
             # only when a tool actually resolves or the turn completes
             # (see _dispatch_events).
             self.last_prompt_stats.event_count += 1
@@ -724,10 +649,14 @@ async def _prompt_loop(
                 # A grant ``approve_tool`` refused under an ``mcp`` control installed
                 # mid-session: stopped here, where the turn can carry the remedy.
                 await self._tripwire_mimocode_governed_mcp(msg)
+                # A model call that returned nothing fails the turn.
+                mimo_answered = mimo_answered or client_mimocode_session.is_turn_content(msg)
+                if action == "complete" and not mimo_answered:
+                    client_mimocode_session.raise_if_empty_turn(self, msg)
             if action == "permission" and (
                 (
-                    self.backend == ACP_BACKEND_OPENCODE
-                    and await self._defer_opencode_shell_permission(msg, remaining)
+                    self._defers_shell_permission
+                    and await self._defer_shell_permission(msg, remaining)
                 )
                 or (
                     self.backend == ACP_BACKEND_MIMOCODE
@@ -740,8 +669,8 @@ async def _prompt_loop(
             # as the finished turn it is (see claude_background_calls).
             if (
                 action == "error"
-                and self._is_claude
-                and (ended := await claude_background_calls.settle_background_only(self, msg))
+                and self._ends_background_only_turns
+                and (ended := await self._settle_background_only(msg))
             ):
                 action, msg = "complete", ended
             if action == "complete" and req_id == getattr(self, "_sent_images_req", None):
@@ -768,17 +697,18 @@ async def _prompt_loop(
             # this generator is suspended here, so the whole gap is
             # consumer time. `finally` so an abandoned generator's
             # GeneratorExit still closes the park.
-            _parked_since = time.monotonic()
+            _parked_since = platform_compat.awake_now()
             try:
                 yield action, msg
             finally:
-                parked_total += max(0.0, time.monotonic() - _parked_since)
+                parked_total += max(0.0, platform_compat.awake_now() - _parked_since)
     finally:
         self._turn_lock.release()
         # Nothing reads a steer's answer once this loop is gone, so the turn
         # stops taking steers on every exit.
         if self._steering_turn_req == req_id:
             self._steering_turn_req = None
+        workflow_steer.end_turn(self)
         # Release any cooperative-stop waiter regardless of how the loop
         # ends. The callers set the precise stop reason on the clean
         # "complete" path before this runs (idempotent); on abnormal exit
@@ -836,11 +766,27 @@ async def send_message(self: AcpClient, message: str, timeout: float | None = No
     timeout = await _effective_prompt_timeout_async(timeout)
     self._cancelled = False
     self._turn_done.clear()
-    async with launch_tuning.switch_barrier(self):
-        await self.ensure_ready()
-
-    req_id = await self._send_prompt(message)
+    try:
+        async with launch_tuning.switch_barrier(self):
+            await self.ensure_ready()
+        req_id = await self._send_prompt(message)
+    except BaseException:
+        _release_unsent_turn(self)
+        raise
     return await self._read_prompt_response(req_id, timeout)
+
+
+def _release_unsent_turn(client: AcpClient) -> None:
+    """End the turn a prompt entry opened and left before its prompt was sent.
+
+    The entry cleared ``_turn_done``, and the turn's read (``_prompt_loop``) sets
+    it again. Left clear, a ``wait_turn_done`` waiter waits out its whole budget,
+    and the idle reader, which starts only once the turn is done, stays off: a
+    reply the agent then sends on its own waits in the pipe and shows under the
+    next prompt.
+    """
+    client._turn_done.set()
+    client._maybe_start_idle_reader()
 
 
 async def send_message_stream(
@@ -855,15 +801,19 @@ async def send_message_stream(
     # streaming subagent adopts this method, mirror that Pre/Post instrumentation here.
     self._cancelled = False
     self._turn_done.clear()
-    async with launch_tuning.switch_barrier(self):
-        await self.ensure_ready()
-
-    req_id = await self._send_prompt(message)
+    try:
+        async with launch_tuning.switch_barrier(self):
+            await self.ensure_ready()
+        req_id = await self._send_prompt(message)
+    except BaseException:
+        _release_unsent_turn(self)
+        raise
     self.last_prompt_stats = self.last_prompt_stats.carry_over()
     self._reset_native_child_turn()
     self._engine_fallback.begin_prompt(self)
     # Credits held between turns (see ``_track_metadata``): billed here, once.
-    self.last_prompt_stats.credits += getattr(self, "_between_turn_credits", 0.0)
+    stats = self.last_prompt_stats
+    stats.credits = add_credits(stats.credits, getattr(self, "_between_turn_credits", 0.0))
     self._between_turn_credits = 0.0
 
     # aclosing(): _prompt_loop holds _turn_lock and releases it in its
@@ -873,6 +823,7 @@ async def send_message_stream(
     # return point, so the lock would stay held past the turn (next _bg
     # caller blocks = the freeze). aclosing() runs aclose() deterministically
     # on block exit, firing the finally and releasing the lock immediately.
+    _pi_model_error: str | None = None  # as in _dispatch_events
     async with aclosing(self._prompt_loop(req_id, timeout)) as _loop:
         async for action, msg in _loop:
             if action == "complete":
@@ -881,10 +832,12 @@ async def send_message_stream(
                 if isinstance(result, dict):
                     reason = result.get("stopReason", "") or ""
                 self._track_prompt_usage(result)
+                if _pi_model_error is not None and reason == STOP_REASON_END_TURN:
+                    pi_steer_turn.raise_model_error(self, _pi_model_error)
                 # Close out an automatic claude compaction. The returned
                 # event is discarded — this API yields str — but the context
                 # counts it drops are what the meter reads next turn.
-                self._settle_claude_compaction(reason)
+                self._settle_harness_compaction(reason)
                 self._settle_codex_compaction(reason)
                 reason, _ = self.last_prompt_stats.terminal_refusal(reason)
                 self._last_stop_reason = reason
@@ -900,7 +853,7 @@ async def send_message_stream(
                     self._last_stop_reason = reason
                     self._turn_done.set()
                     return
-                _raise_acp_error(msg.error, self._advertised_model_ids(), backend=self.backend)
+                pi_steer_turn.raise_prompt_error(self, msg.error, _pi_model_error)
             if action == "permission":
                 await self._handle_permission(msg)
             elif action == "elicitation":
@@ -923,7 +876,10 @@ async def send_message_stream(
                 # permission frames, this text-only one included.
                 await self._tripwire_pi_gate(msg)
                 await self._tripwire_permission_state(msg)
-                chunk, is_thinking = self._extract_text_chunk(msg)
+                if (_pi_failure := pi_steer_turn.model_error(self, msg)) is not None:
+                    _pi_model_error = _pi_failure
+                    continue
+                chunk, is_thinking, _ = harness_notices.text_chunk(self, msg)
                 if chunk and not is_thinking:
                     # A claude compaction notice is a control frame wearing
                     # assistant text. This API yields str, so the event has
@@ -932,7 +888,7 @@ async def send_message_stream(
                     # guess about bare prose, so dropping it here would let
                     # one wrong guess erase a real answer with nothing left
                     # to recover it from.
-                    self._claude_compaction_event(chunk)
+                    self._harness_compaction_event(chunk)
                     self.last_prompt_stats.text_chunks += 1
                     yield chunk
                     if _is_tool_interrupted_marker(chunk):
@@ -988,18 +944,41 @@ async def stream_events(
     timeout = await _effective_prompt_timeout_async(timeout)
     self._cancelled = False
     self._turn_done.clear()
-    async with launch_tuning.switch_barrier(self):
-        await self.ensure_ready()
-    req_id = await self._send_prompt(message, allow_image=allow_image, prompt_gate=prompt_gate)
+    try:
+        async with launch_tuning.switch_barrier(self):
+            await self.ensure_ready()
+        req_id = await self._send_prompt(message, allow_image=allow_image, prompt_gate=prompt_gate)
+    except BaseException:
+        _release_unsent_turn(self)
+        raise
+    _turn_clock = getattr(self, "_turn_clock", None) or time.monotonic
+    _sent_at = _turn_clock()
+    _started = False
+    _turn_events = self._dispatch_prompt_events(req_id, timeout)
+    if self.backend in ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR:
+        # A credential failure's text arrives as a reply just before its error.
+        _turn_events = hold_failure_text(hold_read_receipts(_turn_events, self))
     # aclosing(): a consumer that closes this stream early must close the
     # dispatcher too, so its finally records the turn's unanswered steers
     # as orphans before the next _send_prompt settles them.
     async with aclosing(
-        turn_anomalies.watched(
-            self, trace_turns.traced(self, self._dispatch_prompt_events(req_id, timeout))
-        )
+        turn_anomalies.watched(self, trace_turns.traced(self, _turn_events))
     ) as events:
         async for event in events:
+            if not _started and not event.synthetic_completion:
+                # The same span ``session_handle_turn._run_turn`` counts, on the
+                # arm a session that does not share takes: this client owns its
+                # process alone, so never shared. A session the gateway registered
+                # (a chat on any channel, a cron or task session) is the one
+                # tenant, as its lease reads on the handle arm; an unregistered
+                # one (a subagent, a worker-pool client) holds none and reads 0.
+                _started = True
+                record_turn_started(
+                    tenants=1 if getattr(self, "_registered_session", False) is True else 0,
+                    delay_secs=_turn_clock() - _sent_at,
+                    backend=self.backend,
+                    shared=False,
+                )
             yield event
 
 
@@ -1010,9 +989,13 @@ async def stream_unsolicited(
 
     Yields nothing when no such turn is pending, or when a prompt is in
     flight: that prompt's turn reads those frames as its own. A prompt started
-    while this stream is open waits until it closes.
+    while this stream is open waits until it closes. While another reader holds
+    the turn's frames (a request wait in the hand-off window), this waits until
+    that reader has put them back.
     """
     timeout = await _effective_prompt_timeout_async(timeout)
+    while (hold_end := self._agent_turn_hold_end) is not None and not hold_end.is_set():
+        await hold_end.wait()
     gate = self._agent_turn_gate
     if gate is None or not self._agent_turn_pending():
         return
@@ -1028,18 +1011,51 @@ async def stream_unsolicited(
         self._turn_done.clear()
         try:
             async with aclosing(
-                self._dispatch_events(_AGENT_STARTED_REQUEST_ID, timeout)
+                drop_end_token(self._dispatch_turn_events(_AGENT_STARTED_REQUEST_ID, timeout))
             ) as events:
                 async for event in events:
                     yield event
         finally:
-            # _dispatch_events leaves _prompt_loop to the async-gen finalizer, so
-            # its finally, which sets _turn_done, can run after this stream
-            # closes; the gate stays shut until it has released _turn_lock.
+            # _prompt_loop's finally, which sets _turn_done, runs as the events
+            # close (_dispatch_events holds it under aclosing()); the gate stays
+            # shut until it has released _turn_lock.
             async with self._turn_lock:
                 pass
             # Also when the read ended before _prompt_loop's own finally was armed.
             self._turn_done.set()
+
+
+async def _dispatch_turn_events(
+    self: AcpClient,
+    req_id: int,
+    timeout: float,
+    *,
+    extract_agent_from_result: bool = False,
+) -> AsyncGenerator[AcpEvent, None]:
+    """:meth:`_dispatch_events` for a turn's consumer, its cards settled at the completion.
+
+    A completion closes every card, so before it the text a kiro-cli child's
+    redactor still holds goes onto its card and the redactor is dropped. A Claude
+    child (in ``_native_child_sids``) keeps its own: it outlives the turn.
+    """
+    # The keyword is passed only when set, so each consumer's call keeps its own shape.
+    kw = {"extract_agent_from_result": True} if extract_agent_from_result else {}
+    async with aclosing(self._dispatch_events(req_id, timeout, **kw)) as events:
+        async for event in events:
+            if event.kind == EVENT_COMPLETE:
+                for held in _flush_unrostered_child_text(self):
+                    yield held
+            yield event
+
+
+def _flush_unrostered_child_text(client: AcpClient) -> list[AcpEvent]:
+    """Flush and drop the redactor of every child not in ``_native_child_sids``."""
+    out: list[AcpEvent] = []
+    for sid in [s for s in client._native_child_redactors if s not in client._native_child_sids]:
+        tail = client._native_child_redactors.pop(sid).flush()
+        if tail:
+            out.append(AcpEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id=sid, text=tail))
+    return out
 
 
 async def _dispatch_events(
@@ -1052,9 +1068,12 @@ async def _dispatch_events(
     """Shared event dispatch loop for prompts and commands."""
     self.last_prompt_stats = self.last_prompt_stats.carry_over()
     self._reset_native_child_turn()
+    workflow_steer.start_turn(self, prompted=req_id != _AGENT_STARTED_REQUEST_ID)
+    _draws_background = raw_sdk_tasks.begin_draw(self)
     self._engine_fallback.begin_prompt(self)
     # Credits held between turns (see ``_track_metadata``): billed here, once.
-    self.last_prompt_stats.credits += getattr(self, "_between_turn_credits", 0.0)
+    stats = self.last_prompt_stats
+    stats.credits = add_credits(stats.credits, getattr(self, "_between_turn_credits", 0.0))
     self._between_turn_credits = 0.0
     self._tool_call_inputs.clear()
     self._tool_call_input_redacted.clear()
@@ -1071,6 +1090,7 @@ async def _dispatch_events(
     getattr(self, "_copilot_unmatched_titles", {}).clear()
     # Reset the per-turn observed-tool-call bookkeeping (see __init__).
     self._observed_tool_calls.clear()
+    self._observed_tool_inputs.clear()
     getattr(self, "_sel_settled_tool_calls", set()).clear()
     # Clear stale permission options so an aborted/cancelled request from
     # a prior turn cannot leak into this one (memory + correctness).
@@ -1101,469 +1121,557 @@ async def _dispatch_events(
     # turn the agent started do not. Steers accepted into or held for an
     # earlier turn were settled or dropped there.
     self._steers_accepted = []
+    claude_steer_runs(self).start_turn(raw_sdk_tasks.track_turn(self))
     self._steers_held = []
     self._held_steers_unanswered = set()
+    self._held_steers_unsent = set()
     self._steering_turn_req = (
         None if extract_agent_from_result or req_id == _AGENT_STARTED_REQUEST_ID else req_id
     )
 
-    _prompt_events = self._prompt_loop(req_id, timeout)
-    async for action, msg in _prompt_events:
-        if action != "update":
-            logger.debug(
-                "ACP event: method=%s id=%s action=%s",
-                _loggable_request_id(msg.method),
-                _loggable_request_id(msg.id),
-                action,
+    # pi's report of a failed model call (``pi_steer_turn.model_error``); the turn fails
+    # with it when pi-acp ends it ``end_turn`` or -32603 (``raise_prompt_error``).
+    _pi_model_error: str | None = None
+    # aclosing(): _prompt_loop holds _turn_lock and the stdout claim until its finally
+    # runs. A consumer that stops at EVENT_COMPLETE closes this generator at that
+    # yield, so without it the loop waits for deferred async-generator finalization,
+    # which a reference cycle can put off past every waiting caller.
+    async with aclosing(self._prompt_loop(req_id, timeout)) as _prompt_events:
+        async for action, msg in _prompt_events:
+            # What Claude Code's background work sent before this frame, drawn above it by the
+            # dashboard turn alone: its first frame comes after what was read between prompts
+            # (``raw_sdk_tasks``).
+            for _raw_event in self._redact_native_child_events(
+                raw_sdk_tasks.pending_events(self) if _draws_background else []
+            ):
+                yield _raw_event
+            # A claude turn goes on as the steers it queued (``claude_queued_steer``).
+            action, msg, _queued_steer_events = await claude_queued_steer.read(
+                self, action, msg, req_id
             )
+            for _queued_steer_event in _queued_steer_events:
+                yield _queued_steer_event
+            if action != "update":
+                logger.debug(
+                    "ACP event: method=%s id=%s action=%s",
+                    _loggable_request_id(msg.method),
+                    _loggable_request_id(msg.id),
+                    action,
+                )
 
-        # Reset staleness only on events that indicate active work.
-        # Passive updates (usage_update, tool_call_update after completion,
-        # available_commands) must NOT reset it — they can arrive after the
-        # final text chunk when kiro-cli has finished but hasn't sent the
-        # complete response yet.
-        if action != "update":
-            self._stale_eligible = False
+            # Reset staleness only on events that indicate active work.
+            # Passive updates (usage_update, tool_call_update after completion,
+            # available_commands) must NOT reset it — they can arrive after the
+            # final text chunk when kiro-cli has finished but hasn't sent the
+            # complete response yet.
+            if action != "update":
+                self._stale_eligible = False
 
-        if action == "complete":
-            got_complete = True
-            result = msg.result or {}
-            reason = ""
-            if isinstance(result, dict):
-                reason = result.get("stopReason", "") or ""
-            self._track_prompt_usage(result)
-            if extract_agent_from_result and isinstance(result, dict):
-                # commands/execute returns output in result fields,
-                # not via session/update chunks — yield as text.
-                text = format_command_result(result)
-                if text:
-                    yield AcpEvent(kind=EVENT_TEXT_CHUNK, text=text)
-                if not saw_agent_switch:
-                    data = result.get("data", {})
-                    if isinstance(data, dict) and data.get("agent"):
-                        agent_info = data["agent"]
-                        name = agent_info.get("name", "") if isinstance(agent_info, dict) else ""
-                        if name:
-                            yield AcpEvent(kind=EVENT_AGENT_SWITCHED, text=name)
-            # Flush any remaining tool results before completing
-            for tr_event in await self._read_new_tool_results():
-                yield tr_event
-            # An automatic claude compaction never sends its own terminal —
-            # close it out here, BEFORE EVENT_COMPLETE, so a consumer that
-            # reads the terminal to leave its compacting state sees it
-            # inside the turn rather than after the turn it belongs to.
-            _compaction_settle = self._settle_claude_compaction(reason)
-            if _compaction_settle is not None:
-                yield _compaction_settle
-            # The codex reading of the same hole: a compaction that errored
-            # sent no terminal, so the turn ending is where it is closed out.
-            _codex_settle = self._settle_codex_compaction(reason)
-            if _codex_settle is not None:
-                yield _codex_settle
-            reason, _refusal = self.last_prompt_stats.terminal_refusal(reason)
-            # Turn is over — disarm the stall watchdog.
-            self._tool_dispatched = False
-            self._last_stop_reason = reason
-            _consumed = self._release_accepted_steers(req_id, reason, _refusal)
-            self._turn_done.set()
-            for _injected in _consumed:
-                yield AcpEvent(kind=EVENT_STEER_CONSUMED, text=_injected)
-            if reason == STOP_REASON_CANCELLED:
-                # A Stop: Claude Code stops its subagents at the interrupt, and
-                # the completion closes every card, so the text a child's
-                # redactor holds goes on its card first. The flush already
-                # redacted it.
-                for _held in self.flush_native_child_text():
-                    yield _held
-            yield AcpEvent(
-                kind=EVENT_COMPLETE,
-                stop_reason=reason,
-                refusal=_refusal,
-                usage=self.last_prompt_stats.to_turn_usage(),
-            )
-            return
-        if action == "error":
-            if error_is_refusal_terminal(msg.error, self.last_prompt_stats.refusal):
-                # See AcpSessionHandle: a content-filter refusal can
-                # terminate as a bare -32603. The reason is already on the
-                # stats; surface it as the refusal terminal, never raise.
-                #
-                # Flush pending tool results first, exactly as the
-                # `complete` branch does: a tool that finished just before
-                # the filtered inference would otherwise have its result
-                # dropped, or emitted into the NEXT turn.
-                reason, _refusal = self.last_prompt_stats.terminal_refusal("")
+            if action == "complete":
+                got_complete = True
+                result = msg.result or {}
+                reason = ""
+                if isinstance(result, dict):
+                    reason = result.get("stopReason", "") or ""
+                _stated = reason
+                self._track_prompt_usage(result)
+                if _pi_model_error is not None and reason == STOP_REASON_END_TURN:
+                    await _prompt_events.aclose()
+                    pi_steer_turn.raise_model_error(self, _pi_model_error)
+                if extract_agent_from_result and isinstance(result, dict):
+                    # commands/execute returns output in result fields,
+                    # not via session/update chunks — yield as text.
+                    text = format_command_result(result)
+                    if text:
+                        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text=text)
+                    if not saw_agent_switch:
+                        data = result.get("data", {})
+                        if isinstance(data, dict) and data.get("agent"):
+                            agent_info = data["agent"]
+                            name = (
+                                agent_info.get("name", "") if isinstance(agent_info, dict) else ""
+                            )
+                            if name:
+                                yield AcpEvent(kind=EVENT_AGENT_SWITCHED, text=name)
+                # Flush any remaining tool results before completing
                 for tr_event in await self._read_new_tool_results():
                     yield tr_event
+                # An automatic claude compaction never sends its own terminal —
+                # close it out here, BEFORE EVENT_COMPLETE, so a consumer that
+                # reads the terminal to leave its compacting state sees it
+                # inside the turn rather than after the turn it belongs to.
+                _compaction_settle = self._settle_harness_compaction(reason)
+                if _compaction_settle is not None:
+                    yield _compaction_settle
+                # The codex reading of the same hole: a compaction that errored
+                # sent no terminal, so the turn ending is where it is closed out.
+                _codex_settle = self._settle_codex_compaction(reason)
+                if _codex_settle is not None:
+                    yield _codex_settle
+                reason, _refusal = self.last_prompt_stats.terminal_refusal(reason)
+                # Turn is over — disarm the stall watchdog.
                 self._tool_dispatched = False
                 self._last_stop_reason = reason
+                _consumed = self._release_accepted_steers(req_id, reason, _refusal)
                 self._turn_done.set()
+                for _injected in _consumed:
+                    yield AcpEvent(kind=EVENT_STEER_CONSUMED, text=_injected)
+                if reason == STOP_REASON_CANCELLED:
+                    # A Stop: the completion closes the card of each child that no
+                    # longer runs, so the text its redactor holds goes on its card
+                    # first. The flush already redacted it.
+                    for _held in self.flush_native_child_text():
+                        yield _held
                 yield AcpEvent(
                     kind=EVENT_COMPLETE,
                     stop_reason=reason,
+                    engine_stop_reason=engine_stop_reason(_stated, refused=_refusal is not None),
                     refusal=_refusal,
                     usage=self.last_prompt_stats.to_turn_usage(),
                 )
                 return
-            # The error IS the turn's end. Close the loop now so its finally (turn
-            # lock, _turn_done) runs before the error reaches a caller that acts on
-            # it at once (a fallback switch), not at deferred generator finalization.
-            await _prompt_events.aclose()
-            _raise_acp_error(msg.error, self._advertised_model_ids(), backend=self.backend)
-        if action == "permission":
-            permission_event = self._build_permission_event(msg)
-            if permission_event is None:
-                if msg.id is not None:
-                    await self._send_error(msg.id, -32600, "invalid request id")
-                continue
-            if self.backend == ACP_BACKEND_MIMOCODE:
-                # An ``mcp`` control installed since the start: refused and stopped.
-                await self._tripwire_mimocode_governed_mcp(msg, permission_event)
-            # Three refusals before the consumer's gate sees the request: a
-            # zero-tool spec, a switched-off tool, and a harness identity that is
-            # absent or names an unmounted server. The third matters HERE as much
-            # as on the auto-approve site -- a frame nothing classified reaches
-            # the consumer as a non-shell tool, so the command-deny tier never
-            # sees the command it carries.
-            if not (
-                await self._deny_zero_tools(permission_event)
-                or await self._deny_spec_disabled_tool(permission_event)
-                or await self._refuse_identity_drift(permission_event)
-            ):
-                # The loop is parked here until the approval is answered, and
-                # nothing reads stdout meanwhile, so no steer is sent then.
-                self._parked_on_permission = True
-                try:
-                    yield permission_event
-                finally:
-                    self._parked_on_permission = False
-        elif action == "elicitation":
-            # An MCP server's human-in-the-loop ask: declined here unless this
-            # consumer can put it to a person, in which case the event is
-            # yielded and the consumer answers through answer_elicitation.
-            # Parked like a permission: the human's time is not a stall.
-            _elicit_event = await self._handle_elicitation_request(msg)
-            if _elicit_event is not None:
-                self._parked_on_permission = True
-                try:
-                    yield _elicit_event
-                finally:
-                    self._parked_on_permission = False
-        elif action == "server_request_unknown":
-            await self._reject_unknown_server_request(msg)
-        elif action == "steer_answer" and self._steer_turn is not None:
-            # Answered before the turn's own terminal: kept for the settle.
-            self._steer_turn.answers[msg.id] = (msg, False)
-        elif action == "update":
-            # A native child's roster and activity come first: a child's tool
-            # frame continues below after its activity prefix, while its
-            # lifecycle, text and side frames are never this turn's own.
-            _child_events, _child_consumed = self._native_child_events(msg)
-            for _child_event in self._redact_native_child_events(_child_events):
-                yield _child_event
-            if _child_consumed:
-                continue
-            self._track_usage_update(msg)
-            self._note_background_launch(msg)
-            # pi's consumed notification for a steer is the gate extension's own
-            # frame, never text of the turn (``acp.pi_steer_turn``).
-            _pi_echo = pi_steer_turn.echo_event(self, msg)
-            if _pi_echo is not False:
-                if isinstance(_pi_echo, AcpEvent):
-                    yield _pi_echo
-                continue
-            _steer_echo = self._steer_echo_event(msg)
-            if _steer_echo is not None:
-                yield _steer_echo
-            # codex reports compaction as a marked tool_call pair rather than
-            # as text, so it is read off the FRAME here instead of off a
-            # chunk below. Yielded and then fallen through: the frame is
-            # still a tool call this turn made.
-            _codex_compaction = self._codex_compaction_event(msg)
-            if _codex_compaction is not None:
-                yield _codex_compaction
-            chunk, is_thinking = self._extract_text_chunk(msg)
-            _notice_chunk = False
-            if chunk and not is_thinking:
-                # The claude backend reports compaction as plain assistant
-                # text. Emit the compaction status event every consumer
-                # already handles, then fall through and yield the chunk too:
-                # the event is a side effect, not a replacement for the text.
-                # The chunk carries ``control_notice`` so a consumer can show
-                # it without counting it as the turn's answer — the ACP layer
-                # owns the classification, and nothing downstream re-parses.
-                _compaction_event = self._claude_compaction_event(chunk)
-                if _compaction_event is not None:
-                    yield _compaction_event
-                    _notice_chunk = True
-            if chunk:
-                # Before yielding text, check for tool results from JSONL
-                for tr_event in await self._read_new_tool_results():
-                    yield tr_event
-                kind = EVENT_THINKING_CHUNK if is_thinking else EVENT_TEXT_CHUNK
-                if not is_thinking:
-                    self.last_prompt_stats.text_chunks += 1
-                    self._stale_eligible = not self._active_tool_calls.possibly_open
-                    self._prompt_or_tool_seen = True
-                yield AcpEvent(
-                    kind=kind,
-                    text=chunk,
-                    control_notice=_notice_chunk,
-                    message_id=parse_message_id((msg.params or {}).get("update")),
-                )
-                if not is_thinking and _is_tool_interrupted_marker(chunk):
-                    # kiro-cli's built-in security filter cancelled the turn's tools.
-                    # It will not send a ``complete`` response — synthesize one so the
-                    # caller exits instead of waiting out the prompt timeout.
-                    # (_emit_tool_interrupted_sel logs + audits the cancellation.)
-                    self._emit_tool_interrupted_sel("_dispatch_events")
-                    got_complete = True
+            if action == "error":
+                if error_is_refusal_terminal(msg.error, self.last_prompt_stats.refusal):
+                    # See AcpSessionHandle: a content-filter refusal can
+                    # terminate as a bare -32603. The reason is already on the
+                    # stats; surface it as the refusal terminal, never raise.
+                    #
+                    # Flush pending tool results first, exactly as the
+                    # `complete` branch does: a tool that finished just before
+                    # the filtered inference would otherwise have its result
+                    # dropped, or emitted into the NEXT turn.
+                    reason, _refusal = self.last_prompt_stats.terminal_refusal("")
                     for tr_event in await self._read_new_tool_results():
                         yield tr_event
+                    self._tool_dispatched = False
+                    self._last_stop_reason = reason
+                    self._turn_done.set()
                     yield AcpEvent(
                         kind=EVENT_COMPLETE,
+                        stop_reason=reason,
+                        engine_stop_reason=engine_stop_reason("", refused=_refusal is not None),
+                        refusal=_refusal,
                         usage=self.last_prompt_stats.to_turn_usage(),
                     )
                     return
-            tool_event = self._extract_tool_event(msg)
-            if tool_event:
-                self._stale_eligible = False
-                self._prompt_or_tool_seen = True
-                # Arm the tool-stall watchdog: if no further data arrives
-                # within _TOOL_STALL_TIMEOUT, _prompt_loop treats the turn
-                # as dead instead of hanging to the full prompt timeout.
-                self._active_tool_calls.add(tool_event.tool_call_id or "")
-                self._tool_dispatched = True
-                # Record every observed tool_call so PostToolUse can recover
-                # tool_name from _observed_tool_calls (see
-                # _maybe_fire_post_tool_hooks).
-                if tool_event.tool_call_id:
-                    self._observed_tool_calls[tool_event.tool_call_id] = (
-                        tool_event.title or "unknown",
-                        tool_event.tool_kind or "",
-                    )
-                # Check for results from previous tool before yielding new tool_call
-                for tr_event in await self._read_new_tool_results():
-                    yield tr_event
-                # ACP-layer tool audit for clients with no external audit
-                # loop (e.g. app worker pools). No-op unless audit_source is set.
-                await self._maybe_audit_tool_call(tool_event)
-                # Co-located with the SEL audit Pre-side: fire the PreToolUse
-                # HOOK ENGINE so app/worker-pool subagents reach hook parity
-                # with the main agent / SubagentManager. PostToolUse fires
-                # separately on the tool_result branch below (fire_tool_hooks
-                # is Pre-only). No-op unless audit_source is set.
-                await self._skill_reads.note(tool_event)
-                await self._maybe_fire_pre_tool_hooks(tool_event)
-                yield tool_event
-            # Real-time tool result from `tool_call_update` session updates.
-            # kiro-cli emits these the moment a tool completes — fires before
-            # the JSONL flush, so the inline pill gets its output the instant
-            # the tool finishes instead of waiting for the next tool call or
-            # message end.  See `_extract_tool_call_update` for the dual-path
-            # (content blocks vs rawOutput) details.
-            await self._tripwire_pi_gate(msg)
-            await self._tripwire_permission_state(msg)
-            tool_result_event = self._extract_tool_call_update(msg)
-            if tool_result_event:
-                if tool_result_event.tool_status in TERMINAL_TOOL_STATUSES:
-                    self._active_tool_calls.discard(tool_result_event.tool_call_id or "")
-                    self._tool_dispatched = self._active_tool_calls.possibly_open
-                    self._stale_eligible = not self._active_tool_calls.possibly_open
-                    # A steer held while a call ran goes out once none is open.
-                    self._release_held_steers()
-                # Fire the PostToolUse HOOK ENGINE now that the tool RESULT
-                # (and its output) exists — the Pre-vs-Post split is required
-                # because fire_tool_hooks above is PreToolUse-only. No-op
-                # unless audit_source is set.
-                self._skill_reads.credit(tool_result_event)
-                await self._maybe_fire_post_tool_hooks(tool_result_event)
-                # A claude ``auto`` call that never asked gets its SEL row here.
-                await self._maybe_audit_unasked_tool_call(tool_result_event)
-                self._tripwire_spec_disabled_tool(tool_result_event)
-                yield tool_result_event
-            # claude-agent-acp emits a separate `tool_call_update` carrying
-            # the refined title / kind / rawInput once `chunk.input` finishes
-            # streaming (the initial `tool_call` arrives with empty input and
-            # generic title like "Terminal"/"grep").  Yield as a refinement
-            # event so the dashboard pill + persisted message can be
-            # patched in place — see `_on_tool_call_update` in dashboard/chat_turn/tool_rows.py.
-            tool_refine_event = self._extract_tool_call_refinement(msg)
-            if tool_refine_event:
-                await self._skill_reads.note(tool_refine_event)
-                yield tool_refine_event
-        elif action == "metadata":
-            self._track_metadata(msg)
-        elif action == "compaction":
-            if self._handle_compaction_status(msg):
-                # The late status of an abandoned idle compaction, not this turn's.
-                continue
-            params = msg.params or {}
-            status = params.get("status", {})
-            status_type = status.get("type", "") if isinstance(status, dict) else str(status)
-            summary = params.get("summary", "")
-            if status_type == "failed":
-                # The notice reads AcpEvent.title, and `summary` is empty on
-                # failure — carry the notification's own reason so the row
-                # stops collapsing to "unknown error".
-                summary = compaction_failure_detail(params)
-            yield AcpEvent(kind=EVENT_COMPACTION_STATUS, text=status_type, title=summary)
-        elif action == "clear":
-            # The cleared conversation holds none of the pictures it was
-            # sent, so the next prompt naming one must send it again.
-            self._forget_sent_images()
-            yield AcpEvent(kind=EVENT_CLEAR_STATUS)
-        elif action == "subagent_list":
-            params = msg.params or {}
-            _subs = params.get("subagents")
-            logger.debug(
-                "ACP subagent_list received: %s entries",
-                len(_subs) if isinstance(_subs, list) else "n/a",
-            )
-            if isinstance(_subs, list):
-                # A roster means children exist: a spawned child can mutate
-                # state before its first activity frame is observed, so the
-                # roster itself closes the registration-throttle window.
-                if _subs:
+                # The error IS the turn's end. Close the loop now so its finally (turn
+                # lock, _turn_done) runs before the error reaches a caller that acts on
+                # it at once (a fallback switch), not at deferred generator finalization.
+                await _prompt_events.aclose()
+                pi_steer_turn.raise_prompt_error(self, msg.error, _pi_model_error)
+            if action == "permission":
+                permission_event = self._build_permission_event(msg)
+                if permission_event is None:
+                    if msg.id is not None:
+                        await self._send_error(msg.id, -32600, "invalid request id")
+                    continue
+                if self.backend == ACP_BACKEND_MIMOCODE:
+                    # An ``mcp`` control installed since the start: refused and stopped.
+                    await self._tripwire_mimocode_governed_mcp(msg, permission_event)
+                # Three refusals before the consumer's gate sees the request: a
+                # zero-tool spec, a switched-off tool, and a harness identity that is
+                # absent or names an unmounted server. The third matters HERE as much
+                # as on the auto-approve site -- a frame nothing classified reaches
+                # the consumer as a non-shell tool, so the command-deny tier never
+                # sees the command it carries.
+                # A reused toolCallId whose arguments contradict the cached call is
+                # refused before any of them: neither side is the call to judge.
+                if not (
+                    await self._refuse_reused_call_id(permission_event)
+                    or await self._deny_zero_tools(permission_event)
+                    or await self._deny_spec_disabled_tool(permission_event)
+                    or await self._refuse_identity_drift(permission_event)
+                ):
+                    # The loop is parked here until the approval is answered, and
+                    # nothing reads stdout meanwhile, so no steer is sent then.
+                    self._parked_on_permission = True
+                    try:
+                        yield permission_event
+                    finally:
+                        self._parked_on_permission = False
+            elif action == "elicitation":
+                # An MCP server's human-in-the-loop ask: declined here unless this
+                # consumer can put it to a person, in which case the event is
+                # yielded and the consumer answers through answer_elicitation.
+                # Parked like a permission: the human's time is not a stall.
+                _elicit_event = await self._handle_elicitation_request(msg)
+                if _elicit_event is not None:
+                    self._parked_on_permission = True
+                    try:
+                        yield _elicit_event
+                    finally:
+                        self._parked_on_permission = False
+            elif action == "server_request_unknown":
+                await self._reject_unknown_server_request(msg)
+            elif action == "steer_answer" and self._steer_turn is not None:
+                # Answered before the turn's own terminal: kept for the settle.
+                self._steer_turn.answers[msg.id] = (msg, False)
+            elif action == "update":
+                # A native child's roster and activity come first: a child's tool
+                # frame continues below after its activity prefix, while its
+                # lifecycle, text and side frames are never this turn's own.
+                _child_events, _child_consumed = self._native_child_events(msg)
+                for _child_event in self._redact_native_child_events(_child_events):
+                    yield _child_event
+                if _child_consumed:
+                    continue
+                self._track_usage_update(msg)
+                self._note_background_launch(msg)
+                # A call this frame opens is recorded before the report below gives the event
+                # loop or the consumer a turn: the sender of held steers, and ``steer()``,
+                # write nothing while a call is open.
+                tool_event = self._extract_tool_event(msg)
+                if tool_event:
+                    self._stale_eligible = False
                     self._prompt_or_tool_seen = True
-                # No runtime_global marking here: AcpClient owns a dedicated
-                # process with a single session, so an ownerless frame from
-                # it is this session's own roster, never a co-tenant's.
-                yield AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=_subs)
-        elif action == "model_fallback":
-            # The engine moved this turn onto another model, or could not.
-            # AcpClient owns one session, so the notice is this session's.
-            _fb_upd = (msg.params or {}).get("update")
-            if isinstance(_fb_upd, dict):
-                for _fb_event in self._engine_fallback.events(self, normalize_kiro_v2(_fb_upd)):
-                    yield _fb_event
-        elif action == "subagent_activity":
-            # _kiro.dev/session/update: a sub-agent session's own update,
-            # tagged with its sessionId. Carries either:
-            # - tool_call_chunk (inner tool starting) with toolCallId/title
-            # - agent_message_chunk with text (sub-agent's streamed output)
-            params = msg.params or {}
-            _ssid = str(params.get("sessionId") or "")
-            _upd_raw = params.get("update")
-            _upd = _upd_raw if isinstance(_upd_raw, dict) else {}
-            _su_kind = str(_upd.get("sessionUpdate") or "")
-            _tcid = str(_upd.get("toolCallId") or "")
-            # Prefer the nested ``content.text`` shape kiro-cli 2.10.0 emits
-            # (via the shared chunk extractor); fall back to the flat
-            # top-level ``text`` for older payloads. Fall back on a falsy
-            # chunk (None OR empty string) so an empty nested content.text
-            # does not shadow a populated flat ``text``.
-            _su_chunk, _su_thinking = self._extract_text_chunk(msg)
-            _su_text = str(_su_chunk or (_upd.get("text") or ""))
-            # A frame naming THIS session is this turn's own stream, not a
-            # child's. kiro-cli sends the extension spelling for the parent's
-            # own tool-call chunk as well as for a child's update, and the
-            # sessionId is what separates them; treating the parent's as a
-            # child would put a sub-agent card on the session the user is
-            # already looking at.
-            if _ssid and _ssid == (self._session_id or ""):
-                continue
-            if _ssid and _tcid:
-                # A child's tool call is this process's side effect for
-                # replay purposes — the parent prompt spawned it, so a
-                # replay would re-run it. Close the registration-throttle
-                # window, exactly as the shared-runtime handle does for its
-                # fanned-out child tool calls.
-                self._prompt_or_tool_seen = True
-                # Sub-agent output is LLM-influenced — redact the title before
-                # it reaches the dashboard/persisted message.
-                _su_title, _ = redact_exfiltration_urls(str(_upd.get("title") or ""))
-                _su_title, _ = redact_credentials(_su_title)
-                yield AcpEvent(
-                    kind=EVENT_SUBAGENT_ACTIVITY,
-                    sub_session_id=_ssid,
-                    tool_call_id=_tcid,
-                    title=_su_title,
-                )
-            elif _ssid and _su_text and _su_kind == "agent_message_chunk" and not _su_thinking:
-                # Sub-agent's streamed text output — the real content; redact
-                # exfil URLs + credentials the sub-agent may have emitted.
-                # Skip reasoning/thinking blocks (is_thinking) — those are the
-                # sub-agent's internal reasoning, not user-visible output, and
-                # the flat pre-port read never surfaced them.
-                # Observed child output also closes the registration-throttle
-                # window: a child whose tool frame was lost or differently
-                # spelled must not read as "did nothing".
-                self._prompt_or_tool_seen = True
-                _su_text, _ = redact_exfiltration_urls(_su_text)
-                _su_text, _ = redact_credentials(_su_text)
-                yield AcpEvent(
-                    kind=EVENT_SUBAGENT_ACTIVITY,
-                    sub_session_id=_ssid,
-                    text=_su_text,
-                )
-        elif action == "agent_switched":
-            saw_agent_switch = True
-            params = msg.params or {}
-            agent_name = params.get("agentName", "")
-            self._note_agent_switched(params if isinstance(params, dict) else None)
-            yield AcpEvent(kind=EVENT_AGENT_SWITCHED, text=agent_name)
-        elif action == "mcp_oauth_request":
-            params = msg.params or {}
-            server_name = str(params.get("serverName") or params.get("name") or "")
-            oauth_url = with_google_offline_access(
-                str(params.get("oauthUrl") or params.get("url") or "")
-            )
-            # Reject unsafe-scheme URLs *before* recording dedupe so a later
-            # safe retry for the same server still gets through.
-            if not _is_safe_oauth_url(oauth_url):
-                if oauth_url:
-                    logger.warning(
-                        "ACP: refusing unsafe mid-session MCP OAuth URL for %s",
-                        server_name or "(unknown)",
+                    # Arm the tool-stall watchdog: if no further data arrives
+                    # within _TOOL_STALL_TIMEOUT, _prompt_loop treats the turn
+                    # as dead instead of hanging to the full prompt timeout.
+                    self._active_tool_calls.add(tool_event.tool_call_id or "")
+                    self._tool_dispatched = True
+                    # Record every observed tool_call so PostToolUse can recover
+                    # tool_name from _observed_tool_calls (see
+                    # _maybe_fire_post_tool_hooks).
+                    if tool_event.tool_call_id:
+                        self._observed_tool_calls[tool_event.tool_call_id] = (
+                            tool_event.title or "unknown",
+                            tool_event.tool_kind or "",
+                        )
+                # A cycle result or a running cycle's output of this session's own model
+                # moves the accepted steers on; a child's frame does not (``ClaudeSteerRuns``).
+                # A steer this frame proves read is reported ahead of the frame's own events.
+                _steer_runs = claude_steer_runs(self)
+                _own_output = _steer_runs.own_output
+                _steer_runs.observe(msg.params, self._session_id or "")
+                if _steer_runs.own_output != _own_output:
+                    for _queued_steer_event in claude_queued_steer.read_output(self, msg):
+                        yield _queued_steer_event
+                for _read_steer in await _steer_runs.read(self._steers_accepted):
+                    yield AcpEvent(
+                        kind=EVENT_STEER_CONSUMED,
+                        text=_read_steer,
+                        message_id=_steer_runs.proof_text_id,
                     )
-                continue
-            # Without a server_name we can't correlate this banner with the
-            # later server_initialized/server_init_failure notification (the
-            # discard path keys on server_name only).
-            if not server_name:
-                logger.warning("ACP: dropping mid-session MCP OAuth request with empty serverName")
-                continue
-            if server_name in self._oauth_emitted_servers:
+                if (_pi_failure := pi_steer_turn.model_error(self, msg)) is not None:
+                    _pi_model_error = _pi_failure
+                    continue
+                # pi's consumed notification for a steer is the gate extension's own
+                # frame, never text of the turn (``acp.pi_steer_turn``).
+                _pi_echo = pi_steer_turn.echo_event(self, msg)
+                if _pi_echo is not False:
+                    if isinstance(_pi_echo, AcpEvent):
+                        yield _pi_echo
+                    continue
+                _steer_echo = self._steer_echo_event(msg)
+                if _steer_echo is not None:
+                    yield _steer_echo
+                # codex reports compaction as a marked tool_call pair rather than
+                # as text, so it is read off the FRAME here instead of off a
+                # chunk below. Yielded and then fallen through: the frame is
+                # still a tool call this turn made.
+                _codex_compaction = self._codex_compaction_event(msg)
+                if _codex_compaction is not None:
+                    yield _codex_compaction
+                _plan_todo = plan_checklist.todo_event(self, msg)
+                if _plan_todo is not None:
+                    yield _plan_todo
+                _mode_notice = harness_notices.mode_notice_event(self, msg)
+                if _mode_notice is not None:
+                    yield _mode_notice
+                chunk, is_thinking, _notice = harness_notices.text_chunk(self, msg)
+                _notice_chunk = False
+                if chunk and not is_thinking:
+                    # The claude backend reports compaction as plain assistant
+                    # text. Emit the compaction status event every consumer
+                    # already handles, then fall through and yield the chunk too:
+                    # the event is a side effect, not a replacement for the text.
+                    # The chunk carries ``control_notice`` so a consumer can show
+                    # it without counting it as the turn's answer — the ACP layer
+                    # owns the classification, and nothing downstream re-parses.
+                    _compaction_event = self._harness_compaction_event(chunk)
+                    if _compaction_event is not None:
+                        yield _compaction_event
+                        _notice_chunk = True
+                if chunk:
+                    # Before yielding text, check for tool results from JSONL
+                    for tr_event in await self._read_new_tool_results():
+                        yield tr_event
+                    kind = EVENT_THINKING_CHUNK if is_thinking else EVENT_TEXT_CHUNK
+                    if not is_thinking:
+                        self.last_prompt_stats.text_chunks += 1
+                        self._stale_eligible = not self._active_tool_calls.possibly_open
+                        self._prompt_or_tool_seen = True
+                    yield AcpEvent(
+                        kind=kind,
+                        text=chunk,
+                        control_notice=_notice_chunk,
+                        message_id=parse_message_id((msg.params or {}).get("update")),
+                        harness_notice=_notice,
+                    )
+                    if not is_thinking and _is_tool_interrupted_marker(chunk):
+                        # kiro-cli's built-in security filter cancelled the turn's tools.
+                        # It will not send a ``complete`` response — synthesize one so the
+                        # caller exits instead of waiting out the prompt timeout.
+                        # (_emit_tool_interrupted_sel logs + audits the cancellation.)
+                        self._emit_tool_interrupted_sel("_dispatch_events")
+                        got_complete = True
+                        for tr_event in await self._read_new_tool_results():
+                            yield tr_event
+                        yield AcpEvent(
+                            kind=EVENT_COMPLETE,
+                            usage=self.last_prompt_stats.to_turn_usage(),
+                            tool_interrupted=True,
+                        )
+                        return
+                if tool_event:
+                    # Check for results from previous tool before yielding new tool_call
+                    for tr_event in await self._read_new_tool_results():
+                        yield tr_event
+                    # ACP-layer tool audit for clients with no external audit
+                    # loop (e.g. app worker pools). No-op unless audit_source is set.
+                    await self._maybe_audit_tool_call(tool_event)
+                    # Co-located with the SEL audit Pre-side: fire the PreToolUse
+                    # HOOK ENGINE so app/worker-pool subagents reach hook parity
+                    # with the main agent / SubagentManager. PostToolUse fires
+                    # separately on the tool_result branch below (fire_tool_hooks
+                    # is Pre-only). No-op unless audit_source is set.
+                    await self._skill_reads.note(tool_event)
+                    await self._maybe_fire_pre_tool_hooks(tool_event)
+                    yield tool_event
+                # Real-time tool result from `tool_call_update` session updates.
+                # kiro-cli emits these the moment a tool completes — fires before
+                # the JSONL flush, so the inline pill gets its output the instant
+                # the tool finishes instead of waiting for the next tool call or
+                # message end.  See `_extract_tool_call_update` for the dual-path
+                # (content blocks vs rawOutput) details.
+                await self._tripwire_pi_gate(msg)
+                await self._tripwire_permission_state(msg)
+                tool_result_event = self._extract_tool_call_update(msg)
+                if tool_result_event:
+                    if tool_result_event.tool_status in TERMINAL_TOOL_STATUSES:
+                        self._active_tool_calls.discard(tool_result_event.tool_call_id or "")
+                        self._tool_dispatched = self._active_tool_calls.possibly_open
+                        self._stale_eligible = not self._active_tool_calls.possibly_open
+                        # A steer held while a call ran goes out once none is open.
+                        self._release_held_steers()
+                    # Fire the PostToolUse HOOK ENGINE now that the tool RESULT
+                    # (and its output) exists — the Pre-vs-Post split is required
+                    # because fire_tool_hooks above is PreToolUse-only. No-op
+                    # unless audit_source is set.
+                    self._skill_reads.credit(tool_result_event)
+                    await self._maybe_fire_post_tool_hooks(tool_result_event)
+                    # A claude ``auto`` call that never asked gets its SEL row here.
+                    await self._maybe_audit_unasked_tool_call(tool_result_event)
+                    self._tripwire_spec_disabled_tool(tool_result_event)
+                    yield tool_result_event
+                # claude-agent-acp emits a separate `tool_call_update` carrying
+                # the refined title / kind / rawInput once `chunk.input` finishes
+                # streaming (the initial `tool_call` arrives with empty input and
+                # generic title like "Terminal"/"grep").  Yield as a refinement
+                # event so the dashboard pill + persisted message can be
+                # patched in place — see `_on_tool_call_update` in dashboard/chat_turn/tool_rows.py.
+                tool_refine_event = self._extract_tool_call_refinement(msg)
+                if tool_refine_event:
+                    await self._skill_reads.note(tool_refine_event)
+                    yield tool_refine_event
+                elif not tool_event and not tool_result_event:
+                    # A status or a location with nothing to show (``facts_event``).
+                    _facts = facts_event((msg.params or {}).get("update") or {})
+                    if _facts is not None:
+                        yield _facts
+            elif action == "metadata":
+                self._track_metadata(msg)
+            elif action == "compaction":
+                if self._handle_compaction_status(msg):
+                    # The late status of an abandoned idle compaction, not this turn's.
+                    continue
+                params = msg.params or {}
+                status = params.get("status", {})
+                status_type = status.get("type", "") if isinstance(status, dict) else str(status)
+                summary = params.get("summary", "")
+                if status_type == "failed":
+                    # The notice reads AcpEvent.title, and `summary` is empty on
+                    # failure — carry the notification's own reason so the row
+                    # stops collapsing to "unknown error".
+                    summary = compaction_failure_detail(params)
+                yield AcpEvent(kind=EVENT_COMPACTION_STATUS, text=status_type, title=summary)
+            elif action == "clear":
+                # The cleared conversation holds none of the pictures it was
+                # sent, so the next prompt naming one must send it again.
+                self._forget_sent_images()
+                yield AcpEvent(kind=EVENT_CLEAR_STATUS)
+            elif action == "subagent_list":
+                params = msg.params or {}
+                _subs = params.get("subagents")
                 logger.debug(
-                    "ACP: dropping duplicate mid-session MCP OAuth request for %s",
-                    server_name,
+                    "ACP subagent_list received: %s entries",
+                    len(_subs) if isinstance(_subs, list) else "n/a",
                 )
-                continue
-            self._oauth_emitted_servers.add(server_name)
-            logger.info("ACP: MCP OAuth request mid-session for %s", server_name)
-            yield AcpEvent(
-                kind=EVENT_MCP_OAUTH_REQUEST,
-                server_name=server_name,
-                oauth_url=oauth_url,
-            )
-        elif action == "mcp_server_initialized":
-            params = msg.params or {}
-            server_name = str(params.get("serverName") or params.get("name") or "")
-            if server_name:
-                logger.info("ACP: MCP server initialized: %s", server_name)
-                # Allow re-emission of oauth_request if this server's token expires later.
-                self._oauth_emitted_servers.discard(server_name)
+                if isinstance(_subs, list):
+                    # A roster means children exist: a spawned child can mutate
+                    # state before its first activity frame is observed, so the
+                    # roster itself closes the registration-throttle window.
+                    if _subs:
+                        self._prompt_or_tool_seen = True
+                    # No runtime_global marking here: AcpClient owns a dedicated
+                    # process with a single session, so an ownerless frame from
+                    # it is this session's own roster, never a co-tenant's. A
+                    # child it closes puts its held text on its card first.
+                    for _roster_event in self._redact_native_child_events(
+                        [AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=_subs)]
+                    ):
+                        yield _roster_event
+            elif action == "model_fallback":
+                # The engine moved this turn onto another model, or could not.
+                # AcpClient owns one session, so the notice is this session's.
+                _fb_upd = (msg.params or {}).get("update")
+                if isinstance(_fb_upd, dict):
+                    for _fb_event in self._engine_fallback.events(self, normalize_kiro_v2(_fb_upd)):
+                        yield _fb_event
+            elif action == "subagent_activity":
+                # _kiro.dev/session/update: a sub-agent session's own update,
+                # tagged with its sessionId. Carries either:
+                # - tool_call_chunk (inner tool starting) with toolCallId/title
+                # - agent_message_chunk with text (sub-agent's streamed output)
+                params = msg.params or {}
+                _ssid = str(params.get("sessionId") or "")
+                _upd_raw = params.get("update")
+                _upd = _upd_raw if isinstance(_upd_raw, dict) else {}
+                _su_kind = str(_upd.get("sessionUpdate") or "")
+                _tcid = str(_upd.get("toolCallId") or "")
+                # Prefer the nested ``content.text`` shape kiro-cli 2.10.0 emits
+                # (via the shared chunk extractor); fall back to the flat
+                # top-level ``text`` for older payloads. Fall back on a falsy
+                # chunk (None OR empty string) so an empty nested content.text
+                # does not shadow a populated flat ``text``.
+                _su_chunk, _su_thinking = self._extract_text_chunk(msg)
+                _su_text = str(_su_chunk or (_upd.get("text") or ""))
+                # A frame naming THIS session is this turn's own stream, not a
+                # child's. kiro-cli sends the extension spelling for the parent's
+                # own tool-call chunk as well as for a child's update, and the
+                # sessionId is what separates them; treating the parent's as a
+                # child would put a sub-agent card on the session the user is
+                # already looking at.
+                if _ssid and _ssid == (self._session_id or ""):
+                    continue
+                if _ssid and _tcid:
+                    # A child's tool call is this process's side effect for
+                    # replay purposes — the parent prompt spawned it, so a
+                    # replay would re-run it. Close the registration-throttle
+                    # window, exactly as the shared-runtime handle does for its
+                    # fanned-out child tool calls.
+                    self._prompt_or_tool_seen = True
+                    # Sub-agent output is LLM-influenced — redact the title before
+                    # it reaches the dashboard/persisted message.
+                    _su_title, _ = redact_exfiltration_urls(str(_upd.get("title") or ""))
+                    _su_title, _ = redact_credentials(_su_title)
+                    yield AcpEvent(
+                        kind=EVENT_SUBAGENT_ACTIVITY,
+                        sub_session_id=_ssid,
+                        tool_call_id=_tcid,
+                        title=_su_title,
+                    )
+                elif _ssid and _su_text and _su_kind == "agent_message_chunk" and not _su_thinking:
+                    # Sub-agent's streamed text output — the real content; redact
+                    # exfil URLs + credentials the sub-agent may have emitted.
+                    # Skip reasoning/thinking blocks (is_thinking) — those are the
+                    # sub-agent's internal reasoning, not user-visible output, and
+                    # the flat pre-port read never surfaced them.
+                    # Observed child output also closes the registration-throttle
+                    # window: a child whose tool frame was lost or differently
+                    # spelled must not read as "did nothing".
+                    self._prompt_or_tool_seen = True
+                    # Through the child's own redactor, as a Claude child's text: a
+                    # chunk redacted alone lets a credential split across two through.
+                    # The store bounds itself; a child it refuses is redacted per chunk.
+                    _su_redactor = self._native_child_redactors.get(_ssid)
+                    if (
+                        _su_redactor is None
+                        and len(_ssid) <= MAX_ACP_SESSION_ID_LEN
+                        and len(self._native_child_redactors) < NATIVE_CHILD_ROSTER_CAP
+                    ):
+                        _su_redactor = self._native_child_redactors[_ssid] = StreamRedactor()
+                    if _su_redactor is not None:
+                        _su_text = _su_redactor.feed(_su_text)
+                        if not _su_text:
+                            continue
+                    else:
+                        _su_text, _ = redact_exfiltration_urls(_su_text)
+                        _su_text, _ = redact_credentials(_su_text)
+                    yield AcpEvent(
+                        kind=EVENT_SUBAGENT_ACTIVITY,
+                        sub_session_id=_ssid,
+                        text=_su_text,
+                    )
+            elif action == "agent_switched":
+                saw_agent_switch = True
+                params = msg.params or {}
+                agent_name = params.get("agentName", "")
+                self._note_agent_switched(params if isinstance(params, dict) else None)
+                yield AcpEvent(kind=EVENT_AGENT_SWITCHED, text=agent_name)
+            elif action == "mcp_oauth_request":
+                params = msg.params or {}
+                server_name = str(params.get("serverName") or params.get("name") or "")
+                oauth_url = with_google_offline_access(
+                    str(params.get("oauthUrl") or params.get("url") or "")
+                )
+                # Reject unsafe-scheme URLs *before* recording dedupe so a later
+                # safe retry for the same server still gets through.
+                if not _is_safe_oauth_url(oauth_url):
+                    if oauth_url:
+                        logger.warning(
+                            "ACP: refusing unsafe mid-session MCP OAuth URL for %s",
+                            server_name or "(unknown)",
+                        )
+                    continue
+                # Without a server_name we can't correlate this banner with the
+                # later server_initialized/server_init_failure notification (the
+                # discard path keys on server_name only).
+                if not server_name:
+                    logger.warning(
+                        "ACP: dropping mid-session MCP OAuth request with empty serverName"
+                    )
+                    continue
+                if server_name in self._oauth_emitted_servers:
+                    logger.debug(
+                        "ACP: dropping duplicate mid-session MCP OAuth request for %s",
+                        server_name,
+                    )
+                    continue
+                self._oauth_emitted_servers.add(server_name)
+                logger.info("ACP: MCP OAuth request mid-session for %s", server_name)
                 yield AcpEvent(
-                    kind=EVENT_MCP_SERVER_INITIALIZED,
+                    kind=EVENT_MCP_OAUTH_REQUEST,
                     server_name=server_name,
+                    oauth_url=oauth_url,
                 )
-        elif action == "mcp_server_init_failure":
-            params = msg.params or {}
-            server_name = str(params.get("serverName") or params.get("name") or "")
-            err = str(params.get("error") or "")
-            if server_name:
-                logger.warning("ACP: MCP server init failure: %s — %s", server_name, err)
-                # The current banner is in a closed (failed) state — clear
-                # the dedupe entry so kiro-cli's next oauth_request retry
-                # for this server surfaces a new banner instead of being
-                # silently dropped.
-                self._oauth_emitted_servers.discard(server_name)
-                yield AcpEvent(
-                    kind=EVENT_MCP_SERVER_INIT_FAILURE,
-                    server_name=server_name,
-                    text=err,
-                )
+            elif action == "mcp_server_initialized":
+                params = msg.params or {}
+                server_name = str(params.get("serverName") or params.get("name") or "")
+                if server_name:
+                    logger.info("ACP: MCP server initialized: %s", server_name)
+                    # Allow re-emission of oauth_request if this server's token expires later.
+                    self._oauth_emitted_servers.discard(server_name)
+                    yield AcpEvent(
+                        kind=EVENT_MCP_SERVER_INITIALIZED,
+                        server_name=server_name,
+                    )
+            elif action == "mcp_server_init_failure":
+                params = msg.params or {}
+                server_name = str(params.get("serverName") or params.get("name") or "")
+                err = str(params.get("error") or "")
+                if server_name:
+                    logger.warning("ACP: MCP server init failure: %s — %s", server_name, err)
+                    # The current banner is in a closed (failed) state — clear
+                    # the dedupe entry so kiro-cli's next oauth_request retry
+                    # for this server surfaces a new banner instead of being
+                    # silently dropped.
+                    self._oauth_emitted_servers.discard(server_name)
+                    yield AcpEvent(
+                        kind=EVENT_MCP_SERVER_INIT_FAILURE,
+                        server_name=server_name,
+                        text=err,
+                    )
 
     if not got_complete:
         self._last_stop_reason = ""
@@ -1599,6 +1707,7 @@ async def _dispatch_events(
                 kind=EVENT_COMPLETE,
                 stop_reason=STOP_REASON_END_TURN,
                 synthetic_completion=True,
+                stale_idle_secs=self._stale_idle_secs,
                 usage=self.last_prompt_stats.to_turn_usage(),
             )
             return
@@ -1643,6 +1752,7 @@ async def _send_prompt(
         message,
         allow_image=allow_image,
         agent_accepts_image=self._agent_accepts_image,
+        model=self._resolved_model_id or self._model,
         sent_images=staged,
     )
     # A harness whose prompt parser runs ``/<name>`` as its own command can be told,
@@ -1673,6 +1783,10 @@ async def _send_prompt(
     # What the model is told is seen by the batch guard (``acp.batch_guard``),
     # which reads its setting off the event loop first.
     await batch_guard.refresh_feeding(getattr(self, "_batch_window", None))
+    # The [MCP SERVERS] block was built with the turn's context: a server that
+    # connected since must not be named as still starting. Last, so the
+    # servers are read as close to the write as the build allows.
+    await mcp_block_refresh.refresh(self, blocks)
     batch_guard.note_prompt(getattr(self, "_batch_window", None), blocks)
     params = {
         "sessionId": self._session_id,
@@ -1680,20 +1794,18 @@ async def _send_prompt(
         # reads and base64 encoding must not block the event loop.
         "prompt": blocks,
     }
-    if prompt_gate is None:
-        req_id = await self._send_request(METHOD_PROMPT, params)
-    else:
 
-        def _gate_under_lock() -> None:
-            try:
-                prompt_gate()
-            except BaseException:
-                # Nothing was sent: release a caller waiting on this turn's end.
-                self._turn_done.set()
-                raise
+    # Its gate is asked under the write lock, right before the frame goes out. A refusal
+    # sent nothing: it releases a caller waiting on this turn's end.
+    start = PromptStart(self, prompt_gate, refused=self._turn_done.set)
 
-        # Asked under the write lock, right before the frame goes out.
-        req_id = await self._send_request(METHOD_PROMPT, params, before_write=_gate_under_lock)
+    def before_write() -> None:
+        start.under_lock()
+        self.prompt_unanswered = True
+
+    req_id = await self._send_request(
+        METHOD_PROMPT, params, on_id=start.reserved, before_write=before_write
+    )
     self._sent_images_req = req_id
     self._sent_images_staged = staged
     return req_id
@@ -1701,112 +1813,125 @@ async def _send_prompt(
 
 async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) -> str:
     output: list[str] = []
+    self._observed_tool_calls.clear()
+    self._observed_tool_inputs.clear()
     getattr(self, "_sel_settled_tool_calls", set()).clear()
     self.last_prompt_stats = self.last_prompt_stats.carry_over()
     self._reset_native_child_turn()
     self._engine_fallback.begin_prompt(self)
     # Credits held between turns (see ``_track_metadata``): billed here, once.
-    self.last_prompt_stats.credits += getattr(self, "_between_turn_credits", 0.0)
+    stats = self.last_prompt_stats
+    stats.credits = add_credits(stats.credits, getattr(self, "_between_turn_credits", 0.0))
     self._between_turn_credits = 0.0
 
-    async for action, msg in self._prompt_loop(req_id, timeout):
-        if action == "complete":
-            reason = ""
-            result = msg.result or {}
-            if isinstance(result, dict):
-                reason = result.get("stopReason", "") or ""
-            self._track_prompt_usage(result)
-            # See send_message_stream: settle for the context counts, drop
-            # the event this API cannot yield.
-            self._settle_claude_compaction(reason)
-            self._settle_codex_compaction(reason)
-            # Fold a metadata refusal onto the terminal, as the streaming
-            # paths do, so a caller reading ``last_stop_reason`` sees the
-            # refusal and does not retry a deterministic decline.
-            reason, _ = self.last_prompt_stats.terminal_refusal(reason)
-            self._last_stop_reason = reason
-            self._turn_done.set()
-            return "".join(output)
-        if action == "error":
-            if error_is_refusal_terminal(msg.error, self.last_prompt_stats.refusal):
-                # A content-filter refusal terminating as a bare -32603 (see
-                # _dispatch_events). This API returns the turn's text, so
-                # return what streamed (the canned explanation) under the
-                # refusal stop reason rather than raising: an AcpError here
-                # would discard the reason, feed the retry ladder a
-                # deterministic decline, and retire a healthy worker.
-                reason, _ = self.last_prompt_stats.terminal_refusal("")
+    _pi_model_error: str | None = None  # as in _dispatch_events
+    # aclosing(): as in send_message_stream; a `return` here would otherwise leave
+    # _prompt_loop, and the turn lock and stdout claim it holds, to deferred
+    # async-generator finalization.
+    async with aclosing(self._prompt_loop(req_id, timeout)) as _prompt_events:
+        async for action, msg in _prompt_events:
+            if action == "complete":
+                reason = ""
+                result = msg.result or {}
+                if isinstance(result, dict):
+                    reason = result.get("stopReason", "") or ""
+                self._track_prompt_usage(result)
+                if _pi_model_error is not None and reason == STOP_REASON_END_TURN:
+                    pi_steer_turn.raise_model_error(self, _pi_model_error)
+                # See send_message_stream: settle for the context counts, drop
+                # the event this API cannot yield.
+                self._settle_harness_compaction(reason)
+                self._settle_codex_compaction(reason)
+                # Fold a metadata refusal onto the terminal, as the streaming
+                # paths do, so a caller reading ``last_stop_reason`` sees the
+                # refusal and does not retry a deterministic decline.
+                reason, _ = self.last_prompt_stats.terminal_refusal(reason)
                 self._last_stop_reason = reason
                 self._turn_done.set()
                 return "".join(output)
-            _raise_acp_error(msg.error, self._advertised_model_ids(), backend=self.backend)
-        if action == "permission":
-            await self._handle_permission(msg)
-        elif action == "elicitation":
-            # No consumer on this API to put the ask to: declined.
-            await self._decline_elicitation(msg)
-        elif action == "server_request_unknown":
-            await self._reject_unknown_server_request(msg)
-        elif action == "model_fallback":
-            # As the streaming path does, minus the event this API cannot return:
-            # a V2 refusal hop must unfold its refusal before the terminal folds.
-            _fb_upd = (msg.params or {}).get("update")
-            if isinstance(_fb_upd, dict):
-                self._engine_fallback.apply(self, normalize_kiro_v2(_fb_upd))
-        elif action == "update":
-            # See send_message_stream: a native child's own frames are not the answer.
-            if self._native_child_events(msg)[1]:
-                continue
-            self._track_usage_update(msg)
-            self._note_background_launch(msg)
-            # See send_message_stream: settle the codex compaction for the
-            # context counts, drop the event this API cannot return.
-            self._codex_compaction_event(msg)
-            chunk, is_thinking = self._extract_text_chunk(msg)
-            if chunk and not is_thinking:
-                # Apply the claude compaction state change, then KEEP the
-                # chunk. This path returns one string callers treat as the
-                # agent's answer, and a caller that wants the notice out of
-                # that string subtracts it with
-                # strip_claude_compaction_notices; dropping it here would
-                # silently truncate a real answer on a misclassification.
-                self._claude_compaction_event(chunk)
-                output.append(chunk)
-                self.last_prompt_stats.text_chunks += 1
-                if _is_tool_interrupted_marker(chunk):
-                    self._emit_tool_interrupted_sel("_read_prompt_response")
-                    return "".join(output)  # see _dispatch_events for rationale
-            self._track_tool_call(msg)
-            # Mirror _dispatch_events for the send_message (worker-pool)
-            # dispatch path: send_message drives tools through here, not
-            # through the stream _dispatch_events, so without this
-            # app/worker-pool subagents never reached hook/SEL parity. All
-            # gating stays inside the _maybe_* methods (self._audit_source),
-            # so main-chat send_message callers (audit_source=None) are no-op.
-            tool_event = self._extract_tool_event(msg)
-            if tool_event:
-                # Record every observed tool_call so PostToolUse can recover
-                # tool_name from _observed_tool_calls (see _maybe_fire_post_tool_hooks).
-                if tool_event.tool_call_id:
-                    self._observed_tool_calls[tool_event.tool_call_id] = (
-                        tool_event.title or "unknown",
-                        tool_event.tool_kind or "",
-                    )
-                await self._maybe_audit_tool_call(tool_event)
-                await self._skill_reads.note(tool_event)
-                await self._maybe_fire_pre_tool_hooks(tool_event)
-            await self._tripwire_pi_gate(msg)
-            await self._tripwire_permission_state(msg)
-            tool_result_event = self._extract_tool_call_update(msg)
-            if tool_result_event:
-                self._skill_reads.credit(tool_result_event)
-                await self._maybe_fire_post_tool_hooks(tool_result_event)
-                await self._maybe_audit_unasked_tool_call(tool_result_event)
-                self._tripwire_spec_disabled_tool(tool_result_event)
-        elif action == "metadata":
-            self._track_metadata(msg)
-        elif action == "compaction":
-            self._handle_compaction_status(msg)
+            if action == "error":
+                if error_is_refusal_terminal(msg.error, self.last_prompt_stats.refusal):
+                    # A content-filter refusal terminating as a bare -32603 (see
+                    # _dispatch_events). This API returns the turn's text, so
+                    # return what streamed (the canned explanation) under the
+                    # refusal stop reason rather than raising: an AcpError here
+                    # would discard the reason, feed the retry ladder a
+                    # deterministic decline, and retire a healthy worker.
+                    reason, _ = self.last_prompt_stats.terminal_refusal("")
+                    self._last_stop_reason = reason
+                    self._turn_done.set()
+                    return "".join(output)
+                pi_steer_turn.raise_prompt_error(self, msg.error, _pi_model_error)
+            if action == "permission":
+                await self._handle_permission(msg)
+            elif action == "elicitation":
+                # No consumer on this API to put the ask to: declined.
+                await self._decline_elicitation(msg)
+            elif action == "server_request_unknown":
+                await self._reject_unknown_server_request(msg)
+            elif action == "model_fallback":
+                # As the streaming path does, minus the event this API cannot return:
+                # a V2 refusal hop must unfold its refusal before the terminal folds.
+                _fb_upd = (msg.params or {}).get("update")
+                if isinstance(_fb_upd, dict):
+                    self._engine_fallback.apply(self, normalize_kiro_v2(_fb_upd))
+            elif action == "update":
+                # See send_message_stream: a native child's own frames are not the answer.
+                if self._native_child_events(msg)[1]:
+                    continue
+                self._track_usage_update(msg)
+                self._note_background_launch(msg)
+                # See send_message_stream: settle the codex compaction for the
+                # context counts, drop the event this API cannot return.
+                self._codex_compaction_event(msg)
+                if (_pi_failure := pi_steer_turn.model_error(self, msg)) is not None:
+                    _pi_model_error = _pi_failure
+                    continue
+                chunk, is_thinking, _ = harness_notices.text_chunk(self, msg)
+                if chunk and not is_thinking:
+                    # Apply the claude compaction state change, then KEEP the
+                    # chunk. This path returns one string callers treat as the
+                    # agent's answer, and a caller that wants the notice out of
+                    # that string subtracts it with
+                    # strip_claude_compaction_notices; dropping it here would
+                    # silently truncate a real answer on a misclassification.
+                    self._harness_compaction_event(chunk)
+                    output.append(chunk)
+                    self.last_prompt_stats.text_chunks += 1
+                    if _is_tool_interrupted_marker(chunk):
+                        self._emit_tool_interrupted_sel("_read_prompt_response")
+                        return "".join(output)  # see _dispatch_events for rationale
+                self._track_tool_call(msg)
+                # Mirror _dispatch_events for the send_message (worker-pool)
+                # dispatch path: send_message drives tools through here, not
+                # through the stream _dispatch_events, so without this
+                # app/worker-pool subagents never reached hook/SEL parity. All
+                # gating stays inside the _maybe_* methods (self._audit_source),
+                # so main-chat send_message callers (audit_source=None) are no-op.
+                tool_event = self._extract_tool_event(msg)
+                if tool_event:
+                    # Record every observed tool_call so PostToolUse can recover
+                    # tool_name from _observed_tool_calls (see _maybe_fire_post_tool_hooks).
+                    if tool_event.tool_call_id:
+                        self._observed_tool_calls[tool_event.tool_call_id] = (
+                            tool_event.title or "unknown",
+                            tool_event.tool_kind or "",
+                        )
+                    await self._maybe_audit_tool_call(tool_event)
+                    await self._skill_reads.note(tool_event)
+                    await self._maybe_fire_pre_tool_hooks(tool_event)
+                await self._tripwire_pi_gate(msg)
+                await self._tripwire_permission_state(msg)
+                tool_result_event = self._extract_tool_call_update(msg)
+                if tool_result_event:
+                    self._skill_reads.credit(tool_result_event)
+                    await self._maybe_fire_post_tool_hooks(tool_result_event)
+                    await self._maybe_audit_unasked_tool_call(tool_result_event)
+                    self._tripwire_spec_disabled_tool(tool_result_event)
+            elif action == "metadata":
+                self._track_metadata(msg)
+            elif action == "compaction":
+                self._handle_compaction_status(msg)
 
     self._last_stop_reason = ""
     self._turn_done.set()

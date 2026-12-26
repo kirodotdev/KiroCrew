@@ -1,6 +1,6 @@
 ---
 name: five-whys
-description: Guided dive-deep research mode. 5 Whys is the default engine — one focused question at a time along What-it-is -> Example -> Why-not-alternatives -> Benefits -> Costs, user-steered branching, every step appended to an event log the tree and report fold from. Use for deep research asks.
+description: "Use for deep research asks: a guided 5 Whys dive-deep mode, one focused question at a time (What-it-is, Example, Why-not-alternatives, Benefits, Costs), user-steered branches, logged tree and report."
 triggers: 5 whys, five whys, five whys mode, dive deep on, root-cause dive
 ---
 

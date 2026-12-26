@@ -87,6 +87,16 @@ _MAX_ENTRIES = 100_000
 # each os.stat hang; this bounds how long one rebuild may hold its pool worker.
 _WALK_EXEC_CEILING_SECS = 30.0
 
+# How long the walk thread itself runs before it stops and returns what it has,
+# marked truncated. The execution ceiling above bounds only the caller's await,
+# so without this a slow mount (a ``\\wsl.localhost`` share spends about 45 ms
+# in each ``realpath``) keeps walking on its pool worker for minutes after the
+# await gave up. It is shorter than the ceiling so the partial result usually
+# arrives before the await times out; one filesystem call that stalls past the
+# ceiling still ends in the walk-only verdict, and the thread stops at its next
+# entry.
+_WALK_DEADLINE_SECS = 25.0
+
 # How many distinct roots the registry keeps indexed at once. Each ``?project=``
 # the picker sends is a root, so a user browsing many folders would otherwise
 # accumulate one up-to-100k-entry index per folder forever. The registry evicts
@@ -260,15 +270,17 @@ class FileIndex:
 
     async def _rebuild(self) -> None:
         # Run the walk on the dedicated path-transfer pool, NOT the loop's
-        # default executor (a bare ``asyncio.to_thread``). The walk has no
-        # wall-clock limit, so on a dead or slow mount it can occupy its worker
-        # for a long time; on the default executor that worker is shared with
-        # every other ``to_thread`` caller, so a stuck build would starve them.
+        # default executor (a bare ``asyncio.to_thread``). The walk stops at
+        # its own deadline (``_WALK_DEADLINE_SECS``), but one filesystem call on
+        # a dead mount can block well past it, so a build can still occupy its
+        # worker for a long time; on the default executor that worker is shared
+        # with every other ``to_thread`` caller, so a stuck build would starve them.
         # The request-path walk fallback takes this same pool through
         # ``_run_path_probe`` for the same reason. ``run_in_cron_pool`` waits
         # (untimed) for a worker, then applies ``timeout`` to the AWAIT only --
         # a thread cannot be interrupted, so on a timeout the walk keeps running
-        # on its pool worker until it finishes and ``run_in_cron_pool`` raises.
+        # on its pool worker until its stalled call returns and it reaches its
+        # deadline check, and ``run_in_cron_pool`` raises.
         # ``_refresh_once`` catches that, marks the root walk-only, and never
         # retries -- and the registry carries that verdict across eviction --
         # so a slow mount costs at most one abandoned walk per root rather than
@@ -287,6 +299,11 @@ class FileIndex:
         entries, truncated = result
         self._entries = entries
         self._truncated = truncated
+        if truncated and len(entries) < _MAX_ENTRIES:
+            # The walk stopped at its deadline, not the entry cap: a slow root,
+            # which gets the walk-only verdict a timed-out build gets, so the
+            # registry keeps it across eviction and a revisit never re-walks it.
+            self._walk_only = True
         logger.debug("FileIndex rebuilt for %s: %d entries%s", self.root, len(entries), " (truncated)" if truncated else "")
 
     def _tracked_walk(self) -> tuple[list[_Entry], bool] | None:
@@ -315,12 +332,18 @@ class FileIndex:
     def _walk(self) -> tuple[list[_Entry], bool]:
         entries: list[_Entry] = []
         truncated = False
+        deadline = time.monotonic() + _WALK_DEADLINE_SECS
         # macOS: if this walk is rooted at bare $HOME, prune the TCC-gated
         # folders, so a walk of that root never os.stat-s one and pops a consent
         # dialog. The registry never indexes a home root (``_tracked_walk``
         # serves it from the scoped walk fallback, which keeps those folders);
         # the prune keeps ``_walk`` itself safe for any caller handed one.
         for dirpath, dirnames, filenames in os.walk(self.root):
+            # Each yield costs a directory scan even when it adds no entry, so
+            # a tree of empty directories reaches the deadline here.
+            if time.monotonic() >= deadline:
+                truncated = True
+                break
             # A dot-prefixed directory (.github, .kiro, .claude) should be
             # OFFERED as a search candidate even though we must not DESCEND into
             # it -- pruning ``dirnames`` in place before the collection loop below
@@ -348,7 +371,7 @@ class FileIndex:
             )
             dirnames[:] = descend_dirs
             for dname in candidate_dirs:
-                if len(entries) >= _MAX_ENTRIES:
+                if len(entries) >= _MAX_ENTRIES or time.monotonic() >= deadline:
                     truncated = True
                     break
                 dfull = os.path.join(dirpath, dname)
@@ -371,7 +394,7 @@ class FileIndex:
             if truncated:
                 break
             for fname in filenames if offer_files else ():
-                if len(entries) >= _MAX_ENTRIES:
+                if len(entries) >= _MAX_ENTRIES or time.monotonic() >= deadline:
                     truncated = True
                     break
                 if fname.startswith("."):
@@ -426,9 +449,17 @@ class FileIndexRegistry:
         initial walk. Once the index is ready, subsequent calls return it and
         trigger a background TTL refresh if it has gone stale. A build still in
         flight also returns ``None``. The build runs outside the lock so other
-        roots are not blocked behind one large tree.
+        roots are not blocked behind one large tree. Raises ``_PathProbeBusy``
+        when the probe pool cannot take the root's resolve.
         """
-        root = os.path.realpath(root)
+        # ``realpath`` stats every component of the root, so a slow or dead mount
+        # would stall the loop. It goes through the file API's probe chokepoint,
+        # like the search handler's own root checks: a bounded wait for a worker,
+        # then ``_PathProbeBusy``, which the handler answers with its coded busy
+        # response. Imported here because that module imports this one.
+        from kiro_crew.dashboard.handlers.files import _run_path_probe
+
+        root = await _run_path_probe(os.path.realpath, root)
         async with self._lock:
             idx = self._indexes.get(root)
             if idx is None:

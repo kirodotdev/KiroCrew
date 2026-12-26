@@ -1,11 +1,12 @@
 """``memory.lesson_fold``: near-duplicate rules folded out of the rule block at render.
 
 Pinned: ``off`` renders today's block byte for byte and records no stage field;
-``shadow`` renders the same block and records ``(leader, folded)`` id pairs;
-``enforce`` leaves folded rows out, prints the fold line and does not count them as
-budget omissions, on the default and the private store alike. A user-taught row is
+``enforce`` leaves folded rows out, records their ``(leader, folded)`` id pairs,
+prints the fold line and does not count them as budget omissions, on the default
+and the private store alike; a stored ``shadow`` reads as ``enforce``. A user-taught row is
 never folded; a missing, zero, mismatched or unattributed vector never folds; a
-row with a NOT-clause its leader lacks stays; and leaders never chain.
+row with a NOT-clause folds only into a leader with that clause, and stays when
+none has it; and leaders never chain.
 """
 
 from __future__ import annotations
@@ -125,7 +126,7 @@ def _block(store, mode: str | None, *, budget: int = 20_000, project=None) -> tu
 
 
 def _pairs(store) -> list[list[str]]:
-    return _block(store, "shadow")[1][STAGE]["pairs"]
+    return _block(store, "enforce")[1][STAGE]["pairs"]
 
 
 NOTICE_1 = memory_lesson_fold.FOLD_NOTICE.format(count=1)
@@ -141,22 +142,6 @@ class TestTheModes:
         assert off_receipts == default_receipts
         assert STAGE not in off_receipts
 
-    def test_shadow_keeps_the_block_and_records_the_pairs(self, store):
-        older = _put(store, "Run the linter before every commit", _vec(0.0))
-        newer = _put(store, "Lint before you commit", _vec(0.1))
-        off, off_receipts = _block(store, "off")
-        shadow, receipts = _block(store, "shadow")
-        assert shadow == off
-        assert receipts[injection_receipts.LESSONS] == off_receipts[injection_receipts.LESSONS]
-        # Newest first: the newer row leads, the older one folds into it.
-        assert receipts[STAGE] == {
-            "mode": "shadow",
-            "policy": memory_lesson_fold.POLICY_VERSION,
-            "would_add": [],
-            "would_drop": [older],
-            "pairs": [[newer, older]],
-        }
-
     def test_enforce_leaves_the_copy_out_and_says_so(self, store):
         older = _put(store, "Run the linter before every commit", _vec(0.0))
         newer = _put(store, "Lint before you commit", _vec(0.1))
@@ -169,6 +154,21 @@ class TestTheModes:
         assert "-character rule budget" not in out
         assert receipts[injection_receipts.LESSONS] == {"ids": [other, newer], "omitted": 0}
         assert receipts[STAGE]["pairs"] == [[newer, older]]
+
+    def test_enforce_leaves_out_exactly_what_its_receipt_names(self, store):
+        older = _put(store, "Run the linter before every commit", _vec(0.0))
+        newer = _put(store, "Lint before you commit", _vec(0.1))
+        tests = _put(store, "Write tests first", _vec(1.5))
+        always = _put(store, "Always write the tests first", _vec(1.55))
+        _, off_receipts = _block(store, "off")
+        _, receipts = _block(store, "enforce")
+        logged = receipts[STAGE]
+        assert logged["mode"] == "enforce"
+        assert logged["would_drop"] == sorted([older, tests])
+        assert sorted(logged["pairs"]) == sorted([[newer, older], [always, tests]])
+        shown = off_receipts[injection_receipts.LESSONS]["ids"]
+        expected = [key for key in shown if key not in logged["would_drop"]]
+        assert receipts[injection_receipts.LESSONS]["ids"] == expected
 
     def test_enforce_without_a_copy_is_todays_block(self, store):
         _put(store, "Run the linter before every commit", _vec(0.0))
@@ -242,7 +242,7 @@ class TestNeverFolded:
         (project / "src" / "pkg").mkdir(parents=True)
         _put(store, "Run the linter before every commit", _vec(0.0))
         _put(store, "Run the linter before every commit", _vec(0.0), scope="src/pkg")
-        out, receipts = _block(store, "shadow", project=project)
+        out, receipts = _block(store, "enforce", project=project)
         assert receipts[STAGE]["pairs"] == []
         assert len(receipts[injection_receipts.LESSONS]["ids"]) == 2
 
@@ -364,6 +364,90 @@ class TestSameItem:
         ]
 
 
+def _fold_sample(dim: int) -> list[tuple[dict, str]]:
+    """Rule rows that exercise every branch of the fold at once.
+
+    Forty prototypes with noisy copies near and just under the bar, some exactly at
+    the bar up to float32 rounding, repeated texts in two spellings, two scopes,
+    NOT-clauses, legacy string rows, user-taught rows, rows without a vector, and
+    rows the fold skips.
+    """
+    import random
+
+    rng = random.Random(29)
+
+    def unit(vec: list[float]) -> list[float]:
+        norm = math.sqrt(sum(x * x for x in vec))
+        return [x / norm for x in vec]
+
+    protos = [unit([rng.gauss(0, 1) for _ in range(dim)]) for _ in range(40)]
+    rows: list[tuple[dict, str]] = [
+        ({"key": "", "value_json": json.dumps({"rule": "Lint first"})}, "Lint first"),
+        ({"key": "lesson.bad", "value_json": "{"}, "Lint first"),
+    ]
+    for i in range(300):
+        proto = protos[rng.randrange(len(protos))]
+        if i % 11 == 0:
+            side = [rng.gauss(0, 1) for _ in range(dim)]
+            dot = sum(a * b for a, b in zip(side, proto, strict=True))
+            side = unit([a - dot * b for a, b in zip(side, proto, strict=True)])
+            cos = 0.95 + rng.choice([-1e-9, 0.0, 1e-9])
+            sin = math.sqrt(1 - cos * cos)
+            vec = [cos * a + sin * b for a, b in zip(proto, side, strict=True)]
+        else:
+            vec = [x + rng.gauss(0, 0.06) for x in proto]
+        rule = rng.choice(["Lint first", "lint  FIRST", "Test first", f"rule {i}", f"rule {i}"])
+        fields = {"rule": rule}
+        if i % 3 == 0:
+            fields["repo_scope"] = "/work/a"
+        if i % 5 == 0:
+            fields["negative"] = rng.choice(["on a release branch", "in CI"])
+        row = {
+            "key": f"lesson.{i:04d}",
+            # Every 29th row is in the legacy string form, its clause in-band.
+            "value_json": json.dumps(f"{rule} — NOT: in CI" if i % 29 == 0 else fields),
+            "embedding": None if i % 23 == 0 else struct.pack(f"{dim}f", *vec),
+            "source": "user_explicit" if i % 17 == 0 else "consolidation",
+        }
+        rows.append((row, rule))
+    return rows
+
+
+def _one_leader_of_call_per_row(entries, newest_first, *, space, dim) -> list[tuple[str, str]]:
+    """The fold as one :func:`leader_of` call per row over every leader kept so far."""
+    from kiro_crew import memory_item_identity as mii
+    from kiro_crew.memory_rule_authority import authority
+
+    position = {id(row): index for index, (row, _) in enumerate(newest_first)}
+    visit = sorted(entries, key=lambda e: (authority(e[0]), position.get(id(e[0]), len(position))))
+    leaders: list = []
+    values: dict = {}
+    pairs = []
+    for row, _ in visit:
+        try:
+            value = json.loads(row["value_json"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        item = memory_lesson_fold._item(row, value, space, dim)
+        if item is None or not item.key:
+            continue
+        clause = memory_lesson_fold._clause(value, item.key)
+        leader = mii.leader_of(
+            item,
+            (
+                lead
+                for lead in leaders
+                if clause in ("", memory_lesson_fold._clause(values[lead.key], lead.key))
+            ),
+        )
+        if leader is None:
+            leaders.append(item)
+            values[item.key] = value
+            continue
+        pairs.append((leader.key, item.key))
+    return pairs
+
+
 class TestLeaders:
     def test_the_stacked_leaders_answer_what_leader_of_answers(self):
         """The matrix shortcut picks the same leader as one same_item call per pair."""
@@ -411,6 +495,33 @@ class TestLeaders:
         assert want, "the sample should hold near copies"
         assert got == want
 
+    @pytest.mark.parametrize("space", ["s", None])
+    @pytest.mark.parametrize("block", [1, 2, 3, 7, memory_lesson_fold._BLOCK, 10_000])
+    def test_the_block_fold_folds_what_one_leader_of_call_per_row_folds(
+        self, monkeypatch, block, space
+    ):
+        """The same pairs, in the same order, at every block size.
+
+        Small blocks put a rule's leaders on both sides of a block edge, and its
+        leaders kept inside its own block include NOT-clause and user-taught rows.
+        """
+        from kiro_crew.memory_item_identity import normalize_text
+
+        monkeypatch.setattr(memory_lesson_fold, "_BLOCK", block)
+        dim = 8
+        rows = _fold_sample(dim)
+        newest_first = rows[::-1]
+        want = _one_leader_of_call_per_row(rows, newest_first, space=space, dim=dim)
+        got = memory_lesson_fold.fold_pairs(rows, newest_first, space=space, dim=dim)
+        assert got == want
+        text = {row["key"]: rule for row, rule in rows}
+        by_text = [normalize_text(text[a]) == normalize_text(text[b]) for a, b in want]
+        assert any(by_text), "the sample should fold textual copies"
+        if space is None:
+            assert all(by_text)
+        else:
+            assert not all(by_text), "the sample should fold copies by vector alone"
+
     def test_no_chaining(self, store):
         # Written oldest first: C, B, A. Visited newest first: A leads, B is near A
         # and folds, C is near B but not A, and B is no leader, so C stays.
@@ -422,24 +533,52 @@ class TestLeaders:
         assert "Rule A" in out and "Rule C" in out and "Rule B" not in out
         assert c
 
+    def test_a_copy_folds_past_a_leader_without_its_clause(self, store):
+        # Oldest first: two copies with one clause, then a newer copy without it,
+        # which leads. The older clause copy folds into the other, so the clause
+        # renders once and is not lost.
+        older = _put(store, "Install packages with pnpm", _vec(0.0), negative="npm install")
+        middle = _put(store, "Use pnpm to install packages", _vec(0.05), negative="npm install")
+        _put(store, "Always install dependencies with pnpm", _vec(0.1))
+        out, receipts = _block(store, "enforce")
+        assert receipts[STAGE]["pairs"] == [[middle, older]]
+        assert NOTICE_1 in out
+        assert out.count("— NOT: npm install") == 1
+
+    def test_a_copy_folds_into_the_later_leader_with_its_clause(self, store):
+        # The newest copy leads with another clause; the oldest folds into the copy
+        # that states its own clause.
+        copy = _put(store, "Run every test before a push", _vec(0.0), negative="skip slow tests")
+        same = _put(store, "Run all tests before pushing", _vec(0.05), negative="skip slow tests")
+        _put(store, "Before pushing, run the tests", _vec(0.1), negative="push with failures")
+        assert _pairs(store) == [[same, copy]]
+
 
 class TestTheFlag:
     @pytest.mark.parametrize("raw", [None, "", "ENFORCE", "on", 1, True, ["enforce"]])
-    def test_an_unknown_value_reads_as_off(self, raw):
-        assert lesson_fold_mode_from(raw) == "off"
-        assert _build_memory_config({"lesson_fold": raw}).lesson_fold == "off"
+    def test_an_unknown_value_reads_as_the_default_enforce(self, raw):
+        assert lesson_fold_mode_from(raw) == "enforce"
+        assert _build_memory_config({"lesson_fold": raw}).lesson_fold == "enforce"
 
-    @pytest.mark.parametrize("mode", ["off", "shadow", "enforce"])
+    @pytest.mark.parametrize("mode", ["off", "enforce"])
     def test_a_known_value_is_kept(self, mode):
         assert _build_memory_config({"lesson_fold": mode}).lesson_fold == mode
 
-    def test_the_default_is_off(self):
-        assert MemoryConfig().lesson_fold == "off"
-
-    def test_an_unknown_value_renders_todays_block(self, store):
+    def test_a_stored_shadow_reads_as_the_default_enforce(self, store):
+        assert lesson_fold_mode_from("shadow") == "enforce"
+        assert _build_memory_config({"lesson_fold": "shadow"}).lesson_fold == "enforce"
         _put(store, "Run the linter before every commit", _vec(0.0))
         _put(store, "Lint before you commit", _vec(0.1))
-        assert _block(store, "sideways") == _block(store, "off")
+        assert _block(store, "shadow") == _block(store, "enforce")
+
+    def test_the_default_is_enforce(self):
+        assert MemoryConfig().lesson_fold == "enforce"
+        assert _build_memory_config({}).lesson_fold == "enforce"
+
+    def test_an_unknown_value_renders_the_default_enforce_block(self, store):
+        _put(store, "Run the linter before every commit", _vec(0.0))
+        _put(store, "Lint before you commit", _vec(0.1))
+        assert _block(store, "sideways") == _block(store, "enforce")
 
     def test_explicit_recall_never_folds(self, store):
         _put(store, "Run the linter before every commit", _vec(0.0))
@@ -459,7 +598,7 @@ class TestTheRecord:
             injection_receipts.replay(
                 {
                     STAGE: {
-                        "mode": "shadow",
+                        "mode": "enforce",
                         "policy": 1,
                         "would_add": [],
                         "would_drop": ["lesson.b"],
@@ -473,7 +612,7 @@ class TestTheRecord:
         receipts = {
             injection_receipts.LESSONS: {"ids": ["lesson.a"], "omitted": 0},
             STAGE: {
-                "mode": "shadow",
+                "mode": "enforce",
                 "policy": 1,
                 "would_add": [],
                 "would_drop": ["lesson.b"],
@@ -522,7 +661,7 @@ class TestBothRenderersPassTheMode:
         return store.get_lessons_context.call_args.kwargs
 
     @pytest.mark.parametrize("member", [True, False])
-    @pytest.mark.parametrize("mode", ["shadow", "enforce"])
+    @pytest.mark.parametrize("mode", ["enforce"])
     def test_a_stage_mode_reaches_the_store(self, monkeypatch, mode, member):
         assert self._render(monkeypatch, mode, member=member)["lesson_fold"] == mode
 

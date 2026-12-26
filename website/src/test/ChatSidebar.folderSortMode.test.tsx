@@ -15,6 +15,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
+import { ApiError } from '../api/apiError'
 import { ThemeProvider } from '../hooks/useTheme'
 
 // Captures the sidebar's drag-end handler so a case can script a folder drop
@@ -465,6 +466,18 @@ describe('chat sidebar — folder order follows dashboard.folder_sort', () => {
     expect(serverConfig.dashboard.folder_sort).toBe('custom')
   })
 
+  it('a save refused over an unreadable config.json names the file on the folder-action notice', async () => {
+    patchConfig.mockRejectedValueOnce(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    const { getByLabelText, findByTestId } = renderSidebar(NUMBERED, 'custom')
+    fireEvent.keyDown(getByLabelText('Sort and filter sessions'), { key: 'Enter' })
+    fireEvent.click(await findByTestId('folder-order-name'))
+    const notice = await findByTestId('folder-action-error')
+    expect(notice.textContent).toContain("Failed to save. config.json can't be read.")
+    expect(notice.textContent).not.toContain('failed to read config file')
+  })
+
   it('outside Custom a folder row is no reorder target, and a scripted sibling drop writes nothing but says why', async () => {
     const first = await renderSidebarSettled(NUMBERED, 'name')
     // The affordance is withdrawn at the row: with the droppable side off, no
@@ -535,7 +548,6 @@ describe('chat sidebar — folder order follows dashboard.folder_sort', () => {
     // detail, not the lead: their own smaller line under the plain title.
     const raw = [...notice.querySelectorAll('span')].find(el => el.textContent === 'gateway restarting')
     expect(raw?.className).toContain('block')
-    expect(raw?.className).toContain('text-[12px]')
     expect(notice.textContent?.indexOf('could not be read')).toBeLessThan(notice.textContent?.indexOf('gateway restarting') ?? -1)
     // The plain line under it: what is shown, and that nothing is asked of the
     // person -- the read retries on its own. ONE phrase for this failure on

@@ -12,6 +12,7 @@ from typing import Any
 from kiro_crew import model_registry
 from kiro_crew.acp_backends import DEFAULT_ACP_BACKEND
 from kiro_crew.config.fields import _meta, field_default
+from kiro_crew.config.sections_agent_capacity import CAPACITY_META
 from kiro_crew.config.sections_agent_env import (
     STRANDS_PROVIDER_CHOICES,
     coerce_agent_env,
@@ -21,13 +22,26 @@ from kiro_crew.config.sections_agent_env import (
 from kiro_crew.config.sections_agent_fields import (
     _VALID_JAIL_MODES,
     _YOLO_DURATION_SECS,
+    AGENT_STARTED_TURNS_HELP,
+    CODEX_EXTERNAL_SANDBOX_HELP,
     DEFAULT_CWD_ALLOWED_ROOTS,
     JAIL_MODE_AUTO,
+    KAS_API_KEY_HELP,
+    KAS_AUTH_CALLBACK,
+    KAS_AUTH_MODES,
+    KAS_AUTO_BACKGROUND_META,
     KAS_BUNDLE_DEFAULT_URL,
     KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP,
+    KAS_MACHINE_HELP,
+    KAS_MACHINE_TOKEN_PATH_DEFAULT,
     KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP,
+    KAS_WORKFLOWS_HELP,
+    OPTIMIZER_INSTRUCTIONS_HELP,
+    PROVIDER_LIST_META,
     YOLO_UNTIL_SHUTDOWN,
+    _chat_runtime_sharing_harness_defaults,
     coerce_model_context_tokens,
+    coerce_optimizer_instructions,
     coerce_refusal_fallback_model,
     coerce_role_efforts,
     coerce_role_models,
@@ -36,13 +50,11 @@ from kiro_crew.config.sections_agent_fields import (
 from kiro_crew.config.sections_defaults import DEFAULT_MODEL
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB as _DEFAULT_SPAWN_MIN_MEMORY_GB
 from kiro_crew.constants import DEFAULT_SUBAGENT_COST_GB as _DEFAULT_SUBAGENT_COST_GB
-from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_TURNS as _DEFAULT_SUBAGENT_MAX_TURNS
+from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_CREDITS as _DEFAULT_SUBAGENT_MAX_CREDITS
 from kiro_crew.constants import (
     DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS as _DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS,
 )
-from kiro_crew.constants import SUBAGENT_TIMEOUT_MAX as _SUBAGENT_TIMEOUT_MAX
-from kiro_crew.constants import SUBAGENT_TIMEOUT_MIN as _SUBAGENT_TIMEOUT_MIN
-from kiro_crew.constants import SUBAGENT_TIMEOUT_SECS as _SUBAGENT_TIMEOUT_SECS
+from kiro_crew.constants import DEFAULT_SUBAGENT_TIMEOUT_SECS as _DEFAULT_SUBAGENT_TIMEOUT_SECS
 from kiro_crew.crewmate_worktree import BRANCH_PREFIX as _BRANCH_PREFIX
 from kiro_crew.effort import EFFORT_LEVELS
 
@@ -57,12 +69,10 @@ def coerce_fallback_model(raw: object) -> str:
     throttled), ``""`` (feature explicitly disabled: fail loudly, pre-feature
     behavior), or a concrete model id normalized through
     :func:`model_registry.to_provider_id` for the ``acp`` provider (registry
-    canonical keys and aliases land as the kiro-cli id the wire needs;
-    unregistered ids pass through unchanged — existing registry behavior).
+    canonical keys and other aliases land as the kiro-cli id, unregistered ids pass through,
+    and a Claude Code family alias is kept as written, tried only where a chat lists it).
     Absent/junk input (``None``, non-string) collapses to the field's
-    ``"auto"`` default. ``"auto"`` is matched case-insensitively; an unregistered
-    id that the registry maps to ``""`` also collapses to that default rather than
-    silently disabling the feature.
+    ``"auto"`` default, as does an id the registry maps to ``""``; ``"auto"`` matches any case.
     """
     if raw is None or not isinstance(raw, str):
         return field_default(AgentConfig, "fallback_model")
@@ -71,13 +81,15 @@ def coerce_fallback_model(raw: object) -> str:
         return ""
     if s.lower() == "auto":
         return "auto"
+    if s in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES:
+        return s
     return model_registry.to_provider_id(s, "acp") or field_default(AgentConfig, "fallback_model")
 
 
 #: The Crew Mode conductor template's name. Equal to
 #: ``crew_mode.DEFAULT_CREW_MODE_AGENT`` (a test pins it); defined here so this owner
 #: binds no name the sections facade does not.
-_CREW_MODE_AGENT_DEFAULT = "kirocrew-team-lead"
+_CREW_MODE_AGENT_DEFAULT = "kirocrew-conductor"
 
 
 @dataclass
@@ -106,15 +118,20 @@ class AgentConfig:
         metadata=_meta(
             "Per-role models",
             "Optional per-task-class model overrides. Keys: 'background' "
-            "(lite / heartbeat background workers) and 'subagent' (spawned "
-            "sub-agents). An empty value or 'auto' defers to the chat default "
+            "(lite / heartbeat background workers), 'subagent' (spawned "
+            "sub-agents), 'subagent_light' (sub-agents a spawn marks "
+            "light, while Light Sub-agent Tier is on), 'subagent_coding', 'subagent_research', "
+            "'subagent_writing' and 'subagent_review' (sub-agents a spawn names that kind of work "
+            "for, spawn_run task_kind; each outranks 'subagent') and 'optimizer' (Optimize "
+            "prompt, which runs on the 'background' model while this is unset). An empty value or 'auto' defers to the chat default "
             "(agent.model) and then to the provider default, so an unpinned "
             "role stays usable on every subscription tier. Pin a cheaper model "
             "here to run background / sub-agent work on it without changing the "
-            "interactive chat default. A 'subagent' pin runs each spawned "
-            "sub-agent in its own runtime (its own agent process and MCP "
-            "servers, about 0.55 GB of memory each) where it could otherwise "
-            "share the parent chat's.",
+            "interactive chat default. A 'subagent' pin still shares the parent "
+            "chat's runtime where its backend sets a model per session (kiro-cli "
+            "and codex) and no reasoning effort applies; elsewhere it runs each "
+            "spawned sub-agent in its own runtime (its own agent process and MCP "
+            "servers, about 0.55 GB of memory each).",
         ),
     )
     role_efforts: dict[str, str] = field(
@@ -122,13 +139,18 @@ class AgentConfig:
         metadata=_meta(
             "Per-role reasoning effort",
             "Optional per-task-class reasoning effort, paired with role_models "
-            "(keys: 'background', 'subagent'). Empty for a role inherits the chat "
-            "default (agent.reasoning_effort) and then the provider/model default. "
-            "Only applies on reasoning-capable models. Like a model pin, a "
-            "'subagent' effort runs each spawned sub-agent in its own runtime "
-            "(about 0.55 GB of memory each) where it could otherwise share the "
-            "parent chat's.",
+            "(same keys as role_models; a task-kind effort outranks the 'subagent' one). "
+            "Empty for a role inherits the chat "
+            "default (agent.reasoning_effort) and then the provider/model default; "
+            "an empty 'optimizer' runs Optimize prompt at the 'background' effort. "
+            "Only applies on reasoning-capable models. A 'subagent' effort "
+            "runs each spawned sub-agent in its own runtime (about 0.55 GB of "
+            "memory each) where it could otherwise share the parent chat's.",
         ),
+    )
+    optimizer_instructions: str = field(
+        default="",
+        metadata=_meta("Optimize prompt instructions", OPTIMIZER_INSTRUCTIONS_HELP),
     )
     model_context_tokens: dict[str, int] = field(
         default_factory=dict,
@@ -167,7 +189,9 @@ class AgentConfig:
             "exhausted (throttle/capacity). Default 'auto' defers to the "
             "backend's availability-aware routing; a concrete model id (as "
             "advertised by the provider, e.g. 'claude-opus-4.8') is tried "
-            "first with 'auto' as the final fallthrough; empty ('') disables "
+            "first with 'auto' as the final fallthrough, except that a chat "
+            "whose own model is that model stays on it and never moves to "
+            "'auto'; empty ('') disables "
             "fallback entirely (fail loudly, pre-feature behavior). A fallback "
             "swap is announced in chat, sticks until the primary recovers, and "
             "the serving model is recorded in every turn's stats — never "
@@ -200,7 +224,15 @@ class AgentConfig:
     )
     provider: str = field(
         default="acp",
-        metadata=_meta("Provider", "LLM provider backend (KiroACP / kiro-cli).", enum=["acp"]),
+        metadata=_meta(
+            "Provider",
+            "Deprecated: the harness is chosen by agent.acp_backend, and this build "
+            "accepts only 'acp' here, so the value changes nothing. Preserved on "
+            "load and save so an existing config, or an edition that reads it, "
+            "keeps working.",
+            enum=["acp"],
+            deprecated=True,
+        ),
     )
     mcp_registry_mode: bool = field(
         default=False,
@@ -231,9 +263,9 @@ class AgentConfig:
             "Counts only 'error' and 'timeout': a server asking for OAuth sign-in "
             "is working correctly and is never counted, and one success clears the "
             "count. The server stays mounted, but while its streak is at or over "
-            "this threshold MCP discovery stops spawning it for probes; the count "
-            "survives a gateway restart and holds until it is cleared (the "
-            "dashboard offers a one-click reset). 0 turns it off.",
+            "this threshold MCP discovery stops spawning it for probes; the count survives "
+            "a gateway restart and holds until it is cleared (the dashboard offers a "
+            "one-click reset) or the server's command, args, env or url changes. 0 turns it off.",
         ),
     )
     acp_backend: str = field(
@@ -243,13 +275,13 @@ class AgentConfig:
             "Which ACP agent to drive. Omitted or '' means no choice: KAS is the "
             "default. 'kiro' selects kiro-cli; any other value must be a registered "
             "selectable backend id. The live list is served by GET /api/config/schema.",
-            # Deliberately NO ``enum``. A literal here was frozen at import and fed
+            # Deliberately NO ``enum``. A literal here would be frozen at import into
             # two import-time structures (``JSON_SCHEMA`` and ``SCHEMA_REGISTRY``),
             # both strictly earlier than an edition registering a backend at boot.
-            # That made the enum actively harmful rather than merely stale —
+            # That makes an enum harmful rather than merely stale:
             # ``validate_config_data`` DELETES an out-of-enum value before the
-            # loader ever sees it, so a registered backend was stripped from
-            # config.json on the way in. ``resolve_selected_backend`` is now the
+            # loader ever sees it, so a registered backend would be stripped from
+            # config.json on the way in. ``resolve_selected_backend`` is the
             # single gate (it logs the reason it degrades), and
             # ``GET /api/config/schema`` supplies the live values the dashboard
             # renders. See harness-parity H4.
@@ -261,7 +293,9 @@ class AgentConfig:
             "Bot ACP backend",
             "Legacy backend for bot DM sessions and their workers. Omitted or '': "
             "Bots follow agent.acp_backend, or run on 'kas' when that is a harness "
-            "bots cannot run on. A stored value (claude, codex, kas, ...) still wins "
+            "bots cannot run on; where a policy denies 'kas', on the harness a bot "
+            "pinned to that one lands on, or the first selectable harness when none "
+            "can carry a bot. A stored value (claude, codex, kas, ...) still wins "
             "over agent.acp_backend; a bot's own agents.<name>.acp_backend wins over "
             "both. Bots run on KAS as their Kiro backend, so 'kiro' here also "
             "selects KAS. Members dispatch work into worker sessions through "
@@ -297,23 +331,29 @@ class AgentConfig:
         default=False,
         metadata=_meta(
             "KAS: run Kiro Crew's own engine bundle",
-            "When true, the 'kas' backend spawns the @kiro/agent build that "
-            "'kirocrew kas install' laid down under the data home (engines/kas/) "
-            "with its own Node runtime, instead of reaching the engine through "
-            "kiro-cli's ACP relay. kiro-cli is not needed on this route, and the "
-            "engine always takes its credential from Kiro Crew's own sign-in "
-            "(the dashboard's Sign in), never from kiro-cli's store. With nothing "
-            "installed the gateway installs the pinned engine at the first spawn. "
-            "With false, KAS still takes this route when kiro-cli's relay cannot "
-            "run on the host (no kiro-cli, or one that is not signed in). "
-            "When unset, a Nightly build turns it on and every other build leaves "
-            "it off (config.loader_document.kas_bundle_build_default(), read from "
-            "the build's own stamp, not the update channel). A saved value always "
-            "wins, and save() leaves the key off disk until it is set. This "
-            "dataclass default stays false so the committed config-schema snapshot "
-            "is the same for every build.",
-            # The running KAS runtime keeps its process across the switch, so
-            # sessions move routes only once that process is replaced.
+            "Deprecated: ignored. KAS always runs Kiro Crew's own engine (the "
+            "@kiro/agent build under the data home's engines/kas/, installed by the "
+            "gateway when it is missing) on Kiro Crew's own sign-in, and never "
+            "kiro-cli. A saved value is still loaded and saved back as written, so "
+            "no config file is rewritten; the gateway logs once that it is ignored.",
+            deprecated=True,
+        ),
+    )
+    kas_api_key_sign_in: bool = field(
+        default=True,
+        metadata=_meta(
+            "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
+            KAS_API_KEY_HELP["kas_api_key_sign_in"],
+            # A running KAS process keeps the environment it started with.
+            restart=True,
+        ),
+    )
+    kas_api_key_first: bool = field(
+        default=False,
+        metadata=_meta(
+            "KAS: use KIRO_API_KEY before a stored sign-in",
+            KAS_API_KEY_HELP["kas_api_key_first"],
+            # Read at spawn: a running KAS process keeps the sign-in it started on.
             restart=True,
         ),
     )
@@ -373,6 +413,67 @@ class AgentConfig:
             "that manifest and the manifest by this release, so the url chooses WHERE "
             "the pinned build is fetched from and never what is trusted. Only an https:// url is "
             "accepted; redirects that leave the host are refused.",
+        ),
+    )
+    kas_sso_start_url: str = field(
+        default="",
+        metadata=_meta(
+            "KAS: company SSO start URL",
+            "The IAM Identity Center access portal URL the Company SSO sign-in form "
+            "starts filled in with, such as https://your-company.awsapps.com/start. "
+            "The form stays editable, and the URL of this browser's last successful "
+            "company sign-in still comes first. Empty uses the edition's default; "
+            "the public build has "
+            "none, so the field starts empty. A URL sign-in would refuse is ignored.",
+        ),
+    )
+    kas_sso_region: str = field(
+        default="",
+        metadata=_meta(
+            "KAS: company SSO region",
+            "The AWS region the Company SSO sign-in form starts filled in with, "
+            "such as us-east-1. Used only together with agent.kas_sso_start_url. "
+            "Empty leaves the region field empty.",
+        ),
+    )
+    # Machine mode (``agent_sdk/kas_machine.py``), honoured only while the ``crew_client``
+    # feature preview is on. Every key is read at spawn, so a running engine keeps
+    # the mode it started under until it is replaced.
+    kas_auth: str = field(
+        default=KAS_AUTH_CALLBACK,
+        metadata=_meta(
+            "KAS: engine credential",
+            KAS_MACHINE_HELP["kas_auth"],
+            enum=list(KAS_AUTH_MODES),
+            restart=True,
+        ),
+    )
+    kas_token_path: str = field(
+        default=KAS_MACHINE_TOKEN_PATH_DEFAULT,
+        metadata=_meta("KAS: machine token file", KAS_MACHINE_HELP["kas_token_path"], restart=True),
+    )
+    kas_endpoint: str = field(
+        default="",
+        metadata=_meta("KAS: machine endpoint", KAS_MACHINE_HELP["kas_endpoint"], restart=True),
+    )
+    kas_control_plane_endpoint: str = field(
+        default="",
+        metadata=_meta(
+            "KAS: machine control plane endpoint",
+            KAS_MACHINE_HELP["kas_control_plane_endpoint"],
+            restart=True,
+        ),
+    )
+    kas_region: str = field(
+        default="",
+        metadata=_meta("KAS: machine region", KAS_MACHINE_HELP["kas_region"], restart=True),
+    )
+    kas_machine_env_drop: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "KAS: variables kept from the engine",
+            KAS_MACHINE_HELP["kas_machine_env_drop"],
+            restart=True,
         ),
     )
     native_skill_projection: bool = field(
@@ -503,18 +604,19 @@ class AgentConfig:
             "the provider's CLI default runs. Ignored by every other backend.",
         ),
     )
+    strands_providers: list[dict] = field(default_factory=list, metadata=PROVIDER_LIST_META)
     sweep_agents_backups: bool = field(
         default=False,
         metadata=_meta(
-            "Sweep foreign agent backups",
-            "When true, the agents-directory janitor also deletes aged backup "
-            "files (*.bak-<digits> / *.json.bak.<digits>, older than 14 days) "
-            "from the shared kiro agents directory. OFF by default: Kiro Crew "
-            "does not author those backups, so every one it would delete belongs "
-            "to another tool whose retention policy is not ours to decide. The "
-            "orphaned atomic-write TEMP sweep (24h) always runs and reclaims most "
-            "of the growth at near-zero risk; enable this only if you also want "
-            "foreign backups in that directory reaped.",
+            "Sweep agent backups",
+            "When true, the agents-directory janitor also deletes aged backup files "
+            "(*.bak-<digits> / *.json.bak.<digits>, older than 14 days) from the shared kiro "
+            "agents directory, including a JSON template's recovery copy (<name>.json.bak.<epoch>, "
+            "not a symlink) aged from the delete, or from its last edit if the delete could not "
+            "reset its timestamp. OFF by default: every other such backup belongs to another tool "
+            "whose retention policy is not ours to decide. The orphaned atomic-write TEMP sweep "
+            "(24h) always runs and reclaims most of the growth at near-zero risk; enable this only "
+            "if you also want the backups in that directory reaped.",
         ),
     )
     sandbox: str = field(
@@ -536,9 +638,10 @@ class AgentConfig:
             "agent subprocess -- opt-in, and inside the agent it breaks the aws "
             "CLI, boto3, git-over-SSH, gh, kubectl, npm/pip registry auth, "
             ".netrc HTTPS auth, the git credential store and remote-MCP OAuth "
-            "for the same reason. Like every value of this key, a change applies "
-            "to sessions started after it; a session already running keeps the "
-            "tier it was spawned with until it ends. 'strict' changes "
+            "for the same reason. A stricter value also reaches sessions already "
+            "running: each one restarts under it at its next turn, as after any "
+            "restart; a looser value applies to sessions started after the "
+            "change. 'strict' changes "
             "nothing where Kiro Crew applies no sandbox of its own: Windows has "
             "no OS backend, and a macOS spawn delegated to kiro-cli's internal "
             "sandbox is confined by that profile instead. Set to 'off' to skip "
@@ -547,6 +650,25 @@ class AgentConfig:
             "SECURITY warning is logged when neither layer is active.",
             enum=["auto", "strict", "off"],
         ),
+    )
+    harness_sandbox: dict[str, str] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Per-harness sandbox floor",
+            'Optional sandbox floor per harness, as {"<harness id>": "auto" or '
+            '"strict"}, for example {"antigravity": "auto"}. A session on a listed '
+            "harness starts at the stricter of agent.sandbox and its floor, with its "
+            "credential mask applied, so that harness runs in Kiro Crew's OS sandbox "
+            "while agent.sandbox stays 'off' for every other harness, cron and MCP "
+            "server. The floor only raises a tier. It is read only for the harnesses "
+            "that are refused while the sandbox is off; an entry for Kiro CLI, KAS or "
+            "Claude Code, 'off', or any other value sets no floor. Applies to sessions "
+            "started after the change. Empty by default.",
+        ),
+    )
+    codex_external_sandbox: bool = field(
+        default=False,
+        metadata=_meta("Codex: use codex-acp's external-sandbox mode", CODEX_EXTERNAL_SANDBOX_HELP),
     )
     sandbox_allow_no_isolation: bool = field(
         default=False,
@@ -629,6 +751,17 @@ class AgentConfig:
             "apps_trusted, which grants the same admission to ONE named app.",
         ),
     )
+    apps_never_adopt_backend_listener: bool = field(
+        default=False,
+        metadata=_meta(
+            "Never Adopt App Backend Listener",
+            "When true, the gateway never adopts or re-binds a healthy app backend "
+            "listener that it did not start in this run, such as an uninstall survivor "
+            "or a backend an earlier gateway run started. A config that fails to "
+            "load still adopts, as when the setting is off. Defaults to false: any "
+            "healthy listener on the app's port is adopted.",
+        ),
+    )
     apps_trusted: list[str] = field(
         default_factory=list,
         metadata=_meta(
@@ -706,6 +839,19 @@ class AgentConfig:
             "this host needs longer than the default allows.",
         ),
     )
+    apps_ui_protected_copy: bool = field(
+        default=False,
+        metadata=_meta(
+            "Serve App UI Scripts From the Protected Copy",
+            "When on, the /apps/{name}/ui/ route serves an app's .js and .mjs "
+            "files from the copy the gateway took when it installed, updated or "
+            "registered the app, kept where no sandboxed process can write, "
+            "instead of from the app's own folder. A script edited in the app's "
+            "folder then keeps serving as installed, and an app the gateway never "
+            "installed has its scripts not found. Off by default: scripts are "
+            "read from the app's folder.",
+        ),
+    )
     jail: str = field(
         default=JAIL_MODE_AUTO,
         metadata=_meta(
@@ -738,8 +884,8 @@ class AgentConfig:
             "How long auto-approve (YOLO) lasts when it is enabled AD HOC — from "
             "the dashboard picker, Slack, or the API. Every one of those surfaces "
             "uses this same duration. Accepts 30m / 1h / 6h / 12h / 24h, or "
-            "until_shutdown to keep it on with no timed expiry until Kiro Crew "
-            "restarts. Timed values are capped at 24h. Does NOT apply to a grant "
+            "until_shutdown to keep it on until you stop Kiro Crew (a restart keeps "
+            "any grant). Timed values are capped at 24h. Does NOT apply to a grant "
             "declared via 'dangerously_skip_permissions' above, which persists.",
             enum=["30m", "1h", "6h", "12h", "24h", "until_shutdown"],
         ),
@@ -809,54 +955,37 @@ class AgentConfig:
     )
     session_sharing: bool = field(
         default=True,
-        metadata=_meta(
-            "Session Sharing",
-            "Subagents reuse a shared ACP runtime instead of spawning a fresh "
-            "backend process per subagent. Reduces startup from ~3-5s to ~200ms "
-            "and memory from about 0.55 GB to near-zero per subagent. Default ON for the "
-            "eligible backends (kiro-cli and codex); every other ACP backend "
-            "ignores it and runs a dedicated process per subagent. Set false to "
-            "opt an eligible backend back onto per-subagent processes.",
-        ),
+        metadata=CAPACITY_META["session_sharing"],
     )
     chat_runtime_sharing_max_sessions: int = field(
         default=10,
+        metadata=CAPACITY_META["chat_runtime_sharing_max_sessions"],
+    )
+    chat_runtime_sharing_harnesses: dict = field(
+        default_factory=_chat_runtime_sharing_harness_defaults,
         metadata=_meta(
-            "Chat Runtime Sharing: max sessions per process",
-            "How many dashboard chat sessions one shared agent process may serve "
-            "before the next session starts another, while the chat_runtime_sharing "
-            "feature preview is on. This is the blast radius of one process dying: a "
-            "larger value pools more sessions onto one process and loses more of them "
-            "at once. Has no effect while the preview is off, which keeps one process "
-            "per session. Clamped to 1..64.",
+            "Chat Runtime Sharing: harnesses",
+            "Which harnesses may share one agent process between dashboard chats "
+            "while the chat_runtime_sharing feature preview is on, by harness name, "
+            "each true or false. A harness switched off keeps one process per chat. "
+            "A harness that is absent takes its default "
+            "(KAS: on, codex: off, claude: off, goose: off, deepseek: off). "
+            "Has no effect "
+            "while the preview is off. Applies to chats started after the change.",
+            properties={
+                name: {"type": "boolean", "default": default}
+                for name, default in _chat_runtime_sharing_harness_defaults().items()
+            },
         ),
     )
     agent_started_turns: bool = field(
         default=True,
-        metadata=_meta(
-            "Agent-started Turns",
-            "Show a reply the agent starts on its own between your messages, such "
-            "as Claude Code answering when a background command finishes, as its "
-            "own message in the dashboard chat, with its tool calls and "
-            "permission prompts. Only the claude backend starts such turns. Set "
-            "false to turn it off: that reply then shows under your next message. "
-            "Applies from the next turn.",
-        ),
+        metadata=_meta("Agent-started Turns", AGENT_STARTED_TURNS_HELP),
     )
+    kas_auto_background: bool = field(default=True, metadata=KAS_AUTO_BACKGROUND_META)
     max_subagents: int = field(
         default=0,
-        metadata=_meta(
-            "Max SubAgents",
-            "Maximum amount of subagents at one time. 0 = auto: the "
-            "subagent_auto_max ceiling, with free memory bounding each start "
-            "through spawn_min_memory_gb long before that on most hosts (sized "
-            "from host memory when spawn_min_memory_gb is 0, 3 when host memory "
-            "cannot be read; see dynamic-subagent-sizing docs). "
-            "Default; set a fixed cap by pinning an integer >= 3 (values of 1 or "
-            "2 are raised to 3). A live edit moves the subagent cap at once; the "
-            "MCP gateway's spawn-gate ceiling, raised to this figure, follows "
-            "at the next gateway restart.",
-        ),
+        metadata=CAPACITY_META["max_subagents"],
     )
     max_stop_hook_nudges: int = field(
         default=100,
@@ -870,404 +999,127 @@ class AgentConfig:
     )
     spawn_min_memory_gb: float = field(
         default=_DEFAULT_SPAWN_MIN_MEMORY_GB,
-        metadata=_meta(
-            "Spawn Min Memory GB",
-            "Available memory (GB) that must remain after admitting a subagent start. A "
-            "dedicated-process start is priced at what such a runtime settles at (about 1 GB "
-            "until runs of that agent have been measured, then their learned size capped at "
-            "2 GB, never below subagent_cost_gb); one that shares its parent's runtime at "
-            "about 0.35 GB "
-            "less. A spawn that does not fit waits in the queue and is re-checked when "
-            "memory can have moved, at the latest after admit_wait_secs; one in "
-            "temporary or incognito memory mode, or with "
-            "task_queue_enabled off, is lost if the gateway restarts. On macOS a start also "
-            "waits while the kernel reports memory pressure and one of this gateway's "
-            "dedicated subagents is running. 0 disables the check, that wait included, "
-            "and then sizes the auto subagent cap (max_subagents=0) from available memory "
-            "instead.",
-        ),
+        metadata=CAPACITY_META["spawn_min_memory_gb"],
     )
     resource_pressure_gb: float = field(
         default=4.0,
-        metadata=_meta(
-            "Resource Pressure Threshold (GB)",
-            "Available memory (GB) at or below which the agent is told host memory "
-            "is 'tight' via a compact [RESOURCES] context line, so it can prefer "
-            "the lighter path for heavy work (targeted tests, smaller sub-agent "
-            "waves). On macOS the line also fires while the kernel reports memory "
-            "pressure. Advisory only — not enforced. 0 disables the context line, "
-            "that macOS case included. Lower this on small-memory hosts / "
-            "memory-limited containers (e.g. a 2-4 GB pod) so the advisory only fires "
-            "under genuine pressure.",
-        ),
+        metadata=CAPACITY_META["resource_pressure_gb"],
     )
     resource_critical_gb: float = field(
         default=2.0,
-        metadata=_meta(
-            "Resource Critical Threshold (GB)",
-            "Available memory (GB) at or below which the [RESOURCES] context line "
-            "escalates to 'critically low' and advises against starting heavy work "
-            "at all. Should be <= resource_pressure_gb. 0 disables the critical tier.",
-        ),
+        metadata=CAPACITY_META["resource_critical_gb"],
+    )
+    resource_pressure_pct: int = field(
+        default=15,
+        metadata=CAPACITY_META["resource_pressure_pct"],
+    )
+    resource_critical_pct: int = field(
+        default=5,
+        metadata=CAPACITY_META["resource_critical_pct"],
     )
     admission_gate: bool = field(
         default=True,
-        metadata=_meta(
-            "Posture Admission Gate",
-            "While available memory is at or below resource_critical_gb, defer scheduled cron "
-            "firings to the next tick, and TaskRunner steps and workflow ctx.agent() calls by "
-            "admit_wait_secs, until memory frees. Background helper turns (titles, labels, "
-            "summaries, history consolidation) are skipped while it lasts. Subagent "
-            "spawns are not gated on this posture; they wait on spawn_min_memory_gb instead. "
-            "Manually triggered cron runs and direct chat turns are never gated; an unreadable "
-            "probe admits (fail-open). Set false to make the critical posture advisory-only.",
-        ),
+        metadata=CAPACITY_META["admission_gate"],
     )
     task_queue_enabled: bool = field(
         default=True,
-        metadata=_meta(
-            "Durable Task Queue",
-            "Persist every accepted subagent spawn to $KIROCREW_HOME/tasks/tasks.db "
-            "before its id is returned, so accepted work survives a gateway crash "
-            "and memory pressure defers a spawn instead of refusing it. Set false "
-            "to fall back to the in-memory spawn queue for one release; tasks.db "
-            "is left in place and unread.",
-        ),
+        metadata=CAPACITY_META["task_queue_enabled"],
     )
     task_dispatch_window: int = field(
         default=64,
-        metadata=_meta(
-            "Task Dispatch Window",
-            "Maximum number of queued spawns the gateway keeps in memory at once; "
-            "the rest wait as rows in tasks.db and are read in FIFO order as the "
-            "window drains. 2000 accepted tasks are 2000 rows and this many "
-            "Python objects. Clamped to 1..4096.",
-            restart=True,
-        ),
+        metadata=CAPACITY_META["task_dispatch_window"],
     )
     task_store_journal_mode: str = field(
         default="auto",
-        metadata=_meta(
-            "Task Store Journal Mode",
-            "SQLite journal mode for tasks.db: 'auto' picks WAL only on a volume "
-            "DETECTED local, and DELETE both on a detected network filesystem and "
-            "when detection cannot tell -- WAL needs local shared memory, which "
-            "SMB/NFS does not provide, so an undecidable volume takes the slower "
-            "correct mode rather than risking the store. 'wal' or 'delete' force "
-            "one and skip the detection, so a local disk whose mount table is "
-            "unreadable keeps WAL by declaring it. Unknown values read as 'auto'.",
-            restart=True,
-            # The loader lower-cases, then reads any other value as 'auto'.
-            enum=["auto", "wal", "delete"],
-        ),
+        metadata=CAPACITY_META["task_store_journal_mode"],
     )
     admit_wait_secs: int = field(
         default=30,
-        metadata=_meta(
-            "Admit Wait (seconds)",
-            "How long an admitted task may wait for its resources before it goes "
-            "back to queued, and the longest a spawn deferred by the memory floor "
-            "(spawn_min_memory_gb) waits before it is re-checked. Clamped to 1..3600.",
-            restart=True,
-        ),
+        metadata=CAPACITY_META["admit_wait_secs"],
     )
     subagent_queue_max_wait_secs: int = field(
         default=_DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS,
-        metadata=_meta(
-            "Subagent Queue Max Wait (seconds)",
-            "How long a subagent waits for free memory before it gives up. Its "
-            "parent is then told it never started. Waiting for a free slot does not "
-            "count, except on macOS: a start held for memory pressure is timed from "
-            "its first hold. 0 waits forever; the most is 86400 (one day).",
-        ),
+        metadata=CAPACITY_META["subagent_queue_max_wait_secs"],
     )
     start_collect_timeout_secs: int = field(
         default=300,
-        metadata=_meta(
-            "Start Collect Timeout (seconds)",
-            "After a session start times out, how long the start collector keeps "
-            "the task in 'recovering' to adopt a late session/new response before "
-            "the start is retried. Reserved for the session-start gate; clamped "
-            "to 10..3600.",
-            restart=True,
-        ),
+        metadata=CAPACITY_META["start_collect_timeout_secs"],
     )
     lane_weights: dict[str, int] = field(
         default_factory=dict,
-        metadata=_meta(
-            "Lane Weights",
-            "Per-lane weight overrides for the task dispatcher, keyed by lane "
-            "(a root session key, or 'system'). Unlisted lanes weigh 1. Values "
-            "are clamped to 1..64. Weights shape the share of picks and, while a lane "
-            "waits for memory, each lane's share of running dedicated subagents; never a "
-            "hard cap: a lane with nothing pending costs the others nothing.",
-        ),
+        metadata=CAPACITY_META["lane_weights"],
     )
     child_reserve: int = field(
         default=1,
-        metadata=_meta(
-            "Child Reserve",
-            "Execution slots a top-level (depth-0) task may never take while a "
-            "nested task is queued or a parent is waiting on its children. Only "
-            "children and resuming parents may use them, so a fleet of parents "
-            "can never hold every slot with no child able to start; while a "
-            "parent waits, an adaptive cap is also lifted to at least "
-            "adaptive_floor + child_reserve (never above max_subagents). 0 "
-            "disables the reserve. Clamped to 0..8.",
-        ),
+        metadata=CAPACITY_META["child_reserve"],
     )
     recovery_backoff_base_secs: float = field(
         default=2.0,
-        metadata=_meta(
-            "Recovery Backoff Base (seconds)",
-            "First retry delay of the shared recovery ladder (tool call, backend, "
-            "ACP runtime) and of a coordinated dependency wait; each further "
-            "attempt doubles it with jitter. One schedule for every layer, so "
-            "layers never retry in lock-step; snapshotted once at gateway start. "
-            "The gateway-daemon supervisor keeps its own pinned floor. "
-            "Clamped to 0.1..60.",
-            restart=True,
-        ),
+        metadata=CAPACITY_META["recovery_backoff_base_secs"],
     )
     recovery_backoff_max_secs: float = field(
         default=120.0,
-        metadata=_meta(
-            "Recovery Backoff Cap (seconds)",
-            "Longest delay between two recovery attempts on the shared ladder or "
-            "a dependency wait; a server-stated retry hint is honoured up to this "
-            "cap. Snapshotted once at gateway start. Clamped to 1..3600 and never "
-            "below the base.",
-            restart=True,
-        ),
+        metadata=CAPACITY_META["recovery_backoff_max_secs"],
     )
     session_start_concurrency: int | str = field(
         default="auto",
-        metadata=_meta(
-            "Session Start Concurrency",
-            "How many ACP session/new requests may be outstanding at once per "
-            "gateway event loop (the SessionStartGate). session/new blocks while "
-            "the backend initializes the session's MCP servers, so a burst of "
-            "subagent starts on one shared runtime slows every start until the "
-            "budget is hit; queued starts a person is waiting on are served first, "
-            "except that a waiting background start is let through after a bounded "
-            "run of them so it is never starved, and FIFO within each class. Queue "
-            "time is not charged to the start budget "
-            "or the startup deadline, but a subagent start that stays queued past "
-            "the start-queue cap ends as never started, unless its subagent "
-            "timeout ends it first. Not adaptive: the adaptive loop is the MCP gateway spawn "
-            'gate and the execution-cap controller. "auto" (the default) sizes it '
-            "at gateway start as min(cpus // 4, available GB // 3) clamped to "
-            "2..16, with cpus the affinity count capped by a cgroup cpu.max quota, "
-            "and widens it when a later reading finds more memory available; it "
-            "never narrows and never passes what the cores give. "
-            "The gateway logs the value in force at boot and each time it widens, and kirocrew doctor "
-            "shows what auto picks for the host now. An integer sets it "
-            "explicitly, clamped to 1..64, and is fixed until a restart.",
-            restart=True,
-        ),
+        metadata=CAPACITY_META["session_start_concurrency"],
     )
     child_env_defaults: dict[str, str] = field(
         default_factory=dict,
-        metadata=_meta(
-            "kiro-cli Child Env Defaults",
-            "Environment variables given to every spawned kiro-cli process (chat "
-            "sessions, background sessions and subagents) ONLY when the variable "
-            "is not already set in the environment it inherits. kiro-cli sizes its "
-            "thread pools by core count, and every thread counts against the agent "
-            "slice's task ceiling, so where that ceiling is in force (Linux with "
-            "the agents slice) a name left out of this map defaults to "
-            "min(cpus, 4) for TOKIO_WORKER_THREADS and RAYON_NUM_THREADS; on other "
-            "hosts no default is set. kirocrew "
-            "doctor shows the value in force. A value set here wins, e.g. "
-            '{"TOKIO_WORKER_THREADS": "8"}. Only '
-            "TOKIO_WORKER_THREADS and RAYON_NUM_THREADS are accepted, each a "
-            "decimal integer string from 1 to 1024; any other "
-            "entry is ignored with a warning. Kiro Crew's own agent environment "
-            "scrub still applies. Every process the agent runs (tools, MCP servers, "
-            "your own programs) inherits these variables too. Takes effect on the "
-            "next spawn.",
-        ),
+        metadata=CAPACITY_META["child_env_defaults"],
     )
     env: dict[str, str] = field(
         default_factory=dict,
-        metadata=_meta(
-            "Agent Environment Variables",
-            "Environment variables set on every agent process Kiro Crew starts for "
-            "a chat session, background session or subagent, on every backend, and "
-            "therefore inherited by everything that agent runs: shell tool calls, "
-            "the MCP servers the agent itself starts, and their children. Not the "
-            "gateway, MCP servers the gateway hosts, or Kiro Crew's own one-shot "
-            "helper commands. For non-sensitive configuration such as a proxy, a CA "
-            "bundle, an AWS profile or a package registry, e.g. "
-            '{"HTTPS_PROXY": "http://proxy.example:3128", "NO_PROXY": '
-            '"localhost,127.0.0.1", "AWS_PROFILE": "dev"}. A value set here wins '
-            "over the same variable "
-            "in the gateway's own environment; variables Kiro Crew sets for the "
-            "session itself still win over this map, except defaults it fills in "
-            "only when a name is unset (agent.child_env_defaults, the pytest-xdist "
-            "worker cap), which this map overrides. A name this map refuses is "
-            "rejected when the setting is saved (kirocrew config set or a dashboard "
-            "write fails and names the key and the reason), and dropped with a "
-            "warning naming the key if a hand edit puts it in config.json. Values "
-            "are stored in plaintext, so a name that looks like a credential, with "
-            "a name segment that is or ends in KEY, TOKEN, SECRET, PASSWORD, PASSWD "
-            "or CREDENTIAL (API_KEY, GITHUB_TOKEN, APIKEY), is refused: keep "
-            "credentials under Settings > Secrets. GOPRIVATE and "
-            "TOKENIZERS_PARALLELISM are not credential names. Also refused: names "
-            "Kiro Crew or the sandbox owns (PATH, HOME, TMPDIR, "
-            "DBUS_*_BUS_ADDRESS, KIROCREW_*, KIRO_*, OPENCODE_*, ...); names known "
-            "to make a shell, the loader, a runtime or a tool run code the command "
-            "did not name (LD_*, DYLD_*, PYTHON*, NODE_OPTIONS, BASH*, SHELLOPTS, "
-            "PS4, ZDOTDIR, IFS, SSH_*, GIT_* except GIT_TERMINAL_PROMPT and "
-            "GIT_SSL_CAINFO, and any name ending in PATH, LIB, OPT, OPTS, OPTIONS, "
-            "FLAGS, COMMAND, SHELL, EXECUTABLE, EDITOR, PAGER, ASKPASS, BROWSER, "
-            "...), including the location of a config file a tool may read a "
-            "program from (KUBECONFIG, AWS_CONFIG_FILE, any name ending in CONFIG, "
-            "CONFIG_DIR, CONFIG_FILE or CONFIG_HOME); the variables that move "
-            "a harness's sign-in directory (CLAUDE_CONFIG_DIR, CODEX_HOME, "
-            "XDG_CONFIG_HOME, XDG_DATA_HOME, ...); and names the agent environment "
-            "scrub removes. Takes effect for agent processes started after the "
-            "change: warm pooled processes and the shared background process are "
-            "replaced, while a session that is already running, and subagents "
-            "sharing its process, keep the environment that process started with.",
-        ),
+        metadata=CAPACITY_META["env"],
     )
     cold_start_concurrency: int | str = field(
         default="auto",
-        metadata=_meta(
-            "Session Cold-Start Concurrency",
-            "How many sessions one session manager may cold-start at once. Each "
-            "start holds its permit from runtime spawn until its MCP servers have "
-            "reported, so a burst of starts beyond this bound queues. A person's "
-            'start also has one reserved permit on top. "auto" (the default) '
-            "follows the session start concurrency: at least 4, at most 16, so 16 "
-            "once that concurrency is 16. An integer is clamped to 1..32. Read when the "
-            "session manager is built; a later host reading can widen it, never narrow it.",
-            restart=True,
-        ),
+        metadata=CAPACITY_META["cold_start_concurrency"],
     )
     runtime_spawn_concurrency: int | str = field(
         default="auto",
-        metadata=_meta(
-            "Runtime Spawn Concurrency",
-            "How many ACP runtime processes may be in spawn + initialize at once "
-            'per gateway event loop. "auto" (the default) is half the session '
-            "start concurrency: at least 2, at most 8, so 8 once that concurrency "
-            "is 16. An "
-            "integer is clamped to 1..32. Read when the loop's first runtime "
-            "spawns; a later host reading can widen it, never narrow it.",
-            restart=True,
-        ),
+        metadata=CAPACITY_META["runtime_spawn_concurrency"],
     )
     adaptive_concurrency: bool = field(
         default=True,
-        metadata=_meta(
-            "Adaptive Concurrency",
-            "Run the adaptive concurrency controller: a runtime execution cap "
-            "beneath max_subagents (the ceiling, never written) that starts AT "
-            "that ceiling, halves when two signals that admitted work is failing "
-            "agree (attributable start timeouts, slow starts on several MCP "
-            "servers, failing backend inits, fd or process counts near their "
-            "limit, a low completion rate) and earns +1 back per clean window. "
-            "It never reads event-loop lag or free memory: spawn_min_memory_gb "
-            "bounds memory per start. The MCP gateway daemon's spawn gate is "
-            "shaped too, and it does react to loop lag and low memory. Set false "
-            "to run at the user cap only.",
-        ),
+        metadata=CAPACITY_META["adaptive_concurrency"],
     )
     adaptive_concurrency_mode: str = field(
         default="aimd",
-        metadata=_meta(
-            "Adaptive Concurrency Mode",
-            "'aimd': multiplicative decrease / additive increase, with "
-            "pause-and-probe on the MCP spawn gate. 'fixed': both caps pinned at "
-            "their initial values (the execution cap at max_subagents) -- a plain "
-            "semaphore -- the one-flip reversal if the controller is seen to "
-            "oscillate.",
-            enum=["aimd", "fixed"],
-        ),
+        metadata=CAPACITY_META["adaptive_concurrency_mode"],
     )
     adaptive_floor: int = field(
         default=1,
-        metadata=_meta(
-            "Adaptive Floor",
-            "Lowest execution cap the controller may shrink to under sustained "
-            "pressure. Clamped to 1..64.",
-        ),
+        metadata=CAPACITY_META["adaptive_floor"],
     )
     adaptive_initial: int = field(
         default=4,
-        metadata=_meta(
-            "Adaptive Initial Cap",
-            "Inert: the execution cap now starts at max_subagents (or "
-            "subagent_auto_max when it is 0), because free memory, not a count, "
-            "bounds how many subagents start. Preserved on load and save so an "
-            "existing config is not rewritten out from under the operator.",
-        ),
+        metadata=CAPACITY_META["adaptive_initial"],
     )
     adaptive_slow_start: bool = field(
         default=True,
-        metadata=_meta(
-            "Adaptive Slow Start",
-            "Until the gateway first meets corroborated host pressure, let a "
-            "cap below its ceiling DOUBLE per clear 5-second window (on one "
-            "completion and real demand) instead of climbing +1 per clear "
-            "30-second window, bounded by max_subagents (subagent_auto_max when "
-            "it is 0). The execution cap "
-            "starts at that ceiling, so this is how a cut cap climbs back. The "
-            "first pressure ends slow start for the life "
-            "of the process. Set false to climb +1 per clear 30-second window "
-            "from the start. Slow start earns an increase on one completion plus "
-            "real demand; congestion avoidance earns each +1 after one full wave "
-            "of the CURRENT cap completes (at most 20 runs). Alternatively, "
-            "fresh stream progress with queued work and no provider throttle can "
-            "earn one probe slot per clear window without a completion; this "
-            "never earns doubling or relaxes the initialization gate.",
-        ),
+        metadata=CAPACITY_META["adaptive_slow_start"],
     )
     controller_sample_secs: int = field(
         default=5,
-        metadata=_meta(
-            "Controller Sample Interval (seconds)",
-            "How often the adaptive controller samples the host and the spawn "
-            "gate. Clamped to 1..300.",
-        ),
+        metadata=CAPACITY_META["controller_sample_secs"],
     )
     dependency_max_attempts: int = field(
         default=20,
-        metadata=_meta(
-            "Dependency Max Attempts",
-            "Coordinated retries a dependency scope gets before every task "
-            "waiting on it is failed with the reason. One probe per attempt for "
-            "the whole scope, not one per waiting task. Clamped to 1..1000.",
-        ),
+        metadata=CAPACITY_META["dependency_max_attempts"],
     )
     dependency_wait_deadline_secs: int = field(
         default=3600,
-        metadata=_meta(
-            "Dependency Wait Deadline (seconds)",
-            "Wall-clock ceiling a task may wait on one dependency scope before "
-            "it is failed with the reason; 0 disables the clock and leaves only "
-            "the attempts cap. Clamped to 0..86400.",
-        ),
+        metadata=CAPACITY_META["dependency_wait_deadline_secs"],
     )
     dependency_wake_per_tick: int = field(
         default=0,
-        metadata=_meta(
-            "Dependency Wake Per Tick",
-            "How many waiting tasks a recovered dependency releases per wake "
-            "tick, after the single probe that confirms recovery. 0 = the "
-            "current effective admission capacity, so a recovered dependency "
-            "never replays every waiter at once. Clamped to 0..4096.",
-        ),
+        metadata=CAPACITY_META["dependency_wake_per_tick"],
     )
     dependency_wake_spacing_secs: float = field(
         default=1.0,
-        metadata=_meta(
-            "Dependency Wake Spacing (seconds)",
-            "Pause between wake ticks while a recovered dependency's waiters are "
-            "released in capacity-sized batches. Clamped to 0..60.",
-        ),
+        metadata=CAPACITY_META["dependency_wake_spacing_secs"],
     )
     interactive_command_policy: str = field(
         default="cancel",
@@ -1296,24 +1148,11 @@ class AgentConfig:
     )
     kas_workflows: bool = field(
         default=False,
-        metadata=_meta(
-            "Kiro Workflows on Kiro Agent",
-            "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by "
-            "default. This build has no surface that reads it yet, so setting it "
-            "changes nothing. No effect unless the backend is Kiro Agent.",
-        ),
+        metadata=_meta("Kiro Workflows on Kiro Agent", KAS_WORKFLOWS_HELP),
     )
     subagent_mem_buffer_pct: int = field(
         default=20,
-        metadata=_meta(
-            "SubAgent Memory Buffer %",
-            "Percent of available memory reserved for the OS and other processes "
-            "when sizing the TaskRunner's auto parallel-step cap "
-            "(taskrunner.max_parallel_steps=0). The auto subagent cap is sized "
-            "from memory only when spawn_min_memory_gb is 0 or less and so "
-            "disables the per-start floor; then it uses this same figure. "
-            "Otherwise spawn_min_memory_gb bounds each subagent start.",
-        ),
+        metadata=CAPACITY_META["subagent_mem_buffer_pct"],
     )
     chat_turn_timeout_secs: int = field(
         default=14400,
@@ -1350,7 +1189,9 @@ class AgentConfig:
         metadata=_meta(
             "Tool Approval Timeout (secs)",
             "How long a chat turn waits for a human to answer a tool-approval "
-            "prompt before declining it and telling the user to resend. Kept "
+            "prompt before declining it and telling the user to resend. In your "
+            "own chat the card then stays open instead, and the agent goes on: "
+            "after 30s while this holds its default, else after this long. Kept "
             "well below the chat-turn ceiling on purpose: a window at or above "
             "it can never fire, so an unattended turn burns the whole ceiling "
             "and is then misreported as a turn timeout. Clamped to 30s..7200s, "
@@ -1361,12 +1202,14 @@ class AgentConfig:
         default=True,
         metadata=_meta(
             "Deny Rule Override Card",
-            "When a deny rule refuses the agent's shell command in a dashboard "
-            "session you drive, show a card that lets you allow it once or for the "
-            "session. Turn this off to refuse every such command at once, with no "
-            "card and no wait for an answer; session overrides granted earlier "
-            "stop applying while it is off and apply again if it is turned back on, "
-            "until that session ends. Read on each request, so no restart is needed.",
+            "When a deny rule refuses the agent's shell command in one of your "
+            "dashboard sessions, show a card that lets you allow it once or for the "
+            "session. On Trust, one yes covers that kind of command for the session; "
+            "a rule held for you asks each time. Turn this off to refuse every such "
+            "command at once, with no card and no wait for an answer; session "
+            "overrides granted earlier stop applying while it is off and apply again "
+            "if it is turned back on, until that session ends. Read on each request, "
+            "so no restart is needed.",
         ),
     )
     session_control: bool = field(
@@ -1390,6 +1233,23 @@ class AgentConfig:
             "created itself.",
         ),
     )
+    orchestrator_memory: bool = field(
+        default=False,
+        metadata=_meta(
+            "Kiro Memory",
+            "Let a new chat in your own dashboard read the memories the Kiro agent "
+            "engine already stored for you, so it recalls your preferences without "
+            "being told again. Read-only: the chat never adds, changes or deletes "
+            "a memory, and it reflects on nothing. It applies to chats you start "
+            "after turning it on, never to one already open, and only on the Kiro "
+            "agent engine (agent.acp_backend unset). Withheld from workers, Bot DM "
+            "threads, app-owned and scheduled sessions, Temporary chats, and from "
+            "every session once anyone else can reach this Crew, because the "
+            "memories are yours alone. Off by default: no chat on the Kiro agent "
+            "engine reads or writes those memories, whatever the engine's own "
+            "memory setting says (it is first filled from Kiro CLI's or Kiro IDE's).",
+        ),
+    )
     session_manager_chain: bool = field(
         default=False,
         metadata=_meta(
@@ -1404,17 +1264,20 @@ class AgentConfig:
         default=False,
         metadata=_meta(
             "Peer Steer Loss Recovery",
-            "Let a steer that is not typed into the session's own composer (another "
-            "session's session_send or session_broadcast steer, or an automation's) "
-            "cut into a running Claude Code, Codex, Goose, Pi or OpenCode turn. "
-            "Those harnesses can drop a steer they accepted, so it counts as "
-            "delivered only when the turn ends cleanly; a turn that is cancelled, "
-            "fails or loses it to a denied approval puts it back as a queue card "
-            "that runs as the next turn, so it can run twice. While it is on, a "
-            "hard stop that drops another session's pending steer, on any harness, "
-            "tells that session the steer may not have run. Off by default: such "
-            "a steer queues for the next turn, and only the composer steers these "
-            "harnesses.",
+            "Off (the default): a session_send or session_broadcast steer into "
+            "a running Claude Code, Codex, Goose, Pi or OpenCode turn is held and "
+            "goes in at that turn's next tool step, or runs as its next turn if "
+            "the turn ends first; an automation's steer is not held. "
+            "On: both cut into the running turn at once. Those "
+            "harnesses can drop a steer they accepted, so with it on the steer "
+            "counts as delivered only when the turn ends cleanly; a turn that is "
+            "cancelled, fails or loses it to a denied approval puts it back as a "
+            "queue card that runs as the next turn, so it can run twice. With it "
+            "on, a hard stop that drops another session's pending steer, on any "
+            "harness, tells that session the steer may not have run. With it off, "
+            "a held steer cannot run twice on Claude Code and Codex; on the other "
+            "harnesses a steer taken just as the turn ended can run once more from "
+            "the queue.",
         ),
     )
     member_dispatch: bool = field(
@@ -1452,11 +1315,11 @@ class AgentConfig:
         default=True,
         metadata=_meta(
             "Conductor Own-Child Sends",
-            "Let the Conductor and the conductor mode team lead send to and close a "
-            "session they created themselves without an approval prompt, the way a "
-            "Bot already does. A send or close aimed at any other session still "
-            "prompts, and the child keeps its own approval mode. Turn this off to "
-            "read every send before it runs.",
+            "Let the Conductor and the team lead send to and close a session they created "
+            "themselves without an approval prompt, the way a Bot already does. A send or close "
+            "aimed at any other session still prompts, and the child keeps its own approval mode. "
+            "Turn this off to read every send before it runs. Inert on the claude backend: each "
+            "send, close and spec-granted tool prompts unless hooks.auto_approve_tools names it.",
         ),
     )
     crew_panel: bool = field(
@@ -1482,59 +1345,15 @@ class AgentConfig:
     )
     subagent_cost_gb: float = field(
         default=_DEFAULT_SUBAGENT_COST_GB,
-        metadata=_meta(
-            "SubAgent Memory Cost (GB)",
-            "The least a dedicated sub-agent start is priced at when admission "
-            "reserves its memory (the measured or learned settled size applies "
-            "when higher); also the per-agent fallback the TaskRunner's auto "
-            "parallel-step cap is sized with until a learned value accumulates, "
-            "and the auto subagent cap too while spawn_min_memory_gb is 0 or "
-            "less and so disables the per-start floor.",
-        ),
-    )
-    subagent_cpu_cost_cores: float = field(
-        default=1.0,
-        metadata=_meta(
-            "SubAgent CPU Cost (cores)",
-            "Deprecated and inert: CPU never sizes subagent concurrency, because "
-            "over-committing memory is an unrecoverable OOM while over-committing "
-            "CPU only slows work the adaptive controller already backs off from. "
-            "Preserved on load and save so an existing config is not rewritten "
-            "out from under the operator.",
-            deprecated=True,
-        ),
+        metadata=CAPACITY_META["subagent_cost_gb"],
     )
     subagent_auto_max: int = field(
         default=32,
-        metadata=_meta(
-            "SubAgent Auto-Size Max",
-            "How many subagents may run at once when max_subagents=0 (auto). A "
-            "high count ceiling, not a memory figure: free memory bounds each "
-            "start through spawn_min_memory_gb and is reached long before this on "
-            "most hosts. It stands in for what the memory floor does not model, "
-            "the LLM provider's concurrency and the host's file-descriptor and "
-            "process limits. 3 applies instead when host memory cannot be read. "
-            "Also the upper bound of the TaskRunner's auto parallel-step cap. "
-            "Ignored when max_subagents is set explicitly. Like max_subagents, "
-            "a live edit reaches the MCP spawn-gate ceiling at the next gateway "
-            "restart.",
-        ),
+        metadata=CAPACITY_META["subagent_auto_max"],
     )
     subagent_spawn_stagger_secs: float = field(
         default=0.25,
-        metadata=_meta(
-            "SubAgent Spawn Stagger (seconds)",
-            "Delay between successive subagent spawns (initial fill and queued "
-            "drain) to bound cold-start CPU/memory spikes. Starts stay "
-            "serialized; the interval only decides how fast a wide fan-out "
-            "fills. Raise it if this "
-            "host or the model provider is the bottleneck -- a spawn still has "
-            "to leave spawn_min_memory_gb free after its start and clear the host "
-            "budget, and the adaptive "
-            "controller cuts the cap when admitted work fails (timeouts, slow "
-            "starts, fd or process exhaustion), so this is a smoothing "
-            "interval rather than the memory guard.",
-        ),
+        metadata=CAPACITY_META["subagent_spawn_stagger_secs"],
     )
     windows_background_qos: bool = field(
         default=False,
@@ -1554,29 +1373,61 @@ class AgentConfig:
             "after the change. Off by default; no effect on macOS or Linux.",
         ),
     )
-    subagent_max_turns: int = field(
-        default=_DEFAULT_SUBAGENT_MAX_TURNS,
-        metadata=_meta("SubAgent Max Turns", "Default tool-call budget per subagent."),
+    subagent_light_tier: bool = field(
+        default=False,
+        metadata=_meta(
+            "Light Sub-agent Tier",
+            "Let a spawn mark a helper sub-agent (search, lookup, run-and-report, "
+            "summarize) as light. A light spawn runs on the model in "
+            "agent.role_models.subagent_light and the effort in "
+            "agent.role_efforts.subagent_light for whichever of the two both its call and "
+            "its task-kind role pin (subagent_<kind>) left unset; a model or effort the "
+            "call names always wins, then the task-kind pin. A spawn "
+            "that names an agent, a crew or a backend is not changed. A pinned "
+            "model or effort decides whether the sub-agent shares its parent's "
+            "process the way any per-spawn pin does. Off by default: with it off "
+            "every spawn picks the model and effort it always has.",
+        ),
+    )
+    subagent_light_lean_context: bool = field(
+        default=False,
+        metadata=_meta(
+            "Light Sub-agent Lean Context",
+            "While agent.subagent_light_tier is on, start a spawn marked light "
+            "without the lessons and memory blocks, since a search, lookup or "
+            "summarize helper rarely needs them. A spawn that sets include_lessons "
+            "or include_memory to true keeps that block, and a spawn that names an "
+            "agent, a crew or a backend is not changed. Off by default: with it off "
+            "every spawn starts with the context it always has.",
+        ),
+    )
+    subagent_memory: str = field(
+        default="full",
+        metadata=_meta(
+            "Sub-agent Memory",
+            "Whether a child the model starts gets the user's memory (preferences, "
+            "stored facts, history, episodes, memory index): a spawn_run or "
+            "spawn_sub_agents child, a workflow ctx.agent() node, or a task_run step. "
+            "'full' (default) loads it, as always. 'shadow' still loads it and logs, "
+            "per child, the size of each memory block that 'withhold' would leave out. "
+            "'withhold' leaves it out; the child is told to ask memory_recall. A call "
+            "that asks for memory (include_memory=true, ctx.agent(memory=True)) always "
+            "gets it. A spawn or task a person starts, a crew delegation and lessons "
+            "are not changed.",
+            enum=["full", "shadow", "withhold"],
+        ),
     )
     subagent_timeout_secs: int = field(
-        default=_SUBAGENT_TIMEOUT_SECS,
-        metadata=_meta(
-            "SubAgent Timeout (seconds)",
-            "Wall-clock timeout per subagent execution. 0 uses the same default. "
-            f"Clamped to {_SUBAGENT_TIMEOUT_MIN}s..{_SUBAGENT_TIMEOUT_MAX}s at load "
-            "(0 is preserved). Raising it past 2 hours only helps the "
-            "fire-and-forget spawn_run path: a BLOCKING spawn_sub_agents call "
-            "collects for at most 2 hours whatever this is set to, so use "
-            "spawn_run for work longer than that.",
-        ),
+        default=_DEFAULT_SUBAGENT_TIMEOUT_SECS,
+        metadata=CAPACITY_META["subagent_timeout_secs"],
+    )
+    subagent_max_credits: float = field(
+        default=_DEFAULT_SUBAGENT_MAX_CREDITS,
+        metadata=CAPACITY_META["subagent_max_credits"],
     )
     subagent_stall_idle_secs: int = field(
         default=120,
-        metadata=_meta(
-            "SubAgent Stall Idle (seconds)",
-            "Seconds with no stream activity before a running subagent is surfaced "
-            "as 'stalled' in the running-card. 0 uses hardcoded default (120s).",
-        ),
+        metadata=CAPACITY_META["subagent_stall_idle_secs"],
     )
     completion_keep: str = field(
         default="head",
@@ -1600,21 +1451,15 @@ class AgentConfig:
     )
     subagent_result_ttl_secs: int = field(
         default=3600,
-        metadata=_meta(
-            "SubAgent Result TTL (seconds)",
-            "How long a delivered subagent's result.txt is retained before the "
-            "reaper prunes it. The completion event returns a summary plus this "
-            "file path; the parent reads the full transcript on demand (read / "
-            "grep / spawn_status) within this window instead of re-running the "
-            "subagent. 0 prunes on the next reaper sweep. Default 3600 (1h).",
-        ),
+        metadata=CAPACITY_META["subagent_result_ttl_secs"],
     )
     subagent_cwd_allowed_roots: list[str] = field(
         default_factory=lambda: list(DEFAULT_CWD_ALLOWED_ROOTS),
         metadata=_meta(
             "SubAgent CWD Allowed Roots",
-            "Directory roots under which spawn_run's cwd parameter is permitted. "
-            "Values support ~ expansion. Empty list disables cwd overrides.",
+            "Directory roots under which spawn_run's cwd parameter is permitted. Values "
+            "support ~ expansion. Empty list disables cwd overrides; a sub-agent run spawned "
+            "without a cwd still continues in its own run directory.",
         ),
     )
     max_channels: int = field(
@@ -1660,6 +1505,7 @@ class AgentConfig:
         # feeds coerced input.
         self.role_models = coerce_role_models(self.role_models)
         self.role_efforts = coerce_role_efforts(self.role_efforts)
+        self.optimizer_instructions = coerce_optimizer_instructions(self.optimizer_instructions)
         self.model_context_tokens = coerce_model_context_tokens(self.model_context_tokens)
         # Call-time: bound here, the coercer would be a name this section module
         # serves, and the sections facade re-exports only names its owners define.
@@ -1676,7 +1522,7 @@ class AgentConfig:
         self.child_env_defaults = coerce_child_env_defaults(self.child_env_defaults)
         self.env = coerce_agent_env(self.env)
         # Same defensive coercion for the throttle-fallback model: normalize to
-        # ""/"auto"/acp id, so consumers can trust the stored shape.
+        # ""/"auto"/acp id or a Claude Code family alias, so consumers trust the shape.
         self.fallback_model = coerce_fallback_model(self.fallback_model)
         # And for the content-filter fallback model — same shapes, junk
         # collapses to "" (off) rather than "auto".
@@ -1738,7 +1584,10 @@ def _read_skip_permissions(agent_data: dict) -> bool:
             value = agent_data[key]
             if isinstance(value, bool):
                 return value
-            logger.warning(
+            # Once per disk read of the config files: ``load()`` runs this on every call.
+            from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+            _warn_agent_field_once(
                 "agent.%s must be a real boolean, got %r — treating as unset",
                 key,
                 value,

@@ -124,7 +124,7 @@ class TestTheOverrideHandlerReadsItsIssue:
             assert scope in used or scope == "checks", scope
 
     def test_without_the_scope_the_derived_check_fails(self) -> None:
-        # The check has teeth: the block this PR first shipped, minus issues,
+        # The check has teeth: the original block, minus issues,
         # is reported against the issue read.
         workflow, job = self._record()
         shipped = {k: v for k, v in effective_permissions(workflow, job).items() if k != "issues"}
@@ -148,6 +148,15 @@ class TestTheDeferralCheckStillCoversItsReads:
             (("contents",), "read"),
         }
         assert [n.call for n in needs if not grants(granted, n)] == []
+
+    @pytest.mark.parametrize("job_name", ["validate-deferral", "validate-fixed-pin"])
+    def test_each_job_writes_to_pull_requests_only(self, job_name: str) -> None:
+        # The reply is a comment on a pull request; issues: write alone gets a 403 there.
+        workflow = load_workflow(WORKFLOWS / "disposition-deferral-check.yml")
+        granted = effective_permissions(workflow, workflow["jobs"][job_name])
+
+        assert granted is not None
+        assert {s for s, level in granted.items() if level == "write"} == {"pull-requests"}
 
 
 class TestTheReviewPublishersCoverTheirWrites:

@@ -24,8 +24,15 @@ import {
   QR_SCAN_OVERLAY_CSS,
   QR_SCAN_VIDEO_CSS,
 } from './authBannerStyles'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 let openScan: ((event: KeyboardEvent) => void) | null = null
+
+/** Test seam: no scan claims the keyboard, as at load. */
+function __resetQrScanForTests(): void {
+  openScan = null
+}
+registerModuleStateReset(__resetQrScanForTests)
 const KEY_GATE_INSTALLED = 'kirocrew-qr-scan-key-gate'
 
 if (typeof window !== 'undefined') {

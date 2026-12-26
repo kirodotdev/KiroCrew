@@ -2,7 +2,8 @@
 
 What a card shows and checks comes from the gateway's own reads of the current state.
 These pin the small readers the card routes otherwise reach only through stubs: the
-global MCP entry a server row reads (and its fallback to the discovered servers), a
+global MCP entry a server row reads (and its fallback to the discovered servers), an
+MCP config saved with a byte-order mark reading as the same file without one, a
 scope file that cannot be decoded reading as unreadable, the registry facts an MCP
 install card displays, the server names an MCP undo plan removes, a crewmate's display
 label, a schedule's editable fields, and the preview of a cron expression that never
@@ -20,6 +21,7 @@ import pytest
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew import mcp_discovery
+from kiro_crew.agent_files import ASSISTANT_DEFAULT_DISPLAY_NAME, ASSISTANT_MEMBER_NAME
 from kiro_crew.config import loader
 from kiro_crew.cron_service import schedule
 from kiro_crew.dashboard import change_cards as cards
@@ -83,6 +85,27 @@ def test_an_ambiguous_server_key_falls_back_to_the_discovered_servers(tmp_path, 
     assert cards._mcp_global_entry("alpha") == (False, None)
 
 
+def test_an_mcp_json_saved_with_a_byte_order_mark_reads_as_the_same_file(tmp_path, monkeypatch):
+    # PowerShell 5.1's Set-Content -Encoding UTF8 writes U+FEFF before the text.
+    entry = {"command": "x", "disabled": True}
+    text = json.dumps({"mcpServers": {"alpha": entry}})
+    marked, plain = tmp_path / "marked.json", tmp_path / "plain.json"
+    marked.write_text("\ufeff" + text, encoding="utf-8")
+    plain.write_text(text, encoding="utf-8")
+    _global_mcp_json(monkeypatch, marked)
+    _discovered(monkeypatch, "alpha")
+    monkeypatch.setattr(
+        mcp_handlers,
+        "_uninstall_scope_files",
+        lambda: [("kiroGlobal", marked), ("kirocrew", plain)],
+    )
+    monkeypatch.setattr(cards, "_mcp_value_key", lambda: b"k" * 32)
+
+    assert cards._mcp_global_entry("alpha") == (True, entry)
+    scopes = cards._mcp_scopes("alpha")
+    assert scopes["kiroGlobal"] == scopes["kirocrew"] != "unreadable"
+
+
 def test_a_server_exists_when_any_scope_holds_its_spec(monkeypatch):
     specs = {"alpha": {"command": "x"}}
     monkeypatch.setattr(mcp_handlers, "_find_server_spec_anywhere", specs.get)
@@ -111,6 +134,98 @@ def test_a_scope_file_that_is_not_utf8_is_unreadable_not_an_error(tmp_path, monk
 
     assert scopes["kiroGlobal"] == "unreadable"
     assert scopes["kirocrew"] not in ("", "unreadable")
+
+
+# ── the enabled bit a server-level mcp.toggle card reads ──
+
+
+def _toggle_files(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    global_servers: dict[str, Any],
+    store_servers: dict[str, Any],
+) -> None:
+    global_path, store_path = tmp_path / "global.json", tmp_path / "store.json"
+    global_path.write_text(json.dumps({"mcpServers": global_servers}), encoding="utf-8")
+    store_path.write_text(json.dumps({"mcpServers": store_servers}), encoding="utf-8")
+    _global_mcp_json(monkeypatch, global_path)
+    monkeypatch.setattr(mcp_handlers, "_KIROCREW_MCP_JSON", store_path)
+    _discovered(monkeypatch, "ccms")
+
+
+def _toggle_snapshot(*, enabled: bool = True, tool: str | None = None) -> dict[str, Any]:
+    params: dict[str, Any] = {"enabled": enabled}
+    if tool is None:
+        params["name"] = "ccms"
+    else:
+        params["server"], params["tool"] = "ccms", tool
+    return cards._sync_read_state(catalog.KIND_MCP_TOGGLE, params, [])
+
+
+def test_a_store_only_disabled_server_reads_off(tmp_path, monkeypatch):
+    _toggle_files(monkeypatch, tmp_path, {}, {"ccms": {"command": "bash", "disabled": True}})
+
+    assert _toggle_snapshot() == {"exists": True, "enabled": False}
+
+
+def test_a_store_mute_behind_an_enabled_global_entry_reads_off(tmp_path, monkeypatch):
+    _toggle_files(
+        monkeypatch,
+        tmp_path,
+        {"ccms": {"command": "bash"}},
+        {"ccms": {"command": "bash", "disabled": True}},
+    )
+
+    assert _toggle_snapshot() == {"exists": True, "enabled": False}
+
+
+def test_a_non_boolean_global_disabled_reads_off(tmp_path, monkeypatch):
+    _toggle_files(monkeypatch, tmp_path, {"ccms": {"command": "bash", "disabled": None}}, {})
+
+    assert _toggle_snapshot() == {"exists": True, "enabled": False}
+
+
+def test_a_store_disabled_string_reads_off(tmp_path, monkeypatch):
+    _toggle_files(monkeypatch, tmp_path, {}, {"ccms": {"command": "bash", "disabled": "false"}})
+
+    assert _toggle_snapshot() == {"exists": True, "enabled": False}
+
+
+def test_a_store_only_enabled_server_stays_on(tmp_path, monkeypatch):
+    _toggle_files(monkeypatch, tmp_path, {}, {"ccms": {"command": "bash"}})
+
+    assert _toggle_snapshot() == {"exists": True, "enabled": True}
+
+
+def test_a_global_disabled_true_stays_off(tmp_path, monkeypatch):
+    _toggle_files(monkeypatch, tmp_path, {"ccms": {"command": "bash", "disabled": True}}, {})
+
+    assert _toggle_snapshot() == {"exists": True, "enabled": False}
+
+
+def test_a_tool_toggle_ignores_store_disabled_tools(tmp_path, monkeypatch):
+    _toggle_files(
+        monkeypatch,
+        tmp_path,
+        {"ccms": {"command": "bash"}},
+        {"ccms": {"command": "bash", "disabledTools": ["echo"]}},
+    )
+
+    assert _toggle_snapshot(enabled=False, tool="echo") == {"exists": True, "enabled": True}
+
+
+def test_a_store_disable_reads_back_off(tmp_path, monkeypatch):
+    _toggle_files(monkeypatch, tmp_path, {}, {"ccms": {"command": "bash"}})
+
+    assert mcp_handlers._set_kirocrew_entry("ccms", enabled=False, existing_only=True) == "disabled"
+    snap = _toggle_snapshot(enabled=False)
+    assert snap == {"exists": True, "enabled": False}
+    assert (
+        cards.after_shows_the_write(
+            catalog.KIND_MCP_TOGGLE, {"name": "ccms", "enabled": False}, snap, []
+        )
+        is True
+    )
 
 
 # ── the server names an MCP undo plan removes ──
@@ -237,6 +352,34 @@ def test_a_crewmate_is_labelled_by_its_display_name_else_its_key(monkeypatch):
     assert cards._crewmate_label("ada") == "Ada Lovelace"
     assert cards._crewmate_label("bob") == "bob"
     assert cards._crewmate_label("cy") == "cy"
+    assert cards._crewmate_label("zed") == "zed"
+
+
+@pytest.mark.parametrize("display_name", ["", "   ", None])
+def test_an_unnamed_first_crewmate_is_labelled_bot_not_its_key(monkeypatch, display_name):
+    # The first crewmate's key is an internal id nobody chose, so it is the one
+    # key a card must never show: every other surface reads the default label.
+    agents = {ASSISTANT_MEMBER_NAME: SimpleNamespace(display_name=display_name)}
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", lambda: SimpleNamespace(agents=agents))
+
+    assert cards._crewmate_label(ASSISTANT_MEMBER_NAME) == ASSISTANT_DEFAULT_DISPLAY_NAME
+
+
+def test_a_named_first_crewmate_keeps_its_name_and_others_keep_their_key(monkeypatch):
+    agents = {
+        ASSISTANT_MEMBER_NAME: SimpleNamespace(display_name="Scout"),
+        "ada": SimpleNamespace(display_name=""),
+    }
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", lambda: SimpleNamespace(agents=agents))
+
+    assert cards._crewmate_label(ASSISTANT_MEMBER_NAME) == "Scout"
+    assert cards._crewmate_label("ada") == "ada"
+
+
+def test_a_first_crewmate_missing_from_the_config_still_reads_bot(monkeypatch):
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", lambda: SimpleNamespace(agents={}))
+
+    assert cards._crewmate_label(ASSISTANT_MEMBER_NAME) == ASSISTANT_DEFAULT_DISPLAY_NAME
     assert cards._crewmate_label("zed") == "zed"
 
 

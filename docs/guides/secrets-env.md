@@ -106,6 +106,12 @@ switch-off and lists no row for it in MCP Management. To clear it, delete both
 keys from its entry in that file. Either way the older release can again start
 the server with the literal `secret://` text as its credential.
 
+With MCP registry mode on (`agent.mcp_registry_mode`), routing cannot help:
+the gateway starts none of your own servers, and nothing resolves a
+`secret://` reference in the env of a server the registry lists either, a
+`"type": "registry"` entry in either `mcp.json` included. While that mode is
+on, no `secret://` reference is resolved for any of your MCP servers.
+
 ### Managed secrets in Settings
 
 `GET /api/secrets` returns every stored name plus a `managed` catalog. A managed
@@ -149,6 +155,15 @@ access expiry and the redirect URI. It rotates on refresh and clears on
 disconnect. The Secrets routes do not edit it: a write or delete of that name
 returns `409` with code `managed_by_wakatime_oauth`; remove it with
 `POST /api/wakatime/oauth/disconnect`.
+
+Connected computers keeps its own state in two vault entries:
+`CONNECTED_COMPUTERS_LOCAL` (this computer's shares, its install identity and
+the queued remote revokes) and `CONNECTED_COMPUTERS_DEVICES` (the computers
+enrolled with this gateway). Each is one JSON document that feature writes by
+compare-and-swap. The Secrets routes leave both out of the listing and refuse a
+write or delete of either name with `409` and code
+`managed_by_connected_computers`; change sharing under
+**Settings → Connected computers** or with `kirocrew connected-computer`.
 
 When a stored integration name is one the runtime will not read, the response
 also carries an `unused` list of `{name, reason}` entries. The reasons are
@@ -365,20 +380,19 @@ kirocrew config set agent.env '{"HTTPS_PROXY": "http://proxy.example:3128", "NO_
 
 ## Where a vault item is used
 
-With the **Secrets vault redesign** preview on, each item's pane in Settings →
-Secrets has a **Used by** card. It lists the places that read the item now:
+Each item's pane in Settings → Secrets has a **Used by** card. It lists the places that read the item now:
 
 - **MCP server**: a `secret://NAME` value in the server's `env`, or the sign-in
   entries Kiro Crew keeps for an owner-added remote server.
 - **File**: a `secret://NAME` line on a credential key of the data-home `.env`.
 - **Scheduled job**: an approved secret grant on the job.
-- **Setting**: `agent.deepseek_env`, `agent.strands_env` or
-  `tunnel.relay_lease_credential`.
+- **Setting**: `agent.deepseek_env`, `agent.strands_env`, the key of an
+  `agent.strands_providers` entry, or `tunnel.relay_lease_credential`.
 - **Connection**: the sign-in entries of a Connections card.
 - **Integration**: the Bitbucket Server host token, the Linear API key, the Jev
   decision key (while referenced and consented to) and vault-sourced
   OpenTelemetry trace headers.
-- **Approved API**: an item `kirocrew secrets authorize` approved for an origin.
+- **Approved API**: an item `kirocrew secrets authorize` approved for an origin. On Windows, unless the agent runs under a harness with the Windows credential mask (Low integrity), its account can read the key that signs these approvals, so there an approval keeps the value from the model, not from a steered agent.
 - **Sprites profile**: the token a Sprites profile names, and the token each
   saved Sprites machine was made with (it is still needed to archive, reopen or
   delete that machine after its profile is removed).

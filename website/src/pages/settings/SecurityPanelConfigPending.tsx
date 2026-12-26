@@ -22,6 +22,7 @@
  * nor for a viewer who is not the owner (the read is refused, and the bell note
  * the gateway raised stays until the edit is resolved).
  */
+import OwnerOnly from '../../components/OwnerOnly'
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ShieldAlert } from 'lucide-react'
@@ -107,6 +108,19 @@ const SECURITY_RULES: ReadonlyArray<{
     key: 'hooks.auto_approve_tools',
     hint: c => kept(c) ? i18nT('pages.settings.securityPanel.configPending.hint_auto_approve') : null,
   },
+  // The per-tool "Always allow" grants: the same widening, in their own list.
+  {
+    file: 'config',
+    key: 'hooks.auto_approve_tool_identities',
+    hint: c => kept(c) ? i18nT('pages.settings.securityPanel.configPending.hint_auto_approve') : null,
+  },
+  // The server launches each of those grants is bound to. Any change can widen:
+  // removing a binding or adding a launch lets the grant approve another server.
+  {
+    file: 'config',
+    key: 'hooks.auto_approve_tool_identity_launches',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_auto_approve'),
+  },
   // The standing approve-every-tool grant, in each spelling the gateway reads. Any
   // change to it (removing a `false` included) can change which tools ask first.
   {
@@ -139,15 +153,62 @@ const SECURITY_RULES: ReadonlyArray<{
     key: 'disabled_ids',
     hint: c => kept(c) ? i18nT('pages.settings.securityPanel.configPending.hint_deny_rules') : null,
   },
+  // A built-in rule is on only while this list names it, so any change to it
+  // (dropping an id included) changes which rules apply.
+  {
+    file: 'denied',
+    key: 'enabled_ids',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
+  },
   {
     file: 'denied',
     key: 'user_added',
     hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
   },
+  // Each rule's scope stop: a lower stop lets more chat modes skip the rule.
+  {
+    file: 'denied',
+    key: 'scope',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
+  },
+  // The loopback tunnel ports the ssh-to-self rule lets through: any change moves
+  // what that rule refuses.
+  {
+    file: 'denied',
+    key: 'ssh_self_forwarded_ports',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_deny_rules'),
+  },
+  // The cloud commands that cannot be undone and no longer ask first.
+  {
+    file: 'denied',
+    key: 'soft_confirm_off_ids',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
+  {
+    file: 'denied',
+    key: 'soft_confirm_off_all',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
+  {
+    file: 'denied',
+    key: 'soft_confirm_on_ids',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
+  {
+    file: 'denied',
+    key: 'soft_confirm_allows',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
   {
     file: 'computerUse',
     key: 'enabled',
     hint: c => c.after === true ? i18nT('pages.settings.securityPanel.configPending.hint_computer_use_on') : null,
+  },
+  // The private desktop of a Linux gateway with no screen: its apps run outside the sandbox.
+  {
+    file: 'computerUse',
+    key: 'virtual_desktop',
+    hint: c => c.after === true ? i18nT('pages.settings.securityPanel.configPending.hint_private_desktop_on') : null,
   },
 ]
 
@@ -336,9 +397,12 @@ function ConfigPendingCard({ item }: { item: ConfigPendingLeaf }) {
       ) : run.isError && (
         <ErrorNotice askAgent message={errorText} report={report} />
       )}
+      {/* A neutral button here is filled, with the strong edge: the plain edge
+          vanishes on the tint. */}
       <div className="flex flex-wrap gap-2">
         <Btn
           primary={!asksFirst}
+          className={asksFirst ? 'border-border-strong bg-bg-elevated' : undefined}
           disabled={applyBlockedBy !== undefined || refusedHere || run.isPending}
           aria-describedby={applyBlockedBy}
           aria-label={i18nT('pages.settings.securityPanel.configPending.apply_file', { file })}
@@ -348,6 +412,7 @@ function ConfigPendingCard({ item }: { item: ConfigPendingLeaf }) {
         </Btn>
         {/* Neutral, not danger: putting back the saved version is the safe choice. */}
         <Btn
+          className="border-border-strong bg-bg-elevated"
           disabled={run.isPending}
           aria-label={i18nT('pages.settings.securityPanel.configPending.discard_file', { file })}
           onClick={() => void discard()}
@@ -386,7 +451,11 @@ export function ConfigPendingCards() {
           )}
         />
       )}
-      {pending.map(item => <ConfigPendingCard key={item.leaf} item={item} />)}
+      {pending.length > 0 && (
+        <OwnerOnly action="config_pending.resolve" askAgent>
+          {pending.map(item => <ConfigPendingCard key={item.leaf} item={item} />)}
+        </OwnerOnly>
+      )}
     </>
   )
 }

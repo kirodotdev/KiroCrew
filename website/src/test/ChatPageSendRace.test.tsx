@@ -560,6 +560,22 @@ describe('the typing signal belongs to the consumed composer draft', { timeout: 
     }
   })
 
+  it('a knowledge search that takes the composer text reports the draft empty', async () => {
+    const heard = vi.fn()
+    const off = composerTypingSignal.subscribe((...args: unknown[]) => heard(...args))
+    try {
+      await renderPage(makeStore())
+      fireEvent.change(input(), { target: { value: '@kb deploy steps' } })
+      heard.mockClear()
+      await act(async () => { fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter' }) })
+      await waitFor(() => expect(input().value).toBe(''))
+      expect(heard.mock.calls).toEqual([[true]])
+      expect(sendChat).not.toHaveBeenCalled()
+    } finally {
+      off()
+    }
+  })
+
   it('a delayed new-session launch does not end typing in the session opened meanwhile', async () => {
     let created!: (slot: Awaited<ReturnType<typeof api.createChatSlot>>) => void
     vi.mocked(api.createChatSlot).mockReturnValue(new Promise(resolve => { created = resolve }))

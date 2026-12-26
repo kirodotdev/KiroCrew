@@ -43,6 +43,8 @@ import { isElectron } from '../lib/electron'
 import { visibleInstanceTabs } from '../components/InstanceTabBar'
 import { useSelectInstance } from './useSelectInstance'
 import { postToHost } from '../lib/hostRelay'
+import { relayPaneBridge, useRelayTabs } from '../lib/relayCrewPanes'
+import { safeGetItem } from '../utils/safeStorage'
 import { IS_MAC, SHORTCUTS_ENABLED_KEY, INSTANCE_SHORTCUTS } from './useKeyboardShortcuts'
 
 /** Highest digit the chord claims — exactly the advertised registry entries. */
@@ -59,16 +61,17 @@ function chordIndex(e: KeyboardEvent): number {
   return parseInt(code.charAt(5)) - 1 // Digit1 -> 0 (Local), Digit2 -> 1, ...
 }
 
-const shortcutsEnabled = () => localStorage.getItem(SHORTCUTS_ENABLED_KEY) !== '0'
+const shortcutsEnabled = () => safeGetItem(SHORTCUTS_ENABLED_KEY) !== '0'
 
-export function useInstanceShortcuts() {
+/** `enabled: false` (the desktop agent's panel window): no digit switches a pane. */
+export function useInstanceShortcuts(enabled = true) {
   const warm = useAppSelector(s => s.instances.warm)
   const host = useAppSelector(s => s.instances.host)
 
   const embedded = isEmbeddedPane()
   // Top-level only: share the ['instances'] React Query cache with
   // InstanceTabBar / viewport — same cache entry, not a second network poll.
-  const instancesQuery = useQuery({ queryKey: ['instances'], queryFn: () => api.listInstances(), enabled: !embedded && isElectron })
+  const instancesQuery = useQuery({ queryKey: ['instances'], queryFn: () => api.listInstances(), enabled: enabled && !embedded && isElectron })
   // Only the feature being off turns the digit chords off. A non-owner 403 leaves
   // no remote tabs, so Digit1 (Local) is the only chord that still matches.
   const forbidden = isInstancesDisabledError(instancesQuery.error)
@@ -79,6 +82,8 @@ export function useInstanceShortcuts() {
   // Top-level select: the SAME shared unit the tab bar's click path uses
   // (useSelectInstance), so keyboard and click semantics cannot drift apart.
   const { selectInstance } = useSelectInstance(instances)
+  // Relay Crew tabs come after the SSH tabs, in the bar and on the digits.
+  const { tabs: relayTabs, select: selectRelay } = useRelayTabs()
 
   const selectByIndex = useCallback(
     (idx: number) => {
@@ -87,10 +92,20 @@ export function useInstanceShortcuts() {
         return
       }
       const inst = tabInstances[idx - 1]
+      const relay = relayTabs[idx - 1 - tabInstances.length]
       if (inst) selectInstance(inst.id)
+      else if (relay) selectRelay(relay.id)
     },
-    [tabInstances, selectInstance],
+    [tabInstances, selectInstance, relayTabs, selectRelay],
   )
+
+  // A relay pane holds the keyboard while in use, so main reads the chord there and sends its index.
+  useEffect(() => {
+    if (embedded || !enabled) return
+    return relayPaneBridge()?.onPaneEvent(e => {
+      if (e.type === 'chord' && shortcutsEnabled()) selectByIndex(e.index)
+    })
+  }, [embedded, enabled, selectByIndex])
 
   // Embedded select: relay up through the SAME channel as the embedded tab
   // bar's click path (EmbeddedInstanceTabBar). The parent validates the target.
@@ -120,17 +135,18 @@ export function useInstanceShortcuts() {
         if (relayByIndex(idx)) e.preventDefault()
         return
       }
-      if (!isElectron || forbidden) return
+      if (!isElectron || (forbidden && relayTabs.length === 0)) return
       // Only claim the keystroke when a matching pane exists.
-      if (idx > tabInstances.length) return
+      if (idx > tabInstances.length + relayTabs.length) return
       e.preventDefault()
       selectByIndex(idx)
     },
-    [embedded, host, relayByIndex, forbidden, tabInstances.length, selectByIndex],
+    [embedded, host, relayByIndex, forbidden, tabInstances.length, relayTabs.length, selectByIndex],
   )
 
   useEffect(() => {
+    if (!enabled) return
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [handler])
+  }, [enabled, handler])
 }

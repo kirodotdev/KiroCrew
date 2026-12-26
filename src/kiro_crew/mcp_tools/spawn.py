@@ -26,6 +26,7 @@ import sys as _sys
 import uuid
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from kiro_crew import _facade_mirror, mcp_core
 from kiro_crew import resource_status as host_status
@@ -36,11 +37,9 @@ from kiro_crew.mcp_tools.spawn_parts.listing import spawn_list, spawn_status
 from kiro_crew.mcp_tools.spawn_parts.session_memory import session_memory_lines
 from kiro_crew.mcp_tools.spawn_parts.wave import _SA_ERROR_MAX_CHARS, spawn_sub_agents
 from kiro_crew.spawn_label import normalize_spawn_label
-from kiro_crew.subagent import (  # noqa: F401 - the last two are read by spawn_parts.schemas
-    AGENT_INTERNAL_CODE,
-    AGENT_NOT_AVAILABLE_CODE,
-    AGENT_NOT_FOUND_CODE,
+from kiro_crew.subagent_standalone import (  # noqa: F401 - the last two are read by spawn_parts.schemas
     agent_matches_allowlist,
+    agent_refusal_codes,
     parent_spawn_allowlists,
     resolve_max_subagents,
 )
@@ -50,10 +49,14 @@ from kiro_crew.validation import (
     SPAWN_RELEASE_SCHEMA,
     SPAWN_RUN_SCHEMA,
     SPAWN_STEER_SCHEMA,
+    SPAWN_STOP_SCHEMA,
     validate_tool_args,
 )
 
 logger = logging.getLogger(__name__)
+
+#: The refusal wire codes (plain strings), bound once as the facade import bound them.
+AGENT_INTERNAL_CODE, AGENT_NOT_AVAILABLE_CODE, AGENT_NOT_FOUND_CODE = agent_refusal_codes()
 
 #: Bound on one ``/api/spawn/lost`` report posted from a deferred's ``cancel()``
 #: or ``abandon()``, which the dispatch loop runs on its own thread: a gateway
@@ -209,7 +212,19 @@ class _SpawnRunStep(DeferredTool):
 
 def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     """Prepare a background batch; its deferred steps submit one task at a time."""
+    # The call's own arguments: validation fills an absent flag with its default
+    # true, so only the raw call can say which block the caller named.
+    raw = mcp_core.current_call_raw_args()
+    named_true = [g for g in ("memory", "lessons") if raw.get(f"include_{g}") is True]
+    # A call that names no include_memory leaves it to agent.subagent_memory, which
+    # the gateway reads (``memory_default``). A crew delegation runs on that
+    # member's own store, which the parent cannot brief from, so it keeps memory.
+    # A call reached with no tools/call in flight has no raw args: its own count.
+    memory_default = not isinstance(
+        (raw or (args if isinstance(args, dict) else {})).get("include_memory"), bool
+    )
     args = validate_tool_args(args, SPAWN_RUN_SCHEMA)
+    memory_default = memory_default and not (args.get("crew") or args.get("target_member"))
 
     tasks = args.get("tasks")
     task = args.get("task")
@@ -217,7 +232,7 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     # Support both single task and batch tasks. A ``tasks`` entry is a prompt
     # string or an object carrying per-task overrides; both
     # normalise to (prompt, overrides) here so the dispatch loop has one shape.
-    task_overrides: list[dict[str, str]] = []
+    task_overrides: list[dict[str, Any]] = []
     if tasks and isinstance(tasks, list):
         task_list = []
         for t in tasks:
@@ -226,7 +241,11 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
                 if not prompt.strip():
                     continue
                 task_list.append(prompt)
-                task_overrides.append({k: v for k, v in t.items() if k != "task" and v})
+                # An explicit ``light: false`` is a value of its own: it overrides
+                # a batch-wide ``light: true`` for this task.
+                task_overrides.append(
+                    {k: v for k, v in t.items() if k != "task" and (v or v is False)}
+                )
             elif isinstance(t, str) and t.strip():
                 task_list.append(t)
                 task_overrides.append({})
@@ -264,12 +283,15 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     agents_list = args.get("agents") or []
     max_turns = args.get("max_turns") or 0
     cwd = args.get("cwd") or ""
+    isolate = args.get("isolate") or ""
     model = args.get("model") or ""
     reasoning_effort = args.get("reasoning_effort") or ""
     backend = args.get("backend") or ""
     label = normalize_spawn_label(args.get("label"))
+    task_kind = args.get("task_kind") or ""
     keep = bool(args.get("keep"))
     silent = args.get("silent") is True
+    light = args.get("light") is True
     # Context scope: absent ⇒ true, so a parent that passes nothing gets the
     # same context a normal session would.
     inc_memory = args.get("include_memory", True) is not False
@@ -329,13 +351,16 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
         """
         if not batch_id:
             return True
+        # Imported here: this runs only when a batch is lost, not on the helper's first calls.
+        from kiro_crew.credential_cut import cut_head
+
         try:
             reply = mcp_core._post(
                 "/api/spawn/lost",
                 {
                     "batch_id": batch_id,
                     "batch_total": len(task_list),
-                    "reason": reason[:300],
+                    "reason": cut_head(reason, 300),
                     "parent_session": parent_session,
                 },
                 timeout=_LOST_REPORT_TIMEOUT_SECS,
@@ -362,6 +387,8 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
         t_effort = over.get("reasoning_effort") or reasoning_effort
         t_backend = over.get("backend") or backend
         t_label = normalize_spawn_label(over.get("label")) or label
+        t_kind = over.get("task_kind") or task_kind
+        t_light = over["light"] if isinstance(over.get("light"), bool) else light
         if a in refused_agents:
             # Short line on purpose: the full roster is already on the first
             # refusal above, and repeating it once per remaining member would
@@ -383,6 +410,8 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             body["max_turns"] = max_turns
         if cwd:
             body["cwd"] = cwd
+        if isolate:
+            body["isolate"] = isolate
         if t_model:
             body["model"] = t_model
         if t_effort:
@@ -391,6 +420,13 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             body["backend"] = t_backend
         if t_label:
             body["label"] = t_label
+        if t_kind:
+            body["task_kind"] = t_kind
+        if t_light:
+            body["light"] = True
+            # Only a light run reads a named true (agent.subagent_light_lean_context
+            # keeps that block); any other body stays as it was.
+            body.update({f"include_{g}": True for g in named_true})
         if keep:
             body["keep"] = True
         if silent:
@@ -399,6 +435,8 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             body["silent"] = True
         if not inc_memory:
             body["include_memory"] = False
+        elif memory_default:
+            body["memory_default"] = True
         if not inc_lessons:
             body["include_lessons"] = False
         if not inc_project:
@@ -409,8 +447,9 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
         can_work = can_work and d.get("parent_work_supported") is True
         if d.get("error"):
             error_line = f"{t[:60]}: {d['error']}"
-            if d.get("install_command"):
-                error_line += f" (install: {d['install_command']})"
+            install = d.get("install_command") or d.get("install_instructions")
+            if install:
+                error_line += f" (install: {install})"
             error_line = error_line[:_SA_ERROR_MAX_CHARS]
             if d.get("transport_error"):
                 # The gateway may have accepted the spawn before the
@@ -457,6 +496,10 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             effort_pendings.append((str(d.get("id", "?")), (t_effort, str(d["effort_pending"]))))
         if d.get("runtime_note"):
             runtime_notes.append((str(d.get("id", "?")), ("", str(d["runtime_note"]))))
+        # What a ``light`` flag did, or why it did nothing: the gateway words both.
+        for light_key in ("light", "warning"):
+            if isinstance(d.get(light_key), str) and d[light_key]:
+                runtime_notes.append((str(d.get("id", "?")), ("", d[light_key][:300])))
         if d.get("failover_from"):
             # The run is not on the backend this call named: say where it went.
             runtime_notes.append(
@@ -532,18 +575,20 @@ def _spawn_run_receipt(
         # A verdict is keyed by (effort, text): a tasks[] object may override
         # the batch-wide level, so each line names the level its tasks asked for.
         for drop_ids, (lvl, drop_reason) in _collapse_effort_verdicts(effort_drops):
-            spawn_lines.append(f"ℹ reasoning_effort='{lvl}' dropped for {drop_ids}: {drop_reason}")
+            spawn_lines.append(
+                f"Note: reasoning_effort='{lvl}' dropped for {drop_ids}: {drop_reason}"
+            )
         for applied_ids, (lvl, applied_note) in _collapse_effort_verdicts(effort_applies):
             spawn_lines.append(
-                f"✓ reasoning_effort='{lvl}' applied for {applied_ids} ({applied_note})"
+                f"reasoning_effort='{lvl}' applied for {applied_ids} ({applied_note})"
             )
-        # Neither a ✓ nor "dropped": the outcome is decided after this result.
+        # Neither "applied" nor "dropped": the outcome is decided after this result.
         for pending_ids, (lvl, pending_note) in _collapse_effort_verdicts(effort_pendings):
-            spawn_lines.append(f"ℹ reasoning_effort='{lvl}' for {pending_ids}: {pending_note}")
+            spawn_lines.append(f"Note: reasoning_effort='{lvl}' for {pending_ids}: {pending_note}")
         # Memory cost of a pin: it is the user's setting, not the call's, that
         # usually carries it, so the receipt is where the caller first sees it.
         for note_ids, (_unused, note) in _collapse_effort_verdicts(runtime_notes or []):
-            spawn_lines.append(f"ℹ {note_ids}: {note}")
+            spawn_lines.append(f"Note: {note_ids}: {note}")
     if not parent_session and agent_ids:
         # Orphan alert: without a parent session key the subagents cannot
         # deliver completion events back to this conversation and will
@@ -551,10 +596,13 @@ def _spawn_run_receipt(
         # fails silently — say it
         # loudly so the agent/user can fall back to spawn_list +
         # result.txt polling instead of waiting forever.
+        from kiro_crew.config.paths import data_home_display
+
+        result_file = data_home_display("subagents", "<id>", "result.txt")
         spawn_lines.append(
-            "⚠ parent_session UNRESOLVED — these subagents are orphaned: "
+            "Warning: parent_session UNRESOLVED — these subagents are orphaned: "
             "completion events will NOT arrive in this conversation. "
-            "Poll spawn_list and read ~/.kiro/crew/subagents/<id>/result.txt "
+            f"Poll spawn_list and read {result_file} "
             "instead. (Identity plumbing issue — check KIROCREW_HOST_PID / "
             "session_pid / claim-push.)"
         )
@@ -567,7 +615,13 @@ def _spawn_run_receipt(
         started = [m for m in members if m[0] not in queued_reasons]
         deferred = [m for m in members if m[0] in queued_reasons]
         if started:
-            if parent_session:
+            if parent_session and _completion_ends_in_bell(parent_session):
+                # No completion event and no polling advice: the
+                # closing receipt line says what this caller should do.
+                spawn_lines.append(
+                    f"Spawned {len(started)} subagent(s). Completion events will not reach this caller:"
+                )
+            elif parent_session:
                 spawn_lines.append(
                     f"Spawned {len(started)} subagent(s). Results will arrive as completion events:"
                 )
@@ -608,7 +662,7 @@ def _spawn_run_receipt(
             )
     if errors:
         if agent_ids:
-            spawn_lines.append(f"\n❌ {len(errors)} task(s) failed to start:")
+            spawn_lines.append(f"\nError: {len(errors)} task(s) failed to start:")
         elif transport_errors:
             # No confirmed starts: retain the Error prefix used by SEL and
             # callers even though other submissions remain uncertain.
@@ -623,7 +677,7 @@ def _spawn_run_receipt(
     if transport_errors:
         if agent_ids or errors:
             spawn_lines.append(
-                f"\n⚠ {len(transport_errors)} task(s) have unknown acceptance status:"
+                f"\nWarning: {len(transport_errors)} task(s) have unknown acceptance status:"
             )
         else:
             spawn_lines.append(
@@ -635,7 +689,7 @@ def _spawn_run_receipt(
             "The gateway may have accepted these tasks before the response failed. "
             "Do not retry automatically. Check spawn_list"
         )
-        if parent_session:
+        if parent_session and not _completion_ends_in_bell(parent_session):
             guidance += " and wait for completion events"
         guidance += (
             ". spawn_list lists queued spawns too, but a submission still in flight "
@@ -644,7 +698,9 @@ def _spawn_run_receipt(
         )
         spawn_lines.append(guidance)
     if agent_ids:
-        if parent_session:
+        if parent_session and _completion_ends_in_bell(parent_session):
+            spawn_lines.append("\n" + _SUBAGENT_RECEIPT)
+        elif parent_session:
             if can_work:
                 spawn_lines.append(
                     "\nAdvance only your ready, non-overlapping parent work for a short bounded "
@@ -672,6 +728,30 @@ def _spawn_run_receipt(
     return "\n".join(spawn_lines)
 
 
+#: The receipt a sub-agent caller gets once its children are dispatched. A
+#: completion whose parent is a ``subagent:`` session has no conversation to be
+#: injected into: the gateway rings the bell only (``_finish_subagent_cron_or_notify``),
+#: so nothing resumes a sub-agent that ended its turn to wait. It must not
+#: be told to poll either: a ``spawn_run`` parent keeps its slot (``taskq_child_registered``),
+#: so a polling parent can starve its own children. Only ``spawn_sub_agents`` yields it.
+_SUBAGENT_RECEIPT = (
+    "This caller is a subagent: [Subagent completion event] messages will not reach "
+    "it, and nothing resumes it after its turn ends. spawn_run is for starting "
+    "parallel work while you do work of your own. To collect a child's result in "
+    "this turn, use spawn_sub_agents, which waits for it without holding your slot. "
+    "Dispatch is not completion."
+)
+
+
+def _completion_ends_in_bell(parent_session: str) -> bool:
+    """Whether a child's completion is delivered to *parent_session* by the bell alone.
+
+    Mirrors the routing in ``subagent_injection``: a ``subagent:`` parent has no
+    tab, channel or cron session to inject into.
+    """
+    return parent_session.startswith("subagent:")
+
+
 def spawn_continue(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, SPAWN_CONTINUE_SCHEMA)
     conv = (args.get("conversation") or "").strip()
@@ -689,6 +769,16 @@ def spawn_continue(name: str, args: dict[str, Any]) -> str:
     d = mcp_core._post(f"/api/spawn/{conv}/continue", body)
     if d.get("error"):
         return f"Error: {d['error']}"
+    if _completion_ends_in_bell(parent_session):
+        # spawn_sub_agents cannot wait on a continued run (no conversation
+        # parameter), so this caller is pointed at the run's own record.
+        run_id = d.get("id", "?")
+        return (
+            f"Continued conversation {conv} as run {run_id}. This caller is a subagent: "
+            "[Subagent completion event] messages will not reach it, and nothing resumes "
+            "it after its turn ends. Read the result with "
+            f"spawn_status(agent_id={run_id!r}) once the run has finished."
+        )
     return (
         f"Continued conversation {conv} as run {d.get('id', '?')}. "
         "The result will arrive as a [Subagent completion event] — "
@@ -740,6 +830,36 @@ def spawn_release(name: str, args: dict[str, Any]) -> str:
             "A later spawn_continue may still resume it."
         )
     return f"Released conversation {conv} — it can no longer be continued."
+
+
+def spawn_stop(name: str, args: dict[str, Any]) -> str:
+    """Stop a running or queued run this session started.
+
+    The same stop the dashboard's per-card Stop sends (``DELETE /api/spawn/{id}``),
+    behind the same ownership check as every other ``spawn_*`` control. ``stop_only``
+    keeps the route from dismissing a run that has already finished.
+    """
+    args = validate_tool_args(args, SPAWN_STOP_SCHEMA)
+    agent_id = (args.get("agent_id") or "").strip()
+    if not agent_id:
+        return "Error: agent_id is required"
+    d = mcp_core._delete(
+        f"/api/spawn/{quote(agent_id, safe=':')}?stop_only=1", mark_transport_error=True
+    )
+    if d.get("transport_error"):
+        return (
+            f"The stop for run {agent_id} was sent, but no answer came back "
+            f"({d.get('error')}): the stop may still be finishing. Check spawn_status "
+            "before stopping it again; the run's completion event carries its outcome."
+        )
+    if d.get("error"):
+        return f"Error: {d['error']}"
+    if d.get("queued"):
+        return (
+            f"Cancelled run {agent_id} while it waited to start, retry or resume: it "
+            "will not run. The run's completion event carries its outcome."
+        )
+    return f"Stop sent to run {agent_id}. The run's completion event carries its outcome."
 
 
 def _live_adaptive_state() -> dict[str, Any] | None:
@@ -822,10 +942,21 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
     out.extend(session_memory_lines())
     # The posture reads a looser figure than the spawn gate and knows nothing of
     # ``agent.spawn_min_memory_gb``, so it can read AMPLE while every start waits.
-    spawn = host_status.spawn_floor_reading(remote=_caller_runs_remotely())
+    remote = _caller_runs_remotely()
+    spawn = host_status.spawn_floor_reading(remote=remote)
     out.append(spawn.summary_line())
     blocked = spawn.blocked_sentence()
-    if rstatus.posture == "critical":
+    # A remote workspace runs this session's builds and tests, and this reading
+    # is the gateway's, so the session gets the advice its [RESOURCES] line gives
+    # for the same reading. With that line switched off the local advice stands.
+    remote_line = (
+        rstatus.context_line(remote=True)
+        if remote and (rstatus.posture in ("critical", "tight") or rstatus.memory_pressure_held)
+        else ""
+    )
+    if remote_line:
+        out.append("\nGuidance: " + remote_line.removeprefix("[RESOURCES] "))
+    elif rstatus.posture == "critical":
         out.append(
             "\nGuidance: memory is critically low — do NOT start heavy work "
             "(full suites, large builds, big sub-agent waves) now; run only "
@@ -872,6 +1003,7 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
     "spawn_continue": spawn_continue,
     "spawn_steer": spawn_steer,
     "spawn_release": spawn_release,
+    "spawn_stop": spawn_stop,
     "spawn_list": spawn_list,
     "spawn_status": spawn_status,
     "spawn_sub_agents": spawn_sub_agents,
@@ -905,15 +1037,19 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why  # noqa: F401
+    from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why, stopped_run_note  # noqa: F401
     from kiro_crew.mcp_tools.spawn_parts.schemas import (  # noqa: F401
+        _BRIEF_LIMIT,
         _CORE,
         _MAX_ROSTER_NAMES,
         _SPAWN,
+        _TOOLLESS_MARK,
         _agent_roster_hint,
         _parent_allowlist_filter,
         _parent_template_for_roster,
+        _roster_with_tools_first,
         _subagent_reader,
+        _toolless_agent_names,
         schemas,
     )
     from kiro_crew.mcp_tools.spawn_parts.session_memory import (  # noqa: F401
@@ -921,6 +1057,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _memory_count,
         _memory_mb,
         _memory_runtime_line,
+        _worker_line,
         render_session_memory,
     )
     from kiro_crew.mcp_tools.spawn_parts.wave import (  # noqa: F401
@@ -936,9 +1073,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still served here
     from kiro_crew import subagent_standalone  # noqa: F401
-    from kiro_crew.agent_discovery import list_agents  # noqa: F401
+    from kiro_crew.agent_discovery import (  # noqa: F401
+        SCOPE_GLOBAL,
+        _kiro_agents_dir,
+        is_internal_agent_spec,
+        list_agents,
+        parsed_agent_specs,
+        spec_is_toolless,
+    )
     from kiro_crew.constants import (  # noqa: F401
-        DEFAULT_SUBAGENT_MAX_TURNS,
         LEAKED_TOOL_CALL_NOTE,
         NO_TOOL_CALLS_NOTE,
         UNVERIFIED_MODEL_NOTE,
@@ -952,17 +1095,23 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
     from kiro_crew.platform import redact_via_context as redact  # noqa: F401
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls  # noqa: F401
     from kiro_crew.spawn_label import SPAWN_LABEL_MAX_CHARS  # noqa: F401
-    from kiro_crew.subagent import (  # noqa: F401
-        format_subagent_usage,
-        is_internal_agent_spec,
-        visible_agent_names,
+    from kiro_crew.subagent_ending import (  # noqa: F401
+        STOPPED_AS_IT_FINISHED,
+        STOPPED_BEFORE_COMPLETING,
     )
     from kiro_crew.subagent_read_collected import post_mark_collected  # noqa: F401
+    from kiro_crew.subagent_standalone import (  # noqa: F401
+        format_subagent_usage,
+        visible_agent_names,
+    )
     from kiro_crew.subagent_wait_reasons import queued_wait_text  # noqa: F401
     from kiro_crew.validation import (  # noqa: F401
+        MAX_LONG_STRING,
         MAX_MEDIUM_STRING,
         MAX_RESPONSE_LEN,
         MAX_SHORT_STRING,
+        SPAWN_STATUS_LIMIT_MAX,
+        SPAWN_STATUS_OFFSET_MAX,
         SPAWN_SUB_AGENTS_SCHEMA,
         sanitize_string,
     )

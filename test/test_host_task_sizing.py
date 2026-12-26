@@ -15,6 +15,7 @@ import pytest
 
 from kiro_crew import host_task_sizing as hts
 from kiro_crew.host_task_sizing import HostTaskFacts
+from kiro_crew.shared_crew.containment import principal_slice_name
 
 GiB = 2**30
 
@@ -305,6 +306,16 @@ class TestDoctorRow:
         assert "TasksMax 8192 (default)" in out
         assert "TOKIO_WORKER_THREADS: 4 (host-sized)" in out
 
+    def test_scopes_in_a_principal_slice_are_counted(self, tmp_path, monkeypatch):
+        """Shared Crew nests a runtime's scope one slice below the install's own."""
+        slice_dir = self._slice(tmp_path, 9000, 411648, [200])
+        inst = slice_dir / "kirocrew-agents-abc.slice"
+        scope = inst / principal_slice_name("alice", instance_slice=inst.name) / "run-p.scope"
+        scope.mkdir(parents=True)
+        (scope / "pids.current").write_text("400\n")
+        out = self._run(monkeypatch, slice_dir, {})
+        assert "2 scopes, 300 tasks each on average, largest 400" in out
+
     def test_live_ceiling_below_this_install_warns(self, tmp_path, monkeypatch):
         slice_dir = self._slice(tmp_path, 9000, 32768, [200])
         out = self._run(monkeypatch, slice_dir, {"max_total_processes": 131072})
@@ -315,6 +326,18 @@ class TestDoctorRow:
         out = self._run(monkeypatch, slice_dir, {"max_total_processes": 32768})
         assert "close to the ceiling" in out
         assert "raise resource_limits.max_total_processes toward 411648" in out
+
+    def test_idle_scopes_keep_the_section_and_skip_only_the_headroom(self, tmp_path, monkeypatch):
+        """Scopes left behind by exited runtimes average 0 tasks; dividing by that
+        must not blank every other row of the section."""
+        slice_dir = self._slice(tmp_path, 10, 32768, [0, 0])
+        try:
+            out = self._run(monkeypatch, slice_dir, {})
+        except ZeroDivisionError as exc:  # doctor prints "check skipped" for this
+            out = repr(exc)
+        assert "2 scopes, 0 tasks each on average, largest 0" in out
+        assert "headroom:" not in out
+        assert "10 of 32768 tasks" in out
 
     def test_pool_values_follow_spawn_precedence(self, monkeypatch):
         """agent.env is laid over the inherited environment before the

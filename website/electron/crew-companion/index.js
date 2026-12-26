@@ -15,7 +15,10 @@
 
 const { ipcMain } = require("electron");
 const http = require("http");
-const { sessionCookieHeader } = require("../mochi-session-token");
+const { hostOwnsAppWindows } = require("../app-window-host-rules");
+const { sessionCookieHeader, sessionPortShared } = require("../mochi-session-token");
+const { linkTokenIsStale } = require("../link-token-age");
+const { createIdleTicks } = require("../idle-ticks");
 const {
   hostsDashboard: sharedHostsDashboard,
   openDashboardSession: sharedOpenDashboardSession,
@@ -45,15 +48,20 @@ const {
   closePetWindow,
   petWindowCount,
   rearmBlankedCompanionWindows,
+  setOverlayContentProtection,
   setOverlayLogger,
   setOverlayTarget,
   registerOverlayIpc,
   stopHitboxPoll,
 } = require("./petOverlay");
+const { seedHostDisplayMemory } = require("./displayHandOff");
 
 const APP_NAME = "crew-companion";
 
-/** Reconcile cadence. Fast enough that Enable feels immediate, cheap on loopback. */
+/**
+ * Reconcile cadence. Fast enough that Enable feels immediate; a settled stand-down
+ * (off, released or absent, no window open) leaves ticks out (../idle-ticks.js).
+ */
 const TICK_MS = 5_000
 
 let backendUrl = "";
@@ -73,6 +81,7 @@ let fetchGatewayAuth = null;
 let log = () => {};
 let timer = null;
 let reconciling = false;
+let idleTicks = createIdleTicks(() => false);
 // Latched true by suspendCrewCompanion() while an update install is stopping the
 // gateway and quitting. The reconcile loop treats a gateway it cannot reach as
 // "unknown" and LEAVES every window as-is, so without this latch the overlay
@@ -92,13 +101,15 @@ let suspended = false;
  * live, full-privilege sign-in links existed at any moment purely as a
  * side-effect of asking whether an app is enabled.
  *
- * Reuse is the normal path and a re-resolve the exception: only an actual auth
- * refusal invalidates the cache. A link token (local mint or ssh fetch) is
- * refused once its short first-load expiry passes, which costs one re-resolve
- * every few minutes; a borrowed session cookie lasts until the session expires.
+ * Reuse is the normal path and a re-resolve the exception. A link token (local
+ * mint or ssh fetch) is re-resolved before the gateway's 300 s window would
+ * refuse it (../link-token-age.js), which costs one mint every few minutes; a
+ * borrowed session cookie lasts until the session expires. An auth refusal
+ * still invalidates the cache.
  */
 const NO_AUTH = Object.freeze({ value: "", viaCookie: false });
 let cachedAuth = NO_AUTH;
+let cachedAuthAt = 0;
 
 /**
  * How long an EMPTY answer from the credential chain is trusted before asking again.
@@ -120,10 +131,15 @@ let emptyAuthAt = 0;
  * @returns {Promise<{value: string, viaCookie: boolean}>}
  */
 async function authForProbe(forceMint) {
-  if (!forceMint && cachedAuth.value) return cachedAuth;
+  // A shared `localhost` port gets no credential, cached or not.
+  if (sessionPortShared(backendUrl)) return NO_AUTH;
+  if (!forceMint && cachedAuth.value && !linkTokenIsStale(cachedAuth, cachedAuthAt, Date.now())) {
+    return cachedAuth;
+  }
   if (!forceMint && emptyAuthAt && Date.now() - emptyAuthAt < EMPTY_AUTH_RETRY_MS) {
     return NO_AUTH;
   }
+  cachedAuthAt = Date.now();
   try {
     const auth = fetchGatewayAuth && (await fetchGatewayAuth());
     cachedAuth = auth && typeof auth.value === "string" && auth.value
@@ -133,6 +149,8 @@ async function authForProbe(forceMint) {
     cachedAuth = NO_AUTH;
   }
   emptyAuthAt = cachedAuth.value ? 0 : Date.now();
+  // Asked again: the port can become shared while the mint is in flight.
+  if (sessionPortShared(backendUrl)) return NO_AUTH;
   return cachedAuth;
 }
 
@@ -186,7 +204,13 @@ let surfaceApp = {};
  * gateway has stopped accepting can be re-minted exactly once, instead of
  * either wedging the poll forever or going back to minting every tick.
  *
- * @returns {Promise<"enabled"|"disabled"|"unauthorized"|"unknown">}
+ * ``released`` means the row is no longer this built-in's (see below): the windows
+ * close as for ``disabled``, whatever the row's enabled flag says.
+ *
+ * ``absent`` means the gateway answered and lists no companion row: the windows
+ * stay as they are, as for ``unknown``, but the answer is a real one.
+ *
+ * @returns {Promise<"enabled"|"disabled"|"released"|"absent"|"unauthorized"|"unknown">}
  */
 function probeEnabled(auth) {
   const { value, viaCookie } = auth || NO_AUTH;
@@ -216,12 +240,25 @@ function probeEnabled(auth) {
         if (res.statusCode !== 200) return resolve("unknown");
         try {
           const parsed = JSON.parse(body);
-          const rows = Array.isArray(parsed) ? parsed : parsed.apps || [];
+          const rows = Array.isArray(parsed) ? parsed : parsed.apps;
+          // A response shape we did not expect is no answer at all.
+          if (!Array.isArray(rows)) return resolve("unknown");
           const row = rows.find((a) => a && a.name === APP_NAME);
           // ABSENT is not DISABLED: an older gateway that does not ship this
-          // builtin, or a response shape we did not expect, must not be read as
-          // an instruction to tear the windows down.
-          if (!row) return resolve("unknown");
+          // builtin must not be read as an instruction to tear the windows down.
+          if (!row) return resolve("absent");
+          // A row the gateway no longer runs as this built-in (an adopted copy is a
+          // registry app) is drawn by the desktop window host from that app's own
+          // manifest, so these windows would be a second avatar and a second
+          // notification owner. A row without `origin` predates the field and is
+          // the built-in's, as before.
+          if (typeof row.origin === "string" && row.origin !== "builtin") {
+            return resolve("released");
+          }
+          // A record the desktop window host serves (its manifest declares a
+          // `desktop` block) is drawn by the host, on or off: these windows
+          // stand down so the two never show at once.
+          if (hostOwnsAppWindows(rows, APP_NAME) === true) return resolve("released");
           resolve(row.enabled ? "enabled" : "disabled");
         } catch {
           resolve("unknown");
@@ -257,6 +294,12 @@ function openDashboardSession(slotKey) {
   );
 }
 
+/**
+ * One reconcile tick.
+ *
+ * @returns {Promise<boolean|undefined>} true when the gateway answered that the
+ *   built-in is off, released or absent and no companion window is open.
+ */
 async function reconcileOnce() {
   if (suspended) return;
   if (reconciling) return;
@@ -293,14 +336,17 @@ async function reconcileOnce() {
     // resume here and reopen the overlay we just closed for the update quit.
     if (suspended) return;
     if (state === "unknown") return; // leave every window exactly as it is
-    if (state === "disabled") {
+    if (state === "absent") return petWindowCount() === 0; // the same, but answered
+    if (state === "disabled" || state === "released") {
       if (petWindowCount() > 0) {
         closePanelWindow();
         closeGalleryWindow();
         closePetWindow();
-        log("crew-companion: disabled — overlays closed");
+        log(state === "released"
+          ? "crew-companion: the app's own copy is installed; built-in overlays closed"
+          : "crew-companion: disabled, overlays closed");
       }
-      return;
+      return true;
     }
     if (petWindowCount() === 0) {
       openPetWindow();
@@ -322,14 +368,20 @@ async function reconcileOnce() {
   }
 }
 
+async function settleTick() {
+  idleTicks.record(Boolean(await reconcileOnce()));
+}
+
 /**
  * Start following the app's enabled state.
  *
  * @param {{backendUrl: string,
  *   fetchGatewayAuth?: () => Promise<{value: string, viaCookie?: boolean}>,
  *   glog: (m: string) => void,
- *   getDashboardWindow?: () => (object | null)}} deps
- *   `fetchGatewayAuth` is the full credential chain main.js passes.
+ *   getDashboardWindow?: () => (object | null),
+ *   userActive?: () => boolean}} deps
+ *   `fetchGatewayAuth` is the full credential chain main.js passes; `userActive`
+ *   is true while one of the shell's windows is focused.
  */
 function initCrewCompanion(deps) {
   suspended = false;
@@ -341,8 +393,16 @@ function initCrewCompanion(deps) {
   }
   reportedNoCredential = false;
   log = (deps && deps.glog) || (() => {});
+  idleTicks = createIdleTicks((deps && deps.userActive) || (() => false));
   getDashboardWindow = (deps && deps.getDashboardWindow) || null;
   surfaceApp = (deps && deps.surfaceApp) || {};
+  // Before main.js starts the window host, which reads its display memory once, on
+  // first use: the built-in avatar's display carries over to the app's own copy.
+  try {
+    seedHostDisplayMemory(deps && deps.userDataDir, deps && deps.displayMemoryPath);
+  } catch (error) {
+    log("crew-companion: display hand-off failed: " + (error && error.message));
+  }
   setOverlayLogger(log);
   setPanelLogger(log);
   setGalleryLogger(log);
@@ -420,13 +480,15 @@ function initCrewCompanion(deps) {
 
 
   if (timer) clearInterval(timer);
-  timer = setInterval(() => void reconcileOnce(), TICK_MS);
+  timer = setInterval(() => {
+    if (!idleTicks.skip()) void settleTick();
+  }, TICK_MS);
   // A background poll must never be the reason a process cannot exit. Electron's
   // main process is kept alive by the app itself, so this timer has no business
   // holding the event loop open — and an un-unref'd one turns any early return
   // that skips shutdown into a process that hangs forever instead of exiting.
   timer.unref?.();
-  void reconcileOnce();
+  void settleTick();
 }
 
 function shutdownCrewCompanion() {
@@ -470,7 +532,7 @@ function resumeCrewCompanion() {
   if (!suspended) return;
   suspended = false;
   log("crew-companion: update install did not proceed — resuming");
-  void reconcileOnce();
+  void settleTick();
 }
 
 module.exports = {
@@ -478,6 +540,8 @@ module.exports = {
   shutdownCrewCompanion,
   suspendCrewCompanion,
   resumeCrewCompanion,
+  // The desktop app's pet content-protection setting (pet-content-protection.js).
+  setCrewCompanionContentProtection: setOverlayContentProtection,
   // Exported for tests: they drive the tick directly rather than waiting 5s.
   reconcileOnce,
   probeEnabled,

@@ -18,17 +18,20 @@ paths:
   rename left it readable by a same-uid agent forever.
 
 The answers are :func:`sandbox._materialize_md_notebook_mask_targets` and the masked
-top-level ``md-notebook-staging`` directory, which now holds the state files themselves:
-every writer stages and publishes inside it, so the rename never crosses a mount point.
+state directory, which holds the state files themselves: every writer stages and
+publishes inside it, so the rename never crosses a mount point. Notes ships no wheel
+copy, so its writers and readers are pinned in its own repository
+(KiroCrewCaptain/kirocrew-app-md-notebook, ``tests/test_md_notebook_state_writers.py``);
+this file pins core's half, and asks the lift an adopted record's backend gets.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 
 import pytest
+from adopted_notes_helpers import adopted_notes_lift
 
 import kiro_crew.sandbox as sb
 
@@ -163,20 +166,24 @@ class TestTheStagingDirectoryIsMaskedAndCarvedBack:
     def test_the_staging_dir_is_masked_in_every_mode(self, mode: str, prefix: str) -> None:
         assert _crew_path(prefix, sb._MD_NOTEBOOK_STAGING_LEAF) in _hidden_dirs(mode)
 
-    def test_the_backend_gets_the_staging_dir_back(self) -> None:
-        targets = sb.app_backend_visible_targets(sb.MD_NOTEBOOK_APP_NAME)
+    def test_the_backend_gets_its_declared_directory_back_and_not_this_one(self) -> None:
+        """The state moved under the app's data dir; core hands this one back to nobody."""
+        assert sb.app_backend_visible_targets(sb.MD_NOTEBOOK_APP_NAME) == ()
+        targets = adopted_notes_lift()
 
         for prefix in _CREW_PREFIXES:
-            assert _crew_path(prefix, sb._MD_NOTEBOOK_STAGING_LEAF) in targets
+            assert _crew_path(prefix, "apps/md-notebook/data/state") in targets
+            assert _crew_path(prefix, sb._MD_NOTEBOOK_STAGING_LEAF) not in targets
 
-    def test_the_launcher_lifts_the_staging_mask_for_that_spawn(self) -> None:
+    def test_the_staging_dir_stays_masked_for_the_backend_spawn(self) -> None:
         hidden = _hidden_dirs(
             "standard",
-            extra_visible_dirs=sb.app_backend_visible_targets(sb.MD_NOTEBOOK_APP_NAME),
+            extra_visible_dirs=adopted_notes_lift(),
         )
 
         for prefix in _CREW_PREFIXES:
-            assert _crew_path(prefix, sb._MD_NOTEBOOK_STAGING_LEAF) not in hidden
+            assert _crew_path(prefix, sb._MD_NOTEBOOK_STAGING_LEAF) in hidden
+            assert _crew_path(prefix, "apps/md-notebook/data/state") not in hidden
 
     def test_the_precreate_table_covers_exactly_the_state_leaves(self) -> None:
         """Materialising a leaf needs its own absent-equivalence argument, so the two
@@ -191,18 +198,18 @@ class TestTheStagingDirectoryIsMaskedAndCarvedBack:
 class TestANewOwnedLeavesAppCannotSilentlySkipMaterialization:
     """A drift gate: `_APP_BACKEND_OWNED_LEAVES` is generic, this hardening is not.
 
-    The materialiser, the precreate table, and the `-I` startup isolation are all keyed to
-    md-notebook by name, while the owned-leaves table any app can join is a plain dict. An
-    app added there would get its leaves unmasked for its own spawn — and would silently
-    reopen BOTH holes this file exists to close: no mount target for an absent leaf, and
-    interpreter startup hooks running in a namespace holding its secret. Neither failure
-    is visible at runtime, so the omission has to be loud HERE instead.
+    The materialiser and the precreate table are keyed to md-notebook by name, while the
+    owned-leaves table any app can join is a plain dict. An app added there would get its
+    leaves unmasked for its own spawn — and would silently reopen BOTH holes this file
+    exists to close: no mount target for an absent leaf, and interpreter startup hooks
+    running in a namespace holding its secret. Neither failure is visible at runtime, so
+    the omission has to be loud HERE instead.
     """
 
     def test_every_owned_leaves_app_is_covered_by_materialization(self) -> None:
-        covered = {
-            # One owned DIRECTORY; every precreated stub sits inside it.
-            sb.MD_NOTEBOOK_APP_NAME: {sb._MD_NOTEBOOK_STAGING_LEAF},
+        covered: dict[str, set[str]] = {
+            # NOT md-notebook: its state directory is declared in its own manifest and
+            # lifted through ``app_declared_mask_targets``, like any app's.
             # NOT dev-fleet: its live-target pointer stays masked from its own backend
             # (build children share that namespace — see
             # test_sandbox_dev_fleet_live_target.py); the pointer is still materialised
@@ -215,8 +222,8 @@ class TestANewOwnedLeavesAppCannotSilentlySkipMaterialization:
             "per-leaf argument, the way _MD_NOTEBOOK_PRECREATE_CONTENT does, and "
             "materialise it before launch — otherwise an absent leaf gets NO mask and a "
             "namespace spawned earlier reads whatever the backend writes later; and "
-            "(b) decide explicitly whether that spawn needs the -I isolated startup "
-            "md-notebook uses, since a bare `python -m` runs agent-writable "
+            "(b) decide explicitly whether that spawn needs an isolated startup (-I), "
+            "since a bare `python -m` runs agent-writable "
             "sitecustomize/usercustomize inside the one namespace where its secret is "
             "unmasked. Then extend this table."
         )
@@ -280,14 +287,6 @@ class TestAbsentStateFilesAreMaterializedSoTheMaskCanMount:
         for leaf in sb._MD_NOTEBOOK_STATE_LEAVES:
             assert os.path.dirname(leaf) == sb._MD_NOTEBOOK_STAGING_LEAF
 
-    def test_the_backend_and_the_mask_name_the_same_staging_dir(self) -> None:
-        """The writer spells the leaf itself rather than importing the sandbox module into
-        the app backend's process, so the two spellings are pinned here: a mismatch would
-        stage PAT bytes at a name nothing masks."""
-        from kiro_crew.apps.builtins.md_notebook import server
-
-        assert server._STAGING_LEAF == sb._MD_NOTEBOOK_STAGING_LEAF
-
     def test_the_sweep_runs_on_the_macos_launch_path_too(self) -> None:
         """Materialising is Linux-only for a real reason — a Seatbelt deny is a path rule
         that holds for a name that does not exist yet — but that does NOT transfer to an
@@ -300,21 +299,6 @@ class TestAbsentStateFilesAreMaterializedSoTheMaskCanMount:
             assert "_sweep_legacy_md_notebook_temps()" in inspect.getsource(
                 fn
             ), f"{fn.__name__} does not sweep legacy md-notebook staging temps"
-
-    def test_the_documents_read_as_absent_to_the_backend(self, crew_home, monkeypatch):
-        """The whole materialisation argument: an empty document must mean what
-        an absent file means TO THE READER. Pin it against the backend's own
-        read functions rather than restating their behavior here."""
-        from kiro_crew.apps.builtins.md_notebook import server
-
-        sb._materialize_md_notebook_mask_targets()
-        # The hook puts the state directory beside it, so this one resolves to the very
-        # directory the materialiser just filled.
-        monkeypatch.setattr(server, "_HOME", crew_home / "notes-hook")
-        assert server._pat_file() == crew_home / sb._MD_NOTEBOOK_STAGING_LEAF / "pat"
-        assert server._read_vaults_sync() == []
-        assert server._read_settings_sync() == server._default_settings()
-        assert server._read_pat_sync() is None
 
     def test_existing_state_is_left_byte_for_byte_alone(self, crew_home):
         state = crew_home / sb._MD_NOTEBOOK_STAGING_LEAF
@@ -570,14 +554,21 @@ class TestAbsentStateFilesAreMaterializedSoTheMaskCanMount:
     def test_a_linked_app_directory_keeps_the_backend_from_starting(self):
         """Pinned structurally: with ``workspace/md-notebook`` masked by a writable,
         namespace-only stand-in, a backend could attach, clone and save a PAT there, and
-        all of it would vanish on restart. ``apps/backend.py`` must not start it."""
+        all of it would vanish on restart. ``apps/backend.py`` must not start it: Notes'
+        row's start gate (``md_notebook_state.backend_start_refusal``) refuses, and the
+        spawn returns on that answer. The spawn's provenance argument is pinned by
+        behaviour in ``test_app_backend_spawn_env.py``."""
         import inspect
 
+        from kiro_crew import md_notebook_state as mns
         from kiro_crew.apps import backend as backend_mod
 
         source = inspect.getsource(backend_mod._start_app_backend_body)
-        guard = source.index("for d in _md_notebook_degraded_mask_dirs())")
-        assert "return None" in source[guard : guard + 900]
+        guard = source.index("_legacy_state_moves.backend_start_refusal(")
+        assert "return None" in source[guard : guard + 400]
+        refusal = inspect.getsource(mns.backend_start_refusal)
+        guard = refusal.index("for d in _md_notebook_degraded_mask_dirs())")
+        assert "return (" in refusal[guard : guard + 400]
 
     def test_a_resolving_leaf_symlink_refuses_the_spawn(self, crew_home, tmp_path):
         """A RESOLVING link at the leaf is refused too, not only a dangling one:
@@ -639,115 +630,3 @@ class TestAbsentStateFilesAreMaterializedSoTheMaskCanMount:
         state = crew_home / sb._MD_NOTEBOOK_STAGING_LEAF
         for name in ("pat", "vaults.json", "settings.json"):
             assert (state / name).is_file(), f"{name} absent after namespace_argv"
-
-
-class TestStateWritersStageInsideTheMask:
-    """The state files live INSIDE the wholly-masked state directory, and every writer
-    stages its temp there too. The temp holds the same bytes as the target (PAT
-    included), so it must never sit at a name the mask does not cover, and the publish
-    rename must stay inside that one directory: under the Linux sandbox the old layout's
-    rename from the staging directory onto a file in ``workspace/md-notebook`` crossed two
-    bind mounts and failed with ``EXDEV``."""
-
-    @pytest.fixture()
-    def server(self, tmp_path, monkeypatch):
-        from kiro_crew.apps.builtins.md_notebook import server
-
-        monkeypatch.setattr(server, "_HOME", tmp_path / "state")
-        return server
-
-    def test_every_state_file_is_a_name_inside_the_masked_directory(self, server) -> None:
-        """The property that removes ``EXDEV``: target and temp share one directory."""
-        state = server._staging_dir()
-        assert state.name == sb._MD_NOTEBOOK_STAGING_LEAF
-        for target in (server._pat_file(), server._vaults_json(), server._settings_json()):
-            assert target.parent == state, target
-
-    def test_a_crashed_publish_leaves_the_temp_inside_the_mask(self, server, monkeypatch):
-        def _boom(tmp, target):
-            raise AssertionError("simulated crash at publish time")
-
-        monkeypatch.setattr(server, "replace_with_retry", _boom)
-        # Suppress the failure-path unlink so the orphan the crash WOULD leave
-        # is observable — this models SIGKILL, which runs no cleanup at all.
-        monkeypatch.setattr(server.Path, "unlink", lambda self, *a, **k: None)
-        with pytest.raises(AssertionError):
-            server._write_pat_sync("ghp_secret")
-
-        assert not server._HOME.exists(), "a PAT temp landed under the agent-writable app dir"
-        staged = [p for p in server._staging_dir().iterdir() if p.suffix == ".tmp"]
-        assert staged, "the temp was not staged inside the masked state directory at all"
-        assert staged[0].read_text() == "ghp_secret"
-        if os.name == "posix":
-            assert os.stat(staged[0]).st_mode & 0o077 == 0
-
-    def test_each_writer_publishes_to_its_target_with_no_residue(self, server):
-        server._write_pat_sync("ghp_token")
-        server._write_vaults_sync([{"id": "v1"}])
-        server._write_settings_sync({"autoSync": True})
-        state = server._staging_dir()
-        assert (state / "pat").read_text() == "ghp_token"
-        assert "v1" in (state / "vaults.json").read_text()
-        assert "autoSync" in (state / "settings.json").read_text()
-        assert {p.name for p in state.iterdir()} == {
-            "pat",
-            "vaults.json",
-            "settings.json",
-        }, "a writer left a temp behind"
-        assert not server._HOME.exists(), "a writer wrote under the agent-writable app dir"
-
-    def test_a_linked_app_dir_does_not_redirect_the_state(self, server, tmp_path):
-        """The state lives outside the agent-writable app directory, so a link planted
-        there cannot carry the token anywhere."""
-        elsewhere = tmp_path / "elsewhere"
-        elsewhere.mkdir()
-        server._HOME.symlink_to(elsewhere, target_is_directory=True)
-        server._write_pat_sync("ghp_secret")
-        assert list(elsewhere.iterdir()) == []
-        assert server._read_pat_sync() == "ghp_secret"
-
-    def test_a_planted_staging_link_refuses_the_write(self, server, tmp_path):
-        """The state directory itself must be a real directory, not a link redirecting
-        every temp and target (PAT bytes included)."""
-        elsewhere = tmp_path / "elsewhere-staging"
-        elsewhere.mkdir()
-        server._staging_dir().symlink_to(elsewhere, target_is_directory=True)
-        with pytest.raises(OSError):
-            server._write_pat_sync("ghp_secret")
-        assert (
-            list(elsewhere.iterdir()) == []
-        ), "the staged temp followed a pre-planted staging link outside the mask"
-
-    def test_clearing_the_pat_keeps_the_mask_mount_target(self, server):
-        """Clearing must atomically empty the file, never unlink it: an empty PAT reads
-        as absent, and the stub is what the materialiser and the legacy move both treat
-        as "no state"."""
-        server._write_pat_sync("ghp_token")
-        assert server._read_pat_sync() == "ghp_token"
-        server._write_pat_sync("")  # what api_pat's clear branch calls
-        pat_file = server._pat_file()
-        assert pat_file.is_file(), "the PAT clear removed the file"
-        assert pat_file.read_bytes() == b""
-        assert server._read_pat_sync() is None, "empty must read as absent"
-
-    def test_the_clear_ROUTE_keeps_the_mask_mount_target(self, server, monkeypatch):
-        """Pins the ROUTE, not just the writer. The test above proves an empty write is
-        absent-equivalent; this one proves ``api_pat``'s clear branch actually takes it."""
-        server._write_pat_sync("ghp_token")
-        pat_file = server._pat_file()
-        assert pat_file.is_file()
-
-        async def _fake_body(_request):
-            return {"pat": ""}
-
-        async def _no_gh():
-            return None
-
-        monkeypatch.setattr(server, "json_body", _fake_body)
-        monkeypatch.setattr(server, "gh_token", _no_gh)
-
-        response = asyncio.run(server.api_pat(object()))
-
-        assert pat_file.is_file(), "the clear route removed the PAT file"
-        assert pat_file.read_bytes() == b""
-        assert json.loads(response.text)["hasPat"] is False

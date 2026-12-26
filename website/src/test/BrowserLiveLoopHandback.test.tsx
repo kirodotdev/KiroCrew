@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import i18next from 'i18next'
 import '../i18n/all'
 
@@ -9,8 +9,8 @@ import { foldLoopRuns, loopLabel, loopProgress, stopSentence } from '../pages/ch
 import { BrowserLiveHandbackBar, DEFAULT_HANDBACK_CHOICES, handbackChoices } from '../pages/chat/BrowserLiveHandback'
 import { browserLiveStore, readLoop, HANDBACK_NOTE_MAX, type BrowserLiveLoop } from '../hooks/useBrowserLive'
 import { readRecording, offsetOf } from '../hooks/useBrowserLive.replay'
-import { BROWSER_HANDBACK_CHAT_EVENT } from '../api/client/browserLive'
 import type { DecodedBrowserFrame } from '../hooks/useBrowserLive.frame'
+import { useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 
 /**
  * The loop line (a `reflex` loop's counters, its budget bar and why it
@@ -56,6 +56,8 @@ beforeEach(() => {
     open: vi.fn(async () => ({ ok: true })),
     reopen: vi.fn(async () => ({ ok: true })),
     close: vi.fn(async () => ({ ok: true })),
+    answer: vi.fn(async () => ({ ok: true })),
+    chat: vi.fn(async () => ({ status: 'dispatched' })),
   }
   restore = browserLiveStore.__setWritesForTests(writes)
   vi.stubGlobal('IntersectionObserver', FakeIO)
@@ -132,17 +134,11 @@ describe('a run of loop steps folds to its newest few', () => {
     ...Array.from({ length: 8 }, (_, i) => ({ label: `Reflex ${i + 1}: Press ArrowLeft`, status: i === 7 ? 'active' : 'done', loop: true })),
   ]
 
-  it('the card strip shows the last three and folds the rest behind one control', () => {
+  it('the chat card lists no steps, so a long loop adds no rows to the chat', () => {
     live({ steps, loop: LOOP })
     render(card())
-    const strip = screen.getByRole('list', { name: i18next.t('pages.chat.browserLiveCard.steps') })
-    expect(within(strip).getByText('Open play2048.co')).toBeInTheDocument()
-    expect(within(strip).queryByText('Reflex 5: Press ArrowLeft')).toBeNull()
-    expect(within(strip).getByText('Reflex 6: Press ArrowLeft')).toBeInTheDocument()
-    const folded = screen.getByTestId('browser-live-folded')
-    expect(folded).toHaveTextContent('5 earlier steps folded')
-    fireEvent.click(folded)
-    expect(within(strip).getByText('Reflex 1: Press ArrowLeft')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: i18next.t('pages.chat.browserLiveCard.steps') })).toBeNull()
+    expect(screen.queryByText('Open play2048.co')).toBeNull()
     expect(screen.queryByTestId('browser-live-folded')).toBeNull()
   })
 
@@ -268,7 +264,7 @@ describe('the hand-back bar', () => {
 
   it('an Esc or Enter the IME uses for its candidate is not a hand-back', () => {
     const onHandBack = vi.fn()
-    render(<BrowserLiveHandbackBar offered={[]} onHandBack={onHandBack} />)
+    render(<BrowserLiveHandbackBar sessionKey={S} turnId="t1" offered={[]} onHandBack={onHandBack} />)
     const note = screen.getByTestId('browser-live-handback-note')
     fireEvent.compositionStart(note)
     fireEvent.change(note, { target: { value: 'さいん' } })
@@ -283,7 +279,7 @@ describe('the hand-back bar', () => {
 
   it('Enter in the note sends once the composition is over', () => {
     const onHandBack = vi.fn()
-    render(<BrowserLiveHandbackBar offered={[]} onHandBack={onHandBack} />)
+    render(<BrowserLiveHandbackBar sessionKey={S} turnId="t1" offered={[]} onHandBack={onHandBack} />)
     const note = screen.getByTestId('browser-live-handback-note')
     fireEvent.change(note, { target: { value: 'Signed in' } })
     fireEvent.keyDown(note, { key: 'Enter' })
@@ -292,7 +288,7 @@ describe('the hand-back bar', () => {
 
   it('the note is capped at the gateway\'s limit', async () => {
     const onHandBack = vi.fn()
-    render(<BrowserLiveHandbackBar offered={[]} onHandBack={onHandBack} />)
+    render(<BrowserLiveHandbackBar sessionKey={S} turnId="t1" offered={[]} onHandBack={onHandBack} />)
     const note = screen.getByTestId('browser-live-handback-note')
     expect(note).toHaveAttribute('maxLength', String(HANDBACK_NOTE_MAX))
     live({ state: 'in_control' })
@@ -302,21 +298,24 @@ describe('the hand-back bar', () => {
 
   it('with no agent op to take it, the note becomes the person\'s next chat message', async () => {
     writes.release.mockResolvedValueOnce({ ok: true, delivered: 'chat' })
-    const sent = vi.fn()
-    window.addEventListener(BROWSER_HANDBACK_CHAT_EVENT, sent)
     live({ state: 'in_control', turn_over: true })
     await act(async () => { await browserLiveStore.release(S, { choice: 'Done', note: 'Signed in as me' }) })
-    window.removeEventListener(BROWSER_HANDBACK_CHAT_EVENT, sent)
-    expect(sent).toHaveBeenCalledTimes(1)
-    expect((sent.mock.calls[0][0] as CustomEvent).detail).toEqual({ slotKey: S, text: 'Done: Signed in as me' })
+    // Sent once, by the store, to this card's slot, as the text alone.
+    expect(writes.chat).toHaveBeenCalledTimes(1)
+    expect(writes.chat).toHaveBeenCalledWith(S, 'Done: Signed in as me')
+  })
+
+  it('a note that becomes a chat message is spoken in the transcript showing that chat, as a composer send is', async () => {
+    writes.release.mockResolvedValueOnce({ ok: true, delivered: 'chat' })
+    const thread = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, S, undefined, 0, { speaker: 'You', own: true }, true))
+    live({ state: 'in_control', turn_over: true })
+    await act(async () => { await browserLiveStore.release(S, { choice: 'Done', note: 'Signed in as me' }) })
+    expect(thread.result.current.announcement).toBe('You: Done: Signed in as me')
   })
 
   it('an agent op that takes the note sends no chat message', async () => {
-    const sent = vi.fn()
-    window.addEventListener(BROWSER_HANDBACK_CHAT_EVENT, sent)
     live({ state: 'in_control' })
     await act(async () => { await browserLiveStore.release(S, { note: 'done' }) })
-    window.removeEventListener(BROWSER_HANDBACK_CHAT_EVENT, sent)
-    expect(sent).not.toHaveBeenCalled()
+    expect(writes.chat).not.toHaveBeenCalled()
   })
 })

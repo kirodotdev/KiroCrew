@@ -15,7 +15,12 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX
 from kiro_crew.context_assembly.markers import neutralize_background_context_frame
 from kiro_crew.dashboard.chat_utils import slot_history_key, transcripts_share_file
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    TERMINAL_RUN_ENTRY_KEY,
+    TERMINAL_RUN_FRAME_CONTRACT,
+)
 from kiro_crew.execution_context import canonical_memory_mode, stricter_memory_mode
+from kiro_crew.session_context_scope import withholds_memory as _slot_withholds_memory
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -45,25 +50,29 @@ def _startup_query_prewarm_applies(
     The build ranks the memory it starts with against the first message, and that
     embedding is the slow step of the build, so it can start early and run beside
     the rest of the turn's start. Not where the build reads no learned memory: no
-    builder, an empty message, a temporary chat or execution, or a private member,
-    whose session start runs no embedding search. ``embed_startup_query`` checks the
-    rest: the config gates, the store and its embedder.
+    builder, an empty message, a temporary chat or execution, a session whose creator
+    left memory out (``session_context_scope``), or a private member, whose session
+    start runs no embedding search. ``embed_startup_query`` checks the rest: the
+    config gates, the store and its embedder.
     """
     if builder is None or not text.strip() or slot.blocks_reads:
+        return False
+    if _slot_withholds_memory(slot):
         return False
     if execution_context is None:
         return True
     return execution_context.member_id is None and execution_context.memory_mode != "temporary"
 
 
-def _message_rewritten_before_build(slot: Any, message: str) -> bool:
-    """Whether the turn's text changes between the session claim and the build.
+def _message_rewritten_before_build(message: str) -> bool:
+    """Whether the text the build ranks changes between the session claim and the build.
 
-    An ``@prompt`` expansion replaces it, and drained sub-agent failures or pending
-    context are put in front of it. An embed of the claim-time text would then rank
-    nothing and hold the one inference thread ahead of the embed the build reads.
+    An ``@prompt`` expansion replaces it. Drained sub-agent failures and pending
+    context go in front of it, outside the user's span, so the build still ranks
+    the claim-time text. An embed of replaced text would rank nothing and hold the
+    one inference thread ahead of the embed the build reads.
     """
-    return bool(message.startswith("@") or slot._pending_subagent_failures or slot._pending_context)
+    return message.startswith("@")
 
 
 def _folder_steering_turn(
@@ -71,15 +80,14 @@ def _folder_steering_turn(
     execution_context: Any,
     *,
     context_is_new: bool,
-    provider_has_history: bool,
     needs_reinjection: bool,
 ) -> bool:
     """Whether this turn must resolve the folder's steering directories.
 
-    A template chat reads the folder tree only on the two turns that carry
-    session-start context: a fresh provider session (not a resumed one, which
-    already holds its original injection) and a reinjection after compaction.
-    Warm template turns never touch it.
+    A template chat reads the folder tree only on the turns that send folder
+    steering: a new or resumed provider session (a resume re-sends it, because a
+    compacted restored history may have lost it) and a reinjection after
+    compaction. Warm template turns never touch it.
 
     A V2 MEMBER chat is different. ``build_message`` rebuilds the member's
     essentials envelope on EVERY turn, and that envelope declares itself the
@@ -88,7 +96,7 @@ def _folder_steering_turn(
     that passed no directories would hand the model a snapshot that silently
     withdraws the folder's guides. Every turn that rebuilds the envelope resolves.
     """
-    if (context_is_new and not provider_has_history) or needs_reinjection:
+    if context_is_new or needs_reinjection:
         return True
     return bool(
         getattr(slot, "mode", "") == "member"
@@ -427,9 +435,14 @@ def _drain_pending_frames(
         # never fires and the header would render [Background context from ""],
         # an unattributed block under a "not authored by the user" claim.
         source = entry.get("source") or "app"
+        contract = (
+            TERMINAL_RUN_FRAME_CONTRACT
+            if entry.get(TERMINAL_RUN_ENTRY_KEY) is True
+            else _CONTEXT_FRAME_CONTRACT
+        )
         frame = (
             f'[Background context from "{source}"]\n'
-            f"{_CONTEXT_FRAME_CONTRACT}\n"
+            f"{contract}\n"
             # A copy of the frame inside the content cannot end this frame early.
             f'{neutralize_background_context_frame(entry["content"])}\n'
             f"[End of background context]\n"
@@ -950,8 +963,8 @@ def _require_session_memory_assignment(session_key: str, memory_store: str | Non
     execution = read_session_execution(session_key)
     if execution is not None and execution.store.store_id != (memory_store or "default"):
         raise UnknownMemoryStore(
-            "This conversation retains its member memory assignment. "
-            "Restore that member binding or open a new conversation."
+            "This conversation keeps the memory it started with. "
+            "Restore that memory or open a new conversation."
         )
 
 

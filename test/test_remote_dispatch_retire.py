@@ -20,11 +20,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
+import test_remote_dispatch_hub_ingest as hub
 import work_ledger_projection_helpers as helpers
 from test_remote_dispatch_hub_ingest import (
     CREW,
     PEER_SLOT,
     StubCrew,
+    _deliverable_wakes,
     _read,
     _remote_item,
     _req,
@@ -34,13 +36,15 @@ from test_remote_dispatch_hub_ingest import (
 from work_ledger_projection_helpers import CONDUCTOR
 
 from kiro_crew import work_ledger
+from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard.handlers import remote_dispatch_routes as crew_routes
 from kiro_crew.dashboard.handlers import remote_ingest
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.dashboard.slot_buffers import MAX_SLOT_KEY_CHARS
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 _isolated = helpers._isolated
-recorded = helpers.recorded
+recorded = hub.recorded
 
 
 class _Clock:
@@ -58,7 +62,7 @@ def clock(monkeypatch) -> _Clock:
     fake = _Clock()
     monkeypatch.setattr(remote_ingest, "_monotonic", fake)
     monkeypatch.setattr(remote_ingest, "_DOWN_SEEN", {})
-    monkeypatch.setattr(remote_ingest, "_CLOSE_TRIED", set())
+    monkeypatch.setattr(remote_ingest, "_CLOSE_RETRY", {})
     monkeypatch.setattr(remote_ingest, "_retire_minutes", lambda: 30.0)
     return fake
 
@@ -159,6 +163,22 @@ def test_a_crew_down_past_the_timeout_is_retired_and_the_row_says_redispatch_due
     asyncio.run(go())
 
 
+def test_a_retired_workers_tail_is_never_filed(recorded, peer):
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        await _down_for(peer, item_id, 31)
+        peer.state = "connected"
+        peer.report("question", "late question", "2026-10-29T12:00:00+00:00")
+        peer.report("progress", "late progress", "2026-10-29T12:01:00+00:00")
+        await _read(peer)
+        await _read(peer)
+        item = work_ledger.read_work_item(CONDUCTOR, item_id)
+        assert item.status is None and item.worker_session_key is None
+        assert not [d for _u, d in recorded if d.get("actor") == "worker"]
+
+    asyncio.run(go())
+
+
 def test_a_late_done_from_the_retired_worker_is_never_applied(recorded, peer):
     async def go() -> None:
         item_id = await _remote_item(peer)
@@ -169,7 +189,10 @@ def test_a_late_done_from_the_retired_worker_is_never_applied(recorded, peer):
         await _read(peer)
         item = work_ledger.read_work_item(CONDUCTOR, item_id)
         assert item.status is None and item.pr is None and item.state == "open"
-        assert not any(c["path"].endswith("/work-item") for c in peer.calls[-3:])
+        # The retired slot's close may PATCH ``trust: false``; its work item is never read.
+        assert not any(
+            c["path"].endswith("/work-item") and c["method"] == "GET" for c in peer.calls[-3:]
+        )
 
     asyncio.run(go())
 
@@ -408,6 +431,315 @@ def test_a_replacement_is_not_gated_by_the_retired_workers_clock(recorded, peer)
     asyncio.run(go())
 
 
+def test_a_replacements_deliverable_is_numbered_on_and_wakes_the_conductor(recorded, peer):
+    first, again = "2026-11-01T07:00:00+00:00", "2026-11-01T08:00:00+00:00"
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.report(
+            "progress",
+            "one shot",
+            first,
+            deliverables=[{"seq": 1, "ref": "/tmp/a.png", "at": first}],
+        )
+        await _read(peer)
+        assert len(_deliverable_wakes(item_id)) == 1
+        await _down_for(peer, item_id, 31)
+        work_ledger.apply_remote_bind(
+            CONDUCTOR, item_id, worker_session_key=PEER_SLOT, worker_instance_id=CREW
+        )
+        peer.state = "connected"
+        peer.slots = [{"key": PEER_SLOT, "running": True}]
+        peer.work_item = {"item_id": item_id, "state": "open", "status": None}
+        peer.events = []
+        # The replacement's copy counts its rows from 1 again.
+        peer.report(
+            "progress",
+            "two shots",
+            again,
+            deliverables=[{"seq": 1, "ref": "/tmp/b.png", "at": again}],
+        )
+        await _read(peer)
+        rows = work_ledger.read_work_item(CONDUCTOR, item_id).deliverables
+        assert [(r["seq"], r["ref"]) for r in rows] == [(2, "/tmp/b.png"), (1, "/tmp/a.png")]
+        assert _deliverable_wakes(item_id) == [
+            f"[work-ledger wake] item={item_id} deliverable new=1 seq=2 status=progress"
+        ]
+
+    asyncio.run(go())
+
+
+async def _rebound_on_another_crew(peer: StubCrew, first: str) -> str:
+    """An item whose first remote worker reported ``/tmp/report.pdf``, retired, and
+    rebound on another crew through the bound create, so the bind is recorded."""
+    item_id = await _remote_item(peer)
+    peer.report(
+        "progress",
+        "the report",
+        first,
+        deliverables=[{"seq": 1, "ref": "/tmp/report.pdf", "at": first}],
+    )
+    await _read(peer)
+    assert len(_deliverable_wakes(item_id)) == 1
+    await _down_for(peer, item_id, 31)
+    peer.state = "connected"
+    peer.slots = [{"key": PEER_SLOT, "running": True}]
+    peer.work_item = {"item_id": item_id, "state": "open", "status": None}
+    peer.events = []
+    await remote_ingest.create_bound(
+        _state(peer), peer, CONDUCTOR, "inst-other", item_id, {"memory_mode": "persistent"}
+    )
+    return item_id
+
+
+def test_the_ingest_fit_probe_is_as_wide_as_a_local_report(recorded, peer, monkeypatch):
+    at = "2026-11-01T07:00:00+00:00"
+    real = crew_log_emit.work_entry_fits
+    probes: list[dict[str, Any]] = []
+
+    def watched(entry: Any) -> bool:
+        if isinstance(entry, dict) and entry.get("event_id") == "f" * 16:
+            probes.append(entry)
+        return real(entry)
+
+    monkeypatch.setattr(crew_log_emit, "work_entry_fits", watched)
+
+    async def go() -> None:
+        await _remote_item(peer)
+        peer.report(
+            "progress", "a shot", at, deliverables=[{"seq": 1, "ref": "/tmp/a.png", "at": at}]
+        )
+        await _read(peer)
+        with_rows = [probe for probe in probes if probe.get("deliverables")]
+        assert with_rows
+        # Every field a local worker's report cannot shorten, at its widest
+        # (``work_ledger_worker``'s probe): its key, round, wake_at and both copies' marks.
+        for probe in with_rows:
+            assert probe["by"].startswith(PEER_SLOT) and len(probe["by"]) >= MAX_SLOT_KEY_CHARS
+            assert probe["round"] == routes._WIDEST_COUNTER
+            assert probe["wake_at"] == routes._WIDEST_STAMP
+            assert probe["board_copy"] is True and probe["mirror"] is True
+        probes.clear()
+        peer.report("progress", "no new shot", "2026-11-01T08:00:00+00:00")
+        await _read(peer)
+        # A filing that adds no row carries no list, so it is sized by what it writes.
+        assert probes and not any(probe.get("deliverables") for probe in probes)
+        for probe in probes:
+            assert probe["by"] == PEER_SLOT and "wake_at" not in probe and "mirror" not in probe
+
+    asyncio.run(go())
+
+
+def test_a_replacement_reporting_the_same_path_keeps_the_first_workers_row(recorded, peer):
+    first, again = "2026-11-01T07:00:00+00:00", "2026-11-01T08:00:00+00:00"
+
+    async def go() -> None:
+        item_id = await _rebound_on_another_crew(peer, first)
+        # The replacement writes its own file at the same path; the crew it names is ignored.
+        peer.report(
+            "progress",
+            "its own report",
+            again,
+            deliverables=[
+                {
+                    "seq": 1,
+                    "ref": "/tmp/report.pdf",
+                    "at": again,
+                    "worker_instance_id": "inst-forged",
+                }
+            ],
+        )
+        await _read(peer)
+        # Each row names the crew that saved it.
+        both = [(2, "/tmp/report.pdf", "inst-other"), (1, "/tmp/report.pdf", CREW)]
+        rows = work_ledger.read_work_item(CONDUCTOR, item_id).deliverables
+        assert [(r["seq"], r["ref"], r.get("worker_instance_id")) for r in rows] == both
+        folded = hub.fold_recorded(recorded)["items"][item_id]["deliverables"]
+        assert [(r["seq"], r["ref"], r.get("worker_instance_id")) for r in folded] == both
+        assert _deliverable_wakes(item_id) == [
+            f"[work-ledger wake] item={item_id} deliverable new=1 seq=2 status=progress"
+        ]
+
+    asyncio.run(go())
+
+
+def test_a_replacements_rows_file_when_the_merged_list_is_over_one_line(recorded, peer):
+    first, again = "2026-11-01T07:00:00+00:00", "2026-11-01T08:00:00+00:00"
+    # An astral character serializes as 12 bytes, so a row is about 10.9 KB: four
+    # rows fit one 64 KiB crew-log line, eight never do.
+    wide = "/tmp/" + "\U0001f600" * 900
+
+    def peer_rows(names: str, at: str) -> list[dict[str, Any]]:
+        """The peer copy's rows for *names*, newest first, counted from 1."""
+        return [
+            {"seq": seq, "ref": f"{wide}/{name}.png", "at": at}
+            for seq, name in zip(range(len(names), 0, -1), names[::-1])
+        ]
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.report("progress", "four shots", first, deliverables=peer_rows("abcd", first))
+        await _read(peer)
+        assert len(_deliverable_wakes(item_id)) == 1
+        await _down_for(peer, item_id, 31)
+        work_ledger.apply_remote_bind(
+            CONDUCTOR, item_id, worker_session_key=PEER_SLOT, worker_instance_id=CREW
+        )
+        peer.state = "connected"
+        peer.slots = [{"key": PEER_SLOT, "running": True}]
+        peer.work_item = {"item_id": item_id, "state": "open", "status": None}
+        peer.events = []
+        peer.report("progress", "four more", again, deliverables=peer_rows("efgh", again))
+        await _read(peer)
+        item = work_ledger.read_work_item(CONDUCTOR, item_id)
+        assert (item.status, item.summary) == ("progress", "four more")
+        held = item.deliverables
+        assert [(r["seq"], r["ref"]) for r in held[:4]] == [
+            (8, f"{wide}/h.png"),
+            (7, f"{wide}/g.png"),
+            (6, f"{wide}/f.png"),
+            (5, f"{wide}/e.png"),
+        ]
+        # The first worker's oldest rows fell off; its newest stay, in order.
+        assert len(held) < 8 and [r["seq"] for r in held] == list(range(8, 8 - len(held), -1))
+        assert hub.fold_recorded(recorded)["items"][item_id]["deliverables"] == held
+        assert _deliverable_wakes(item_id) == [
+            f"[work-ledger wake] item={item_id} deliverable new=4 seq=5-8 status=progress"
+        ]
+
+    asyncio.run(go())
+
+
+def _five_wide_rows(at: str) -> list[dict[str, Any]]:
+    """Five peer rows of 1,024-character refs, newest first: about 61.7 KB with a short
+    summary as the event text, over the 64 KiB line with the widest one."""
+    wide = "/tmp/" + "\U0001f600" * 1013
+    return [
+        {"seq": seq, "ref": f"{wide}/{name}.png", "at": at}
+        for seq, name in zip(range(5, 0, -1), "edcba")
+    ]
+
+
+def test_a_peer_list_over_one_widest_line_keeps_its_newest_rows_and_wakes(recorded, peer):
+    at = "2026-11-01T07:00:00+00:00"
+    rows = _five_wide_rows(at)
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.report("progress", "five shots", at, deliverables=rows)
+        await _read(peer)
+        held = work_ledger.read_work_item(CONDUCTOR, item_id).deliverables
+        # Sized as a local report is, four rows fit (about 55.5 KB) and five do not
+        # (about 67.7 KB): the oldest new row falls off.
+        assert [(r["seq"], r["ref"]) for r in held] == [(r["seq"], r["ref"]) for r in rows[:4]]
+        assert hub.fold_recorded(recorded)["items"][item_id]["deliverables"] == held
+        assert _deliverable_wakes(item_id) == [
+            f"[work-ledger wake] item={item_id} deliverable new=4 seq=2-5 not_held=1 "
+            "status=progress"
+        ]
+
+    asyncio.run(go())
+
+
+def test_remote_rows_held_after_a_retire_leave_room_for_a_local_report(recorded, peer):
+    at = "2026-11-01T07:00:00+00:00"
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.report("progress", "five shots", at, deliverables=_five_wide_rows(at))
+        await _read(peer)
+        kept = work_ledger.read_work_item(CONDUCTOR, item_id).deliverables
+        assert kept
+        await _down_for(peer, item_id, 31)
+        helpers._SLOTS[helpers.WORKER] = helpers._Slot(created_by=CONDUCTOR)
+        status, body = await helpers._record(
+            CONDUCTOR, {"action": "bind", "item_id": item_id, "worker_session_key": helpers.WORKER}
+        )
+        assert status == 200, body
+        # The local worker's shortest report, naming no file, carries the kept rows.
+        status, body = await helpers._report(
+            helpers.WORKER, {"status": "progress", "summary": "ok"}
+        )
+        assert status == 200, body
+        assert work_ledger.read_work_item(CONDUCTOR, item_id).deliverables == kept
+
+    asyncio.run(go())
+
+
+def test_a_local_report_after_a_retire_keeps_the_remote_workers_row(recorded, peer):
+    at = "2026-11-01T07:00:00+00:00"
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.report(
+            "progress",
+            "the report",
+            at,
+            deliverables=[{"seq": 1, "ref": "/tmp/report.pdf", "at": at}],
+        )
+        await _read(peer)
+        await _down_for(peer, item_id, 31)
+        helpers._SLOTS[helpers.WORKER] = helpers._Slot(created_by=CONDUCTOR)
+        status, body = await helpers._record(
+            CONDUCTOR, {"action": "bind", "item_id": item_id, "worker_session_key": helpers.WORKER}
+        )
+        assert status == 200, body
+        # The local worker saves its own file at the same path, on this machine.
+        status, body = await helpers._report(
+            helpers.WORKER,
+            {"status": "progress", "summary": "mine", "deliverables": ["/tmp/report.pdf"]},
+        )
+        assert status == 200, body
+        both = [(2, "/tmp/report.pdf", None), (1, "/tmp/report.pdf", CREW)]
+        rows = work_ledger.read_work_item(CONDUCTOR, item_id).deliverables
+        assert [(r["seq"], r["ref"], r.get("worker_instance_id")) for r in rows] == both
+        folded = hub.fold_recorded(recorded)["items"][item_id]["deliverables"]
+        assert [(r["seq"], r["ref"], r.get("worker_instance_id")) for r in folded] == both
+
+    asyncio.run(go())
+
+
+def test_a_lenient_misread_never_sizes_the_list_without_the_held_rows(recorded, peer, monkeypatch):
+    first, again = "2026-11-01T07:00:00+00:00", "2026-11-01T08:00:00+00:00"
+    real = work_ledger.read_work_item
+    reads: list[str] = []
+
+    def misread(slot_key: str, item_id: str, *, strict: bool = False) -> Any:
+        # Once only: the read after the pull's own strict read is the fit probe's,
+        # and a lenient read there misses the file (an I/O fault reads as no item).
+        if strict and not reads:
+            reads.append("pull")
+        elif reads == ["pull"]:
+            reads.append("probe")
+            if not strict:
+                return None
+        return real(slot_key, item_id, strict=strict)
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.report(
+            "progress", "one", first, deliverables=[{"seq": 1, "ref": "/tmp/a.png", "at": first}]
+        )
+        await _read(peer)
+        monkeypatch.setattr(work_ledger, "read_work_item", misread)
+        peer.report(
+            "progress",
+            "two",
+            again,
+            deliverables=[
+                {"seq": 2, "ref": "/tmp/b.png", "at": again},
+                {"seq": 1, "ref": "/tmp/a.png", "at": first},
+            ],
+        )
+        await _read(peer)
+        monkeypatch.setattr(work_ledger, "read_work_item", real)
+        assert reads == ["pull", "probe"]
+        rows = work_ledger.read_work_item(CONDUCTOR, item_id).deliverables
+        assert [(r["seq"], r["ref"]) for r in rows] == [(2, "/tmp/b.png"), (1, "/tmp/a.png")]
+
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize("state", [[], {}, 3, None, "gone"])
 def test_a_malformed_retired_state_is_dropped_not_raised(state):
     raw = [{"worker_session_key": "s", "worker_instance_id": "c", "state": state}]
@@ -563,8 +895,13 @@ def test_a_rebound_item_with_no_remote_record_takes_the_replacements_report(reco
         await _read(peer)
         item = work_ledger.read_work_item(CONDUCTOR, item_id)
         assert item.status == "done" and item.pr == 5
-        # Only the current binding is pulled; the retired slot is only ever closed.
-        assert all(PEER_SLOT not in c["path"] for c in peer.calls if c["method"] != "DELETE")
+        # Only the current binding is pulled; the retired slot is only ever closed
+        # (its trust ended first, then the DELETE).
+        assert all(
+            PEER_SLOT not in c["path"]
+            for c in peer.calls
+            if c["method"] != "DELETE" and c["body"] != {"trust": False}
+        )
 
     asyncio.run(go())
 
@@ -642,7 +979,7 @@ def test_partition_redispatch_reconnect_closes_the_old_slot(recorded, peer):
     asyncio.run(go())
 
 
-def test_a_failed_close_stays_fenced_and_is_not_retried(recorded, peer):
+def test_a_failed_close_stays_fenced_and_is_retried_only_after_its_backoff(recorded, peer):
     async def go() -> None:
         item_id = await _remote_item(peer)
         state = _state(peer)
@@ -661,6 +998,14 @@ def test_a_failed_close_stays_fenced_and_is_not_retried(recorded, peer):
         await remote_ingest.ingest_board(state, CONDUCTOR)
         await _closes_done()
         assert all(c["method"] != "DELETE" for c in peer.calls)
+        # Past the backoff the next read tries again; a second failure waits twice as long.
+        peer.clock.now += remote_ingest.CLOSE_RETRY_SECS  # type: ignore[attr-defined]
+        await remote_ingest.ingest_board(state, CONDUCTOR)
+        await _closes_done()
+        assert [c["method"] for c in peer.calls].count("DELETE") == 1
+        failures, not_before = remote_ingest._CLOSE_RETRY[(CREW, PEER_SLOT)]
+        assert failures == 2
+        assert not_before == peer.clock.now + 2 * remote_ingest.CLOSE_RETRY_SECS  # type: ignore[attr-defined]
         with pytest.raises(crew_routes.CrewCallError) as refused:
             await crew_routes._fenced_target_or_item(
                 state, CONDUCTOR, CONDUCTOR, CREW, PEER_SLOT, "send"
@@ -679,7 +1024,7 @@ def test_no_close_is_tried_while_the_crew_is_down(recorded, peer):
         await remote_ingest.ingest_board(state, CONDUCTOR)
         await _closes_done()
         assert all(c["method"] != "DELETE" for c in peer.calls)
-        assert not remote_ingest._CLOSE_TRIED
+        assert not remote_ingest._CLOSE_RETRY
 
     asyncio.run(go())
 
@@ -695,7 +1040,7 @@ def test_switch_off_never_closes_a_retired_slot_or_records_destroy(recorded, pee
         # The ledger read: no ingest, no retire, no close, no destroy.
         await _read(peer)
         await _closes_done()
-        assert peer.calls == [] and not remote_ingest._CLOSE_TRIED
+        assert peer.calls == [] and not remote_ingest._CLOSE_RETRY
         (entry,) = work_ledger.read_work_item(CONDUCTOR, item_id).retired_bindings
         assert entry["state"] == "retired"
         assert all(e.kind != "destroy" for e in work_ledger.read_events(CONDUCTOR, item_id))
@@ -710,17 +1055,17 @@ def test_switch_off_never_closes_a_retired_slot_or_records_destroy(recorded, pee
     asyncio.run(go())
 
 
-def test_the_puller_keeps_a_board_whose_only_remote_state_is_a_pending_close(recorded, peer):
+def test_the_patrol_pull_keeps_a_board_whose_only_remote_state_is_a_pending_close(recorded, peer):
     async def go() -> None:
         item_id = await _remote_item(peer)
         await _retire_on(_state(peer), peer, item_id)
         assert work_ledger.read_work_item(CONDUCTOR, item_id).worker_session_key is None
-        assert work_ledger.boards_with_open_remote() == [CONDUCTOR]
-        # Closed: nothing pending, so the board leaves the puller's walk.
+        assert work_ledger.board_has_open_remote(CONDUCTOR) is True
+        # Closed: nothing pending, so the patrol tick stops pulling the board.
         peer.state = "connected"
         await remote_ingest.ingest_board(_state(peer), CONDUCTOR)
         await _closes_done()
-        assert work_ledger.boards_with_open_remote() == []
+        assert work_ledger.board_has_open_remote(CONDUCTOR) is False
         assert work_ledger.open_remote_bindings().get(CREW, 0) == 0
 
     asyncio.run(go())
@@ -931,3 +1276,154 @@ def test_a_close_during_a_refused_retire_is_not_undone_by_the_restore(recorded, 
         assert len(held) == crew_routes.MAX_CREW_SLOTS_PER_CALLER - 1
 
     asyncio.run(go())
+
+
+# ── the close sweep: no patrol, crew back later ─────────────────────────────
+
+
+async def _retired_then_closed(peer: StubCrew) -> tuple[Any, str]:
+    """A binding retires, then the conductor closes the item: its patrol stops."""
+    item_id = await _remote_item(peer)
+    state = _state(peer)
+    await _retire_on(state, peer, item_id)
+    status, _body = await helpers._record(
+        CONDUCTOR, {"action": "close", "item_id": item_id, "state": "abandoned"}
+    )
+    assert status == 200
+    item = work_ledger.read_work_item(CONDUCTOR, item_id)
+    assert item.is_terminal and item.retired_bindings[0]["state"] == "retired"
+    # Nothing is open, so no patrol tick pulls this board any more.
+    assert work_ledger.board_has_open_remote(CONDUCTOR) is True  # the pending close
+    assert work_ledger.boards_with_pending_close() == [CONDUCTOR]
+    return state, item_id
+
+
+def _closed_once(peer: StubCrew, item_id: str) -> None:
+    deletes = [c["path"] for c in peer.calls if c["method"] == "DELETE"]
+    assert deletes == [f"api/chat/slots/{PEER_SLOT}"]
+    (entry,) = work_ledger.read_work_item(CONDUCTOR, item_id).retired_bindings
+    assert entry["state"] == "destroyed"
+    assert work_ledger.boards_with_pending_close() == []
+
+
+def test_a_closed_item_s_retired_slot_is_closed_by_the_boot_sweep(recorded, peer):
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import server
+
+    async def go() -> None:
+        state, item_id = await _retired_then_closed(peer)
+        peer.calls.clear()
+        # The hub restarts (a new process tries every slot) with the crew down; the
+        # startup revive brings it back, and only then does the boot sweep run.
+        remote_ingest._CLOSE_RETRY.clear()
+        peer.state = "disconnected"
+
+        async def revive(registry, manager, st, **_budget) -> None:
+            assert all(c["method"] != "DELETE" for c in peer.calls)
+            peer.state = "connected"
+
+        manager = SimpleNamespace(sync_hop_holds=lambda: [])
+        original = server._revive_intended_instances
+        server._revive_intended_instances = revive
+        try:
+            await server._retake_hops_then_revive(None, manager, state)
+        finally:
+            server._revive_intended_instances = original
+        await _closes_done()
+        _closed_once(peer, item_id)
+
+    asyncio.run(go())
+
+
+def test_the_close_sweep_reads_a_board_only_once_its_lock_is_free(recorded, peer, monkeypatch):
+    from kiro_crew.dashboard.handlers import remote_puller
+
+    held = {"now": False}
+    reads: list[bool] = []
+    real_list = work_ledger.list_work_items
+
+    def _list(board):
+        reads.append(held["now"])
+        return real_list(board)
+
+    async def go() -> None:
+        state, item_id = await _retired_then_closed(peer)
+        peer.calls.clear()
+        peer.state = "connected"
+        monkeypatch.setattr(work_ledger, "list_work_items", _list)
+        scanned = asyncio.Event()
+        real_scan = work_ledger.boards_with_pending_close
+
+        def _scan(crew_ok=None):
+            boards = real_scan(crew_ok)
+            scanned.set()
+            return boards
+
+        monkeypatch.setattr(work_ledger, "boards_with_pending_close", _scan)
+        # A conductor write holds the board lock (a retire not yet settled).
+        async with routes._board_lock(CONDUCTOR):
+            held["now"] = True
+            sweep = asyncio.ensure_future(remote_puller.sweep_closes(state))
+            await await_until(scanned, what="the sweep found the board")
+            held["now"] = False
+        assert await sweep == [CONDUCTOR]
+        assert reads and not any(reads), "the items were read while a write held the lock"
+        await _closes_done()
+        _closed_once(peer, item_id)
+
+    asyncio.run(go())
+
+
+def test_a_closed_item_s_retired_slot_is_closed_by_another_board_s_patrol_tick(recorded, peer):
+    from kiro_crew.dashboard.handlers import remote_puller
+
+    async def go() -> None:
+        state, item_id = await _retired_then_closed(peer)
+        peer.calls.clear()
+        # While the crew is still down, a tick sends nothing.
+        await remote_puller.on_patrol_tick(state, "chat-other-1")
+        await _closes_done()
+        assert all(c["method"] != "DELETE" for c in peer.calls)
+        assert work_ledger.boards_with_pending_close() == [CONDUCTOR]
+        # The crew reconnects; any conductor's next tick closes the old slot.
+        peer.state = "connected"
+        await remote_puller.on_patrol_tick(state, "chat-other-1")
+        await _closes_done()
+        _closed_once(peer, item_id)
+        # Closed once: the next tick sends nothing.
+        peer.calls.clear()
+        await remote_puller.on_patrol_tick(state, "chat-other-1")
+        await _closes_done()
+        assert peer.calls == []
+
+    asyncio.run(go())
+
+
+def test_the_close_sweep_does_nothing_with_the_switch_off(recorded, peer, monkeypatch):
+    from kiro_crew.dashboard.handlers import remote_puller
+
+    async def go() -> None:
+        state, _item_id = await _retired_then_closed(peer)
+        monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: False)
+        peer.state = "connected"
+        peer.calls.clear()
+        assert await remote_puller.sweep_closes(state) == []
+        await _closes_done()
+        assert peer.calls == []
+
+    asyncio.run(go())
+
+
+def test_the_close_sweep_visits_at_most_its_cap_and_rotates(monkeypatch):
+    from kiro_crew.dashboard.handlers import remote_puller
+
+    monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: True)
+    monkeypatch.setattr(
+        work_ledger, "boards_with_pending_close", lambda crew_ok=None: ["a", "b", "c"]
+    )
+    monkeypatch.setattr(work_ledger, "cache_dirty", lambda board: None)
+    monkeypatch.setattr(remote_puller, "MAX_CLOSE_BOARDS_PER_SWEEP", 2)
+    monkeypatch.setattr(remote_puller, "_close_cursor", 0)
+    seen = [remote_puller._boards_to_close(None) for _ in range(3)]
+    assert seen == [["a", "b"], ["c", "a"], ["b", "c"]]

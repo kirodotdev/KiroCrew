@@ -33,7 +33,6 @@ test/test_app_agent_launch_copy.py::TestTheCopyRunsTheLaunchSteeringDecision::te
 test/test_app_backend.py::TestShellDispatch::test_explicit_backend_type_exec_routes_to_shell_branch
 test/test_app_backend.py::TestShellDispatch::test_non_executable_bash_entry_honors_shebang
 test/test_app_backend.py::TestShellDispatch::test_non_executable_sh_entry_falls_back_to_bin_sh
-test/test_app_backend.py::TestShellEntryDetection::test_extensionless_non_executable_is_not_shell
 test/test_artifacts_handlers_actions.py::TestTeardown::test_manifest_expiry_success
 test/test_artifacts_handlers_actions.py::TestTeardown::test_missing_confirm_returns_400
 test/test_artifacts_handlers_actions.py::TestTeardown::test_not_found_returns_404
@@ -103,10 +102,6 @@ test/test_service_environment.py::TestServiceEnvironment::test_unit_quotes_space
 test/test_session_ending_verbs.py::TestResetWithPid::test_reset_with_pid_survives_shutdown_force_kills
 test/test_slack_config_handlers.py::test_write_env_updates_adds_and_preserves
 test/test_slack_config_handlers.py::test_write_env_updates_is_atomic_and_owner_only
-test/test_subagent_sizing.py::TestMacosMemoryProbe::test_computes_available_gb_from_pages
-test/test_subagent_sizing.py::TestMacosMemoryProbe::test_missing_page_count_fails_open
-test/test_subagent_sizing.py::TestMacosMemoryProbe::test_nonpositive_page_size_fails_open
-test/test_subagent_sizing.py::TestMacosMemoryProbe::test_sysconf_error_fails_open
 test/test_telegram_config_handlers.py::test_save_persists_token_and_config
 test/test_wecom_config_handlers.py::test_save_persists_credentials_and_config
 test/test_write_secret_file.py::TestWriteSecretFile::test_happy_path
@@ -114,5 +109,3 @@ test/test_write_secret_file.py::TestWriteSecretFile::test_happy_path
 # first time. `PermissionError [Errno 13]` from `pathlib` writing the linked worktree's
 # `.git` pointer file: Windows refuses the write where POSIX allows it. The security
 # property it guards (a repointed gitdir must be refused) is POSIX-shaped.
-src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_clone.py::TestRepoControlledGitHooksDoNotExecuteHostSide::test_a_repointed_worktree_gitdir_is_refused
-test/test_open_slots_persistence.py::test_persist_open_slots_handles_write_failure_gracefully

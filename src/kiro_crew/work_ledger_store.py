@@ -10,6 +10,7 @@ defined here, so each one reads, imports and patches as ``kiro_crew.work_ledger.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import fnmatch
 import itertools
@@ -17,11 +18,13 @@ import json
 import os
 import re
 import secrets
+import stat
 import threading
 from collections import OrderedDict
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, TypeVar
 
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.paths import data_home
@@ -42,6 +45,7 @@ from kiro_crew.work_ledger_records import (
     WorkLedgerError,
     _now_iso,
     logger,
+    parse_stamp,
 )
 from kiro_crew.work_vocab import work_event_id
 
@@ -75,10 +79,10 @@ _UNDELIVERED_DIR = "undelivered"
 #: Per-item records of what the hub last learnt about a REMOTE worker's slot
 #: (:mod:`kiro_crew.work_ledger_remote`). A gateway observation, like the above.
 _REMOTE_DIR = "remote"
-#: ``host``: the host-wide pressure record (:mod:`kiro_crew.host_pressure`), kept inside
-#: the masked work-ledger tree so a sandboxed worker cannot write it.
+#: Worker guidance bodies a dispatch ran with, by content hash (:mod:`kiro_crew.worker_guidance`).
+_GUIDANCE_DIR = "guidance"
 RESERVED_ROOT_DIRS: frozenset[str] = frozenset(
-    {_BINDINGS_DIR, _UNDELIVERED_DIR, _REMOTE_DIR, "host"}
+    {_BINDINGS_DIR, _UNDELIVERED_DIR, _REMOTE_DIR, _GUIDANCE_DIR}
 )
 
 
@@ -102,7 +106,7 @@ def _require_item_id(item_id: str) -> str:
     each caller, because a caller-level check protects only the callers someone
     remembered.
     """
-    if not _ITEM_ID_RE.match(item_id or ""):
+    if not _ITEM_ID_RE.fullmatch(item_id or ""):
         raise WorkLedgerError(f"invalid item id {item_id!r}", code=CODE_INVALID_VALUE)
     return item_id
 
@@ -124,13 +128,96 @@ def _slot_key_is_shaped(slot_key: str) -> bool:
     return bool(slot_key) and "\0" not in slot_key and "/" not in slot_key and "\\" not in slot_key
 
 
+#: The last answer :func:`resolved_within` gave per ``(base, name)``, with what one
+#: ``lstat`` found: the leaf's ``(st_dev, st_ino)``, or ``None`` for an absent leaf kept
+#: beside its parent's. A board read builds a store path per item (event tail) and an
+#: undelivered-record path per open item, and each full resolve is one ``lstat`` per path
+#: component, every one a GIL hand-off on a busy gateway. A hit costs one ``lstat``, two
+#: for an absent leaf.
+#:
+#: A hit needs the leaf to still be the same object the full resolve proved contained:
+#: not a link, same ``(st_dev, st_ino)``. A link swapped in at the leaf, or a different
+#: object moved there, misses and goes through :func:`resolved_within` again, which
+#: refuses an escape. A directory cannot be hard-linked, so a store found by its id is
+#: that store. An absent leaf hits only while it is still absent AND its parent is still
+#: the same non-link directory, so a later create lands in the directory that was proved.
+#:
+#: Only an answer spelled exactly as ``base / name`` is kept: no link anywhere on the
+#: path when it was proved. The ``lstat`` of that spelling then follows any link put
+#: on the path later, so a root repointed at a replacement, or at nothing, reaches a
+#: different object and misses, as the full resolve would.
+#:
+#: shortcut: POSIX only, and only for a link-free data home. Windows ``lstat`` does not
+#: report a junction in ``st_mode``, and a home reached through a link would need its
+#: link chain re-read on every hit, so both take the full resolve every call, as before.
+_Kept = tuple[Path, tuple[int, int] | None, tuple[int, int] | None]
+_RESOLVED_MEMO: OrderedDict[tuple[str, str], _Kept] = OrderedDict()
+_RESOLVED_MEMO_MAX = 4096
+_RESOLVED_MEMO_LOCK = threading.Lock()
+
+
+def _leaf_identity(path: Path) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of a non-link at *path*, or ``None``: absent, a link, no file
+    id, or an ``lstat`` error."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not st.st_ino:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _is_absent(path: Path) -> bool:
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _still_holds(kept: _Kept) -> bool:
+    path, leaf, parent = kept
+    if leaf is not None:
+        return _leaf_identity(path) == leaf
+    return _is_absent(path) and _leaf_identity(path.parent) == parent
+
+
+def _contained(base: Path, name: str) -> Path | None:
+    """:func:`resolved_within`, served from :data:`_RESOLVED_MEMO` while its answer holds."""
+    if os.name == "nt":
+        return resolved_within(base, name)
+    key = (str(base), name)
+    with _RESOLVED_MEMO_LOCK:
+        hit = _RESOLVED_MEMO.get(key)
+    if hit is not None:
+        if _still_holds(hit):
+            return hit[0]
+        with _RESOLVED_MEMO_LOCK:
+            _RESOLVED_MEMO.pop(key, None)
+    resolved = resolved_within(base, name)
+    if resolved is None or resolved != base / name:
+        return resolved
+    leaf = _leaf_identity(resolved)
+    parent = _leaf_identity(base) if leaf is None and _is_absent(resolved) else None
+    if leaf is not None or parent is not None:
+        with _RESOLVED_MEMO_LOCK:
+            _RESOLVED_MEMO[key] = (resolved, leaf, parent)
+            _RESOLVED_MEMO.move_to_end(key)
+            while len(_RESOLVED_MEMO) > _RESOLVED_MEMO_MAX:
+                _RESOLVED_MEMO.popitem(last=False)
+    return resolved
+
+
 def conductor_dir(slot_key: str) -> Path:
     """The directory holding *slot_key*'s ledger. Does not create it."""
     if not _slot_key_is_shaped(slot_key):
         raise WorkLedgerError(
             f"invalid slot key for work ledger: {slot_key!r}", code=CODE_INVALID_VALUE
         )
-    resolved = resolved_within(_work_ledger_root(), _store_name(slot_key))
+    resolved = _contained(_work_ledger_root(), _store_name(slot_key))
     if resolved is None:
         raise WorkLedgerError(
             f"path traversal blocked for slot key: {slot_key!r}", code=CODE_INVALID_VALUE
@@ -156,6 +243,11 @@ def _item_lock_path(slot_key: str, item_id: str) -> Path:
 
 def bindings_dir() -> Path:
     return _work_ledger_root() / _BINDINGS_DIR
+
+
+def guidance_dir() -> Path:
+    """Where dispatched worker guidance bodies are kept, one file per content hash."""
+    return _work_ledger_root() / _GUIDANCE_DIR
 
 
 def binding_path(worker_slot_key: str) -> Path:
@@ -189,7 +281,7 @@ def undelivered_path(worker_slot_key: str) -> Path:
         raise WorkLedgerError(
             f"invalid worker slot key: {worker_slot_key!r}", code=CODE_INVALID_VALUE
         )
-    resolved = resolved_within(undelivered_dir(), f"{_store_name(worker_slot_key)}.json")
+    resolved = _contained(undelivered_dir(), f"{_store_name(worker_slot_key)}.json")
     if resolved is None:
         raise WorkLedgerError(
             f"path traversal blocked for worker key: {worker_slot_key!r}",
@@ -429,46 +521,70 @@ def forget_undelivered_for_item(
 
 # Whole-file reads. A corrupt record reads as absent.
 
-#: The bytes of each item record and event log a NON-strict read last read, by path,
-#: with the stat they were read under. The Crew board re-reads every item and event
-#: log of a board on each poll, and most of that time is opening files that have not
-#: changed. Other records (header, bindings, undelivered) are one file each per read
-#: and are read from disk every time.
+#: What a NON-strict read last made of each item record and event log, by path, with
+#: the stat it was read under: an item record's bytes, an event log's parsed events.
+#: The Crew board re-reads every item and event log of a board on each poll, and most
+#: of that time is opening and parsing files that have not changed. Other records
+#: (header, bindings, undelivered) are one file each per read and are read from disk
+#: every time.
 #:
 #: An equal ``(st_ino, st_mtime_ns, st_size)`` means equal bytes because every writer
 #: here replaces a file whole through ``atomic_write`` (a rename): on POSIX the new
 #: file has a new inode, and on Windows ``os.replace`` gives the target the new
 #: file's id, which ``os.stat`` reports as ``st_ino``. Where the filesystem reports
-#: no file id (``st_ino == 0``: FAT, some network shares) nothing is kept. A hit only
-#: skips the open and read: the bytes are parsed again, so callers never share an
-#: object. Strict reads are the writers' own and never use this.
+#: no file id (``st_ino == 0``: FAT, some network shares) nothing is kept. Kept bytes
+#: are parsed again by each read, and kept events are copied out
+#: (:func:`_read_events_unlocked`), so callers never share an object. Strict reads
+#: are the writers' own and never use this.
 #:
 #: shortcut: a hand edit made in place, inside one mtime tick, keeping the same size,
 #: is served stale until the file next changes; no writer here edits in place.
-_READ_MEMO: OrderedDict[str, tuple[tuple[int, int, int], bytes]] = OrderedDict()
-_READ_MEMO_MAX = 4096
+_READ_MEMO: OrderedDict[str, tuple[tuple[int, int, int], Callable[[bytes], Any], Any]] = (
+    OrderedDict()
+)
+#: Sized like :data:`_LISTING_MEMO_ITEMS`, so an unchanged board the listing memo keeps
+#: has its event logs kept between polls too. The Crew board reads every log in listing
+#: order, and an LRU walked in order past its size never hits. A listing that misses the
+#: listing memo also keeps each item record here, so a board over half this size can
+#: re-read its logs once before polls settle.
+_READ_MEMO_MAX = 10_000
 _READ_MEMO_LOCK = threading.Lock()
+
+_Parsed = TypeVar("_Parsed")
+
+
+def _memo_read(
+    path: Path, st: Any, read: Callable[[Path], bytes], parse: Callable[[bytes], _Parsed]
+) -> _Parsed:
+    """``parse(read(path))`` through :data:`_READ_MEMO`, kept while *st* holds.
+
+    An entry is kept with the *parse* that made it, and only a read with that same
+    *parse* is served from it.
+    """
+    if not st.st_ino:
+        return parse(read(path))
+    key, stamp = str(path), (st.st_ino, st.st_mtime_ns, st.st_size)
+    with _READ_MEMO_LOCK:
+        hit = _READ_MEMO.get(key)
+        if hit is not None and hit[0] == stamp and hit[1] is parse:
+            _READ_MEMO.move_to_end(key)
+            kept: _Parsed = hit[2]
+            return kept
+    data = read(path)
+    value = parse(data)
+    # A file replaced between the stat and the read is not kept under the old stamp.
+    if len(data) == st.st_size:
+        with _READ_MEMO_LOCK:
+            _READ_MEMO[key] = (stamp, parse, value)
+            _READ_MEMO.move_to_end(key)
+            while len(_READ_MEMO) > _READ_MEMO_MAX:
+                _READ_MEMO.popitem(last=False)
+    return value
 
 
 def _memo_read_bytes(path: Path, st: Any, read: Callable[[Path], bytes]) -> bytes:
     """*path*'s bytes through :data:`_READ_MEMO`, reading with *read* on a miss."""
-    if not st.st_ino:
-        return read(path)
-    key, stamp = str(path), (st.st_ino, st.st_mtime_ns, st.st_size)
-    with _READ_MEMO_LOCK:
-        hit = _READ_MEMO.get(key)
-        if hit is not None and hit[0] == stamp:
-            _READ_MEMO.move_to_end(key)
-            return hit[1]
-    data = read(path)
-    # A file replaced between the stat and the read is not kept under the old stamp.
-    if len(data) == st.st_size:
-        with _READ_MEMO_LOCK:
-            _READ_MEMO[key] = (stamp, data)
-            _READ_MEMO.move_to_end(key)
-            while len(_READ_MEMO) > _READ_MEMO_MAX:
-                _READ_MEMO.popitem(last=False)
-    return data
+    return _memo_read(path, st, read, bytes)
 
 
 def _read_json_record(path: Path, *, strict: bool = False, memo: bool = False) -> Any | None:
@@ -628,7 +744,7 @@ _LISTINGS_LOCK = threading.Lock()
 
 
 def list_work_items(slot_key: str) -> list[WorkItem]:
-    """Every readable item, oldest first.
+    """Every readable item, oldest first by the instant of ``created_at``.
 
     DERIVED by listing the items directory rather than read from an index, so there
     is no third writer over a file both parties care about, and therefore no index
@@ -687,7 +803,7 @@ def _walk_items(directory: Path) -> list[WorkItem]:
         # The glob is a prefix match; only a full ``it_<8 hex>`` stem is an item.
         # A stray ``it_bad.json`` is corruption in the directory, and corruption
         # reads as absent here too rather than crashing every listing.
-        if not _ITEM_ID_RE.match(stem):
+        if not _ITEM_ID_RE.fullmatch(stem):
             continue
         path = os.path.join(key, name)
         try:
@@ -718,7 +834,8 @@ def _walk_items(directory: Path) -> list[WorkItem]:
             sum(len(kept) for kept in _LISTING_MEMO.values()) > _LISTING_MEMO_ITEMS
         ):
             _LISTING_MEMO.popitem(last=False)
-    items.sort(key=lambda it: (it.created_at, it.item_id))
+    stamp_floor = datetime.min.replace(tzinfo=timezone.utc)
+    items.sort(key=lambda it: (parse_stamp(it.created_at) or stamp_floor, it.item_id))
     return items
 
 
@@ -737,6 +854,8 @@ def _copy_item(item: WorkItem, directory: Path) -> WorkItem:
     copied.acceptance = acceptance
     copied.artifacts = dict(item.artifacts)
     copied.retired_bindings = [dict(b) for b in item.retired_bindings]
+    copied.discussion = _json_copy(item.discussion)
+    copied.deliverables = [dict(row) for row in item.deliverables]
     return copied
 
 
@@ -785,7 +904,9 @@ def event_id(ts: str, item_id: str, kind: str, text: str, *, status: str | None 
     return work_event_id(ts, item_id, kind, text, status=status)
 
 
-def _read_events_unlocked(path: Path, *, strict: bool = False) -> list[WorkEvent]:
+def _read_events_unlocked(
+    path: Path, *, strict: bool = False, limit: int | None = None
+) -> list[WorkEvent]:
     """Every parseable line, oldest first, duplicate ids collapsed FIRST-seen-wins.
 
     A malformed line is skipped rather than failing the read: the log is append-only
@@ -793,30 +914,44 @@ def _read_events_unlocked(path: Path, *, strict: bool = False) -> list[WorkEvent
     an I/O error other than ``FileNotFoundError``; the WRITER reads that way, because
     it rewrites the whole log from what it read and a transient error read as
     "empty" would replace the entire history with one line.
+
+    Returns copies of the newest *limit* events, or of all of them when *limit* is
+    ``None`` or negative. A non-strict read parses an unchanged log once
+    (:data:`_READ_MEMO`); a strict read parses the file it reads.
     """
     try:
         st = path.stat()
         if st.st_size > MAX_RECORD_BYTES:
             logger.warning("work ledger event log over the size ceiling: %s", path.name)
             return []
-        # Split on "\n" only: an event is one JSON line written with
-        # ``ensure_ascii=False``, so U+2028, U+2029 and U+0085 sit raw inside its
-        # text, and ``str.splitlines`` would cut the line there, drop both halves
-        # as unparseable and let the next append rewrite the log without it.
         if strict:
-            lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+            events = _parse_event_text(path.read_text(encoding="utf-8", errors="replace"))
         else:
-            data = _memo_read_bytes(path, st, Path.read_bytes)
-            lines = data.decode("utf-8", errors="replace").split("\n")
+            events = _memo_read(path, st, Path.read_bytes, _parse_event_bytes)
     except FileNotFoundError:
         return []
     except OSError:
         if strict:
             raise
         return []
+    if limit is not None and limit >= 0:
+        events = events[-limit:] if limit else ()
+    # Every field is a string or ``None``, so a shallow copy shares nothing mutable.
+    return [copy.copy(event) for event in events]
+
+
+def _parse_event_bytes(data: bytes) -> tuple[WorkEvent, ...]:
+    return _parse_event_text(data.decode("utf-8", errors="replace"))
+
+
+def _parse_event_text(text: str) -> tuple[WorkEvent, ...]:
     seen: set[str] = set()
     out: list[WorkEvent] = []
-    for line in lines:
+    # Split on "\n" only: an event is one JSON line written with
+    # ``ensure_ascii=False``, so U+2028, U+2029 and U+0085 sit raw inside its
+    # text, and ``str.splitlines`` would cut the line there, drop both halves
+    # as unparseable and let the next append rewrite the log without it.
+    for line in text.split("\n"):
         stripped = line.strip()
         if not stripped:
             continue
@@ -836,15 +971,12 @@ def _read_events_unlocked(path: Path, *, strict: bool = False) -> list[WorkEvent
         if event.id:
             seen.add(event.id)
         out.append(event)
-    return out
+    return tuple(out)
 
 
 def read_events(slot_key: str, item_id: str, *, limit: int | None = None) -> list[WorkEvent]:
     """One item's events, oldest first, deduplicated. ``limit`` keeps the NEWEST."""
-    events = _read_events_unlocked(item_events_path(slot_key, item_id))
-    if limit is not None and limit >= 0:
-        return events[-limit:] if limit else []
-    return events
+    return _read_events_unlocked(item_events_path(slot_key, item_id), limit=limit)
 
 
 def _coalesce_progress(events: list[WorkEvent], incoming: WorkEvent) -> list[WorkEvent]:
@@ -875,8 +1007,13 @@ def _append_event_locked(
     *,
     status: str | None = None,
     id_salt: str = "",
+    fixed_id: str | None = None,
 ) -> WorkEvent:
     """Append one event to *item_id*'s log. THE CALLER MUST HOLD THE ITEM LOCK.
+
+    *fixed_id*, when given, is the event's id instead of the content address: an
+    ingested peer report keeps the peer's own event id. A log that already holds
+    that id is left as it is, so filing the same peer event twice is a no-op.
 
     Stamps ``ts`` here, under the lock and immediately before the write, so file
     order and timestamp order agree. A caller that built its entry first and then
@@ -897,7 +1034,7 @@ def _append_event_locked(
     incoming = WorkEvent(
         # *id_salt* tells apart two events the same second with the same text: an
         # ingested remote report passes the peer's own event identity.
-        id=event_id(ts, item_id, kind, trimmed + id_salt, status=status),
+        id=fixed_id or event_id(ts, item_id, kind, trimmed + id_salt, status=status),
         ts=ts,
         item_id=item_id,
         kind=kind,
@@ -905,7 +1042,12 @@ def _append_event_locked(
         text=trimmed,
     )
     path = item_events_path(slot_key, item_id)
-    events = _coalesce_progress(_read_events_unlocked(path, strict=True), incoming)
+    held = _read_events_unlocked(path, strict=True)
+    if fixed_id:
+        already = next((event for event in held if event.id == fixed_id), None)
+        if already is not None:
+            return already
+    events = _coalesce_progress(held, incoming)
     events.append(incoming)
     if len(events) > MAX_EVENTS_PER_ITEM:
         events = events[-MAX_EVENTS_PER_ITEM:]
@@ -963,6 +1105,7 @@ def _commit_item_locked(
     *,
     status: str | None = None,
     id_salt: str = "",
+    fixed_id: str | None = None,
 ) -> WorkEvent:
     """Persist one item change AND the event that explains it. HOLD THE ITEM LOCK.
 
@@ -979,7 +1122,9 @@ def _commit_item_locked(
     _require_record_fits(payload)
     events_path = item_events_path(slot_key, item.item_id)
     log_before = _read_text_or_none(events_path)
-    event = _append_event_locked(slot_key, item.item_id, kind, text, status=status, id_salt=id_salt)
+    event = _append_event_locked(
+        slot_key, item.item_id, kind, text, status=status, id_salt=id_salt, fixed_id=fixed_id
+    )
     try:
         _write_record(item_path(slot_key, item.item_id), payload)
     except BaseException:

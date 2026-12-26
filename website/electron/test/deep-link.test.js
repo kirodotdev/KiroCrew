@@ -3,10 +3,12 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
+  DESKTOP_AGENT_SETUP_ROUTE,
   SCHEME,
   deepLinkFromArgv,
   isAppName,
   isCrewName,
+  isMemberName,
   isSshHost,
   resolveDeepLink,
 } = require("../deep-link");
@@ -266,7 +268,7 @@ describe("resolveDeepLink: a session on a remote crew", () => {
     }
   });
 
-  it("caps the key at the hint store's 128 characters and keeps the leading-character rule", () => {
+  it("caps the key at 128 characters and keeps the leading-character rule", () => {
     assert.equal(resolveDeepLink(`kirocrew://chat?crew=c&sid=${"a".repeat(128)}`).ok, true);
     for (const sid of ["a".repeat(129), "..", ".", "-x", "a%20b"]) {
       assert.deepEqual(resolveDeepLink(`kirocrew://chat?crew=c&sid=${sid}`), { ok: false, reason: "invalid sid" }, sid);
@@ -285,15 +287,131 @@ describe("resolveDeepLink: a session on a remote crew", () => {
     }
   });
 
-  it("the crew key rule is the slot-key rule capped at the hint store's limit", () => {
+  it("the crew key rule is the slot-key rule capped within the hint store's limit", () => {
     const source = fs.readFileSync(path.join(__dirname, "..", "deep-link.js"), "utf8");
     const pane = fs.readFileSync(path.join(__dirname, "..", "..", "src", "lib", "paneLastSlot.ts"), "utf8");
     assert.match(source, /const SLOT_KEY_RE = \/\^\[A-Za-z0-9\]\[A-Za-z0-9\._:-\]\{0,199\}\$\/;/);
-    assert.match(pane, /\/\^\[A-Za-z0-9\._:-\]\{1,128\}\$\//);
+    // The hint store holds every key a crew link can carry (128 <= 259).
+    assert.match(pane, /\/\^\[A-Za-z0-9\._:-\]\{1,259\}\$\//);
     assert.match(source, /const CREW_SLOT_KEY_RE = \/\^\[A-Za-z0-9\]\[A-Za-z0-9\._:-\]\{0,127\}\$\/;/);
     // The pane's check on the posted key must accept exactly what the resolver let through.
     const crewLink = fs.readFileSync(path.join(__dirname, "..", "..", "src", "lib", "crewDeepLink.ts"), "utf8");
     assert.match(crewLink, /\/\^\[A-Za-z0-9\]\[A-Za-z0-9\._:-\]\{0,127\}\$\/\.test\(v\)/);
+  });
+});
+
+describe("resolveDeepLink: the Bots page", () => {
+  it("members routes to the Bots page and carries no session", () => {
+    assert.deepEqual(resolveDeepLink("kirocrew://members"), { ok: true, route: "/members", slotKey: "" });
+    assert.deepEqual(resolveDeepLink("KIROCREW://MEMBERS"), { ok: true, route: "/members", slotKey: "" });
+  });
+
+  it("members?member= routes to that Bot by its roster name", () => {
+    assert.deepEqual(resolveDeepLink("kirocrew://members?member=code-reviewer"), {
+      ok: true,
+      route: "/members?member=code-reviewer",
+      slotKey: "",
+    });
+  });
+
+  it("re-encodes the name rather than copying the input", () => {
+    for (const [raw, name] of [
+      ["kirocrew://members?member=Code%20Reviewer", "Code Reviewer"],
+      ["kirocrew://members?member=C%2B%2B", "C++"],
+      ["kirocrew://members?member=%F0%9F%98%80%20bot", "\u{1F600} bot"],
+      ["kirocrew://members?member=P%C3%A9bble", "P\u00e9bble"],
+    ]) {
+      const r = resolveDeepLink(raw);
+      assert.deepEqual(r, { ok: true, route: `/members?member=${encodeURIComponent(name)}`, slotKey: "" }, raw);
+      assert.equal(new URL(r.route, "http://x.invalid").searchParams.get("member"), name, raw);
+    }
+  });
+
+  it("refuses anything but one member parameter on the bare page", () => {
+    for (const [raw, reason] of [
+      ["kirocrew://members?member=", "invalid member name"],
+      ["kirocrew://members?member=a%E2%80%AEb", "invalid member name"],
+      ["kirocrew://members?member=a%0Ab", "invalid member name"],
+      ["kirocrew://members?member=a%E2%80%8Db", "invalid member name"],
+      ["kirocrew://members?member=a&member=b", "repeated query parameter"],
+      ["kirocrew://members?create=1", "unknown query parameter"],
+      ["kirocrew://members?member=a&create=1", "unknown query parameter"],
+      ["kirocrew://members?team=core", "unknown query parameter"],
+      ["kirocrew://members?member=a&sid=k", "unknown query parameter"],
+      ["kirocrew://members/fixer", "unknown route"],
+      ["kirocrew://members/detail?member=a", "unknown route"],
+      ["kirocrew://members?member=a#profile", "fragment not allowed"],
+    ]) {
+      assert.deepEqual(resolveDeepLink(raw), { ok: false, reason }, raw);
+    }
+  });
+
+  it("caps the name at the gateway's 500 code points and the whole link at 8192 characters", () => {
+    const emoji = "\u{1F600}".repeat(500);
+    assert.equal(resolveDeepLink(`kirocrew://members?member=${"a".repeat(500)}`).ok, true);
+    assert.equal(resolveDeepLink(`kirocrew://members?member=${encodeURIComponent(emoji)}`).ok, true);
+    assert.deepEqual(resolveDeepLink(`kirocrew://members?member=${"a".repeat(501)}`), {
+      ok: false,
+      reason: "invalid member name",
+    });
+    assert.deepEqual(resolveDeepLink(`kirocrew://members?member=${"a".repeat(8192)}`), {
+      ok: false,
+      reason: "link too long",
+    });
+    const head = "kirocrew://members?member=";
+    const atCap = head + "%F0%9F%98%80".repeat(Math.floor((8192 - head.length) / 12));
+    assert.ok(atCap.length <= 8192 && atCap.length > 8192 - 12);
+    assert.equal(resolveDeepLink(atCap + "a".repeat(8192 - atCap.length)).reason, "invalid member name");
+    assert.equal(resolveDeepLink(atCap + "a".repeat(8193 - atCap.length)).reason, "link too long");
+  });
+
+  it("decodes + to a space, so a name holding + must be percent-encoded", () => {
+    assert.equal(resolveDeepLink("kirocrew://members?member=a+b").route, "/members?member=a%20b");
+    assert.equal(resolveDeepLink("kirocrew://members?member=C%2B%2B").route, "/members?member=C%2B%2B");
+  });
+
+  it("never returns a route outside the Bots page or with a key the page does not take", () => {
+    const probes = [
+      "kirocrew://members?member=fixer",
+      "kirocrew://members?member=%2F..%2Fsettings",
+      "kirocrew://members?member=x%26create%3D1",
+      "kirocrew://members?member=javascript:alert(1)",
+      "kirocrew://members/../chat?member=x",
+      "kirocrew://members?member=x%0D%0Ainjected",
+    ];
+    let resolved = 0;
+    for (const raw of probes) {
+      const r = resolveDeepLink(raw);
+      if (!r.ok) continue;
+      resolved += 1;
+      const url = new URL(r.route, "http://x.invalid");
+      assert.equal(url.pathname, "/members", raw);
+      assert.deepEqual([...url.searchParams.keys()], ["member"], raw);
+      assert.match(r.route, /^\/members\?member=[A-Za-z0-9_.~!*'()%-]+$/, raw);
+    }
+    assert.ok(resolved >= 3, `only ${resolved} probes resolved`);
+  });
+});
+
+describe("isMemberName admits every name the gateway can hold", () => {
+  // test/test_cli_open.py runs the same names through is_readable_member_name.
+  const samples = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", "member-name-samples.json"), "utf8"));
+
+  it("accepts every readable sample", () => {
+    assert.ok(samples.readable.length > 0);
+    for (const name of samples.readable) assert.equal(isMemberName(name), true, JSON.stringify(name));
+  });
+
+  it("refuses every refused sample", () => {
+    assert.ok(samples.refused.length > 0);
+    for (const name of samples.refused) assert.equal(isMemberName(name), false, JSON.stringify(name));
+  });
+
+  it("counts code points, not UTF-16 units, and refuses non-strings", () => {
+    for (const value of [undefined, null, 7, ["a"], { name: "a" }]) assert.equal(isMemberName(value), false);
+    assert.equal(isMemberName("\u{1F600}".repeat(500)), true);
+    assert.equal(isMemberName("\u{1F600}".repeat(501)), false);
+    assert.equal(isMemberName("\ud83d"), false);
   });
 });
 
@@ -393,6 +511,127 @@ describe("resolveDeepLink refuses everything else", () => {
       else assert.equal(r.reason, "unknown route", raw);
     }
   });
+});
+
+describe("resolveDeepLink: the desktop agent's link", () => {
+  it("ask shows the panel, with the agent's setup page as the route it opens when not offered", () => {
+    assert.equal(DESKTOP_AGENT_SETUP_ROUTE, "/settings/computer-use");
+    // The scheme and host, as for every shape, in any ASCII case.
+    for (const raw of ["kirocrew://ask", "KIROCREW://ASK", "kIROcREW://aSk"]) {
+      assert.deepEqual(
+        resolveDeepLink(raw),
+        { ok: true, route: "/settings/computer-use", slotKey: "", desktopAgent: "ask" },
+        raw,
+      );
+    }
+  });
+
+  it("ask/quit is the Ask app's Quit, which opens no route", () => {
+    // The scheme and host in any ASCII case, the path exactly.
+    for (const raw of ["kirocrew://ask/quit", "KIROCREW://ASK/quit", "kIROcREW://aSk/quit"]) {
+      assert.deepEqual(resolveDeepLink(raw), { ok: true, route: "", slotKey: "", desktopAgent: "ask-quit" }, raw);
+    }
+  });
+
+  it("ask/close is no link: the Ask app's one other link is its Quit's", () => {
+    for (const raw of ["kirocrew://ask/close", "KIROCREW://ASK/close"]) {
+      assert.deepEqual(resolveDeepLink(raw), { ok: false, reason: "unknown route" }, raw);
+    }
+  });
+
+  // Each one a spelling that WHATWG URL parsing turns into the link or into
+  // another path under it (dot segments resolved, tabs, newlines and edge
+  // spaces or controls dropped, an empty user, password or port taken), or a
+  // near miss: only the exact strings are the Ask app's.
+  it("refuses every spelling that is not exactly one of the links", () => {
+    for (const raw of [
+      "kirocrew://ask/./quit",
+      "kirocrew://ask/x/../quit",
+      "kirocrew://ask/%2e/quit",
+      "kirocrew://ask/quit/..",
+      "kirocrew://ask/quit/.",
+      "kirocrew://ask/qu\tit",
+      "kirocrew://ask/quit\n",
+      " kirocrew://ask/quit",
+      "kirocrew://ask/quit\u0000",
+      "kirocrew://ask:/quit",
+      "kirocrew://@ask/quit",
+      "kirocrew://ask/QUIT",
+      "\u212Airocrew://ask/quit",
+      "kirocrew://ask/./close",
+      "kirocrew://ask/x/../close",
+      "kirocrew://ask/%2e/close",
+      "kirocrew://ask/%2E/close",
+      "kirocrew://ask/..",
+      "kirocrew://ask/.",
+      "kirocrew://ask/close/..",
+      "kirocrew://as\tk/clo\nse",
+      "kirocrew://ask\t",
+      "kirocrew://ask\r\n",
+      " kirocrew://ask ",
+      "kirocrew://ask ",
+      "\u0001kirocrew://ask",
+      "kirocrew://ask/close\u0000",
+      "kirocrew://ask/close\u001f",
+      "kirocrew://ask:",
+      "kirocrew://ask:/close",
+      "kirocrew://@ask",
+      "kirocrew://:@ask",
+      "kirocrew://@ask/close",
+      "kirocrew://ask/",
+      "kirocrew://ask/CLOSE",
+      "\u212Airocrew://ask",
+    ]) {
+      const resolved = resolveDeepLink(raw);
+      assert.equal(resolved.ok, false, JSON.stringify(raw));
+      assert.equal("desktopAgent" in resolved, false, JSON.stringify(raw));
+    }
+  });
+
+  it("no other link names the desktop agent", () => {
+    for (const raw of ["kirocrew://", "kirocrew://chat?sid=k", "kirocrew://members", "kirocrew://apps/detail/mochi"]) {
+      assert.equal("desktopAgent" in resolveDeepLink(raw), false, raw);
+    }
+  });
+
+  const refused = [
+    // Each carries nothing: no query, not even an empty one, and no fragment.
+    ["kirocrew://ask?", "unknown query parameter"],
+    ["kirocrew://ask?sid=k", "unknown query parameter"],
+    ["kirocrew://ask/close?", "unknown query parameter"],
+    ["kirocrew://ask/close?now=1", "unknown query parameter"],
+    ["kirocrew://ask#", "fragment not allowed"],
+    ["kirocrew://ask#panel", "fragment not allowed"],
+    ["kirocrew://ask/close#", "fragment not allowed"],
+    ["kirocrew://ask/quit?", "unknown query parameter"],
+    ["kirocrew://ask/quit?now=1", "unknown query parameter"],
+    ["kirocrew://ask/quit#", "fragment not allowed"],
+    // One path only, spelled exactly.
+    ["kirocrew://ask/more", "unknown route"],
+    ["kirocrew://ask/close/", "unknown route"],
+    ["kirocrew://ask//close", "unknown route"],
+    ["kirocrew://ask/close/more", "unknown route"],
+    ["kirocrew://ask/Close", "unknown route"],
+    ["kirocrew://ask/%63lose", "unknown route"],
+    ["kirocrew://ask/close%2F", "unknown route"],
+    ["kirocrew://ask/quit/", "unknown route"],
+    ["kirocrew://ask//quit", "unknown route"],
+    ["kirocrew://ask/quit/more", "unknown route"],
+    ["kirocrew://ask/Quit", "unknown route"],
+    ["kirocrew://ask/%71uit", "unknown route"],
+    ["kirocrew://ask/quit%2F", "unknown route"],
+    ["kirocrew://ask:5476/quit", "credentials or port in URL"],
+    ["kirocrew://ask/open", "unknown route"],
+    ["kirocrew:ask", "unknown route"],
+    ["kirocrew:///ask", "unknown route"],
+    ["kirocrew://user:pw@ask", "credentials or port in URL"],
+    ["kirocrew://ask:5476/close", "credentials or port in URL"],
+  ];
+  for (const [raw, reason] of refused) {
+    it(`${raw} -> ${reason}`, () => {
+      assert.deepEqual(resolveDeepLink(raw), { ok: false, reason });
+    });
+  }
 });
 
 describe("deepLinkFromArgv", () => {

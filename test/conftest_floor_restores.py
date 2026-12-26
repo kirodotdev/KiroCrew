@@ -1,6 +1,7 @@
 """What a test leaves running or rebound, retired or put back: background
 workers and loop leftovers joined before the pins lift, telemetry exporters, the
-logging globals, the hooks dispatcher, and Windows proactor finalizers.
+logging globals, the hooks dispatcher, the adoption pin table's caches, a truststore
+injection into ``ssl``, and Windows proactor finalizers.
 
 Part of the rootdir ``conftest.py``'s host-mutation floor. That file loads this module by
 path and binds the names it needs, so pytest registers every fixture and hook here as
@@ -15,14 +16,18 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextlib
+import functools
 import gc
 import logging
+import operator
 import sys
 import threading
 import time
 import warnings
+from collections import deque
 
 import pytest
+from conftest_floor_guards import floor_guard
 
 
 def _join_install_receipt_workers() -> None:
@@ -64,6 +69,46 @@ def _live_telemetry_consent_workers() -> list:
     ]
 
 
+def _join_node_compile_prewarm(join_secs: float) -> "BaseException | None":
+    """Join the engine's compile-cache prewarm before this test's pins lift.
+
+    ``acp.node_compile_cache.ensure_engine_bundle_cache`` runs on every spawn of
+    Crew's own engine and hands the prewarm to a daemon thread, which creates the
+    cache directory under the data home and runs the engine once. A test that
+    reaches that spawn path with a stubbed bundle starts the thread and returns; left
+    alone, its ``mkdir`` lands after the test, under the next test's home. Joined here
+    for the reason on :func:`_join_telemetry_consent_worker`, and the per-build
+    "already started" set is emptied so one test's build does not silence the next
+    test's prewarm. The tag prune's thread carries the same name and is joined too;
+    its "one prune at a time" flag and the "linked cache logged once" flag go back
+    to False, so a prune or a log line one test reached does not silence the next
+    test's. The module is looked up, never imported, so a run that does not
+    spawn the engine pays nothing. Each thread gets *join_secs* (the conftest passes
+    its own ``_EXECUTOR_JOIN_SECS``, which tests patch there); one still alive after
+    that is RETURNED as the failure to raise after the yield.
+    """
+    mod = sys.modules.get("kiro_crew.acp.node_compile_cache")
+    if mod is None:
+        return None
+    workers = [
+        t for t in threading.enumerate() if t.name == mod.PREWARM_THREAD_NAME and t.is_alive()
+    ]
+    for worker in workers:
+        worker.join(join_secs)
+    with mod._prewarm_lock:
+        mod._prewarm_started.clear()
+        mod._prune_running = False
+        mod._linked_cache_logged = False
+    still_alive = [t.name for t in workers if t.is_alive()]
+    if not still_alive:
+        return None
+    return AssertionError(
+        f"a node compile cache prewarm {still_alive} is still running "
+        f"{join_secs:.0f}s after this test ended; its cache directory would "
+        "land under the next test's KIROCREW_HOME. See _join_node_compile_prewarm."
+    )
+
+
 def _resume_crew_log_eager_fold() -> None:
     """Lift the eager-fold fence for the test about to run.
 
@@ -100,12 +145,26 @@ def _retire_crew_log_eager_fold() -> "BaseException | None":
     it, which is worse than the leak it reports. The caller raises it after the ``yield``
     instead, beside :func:`_refuse_a_resolved_real_default_home`, which is the established
     place for "this test left damage".
+
+    The background primes are waited out FIRST, on their own module: a prime imports the
+    eager module as its first step, on its own thread (``slot_prime._run``), so while a
+    worker's first prime runs, that module is absent or half imported here and the drain
+    inside ``retire_for_tests`` is unreachable.
     """
+    primes = sys.modules.get("kiro_crew.crew_log.slot_prime")
+    reset_primes = getattr(primes, "reset_for_tests", None)
+    if reset_primes is not None:
+        reset_primes()
     mod = sys.modules.get("kiro_crew.crew_log.eager")
     retire = getattr(mod, "retire_for_tests", None)
     if retire is None:
         return None
-    return retire()
+    failure = retire()
+    # The stall bookkeeping is module-level state of the worker's last batch: a test that
+    # stopped it inside a batch must not hand the next test a stale timestamp.
+    mod._batch_since = None
+    mod._stall_reported = None
+    return failure
 
 
 def _cancel_session_tree_checkpoints() -> None:
@@ -127,6 +186,27 @@ def _cancel_session_tree_checkpoints() -> None:
     if reset is not None:
         with contextlib.suppress(Exception):
             reset()
+
+
+def _forget_crew_log_slot_index() -> None:
+    """Drop the crew-log slot index once this test's ``tmp_path`` is gone.
+
+    The index reuses a header it proved for a unit name under a root it knows by
+    (path, device, inode) (``store_units._PROVED_ROWS``). A passing test's ``tmp_path``
+    is removed at its teardown, and pytest cuts the directory name to 30 characters, so
+    the next case of a parametrized test gets the same numbered path, and ext4 hands the
+    freed inodes back. A unit of the same id in the next test's home would then be filed
+    under the slot the earlier test's header named. Clearing ``_slot_index`` alone would
+    do, since the other caches are checked against it by identity; all of them are
+    cleared so none depends on that.
+    """
+    store_units = sys.modules.get("kiro_crew.crew_log.store_units")
+    if store_units is None:
+        return
+    store_units._slot_index = None
+    store_units._SLOT_INDEX_TRUST[0] = None
+    store_units._PROVED_ROWS[0] = None
+    store_units._SLOT_INDEX_LISTED[0] = None
 
 
 #: How long the executor join waits before giving up on a wedged job. Long enough for
@@ -248,7 +328,7 @@ def _stop_leaked_exporter(thread) -> None:
         )
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _no_leaked_telemetry_exporter():
     """Fail the test that leaves an OTel exporter thread alive, then clean up.
 
@@ -310,7 +390,7 @@ def _live_embed_evictors() -> set:
     return {t for t in threading.enumerate() if t.name == _EMBED_EVICTOR_THREAD and t.is_alive()}
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _no_leaked_embed_evictor():
     """Fail the test that leaves an embedding model's idle evictor running, then stop it.
 
@@ -348,10 +428,56 @@ def _no_leaked_embed_evictor():
     )
 
 
+# ── a truststore injection into ssl is lifted before every test ───────
+
+
+def _lift_truststore_injection() -> None:
+    """Put the standard library's ``ssl.SSLContext`` back when ``truststore`` replaced it.
+
+    Importing ``kiro_crew.cli``, ``kiro_crew.__main__`` or ``kiro_crew.mcp_gateway.gatewayd``
+    runs the TLS prelude (``_ssl_compat._ensure_ssl_certs``), and on macOS and Windows that calls
+    ``truststore.inject_into_ssl()``: ``ssl.SSLContext`` and ``urllib3.util.ssl_.SSLContext``
+    name truststore's subclass from then on. Production runs the prelude at each entry point
+    before it imports anything that binds the class. A pytest worker runs it whenever
+    collection or a test first imports one of those modules, and a module imported before
+    that keeps the class it bound: ``botocore.httpsession`` binds ``SSLContext`` at import.
+    Every context that module then builds is a standard-library instance whose ``options``
+    setter calls ``super(SSLContext, SSLContext).options.__set__`` with ``SSLContext``
+    looked up in ``ssl``'s globals. That name is truststore's subclass, whose parent is the
+    very class that setter belongs to, so the setter calls itself until ``RecursionError``.
+    macOS shard 3 hit exactly that: ``test_bedrock_kb_credential_stall.py`` imports
+    ``boto3`` (through ``bedrock_kb``) before ``test_cli_agent_validate.py`` imports the
+    CLI, so every botocore client ``test_decisions_impl_sagemaker.py`` built failed, on
+    both workers. A TLS server built in process after the injection fails another way:
+    truststore verifies the peer inside ``wrap_socket``, which a listening socket has not
+    got.
+
+    The target is the standard library's class, not what the test inherited, because the
+    injection usually happens during collection and every test then inherits it. It runs
+    from ``pytest_runtest_setup``, before any of the item's fixtures, so a module- or
+    session-scoped fixture is built on the same class as the test. Where nothing imported
+    ``truststore`` (Linux) it is one dictionary lookup.
+
+    Restored rather than blamed, for the reason the CWD restore gives: the injection is
+    the intended side effect of importing an entry point, and production makes it once and
+    never undoes it. truststore's own ``extract_from_ssl()`` undoes exactly what
+    ``inject_into_ssl()`` set. ``_ssl_compat``'s record that it injected is left as it
+    is, so a later import or ``_ensure_ssl_certs()`` call does not inject again; a test of
+    the injection itself pins that record and a fake ``truststore``.
+    """
+    truststore = sys.modules.get("truststore")
+    injected = getattr(truststore, "SSLContext", None)
+    if injected is None:
+        return
+    bindings = (sys.modules.get("ssl"), sys.modules.get("urllib3.util.ssl_"))
+    if any(getattr(module, "SSLContext", None) is injected for module in bindings):
+        truststore.extract_from_ssl()
+
+
 # ── the logging record factory goes back after every test ─────────────
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _restore_log_record_factory():
     """Put ``logging``'s record factory back, so one test cannot rewrite every later record.
 
@@ -413,7 +539,7 @@ def _restore_log_record_factory():
 # ── the CLI log queue listener goes back after every test ────────────
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _restore_log_queue_listener():
     """Stop the ``QueueListener`` a test leaves running, so no later test inherits it.
 
@@ -453,12 +579,12 @@ def _restore_log_queue_listener():
     starts it once per process and never undoes it. The damage is to OTHER tests, so
     stopping it propagating is the whole job.
 
-    HANDLERS stay untouched, the boundary ``_restore_logger_levels`` below draws and for
-    its reasons. The ``_CliLogQueueHandler`` left on the ``kiro_crew`` logger therefore
-    outlives the listener it fed, holding an unattended queue; it is the same handler
-    accumulation that fixture already records as a separate defect, and
-    ``test_cli_logging.py``'s ``_pristine_logging`` is what absorbs it today by clearing
-    both handler lists at setup.
+    HANDLERS stay untouched here, the boundary ``_restore_logger_levels`` below draws and
+    for its reasons. The ``_CliLogQueueHandler`` left on the ``kiro_crew`` logger therefore
+    outlives the listener it fed, holding an unattended queue but no file, and
+    ``test_cli_logging.py``'s ``_pristine_logging`` is what absorbs it by clearing both
+    handler lists at setup. The file handler a SHORT-LIVED command attaches directly is
+    what ``_restore_cli_log_file_handlers`` below takes off.
 
     The restore target is what the test INHERITED, so a higher-scoped fixture that starts
     a listener for a whole class or module is not torn out from under its second test --
@@ -483,10 +609,41 @@ def _restore_log_queue_listener():
     cli._LOG_QUEUE_LISTENER = before
 
 
+# ── the CLI's gateway.log append handlers come off after every test ────
+
+
+@floor_guard
+def _restore_cli_log_file_handlers():
+    """Close and detach every ``_AppendOnlyLogFileHandler`` a test attached.
+
+    ``_setup_cli_logging`` (a short-lived command) and ``mcp_entry._setup_logging`` attach
+    one, once per process in production. A test driving the real ``cli.main()`` leaves one
+    writing a ``gateway.log`` under its deleted ``tmp_path``, so every later ``kiro_crew``
+    record on the worker prints ``--- Logging error ---`` to stderr. Only that class and
+    only what the test added: no list is written back (pytest's per-phase root handler)
+    and no module global records it, so neither reason ``_restore_logger_levels`` gives
+    for leaving handlers alone applies. ``cli_log_files`` is read through ``sys.modules``
+    after the test, which may be the first on the worker to import it.
+    """
+    loggers = (logging.getLogger(), logging.getLogger("kiro_crew"))
+    inherited = [logger.handlers[:] for logger in loggers]
+    yield
+    cli_log_files = sys.modules.get("kiro_crew.cli_log_files")
+    if cli_log_files is None:
+        return
+    append_only = cli_log_files._AppendOnlyLogFileHandler
+    for logger, before in zip(loggers, inherited):
+        for handler in logger.handlers[:]:
+            if isinstance(handler, append_only) and handler not in before:
+                logger.removeHandler(handler)
+                with contextlib.suppress(Exception):
+                    handler.close()
+
+
 # ── the hooks system's process-wide dispatcher goes back after every test ──
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _restore_hooks_integration_globals():
     """Put ``hooks_integration._lifecycle_dispatcher`` / ``_route_registry`` back.
 
@@ -534,21 +691,118 @@ def _restore_hooks_integration_globals():
 # ── the relay client's published dashboard ingress goes back after every test ──
 
 
-@pytest.fixture(autouse=True)
-def _restore_relay_gateway_ingress():
-    """Put ``relay_client.provider._gateway_ingress`` back.
+#: Module globals production assigns once at boot and never clears: ``(module, attribute)``.
+#: Every entry starts life as ``None``.
+_BOOT_WIRED_GLOBALS: tuple[tuple[str, str], ...] = (
+    # ``install_relay_ingress`` (app build) and ``_start_aea_tunnel`` (through
+    # ``relay_client.provider.publish_gateway_ingress``) publish the app's relay ingress.
+    ("kiro_crew.dashboard.kiro_relay.ingress", "_published_ingress"),
+    # ``DashboardState.__init__`` installs these three. Each callable closes over the
+    # state (or its ``sessions``), so the last state a worker built -- usually a
+    # ``MagicMock``-backed one, with every call it recorded -- lived until the next
+    # test built another: up to ~300 MiB for the 2,000-slot scale tests.
+    ("kiro_crew.acp.chat_runtime_sharing", "_tree_placement_reader"),
+    # The FACADE, not ``subagent_parts.agent_policy``: ``_facade_compose`` rebinds the
+    # composed setter and reader onto ``kiro_crew.subagent``'s globals, so that is the
+    # dict ``set_parent_project_resolver`` writes. The part module's copy stays ``None``.
+    ("kiro_crew.subagent", "_parent_project_resolver"),
+    ("kiro_crew.decisions.impl_llm", "_runner_factory"),
+    # ``register_coordinator``: a ``SubagentManager`` publishes its dependency
+    # coordinator, whose stall monitor holds the manager and every mock it was built on.
+    ("kiro_crew.taskq.dependency", "_current"),
+)
 
-    ``_start_aea_tunnel`` publishes the dashboard app's relay ingress there, and a
-    gateway sets it once at boot, so every test that builds the real dashboard app
-    would otherwise hand the next test its app's ingress. Reached through
-    ``sys.modules`` for the same reason as the hooks floor above.
+
+@floor_guard
+def _restore_boot_wired_globals():
+    """Put back the module globals production wires once at boot (``_BOOT_WIRED_GLOBALS``).
+
+    A gateway sets each one once, so every test that builds the real dashboard app or a
+    ``DashboardState`` would otherwise hand the next test its ingress or its state. The
+    next test sees the wrong object, and the worker keeps the whole state alive. Reached
+    through ``sys.modules`` for the same reason as the hooks floor above. A module first
+    imported during the test is put back to ``None``, the value it started with.
     """
-    provider = sys.modules.get("kiro_crew.relay_client.provider")
-    before = getattr(provider, "_gateway_ingress", None) if provider is not None else None
+    before = {
+        entry: getattr(sys.modules[entry[0]], entry[1], None)
+        for entry in _BOOT_WIRED_GLOBALS
+        if entry[0] in sys.modules
+    }
     yield
-    provider = sys.modules.get("kiro_crew.relay_client.provider")
-    if provider is not None:
-        provider._gateway_ingress = before
+    for entry in _BOOT_WIRED_GLOBALS:
+        module = sys.modules.get(entry[0])
+        if module is not None:
+            setattr(module, entry[1], before.get(entry))
+
+
+# ── the adoption pin table's caches are re-filled after a test changes them ──
+
+
+#: The zero-argument ``lru_cache``s that hold what the former built-in adoption pin table
+#: says, as ``(module, function)``, in re-fill order: the second reads the first.
+_ADOPTION_PIN_CACHES: tuple[tuple[str, str], ...] = (
+    # The validated table, read from ``_PINS_PATH`` or the ``HARNESS_PINS_ENV`` file.
+    ("kiro_crew.apps.builtin_adoption_pins", "load_adoption_pins"),
+    # The agent-tool deny universe, which holds the tools a pin row froze.
+    ("kiro_crew.apps.app_agent_tools", "shipped_tools"),
+    # The host grants a pin row froze, the relay refusal among them; after the table.
+    ("kiro_crew.apps.builtin_host_grants", "_read_frozen_host_grants"),
+)
+
+
+def _adoption_pin_cache(entry: tuple[str, str]):
+    """The ``lru_cache`` *entry* names, or None when there is none to read.
+
+    None when its module is not imported, or when a stand-in that a wider-scoped patch
+    still holds is in its place.
+    """
+    cached = getattr(sys.modules.get(entry[0]), entry[1], None)
+    return cached if hasattr(cached, "cache_info") else None
+
+
+def _held_by(cached):
+    """What *cached* holds, read as a cache hit, or None when it holds nothing."""
+    return cached() if cached is not None and cached.cache_info().currsize else None
+
+
+@floor_guard
+def _clear_adoption_pin_caches():
+    """Re-fill each cache in ``_ADOPTION_PIN_CACHES`` that the test changed.
+
+    ``load_adoption_pins`` reads the table once per process, since the wheel file is
+    immutable. A test that repoints it (``install_pins``, a ``HARNESS_PINS_ENV`` table)
+    clears the cache on its way in, but its ``monkeypatch`` undo puts only the path back,
+    so the fixture table stays cached. A later test on the worker then reads that table
+    in place of the shipped one: a pinned app whose wheel copy is deleted loses the
+    declarations its row froze, and the sandbox drops the names they protect. Which test
+    reads it depends on the xdist schedule.
+
+    So a cache that holds another object after the test than before it is cleared and
+    filled again at once, from the shipped table the undo put back, and a failed re-fill
+    leaves it empty. Left empty, the next test would read the table itself, and a test
+    that patches ``Path.read_text`` for the whole process reads its own patch there. A
+    test that never touched a cache costs it two cache hits and no read. The change is
+    told by the object the cache holds, read as a hit: ``cache_clear()`` zeroes
+    ``cache_info()``, so after a clear and one fill its counters read as untouched.
+
+    A rootdir floor, so it tears down after the test's own ``monkeypatch`` is undone; a
+    ``test/conftest_resets*.py`` guard tears down while the fixture path still holds.
+    Its name puts it in the first segment, which tears down after
+    ``_reset_platform_context``, so ``shipped_tools`` re-fills under the standalone
+    context. ``builtin_adoption_pins._frozen_document`` parses only the text it is
+    handed, and the raw read ``_pin_table_names`` is keyed on the table's path, the
+    shipped one or a test's own ``tmp_path``, so neither is here. Modules are reached
+    through ``sys.modules``, so a worker that never imported one imports nothing here.
+    """
+    held = [_held_by(_adoption_pin_cache(entry)) for entry in _ADOPTION_PIN_CACHES]
+    yield
+    for entry, before in zip(_ADOPTION_PIN_CACHES, held):
+        cached = _adoption_pin_cache(entry)
+        if cached is None or _held_by(cached) is before:
+            continue
+        cached.cache_clear()
+        with contextlib.suppress(Exception):
+            cached()
 
 
 # ── logger levels go back after every test ──────────────────────────
@@ -578,7 +832,60 @@ def _logger_levels() -> dict[str, tuple[int, bool]]:
     return snapshot
 
 
-@pytest.fixture(autouse=True)
+class _LoggerCensus:
+    """The ``Logger`` objects of one ``loggerDict``, as of one reading of it."""
+
+    __slots__ = ("logger_dict", "keys", "values", "names", "loggers")
+
+    def __init__(self, logger_dict: dict) -> None:
+        # One C-level copy, as ``_logger_levels`` takes: a thread a test left running
+        # can create a logger while a Python-level loop walks the live dict.
+        items = list(logger_dict.items())
+        self.logger_dict = logger_dict
+        self.keys = [name for name, _ in items]
+        self.values = [obj for _, obj in items]
+        loggers = [(name, obj) for name, obj in items if isinstance(obj, logging.Logger)]
+        self.names = [name for name, _ in loggers]
+        self.loggers = [obj for _, obj in loggers]
+
+    def current(self) -> bool:
+        """Whether ``loggerDict`` is this dict and holds these entries, in this order."""
+        logger_dict = logging.Logger.manager.loggerDict
+        # By identity, never ``==``: an entry replaced by an object that compares equal
+        # to the one it replaced is still a different logger to read.
+        return (
+            logger_dict is self.logger_dict
+            and len(logger_dict) == len(self.values)
+            and all(map(operator.is_, logger_dict.values(), self.values))
+            and list(logger_dict) == self.keys
+        )
+
+
+#: The last census taken, reused for as long as it is current.
+_LOGGER_CENSUS: _LoggerCensus | None = None
+
+
+def _logger_census() -> _LoggerCensus:
+    """The census of the live ``loggerDict``: the last one if still current, else a new one."""
+    global _LOGGER_CENSUS
+    census = _LOGGER_CENSUS
+    if census is None or not census.current():
+        census = _LOGGER_CENSUS = _LoggerCensus(logging.Logger.manager.loggerDict)
+    return census
+
+
+def _put_logger_levels_back(before: dict[str, tuple[int, bool]]) -> None:
+    """Restore every live logger to *before*; a name missing from it goes to pristine."""
+    for name, after in _logger_levels().items():
+        level, disabled = before.get(name, _PRISTINE_LOGGER)
+        if after == (level, disabled):
+            continue
+        logger = logging.getLogger(name)
+        logger.setLevel(level)
+        logger.disabled = disabled
+
+
+@floor_guard
 def _restore_logger_levels():
     """Put every logger's level and ``disabled`` flag back after each test.
 
@@ -615,26 +922,156 @@ def _restore_logger_levels():
     back during teardown, re-attaching the setup phase's handler and dropping the one the
     teardown phase is capturing through.
 
-    The handlers ``_setup_cli_logging`` leaves on ``kiro_crew`` do accumulate -- each open
-    on a ``gateway.log`` under a ``tmp_path`` the next test deletes -- but that is a
-    separate defect from this one, and it is not what empties ``caplog``.
-    ``test_cli_logging.py``'s own ``_pristine_logging`` fixture is what absorbs it today,
-    by clearing both handler lists at setup rather than by trusting its inheritance.
+    The file handlers ``_setup_cli_logging`` leaves on ``kiro_crew`` -- each writing a
+    ``gateway.log`` under a ``tmp_path`` the next test deletes -- are a separate defect
+    from this one, and not what empties ``caplog``. ``_restore_cli_log_file_handlers``
+    above takes them off: by class, and only the ones the test added, which neither
+    reason here reaches.
 
-    Measured cost: ~30us per snapshot at ~450 live loggers, so ~60us per test.
+    The levels are read through ``_logger_census``: the list of live ``Logger`` objects,
+    kept while ``loggerDict`` holds the same entries, so a test that leaves every level
+    as it found it costs two list reads on each side and no per-name work. Anything
+    else -- a changed level, a logger created or replaced during the test -- goes
+    through ``_put_logger_levels_back`` with the same "before" mapping a full
+    snapshot would have produced.
     """
     before_disable = logging.Logger.manager.disable
-    before = _logger_levels()
+    census = _logger_census()
+    levels = [logger.level for logger in census.loggers]
+    disabled = [logger.disabled for logger in census.loggers]
+    root = logging.getLogger()
+    root_before = (root.level, root.disabled)
     yield
-    for name, after in _logger_levels().items():
-        level, disabled = before.get(name, _PRISTINE_LOGGER)
-        if after == (level, disabled):
-            continue
-        logger = logging.getLogger(name)
-        logger.setLevel(level)
-        logger.disabled = disabled
+    root = logging.getLogger()
+    unchanged = (
+        _logger_census() is census
+        and [logger.level for logger in census.loggers] == levels
+        and [logger.disabled for logger in census.loggers] == disabled
+        and (root.level, root.disabled) == root_before
+    )
+    if not unchanged:
+        before = dict(zip(census.names, zip(levels, disabled)))
+        before[""] = root_before
+        _put_logger_levels_back(before)
     if logging.Logger.manager.disable != before_disable:
         logging.disable(before_disable)
+
+
+#: Ceiling for joining a closed loader's ``skill-catalog-refresh`` worker; it exits on
+#: its next wake, which ``close()`` triggers.
+_SKILL_CATALOG_JOIN_SECS = 5.0
+
+
+def _live_skills_loaders() -> list:
+    """Every ``SkillsLoader`` alive in this process, read from production's weak registry.
+
+    Empty until something has imported ``kiro_crew.skill_live_loaders``, which is also
+    the only way a loader can exist, so a test that never touches skills pays one dict
+    lookup.
+    """
+    live = sys.modules.get("kiro_crew.skill_live_loaders")
+    if live is None:
+        return []
+    with live._LIVE_LOCK:
+        return list(live._LIVE)
+
+
+def close_skills_loaders_opened_since(before: "set[int]") -> int:
+    """Close every open loader whose ``id`` is not in *before*; return how many it closed.
+
+    ``close()`` releases the skill search index (``skill_search_index.sqlite3`` with its
+    ``-wal`` and ``-shm``: three descriptors) and wakes the catalog worker. The workers
+    share one ``_SKILL_CATALOG_JOIN_SECS`` budget, best-effort: a build still walking when
+    its share runs out keeps its index handle, which the index pass then closes. An
+    ``id`` reused by a loader built after an older one was collected is missed, never
+    over-closed.
+    """
+    opened = [
+        loader
+        for loader in _live_skills_loaders()
+        if id(loader) not in before and not loader._closed
+    ]
+    for loader in opened:
+        loader.close()
+    workers = [loader._catalog_worker for loader in opened]
+    workers = [worker for worker in workers if worker is not None]
+    for worker in workers:
+        worker.join(timeout=_SKILL_CATALOG_JOIN_SECS / len(workers))
+    return len(opened)
+
+
+#: Every ``SkillSearchIndex`` built since the current test's floor fixture set up, held
+#: strongly so an index whose loader was already collected can still be closed.
+_SKILL_INDEXES_BUILT: list = []
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _record_skill_search_indexes():
+    """Record every ``SkillSearchIndex`` built in this session, for the per-test close.
+
+    The live-loader registry is weak, so a loader the test dropped is gone from it by
+    teardown, while its index's connection, a reference cycle, still holds its
+    descriptors. Recording the index itself is what lets the floor close that
+    connection. Patched once per session, through ``MonkeyPatch.context`` so it is put
+    back at the end.
+    """
+    from kiro_crew.skill_search_index import SkillSearchIndex
+
+    original = SkillSearchIndex.__init__
+
+    @functools.wraps(original)
+    def _recording_init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        _SKILL_INDEXES_BUILT.append(self)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SkillSearchIndex, "__init__", _recording_init)
+        yield
+    _SKILL_INDEXES_BUILT.clear()
+
+
+def close_skill_indexes_built_this_test() -> int:
+    """Close every recorded index that still has a connection, and forget them all.
+
+    ``close()`` is idempotent and takes the index's own lock, and a closed index answers
+    later calls as unusable, so closing one whose loader is still building is safe.
+    """
+    built = list(_SKILL_INDEXES_BUILT)
+    _SKILL_INDEXES_BUILT.clear()
+    open_indexes = [index for index in built if index._conn is not None]
+    for index in open_indexes:
+        index.close()
+    return len(open_indexes)
+
+
+@floor_guard
+def _close_skills_loaders_the_test_opened(_isolate_kirocrew_home, _record_skill_search_indexes):
+    """Close every ``SkillsLoader`` this test built, wherever it was built.
+
+    A loader holds an open SQLite connection, and an unclosed ``sqlite3.Connection`` is
+    a reference cycle on CPython 3.11+, so a dropped loader keeps its three descriptors
+    until the cyclic collector happens to run. Loaders come from test bodies, helpers,
+    function fixtures and production defaults the test only drives
+    (``ContextBuilder``'s ``SkillsLoader()``, the dashboard's standalone loader), so a
+    per-module opt-in cannot reach them all. Measured on macOS, where the default soft
+    ``ulimit -n`` is 256: one xdist worker ended a backend shard with up to 335 such
+    descriptors open, and from the 256th on every test on that worker failed with
+    ``EMFILE``. GitHub's macOS runners allow 10240, which is why CI never showed it.
+
+    Two passes: the loaders still alive are closed and their catalog workers joined,
+    then every search index built during the test is closed, which also reaches the
+    index of a loader the test dropped before teardown.
+
+    The snapshot is taken after every broader-scoped fixture is set up, so a loader a
+    module or session fixture shares across tests stays open. Depending on
+    ``_isolate_kirocrew_home`` orders the teardown before that pin lifts, so the joined
+    worker finishes under this test's data home.
+    """
+    before = {id(loader) for loader in _live_skills_loaders()}
+    _SKILL_INDEXES_BUILT.clear()
+    yield
+    close_skills_loaders_opened_since(before)
+    close_skill_indexes_built_this_test()
 
 
 def _drain_windows_proactor_finalizers() -> None:
@@ -687,3 +1124,69 @@ def _drain_windows_proactor_finalizers() -> None:
             pass
 
     atexit.register(_final_gc_pass)
+
+
+#: The containers the walk in :func:`release_module_tracebacks` looks inside.
+_TABLE_CONTAINERS = (dict, list, tuple, set, frozenset)
+
+#: The most references one walk queues, duplicates included, so a module holding a large
+#: table costs a bounded scan.
+_MODULE_TRACEBACK_WALK_CAP = 50_000
+
+
+def _drop_tracebacks(values, own_module: str) -> int:
+    """Set ``__traceback__`` to None on the exceptions the walk reaches from *values*.
+
+    It enters plain containers (dict keys and values included), an exception's ``args``,
+    cause, context and attributes, and instances of classes *own_module* defines (a
+    scenario row). It does not enter mocks, closures, partials, or instances of classes
+    from other modules. Children come from ``gc.get_referents``, so no ``__iter__``,
+    ``values()`` or ``__getattr__`` of the walked objects runs. Every reference it
+    queues counts against :data:`_MODULE_TRACEBACK_WALK_CAP`.
+    """
+
+    def walked(value: object) -> bool:
+        # type(), never isinstance(): a proxy whose ``__class__`` raises must not stop it.
+        kind = type(value)
+        return issubclass(kind, (BaseException, *_TABLE_CONTAINERS)) or (
+            kind.__module__ == own_module and not issubclass(kind, type)
+        )
+
+    pending = deque(value for value in values if walked(value))
+    seen: set[int] = set()
+    dropped = 0
+    budget = _MODULE_TRACEBACK_WALK_CAP
+    while pending and budget > 0:
+        value = pending.popleft()
+        budget -= 1
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if issubclass(type(value), BaseException) and value.__traceback__ is not None:
+            value.__traceback__ = None
+            dropped += 1
+        pending.extend(inner for inner in gc.get_referents(value) if walked(inner))
+    return dropped
+
+
+def release_module_tracebacks(item, nextitem) -> int:
+    """Drop the tracebacks a test module's tables keep alive, once the worker leaves it.
+
+    An exception instance kept at module level (a scenario table, a ``parametrize``
+    value) gets ``__traceback__`` set each time a test raises it, and that traceback
+    holds every frame it passed through, with the test's gateway, mocks and state.
+    pytest keeps every test module and every item's parameters for the session, so the
+    last raise of each such exception would stay alive for the rest of the worker.
+
+    Each item's own parameters are walked after its teardown. The module's globals are
+    walked once the next item is in another module, or there is none. Returns how many
+    tracebacks it dropped.
+    """
+    callspec = getattr(item, "callspec", None)
+    module = getattr(item, "module", None)
+    own = getattr(module, "__name__", "")
+    params = getattr(callspec, "params", None)
+    dropped = _drop_tracebacks(dict.values(params), own) if type(params) is dict else 0
+    if module is None or (nextitem is not None and getattr(nextitem, "module", None) is module):
+        return dropped
+    return dropped + _drop_tracebacks(dict.values(vars(module)), own)

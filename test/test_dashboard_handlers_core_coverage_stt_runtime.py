@@ -10,12 +10,16 @@ import asyncio
 import json
 import os
 import platform
+import re
+import tempfile
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
+from aiohttp.http_exceptions import InvalidHeader
 from dashboard_handlers_core_coverage_helpers import fake_sel_fixture  # noqa: F401
 from dashboard_handlers_core_coverage_helpers import seeded_config_fixture  # noqa: F401
 from dashboard_handlers_core_coverage_helpers import _json_req, _req, _seed_stt
@@ -65,11 +69,33 @@ def stt_background(monkeypatch) -> set:
     return tasks
 
 
+@pytest.fixture
+def as_the_owner(_floor_monkeypatch) -> None:
+    """Every request is the owner's own: status, prepare, prewarm and the decoder
+    fetch ask the owner gate, which reads the caller's subject against the gateway's
+    owner."""
+    import sys
+
+    module = sys.modules[__name__]
+
+    def owner(build):
+        def request(*args, **kwargs):
+            kwargs.setdefault("user", "local-app")
+            kwargs.setdefault("app", {"state": SimpleNamespace(owner_id="")})
+            return build(*args, **kwargs)
+
+        return request
+
+    _floor_monkeypatch.setattr(module, "_req", owner(_req))
+    _floor_monkeypatch.setattr(module, "_json_req", owner(_json_req))
+
+
 def _availability(ok: bool, code: str = "", detail: str = ""):
     """Build the shape ``availability_detail`` returns, without probing the host."""
     return core_mod.stt.Availability(ok, code, detail)
 
 
+@pytest.mark.usefixtures("as_the_owner")
 class TestSttStatus:
     """``GET /api/stt/status`` is the runtime half of the settings surface.
 
@@ -183,6 +209,38 @@ class TestSttStatus:
             "kiro_crew.stt.engine.shared_engine", lambda *a, **k: SimpleNamespace(loaded=True)
         )
         assert json.loads((await core_mod.api_stt_status(_req())).body)["engine_loaded"] is True
+
+    @pytest.mark.asyncio
+    async def test_timings_show_no_decode_of_a_model_other_than_the_selected_one(
+        self, seeded_config, monkeypatch, model_store
+    ) -> None:
+        """A Settings switch writes `stt.model` and loads nothing, so right after it
+        `last_load` still names the old model and its decodes are not shown under the
+        new name. The model that ran them, selected here by its alias, reads exactly as
+        the plain snapshot."""
+        from kiro_crew.stt import telemetry
+
+        recorder = telemetry.Recorder()
+        monkeypatch.setattr(telemetry, "_recorder", recorder)
+        recorder.record_load("large-v3-turbo", 1_624_555_275, 540.0)
+        recorder.record_decode(
+            telemetry.DecodeSample(
+                kind=telemetry.KIND_FINAL, audio_ms=11_000.0, wall_ms=12_000.0, rtf=1.09
+            )
+        )
+        _seed_stt(seeded_config, model="turbo")
+        unchanged = json.loads((await core_mod.api_stt_status(_req())).body)["timings"]
+        assert unchanged == recorder.snapshot()
+        assert unchanged["last_final"]["wall_ms"] == 12_000.0
+
+        _seed_stt(seeded_config, model="base")
+        switched = json.loads((await core_mod.api_stt_status(_req())).body)["timings"]
+        assert (switched["last_final"], switched["last_decode"], switched["decodes"]) == (
+            None,
+            None,
+            [],
+        )
+        assert switched["last_load"] == unchanged["last_load"]
 
     @pytest.mark.asyncio
     async def test_status_republishes_the_live_download_block(
@@ -306,6 +364,7 @@ class TestSttStatus:
         assert resp.status == 403
 
 
+@pytest.mark.usefixtures("as_the_owner")
 class TestSttPrepare:
     """``POST /api/stt/prepare`` starts, or joins, the one-time model download."""
 
@@ -413,6 +472,7 @@ class TestSttPrepare:
         assert self.requested == []
 
 
+@pytest.mark.usefixtures("as_the_owner")
 class TestSttResolveStaysOffTheLoop:
     """Neither STT handler may resolve a model name on the gateway's event loop.
 
@@ -469,6 +529,7 @@ class TestSttResolveStaysOffTheLoop:
         assert all(t is not loop_thread for t in resolved_on), resolved_on
 
 
+@pytest.mark.usefixtures("as_the_owner")
 class TestSttFfmpegDownload:
     """``POST /api/stt/ffmpeg/download`` fetches the audio decoder into the store.
 
@@ -596,6 +657,7 @@ class TestSttFfmpegDownload:
         assert ("POST", "/api/stt/ffmpeg/download") in paths
 
 
+@pytest.mark.usefixtures("as_the_owner")
 class TestSttPrewarm:
     """``POST /api/stt/prewarm`` pays the load while the user is still speaking."""
 
@@ -612,14 +674,22 @@ class TestSttPrewarm:
         The fake stays blocked until after the response is asserted. Non-default config
         values prove the warm-up targets the operator's selection.
         """
-        _seed_stt(seeded_config, model="small", language_code="fr-FR", threads=32)
+        _seed_stt(
+            seeded_config,
+            model="small",
+            language_code="fr-FR",
+            threads=32,
+            idle_evict_secs=0,
+            timeout_secs=900,  # flake-ok: a setting the handler forwards, not a wait
+        )
         seen: dict = {}
         release = asyncio.Event()
 
         async def _fake_prewarm(
-            *, model_name: str = "", language: str = "", threads: int | None = None
+            *, model_name: str = "", language: str = "", threads: int | None = None, **bounds
         ):
             seen.update({"model_name": model_name, "language": language, "threads": threads})
+            seen.update(bounds)
             await release.wait()
             return _availability(True)
 
@@ -636,6 +706,51 @@ class TestSttPrewarm:
         # The configured count, so a warm-up after a settings change loads the
         # context the next session will use instead of one it would rebuild.
         assert seen["threads"] == 32
+        # And the configured idle window and load ceiling.
+        assert (seen["idle_evict_secs"], seen["timeout_secs"]) == (0, 900)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("setting", "built_before", "ceiling", "released"),
+        [
+            ({"idle_evict_secs": 0, "timeout_secs": 900}, False, 900, True),
+            ({"idle_evict_secs": 0, "timeout_secs": 900}, True, 900, True),
+            ({}, False, 300, False),
+        ],
+        ids=["first-caller", "after-a-settings-change", "no-setting"],
+    )
+    async def test_the_warmed_model_is_held_under_the_configured_window(
+        self, seeded_config, monkeypatch, setting, built_before, ceiling, released
+    ) -> None:
+        """The dashboard leaves a press with no recording to the gateway's idle timer.
+
+        So the warm holds the model under ``stt.idle_evict_secs`` and loads it under
+        ``stt.timeout_secs``, whether it builds the recogniser (the boot warm skipped)
+        or an earlier dictation built it with the previous window. With no setting
+        both stay at the package defaults (600 s, 300 s).
+        """
+        from kiro_crew.stt import engine as engine_mod
+
+        monkeypatch.setattr(engine_mod, "_engine", None)
+        if built_before:
+            engine_mod.shared_engine(
+                idle_evict_secs=engine_mod.DEFAULT_IDLE_EVICT_SECS,
+                timeout_secs=engine_mod.DEFAULT_TIMEOUT_SECS,  # flake-ok: a setting, not a wait
+            )
+        ceilings: list[int] = []
+
+        async def _load(eng, _model_name: str, _language: str):
+            ceilings.append(eng._timeout_secs)
+            eng._model, eng._last_used = object(), time.monotonic()
+            return engine_mod.Availability(True)
+
+        monkeypatch.setattr(engine_mod.WhisperEngine, "prewarm", _load)
+        _seed_stt(seeded_config, provider="local", **setting)
+        assert (await core_mod.api_stt_prewarm(_req())).status == 202
+        assert [o for o in await _drain_stt_background() if isinstance(o, BaseException)] == []
+        assert ceilings == [ceiling]
+        # The idle sweep's own check, one tick after the press.
+        assert await engine_mod.shared_engine().maybe_evict() is released
 
     @pytest.mark.asyncio
     async def test_prewarm_failure_does_not_fail_the_request(
@@ -702,6 +817,22 @@ class TestSttTranscribe:
         )
         _floor_monkeypatch.setattr(core_mod, "audio_exceeds_secs", AsyncMock(return_value=False))
 
+    @pytest.fixture(autouse=True)
+    def _as_the_owner(self, _floor_monkeypatch):
+        """Every request here is the owner's own: transcription asks the owner gate
+        first, which reads the caller's subject against the gateway's owner."""
+        import sys
+
+        module = sys.modules[__name__]
+        plain = _req
+
+        def owner_req(**kwargs):
+            kwargs.setdefault("user", "local-app")
+            kwargs.setdefault("app", {"state": SimpleNamespace(owner_id="")})
+            return plain(**kwargs)
+
+        _floor_monkeypatch.setattr(module, "_req", owner_req)
+
     @pytest.mark.asyncio
     async def test_unavailable_backend_is_503_naming_the_reason(self, monkeypatch) -> None:
         """The provider's own code and prose are forwarded rather than flattened:
@@ -747,6 +878,15 @@ class TestSttTranscribe:
         resp = await core_mod.api_stt_transcribe(req)
         assert resp.status == 400
         assert json.loads(resp.body)["code"] == "not_multipart"
+
+    @pytest.mark.asyncio
+    async def test_a_part_header_the_reader_cannot_parse_is_400(self) -> None:
+        req = _req()
+        reader = SimpleNamespace(next=AsyncMock(side_effect=InvalidHeader(b"a\x00b")))
+        req.multipart = AsyncMock(return_value=reader)
+        with pytest.raises(web.HTTPBadRequest) as refused:
+            await core_mod.api_stt_transcribe(req)
+        assert json.loads(refused.value.text or "")["code"] == "invalid_multipart"
 
     @pytest.mark.asyncio
     async def test_missing_audio_field_is_400(self) -> None:
@@ -870,6 +1010,57 @@ class TestSttTranscribe:
         await core_mod.api_stt_transcribe(_multipart_req(field))
 
         assert len(seen) == 1
+        assert not os.path.exists(seen[0])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("filename", "suffix"),
+        [
+            ("rec.webm:x", ".webmx"),
+            ("rec.webm::$DATA", ".webmDATA"),
+            ("rec.ogg:x.part", ".part"),
+            ("..\\..\\evil.exe", ".exe"),
+            ("../../evil.webm", ".webm"),
+            ("rec.WEBM", ".WEBM"),
+            ("rec.mp4", ".mp4"),
+            ("rec.ogg", ".ogg"),
+            ("rec.wav", ".wav"),
+            ("rec.wave", ".wave"),
+            ("rec.caf", ".caf"),
+            ("rec.mkv", ".mkv"),
+            ("rec.3gp", ".3gp"),
+            ("rec.m4b", ".m4b"),
+            ("rec.abcdefghi", ".abcdefghi"),
+            ("rec.wébm", ".wbm"),
+            ("rec", ".webm"),
+            ("rec.", ".webm"),
+            (".webm", ".webm"),
+            ("rec.web m", ".webm"),
+        ],
+    )
+    async def test_temp_name_takes_only_a_plain_suffix(self, monkeypatch, filename, suffix) -> None:
+        """The client's filename must not shape the temp path: on Windows a colon
+        in the suffix names an NTFS stream, the publish rename fails with a 500,
+        and a zero-byte base file is left in the temp folder."""
+        seen: list[str] = []
+
+        async def transcribe(path, _cfg):
+            seen.append(path)
+            return "hello"
+
+        monkeypatch.setattr("kiro_crew.transcribe.transcribe_audio", transcribe)
+        field = SimpleNamespace(
+            name="audio",
+            filename=filename,
+            read_chunk=AsyncMock(side_effect=[b"audio-bytes", b""]),
+        )
+
+        resp = await core_mod.api_stt_transcribe(_multipart_req(field))
+
+        assert resp.status == 200
+        name = os.path.basename(seen[0])
+        assert os.path.dirname(seen[0]) == tempfile.gettempdir()
+        assert re.fullmatch(r"kc_stt_[0-9a-f]{32}" + re.escape(suffix), name)
         assert not os.path.exists(seen[0])
 
     @pytest.mark.asyncio

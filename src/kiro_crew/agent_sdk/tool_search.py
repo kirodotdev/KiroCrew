@@ -19,10 +19,17 @@ takes a different road to each:
   operator's mandatory servers), whatever ``enabled`` says, and injects its own
   ``tool_load`` / ``tool_call`` pair to reach them. So on that channel the
   invariant is the CLIENT's to keep, and :func:`kas_client_meta_settings` keeps
-  it: for a spec that grants no ``tool_search`` it lists every MCP tool the spec
-  can call in ``neverDefer`` (:func:`kas_never_defer_ids`), so those tools stay
-  direct. ``enabled`` still goes out -- true only when the spec grants the
+  it: for a spec that grants no ``tool_search``, and for any spec while Tool
+  Search is turned off, it lists every MCP tool the spec can call in
+  ``neverDefer`` (:func:`kas_never_defer_ids`), so those tools stay direct. ``enabled`` still goes out -- true only when the spec grants the
   loader, an explicit false otherwise -- for a host that does read it.
+
+  The pair KAS injects is its own: it gives every session ``load_resource``,
+  ``tool_load`` and ``tool_call`` whatever ``tools`` names, and only
+  ``excludedTools`` takes them away (:func:`kas_engine_loader_survives`). So a spec
+  that names no ``tool_search`` but keeps those tools can defer after all; the
+  KAS spawn decides that (``acp.kas_engine_loader``) and then sends
+  :func:`engine_loader_never_defer_ids`, still with ``enabled`` false.
 
   A whole-server grant (``@server``) names no tools, and KAS's ``neverDefer``
   has no server-level or wildcard form, so such a grant is expanded from the
@@ -44,7 +51,7 @@ agent whose whole job is a handful of MCP tools would pay that on every session,
 so :data:`JOB_TOOLS` names those tools per shipped agent and
 :func:`job_tool_ids` puts them on ``neverDefer`` for a spec that grants the
 loader; :data:`CUSTOM_AGENT_JOB_TOOLS` is the same for every custom agent whose
-added Crew servers are deferred. It is the one declaration: nothing else names a tool to keep direct.
+added Crew servers are deferred, with or without the loader. It is the one declaration: nothing else names a tool to keep direct.
 kiro-cli's Rust engine has no per-tool exemption (it exempts whole servers,
 ``ASBX_KIRO_MANDATORY_MCPS``), so the declaration reaches no channel there and
 those tools stay deferred behind its loader.
@@ -71,6 +78,7 @@ from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
 __all__ = [
     "CUSTOM_AGENT_JOB_TOOLS",
     "JOB_TOOLS",
+    "KAS_ENGINE_LOADER_TOOLS",
     "TOOL_SEARCH_DEFAULT_MIN_PCT",
     "TOOL_SEARCH_DEFAULT_MIN_TOKENS",
     "TOOL_SEARCH_LOADER_TOOL",
@@ -78,8 +86,11 @@ __all__ = [
     "clamp_min_pct",
     "clamp_min_tokens",
     "custom_agent_never_defer_ids",
+    "engine_loader_never_defer_ids",
+    "loaderless_never_defer_ids",
     "job_tool_ids",
     "kas_client_meta_settings",
+    "kas_engine_loader_survives",
     "kas_never_defer_ids",
     "resume_takes_tool_search_replay",
     "spec_grants_tool_search",
@@ -281,7 +292,9 @@ def kas_never_defer_ids(
 #: (``context_assembly/mcp_servers.py``), and a load in front of it would spend a model round
 #: trip on a wait whose point is to spend none.
 _MCP_LOADING = ("kirocrew-core::mcp_server_wait",)
-#: Fanning work out to sub-agents, and the status read every fan-out makes.
+#: Fanning work out to sub-agents, and the status read every fan-out makes. The blocking
+#: ``spawn_sub_agents`` is listed although few turns use it: behind the loader, small
+#: models asked to wait for their helpers started ``spawn_run`` and ended the turn.
 _SUB_AGENTS = (
     "kirocrew-core::spawn_run",
     "kirocrew-core::spawn_status",
@@ -302,17 +315,29 @@ _MAIN_CHAT_MOST_USED = (
     "kirocrew-core::skill_search",
     "kirocrew-core::wait",
 )
+#: How a Bot's chat ends a heartbeat wake with nothing to say. Every wake's prompt
+#: tells it to (``dashboard.goal_reminder.heartbeat_prompt``); deferred, each quiet
+#: wake would pay a load first.
+_QUIET_END = ("kirocrew-core::nothing_to_do",)
 #: A dispatched worker's two calls: read its item, report on it.
 _WORK_ITEM = ("kirocrew-work::work_brief", "kirocrew-work::work_report", *_MCP_LOADING)
 #: Dispatching items to worker sessions, waiting on them, patrolling and closing them.
+#: ``resource_status`` is the host check every dispatch wave opens with and
+#: ``session_status`` the read after a dispatch: deferred, each load costs a model
+#: step of its own, and the host check cannot share a conductor's first step.
+#: ``monitor_start`` is a quarter of the row and the gateway arms a goal's patrol itself,
+#: but behind the loader small models asked to check something every few minutes sent a
+#: worker to do it instead of arming their own loop.
 _DISPATCH = (
     "kirocrew-core::monitor_start",
+    "kirocrew-core::resource_status",
     "kirocrew-core::wait",
     *_MCP_LOADING,
     "kirocrew-dashboard::session_close",
     "kirocrew-dashboard::session_create",
     "kirocrew-dashboard::session_read_message",
     "kirocrew-dashboard::session_send",
+    "kirocrew-dashboard::session_status",
     "kirocrew-dashboard::work_dispatch",
     "kirocrew-work::accept_eval",
     "kirocrew-work::work_ledger_read",
@@ -336,8 +361,12 @@ _DISPATCH_UNDER_A_PARENT = (*_DISPATCH, "kirocrew-work::work_brief")
 JOB_TOOLS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
         "kirocrew": (*_SUB_AGENTS, *_MAIN_CHAT_MOST_USED),
-        "kirocrew-worker": _WORK_ITEM,
+        # The prompt sends a worker to hand the independent parts of its item to
+        # sub-agents without naming a tool; ``spawn_run`` is the tool that does it
+        # when the engine mounts no sub-agent tool of its own.
+        "kirocrew-worker": (*_WORK_ITEM, "kirocrew-core::spawn_run"),
         "kirocrew-mate-worker": _WORK_ITEM,
+        "kirocrew-mate-conductor": _QUIET_END,
         "kirocrew-conductor": _DISPATCH_UNDER_A_PARENT,
         "kirocrew-ledger-conductor": _DISPATCH_UNDER_A_PARENT,
         "kirocrew-team-lead": _DISPATCH_UNDER_A_PARENT,
@@ -347,7 +376,9 @@ JOB_TOOLS: Mapping[str, tuple[str, ...]] = MappingProxyType(
 )
 
 
-def job_tool_ids(agent: str | None, spec: dict[str, Any] | None) -> list[str]:
+def job_tool_ids(
+    agent: str | None, spec: dict[str, Any] | None, *, custom: bool = False
+) -> list[str]:
     """The job tools declared for *agent* that *spec* mounts, as ``neverDefer`` ids.
 
     Read through :func:`kas_never_defer_ids`, so a declared tool is listed only
@@ -356,18 +387,24 @@ def job_tool_ids(agent: str | None, spec: dict[str, Any] | None) -> list[str]:
     (``@server/tool``) and the row does not is dropped, so the list is never
     wider than the row. The answer depends on the agent and its spec alone, never
     on the session, so the tool definitions an agent's requests open with are the
-    same in every session of it.
+    same in every session of it but a sub-agent's, which leaves one out
+    (``kas_agents_session_hoist.SUBAGENT_DEAD_TOOLS``). *custom* says Kiro Crew
+    added its own servers to the spec of a custom agent
+    (``acp.default_crew_servers.crew_added_servers``); such an agent has no row, and
+    :data:`CUSTOM_AGENT_JOB_TOOLS` stands in for one.
     """
-    declared = JOB_TOOLS.get(agent or "")
+    declared = CUSTOM_AGENT_JOB_TOOLS if custom else JOB_TOOLS.get(agent or "")
     if declared is None:
         return []
     return _declared_ids(declared, spec)
 
 
-#: A custom agent's job tools, kept direct when its added Crew servers are deferred
-#: (:func:`custom_agent_never_defer_ids`): the wait every session's MCP block tells
-#: the turn to call for a server that is still starting.
-CUSTOM_AGENT_JOB_TOOLS: tuple[str, ...] = _MCP_LOADING
+#: A custom agent's job tools, kept direct when its added Crew servers are deferred,
+#: whether or not its spec grants the loader (:func:`custom_agent_never_defer_ids`,
+#: :func:`job_tool_ids`): the sub-agent tools, because a custom agent cannot name
+#: them one by one without knowing they exist, and the wait every session's MCP
+#: block tells the turn to call for a server that is still starting.
+CUSTOM_AGENT_JOB_TOOLS: tuple[str, ...] = _SUB_AGENTS
 
 
 def custom_agent_never_defer_ids(
@@ -382,6 +419,90 @@ def custom_agent_never_defer_ids(
     """
     ids = set(kas_never_defer_ids(spec, server_tools, added_servers=added_servers))
     ids.update(_declared_ids(CUSTOM_AGENT_JOB_TOOLS, spec))
+    return sorted(ids)
+
+
+def loaderless_never_defer_ids(
+    spec: dict[str, Any] | None,
+    server_tools: Callable[[str], Iterable[str] | None],
+) -> list[str]:
+    """``neverDefer`` for any other spec that grants no loader.
+
+    Everything :func:`kas_never_defer_ids` lists, plus the still-starting wait
+    (:data:`_MCP_LOADING`) the spec mounts: the note tells the turn to call it, and
+    a server Crew holds no tool list for would otherwise leave it deferred.
+    """
+    ids = set(kas_never_defer_ids(spec, server_tools))
+    ids.update(_declared_ids(_MCP_LOADING, spec))
+    return sorted(ids)
+
+
+#: The loader tools KAS gives a session itself, whatever its ``tools`` names, and
+#: the tags each carries in the engine (``tool_load``, ``tool_call`` and the
+#: ``LoadResource`` class all declare these three). KAS's tool filter unions every
+#: ``@mcp-disclosure`` tool into the agent's list before it subtracts
+#: ``excludedTools``, so only an exclusion can take them away.
+KAS_ENGINE_LOADER_TOOLS: tuple[str, ...] = ("load_resource", "tool_load", "tool_call")
+_KAS_ENGINE_LOADER_TAGS: tuple[str, ...] = ("read", "@builtin", "@mcp-disclosure")
+
+
+def _kas_pattern_matches(pattern: str, tool_id: str, tags: tuple[str, ...]) -> bool:
+    """KAS's ``matchesPattern`` for one exclusion entry and one tool.
+
+    A pattern with ``*`` or ``?`` is a glob over the tool's id and each tag (``*``
+    any run, ``?`` one character, nothing else special); any other pattern must
+    equal the id or a tag. The engine's shell alias pair cannot name a loader tool,
+    so it is not modelled.
+    """
+    if "*" in pattern or "?" in pattern:
+        from kiro_crew.platform.allowed_paths import _glob_match  # noqa: PLC0415
+
+        return any(_glob_match(pattern, name) for name in (tool_id, *tags))
+    return pattern == tool_id or pattern in tags
+
+
+def kas_engine_loader_survives(excluded: object) -> bool:
+    """Whether KAS's own loader tools survive *excluded*, an ``excludedTools`` list
+    as KAS receives it (after Crew's projection, ``kas_engine_loader.kas_exclusions``).
+
+    True when no entry matches any of :data:`KAS_ENGINE_LOADER_TOOLS` by id or tag:
+    then a session of that spec can load every tool KAS defers for it, whether or
+    not its ``tools`` names ``tool_search``. Every loader tool is checked, not one:
+    the engine hands a session ``load_resource`` and ``tool_call`` (or ``tool_load``),
+    and losing either leaves it unable to reach a deferred tool.
+    """
+    entries = (
+        [e for e in excluded if isinstance(e, str) and e] if isinstance(excluded, list) else []
+    )
+    return not any(
+        _kas_pattern_matches(entry, tool_id, _KAS_ENGINE_LOADER_TAGS)
+        for entry in entries
+        for tool_id in KAS_ENGINE_LOADER_TOOLS
+    )
+
+
+def engine_loader_never_defer_ids(spec: dict[str, Any] | None) -> list[str]:
+    """``neverDefer`` for a spec that names no loader but keeps KAS's own.
+
+    Every other MCP tool it grants is deferred behind the engine's loader. Kept
+    loaded: each tool the spec names one by one (``@server/tool``, no glob), since
+    its author picked it, and the still-starting wait (:data:`_MCP_LOADING`) it
+    mounts. The agent's job tools (:func:`job_tool_ids`) are the caller's to add.
+    """
+    return sorted({*_declared_ids(_MCP_LOADING, spec), *_one_by_one_ids(spec)})
+
+
+def _one_by_one_ids(spec: dict[str, Any] | None) -> list[str]:
+    """The MCP tools *spec*'s ``tools`` names one by one (``@server/tool``, no glob),
+    as ``neverDefer`` ids, sorted."""
+    ids: set[str] = set()
+    raw = spec.get("tools") if isinstance(spec, dict) else None
+    for entry in raw if isinstance(raw, list) else ():
+        if not isinstance(entry, str) or not entry.startswith("@") or entry == "@builtin":
+            continue
+        server, sep, tool = entry[1:].partition("/")
+        if server and server != "builtin" and sep and tool and not any(ch in tool for ch in "*?["):
+            ids.add(f"{server}{_KAS_TOOL_ID_SEPARATOR}{tool}")
     return sorted(ids)
 
 
@@ -411,10 +532,10 @@ def kas_client_meta_settings(
 
     ``neverDefer`` carries *never_defer*, the caller's list of what stays direct,
     because KAS's deferral path reads that list and not ``enabled``. For a spec
-    that grants no loader that is every MCP tool it can call
-    (:func:`kas_never_defer_ids`), and the key is sent even when empty: without
-    it every MCP tool of such a spec would be deferred with no way to load one.
-    For a spec that grants the loader it is the agent's job tools
+    that grants no loader, or with Tool Search turned off, that is every MCP tool
+    it can call (:func:`kas_never_defer_ids`), and the key is sent even when
+    empty: without it every MCP tool would be deferred.
+    With Tool Search on and a spec that grants the loader it is the agent's job tools
     (:func:`job_tool_ids`), and an empty list sends no key, which leaves KAS's
     own default in force.
     """
@@ -426,7 +547,7 @@ def kas_client_meta_settings(
         "minTokens": settings.min_tokens,
     }
     ids = sorted({t for t in never_defer if isinstance(t, str) and t})
-    if ids or not loader_granted:
+    if ids or not tool_search["enabled"]:
         tool_search["neverDefer"] = ids
     return {"toolSearch": tool_search}
 
@@ -436,10 +557,13 @@ def with_client_meta_settings(
 ) -> dict[str, Any]:
     """``capabilities`` with ``settings`` merged into ``_meta.kiro.settings``.
 
-    A deep copy: the input is the harness's shared constant and must stay the
-    pristine object every other spawn sends. Existing settings keys are kept
-    and the new ones win on collision. Empty ``settings`` returns an equal copy,
-    so a caller can apply it unconditionally.
+    Serves the ``initialize`` capabilities and the ``session/new`` and
+    ``session/load`` params alike. A deep copy: the capabilities are the
+    harness's shared constant and must stay the pristine object every other
+    spawn sends. Existing settings keys are kept and the new ones win on
+    collision. Empty ``settings`` still creates an empty ``_meta.kiro.settings``;
+    the capabilities already carry one, so for them it returns an equal copy and
+    can be applied unconditionally.
     """
     merged = copy.deepcopy(capabilities)
     meta = merged.setdefault("_meta", {})

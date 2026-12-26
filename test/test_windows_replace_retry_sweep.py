@@ -18,7 +18,10 @@ from __future__ import annotations
 import ast
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 from windows_sim import replace_sharing_violation
@@ -39,86 +42,58 @@ def _temps(directory: Path) -> list[str]:
     return sorted(p.name for p in directory.iterdir() if ".tmp" in p.name)
 
 
-def test_mochi_queue_write_survives_a_contended_rename(tmp_path: Path) -> None:
-    from kiro_crew.apps.builtins.mochi import queue_file as qf
-
-    path = tmp_path / "queue.json"
-    with replace_sharing_violation(match="queue.json", times=2) as sim:
-        qf.write_queue_atomic(path, {"tasks": []})  # type: ignore[typeddict-item]
-
-    assert sim["n"] == 3
-    assert json.loads(path.read_text("utf-8")) == {"tasks": []}
-    assert _temps(tmp_path) == []
-
-
-def test_mochi_queue_write_removes_its_temp_when_the_hold_outlasts_the_retry(
-    tmp_path: Path,
-) -> None:
-    from kiro_crew.apps.builtins.mochi import queue_file as qf
-
-    path = tmp_path / "queue.json"
-    path.write_text('{"tasks": ["old"]}', encoding="utf-8")
-    with (
-        replace_sharing_violation(match="queue.json", times=aw._REPLACE_MAX_ATTEMPTS),
-        pytest.raises(PermissionError),
-    ):
-        qf.write_queue_atomic(path, {"tasks": []})  # type: ignore[typeddict-item]
-
-    assert json.loads(path.read_text("utf-8")) == {"tasks": ["old"]}
-    assert _temps(tmp_path) == []
-
-
 def test_weixin_state_write_survives_a_contended_rename(tmp_path: Path) -> None:
+    # The store publishes through ``atomic_write``, whose rename is the same retry.
     from kiro_crew.weixin import client
 
-    path = tmp_path / "context.json"
-    with replace_sharing_violation(match="context.json", times=2) as sim:
-        client._atomic_json_write(path, {"token": "new"})
+    store = client.ContextTokenStore(str(tmp_path))
+    path = store._path("acct")
+    with replace_sharing_violation(match=path.name, times=2) as sim:
+        store.set("acct", "peer", "new")
 
     assert sim["n"] == 3
-    assert json.loads(path.read_text("utf-8")) == {"token": "new"}
-    assert _temps(tmp_path) == []
+    assert json.loads(path.read_text("utf-8")) == {"peer": "new"}
+    assert _temps(path.parent) == []
 
 
 def test_weixin_state_write_removes_its_temp_when_the_hold_outlasts_the_retry(
-    tmp_path: Path,
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     from kiro_crew.weixin import client
 
-    path = tmp_path / "context.json"
+    store = client.ContextTokenStore(str(tmp_path))
+    path = store._path("acct")
     with (
-        replace_sharing_violation(match="context.json", times=aw._REPLACE_MAX_ATTEMPTS),
-        pytest.raises(PermissionError),
+        replace_sharing_violation(match=path.name, times=aw._REPLACE_MAX_ATTEMPTS) as sim,
+        caplog.at_level("WARNING", logger="kiro_crew.weixin.client"),
     ):
-        client._atomic_json_write(path, {"token": "new"})
+        store.set("acct", "peer", "new")
 
+    assert sim["n"] == aw._REPLACE_MAX_ATTEMPTS
+    assert "failed to persist reply context" in caplog.text
     assert not path.exists()
-    assert _temps(tmp_path) == []
+    assert _temps(path.parent) == []
 
 
-def test_mochi_activity_log_write_survives_a_contended_rename(tmp_path: Path) -> None:
-    from kiro_crew.apps.builtins.mochi import activity_log as al
+def test_register_hook_write_survives_a_contended_rename() -> None:
+    # The tool publishes through ``webhooks.write_json_atomic`` -> ``atomic_write``,
+    # whose rename is the same retry, so no rename call is left in its own body.
+    from kiro_crew.mcp_tools import control
 
-    path = tmp_path / "activity.json"
-    store = {"date": "2026-11-02", "entries": []}
-    with replace_sharing_violation(match="activity.json", times=2) as sim:
-        assert al._write_store(path, store) is True  # type: ignore[arg-type]
-
-    assert sim["n"] == 3
-    assert json.loads(path.read_text("utf-8")) == store
-    assert _temps(tmp_path) == []
-
-
-def test_auto_improvement_json_write_survives_a_contended_rename(tmp_path: Path) -> None:
-    from kiro_crew.apps.builtins.auto_improvement.backend import store
-
-    path = tmp_path / "ruler.json"
-    with replace_sharing_violation(match="ruler.json", times=2) as sim:
-        store.write_json_atomic(path, {"calibrated": True})
+    path = control.mcp_core.config_dir() / "hooks.json"
+    with (
+        patch.object(control.mcp_core, "sel", return_value=MagicMock()),
+        patch.object(control.mcp_core, "_resolve_session_key_strict", return_value=""),
+        replace_sharing_violation(match=path.name, times=2) as sim,
+    ):
+        result = control.register_hook(
+            "register_hook", {"hook_id": "ci-green", "context_summary": "wait for CI"}
+        )
 
     assert sim["n"] == 3
-    assert json.loads(path.read_text("utf-8")) == {"calibrated": True}
-    assert _temps(tmp_path) == []
+    assert result.splitlines()[0] == "Hook registered: ci-green"
+    assert json.loads(path.read_text("utf-8"))["ci-green"]["session_key"] == "hook:ci-green"
+    assert _temps(path.parent) == []
 
 
 def test_resolved_launch_record_survives_a_contended_rename(tmp_path: Path) -> None:
@@ -271,7 +246,7 @@ _CONVERTED: list[tuple[str, str]] = [
     ("session_image_repair.py", "apply_repair"),
     ("dashboard/part_stream.py", "commit"),
     ("dashboard/session_pulse_counter.py", "increment_user_session_count"),
-    ("dashboard/revocation_gen.py", "bump_revocation_gen"),
+    ("dashboard/revocation_gen.py", "persist_next_revocation_gen"),
     ("ledger_wake.py", "_write_rate"),
     ("hook_runtime/pinned_writes.py", "_pinned_replace"),
     ("mcp_gateway/rewriter.py", "_store_fingerprint"),
@@ -279,22 +254,23 @@ _CONVERTED: list[tuple[str, str]] = [
     ("subagent_cost.py", "compact_cost_log"),
     ("acp/harness/pi.py", "_publish_gate_artifact"),
     ("decisions/local_runtime.py", "_write_receipt"),
-    ("mcp_tools/control.py", "register_hook"),
     ("snapshot_restore.py", "_save"),
     ("eval/bench/safepath.py", "write_text_atomic_nofollow"),
-    ("apps/builtins/auto_improvement/backend/store.py", "write_json_atomic"),
-    ("apps/builtins/mochi/queue_file.py", "write_queue_atomic"),
-    ("apps/builtins/mochi/activity_log.py", "_write_store"),
-    ("apps/builtins/crew_companion/store.py", "_save_locked"),
-    ("apps/builtins/design_tweak/backend/request_state.py", "atomic_write_json"),
-    ("apps/builtins/code_review_sage/sage_lib/store.py", "atomic_write_locked"),
-    ("weixin/client.py", "_atomic_json_write"),
+    ("eval/bench/provider_run.py", "_atomic_write"),
+    ("eval/tasks.py", "_copy_transcript"),
+    ("eval/tasks.py", "_write_record"),
+    ("memory_provider/migration.py", "_atomic_write"),
     ("embeddings_download.py", "_install_file"),
     ("sel_rotation.py", "_prune_live_locked"),
     ("crewmate_stage.py", "_write_private"),
     ("browser_harness/recording.py", "_write_meta"),
     ("dashboard/handlers/crewmate_import_files.py", "_stage"),
     ("apps/builtin_adoption_fetch.py", "_download_archive_sync"),
+    ("agent_plugins/convert.py", "convert_plugin"),
+    ("agent_plugins/convert.py", "_place_skills"),
+    ("appearance_packs/store.py", "save_pack"),
+    ("appearance_packs/store.py", "_recover_orphaned_backups"),
+    ("apps/plugin_import.py", "convert_plugin_package"),
 ]
 
 
@@ -342,6 +318,37 @@ def test_converted_writer_renames_through_the_retry(rel: str, function: str) -> 
         _call_name(n) in {"replace_with_retry", "replace_with_retry_checked", "_replace"}
         for n in calls
     ), rel
+
+
+@pytest.mark.parametrize(
+    "module", ["kiro_crew.eval.bench.provider_run", "kiro_crew.memory_provider.migration"]
+)
+def test_memory_provider_run_file_save_survives_a_contended_rename(
+    tmp_path: Path, module: str
+) -> None:
+    import importlib
+
+    writer = importlib.import_module(module)
+    path = tmp_path / "r_0123456789ab.json"
+    path.write_text('{"state": "running"}', encoding="utf-8")
+    with replace_sharing_violation(match=path.name, times=2) as sim:
+        writer._atomic_write(path, '{"state": "done"}')
+
+    assert sim["n"] == 3
+    assert json.loads(path.read_text("utf-8")) == {"state": "done"}
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]
+
+
+def test_eval_run_record_survives_a_contended_rename(tmp_path: Path) -> None:
+    from kiro_crew.eval import tasks
+
+    with replace_sharing_violation(match="result.json", times=2) as sim:
+        tasks._write_record(tmp_path, {"run_id": "r1"})
+
+    assert sim["n"] == 3
+    run_dir = tmp_path / "runs" / "r1"
+    assert json.loads((run_dir / "result.json").read_text("utf-8")) == {"run_id": "r1"}
+    assert [p.name for p in run_dir.iterdir()] == ["result.json"]
 
 
 def test_crewmate_stage_write_survives_a_contended_rename(tmp_path: Path) -> None:
@@ -406,3 +413,152 @@ def test_a_held_adoption_archive_is_a_local_failure_not_a_network_one(tmp_path: 
 
     assert refused.value.code == "stage_io_failed"
     assert list(dest.parent.iterdir()) == []
+
+
+def _hold_renames(
+    monkeypatch: pytest.MonkeyPatch, *holds: tuple[Callable[[Path, Path], bool], int]
+) -> list[int]:
+    """Fail each matched rename its count of times (-1: always); return the attempts per hold."""
+    real = os.replace
+    attempts = [0] * len(holds)
+
+    def _replace(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        for i, (matches, count) in enumerate(holds):
+            if matches(Path(os.fspath(src)), Path(os.fspath(dst))):
+                attempts[i] += 1
+                if count < 0 or attempts[i] <= count:
+                    raise PermissionError(13, "Access is denied", os.fspath(src), 5)
+        real(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", _replace)
+    return attempts
+
+
+def _claude_package(root: Path) -> Path:
+    files = {
+        ".claude-plugin/plugin.json": json.dumps({"name": "Acme Tools", "version": "1.0.0"}),
+        "skills/lint/SKILL.md": "---\nname: lint\ndescription: Does a thing.\n---\nBody.\n",
+    }
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    return root
+
+
+def test_plugin_conversion_publish_survives_a_contended_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.agent_plugins.convert import convert_plugin
+
+    dest = tmp_path / "out" / "acme-tools"
+    attempts = _hold_renames(monkeypatch, (lambda _src, dst: dst == dest, 2))
+    convert_plugin(_claude_package(tmp_path / "src"), dest)
+
+    assert attempts == [3]
+    assert (dest / "skills" / "lint" / "SKILL.md").is_file()
+    assert [p.name for p in dest.parent.iterdir()] == [dest.name]
+
+
+def test_plugin_conversion_skills_swap_survives_a_contended_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.agent_plugins.convert import convert_plugin
+
+    dest = tmp_path / "out" / "acme-tools"
+    attempts = _hold_renames(
+        monkeypatch, (lambda src, _dst: ".skills-" in src.parent.name and src.name == "skills", 2)
+    )
+    convert_plugin(_claude_package(tmp_path / "src"), dest)
+
+    assert attempts == [3]
+    assert (dest / "skills" / "lint" / "SKILL.md").is_file()
+    assert [p.name for p in dest.parent.iterdir()] == [dest.name]
+
+
+def _pack(store: Any, marker: str) -> bool:
+    manifest = {"meta": {"id": "mine", "format": "svg", "type": "custom"}, "states": {}}
+    return store.save_pack("mine", manifest, {"idle.svg": f"<svg data-marker='{marker}'/>"})
+
+
+def test_pack_install_survives_a_contended_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.appearance_packs import store as ap
+
+    store = ap.AppearanceStore(tmp_path)
+    packs = tmp_path / ap.PACKS_DIRNAME
+    attempts = _hold_renames(monkeypatch, (lambda _src, dst: dst == packs / "mine", 2))
+
+    assert _pack(store, "new") is True
+    assert attempts == [3]
+    assert "new" in (packs / "mine" / "idle.svg").read_text("utf-8")
+    assert [p.name for p in packs.iterdir()] == ["mine"]
+
+
+def test_pack_overwrite_move_aside_survives_a_contended_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.appearance_packs import store as ap
+
+    store = ap.AppearanceStore(tmp_path)
+    packs = tmp_path / ap.PACKS_DIRNAME
+    assert _pack(store, "old") is True
+    attempts = _hold_renames(monkeypatch, (lambda _src, dst: ".old." in dst.name, 2))
+
+    assert _pack(store, "new") is True
+    assert attempts == [3]
+    assert "new" in (packs / "mine" / "idle.svg").read_text("utf-8")
+    assert [p.name for p in packs.iterdir()] == ["mine"]
+
+
+def test_pack_restore_after_a_held_install_survives_a_contended_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.appearance_packs import store as ap
+
+    store = ap.AppearanceStore(tmp_path)
+    packs = tmp_path / ap.PACKS_DIRNAME
+    assert _pack(store, "old") is True
+    attempts = _hold_renames(
+        monkeypatch,
+        (lambda src, dst: dst == packs / "mine" and ".old." not in src.name, -1),
+        (lambda src, dst: dst == packs / "mine" and ".old." in src.name, 2),
+    )
+
+    assert _pack(store, "new") is False
+    assert attempts == [aw._REPLACE_MAX_ATTEMPTS, 3]
+    assert "old" in (packs / "mine" / "idle.svg").read_text("utf-8")
+    assert [p.name for p in packs.iterdir()] == ["mine"]
+
+
+def test_orphaned_pack_backup_restore_survives_a_contended_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.appearance_packs import store as ap
+
+    packs = tmp_path / ap.PACKS_DIRNAME
+    assert _pack(ap.AppearanceStore(tmp_path), "kept") is True
+    (packs / "mine").rename(packs / "mine.old.1")
+    attempts = _hold_renames(monkeypatch, (lambda src, dst: ".old." in src.name, 2))
+
+    ap.AppearanceStore(tmp_path).load()
+
+    assert attempts == [3]
+    assert "kept" in (packs / "mine" / "idle.svg").read_text("utf-8")
+    assert [p.name for p in packs.iterdir()] == ["mine"]
+
+
+def test_plugin_import_publish_survives_a_contended_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from plugin_import_helpers import _package
+
+    from kiro_crew.apps.plugin_import import convert_plugin_package
+
+    out = tmp_path / "out"
+    attempts = _hold_renames(monkeypatch, (lambda _src, dst: dst == out, 2))
+    convert_plugin_package(_package(tmp_path), out)
+
+    assert attempts == [3]
+    assert (out / "app.json").is_file()
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == []

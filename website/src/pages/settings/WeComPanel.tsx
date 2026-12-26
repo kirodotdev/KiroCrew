@@ -32,7 +32,6 @@ function wecomSpec(): BotChannelSpec {
     queryKey: 'wecom-config',
     namespace: 'wecom',
     logo: <WeComLogo size={20} />,
-    description: i18nT('pages.settings.weComPanel.description'),
     host: 'openws.work.weixin.qq.com',
     setupGuide: SETUP_GUIDE,
     guideTitle: i18nT('pages.settings.channels.get_your_bot_credentials'),

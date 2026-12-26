@@ -12,6 +12,7 @@ in the dispatch table resolves as tabulated against both tool halves.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -23,6 +24,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from stray_line_helpers import too_deep_to_decode
 
 from kiro_crew import validation
 from kiro_crew import work_ledger as wl
@@ -269,6 +271,19 @@ async def test_a_brief_shows_one_item_and_never_a_sibling_or_the_goal():
     assert ids["item_b"] not in json.dumps(brief)
 
 
+@pytest.mark.asyncio
+async def test_a_brief_names_the_workers_own_session_key_and_no_other():
+    """A worker reads its own key on its first call, never a sibling's."""
+    await two_by_two()
+    await _dispatch(CONDUCTOR_A, "chat-a-sibling", "item A2", {"kind": "human_approval"})
+    status, body = await _brief(WORKER_A)
+    assert status == 200
+    brief = body["brief"]
+    assert brief["session_key"] == WORKER_A
+    assert "worker_session_key" not in brief
+    assert "chat-a-sibling" not in json.dumps(brief)
+
+
 # ── the dispatch table, cell by cell ──────────────────────────────────────
 
 
@@ -404,7 +419,7 @@ async def test_every_store_code_maps_to_the_status_the_rfc_tabulates():
         "item_closed": 409,
         "item_cap_exceeded": 409,
         "goal_concurrency_cap_reached": 409,
-        "host_pressure_critical": 409,
+        "host_memory_critical": 409,
         "depth_exceeded": 409,
         "crew_log_incomplete": 409,
         "cache_dirty": 409,
@@ -867,7 +882,7 @@ async def test_accept_is_a_route_action_not_a_store_action():
     assert "accept" not in wl.CONDUCTOR_ACTIONS
     assert "ask" not in wl.CONDUCTOR_ACTIONS
     assert "accept" in routes.RECORD_ACTIONS
-    assert routes.RECORD_ACTIONS == wl.CONDUCTOR_ACTIONS | {"accept", "ask"}
+    assert routes.RECORD_ACTIONS == wl.CONDUCTOR_ACTIONS | {"accept", "ask", "retire"}
     assert routes.RECORD_ACTIONS == validation._WORK_RECORD_ACTIONS
 
 
@@ -1054,7 +1069,8 @@ def test_the_schema_caps_restate_the_stores_own():
 def test_the_worker_schema_has_no_conductor_field():
     """The absence IS the guarantee — stronger than an allowlist kept correct by hand."""
     names = {f.name for f in validation.WORK_REPORT_SCHEMA.fields}
-    assert names == {"status", "summary", "artifacts", "pr", "reason", "wake_at"}
+    worker = {"status", "summary", "artifacts", "pr", "reason", "wake_at", "discussion"}
+    assert names == worker | {"deliverables"}
     for forbidden in (
         "item_id",
         "session",
@@ -1571,6 +1587,45 @@ async def test_read_default_tail_is_the_ceiling_and_events_narrows_or_drops_it(m
 
 
 @pytest.mark.asyncio
+async def test_read_takes_every_event_tail_in_one_executor_hop(monkeypatch):
+    """The read holds the board lock the Crew board's build waits on, so its executor
+    hops must not grow with the board: five items cost the hops one does."""
+    hops: list[object] = []
+    real = asyncio.to_thread
+
+    async def counting(func, /, *args, **kwargs):
+        hops.append(func)
+        return await real(func, *args, **kwargs)
+
+    def create(title: str) -> None:
+        wl.ensure_conductor(CONDUCTOR_A, goal="drive the fleet")
+        wl.apply_conductor_action(
+            CONDUCTOR_A, "create", title=title, acceptance={"kind": "human_approval"}
+        )
+
+    async def hops_of_a_read() -> tuple[int, dict[str, Any]]:
+        # Counted on a second read of the same board, so a once-only load on a
+        # first read (the code-channel store) is never taken for a per-item cost.
+        assert (await _read(CONDUCTOR_A))[0] == 200
+        hops.clear()
+        status, body = await _read(CONDUCTOR_A)
+        assert status == 200
+        return len(hops), body
+
+    monkeypatch.setattr(asyncio, "to_thread", counting)
+    create("item 0")
+    one_item, _ = await hops_of_a_read()
+    for n in range(1, 5):
+        create(f"item {n}")
+    five_items, body = await hops_of_a_read()
+    assert len(body["items"]) == 5
+    assert five_items == one_item
+    for row in body["items"]:
+        tail = wl.read_events(CONDUCTOR_A, row["item_id"], limit=routes._MAX_EVENT_TAIL)
+        assert row["events"] == [event.to_dict() for event in tail]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "query,field",
     [
@@ -1841,19 +1896,19 @@ async def test_a_brief_that_gets_through_clears_a_failed_brief():
 
 @pytest.mark.asyncio
 async def test_read_of_an_item_nested_too_deep_for_the_parser_answers(monkeypatch):
-    """A 20 KB item file of ten thousand nested arrays is under the reader's ceiling
+    """A small item file of nested arrays is under the reader's size ceiling
     and raises ``RecursionError`` from inside ``json.loads`` — before any fit. The
     store reads it as content it cannot trust, the same as a torn file, so the read
     answers 200 with the rest of the board; an event line nested as deep, or holding
     an integer past the interpreter's digit limit (a bare ``ValueError``), is skipped
     like a torn line and costs none of its neighbours."""
     ids = await _three_dated_items(monkeypatch)
-    wl.item_path(CONDUCTOR_A, ids[0]).write_text("[" * 10_000 + "]" * 10_000, encoding="utf-8")
+    deep = too_deep_to_decode()
+    assert len(deep) < wl.MAX_RECORD_BYTES, "the size ceiling would refuse it first"
+    wl.item_path(CONDUCTOR_A, ids[0]).write_text(deep, encoding="utf-8")
     events_path = wl.item_events_path(CONDUCTOR_A, ids[1])
     kept = events_path.read_text(encoding="utf-8")
-    events_path.write_text(
-        "[" * 10_000 + "]" * 10_000 + "\n" + "1" * 5_000 + "\n" + kept, encoding="utf-8"
-    )
+    events_path.write_text(deep + "\n" + "1" * 5_000 + "\n" + kept, encoding="utf-8")
     resp = await routes.api_work_ledger_get(_req("GET", "/api/work-ledger", sk=CONDUCTOR_A))
     assert resp.status == 200
     body = json.loads(resp.text)

@@ -16,12 +16,18 @@ import tarfile
 from pathlib import Path
 
 import pytest
+from redaction_structured_cases import github_classic
 from test_snapshot import unpinnable_argv
 
 from kiro_crew import snapshot as snap
 from kiro_crew import snapshot_redact as redact
+from kiro_crew.cron_service.store import _CRONS_FILE
 
-TOKEN = "8412345678:AAH9xSECRETtokenvalue_here12345"
+# A Telegram bot token in its published form: an 8 to 10 digit bot id, ``:``, 35 characters.
+TOKEN = "8412345678:" + "AAH9xSECRETtokenvalue_here123456789"
+# A GitHub token with a valid checksum. An AWS key id would stay visible, since it is
+# an identifier, not a secret.
+KEY = github_classic(seed=11)
 
 
 @pytest.fixture
@@ -119,7 +125,7 @@ class TestATableThatCannotBeInspectedRefusesTheUpload:
         FTS5 keeps two `WITHOUT ROWID` shadow tables. The index must be rebuilt after
         redacting, or a stale inverted index still answers a search for the credential.
         """
-        key = "ghp_" + "C" * 36
+        key = github_classic(seed=99)
         stage = tmp_path / "stage"
         (stage / "workspace" / "knowledge").mkdir(parents=True)
         db = stage / "workspace" / "knowledge" / "knowledge.db"
@@ -193,7 +199,7 @@ class TestATableThatCannotBeInspectedRefusesTheUpload:
         standard fts5 fixture would pass without the rebuild, since writing through the
         virtual table fixes both halves there.
         """
-        key = "ghp_" + "E" * 36
+        key = github_classic(seed=100)
         stage = tmp_path / "stage"
         stage.mkdir()
         db = stage / "knowledge.db"
@@ -405,7 +411,14 @@ class TestTheRollbackLedgerRecordsWhatWasTouchedNotWhatWasDeclared:
             (payload / name).write_text("FROM ARCHIVE", encoding="utf-8")
 
         snap._do_replace_mutations(
-            payload, home, backup, ["config"], [], installed, allow_unpinned=True
+            payload,
+            home,
+            backup,
+            ["config"],
+            [],
+            installed,
+            allow_unpinned=True,
+            include_settings=True,
         )
         assert installed == set(carried), (
             "the ledger recorded files the copy loop skipped: "
@@ -536,7 +549,7 @@ class TestARewriteNeverLandsInAContainerThatRecordsItsOwnExtents:
 
     def test_a_warc_is_refused_rather_than_shifted(self, tmp_path):
         warc = tmp_path / "crawl.warc"
-        body = "key=AKIAIOSFODNN7EXAMPLE\r\n"
+        body = f"key={KEY}\r\n"
         warc.write_text(
             "WARC/1.0\r\nWARC-Type: response\r\n" f"Content-Length: {len(body)}\r\n\r\n{body}\r\n",
             encoding="utf-8",
@@ -552,7 +565,7 @@ class TestARewriteNeverLandsInAContainerThatRecordsItsOwnExtents:
         """The PDF case must survive the switch from magic to mechanism."""
         pdf = tmp_path / "doc.pdf"
         pdf.write_text(
-            "%PDF-1.4\ncred AKIAIOSFODNN7EXAMPLE\nxref\n0 2\nstartxref\n9\n%%EOF\n",
+            f"%PDF-1.4\ncred {KEY}\nxref\n0 2\nstartxref\n9\n%%EOF\n",
             encoding="utf-8",
         )
         before = pdf.read_bytes()
@@ -564,11 +577,11 @@ class TestARewriteNeverLandsInAContainerThatRecordsItsOwnExtents:
 
     def test_ordinary_text_is_still_redacted(self, tmp_path):
         note = tmp_path / "note.md"
-        note.write_text("my key is AKIAIOSFODNN7EXAMPLE\nnext line\n", encoding="utf-8")
+        note.write_text(f"my key is {KEY}\nnext line\n", encoding="utf-8")
 
         assert redact._redact_text_file(note, redact.RedactionReport(), "note.md") is True
         body = note.read_text(encoding="utf-8")
-        assert "AKIAIOSFODNN7EXAMPLE" not in body
+        assert KEY not in body
         assert "next line" in body
 
     def test_a_file_too_large_to_hold_is_refused_before_being_read(self, tmp_path, monkeypatch):
@@ -579,7 +592,7 @@ class TestARewriteNeverLandsInAContainerThatRecordsItsOwnExtents:
         nothing uploaded.
         """
         big = tmp_path / "huge.log"
-        big.write_text("key=AKIAIOSFODNN7EXAMPLE\n", encoding="utf-8")
+        big.write_text(f"key={KEY}\n", encoding="utf-8")
         monkeypatch.setattr(redact, "_MAX_REDACTABLE_TEXT_BYTES", 4)
         opened = {"count": 0}
         real_read = type(big).read_text
@@ -608,7 +621,7 @@ class TestAnFtsTriggerIsExemptOnlyForTheDeletionsThatAreMaintenance:
             CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT);
             CREATE TABLE audit(id INTEGER PRIMARY KEY, note TEXT);
             CREATE VIRTUAL TABLE notes_fts USING fts5(body);
-            INSERT INTO notes(body) VALUES ('key=AKIAIOSFODNN7EXAMPLE');
+            INSERT INTO notes(body) VALUES ('key={KEY}');
             INSERT INTO audit(note) VALUES ('row the operator needs');
             CREATE TRIGGER t AFTER UPDATE ON notes BEGIN {trigger_body} END;
             """)
@@ -645,7 +658,7 @@ class TestAnFtsTriggerIsExemptOnlyForTheDeletionsThatAreMaintenance:
         body = conn.execute("SELECT body FROM notes").fetchone()[0]
         audit = conn.execute("SELECT count(*) FROM audit").fetchone()[0]
         conn.close()
-        assert "AKIA" not in body, "the credential survived"
+        assert KEY not in body, "the credential survived"
         assert audit == 1
 
 
@@ -662,7 +675,7 @@ class TestATriggerThatDeletesRowsRefusesTheUpload:
         conn.executescript(f"""
             CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT);
             CREATE TABLE audit(id INTEGER PRIMARY KEY, note TEXT);
-            INSERT INTO notes(body) VALUES ('key=AKIAIOSFODNN7EXAMPLE');
+            INSERT INTO notes(body) VALUES ('key={KEY}');
             INSERT INTO audit(note) VALUES ('row the operator needs');
             CREATE TRIGGER t AFTER UPDATE ON notes BEGIN {trigger_body} END;
             """)
@@ -697,7 +710,7 @@ class TestATriggerThatDeletesRowsRefusesTheUpload:
         leaked = [
             r[0]
             for r in conn.execute("SELECT note FROM audit UNION ALL SELECT body FROM notes")
-            if "AKIA" in (r[0] or "")
+            if KEY in (r[0] or "")
         ]
         conn.close()
         assert leaked == [], f"the fixpoint left a credential behind: {leaked}"
@@ -852,25 +865,29 @@ class TestASavedCoreFileLinkIsPutBackAsALink:
     """
 
     def test_a_relative_symlink_survives_the_round_trip(self, home, tmp_path):
-        (home / "real-crons.json").write_text('{"jobs": [{"name": "mine"}]}', encoding="utf-8")
-        (home / "crons.json").symlink_to("real-crons.json")
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).with_name("real-crons.json").write_text(
+            '{"jobs": [{"name": "mine"}]}', encoding="utf-8"
+        )
+        (home / _CRONS_FILE).symlink_to("real-crons.json")
 
         backup = tmp_path / "pre-restore-probe"
-        backup.mkdir()
+        (backup / _CRONS_FILE).parent.mkdir(parents=True)
         # Exactly what the backup pass does with a symlinked core file: move the LINK.
-        shutil.move(str(home / "crons.json"), str(backup / "crons.json"))
-        saved = backup / "crons.json"
+        shutil.move(str(home / _CRONS_FILE), str(backup / _CRONS_FILE))
+        saved = backup / _CRONS_FILE
         # Both dereferencing branch tests are false here.
         assert saved.is_symlink() and not saved.is_file() and not saved.is_dir()
         # The restore wrote its own replacement before something later failed.
-        (home / "crons.json").write_text('{"jobs": [{"name": "from-archive"}]}', encoding="utf-8")
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).write_text('{"jobs": [{"name": "from-archive"}]}', encoding="utf-8")
 
         failed = snap._restore_everything_from_rollback(
-            backup, home, ["crons.json"], {"crons.json"}, allow_unpinned=bool(unpinnable_argv())
+            backup, home, [_CRONS_FILE], {_CRONS_FILE}, allow_unpinned=bool(unpinnable_argv())
         )
 
         assert failed == [], failed
-        live = home / "crons.json"
+        live = home / _CRONS_FILE
         assert live.is_symlink(), "the saved link was not put back as a link"
         assert str(live.readlink()) == "real-crons.json", "the link target changed"
         assert json.loads(live.read_text(encoding="utf-8"))["jobs"][0]["name"] == "mine"
@@ -879,15 +896,17 @@ class TestASavedCoreFileLinkIsPutBackAsALink:
         """The ordinary case must not be captured by the new link branch."""
         backup = tmp_path / "pre-restore-probe"
         backup.mkdir()
-        (backup / "crons.json").write_text('{"jobs": [{"name": "mine"}]}', encoding="utf-8")
-        (home / "crons.json").write_text('{"jobs": [{"name": "from-archive"}]}', encoding="utf-8")
+        (backup / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (backup / _CRONS_FILE).write_text('{"jobs": [{"name": "mine"}]}', encoding="utf-8")
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).write_text('{"jobs": [{"name": "from-archive"}]}', encoding="utf-8")
 
         failed = snap._restore_everything_from_rollback(
-            backup, home, ["crons.json"], {"crons.json"}, allow_unpinned=bool(unpinnable_argv())
+            backup, home, [_CRONS_FILE], {_CRONS_FILE}, allow_unpinned=bool(unpinnable_argv())
         )
 
         assert failed == [], failed
-        live = home / "crons.json"
+        live = home / _CRONS_FILE
         assert not live.is_symlink()
         assert json.loads(live.read_text(encoding="utf-8"))["jobs"][0]["name"] == "mine"
 
@@ -904,7 +923,7 @@ class TestAVariableLengthReplacementNeverRidesInAnOffsetDependentPayload:
         import struct
 
         db = tmp_path / "memory.db"
-        payload = b"attachment holding AKIAIOSFODNN7EXAMPLE inside"
+        payload = f"attachment holding {KEY} inside".encode()
         # A length prefix that DESCRIBES the payload: the shape of every serialised record,
         # and what a shifted payload destroys.
         blob = struct.pack("<I", len(payload)) + payload + struct.pack("<I", 0xAABBCCDD)
@@ -952,7 +971,7 @@ class TestAVariableLengthReplacementNeverRidesInAnOffsetDependentPayload:
         ZIP, gzip, PNG, tar and a Flate-stream PDF are not UTF-8 or carry NUL.
         """
         pdf = tmp_path / "doc.pdf"
-        body = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ncred AKIAIOSFODNN7EXAMPLE\n"
+        body = f"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ncred {KEY}\n".encode()
         pdf.write_bytes(body + b"xref\n0 2\n0000000009 00000 n \nstartxref\n9\n%%EOF\n")
         before = pdf.read_bytes()
 
@@ -964,13 +983,13 @@ class TestAVariableLengthReplacementNeverRidesInAnOffsetDependentPayload:
     def test_an_ordinary_text_file_is_still_redacted(self, tmp_path):
         """The feature has to keep working: plain text has no offsets to invalidate."""
         note = tmp_path / "note.md"
-        note.write_text("my key is AKIAIOSFODNN7EXAMPLE\nnext line\n", encoding="utf-8")
+        note.write_text(f"my key is {KEY}\nnext line\n", encoding="utf-8")
 
         handled = redact._redact_text_file(note, redact.RedactionReport(), "note.md")
 
         assert handled is True
         body = note.read_text(encoding="utf-8")
-        assert "AKIAIOSFODNN7EXAMPLE" not in body
+        assert KEY not in body
         assert "next line" in body
 
 
@@ -987,7 +1006,7 @@ class TestCronValidationMatchesWhatTheReaderNeeds:
 
         parsed = _json.loads('{"jobs": ["x"]}')
         assert (
-            snap._usable_cron_shape(parsed, tmp_path / "crons.json") is False
+            snap._usable_cron_shape(parsed, tmp_path / _CRONS_FILE) is False
         ), "a job that is not an object must be rejected before the reader touches it"
 
     def test_a_jobs_value_that_is_not_a_list_is_rejected_by_the_shape_guard(
@@ -997,31 +1016,33 @@ class TestCronValidationMatchesWhatTheReaderNeeds:
 
         parsed = _json.loads('{"jobs": {"a": 1}}')
         assert (
-            snap._usable_cron_shape(parsed, tmp_path / "crons.json") is False
+            snap._usable_cron_shape(parsed, tmp_path / _CRONS_FILE) is False
         ), "a jobs value that is not a list must be rejected"
 
     def test_a_well_formed_crons_shape_still_passes(self, home, tmp_path) -> None:
         import json as _json
 
         parsed = _json.loads('{"jobs": [{"name": "a"}, {"name": "b"}]}')
-        assert snap._usable_cron_shape(parsed, tmp_path / "crons.json") is True
+        assert snap._usable_cron_shape(parsed, tmp_path / _CRONS_FILE) is True
 
     def test_an_absent_jobs_key_is_not_invented(self, home, tmp_path) -> None:
         """A missing `jobs` key keeps its meaning of "no jobs" -- usable, not rejected."""
         import json as _json
 
         parsed = _json.loads('{"other": 1}')
-        assert snap._usable_cron_shape(parsed, tmp_path / "crons.json") is True
+        assert snap._usable_cron_shape(parsed, tmp_path / _CRONS_FILE) is True
 
     def test_the_merge_reader_never_sees_a_bad_entry(self, home, tmp_path, capsys):
         """End to end: a malformed jobs list is skipped and live crons are left intact.
 
         The merge skips the unusable file and reports the rest of the restore complete.
         """
-        (home / "crons.json").write_text('{"jobs": [{"name": "mine"}]}', encoding="utf-8")
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).write_text('{"jobs": [{"name": "mine"}]}', encoding="utf-8")
         payload = tmp_path / "kirocrew-snapshot-20260101T000000Z"
         payload.mkdir(parents=True)
-        (payload / "crons.json").write_text('{"jobs": ["x"]}', encoding="utf-8")
+        (payload / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (payload / _CRONS_FILE).write_text('{"jobs": ["x"]}', encoding="utf-8")
         (payload / "MANIFEST.json").write_text(
             json.dumps({"version": 3, "components": {"crons": "unresolved"}}),
             encoding="utf-8",
@@ -1037,7 +1058,7 @@ class TestCronValidationMatchesWhatTheReaderNeeds:
         # 0, not 1: one misshapen component must not fail the restore of every other one.
         assert rc == 0, out
         assert "Traceback" not in out, out
-        assert '{"jobs": [{"name": "mine"}]}' == (home / "crons.json").read_text(
+        assert '{"jobs": [{"name": "mine"}]}' == (home / _CRONS_FILE).read_text(
             encoding="utf-8"
         ), "live crons were modified despite the incoming file being unusable"
 

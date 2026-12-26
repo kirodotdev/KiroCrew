@@ -62,7 +62,11 @@ class FakeOrch:
         self._approval_mode = None
         self.slack = FakeSlackClient()
         self._handler_tasks: set = set()
+        # The router surface the forwarded turn registers with; its end drains an empty queue.
+        self._session_tasks: dict = {}
+        self._pending_queue: dict = {}
         self.sessions = MagicMock()
+        self.sessions.dequeue = MagicMock(return_value=None)
         self.ctx_builder = MagicMock()
         self.cron_svc = MagicMock()
         self.conv_log = MagicMock()
@@ -207,6 +211,67 @@ class TestHandleMessageShortcut:
         assert len(orch.slack.messages_posted) == 1
         _, text = orch.slack.messages_posted[0]
         assert "Carry me verbatim" in text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("step", ["open_dm", "post_message"])
+    async def test_a_reconnect_during_the_submission_loses_nothing(self, orch, step):
+        """A reconnect clears the client for a moment; the submission keeps the one it has."""
+        set_owner_id("U_OWNER")
+        set_allowed_users({"U_OWNER"})
+        client = orch.slack
+        run = getattr(client, step)
+
+        async def cleared(*args, **kwargs):
+            orch.slack = None
+            return await run(*args, **kwargs)
+
+        setattr(client, step, cleared)
+        with (
+            patch("kiro_crew.slack.interactions._orch", orch),
+            patch("kiro_crew.slack.interactions.handle_message", new_callable=AsyncMock) as turn,
+        ):
+            await _handle_shortcut_submission({
+                "user": {"id": "U_OWNER"},
+                "team": {"id": "T_TEAM"},
+                "view": {
+                    "callback_id": "send_to_kirocrew",
+                    "private_metadata": json.dumps({"text": "word", "channel": "C1", "ts": "5.6"}),
+                    "state": {"values": {}},
+                },
+            })
+            await async_wait_until(lambda: turn.await_count == 1)
+        assert len(client.messages_posted) == 1
+        assert turn.await_args.args[0] is client
+
+    @pytest.mark.asyncio
+    async def test_a_client_published_during_the_submission_is_used(self, orch):
+        """The old client's token may be revoked once a new one is there."""
+        set_owner_id("U_OWNER")
+        set_allowed_users({"U_OWNER"})
+        old, new = orch.slack, FakeSlackClient()
+
+        async def reconnected(user_id):
+            orch.slack = new
+            return old.dm_channel
+
+        old.open_dm = reconnected
+        with (
+            patch("kiro_crew.slack.interactions._orch", orch),
+            patch("kiro_crew.slack.interactions.handle_message", new_callable=AsyncMock) as turn,
+        ):
+            await _handle_shortcut_submission({
+                "user": {"id": "U_OWNER"},
+                "team": {"id": "T_TEAM"},
+                "view": {
+                    "callback_id": "send_to_kirocrew",
+                    "private_metadata": json.dumps({"text": "word", "channel": "C1", "ts": "5.6"}),
+                    "state": {"values": {}},
+                },
+            })
+            await async_wait_until(lambda: turn.await_count == 1)
+        assert len(new.messages_posted) == 1
+        assert old.messages_posted == []
+        assert turn.await_args.args[0] is new
 
     @pytest.mark.asyncio
     async def test_forwarded_body_is_quarantined_as_untrusted(self, orch):

@@ -53,7 +53,7 @@ describe('manifest l10n fallback chain', () => {
 
   it('never lets the block override a catalog-keyed built-in', async () => {
     await i18next.changeLanguage('pt')
-    const builtin = { name: 'pptx-maker', origin: 'builtin', displayName: 'X', manifest: { l10n: { pt: { displayName: 'Hijack' } } } }
+    const builtin = { name: 'workflows', origin: 'builtin', displayName: 'X', manifest: { l10n: { pt: { displayName: 'Hijack' } } } }
     expect(appDisplayName(builtin)).not.toBe('Hijack')
   })
 
@@ -85,5 +85,15 @@ describe('manifest l10n fallback chain', () => {
     await i18next.changeLanguage('pt')
     const scripted = { name: 'latn', origin: 'registry', displayName: 'Probe', manifest: { l10n: { 'pt-Latn': { displayName: 'Sonda' } } } }
     expect(appDisplayName(scripted)).toBe('Probe')
+  })
+
+  it('counts a cap in characters, as the manifest parser does', async () => {
+    await i18next.changeLanguage('de')
+    // 100 characters the parser accepts under its 120 cap, but 200 UTF-16 units.
+    const name = '𝒜'.repeat(100)
+    const highlight = '𝒜'.repeat(200)
+    const app = { name: 'wide', origin: 'registry', displayName: 'Probe', manifest: { l10n: { de: { displayName: name, highlights: [highlight] } } } }
+    expect(appDisplayName(app)).toBe(name)
+    expect(appHighlights(app)).toEqual([highlight])
   })
 })

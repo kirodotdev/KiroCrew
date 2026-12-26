@@ -232,6 +232,8 @@ describe('text-strong fallback', () => {
 })
 
 describe('constants', () => {
+  // Contract: palette and intensity names are the values Display settings saves,
+  // so renaming or dropping one breaks every saved choice.
   it('has 5 palette names', () => { expect(PALETTE_NAMES).toEqual(['trailhead', 'horizon', 'voyage', 'odyssey', 'categorical']) })
   it('has 5 intensity names', () => { expect(INTENSITY_NAMES).toHaveLength(5) })
   it('does not include removed palettes', () => {
@@ -324,6 +326,11 @@ describe('headerBandStyle', () => {
     const style = headerBandStyle({ hex: '#000000', index: null }, b, () => b)
     expect(contrast(text, '#000000', bg, style)).toBeGreaterThan(4.5)
     expect(contrast(style['--muted'], '#000000', bg, style)).toBeGreaterThan(3)
+  })
+
+  it('returns only the session colour, for the header dot, when the band is off', () => {
+    expect(headerBandStyle({ hex: '#222222', index: 1 }, boost, boostFor, false)).toEqual({ '--session-color': '#222222' })
+    expect(headerBandStyle({ hex: '#abcdef', index: null }, boost, boostFor, false)).toEqual({ '--session-color': '#abcdef' })
   })
 
   it('leaves the band to the CSS default when no boost is available', () => {

@@ -110,11 +110,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _canonical_candidate,
         _existing_binary_digest,
         _identity_probe_env,
-        _installer_lacks_unzip,
         _is_runnable_executable,
         _probe_env,
         _probe_filesystem_state,
         _register_operator_override_attestation,
+        installer_lacks_tool,
         register_process_start_override_attestation,
         snapshot_trusted_acp_executable,
     )
@@ -125,6 +125,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CREW_VAULT_FINGERPRINT_SEP,
         _IDENTITY_CLAIM_FIELDS,
         _IDENTITY_FINGERPRINT_READ_ID,
+        _STORE_READ_MAX_AGE_SECS,
+        _STORE_STAT_SUFFIXES,
         _api_key_identity_claim,
         _claim_digest,
         _combine_identity_fingerprints,
@@ -133,7 +135,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _identity_claims,
         _identity_components,
         _store_choice_is_certain,
+        _store_reads,
+        _store_reads_lock,
+        _store_stat_key,
         identity_fingerprint,
+        store_identity_fingerprint,
     )
     from kiro_crew.kiro_prerequisite_identity_store import (  # noqa: F401
         _AUTH_IDENTITY_TABLES,
@@ -161,6 +167,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _AUTH_FINGERPRINT_CACHE_SECS,
         _SEED_BASELINE_TIMEOUT_SECS,
         _maybe_latch_interim_identity,
+        _read_identity_fingerprint,
         current_identity_fingerprint,
         identity_changed_since_probe,
         identity_changed_since_sessions,
@@ -178,24 +185,30 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROBE_CACHE_SECS,
         _PROBE_ERROR_MAX_CHARS,
         _PROBE_TIMEOUT_SECS,
+        _RESOLVED_ROUTE_RECHECK_SECS,
         _TURN_AUTH_MAX_AGE_SECS,
         _UPDATE_TIMEOUT_SECS,
         _WHOAMI_SIGNED_OUT_MARKER,
+        _WHOAMI_SKIPPED_ERROR,
         AuditWriter,
         _audited_identity_probe,
         _audited_probe,
         _binary_stamp,
         _drop_too_old_off_relay,
+        _identity_environment,
+        _kiro_cli_outside_installation,
         _latch_login_only,
         _probe,
         _probe_acp_support,
         _probe_failure_text,
         _relay_route_configured,
+        _relay_route_resolved,
         _run_auth_command,
         _set_terminal_audit,
         _stamp_probe,
         _terminal_audit_detail,
         _whoami_says_signed_out,
+        _whoami_skip_allowed,
         _write_audit,
         signed_out_confirmed,
         update_cli,
@@ -231,6 +244,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         KiroPrerequisiteService,
         _configured_backend_is_kas,
         _established_installation,
+        _holds_a_message,
         _resolve_config_set_hints,
         _turn_auth_service,
         kiro_signed_out_confirmed,
@@ -250,21 +264,21 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         receives_kiro_cli_api_key,
         spawn_identity_of,
         spawn_pid,
+        spawned_on_other_credential,
         spawned_under,
         stamp_spawn_identity,
     )
     from kiro_crew.kiro_prerequisite_status import (  # noqa: F401
         _LEGACY_IDLE_OPERATION,
         _MAX_VISIBLE_DETAIL,
-        _POWERSHELL_SINGLE_QUOTES,
         BUNDLED_CLI_UPDATE_REFUSAL,
         FAKE_ACP_TEST_MODE_ENV,
+        KAS_BUNDLE_CLI_UPDATE_REFUSAL,
         KIRO_CLI_UPDATE_COMMAND,
         OFFICIAL_INSTALL_DOCS_URL,
         PrerequisiteStatus,
         _cmd_launcher_prefix,
         _platform_label,
-        _powershell_single_quoted,
         _sanitize_detail,
         config_set_hints_for_launcher,
         legacy_idle_operation,
@@ -285,6 +299,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import subprocess  # noqa: F401
     import sys  # noqa: F401
     import tempfile  # noqa: F401
+    import threading  # noqa: F401
     import time  # noqa: F401
     import urllib.request  # noqa: F401
     import weakref  # noqa: F401
@@ -314,6 +329,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         identity_stores,
         platform_compat,
         sandbox,
+        supervised_tree,
     )
     from kiro_crew._facade_bindings import (  # noqa: F401
         own_methods,
@@ -350,6 +366,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         KIRO_CLI_SSO_LOGIN_COMMAND,
         _is_off_path_override,
         login_commands,
+        powershell_single_quoted,
     )
     from kiro_crew.mcp_cleanup import (  # noqa: F401
         mcp_entry_is_registry_governed,

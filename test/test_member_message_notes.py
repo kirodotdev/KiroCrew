@@ -117,6 +117,22 @@ class TestMessageNote:
         assert note["url"] == "/members?member=Ada%20Lovelace"
         assert note["member"] == {"slug": "ada-lovelace", "name": "Ada Lovelace"}
 
+    def test_a_renamed_bot_is_titled_by_its_display_name(self, monkeypatch, tmp_path):
+        # The title is what the bell shows; `member` and the deep link keep the
+        # exact name, which the roster row and the Members page are found by.
+        from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+
+        cfg = KiroCrewConfig.load()
+        cfg.agents["Ada"] = KiroCrewAgentConfig(kiro_agent="kirocrew", display_name="Countess")
+        cfg.save()
+        state = _make_state(monkeypatch, tmp_path)
+        slot = _bind()
+        _land(state, slot, _row("assistant"))
+        [note] = _member_notes(state)
+        assert note["title"] == "Countess"
+        assert note["member"] == ADA
+        assert note["url"] == "/members?member=Ada"
+
     def test_on_the_event_loop_the_note_is_published_after_the_binding_read(
         self, monkeypatch, tmp_path
     ):
@@ -241,6 +257,29 @@ class TestChannel:
         [note] = _member_notes(state)
         assert "silenced" not in note
 
+    @pytest.mark.parametrize(
+        ("content", "exempt"),
+        [("Which draft should I send?\n[OPTIONS: Short | Long]", True), ("Sent.", False)],
+        ids=["offers-choices", "plain"],
+    )
+    def test_only_a_reply_that_offers_choices_is_exempt_from_do_not_disturb(
+        self, monkeypatch, tmp_path, content, exempt
+    ):
+        # The sink reads the flag off the note and drops it, so assert the payload built.
+        state = _make_state(monkeypatch, tmp_path)
+        pushed: list = []
+        real_push = state.notification_bus.push
+        monkeypatch.setattr(
+            state.notification_bus, "push", lambda p: (pushed.append(p), real_push(p))[1]
+        )
+        _land(state, _bind(), _row("assistant", content))
+        [payload] = pushed
+        # Decided from the reply row as stored, marker and all.
+        assert payload.body == content
+        assert getattr(payload, "dnd_exempt", None) is exempt
+        [note] = _member_notes(state)
+        assert "dnd_exempt" not in note
+
     @pytest.mark.asyncio
     async def test_settings_lists_the_channel_as_mutable(self, monkeypatch, tmp_path):
         state = _make_state(monkeypatch, tmp_path)
@@ -337,7 +376,7 @@ class TestThroughTheRunner:
             LLMEvent(kind=EVENT_TOOL_CALL_UPDATE, tool_call_id="tc-1", status="completed"),
             LLMEvent(kind=EVENT_TEXT_CHUNK, text="It has 3 packages."),
         ]
-        slot, run_chat = _turn_harness(state, slot_key, events)
+        slot, run_chat = await asyncio.to_thread(_turn_harness, state, slot_key, events)
         with patch(
             "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
             new_callable=AsyncMock,
@@ -366,7 +405,7 @@ class TestThroughTheRunner:
             LLMEvent(kind=EVENT_TEXT_CHUNK, text="Half an answer."),
             LLMEvent(kind=EVENT_COMPLETE, stop_reason=stop_reason),
         ]
-        slot, run_chat = _turn_harness(state, _bind(), events)
+        slot, run_chat = await asyncio.to_thread(_turn_harness, state, _bind(), events)
         with patch(
             "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
             new_callable=AsyncMock,

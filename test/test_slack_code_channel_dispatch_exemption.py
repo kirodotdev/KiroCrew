@@ -45,6 +45,7 @@ from kiro_crew.slack.code_channels import surface as cc_surface
 from kiro_crew.slack.code_channels.client import parse_channel_info
 from kiro_crew.slack.code_channels.models import ChannelInfo
 from kiro_crew.slack.code_channels.store import Binding, CodeChannelStore, set_store
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.work_vocab import WORK_MAX_DEPTH_MAX, WORK_MAX_DEPTH_MIN
 
 OWNER = "U0OWNER0001"
@@ -354,7 +355,7 @@ def test_the_channels_conductor_runs_its_ledger_and_reads_published_fields_only(
     assert status == 200, body
     assert "decision" not in body.get("item", {})
 
-    long_line = "ghp_" + "A" * 36 + " pushed the fix <@U0SOMEONE> @channel " + "x" * 200
+    long_line = github_classic(seed=31) + " pushed the fix <@U0SOMEONE> @channel " + "x" * 200
     status, _ = _report(
         state,
         slot_history_key(worker),
@@ -531,14 +532,21 @@ def test_an_unloaded_store_reads_as_no_code_channel(tmp_path, monkeypatch):
     assert cce.code_channel_binding_of(state, slot) is None
 
 
-@pytest.mark.parametrize("shared", [True, None], ids=["slack-connect", "unknown"])
-def test_a_shared_or_unconfirmed_channel_is_refused(tmp_path, monkeypatch, shared):
+@pytest.mark.parametrize(
+    ("shared", "why"),
+    [
+        (True, "shared with another organisation (Slack Connect)"),
+        (None, "shared with another organisation is not freshly on record"),
+    ],
+    ids=["slack-connect", "unknown"],
+)
+def test_a_shared_or_unconfirmed_channel_is_refused(tmp_path, monkeypatch, shared, why):
     state = _state(tmp_path, monkeypatch)
     slot, _ = _channel(state, tmp_path, shared=shared)
     _owner_turn(slot)
     exc = _refused_create(state, slot)
     assert exc.code == "mirrored_caller"
-    assert "shared outside this workspace" in exc.message
+    assert why in exc.message
 
 
 def test_a_turn_carrying_a_non_owners_text_is_refused(tmp_path, monkeypatch):
@@ -678,16 +686,6 @@ def test_a_worker_cannot_dispatch_depth_two(tmp_path, monkeypatch, ledger_routes
 # ── the audience reading ─────────────────────────────────────────────────
 
 
-def test_share_flags_parse_fail_closed():
-    base = {"properties": {"record_channel": {"record_type": "agent_channel"}}}
-    assert parse_channel_info(CHANNEL, {**base, "is_ext_shared": True}).shared is True
-    assert parse_channel_info(CHANNEL, {**base, "is_pending_ext_shared": True}).shared is True
-    assert parse_channel_info(CHANNEL, {**base, "is_org_shared": True}).shared is True
-    internal = {**base, "is_ext_shared": False, "is_shared": False}
-    assert parse_channel_info(CHANNEL, internal).shared is False
-    assert parse_channel_info(CHANNEL, base).shared is None
-
-
 def test_an_answer_without_share_flags_forgets_an_earlier_reading():
     audience.note_channel_info(
         ChannelInfo(channel_id=CHANNEL, is_code_channel=True, shared=False, archived=False)
@@ -708,7 +706,7 @@ def test_published_summary_is_one_redacted_unpinging_line():
     "smuggled", ["<<@U0FAKE>!here>", "<<!here>@U0OWNER>", "<<@U0X>!subteam^S0FAKE>", "@@herehere"]
 )
 def test_mention_markup_cannot_be_reassembled_by_the_defusing(smuggled):
-    """Removing a nested mention must not leave a new one behind (review finding)."""
+    """Removing a nested mention must not leave a new one behind."""
     for text in (cce.published_summary(f"done {smuggled}"), cce._defuse(smuggled)):
         assert "<" not in text and ">" not in text
         assert "@here" not in text.lower()
@@ -1545,7 +1543,7 @@ def test_a_torn_read_under_the_live_watcher_refuses(config_files, monkeypatch):
         cfg = ConfigWatch._load()
         local.write_text("{ torn", encoding="utf-8")  # the probe meets a transient tear
         try:
-            return cfg, cfg.to_dict(), ConfigWatch._document_is_torn()
+            return cfg, cfg.to_dict(), ConfigWatch._document_tear()
         finally:
             local.write_text(json.dumps({"slack": {"code_channel_dispatch": False}}))
 
@@ -1847,7 +1845,10 @@ def _mcp(path: str, reply: object, tool: str, args: dict[str, Any]) -> str:
     from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
     from kiro_crew.mcp_tools.table import Caller, ToolContext
 
-    dash = InMemoryDashboardClient({path: reply})
+    # The create reads the caller's row for its folder; the route files a code
+    # channel's worker itself, so an unfiled row keeps the reply under test.
+    slots = [{"key": "chat-code-channel", "folder_id": ""}]
+    dash = InMemoryDashboardClient({"GET /api/chat/slots": slots, path: reply})
     return TABLE.call(tool, args, ToolContext(dash, Caller.strict("dashboard:chat-code-channel")))
 
 

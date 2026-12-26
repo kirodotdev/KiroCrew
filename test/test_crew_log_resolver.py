@@ -18,6 +18,7 @@ import pytest
 from crew_log_drain import assert_drained
 
 from kiro_crew.crew_log import crew_log_path, emit, resolve
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 SESSION = "acp-sid-1"
 
@@ -930,6 +931,8 @@ async def test_a_run_whose_memory_binding_cannot_be_persisted_records_no_spawn(m
     emit.remember_child_origin(failed.id, SESSION, 3)
     try:
         mgr._log_spawned(failed)
+        # The folder write runs off the loop; its outcome is recorded once it lands.
+        await mgr._await_spawn_record(failed)
         assert failed.error.startswith("memory_unavailable:"), failed.error
         assert_drained()
         assert _of("subagent/spawned") == [], "a run that never started has no opener"
@@ -939,6 +942,7 @@ async def test_a_run_whose_memory_binding_cannot_be_persisted_records_no_spawn(m
         started = SubagentInfo(id="folder-ok-1", task="t", agent="", parent_session_key="web-1")
         emit.remember_child_origin(started.id, SESSION, 4)
         mgr._log_spawned(started)
+        await mgr._await_spawn_record(started)
         assert_drained()
         assert [e["agent_id"] for e in _of("subagent/spawned")] == ["folder-ok-1"]
     finally:
@@ -960,7 +964,7 @@ def test_a_plan_id_is_redacted_like_every_other_field_the_agent_authored(monkeyp
         SESSION,
         2,
         items=[
-            {"id": "ghp_" + "a" * 36, "text": "read the token", "completed": False},
+            {"id": github_classic(seed=162), "text": "read the token", "completed": False},
             {"id": "task-7", "text": "keep going", "completed": True},
         ],
     )

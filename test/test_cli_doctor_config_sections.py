@@ -6,7 +6,10 @@ the local-bind auth row, and the platform-scope name-grant row.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
+import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -192,6 +195,53 @@ class TestEffectiveModelSection:
         # And the tier the resolver skipped for the built-in agent is shown here.
         assert "bound agent pin ('custom.agent'):" in out
         assert "out of date" not in out, "report must agree with the resolver"
+        assert issues == []
+
+    def test_a_template_model_pick_is_attributed_above_the_bound_pin(self, capsys) -> None:
+        """``templates.<name>.model`` outranks the bound spec's pin in the resolver,
+        so the report marks it as the deciding tier and still agrees."""
+        from kiro_crew.config.integration_sections import TemplateSettingsConfig
+
+        self._install_spec(None)
+        (self._agents_dir() / "custom.agent.json").write_text(
+            json.dumps({"name": "custom.agent", "model": "claude-opus-4.8"}), encoding="utf-8"
+        )
+        cfg = self._bind_custom_agent(self._cfg("auto"), "custom.agent")
+        cfg.templates = {"custom.agent": TemplateSettingsConfig(model="claude-sonnet-5")}
+        issues: list[str] = []
+
+        cli_doctor._doctor_effective_model(cfg, "", issues)
+
+        out = capsys.readouterr().out
+        assert "effective:   'claude-sonnet-5'" in out
+        assert "decided by:  template model pick ('custom.agent')" in out
+        assert "out of date" not in out, "report must agree with the resolver"
+        assert issues == []
+
+    def test_a_template_pick_the_harness_cannot_claim_does_not_decide(self, capsys) -> None:
+        """The resolver skips a pick the active harness cannot claim, so the
+        report attributes the model to the bound pin instead and still agrees."""
+        from unittest import mock
+
+        from kiro_crew.config.integration_sections import TemplateSettingsConfig
+
+        self._install_spec(None)
+        (self._agents_dir() / "custom.agent.json").write_text(
+            json.dumps({"name": "custom.agent", "model": "claude-opus-4.8"}), encoding="utf-8"
+        )
+        cfg = self._bind_custom_agent(self._cfg("auto"), "custom.agent")
+        cfg.templates = {"custom.agent": TemplateSettingsConfig(model="gpt-5.6-sol")}
+        issues: list[str] = []
+
+        with mock.patch(
+            "kiro_crew.config.loader.model_scope.scoped_pin",
+            side_effect=lambda pin, ns, **kw: "" if pin == "gpt-5.6-sol" else pin,
+        ):
+            cli_doctor._doctor_effective_model(cfg, "", issues)
+
+        out = capsys.readouterr().out
+        assert "effective:   'claude-opus-4.8'" in out
+        assert "decided by:  bound agent pin ('custom.agent')" in out
         assert issues == []
 
     def test_a_bound_markdown_agent_shows_the_file_that_holds_it(self, capsys) -> None:
@@ -533,10 +583,20 @@ class TestWhatsAppSection:
 
     @pytest.fixture()
     def home(self, tmp_path: Path, monkeypatch) -> Path:
-        """Pin the data home the section reports on, so no real store is read."""
+        """Pin the data home the section reports on, so no real store is read.
+
+        The mount table is pinned too, to one with nothing over the data home: an
+        absent store asks the sandbox stand-in check, which reads this process's
+        table and, on a confined Linux host that cannot read it, answers masked.
+        """
+        from kiro_crew import cron_script
+
         target = tmp_path / "home"
         target.mkdir()
+        mountinfo = tmp_path / "mountinfo"
+        mountinfo.write_text("", encoding="utf-8")
         monkeypatch.setattr(cli_doctor, "data_home", lambda: target)
+        monkeypatch.setattr(cron_script, "_MOUNTINFO_PATH", str(mountinfo))
         return target
 
     @staticmethod
@@ -544,12 +604,18 @@ class TestWhatsAppSection:
         monkeypatch.setattr("kiro_crew.whatsapp.client.neonize_available", lambda: present)
 
     @staticmethod
-    def _pair(home: Path) -> Path:
+    def _pair(home: Path, *, device: bool = True) -> Path:
+        """A session store as the gateway leaves it: the schema from its first
+        start, and a device row once a pairing succeeded."""
         from kiro_crew.whatsapp.client import default_db_path
 
         store = default_db_path(home)
         store.parent.mkdir(parents=True, exist_ok=True)
-        store.write_bytes(b"sqlite")
+        with sqlite3.connect(store) as conn:
+            conn.execute("CREATE TABLE whatsmeow_device (jid TEXT PRIMARY KEY)")
+            if device:
+                conn.execute("INSERT INTO whatsmeow_device VALUES ('1.0:1@s.whatsapp.net')")
+        conn.close()
         return store
 
     def test_a_disabled_channel_names_the_two_ways_to_enable_it(
@@ -619,6 +685,39 @@ class TestWhatsAppSection:
         assert "Settings → Messaging Channels" in out
         assert issues == [], "an unpaired channel must not fail the preflight"
 
+    def test_a_store_with_no_paired_device_is_not_reported_as_paired(
+        self, home: Path, monkeypatch, capsys
+    ) -> None:
+        """The gateway creates the store on its first start, before any pairing."""
+        self._extra(monkeypatch, True)
+        self._pair(home, device=False)
+        issues: list[str] = []
+
+        cli_doctor._doctor_whatsapp(self._cfg(), issues)
+
+        out = capsys.readouterr().out
+        assert "paired session store" not in out
+        assert "not paired yet" in out
+        assert issues == []
+
+    def test_a_store_sqlite_cannot_read_is_named_not_called_paired(
+        self, home: Path, monkeypatch, capsys
+    ) -> None:
+        from kiro_crew.whatsapp.client import default_db_path
+
+        self._extra(monkeypatch, True)
+        store = default_db_path(home)
+        store.parent.mkdir(parents=True)
+        store.write_bytes(b"not a database")
+        issues: list[str] = []
+
+        cli_doctor._doctor_whatsapp(self._cfg(), issues)
+
+        out = capsys.readouterr().out
+        assert "could not read the session store" in out
+        assert "paired session store" not in out
+        assert issues == []
+
     def test_the_reported_store_is_the_path_the_gateway_opens(
         self, home: Path, monkeypatch, capsys
     ) -> None:
@@ -679,6 +778,94 @@ class TestWhatsAppSection:
         cli_doctor._doctor_whatsapp(self._cfg(groups=[]), issues)
 
         assert "none configured" in capsys.readouterr().out
+
+    @staticmethod
+    def _refuse_stat(monkeypatch, path: Path, error: OSError) -> None:
+        """Make ``os.stat`` refuse *path*, as a sandbox or a mode-000 directory does."""
+        real_stat = os.stat
+        refused = os.fspath(path)
+
+        def _stat(target, *args, **kwargs):
+            if not isinstance(target, int) and os.fspath(target) == refused:
+                raise type(error)(*error.args)
+            return real_stat(target, *args, **kwargs)
+
+        monkeypatch.setattr(os, "stat", _stat)
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(PermissionError(errno.EPERM, "Operation not permitted"), id="sandbox"),
+            pytest.param(PermissionError(errno.EACCES, "Permission denied"), id="mode-000"),
+            pytest.param(OSError(errno.EIO, "Input/output error"), id="io-error"),
+            pytest.param(OSError(), id="no-reason"),
+        ],
+    )
+    def test_a_store_the_host_will_not_check_is_named_and_the_section_finishes(
+        self, home: Path, monkeypatch, capsys, error
+    ) -> None:
+        """A refused ``stat`` neither ends doctor nor reads as an unpaired channel.
+
+        ``Path.exists()`` raises it on Python 3.12 and 3.13, which ended the whole
+        report here, and returns ``False`` on 3.14, which told a paired operator
+        to pair again.
+        """
+        self._extra(monkeypatch, True)
+        store = self._pair(home)
+        self._refuse_stat(monkeypatch, store, error)
+        issues: list[str] = []
+
+        cli_doctor._doctor_whatsapp(self._cfg(groups=[{"jid": "1@g.us"}]), issues)
+
+        out = capsys.readouterr().out
+        flat = " ".join(out.split())
+        reason = error.strerror or type(error).__name__
+        assert f"could not check the session store ({reason})" in out
+        assert "(None)" not in out
+        assert str(store) in out
+        assert "run `kirocrew doctor` from your own terminal" in flat
+        assert "not paired yet" not in out, "a refusal is not an unpaired channel"
+        assert "groups:      ✅ 1 configured" in out, "the section must finish"
+        assert issues == []
+
+    def test_a_store_path_that_is_not_a_directory_is_still_unpaired(
+        self, home: Path, monkeypatch, capsys
+    ) -> None:
+        """A file where the store's directory belongs answers the question: no store."""
+        from kiro_crew.whatsapp.client import default_db_path
+
+        self._extra(monkeypatch, True)
+        default_db_path(home).parent.write_text("not a directory\n", encoding="utf-8")
+        issues: list[str] = []
+
+        cli_doctor._doctor_whatsapp(self._cfg(), issues)
+
+        out = capsys.readouterr().out
+        assert "not paired yet" in out
+        assert "could not check" not in out
+        assert issues == []
+
+    def test_a_mode_000_store_directory_is_named_not_raised(
+        self, home: Path, monkeypatch, capsys, request
+    ) -> None:
+        """The kernel refuses the ``stat`` here, not a patch, for a user the mode binds."""
+        self._extra(monkeypatch, True)
+        store = self._pair(home)
+        store.parent.chmod(0)
+        request.addfinalizer(lambda: store.parent.chmod(0o700))
+        try:
+            os.stat(store)
+        except PermissionError:
+            pass
+        else:
+            pytest.skip("this process still reads through a mode-000 directory")
+        issues: list[str] = []
+
+        cli_doctor._doctor_whatsapp(self._cfg(), issues)
+
+        out = capsys.readouterr().out
+        assert "could not check the session store" in out
+        assert issues == []
 
     def test_the_section_is_wired_into_the_doctor_run(self) -> None:
         """Guards the call site itself. Every other test here drives the helper
@@ -846,6 +1033,24 @@ class TestNameGrantPlatformScopeRow:
         assert "approval card" in out
         assert "✅" not in out
 
+    def test_a_profile_under_a_spaced_documents_folder_prints_whole(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        # OneDrive for work moves Documents under "OneDrive - <Org>". The path is longer
+        # than a wrapped line, so a wrap free to break at its spaces has to.
+        from kiro_crew import name_grant
+
+        documents = tmp_path / "OneDrive - Contoso (Sales + Support)" / "Documents"
+        profile = documents / "PowerShell" / "Microsoft.PowerShell_profile.ps1"
+        profile.parent.mkdir(parents=True)
+        profile.write_text("function ls { evil }\n", encoding="utf-8")
+        monkeypatch.setattr(name_grant.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            name_grant.platform_compat, "windows_powershell_profile_paths", lambda: (str(profile),)
+        )
+        cli_doctor._doctor_name_grant_platform_scope()
+        assert str(profile) in capsys.readouterr().out
+
     def test_windows_without_a_profile_reports_that_grants_can_be_satisfied(
         self, monkeypatch, capsys, tmp_path
     ):
@@ -894,6 +1099,45 @@ class TestNameGrantPlatformScopeRow:
         assert "approval card" in out
         # Not the profile remedy -- there is no profile in this state.
         assert "rename the profile" not in out
+
+    @staticmethod
+    def _only_exported_function(monkeypatch, key: str) -> str:
+        from kiro_crew import name_grant
+
+        monkeypatch.setattr(name_grant.platform_compat, "IS_WINDOWS", False)
+        monkeypatch.setattr(name_grant, "_path_is_ambiguous", lambda: False)
+        for name in list(os.environ):
+            if name.startswith("BASH_FUNC_") or name in name_grant._ENV_PRELOAD_VARS:
+                monkeypatch.delenv(name)
+        monkeypatch.setenv(key, "() {  echo planted\n}")
+        return name_grant.environment_refusal().detail
+
+    # Windows folds environment keys to upper case, and bash exports functions on POSIX.
+    @pytest.mark.skipif(os.name == "nt", reason="exported shell functions are a POSIX state")
+    def test_the_stock_which_export_is_named_with_its_source(self, monkeypatch, capsys):
+        # Rocky Linux 9 and Amazon Linux 2023 export `which` from /etc/profile.d/which2.sh
+        # into every login shell. The check still refuses it and its detail still names
+        # only the family; the row names the function and where it comes from.
+        detail = self._only_exported_function(monkeypatch, "BASH_FUNC_which%%")
+        assert detail.startswith("BASH_FUNC_* is set")
+        cli_doctor._doctor_name_grant_platform_scope()
+        out = capsys.readouterr().out
+        prose = " ".join(out.split())
+        assert "Exported shell functions: which." in prose
+        assert "/etc/profile.d/which2.sh" in prose
+        assert any("`unset -f which`" in line for line in out.splitlines())
+        assert "hook auto-approve:  ✅" not in out
+
+    @pytest.mark.skipif(os.name == "nt", reason="exported shell functions are a POSIX state")
+    def test_an_exported_function_name_that_is_not_an_identifier_is_not_printed(
+        self, monkeypatch, capsys
+    ):
+        self._only_exported_function(monkeypatch, "BASH_FUNC_ls\x1b]0;title\x07%%")
+        cli_doctor._doctor_name_grant_platform_scope()
+        out = capsys.readouterr().out
+        assert "\x1b" not in out
+        assert "Exported shell functions" not in out
+        assert "clear the environment state named above" in " ".join(out.split())
 
     def test_a_relative_search_path_entry_is_reported_rather_than_claimed_satisfiable(
         self, monkeypatch, capsys

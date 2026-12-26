@@ -25,7 +25,7 @@ from acp_frame_replay_harness import read_fixture, replay_frames
 from kiro_crew.acp import client_mcp_array
 from kiro_crew.acp import mcp_mount_check as mc
 from kiro_crew.acp.mcp_session_report import NOT_MOUNTED_REASON, McpSessionReport
-from kiro_crew.acp.types import ACP_BACKENDS_SESSION_MCP_ARRAY
+from kiro_crew.acp.types import ACP_BACKENDS_SESSION_MCP_ARRAY, JsonRpcMessage
 from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import socketsec, transport
@@ -191,7 +191,7 @@ async def test_every_stub_seen_is_silent(caplog: pytest.LogCaptureFixture, _sel:
         )
     assert got == []
     assert report.payload()["failed"] == []
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in caplog.records if r.name == mc.__name__ and r.levelno >= logging.WARNING]
     assert _sel == []
 
 
@@ -273,7 +273,7 @@ async def test_a_broker_that_cannot_answer_proves_nothing(
         )
     assert got == []
     assert report.payload()["failed"] == []
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in caplog.records if r.name == mc.__name__ and r.levelno >= logging.WARNING]
     assert _sel == []
 
 
@@ -327,6 +327,75 @@ async def test_a_server_that_reported_itself_is_not_called_missing(_sel: list[An
     assert got == []
     assert report.payload()["ready"] == ["crew"]
     assert _sel == []
+
+
+# ── the finding reaches a reader that follows the report ─────────────────────
+
+
+def _watched(report: McpSessionReport) -> list[dict[str, Any]]:
+    """What a reader publishes each time the report says it moved (``on_change``)."""
+    published: list[dict[str, Any]] = []
+    report.on_change = lambda: published.append(report.payload())
+    return published
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", [["broken"], ["broken-a", "broken-b"]], ids=["one", "two"])
+async def test_a_mount_check_finding_is_announced_once(missing: list[str], _sel: list[Any]) -> None:
+    token = mint_stub_session_token()
+    servers = _array(token, "crew", *missing)
+    report = McpSessionReport()
+    report.begin_session(servers)
+    # The chat published once at turn admission, then installed its hook.
+    published = _watched(report)
+
+    got = await mc.run_mount_check(
+        report,
+        servers,
+        socket_path="/s",
+        backend="claude",
+        session_id="sid-1",
+        opened_at=time.time(),
+        window=0,
+        query=_seen("crew"),
+    )
+
+    assert got == missing
+    # One finding, one republish, and it carries every missing server.
+    assert len(published) == 1
+    assert published[0]["failed"] == missing
+    assert all(published[0]["failures"][name] == NOT_MOUNTED_REASON for name in missing)
+
+
+def _host_disabled(report: McpSessionReport, name: str) -> None:
+    report.fold_frame(
+        JsonRpcMessage.from_dict(
+            {
+                "method": "_kiro/mcp/status",
+                "params": {"sessionId": "sid", "servers": [{"name": name, "status": "disabled"}]},
+            }
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "names, setup",
+    [
+        pytest.param([], None, id="empty"),
+        pytest.param(["crew"], lambda r: r.record_event("mcp_server_initialized", "crew"), id="up"),
+        pytest.param(["off"], lambda r: _host_disabled(r, "off"), id="host-disabled"),
+        pytest.param(["gone"], lambda r: r.record_not_mounted(["gone"]), id="already-recorded"),
+    ],
+)
+def test_a_mount_check_that_records_nothing_announces_nothing(names: list[str], setup: Any) -> None:
+    report = McpSessionReport()
+    report.begin_session([{"name": "crew"}, {"name": "off"}, {"name": "gone"}])
+    if setup is not None:
+        setup(report)
+    published = _watched(report)
+
+    assert report.record_not_mounted(names) == []
+    assert published == []
 
 
 @pytest.mark.asyncio

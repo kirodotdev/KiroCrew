@@ -9,8 +9,10 @@ holds what they share.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import sys
 import threading
-import time
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -32,6 +34,8 @@ from kiro_crew.dashboard.handlers.sessions import (
     _text_scrape_regresses_api_value,
 )
 from kiro_crew.testing.wait import finished
+
+pytestmark = pytest.mark.usefixtures("no_ambient_kiro_api_key")
 
 SAMPLE_USAGE_WITH_BONUS = (
     "Estimated Usage | resets on 2026-08-01 | KIRO PRO+\n"
@@ -124,12 +128,32 @@ class TestParseUsage:
             },
         ]
 
+    def test_keeps_a_bonus_grant_above_a_million_in_every_text_format(self):
+        # The usage API keeps figures up to 1e9; the /usage scrape must too.
+        dash = "Estimated Usage\nBonus Credits:\nBig - 1500000/2000000 used (5 days left)\n"
+        colon = "Estimated Usage\nBonus Credits:\nBig: 1500000/2000000 (expires in 5 days)\n"
+        used = (
+            "Estimated Usage\nBonus credits\n"
+            "Big: 1500000/2000000 credits used, expires in 5 days\n"
+        )
+        want = [{"name": "Big", "used": 1500000.0, "total": 2000000.0, "days_left": 5}]
+        for raw in (dash, colon, used):
+            assert _parse_usage(raw)["bonus_credits"] == want
+
+    def test_still_rejects_the_int32_max_bonus_placeholder(self):
+        raw = (
+            "Estimated Usage\nBonus Credits:\n"
+            "Placeholder - 1/2147483647 used (2 days left)\n"
+            "Credits (1 of 10 covered in plan)\n"
+        )
+        assert _parse_usage(raw)["bonus_credits"] == []
+
     def test_skips_malformed_or_unbounded_bonus_grants(self):
         raw = (
             "Estimated Usage\nBonus Credits:\n"
             f"{'x' * 101} - 1/10 used (2 days left)\n"
             "Negative - -1/10 used (2 days left)\n"
-            "Huge - 1/1000001 used (2 days left)\n"
+            "Huge - 1/1000000001 used (2 days left)\n"
             "Malformed - nope\nCredits (1 of 10 covered in plan)\n"
         )
         assert _parse_usage(raw)["bonus_credits"] == []
@@ -199,6 +223,36 @@ class TestRedactStrings:
         assert _redact_strings(42) == 42
         assert _redact_strings(3.5) == 3.5
         assert _redact_strings(None) is None
+
+
+@contextlib.contextmanager
+def _refuse_task_sleep() -> Iterator[list[float]]:
+    """Refuse a non-zero ``asyncio.sleep`` in the current task for the block.
+
+    A profile hook on the loop thread, so ``asyncio`` itself stays unpatched and
+    other tasks sleep as usual. Each refused delay is recorded; the refusal raises
+    into the sleeping caller before any timer is armed. Not seen: a sleep in a
+    task spawned with ``create_task``, and a blocking wait such as ``Event.wait``.
+    """
+    task = asyncio.current_task()
+    delays: list[float] = []
+
+    def refuse(frame, event: str, _arg) -> None:
+        if (
+            event == "call"
+            and frame.f_code is asyncio.sleep.__code__
+            and asyncio.current_task() is task
+            and frame.f_locals.get("delay", 0) > 0
+        ):
+            delays.append(frame.f_locals["delay"])
+            raise AssertionError(f"slept {frame.f_locals['delay']}s in the task under test")
+
+    previous = sys.getprofile()
+    sys.setprofile(refuse)
+    try:
+        yield delays
+    finally:
+        sys.setprofile(previous)
 
 
 class TestFetchUsageBg:
@@ -307,11 +361,10 @@ class TestFetchUsageBg:
 
     @pytest.mark.asyncio
     async def test_text_scrape_does_not_clobber_richer_api_value(self):
-        # Regression: on a refresh where the API call transiently fails and we
-        # fall back to the overage-blind text scrape, the scrape must NOT
-        # overwrite a fresher, richer API value for THE SAME account — the bug
-        # that flipped the pill from the true 41,336/10,000 (413%) to a
-        # misleading 10,000/10,000 (100%, overage hidden). Seed an API value
+        # On a refresh where the API call transiently fails and we fall back to
+        # the overage-blind text scrape, the scrape must NOT overwrite a fresher,
+        # richer API value for THE SAME account -- that would flip the pill from
+        # the true 41,336/10,000 (413%) to 10,000/10,000 (100%, overage hidden). Seed an API value
         # that shows overage and carries this account's email, then run a
         # refresh that falls through to the scrape (fixture stubs the API to
         # return None); whoami reports the SAME email. SAMPLE_USAGE scrapes to
@@ -471,14 +524,22 @@ class TestFetchUsageBg:
             events.append("whoami")
             return {}
 
+        reap_timeouts: list[float | None] = []
+        real_kill_and_reap = sessions_mod.kill_and_reap
+
+        async def recorded_reap(child, *, timeout=None):
+            reap_timeouts.append(timeout)
+            await real_kill_and_reap(child, timeout=timeout)
+
         with (
             patch.object(sessions_mod, "_resolve_kiro_bin_for_spawn", return_value="/bin/kiro"),
             patch.object(sessions_mod, "_fetch_whoami", AsyncMock(side_effect=whoami)),
             patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)),
+            patch.object(sessions_mod, "kill_and_reap", recorded_reap),
         ):
-            started = time.monotonic()
-            await sessions_mod._fetch_usage_bg()
-            elapsed = time.monotonic() - started
+            with _refuse_task_sleep() as delays:
+                await sessions_mod._fetch_usage_bg()
+        assert delays == [], f"the timeout path slept {delays} before moving on"
         # top whoami, the pre-spawn whoami, the scrape, the reap (kill + draining
         # communicate), then the handler's whoami.
         assert events == [
@@ -490,7 +551,9 @@ class TestFetchUsageBg:
             "whoami",
         ], events
         proc.kill.assert_called_once()  # the finally does not reap a second time
-        assert elapsed < 5  # the (mocked) reap is bounded; nothing waited on the child
+        # The reap is handed a finite bound.
+        assert len(reap_timeouts) == 1 and reap_timeouts[0] is not None, reap_timeouts
+        assert 0 < reap_timeouts[0] <= 5, reap_timeouts
         assert sessions_mod._usage_cache == {"available": False}
         assert sessions_mod._usage_fetching is False
 
@@ -692,6 +755,30 @@ class TestTextScrapeRegressesApiValue:
         )
         assert (
             _text_scrape_regresses_api_value(prev, {"credits_used": 9000.0, **self.CYCLE}, self.ID)
+            is False
+        )
+
+    def test_a_plan_limit_reading_is_kept_for_the_same_account_only(self):
+        # The scrape knows only the monthly numbers, which the window view never shows.
+        windows = [{"name": "5-hour limit", "percent": 80.0}]
+        prev = {"windows": windows, "source": "api", **self.ID}
+        new = {"credits_used": 400.0, "credits_plan": 1000.0, **self.CYCLE}
+        assert _text_scrape_regresses_api_value(prev, new, self.ID) is True
+        other = {**self.ID, "email": "dave@example.com"}
+        assert _text_scrape_regresses_api_value(prev, new, other) is False
+        moved = {**self.ID, "start_url": "https://other.awsapps.com/start"}
+        assert _text_scrape_regresses_api_value(prev, new, moved) is False
+
+    def test_a_builder_id_plan_limit_reading_is_kept(self):
+        # Its whoami names an e-mail and the account type, and no start_url.
+        who = {"email": "carol@example.com", "account_type": "BuilderId"}
+        prev = {"windows": [{"name": "Weekly limit", "percent": 8.0}], "source": "api", **who}
+        new = {"credits_used": 400.0, "credits_plan": 1000.0}
+        assert _text_scrape_regresses_api_value(prev, new, who) is True
+        social = {**who, "account_type": "Google"}
+        assert _text_scrape_regresses_api_value(prev, new, social) is False
+        assert (
+            _text_scrape_regresses_api_value(prev, new, who, prev_user_id="u1", user_id="u2")
             is False
         )
 

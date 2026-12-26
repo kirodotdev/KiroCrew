@@ -31,11 +31,15 @@
 import { useSyncExternalStore } from 'react'
 
 import { api } from '../api/client'
+import { sendTurn } from '../chat-core/transport/sendTurn'
+import { announceSentIn } from './useTranscriptAnnouncement'
+import { keepInComposer } from '../utils/composerRestore'
 import { i18nT } from '../i18n/t'
-import { BROWSER_HANDBACK_CHAT_EVENT, type BrowserHandbackSaid } from '../api/client/browserLive'
+import type { BrowserHandbackSaid } from '../api/client/browserLive'
 import type { BrowserInputEvent } from './useBrowserLive.input'
 import { FrameRing, decodeBrowserFrame, type DecodedBrowserFrame } from './useBrowserLive.frame'
 import { readQuickAsk, type QuickAsk, type QuickAskAction, type QuickAskAnswer, type QuickAskValues, type QuickAskVaultChoice } from '../pages/chat/quickAsk/types'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type BrowserLiveState = 'waiting_allow' | 'live' | 'in_control' | 'done' | 'login_needed' | 'error'
 export type BrowserKind = 'user_chrome' | 'edge' | 'kiro_chromium'
@@ -303,6 +307,10 @@ const EMPTY_TURNS: readonly BrowserLiveTurn[] = []
 
 const isEnded = (s: BrowserLiveState) => s === 'done' || s === 'error'
 
+/** The agent is still browsing in this turn: it has not ended, and its turn is not over. */
+export const isBrowsingNow = (t: BrowserLiveTurn | null): boolean => !!t && !t.turnOver && !isEnded(t.state)
+const browsingRank = (t: BrowserLiveTurn) => (isBrowsingNow(t) ? 1 : 0)
+
 /** Map keys are `session + SEP + id`; a NUL cannot appear in either half. */
 const SEP = '\u0000'
 const joinKey = (a: string, b: string) => a + SEP + b
@@ -345,6 +353,15 @@ class BrowserLiveStore {
     reopen: (k: string, turnId: string) => api.browserLiveReopen(k, turnId) as Promise<unknown>,
     close: (k: string) => api.browserLiveClose(k) as Promise<unknown>,
     answer: (body: Parameters<typeof api.browserAskAnswer>[0]) => api.browserAskAnswer(body) as Promise<unknown>,
+    /**
+     * A hand-back note no agent op took, sent as the person's message to the slot.
+     * Same flags as the composer it replaces (`useChatPaneSend`): `responsive`, so a
+     * note to a Bot's DM reaches it now instead of queueing behind its turn; the
+     * gateway ignores the flag on any slot that is not a Bot DM
+     * (`responsive_chat.eligible`). No steer, as ChatPage's own send of this note
+     * had none.
+     */
+    chat: (k: string, text: string) => sendTurn({ message: text, slot: k, responsive: true }) as Promise<unknown>,
   }
 
   private session(key: string): SessionRecord {
@@ -455,6 +472,7 @@ class BrowserLiveStore {
       ask: isEnded(ev.state) ? null : ev.ask !== undefined ? ev.ask : prev?.ask ?? null,
     }
     s.turns.set(next.turnId, next)
+    this.endHandBackSpell(ev.session_key, s.current, next)
     s.current = next
     // A takeover this tab did not start (a reload restored it) still needs the
     // heartbeat, or the gateway reads the person as gone and hands control back.
@@ -463,6 +481,9 @@ class BrowserLiveStore {
       this.evictRings(s)
       // A new turn starts with no card showing it; the unseen count is per turn.
       s.unseenFrames = 0
+      // The gateway may hold a fresh session for it (a chat reopened on the key, a
+      // restart), so the last visibility it heard is not this turn's: report again.
+      s.reportedVisible = null
     }
     this.notify()
   }
@@ -533,6 +554,22 @@ class BrowserLiveStore {
 
   current(sessionKey: string | null): BrowserLiveTurn | null {
     return sessionKey ? this.sessions.get(sessionKey)?.current ?? null : null
+  }
+
+  /**
+   * One record for several sessions at once (a Bot's page follows its sessions):
+   * a turn still browsing first, else the one that started last.
+   */
+  newestCurrent(keys: readonly string[]): BrowserLiveTurn | null {
+    let best: BrowserLiveTurn | null = null
+    for (const k of keys) {
+      const cur = this.sessions.get(k)?.current
+      if (!cur) continue
+      const ahead = !best || browsingRank(cur) > browsingRank(best)
+        || (browsingRank(cur) === browsingRank(best) && cur.startedAt > best.startedAt)
+      if (ahead) best = cur
+    }
+    return best
   }
 
   inControl(sessionKey: string | null): boolean {
@@ -617,9 +654,10 @@ class BrowserLiveStore {
     if (s.reportedVisible === v) return
     s.reportedVisible = v
     // A write the gateway did not take was not heard: forget it, so the next report
-    // sends this value again instead of being skipped as already sent.
-    this.writes.visibility(sessionKey, v).catch(() => {
-      if (s.reportedVisible === v) s.reportedVisible = null
+    // sends this value again instead of being skipped as already sent. A closed
+    // chat's key is refused for good (`unknown_session`), so that one is not resent.
+    this.writes.visibility(sessionKey, v).catch((e: unknown) => {
+      if (s.reportedVisible === v && errorCode(e) !== 'unknown_session') s.reportedVisible = null
     })
   }
 
@@ -699,10 +737,11 @@ class BrowserLiveStore {
       const answer = await (body ? this.writes.release(sessionKey, body) : this.writes.release(sessionKey))
       if (body && (answer as { delivered?: unknown } | null)?.delivered === 'chat') {
         // No agent op is parked to read it (the turn is over, or the agent is
-        // between ops): it becomes the person's next chat message, exactly as if
-        // typed in the composer.
-        const text = [choice, note].filter(Boolean).join(': ')
-        window.dispatchEvent(new CustomEvent(BROWSER_HANDBACK_CHAT_EVENT, { detail: { slotKey: sessionKey, text } }))
+        // between ops): it becomes the person's next chat message in this slot.
+        // The store sends it, on every surface (the chat card, a crewmate pane,
+        // an app's `BrowserView`), so it goes out once, as text alone, with a
+        // receipt that decides whether it is kept as a draft (`sendNote`).
+        void this.sendNote(sessionKey, [choice, note].filter(Boolean).join(': '))
       }
       this.handBackDrafts.delete(sessionKey)
       return true
@@ -713,11 +752,56 @@ class BrowserLiveStore {
     }
   }
 
-  /** What the person said in a hand-back that failed to send, for the bar to restore. */
+  /**
+   * Send a hand-back note no agent op took as the slot's next message. Unless
+   * the gateway confirmed it (dispatched or queued), the note is kept in the slot's
+   * composer draft and the record says so: "not sent" for a refusal, "not confirmed"
+   * for one that may have run (a transport error, `unknown`, a late answer), which
+   * is kept for the person to check, never sent again by itself.
+   */
+  private async sendNote(sessionKey: string, text: string): Promise<void> {
+    let status = 'unknown'
+    let reason = ''
+    // Spoken at the send, as the composer's own send is.
+    announceSentIn(sessionKey, text)
+    try {
+      const receipt = (await this.writes.chat(sessionKey, text)) as { status?: unknown; reason?: unknown } | null
+      status = typeof receipt?.status === 'string' ? receipt.status : 'unknown'
+      reason = typeof receipt?.reason === 'string' ? receipt.reason : ''
+    } catch (e) {
+      reason = errorText(e)
+    }
+    if (status === 'dispatched' || status === 'queued') return
+    // Kept where the person will find it: the composer on screen for this slot,
+    // else a mounted composer's drafts, else the stored drafts (a direct write to
+    // storage under a mounted chat page would be overwritten by its own copy).
+    const saved = keepInComposer(sessionKey, text) !== 'lost'
+    // Only a refusal proves nothing ran: a transport error can follow a request the
+    // gateway already took (the connection reset before the answer came back).
+    // A draft the browser would not store (storage full) leaves the notice as the
+    // one place the note survives, so it carries the note itself.
+    const failed = status === 'refused'
+    const message = !saved
+      ? i18nT(failed ? 'appSdk.browserView.note_not_sent_not_saved' : 'appSdk.browserView.note_not_saved', { note: text })
+      : i18nT(failed ? 'appSdk.browserView.note_not_sent' : 'appSdk.browserView.note_unconfirmed')
+    this.failControl(sessionKey, new Error(reason ? `${message} ${reason}` : message))
+  }
+
+  /** What the bar holds right now (the note as typed, untrimmed), kept here so
+   *  Expand (card to stage) and Bring back (stage to card), which each mount a
+   *  fresh bar, do not lose it. Leaving control by any route clears it
+   *  (`endHandBackSpell`), so a later ask in the same turn starts with an empty bar. */
+  rememberHandBack(sessionKey: string, turnId: string, said: BrowserHandbackSaid | undefined): void {
+    if (said?.choice || said?.note) this.handBackDrafts.set(sessionKey, { turnId, said })
+    else if (this.handBackDrafts.get(sessionKey)?.turnId === turnId) this.handBackDrafts.delete(sessionKey)
+  }
+
+  /** What the bar held when it last unmounted or failed to send, for the next
+   *  bar of the same turn to show again rather than lose. */
   handBackDraft(sessionKey: string, turnId: string): BrowserHandbackSaid | undefined {
     const draft = this.handBackDrafts.get(sessionKey)
     // A later turn's bar starts empty: the draft answered that turn's takeover.
-    return draft?.turnId === turnId ? draft.said : undefined
+    return draft && draft.turnId === turnId ? draft.said : undefined
   }
 
   /**
@@ -832,8 +916,18 @@ class BrowserLiveStore {
     const next = { ...s.current, state, controlError: controlError ?? s.current.controlError }
     if (next.state === s.current.state && next.controlError === s.current.controlError) return
     s.turns.set(next.turnId, next)
+    this.endHandBackSpell(sessionKey, s.current, next)
     s.current = next
     this.notify()
+  }
+
+  /** The hand-back bar's kept edits live for one spell in control: leaving
+   *  `in_control` by any route (this tab's hand-back, one from another device,
+   *  the gateway reading the person as gone, the turn ending) drops them, so a
+   *  later takeover starts with an empty bar. A hand-back that failed to send
+   *  sets them again before it restores `in_control` (`release`). */
+  private endHandBackSpell(sessionKey: string, prev: BrowserLiveTurn | null, next: BrowserLiveTurn): void {
+    if (prev?.state === 'in_control' && next.state !== 'in_control') this.handBackDrafts.delete(sessionKey)
   }
 
   // ---- tests --------------------------------------------------------------
@@ -858,6 +952,7 @@ class BrowserLiveStore {
 }
 
 export const browserLiveStore = new BrowserLiveStore()
+registerModuleStateReset(() => browserLiveStore.__resetForTests())
 
 // ---- hooks ------------------------------------------------------------------
 
@@ -902,6 +997,15 @@ export function useBrowserLiveCurrent(sessionKey: string | null): BrowserLiveTur
   return useSyncExternalStore(
     browserLiveStore.subscribe,
     () => browserLiveStore.current(sessionKey),
+    () => null,
+  )
+}
+
+/** `newestCurrent` over `keys`: the record the Preview tab opens on when it serves several sessions. */
+export function useBrowserLiveNewest(keys: readonly string[]): BrowserLiveTurn | null {
+  return useSyncExternalStore(
+    browserLiveStore.subscribe,
+    () => browserLiveStore.newestCurrent(keys),
     () => null,
   )
 }

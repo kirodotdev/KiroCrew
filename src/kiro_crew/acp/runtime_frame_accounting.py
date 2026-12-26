@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.acp._dispatch import redact_backend_text
 from kiro_crew.acp.client import _loggable_request_id
+from kiro_crew.acp.client_native_children import UPDATE_SUBAGENT_UPDATE
 from kiro_crew.acp.codex_subagent_wire import (
     SUBAGENT_TERMINAL_STATES,
     UPDATE_SUBAGENT_SPAWNED,
@@ -31,6 +32,7 @@ from kiro_crew.acp.codex_subagent_wire import (
 from kiro_crew.acp.session_handle import NATIVE_CHILD_ROSTER_CAP
 from kiro_crew.acp.types import (
     METHOD_REQUEST_PERMISSION,
+    JsonRpcMessage,
 )
 from kiro_crew.metrics.events import DROPPED_FRAMES, emit_counter
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
@@ -50,13 +52,12 @@ logger = logging.getLogger("kiro_crew.acp.runtime")
 # unbounded STEADY STATE, not a burst. Measured on an operator host: ~60
 # lines/second for 6+ hours from one gateway PID, taking 33–59% of every
 # gateway.log rotation — which, at RotatingFileHandler(maxBytes=2MB,
-# backupCount=3) (see cli_logging.py), rolls the genuine diagnostics needed for an
-# incident out of the retained 8MB window before anyone can read them.
+# backupCount=3) (see cli_logging.py), rolls the genuine diagnostics out of the
+# retained 8MB window before anyone can read them.
 #
 # So the per-frame line is collapsed into a periodic count keyed by
-# (sessionId, method). The key must stay PER SESSION: the incident's decisive
-# signal was that two DIFFERENT session UUIDs were flooding at once, which a
-# single global tally would hide.
+# (sessionId, method). The key must stay PER SESSION: two DIFFERENT session UUIDs
+# flooding at once is a decisive signal, which a single global tally would hide.
 _DROP_SUMMARY_INTERVAL_SECS = 60.0
 # Hard cap on distinct (sessionId, method) keys held between flushes. Both
 # halves of the key are backend-controlled, so an unbounded map would be a
@@ -73,6 +74,43 @@ _DROP_NO_SESSION = "-"
 # string: an absent `method`, or a value of the wrong JSON type (see
 # _drop_key_part).
 _DROP_KEY_PLACEHOLDER = "?"
+
+#: Notifications kiro-cli sends at every ``session/new`` and ``session/load`` that
+#: no session reads (``classify_notification`` skips them on a registered
+#: session). Those that name the session arrive before it is registered, and those
+#: that name none arrive while a fresh runtime has no session yet (measured on
+#: kiro-cli 3.5.0, ``_kiro/sandbox/status`` on 3.7.1 and 3.8.1, and
+#: ``_kiro/progressive_context/items_changed`` on KAS 0.66.179). The reader
+#: drops them uncounted: counting them measured session starts and buried real
+#: routing loss in ``method_class=other``. The reader still hands
+#: ``_kiro/governance/state`` and ``_kiro/sandbox/status`` to
+#: ``kas_registry_loopback.note_sandbox_frame`` first.
+KAS_UNREAD_SESSION_START_NOTICES = frozenset(
+    (
+        "_kiro/governance/state",
+        "_kiro/memory/syncStatus",
+        "_kiro/powers/items_changed",
+        "_kiro/progressive_context/items_changed",
+        "_kiro/sandbox/status",
+        "_kiro/sessions/changed",
+        "_kiro/steering/documents_changed",
+    )
+)
+
+
+def is_unread_session_start_notice(msg: JsonRpcMessage) -> bool:
+    """Whether *msg* is a notification named in :data:`KAS_UNREAD_SESSION_START_NOTICES`.
+
+    ``method`` is backend-controlled and unvalidated (``JsonRpcMessage.from_dict``), so a
+    non-string is refused before the set lookup: an unhashable one would raise inside
+    ``_reader_loop`` and mark the runtime dead.
+    """
+    return (
+        msg.id is None
+        and isinstance(msg.method, str)
+        and msg.method in KAS_UNREAD_SESSION_START_NOTICES
+    )
+
 
 # SEL/metric reason for a permission request auto-rejected while the last
 # subagent roster named more children than NATIVE_CHILD_ROSTER_CAP. Distinct
@@ -218,6 +256,10 @@ def unrouted_child_frames(self: AcpRuntime) -> int:
     ``routes_roster_children_to`` holds only at the instant it is asked. The
     owner of a lost frame is not always known, so every session on the runtime
     reads the same count.
+
+    A turn replayed for a ``session/load`` still in flight (the KAS resume, the
+    MCP re-injection reload) is not counted: the load drops its own replay by
+    design (``_note_dropped_frame``).
     """
     return self._unrouted_child_frames
 
@@ -227,7 +269,8 @@ def _note_announced_child(self: AcpRuntime, frame_sid: str, params: dict) -> boo
 
     codex-acp announces each native subagent with a lifecycle ``session/update``
     on its PARENT's session (``subagent_spawned`` keyed on ``subagentSessionId``)
-    and then streams the child's own work under the child's id. The announcing frame
+    and then streams the child's own work under the child's id; claude-agent-acp
+    does the same with ``subagent_update``, keyed on the update's ``sessionId``. The announcing frame
     names its owner, so the owner is the registered session it arrived on, or,
     for a nested child announced on a child's session, that child's owner. A
     frame on any other session announces nothing.
@@ -268,9 +311,16 @@ def _note_announced_child(self: AcpRuntime, frame_sid: str, params: dict) -> boo
         ):
             del self._announced_children[child]
         return True
-    if kind != UPDATE_SUBAGENT_SPAWNED:
+    if kind == UPDATE_SUBAGENT_SPAWNED:
+        child = update.get("subagentSessionId")
+    elif kind == UPDATE_SUBAGENT_UPDATE:
+        # claude-agent-acp's announcement names the child in the update's own
+        # ``sessionId`` (``client_native_children``). Its later reports keep the
+        # same id and an idle child can still be messaged, so its route is kept
+        # until the owner leaves, under the same cap.
+        child = update.get("sessionId")
+    else:
         return True
-    child = update.get("subagentSessionId")
     if not isinstance(child, str) or not child or len(child) > MAX_ACP_SESSION_ID_LEN:
         return True
     if child in self._session_queues or child in self._announced_children:
@@ -391,7 +441,9 @@ def _end_roster_overflow_episode(self: AcpRuntime) -> None:
     self._roster_overflow_summary_at = 0.0
 
 
-def _note_dropped_frame(self: AcpRuntime, session_id: object, method: object) -> None:
+def _note_dropped_frame(
+    self: AcpRuntime, session_id: object, method: object, *, replay: bool = False
+) -> None:
     """Count one unroutable frame, flushing a summary at most once per interval.
 
     Replaces a per-frame log line (see the drop-accounting constants above).
@@ -402,25 +454,33 @@ def _note_dropped_frame(self: AcpRuntime, session_id: object, method: object) ->
     Both arguments are backend-controlled and deliberately typed `object`:
     they are normalized through `_drop_key_part`, which is the only thing
     that keeps a wrong-typed value from raising in the shared reader.
+
+    *replay* marks a turn the engine replayed for a ``session/load`` of this
+    session that is still in flight (``_load_replay_frames``). The load drops
+    its own replay by design, so the frame is counted ``method_class=replay``,
+    apart from the hang signature, and is no frame lost on its way to a session.
     """
     key = (_drop_key_part(session_id), _drop_key_part(method))
     # Hang-resilience series: classify the drop by method so dashboards
-    # can alert on the pre-fix hang signature. ``method_class`` is a
-    # closed 3-value enum — the raw method (backend-controlled) never
+    # can alert on the hang signature (dropped permission requests or
+    # updates). ``method_class`` is a
+    # closed 4-value enum — the raw method (backend-controlled) never
     # becomes an attribute value.
     _m = method if isinstance(method, str) else ""
-    if _m == METHOD_REQUEST_PERMISSION:
+    if replay:
+        _mclass = "replay"
+    elif _m == METHOD_REQUEST_PERMISSION:
         _mclass = "permission"
     elif _m in self._notification_aliases().session_update:
         # EVERY session-update spelling this host uses classifies as
-        # "update": a dashboard alerting on the pre-fix hang signature must
+        # "update": a dashboard alerting on the hang signature must
         # see a dropped extension-method child update the same way it sees
         # the plain spelling, and a spelling the host's aliases omit would be
         # counted as "other" and lost.
         _mclass = "update"
     else:
         _mclass = "other"
-    if session_id != _DROP_NO_SESSION and _mclass != "other":
+    if session_id != _DROP_NO_SESSION and _mclass in ("permission", "update"):
         # A frame of the kind a native sub-agent streams, lost on its way to a
         # session (``unrouted_child_frames``).
         self._unrouted_child_frames += 1

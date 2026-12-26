@@ -21,6 +21,7 @@ import sys
 import tempfile
 
 import pytest
+from conftest_floor_guards import floor_guard
 
 # ── how this run names the directories it leaves in the platform temp root ────
 #
@@ -195,6 +196,34 @@ def _overlaps_a_real_data_home(path: pathlib.Path) -> "pathlib.Path | None":
             own = any(here == d or d in here.parents for d in _OWN_SCRATCH_DIRS)
             if own and (live / "scratch") in here.parents:
                 continue
+            return real
+    return None
+
+
+def _managed_root_over(path: pathlib.Path) -> "pathlib.Path | None":
+    """The live data home *path* equals or sits inside, with NO own-scratch exemption.
+
+    :func:`_overlaps_a_real_data_home` exempts this run's own scratch under
+    ``<home>/scratch`` because the isolation floor treats a path it created there as
+    test-owned. ``member_essential_context``'s managed-source guard grants no such
+    exemption -- it refuses a project workspace anywhere under ``~/.kiro/crew`` or
+    ``~/.kirocrew``, scratch included -- so the temp-base relocation
+    (:func:`conftest_floor_tmp._short_tmp_base_target`) keys off this stricter,
+    carve-out-free containment to move an agent's scratch ``TMPDIR`` out from under it.
+
+    Containment one way only: the guard refuses a base AT or BELOW a managed root. A base
+    ABOVE one (``Path.home()`` itself) holds nothing the guard refuses, so it is left.
+    """
+    try:
+        here = path.expanduser().resolve()
+    except OSError:  # an unreadable component cannot be a managed root
+        return None
+    for real in _REAL_DATA_HOMES:
+        try:
+            live = real.resolve()
+        except OSError:
+            live = real.absolute()
+        if here == live or live in here.parents:
             return real
     return None
 
@@ -387,7 +416,7 @@ _isolation_dirs.seq = 0  # type: ignore[attr-defined]
 _HOME_PIN_ARMED = pytest.StashKey[bool]()
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
     """Pin ``KIROCREW_HOME`` and ``KIROCREW_WORKSPACE`` to per-test tmp dirs, for EVERY testpath.
 
@@ -424,7 +453,11 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
     ``_config_dir_memo``, which is keyed on that global by identity.
 
     ``KIROCREW_PROJECT_DIR`` is cleared for a different reason -- to match CI on a dev
-    box. It is auto-set to the repo root when running from a checkout, so
+    box -- and ``update_capability._source_checkout_root`` is pinned to ``None`` with
+    it, since ``default_install_root()`` falls back to the checkout the suite runs
+    from and every update surface would judge this repository a git install (a test
+    of a source install patches its own root). The variable is auto-set to the repo
+    root when running from a checkout, so
     ``skills._project_skills_dir()`` resolves the repo's real ``skills/`` and a test
     driving ``_ensure_builtin_skills`` against a tmp dir sees live skills as a
     "source", flipping relocation behaviour: green in CI, red locally.
@@ -487,6 +520,10 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
     monkeypatch.setenv("KIROCREW_WORKSPACE", str(_isolation_dirs("workspace")))
     monkeypatch.setenv("KIROCREW_POD_ROOT", str(_isolation_dirs("pod-root")))
     monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(_isolation_dirs("pods")))
+    # The pod backend is otherwise chosen by how the HOST booted (pod/detached.py):
+    # a CI runner in a container is not booted with systemd and would take the
+    # detached backend under every systemd test. The detached tests set it back.
+    monkeypatch.setenv("KIROCREW_POD_BACKEND", "systemd")
     # Cleared for the test AND removed again at teardown. ``monkeypatch.delenv`` on a
     # variable that is absent records no undo, so a value the code under test WRITES
     # -- ``_export_bound_port`` publishing KIROCREW_BOUND_PORT when a server boots,
@@ -508,6 +545,9 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
         else:
             monkeypatch.setenv(_name, "")  # the undo for this entry is "was absent"
             monkeypatch.delenv(_name)
+    from kiro_crew.platform import update_capability
+
+    monkeypatch.setattr(update_capability, "_source_checkout_root", lambda: None)
     _reset_path_resolver_degradation(monkeypatch)
     paths = sys.modules.get("kiro_crew.config.paths")
     if paths is not None:
@@ -770,6 +810,9 @@ _SHARED_KIRO_PATHS: tuple[tuple[str, str, str], ...] = (
     ("kiro_crew.agent", "_KIRO_MCP_JSON", ".kiro/settings/mcp.json"),
     ("kiro_crew.agent", "_CC_MCP_JSON", ".claude.json"),
     ("kiro_crew.agent", "_DEFAULT_KIRO_HOOKS_DIR", ".kiro/hooks"),
+    # The home a namespace spawn creates the absent run-later folders in
+    # (``~/.config/systemd`` and the rest): the per-test home itself.
+    ("kiro_crew.sandbox_run_later", "_DEFAULT_RUN_LATER_HOME", ""),
     ("kiro_crew.learn", "_DEFAULT_DIR", ".kiro/crew"),
     ("kiro_crew.instances.run_marker", "_DEFAULT_RUN_DIR", ".kiro/crew/run"),
     ("kiro_crew.apps.bridges_mcp", "_LEGACY_SHARED_MCP_PATH", ".kiro/settings/mcp.json"),
@@ -800,8 +843,16 @@ _SHARED_KIRO_PATHS: tuple[tuple[str, str, str], ...] = (
     ("kiro_crew.kiro_prerequisite", "_AUTH_STAGING_RELATIVE", ".kiro/crew-auth-staging"),
 )
 
+#: Entries of ``_SHARED_KIRO_PATHS`` whose module the floor imports itself rather than
+#: patching only if loaded. ``sandbox_run_later`` is first imported inside a namespace
+#: spawn (``sandbox_argv`` imports it at call time), so a test that spawns would find no
+#: module at setup and the spawn would create the run-later folders in the operator's
+#: real home. It is a light leaf (``platform_compat`` and ``terminal_safe``), so the
+#: import costs milliseconds once per worker.
+_SHARED_KIRO_PATHS_IMPORTED: tuple[str, ...] = ("kiro_crew.sandbox_run_later",)
 
-@pytest.fixture(autouse=True)
+
+@floor_guard
 def _isolate_shared_kiro_paths(_isolation_dirs, _floor_monkeypatch):
     """Redirect the import-time ``~/.kiro`` bindings to a per-test tmp tree.
 
@@ -812,7 +863,9 @@ def _isolate_shared_kiro_paths(_isolation_dirs, _floor_monkeypatch):
     That filter is not a coverage gap, but the reason is narrower than "collection
     imports everything": a module that is not loaded has no binding for a test to
     REACH, so there is nothing to leak. The residual hole is a module first imported
-    inside a test's own body, after this fixture has already run for that test.
+    inside a test's own body, after this fixture has already run for that test. The
+    modules in ``_SHARED_KIRO_PATHS_IMPORTED`` close that hole: production itself
+    imports them inside a call, so the floor imports them first.
 
     Creates nothing. Every path here names a file whose absence is the normal
     fresh-install state, so a READER handles it already, and every test in the suite
@@ -823,6 +876,12 @@ def _isolate_shared_kiro_paths(_isolation_dirs, _floor_monkeypatch):
     per entry and no syscall at all.
     """
     monkeypatch = _floor_monkeypatch
+    for module in _SHARED_KIRO_PATHS_IMPORTED:
+        if sys.modules.get(module) is None:
+            try:
+                importlib.import_module(module)
+            except ImportError:  # pragma: no cover - partial checkout
+                pass
     targets = [
         (module, attr, relative)
         for module, attr, relative in _SHARED_KIRO_PATHS
@@ -837,6 +896,92 @@ def _isolate_shared_kiro_paths(_isolation_dirs, _floor_monkeypatch):
         )
 
 
+#: Every module-level binding of ``kiro_cli.known_kiro_cli_dirs``: the defining module
+#: (which ``resolve_kiro_cli``, ``pin_kiro_cli`` and a function-local import read) and
+#: each ``from kiro_crew.kiro_cli import known_kiro_cli_dirs`` that holds its own name.
+#: ``test_floor_operators_kiro_cli.py`` fails when ``src/`` grows a binding not listed.
+_KIRO_CLI_DIR_BINDINGS: tuple[str, ...] = (
+    "kiro_crew.kiro_cli",
+    "kiro_crew.acp.client",
+    "kiro_crew.acp.client_spawn_env",
+    "kiro_crew.kiro_prerequisite_candidate",
+)
+
+
+#: The temp root this process started with (``$TMPDIR`` when set). A test's own
+#: directories live under it even when it sits inside the home, as an agent's scratch
+#: does, so a kiro-cli a test planted there is the test's, never the operator's.
+_TEMP_ROOT_AT_START = pathlib.Path(tempfile.gettempdir()).resolve()
+
+
+def _operators_dirs_dropped(home: pathlib.Path, dirs: list[str]) -> list[str]:
+    """*dirs* without those inside *home*, spelled or resolved, outside every temp root.
+
+    Both spellings count: ``~/.toolbox/bin`` can be a link out of the home and is still
+    the operator's install.
+    """
+    home_resolved = home.resolve()
+    temp_roots = {_TEMP_ROOT_AT_START, pathlib.Path(tempfile.gettempdir()).resolve()}
+    kept = []
+    for directory in dirs:
+        try:
+            spelled = pathlib.Path(os.path.abspath(directory))
+            resolved = spelled.resolve()
+            in_home = spelled.is_relative_to(home) or resolved.is_relative_to(home_resolved)
+            in_temp = any(resolved.is_relative_to(root) for root in temp_roots)
+        except (OSError, RuntimeError, ValueError):
+            in_home = in_temp = False
+        if not in_home or in_temp:
+            kept.append(directory)
+    return kept
+
+
+@floor_guard
+def _hide_the_operators_kiro_cli(_floor_monkeypatch):
+    """Keep the operator's own kiro-cli out of the fixed install directories.
+
+    ``known_kiro_cli_dirs`` lists directories under the home (``~/.local/bin``,
+    ``~/.cargo/bin``, the mise shims), and the pinned resolvers search them without
+    ``PATH``, so a test that never chose a kiro-cli ran the developer's: the version
+    probe, the doctor's login probe, a session launch. CI has none, so the same test
+    there sees "not installed". MEASURED on a developer host: that kiro-cli wrote
+    ``mcs-telemetry-l1-*.log`` / ``kiro-log`` into ``$TMPDIR`` from a different test
+    in every worker (a temp-residue red in each of the eight shards), and its
+    sandboxed ``--version`` sealed ``<data home>/profiles`` in the middle of a
+    capability save.
+
+    Only a call that passes the REAL account home is filtered, and only the entries
+    inside it (spelled or resolved) that are not under a temp root. A test that passes its own home, patches ``Path.home``,
+    or plants a kiro-cli through ``KIROCREW_KIRO_BIN`` or the bundled-directory
+    variable still finds it, and a test of ``known_kiro_cli_dirs`` itself that
+    imported the name before this ran calls the real function.
+
+    shortcut: a kiro-cli the operator installed OUTSIDE the home (``/usr/local/bin``,
+    Homebrew) is still found; widen the filter if a host with one turns up red.
+    """
+    targets = [sys.modules[name] for name in _KIRO_CLI_DIR_BINDINGS if name in sys.modules]
+    if not targets:
+        return
+    real = getattr(sys.modules["kiro_crew.kiro_cli"], "known_kiro_cli_dirs", None)
+    if real is None or getattr(real, "_floor_hides_the_operators", False):
+        return
+
+    def known_kiro_cli_dirs(platform_name, home, environ, **kwargs):
+        dirs = real(platform_name, home, environ, **kwargs)
+        # Read at call time, so a test of this filter can stand in a home of its own.
+        operator_home = _REAL_USER_HOME
+        try:
+            is_real_home = pathlib.Path(home).resolve() == operator_home.resolve()
+        except (OSError, RuntimeError, TypeError):
+            is_real_home = False
+        return _operators_dirs_dropped(operator_home, dirs) if is_real_home else dirs
+
+    known_kiro_cli_dirs._floor_hides_the_operators = True  # type: ignore[attr-defined]
+    for module in targets:
+        if hasattr(module, "known_kiro_cli_dirs"):
+            _floor_monkeypatch.setattr(module, "known_kiro_cli_dirs", known_kiro_cli_dirs)
+
+
 # ── other real host paths a test must not reach ───────────────────────
 #
 # Same test as the data home above: each of these protects something on the
@@ -846,7 +991,7 @@ def _isolate_shared_kiro_paths(_isolation_dirs, _floor_monkeypatch):
 # and one that reached the embeddings boot path could start a 610MB download.
 
 
-@pytest.fixture(autouse=True)
+@floor_guard
 def _isolate_subagents_dir(_isolation_dirs, _floor_monkeypatch):
     """Pin the subagent registry dir to a tmp dir for the whole suite.
 

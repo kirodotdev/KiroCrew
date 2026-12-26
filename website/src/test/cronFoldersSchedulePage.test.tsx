@@ -213,6 +213,14 @@ describe('SchedulePage cron folders', () => {
 
     // Confirm row should appear
     await waitFor(() => expect(screen.getByText(/Delete “My Folder”\? Jobs will be ungrouped\./)).toBeInTheDocument())
+
+    // The stock transparent Btn has no edge on the row's danger tint until hovered.
+    const row = within(screen.getByText(/Delete “My Folder”\?/).closest('tr')!)
+    for (const name of ['Delete "My Folder"', 'Cancel']) {
+      expect(row.getByRole('button', { name })).toHaveClass('bg-bg-elevated', 'border-border-strong')
+      expect(row.getByRole('button', { name })).not.toHaveClass('bg-transparent')
+      expect(row.getByRole('button', { name })).not.toHaveClass('border-border')
+    }
   })
 
   it('hides empty folders when filter is active (omitEmpty)', async () => {
@@ -375,11 +383,11 @@ describe('SchedulePage cron folders', () => {
     expect(input.className).toContain('focus-ring')
   })
 
-  it('keeps the row action cell to three controls so the column fits', async () => {
+  it('keeps the row action cell to two controls so the column fits', async () => {
     // The width contract. Six controls per row (Strict, Run, View, Pause, Move,
-    // Delete) did not fit a 10-column table: the cell was clipped, and once
-    // cells stopped wrapping the whole column left the viewport. Only Run,
-    // Delete and the ⋯ menu may live in the row.
+    // Delete) did not fit the table: the cell was clipped, and once cells
+    // stopped wrapping the whole column left the viewport. Only Run (or Cancel)
+    // and the ⋯ menu may live in the row; Delete is the menu's last item.
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob('j1', 'Ordered Job')] })
     vi.mocked(api).cronFolders.mockResolvedValue([{ id: 'f1', name: 'Folder', order: 1 }])
@@ -391,7 +399,9 @@ describe('SchedulePage cron folders', () => {
     const actionCell = overflow.closest('td')!
     const labels = Array.from(actionCell.querySelectorAll('button'))
       .map(b => b.textContent?.trim() || b.getAttribute('aria-label'))
-    expect(labels).toEqual(['Run', 'Delete', 'Actions'])
+    expect(labels).toEqual(['Run', 'Actions'])
+    fireEvent.keyDown(overflow, { key: 'Enter' })
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeInTheDocument()
   })
 
   it('folder headers visible with zero jobs when cronFolders exist', async () => {
@@ -570,6 +580,14 @@ describe('SchedulePage cron folders', () => {
     // Confirm row should appear (not immediately deleted)
     await waitFor(() => expect(screen.getByText(/Delete “DeleteMe”\? Jobs will be ungrouped\./)).toBeInTheDocument())
     expect(vi.mocked(api).deleteCronFolder).not.toHaveBeenCalled()
+
+    // The stock transparent Btn has no edge on the confirm's danger tint until hovered.
+    const confirmRow = within(screen.getByText(/Delete “DeleteMe”\?/).parentElement!)
+    for (const name of ['Delete "DeleteMe"', 'Cancel']) {
+      expect(confirmRow.getByRole('button', { name })).toHaveClass('bg-bg-elevated', 'border-border-strong')
+      expect(confirmRow.getByRole('button', { name })).not.toHaveClass('bg-transparent')
+      expect(confirmRow.getByRole('button', { name })).not.toHaveClass('border-border')
+    }
 
     // Confirm the delete
     const confirmDeleteBtn = screen.getAllByRole('button').find(b => b.textContent === 'Delete "DeleteMe"' && b.className.includes('danger'))

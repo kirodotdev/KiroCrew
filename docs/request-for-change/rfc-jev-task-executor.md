@@ -1,10 +1,10 @@
 ---
 title: Jev task executor — closed browser and desktop subtasks without an LLM in the loop
-status: accepted
+status: partial
 author: Ray Xu
 created: 2026-09-28
-last-audited: 2026-10-06
-audited-at: 9348a25a34
+last-audited: 2026-11-20
+audited-at: 0c5d8bd5f3
 doc-pr: 14839
 implementation-prs: [16014]
 tracking-issues: []
@@ -20,7 +20,7 @@ superseded-by: []
 - Prior art: [JevOnly](https://github.com/buluoray/JevOnly), a standalone harness
   that drives a browser and a desktop app with Jev as the only model.
 
-Status: accepted on 2026-09-29, recorded by the maintainer approval of the PR
+Status: partial (rollout step 2 only). Accepted on 2026-09-29, recorded by the maintainer approval of the PR
 that sets this status. The acceptance answers §7 questions 1 and 2 as proposed:
 the executor sits below the tenet 8 line as a trust-boundary component, and the
 browser surface waits on its own driver design section (§3.6), with desktop as
@@ -41,10 +41,14 @@ The model is picking one line out of a list the harness already wrote.
 Kiro Crew already has a cheap model for that kind of question. The decisions
 seam (`src/kiro_crew/decisions/`, spec
 [`decisions.md`](../system-specs/modules/decisions.md)) sends Jev a closed menu
-and gets back one pick with a calibrated probability. Seven points use it today
-(`skills.select`, `message.steer`, `model.route`, `memory.recall`, `tool.risk`,
-`compaction.keep`, `nudge.wake`), and none of them touches the browser or
-Computer Use. Each point answers one decision inside a turn. None of them runs a
+and gets back one pick with a calibrated probability. Eight points use it today
+(`skills.select`, `message.steer`, `model.route`, `compaction.keep`,
+`memory.recall`, `nudge.wake`, `browser.step`, `voice.addressed`;
+`decisions/gate.DECISION_POINT_NAMES`). Each point answers one bounded question. Most sit
+inside a turn; `voice.addressed` runs before one, when a hands-free utterance is
+ambiguous (`useHandsFreeSession` calls `/api/computer-use/desktop-agent/addressed`),
+and the utterance reaches the provider only when the gate allows it (`desktop_text`
+consent granted), even when its answer starts no chat turn. None of them runs a
 loop of twenty steps that observes, acts, checks the result and undoes a wrong
 move.
 
@@ -155,8 +159,12 @@ seam sends message excerpts and skill descriptions under the base consent, and
 four scopes widen it (`decisions/consent.py`): `tool_args` sends tool
 arguments, `compaction` a whole slot transcript with every tool input in it,
 `memory_text` the text of recalled memories, and `nudge_evidence` a watched
-session's new evidence. Every one of those is text the agent itself produced
-or stored. None of them has ever sent the text of a page or the value of a field in a
+session's new evidence and a watched pull request's facts, comments and reviews.
+All but those comments and reviews is text the agent itself produced or stored.
+`nudge_evidence` covers what the decision model gets, and what the small model gets
+of a loop with no criteria: the record names no judge, so its description names
+both recipients. A loop with criteria of its own is judged by the small model, on
+the session's own provider, without it. None of them has ever sent the text of a page or the value of a field in a
 desktop app, and a desktop field can be more sensitive than a public page. So
 the keystone `decisions_consent.json` gains two scopes, `browser_text` and
 `desktop_text`, placed exactly the way `tool_args`, `memory_text` and

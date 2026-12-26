@@ -91,7 +91,7 @@ def test_the_capture_shows_every_limit_held_while_siblings_ran():
     meta, frames = _capture()
     assert meta["deny"] == [*sorted(HIDDEN), "mcp__whole-probe"]
     asked = {
-        f["params"]["toolCall"]["title"]
+        f["params"]["toolCall"]["name"]
         for f in frames
         if f.get("method") == "session/request_permission"
     }
@@ -318,17 +318,15 @@ class TestTheArrayIsHeldToTheSettingsInForce:
 
     def test_the_inline_settings_are_what_is_judged(self, tmp_path, pixel_worker):
         """With the project's file excluded, the inline settings are what ships."""
-        from kiro_crew.acp.client_mcp_array import _claude_worker_settings_lag
-
         client = self._seeded(tmp_path)
         spec = mate_worker.worker_session_spec(dict(BASE), KEY, mcp_tool_limits_carried=True)
         client._session_mcp_excludes_local = True
         client._session_mcp_inline_settings = {"permissions": {"deny": []}}
-        assert _claude_worker_settings_lag(client, spec) is True
+        assert client._worker_settings_lag(spec) is True
         client._session_mcp_inline_settings = {
             "permissions": {"deny": [*HIDDEN, "mcp__whole-probe"]}
         }
-        assert _claude_worker_settings_lag(client, spec) is False
+        assert client._worker_settings_lag(spec) is False
 
     def test_a_linked_settings_file_is_not_followed(self, tmp_path, pixel_worker):
         """A link at the settings path, or bytes that are not Crew's seed, carry no rules.
@@ -337,8 +335,6 @@ class TestTheArrayIsHeldToTheSettingsInForce:
         the read refuses the link (POSIX ``O_NOFOLLOW``) or follows it and finds bytes
         that are not the recorded seed (Windows has no ``O_NOFOLLOW``).
         """
-        from kiro_crew.acp.client_mcp_array import _claude_worker_settings_lag
-
         client = self._seeded(tmp_path)
         spec = mate_worker.worker_session_spec(dict(BASE), KEY, mcp_tool_limits_carried=True)
         path = tmp_path / ".claude" / "settings.local.json"
@@ -352,27 +348,23 @@ class TestTheArrayIsHeldToTheSettingsInForce:
             pytest.skip("this host cannot create a symlink")
         client._session_mcp_excludes_local = False
         client._session_mcp_inline_settings = None
-        assert _claude_worker_settings_lag(client, spec) is True
+        assert client._worker_settings_lag(spec) is True
         path.unlink()
         path.write_bytes(seed)
-        assert _claude_worker_settings_lag(client, spec) is False
+        assert client._worker_settings_lag(spec) is False
 
     def test_no_spec_reads_nothing(self, tmp_path, pixel_worker, monkeypatch):
-        from kiro_crew.acp.client_mcp_array import _claude_worker_settings_lag
-
         client = self._seeded(tmp_path)
 
         def _no_read(*_a, **_kw):
             raise AssertionError("the settings path was read")
 
         monkeypatch.setattr(client, "_settings_path_bytes", _no_read)
-        assert _claude_worker_settings_lag(client, None) is False
+        assert client._worker_settings_lag(None) is False
 
     def test_an_ordinary_session_is_never_held(self, tmp_path):
-        from kiro_crew.acp.client_mcp_array import _claude_worker_settings_lag
-
         client = AcpClient(work_dir=tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
-        assert _claude_worker_settings_lag(client, {"excludedTools": ["@srv/t"]}) is False
+        assert client._worker_settings_lag({"excludedTools": ["@srv/t"]}) is False
 
 
 #: The built-ins a worker excluding ``shell`` and ``fs_write`` must not be offered.
@@ -404,12 +396,22 @@ def test_the_native_capture_withheld_the_excluded_tools_while_the_rest_ran():
         for f in frames
         if f.get("params", {}).get("update", {}).get("sessionUpdate") == "tool_call"
     }
-    assert {"Read", "Grep", "Agent"} <= {name for name, _ in called}
+    assert {"Read", "Grep"} <= {name for name, _ in called}
     assert not {name for name, _ in called} & set(WITHHELD)
+    # The worker started an Agent subagent: a client declaring ``subagents`` is sent
+    # no tool_call for the Agent call, and the parent's subagent_update names the
+    # child's own session instead.
+    started = {
+        f["params"]["update"]["sessionId"]
+        for f in frames
+        if f.get("params", {}).get("sessionId") == "claude-session-1"
+        and f["params"].get("update", {}).get("sessionUpdate") == "subagent_update"
+    }
+    assert started == {"claude-child-1"}
     # The subagent the worker started ran on its own session with the same limits.
     assert {name for name, sid in called if sid != "claude-session-1"} <= {"ToolSearch", "Glob"}
     asked = [f for f in frames if f.get("method") == "session/request_permission"]
-    assert [f["params"]["toolCall"]["title"] for f in asked] == ["mcp__native-probe__probe_echo"]
+    assert [f["params"]["toolCall"]["name"] for f in asked] == ["mcp__native-probe__probe_echo"]
     assert "PROBE:hello" in json.dumps(frames)
     assert meta["files_after"] == [".claude", "seed.txt"]
 

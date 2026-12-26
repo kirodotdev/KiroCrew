@@ -1,22 +1,19 @@
 import { useRef, useEffect, useState, useCallback, useMemo, type MutableRefObject } from 'react'
-import { useAppSelector, type AppDispatch } from '../../../store'
+import { useAppSelector, useAppStore, type AppDispatch } from '../../../store'
 import { settingsPath } from '../../../components/settingsPath'
 import { stageToMainComposer } from '../../../store/chatSlice'
+import { takeHeldText, useHeldText } from '../../../utils/composerRestore'
 import type { ComposerHandle, ComposerVoiceOptions } from '../../../chat-core/composer/Composer'
-import { createComposerDraftStore, useComposerDraftSelector, type ComposerDraftStore, useComposerDraft } from '../../../chat-core/composer/draftStore'
+import { createComposerDraftStore, type ComposerDraftStore, useComposerDraft } from '../../../chat-core/composer/draftStore'
 import { mergeIntoDraft, mergeReplyIntoDraft, chatPageShouldConsumeHandoff, setDraft } from '../../../utils/chatDrafts'
 import { focusComposer } from '../composerFocus'
 import { deliverCrewWindowTranscript } from '../crew-window/crewWindowStore'
 import { hasUrlToken } from '../../../lib/urlToken'
 
-/** Draft facts ChatPage renders from; each re-renders the page only when it flips. */
-const isNonBlank = (text: string) => text.trim() !== ''
-
 /**
  * The per-commit side of the composer draft: mirrors the committed text into
  * ChatPage's `inputRef` during render and
- * hands each committed change to `onCommit` (persist the slot draft, feed the
- * history suggestions). A child of ChatPage, so its effect runs before the
+ * hands each committed change to `onCommit` (persist the slot draft). A child of ChatPage, so its effect runs before the
  * page's own effects in the same commit. Renders nothing, and it is the only
  * part of the page that re-renders on a keystroke.
  */
@@ -76,7 +73,7 @@ export function useComposerDraftState({
   // keystroke re-renders the composer that subscribes to it (`ChatInput` under
   // `<Composer draft>`), not this page. `setInput` keeps the `useState` setter
   // shape; code that acts on the text reads `inputRef`, and render-time facts
-  // (blank or not, staged `@dir/` tokens) are selected below so the page
+  // (staged `@dir/` tokens) are selected where they are needed so the page
   // re-renders only when that fact changes.
   const composerDraft = useState(() => createComposerDraftStore(activeSlot ? drafts.current[activeSlot] ?? '' : ''))[0]
   const setInput = composerDraft.set
@@ -86,7 +83,6 @@ export function useComposerDraftState({
     setInput(prev => mergeReplyIntoDraft(prev, text))
     focusComposer()
   }, [setInput])
-  const inputNonBlank = useComposerDraftSelector(composerDraft, isNonBlank)
   // The composer text as of the last committed draft render. `ComposerDraftSync`
   // (rendered by ChatPage) advances it; the mid-switch guards below write it
   // directly, and the next draft commit overwrites them.
@@ -94,7 +90,7 @@ export function useComposerDraftState({
 
   const sendingRef = useRef(false)
   return {
-    prevSlot, activeSlotRef, composerSlotRef, composerMountedRef, composerDraft, setInput, insertDashboardReply, inputNonBlank, inputRef, sendingRef,
+    prevSlot, activeSlotRef, composerSlotRef, composerMountedRef, composerDraft, setInput, insertDashboardReply, inputRef, sendingRef,
   }
 }
 
@@ -122,6 +118,10 @@ export function useComposerIntakeRefs() {
   // session. Blocks the auto-select effect from switching to a different slot
   // (which would orphan the freshly slack-linked session and break mirroring).
   const tokenConsumingRef = useRef(hasUrlToken())
+  // Bumped when that guard is released. Clearing a ref re-runs nothing, and the
+  // gateway's answer on a signed link can land after the slots, so the
+  // auto-select effect reads this to run again once the guard is gone.
+  const [tokenReleaseTick, setTokenReleaseTick] = useState(0)
   // Holds the exact text a widget action pre-filled into the composer, so the
   // eventual user-initiated send can be tagged meta.origin='widget' for
  // forensic attribution. Set on widget pre-fill, consumed
@@ -146,7 +146,7 @@ export function useComposerIntakeRefs() {
   }, [prefillHint, prefillEdited])
   return {
     prefillHint, setPrefillHint, prefillEdited, setPrefillEdited, raisePrefillHint, autoSendRef, appLaunchSendRef, autoSendTick, setAutoSendTick, newSessionRef, tokenConsumingRef, widgetPrefillRef,
-    consumedPrefillRef,
+    consumedPrefillRef, tokenReleaseTick, setTokenReleaseTick,
   }
 }
 
@@ -211,6 +211,18 @@ export function useMainComposerHandoff({
     setInput(merged)
     raisePrefillHint()
   }, [splitMode, mainComposerAppend, activeSlot, dispatch, drafts, saveDraftsDebounced, raisePrefillHint, setInput, composerSlotRef, inputRef])
+  // Text `keepInComposer` held for this chat (the browser would not store it)
+  // enters through the one hand-off above once nothing else is staged there; in
+  // split view each grid ChatPane takes its own slot's.
+  // It reads the live store, not this render's value: a ChatPane may have staged
+  // its own held text earlier in this same commit.
+  const reduxStore = useAppStore()
+  const heldText = useHeldText(splitMode ? null : activeSlot)
+  useEffect(() => {
+    if (!activeSlot || heldText === undefined || reduxStore.getState().chat.mainComposerAppend) return
+    const text = takeHeldText(activeSlot)
+    if (text !== undefined) dispatch(stageToMainComposer({ slot: activeSlot, text }))
+  }, [activeSlot, heldText, mainComposerAppend, dispatch, reduxStore])
 }
 
 interface ComposerVoiceHostOptions {
@@ -250,7 +262,7 @@ export function useComposerVoiceHost({
   // splices a picked file token at it, and dictation splices the transcript at
   // it — so ChatPage owns the refs and hands them to the atom.
   const voiceCaretRef = useRef<{ start: number; end: number } | null>(null)
-  const voicePendingCaretRef = useRef<number | null>(null)
+  const voicePendingCaretRef = useRef<number | { start: number; end: number } | null>(null)
   // Splice into the LIVE composer only when the target slot is both the active
   // slot AND the slot the composer's `input` currently belongs to. On a slot
   // switch, activeSlotRef updates synchronously in render, but the composer's

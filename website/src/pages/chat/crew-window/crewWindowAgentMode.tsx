@@ -14,6 +14,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../../api/client'
 import { apiErrorCode } from '../../../api/apiError'
 import AgentDropdownList, { type AgentItem } from '../../../components/AgentDropdownList'
+import { agentRowLabel } from '../../../components/AgentSelector'
 import type { ApprovalModeRemote } from '../../../components/ApprovalModePicker'
 import { Input } from '../../../components/ui'
 import { useAnchoredTriggerRect } from '../../../hooks/useAnchoredTriggerRect'
@@ -85,7 +86,7 @@ export function useCrewWindowAgentMode({ instanceId, slotKey, slotPath, name, sl
   )
   const defaultAgent = caps?.default_agent ?? ''
   const activeAgent = slot?.agent || defaultAgent
-  const dd = useFilteredDropdown(agents)
+  const dd = useFilteredDropdown(agents, agentRowLabel)
   const { rect, anchorTo } = useAnchoredTriggerRect(dd.open)
   const pickAgent = useCallback((agent: string) => {
     dd.setOpen(false)

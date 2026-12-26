@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import stat
@@ -27,6 +28,8 @@ from kiro_crew.kiro_cli_bundle import (  # noqa: F401 - re-exported surface
 
 if TYPE_CHECKING:
     from kiro_crew.kiro_prerequisite import ProcessResult
+
+_logger = logging.getLogger(__name__)
 
 KIRO_CLI_NAME = "kiro-cli"
 
@@ -246,6 +249,44 @@ def _probe_ran(result: ProcessResult) -> bool:
         and result.sandbox_failure is None
         and len(result.output) < _MAX_CAPTURED_OUTPUT
     )
+
+
+def _launcher_exit_line(output: str) -> str | None:
+    """The first line in *output* the sandbox launcher writes when it exits, or ``None``.
+
+    Any ``sandbox_unavailable.LAUNCHER_EXIT_PREFIXES`` line, whatever
+    ``launcher_refusal`` makes of it. For a probe reading what a binary supports,
+    such a line means the launcher ended the run, whether or not its trusted re-run
+    later passed, so the output is not the binary's answer. Untrusted like every
+    such line: a binary that prints it only makes its own answer unknown.
+    """
+    from kiro_crew.sandbox_unavailable import launcher_exit_line  # noqa: PLC0415
+
+    return launcher_exit_line(output)
+
+
+def _launcher_refused(binary: str, argv: Sequence[str], result: ProcessResult) -> bool:
+    """Whether *result* is the sandbox launcher's own exit, not kiro-cli's answer. Logs it.
+
+    The launcher exits nonzero with a ``sandbox:`` line when it could not set the run
+    up. Its re-run around a trusted no-op can then succeed, so *result* carries no
+    ``sandbox_failure`` (:func:`_probe_ran` passes it), yet the text says nothing
+    about the engine. A probe reading engine support treats it as unknown. A
+    candidate can print the same prefix, which only makes its answer unknown.
+    """
+    if result.ok:
+        return False
+    line = _launcher_exit_line(result.output)
+    if line is None:
+        return False
+    _logger.warning(
+        "%s %s exited %s before kiro-cli answered, so what it supports is unknown: %s",
+        binary,
+        " ".join(argv),
+        result.returncode,
+        line[:200],
+    )
+    return True
 
 
 def mandatory_mcps_drop_supported(version: tuple[int, int, int] | None) -> bool:
@@ -548,9 +589,14 @@ def kas_relay_help(binary: str) -> str | None:
     """``acp --help`` text for this kiro-cli, or ``None`` when the probe FAILED.
 
     Read from help output because there is no machine-readable capability surface
-    for the engine selector. ``None`` means only one thing — the probe could not
-    run (spawn error, timeout) — so the caller reports genuinely-unknown as
-    unknown. Help text that RAN and simply lacks the engine selector is returned
+    for the engine selector. ``None`` means only one thing — the probe gave no
+    answer from kiro-cli (a spawn error, a timeout, or a nonzero exit carrying the
+    sandbox launcher's own exit line) — so the caller reports genuinely-unknown as
+    unknown. The launcher exits 1 with a ``sandbox:`` line when it could not set the
+    run up, and its re-run around a trusted no-op can then succeed, so the result
+    carries no ``sandbox_failure``; that line is not help and says nothing about the
+    engine (:func:`_launcher_refused`, which logs it). Help text that RAN and
+    simply lacks the engine selector, whatever its exit code, is returned
     as-is, not as ``None``: a kiro-cli too old to offer ``--agent-engine`` cannot
     serve KAS at all, and reporting that as "unknown" would let a broken
     configuration pass the readiness check and fail later at spawn instead.
@@ -561,6 +607,8 @@ def kas_relay_help(binary: str) -> str | None:
     """
     result = _sandboxed_probe(binary, ["acp", "--help"], _KAS_HELP_PROBE_TIMEOUT_SECS)
     if result is None or not _probe_ran(result):
+        return None
+    if _launcher_refused(binary, ("acp", "--help"), result):
         return None
     return result.output
 
@@ -602,7 +650,7 @@ def kas_relay_start_output(binary: str, argv_tail: Sequence[str]) -> str | None:
     if cached is not None:
         return cached
     result = _sandboxed_probe(binary, argv, _KAS_START_PROBE_TIMEOUT_SECS)
-    if result is None or not _probe_ran(result):
+    if result is None or not _probe_ran(result) or _launcher_refused(binary, argv, result):
         # Not cached: a start that failed, was refused or never exited says nothing
         # about the host.
         return None
@@ -654,6 +702,7 @@ def chat_agent_engines_at(binary: str) -> tuple[str, ...] | None:
         return None
     if key in _chat_engines_cache:
         return _chat_engines_cache[key]
+    started = time.monotonic()
     result = _sandboxed_probe(binary, ["chat", "--help"], _CHAT_HELP_PROBE_TIMEOUT_SECS)
     if result is not None and result.sandbox_failure is not None:
         # Not cached: a sandbox that could not be built says nothing about the binary.
@@ -664,7 +713,27 @@ def chat_agent_engines_at(binary: str) -> tuple[str, ...] | None:
     if result is not None and _probe_ran(result) and result.ok:
         engines = chat_agent_engines(result.output)
     _chat_engines_cache[key] = engines
+    if engines is None:
+        # Once per binary identity: the next call for this key answers from the cache.
+        # No path, argv or output in the line, only the reason and the seconds.
+        _logger.info(
+            "chat --help probe gave no engine list; reason=%s elapsed_s=%.1f budget_s=%.0f; "
+            "cached until the binary changes",
+            _chat_probe_failure_reason(result),
+            time.monotonic() - started,
+            _CHAT_HELP_PROBE_TIMEOUT_SECS,
+        )
     return engines
+
+
+def _chat_probe_failure_reason(result: ProcessResult | None) -> str:
+    """``timeout``, ``nonzero_exit`` or ``no_output`` for a probe that gave no engine list."""
+    if result is not None and result.timed_out:
+        return "timeout"
+    if result is not None and result.returncode not in (None, 0):
+        return "nonzero_exit"
+    # Not spawned, or ended without the child's whole answer.
+    return "no_output"
 
 
 #: The engine the Kiro CLI harness drives. Passed explicitly because kiro-cli's
@@ -808,13 +877,17 @@ _governance_unreachable_lock = threading.Lock()
 
 def _sign_in_fingerprint(
     home: Path | None = None, environ: Mapping[str, str] | None = None
-) -> tuple[tuple[tuple[str, int, int] | None, ...], bool, bool]:
-    """What changes when kiro-cli signs in or out: its store files and the API key.
+) -> tuple[tuple[tuple[str, int, int] | None, ...], bool, bool, tuple[object, ...]]:
+    """What changes when the sign-in the registry answer reads signs in or out.
 
-    Only ``stat`` data and the key's presence, in the environment and in the
-    data home's ``.env``, never a value. A sign-in writes
-    ``data.sqlite3`` or its WAL, so a cached answer from before it does not
-    match. Unreadable paths count as absent.
+    kiro-cli's store files and the API key, plus :func:`_account_type_source`:
+    where nothing runs kiro-cli the account type is read from Crew's vault
+    (``login_target.whoami_names_personal_account``), so the vault file and what
+    decides the source are stamped too. Only ``stat`` data, in-memory picks and the
+    key's presence, in the environment and in the data home's ``.env``, never a
+    value. A sign-in writes ``data.sqlite3`` or its WAL, or the vault file, and a
+    config edit or a new harness pick changes the last element, so a cached answer
+    from before does not match. Unreadable paths count as absent.
     """
     env = environ if environ is not None else os.environ
     stamps: list[tuple[str, int, int] | None] = []
@@ -826,7 +899,44 @@ def _sign_in_fingerprint(
                 stamps.append(None)
                 continue
             stamps.append((str(path), st.st_mtime_ns, st.st_size))
-    return (tuple(stamps), api_key_configured(env), _data_home_api_key_may_be_set())
+    return (
+        tuple(stamps),
+        api_key_configured(env),
+        _data_home_api_key_may_be_set(),
+        _account_type_source(),
+    )
+
+
+def _account_type_source() -> tuple[object, ...]:
+    """Stamps of what picks the account type's source, and of Crew's vault file.
+
+    ``crewmate_harness.kiro_cli_outside_installation`` decides the source from the
+    config files, this process's chat picks and whether it started a session on
+    kiro-cli, so their stamps, the set of picked harnesses and that flag stand in
+    for it, and the vault file's stamp covers a vault
+    sign-in. ``stat`` and an in-memory read only: the on-loop probe computes this
+    too, so no config is parsed here.
+    """
+    from kiro_crew.config.loader import config_dir
+    from kiro_crew.crewmate_harness import kiro_cli_session_started
+    from kiro_crew.members import _SESSION_BACKEND_PICKS
+
+    home = config_dir()
+    stamps: list[object] = []
+    for path in (
+        home / "config.json",
+        home / "config.local.json",
+        home / "kas" / ".vault" / "secrets.enc",
+    ):
+        try:
+            st = os.stat(path)
+        except OSError:
+            stamps.append(None)
+            continue
+        stamps.append((st.st_mtime_ns, st.st_size))
+    stamps.append(tuple(sorted({str(pick) for pick in list(_SESSION_BACKEND_PICKS.values())})))
+    stamps.append(kiro_cli_session_started())
+    return tuple(stamps)
 
 
 def registry_governance_known_unreachable() -> bool:
@@ -835,7 +945,7 @@ def registry_governance_known_unreachable() -> bool:
     Both signals must agree: :func:`mcp_governance_may_apply` finds no Identity
     Center rows and no API key, the data home's ``.env`` holds no API key either
     (:func:`_data_home_api_key_may_be_set`), AND ``kiro-cli whoami`` names a Builder ID or
-    social account type. The store probe alone cannot decide it, because some
+    social account type (Crew's vault does, where nothing runs kiro-cli). The store probe alone cannot decide it, because some
     kiro-cli builds sign an Identity Center user in without writing the rows it
     counts. Any doubt answers ``False``: a caller that drops the registry marker
     on this answer must never drop it on a governed account, where kiro-cli keeps
@@ -1058,6 +1168,10 @@ _MACOS_SYSTEM_DIRS: tuple[str, ...] = (
     "/opt/homebrew/bin",
     "/usr/local/bin",
 )
+#: The Linux counterpart, searched after the home directories: where the
+#: installer and a container image put kiro-cli. Root-owned, so the pin may trust
+#: it as it trusts the macOS ones; fenced and pinned the same way.
+_LINUX_SYSTEM_DIRS: tuple[str, ...] = ("/usr/local/bin",)
 
 
 def known_kiro_cli_dirs(
@@ -1133,6 +1247,9 @@ def known_kiro_cli_dirs(
             for part in augmented_path(environ.get("PATH", ""), home=str(home)).split(os.pathsep)
             if part
         )
+    if platform_name.startswith("linux"):
+        # Last, so an inherited PATH keeps its own order ahead of a system copy.
+        dirs.extend(_LINUX_SYSTEM_DIRS)
     return _unique(dirs)
 
 

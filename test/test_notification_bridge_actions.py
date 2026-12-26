@@ -14,7 +14,9 @@ import asyncio
 import inspect
 
 import pytest
+from source_corpus import untraced
 
+from kiro_crew import platform_compat
 from kiro_crew.notifications import bridge_actions as actions_mod
 from kiro_crew.notifications.bridge_actions import ActionOutcome, BridgeActionRegistry
 from kiro_crew.slack.approval_tokens import build_approval_token, split_approval_token
@@ -152,6 +154,18 @@ async def test_the_deadline_is_the_surface_ttl_on_the_one_bridge_clock(registry,
     assert registry.token_for_message("slack", "m1") == ""  # nothing linked
     clock.now += 0.1
     assert registry.resolve(token, "approve", from_owner=True) is ActionOutcome.EXPIRED
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_sleeps_does_not_lengthen_a_deadline(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(platform_compat, "deadline_now", clock)
+    decision = asyncio.get_running_loop().create_future()
+    registry = BridgeActionRegistry()
+    token = registry.bind("s", 7, decision, choices=_CHOICES, **_DEADLINE)
+    clock.now += _TTL_S
+    assert registry.resolve(token, "approve", from_owner=True) is ActionOutcome.EXPIRED
+    assert not decision.done()
 
 
 def test_a_bind_without_a_surface_deadline_is_refused(registry):
@@ -327,20 +341,23 @@ def test_only_the_approval_note_slack_and_telegram_reach_the_registry():
     root = Path(inspect.getfile(kiro_crew)).parent
     importers = []
     binders = []
-    for path in root.rglob("*.py"):
-        rel = path.relative_to(root).as_posix()
-        if rel in _B4_READERS:
-            continue
-        source = path.read_text(encoding="utf-8")
-        if "bridge_actions.bind(" in source or ".link_message(" in source:
-            binders.append(rel)
-        for node in ast.walk(ast.parse(source)):
-            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+    # The walk only parses source text and runs no package code, so pausing the
+    # coverage tracer loses no measured line.
+    with untraced():
+        for path in root.rglob("*.py"):
+            rel = path.relative_to(root).as_posix()
+            if rel in _B4_READERS:
                 continue
-            module = getattr(node, "module", None) or ""
-            names = [alias.name for alias in node.names]
-            if any(m in module or any(m in n for n in names) for m in _B4_NAMES):
-                importers.append(rel)
+            source = path.read_text(encoding="utf-8")
+            if "bridge_actions.bind(" in source or ".link_message(" in source:
+                binders.append(rel)
+            for node in ast.walk(ast.parse(source)):
+                if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                    continue
+                module = getattr(node, "module", None) or ""
+                names = [alias.name for alias in node.names]
+                if any(m in module or any(m in n for n in names) for m in _B4_NAMES):
+                    importers.append(rel)
     assert importers == []
     assert binders == []
     assert actions_mod.BridgeActionRegistry is BridgeActionRegistry

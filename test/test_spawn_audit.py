@@ -1,14 +1,19 @@
 """Subprocess-spawn audit.
 
-Every subprocess spawn in ``src/kiro_crew`` must be either
+Every subprocess spawn in ``src/kiro_crew`` must be one of
 
 * routed through the sandbox chokepoint (its enclosing function calls
   ``sandboxed_spawn_argv``, ``wrap_argv``, or the regression-pinned async
   adapter around ``sandboxed_spawn_argv``), so the spawned process gets
-  OS-level filesystem isolation and a credential-scrubbed environment, or
+  OS-level filesystem isolation and a credential-scrubbed environment,
 * explicitly listed in ``BENIGN_SPAWNS`` below, the union of
   ``spawn_audit_helpers.BENIGN_PACKAGE_SPAWNS`` and ``spawn_audit_app_spawns.BENIGN_APP_SPAWNS``,
-  as a spawn whose command, arguments, and working directory are NOT agent-influenced.
+  as a spawn whose command, arguments, and working directory are NOT agent-influenced, or
+* listed in ``CALLER_CONFINEMENT_SPAWNS`` below, as an app SDK start that runs in the
+  calling process and starts the caller's own interpreter at that process's own
+  confinement. Such a start is neither routed nor claimed not agent-influenced, and no
+  ``src/kiro_crew`` module calls it: its name is in ``_SPAWN_NAMES``, so a call site of
+  it is an unrouted spawn that must be routed or listed on its own.
 
 This test is a regression tripwire: adding a NEW unrouted spawn makes it fail
 until the author either routes the spawn through the chokepoint or, having
@@ -25,8 +30,8 @@ fetches (``source_providers._run_json``) — are routed through
 ``sandboxed_spawn_argv`` and MUST stay routed (see
 ``test_agent_influenced_sites_are_routed``).
 
-The remaining unrouted spawns, the rows of those two tables, are pre-existing and fall into these
-groups, none of which is the finding's agent-influenced-spawn vector:
+The remaining unrouted spawns, the rows of the ``BENIGN_SPAWNS`` tables, are pre-existing and
+fall into these groups, none of which is the finding's agent-influenced-spawn vector:
 
 * Operator-invoked CLI / setup / doctor / self-update (fixed argv against our
   own install: git pull, pip, npm, kiro-cli/kirocrew update,
@@ -48,19 +53,6 @@ operator-configured rather than agent-selected in the finding's sense):
 ``apps/builtins/code_reviewer/git.py`` git against a locally-checked-out CR
 repo, and ``sync/*`` push/pull. Routing these would also need their real-git
 unit tests to tolerate the sandbox wrapper.
-
-The Design Tweak builtin (``apps/builtins/design_tweak/backend/server.py``)
-adds three spawns in the same non-agent-selected categories:
-``_lsof_fields`` (fixed-argv ``lsof`` on numeric pids the backend discovered —
-a system probe like the sysctl/ps ones above), ``_h_pick_folder`` (fixed-argv
-``osascript`` running a hardcoded AppleScript for the macOS folder picker — a
-desktop-UI spawn), and ``_start_dev_proc`` (the user's OWN registered project
-dev server: cwd is the user-selected project dir and the argv is that project's
-package-manager dev script — operator/user-configured, reached only via the
-HMAC-signed gateway proxy, not agent-prompt-selected). ``_start_dev_proc`` is
-directly analogous to ``code_reviewer/git.py`` and is a follow-up sandbox-routing
-candidate; routing a long-lived dev server would need the resource/filesystem
-wrapper not to starve it.
 
 OUT OF SCOPE BY SHAPE: a skill's own helper scripts, under ``builtin_skills/**``
 or ``apps/builtins/<app>/skills/**`` (see ``_is_bundled_skill_asset``). These are
@@ -87,6 +79,7 @@ from source_corpus import (
     parsed_candidates,
 )
 from spawn_audit_app_spawns import BENIGN_APP_SPAWNS
+from spawn_audit_desktop_spawns import BENIGN_DESKTOP_SPAWNS
 from spawn_audit_helpers import BENIGN_PACKAGE_SPAWNS
 
 _SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
@@ -104,8 +97,7 @@ def _is_bundled_skill_asset(path: Path) -> bool:
     Two shapes hold the same kind of thing:
 
     * ``builtin_skills/**`` -- the top-level bundled skills.
-    * ``apps/builtins/<app>/skills/**`` -- skills an app ships with itself
-      (dev-fleet's recording and pod-e2e scripts).
+    * ``apps/builtins/<app>/skills/**`` -- skills an app ships with itself.
     * ``dashboard_templates/builtin/<id>/helpers/**`` -- a Dashboard template's upkeep
       helpers, which ``dashboard_upkeep`` copies into the crewmate's upkeep skill.
 
@@ -130,7 +122,7 @@ def _is_bundled_skill_asset(path: Path) -> bool:
 def _is_container_image_asset(path: Path) -> bool:
     """True for a container image's own source rather than gateway runtime code.
 
-    ``apps/builtins/<app>/crew/runtime/**`` is the build context of a Linux image: a
+    ``crew_image/runtime/**`` is the build context of a Linux image: a
     Dockerfile, the processes that image runs, and their tests. The gateway does not
     import it, which ``test_container_image_assets_are_not_imported`` pins and which the
     tree itself enforces by assuming an installed layout where ``kiro_crew`` is absent.
@@ -141,7 +133,7 @@ def _is_container_image_asset(path: Path) -> bool:
     ``_is_bundled_skill_asset`` above, applied to a different shape.
     """
     parts = path.relative_to(_SRC_ROOT).parts
-    return parts[:2] == ("apps", "builtins") and "crew" in parts and "runtime" in parts
+    return parts[:2] == ("crew_image", "runtime")
 
 
 # Attribute names that actually spawn a child process.
@@ -178,23 +170,38 @@ _SPAWN_NAMES = {
     "popen_limited",
     # kiro_prerequisite's one-shot wrapper; its call sites must stay visible.
     "spawn_supervised_oneshot",
+    # supervised_tree's owned-tree spawn; its call sites must stay visible.
+    "spawn_supervised",
     # platform_compat's timeout-kills-the-tree run; its call sites must stay visible.
     "run_killing_tree_on_timeout",
+    "stdlib_run_killing_tree_on_timeout",
+    "run_stopping_own_tree_on_timeout",
+    # The backend SDK's own-interpreter start; a call site of it must stay visible.
+    "spawn_python",
+    # The off-loop module's whole-command-line start; its call sites must stay visible.
+    "create_subprocess_command_line",
 }
 
 # Tokens whose presence anywhere in the enclosing function marks the spawn as
 # routed through the sandbox chokepoint. ``_prepare_sandboxed_spawn`` is the
 # prerequisite flow's async adapter; the dedicated regression test below pins
 # it to ``sandboxed_spawn_argv`` so this indirection cannot weaken the gate.
+# ``redeem_sandboxed_plan`` is the backend SDK's ``spawn_limited``: it starts only
+# a plan ``sandboxed_argv_async`` issued from the chokepoint's own answer, which
+# ``test_the_limited_spawn_only_redeems_a_chokepoint_plan`` pins. A call of
+# ``sandboxed_argv_async`` itself is routed by the same pin: an app that unpacks the
+# plan and starts it under its own resource limits still spawns the chokepoint's argv.
 _ROUTED_TOKENS = (
     "sandboxed_spawn_argv",
     "wrap_argv",
     "_prepare_sandboxed_spawn",
+    "redeem_sandboxed_plan",
+    "sandboxed_argv_async(",
 )
 
 # Token marking a routed function as also applying a kernel resource ceiling
 # (RLIMIT_NPROC/NOFILE/CPU/AS) to its child — the second layer of the spawn
-# guarantee (security-review bdf0d7e5). Every sandbox-routed function must
+# guarantee. Every sandbox-routed function must
 # reference one: the sandbox gives the child filesystem + credential isolation,
 # this gives it a fork-bomb / resource ceiling. Functions whose ONLY spawns are
 # fixed-argv internal probes (no agent-influenced child) are exempted in
@@ -210,7 +217,7 @@ _ROUTED_TOKENS = (
 # check scans the enclosing function's raw source, docstrings and comments
 # included, so a bare-name match lets prose like "routed through run_limited"
 # satisfy the gate while the actual spawn silently reverts to a bare
-# ``subprocess.run`` (verified by mutation before the parens were added).
+# ``subprocess.run``.
 _PREEXEC_TOKENS = (
     "create_subprocess_limited(",
     "run_limited(",
@@ -243,14 +250,6 @@ PREEXEC_EXEMPT: frozenset[str] = frozenset(
         # futex, never exec'd, never exited, and pinned every fd it inherited --
         # including gateway.lock and the dashboard listener.
         "kiro_prerequisite_process.py::_run_process",
-        # Spawns NOTHING. It PATCHES `sandboxed_spawn_argv` and raises from the
-        # replacement, so the argv is captured at the boundary and no child is ever
-        # created -- but the name appears in the function body, which is what this scan
-        # matches on. A resource ceiling has nothing to apply to. Deliberately NOT in
-        # BENIGN_SPAWNS: that set is for an UNROUTED spawn, and the staleness check
-        # correctly rejects this key there.
-        "apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py"
-        "::test_every_git_invocation_carries_the_identity",
     }
 )
 
@@ -261,10 +260,29 @@ PREEXEC_EXEMPT: frozenset[str] = frozenset(
 # steered by the LLM/agent before listing it. See the module docstring for the
 # category breakdown and follow-up hardening candidates.
 #
-# The rows live in two tables by the path they key on: a spawn under
-# ``apps/builtins/`` goes in ``spawn_audit_app_spawns.BENIGN_APP_SPAWNS``, any
-# other in ``spawn_audit_helpers.BENIGN_PACKAGE_SPAWNS``.
+# The rows live in tables by the path they key on: a spawn under
+# ``apps/builtins/`` goes in ``spawn_audit_app_spawns.BENIGN_APP_SPAWNS``; a
+# computer-use, speech or voice spawn in
+# ``spawn_audit_desktop_spawns.BENIGN_DESKTOP_SPAWNS``; an ``acp/``, ``agent_sdk/``
+# or kiro-cli probe spawn in ``spawn_audit_agent_spawns.BENIGN_AGENT_SPAWNS``; any
+# other in ``spawn_audit_helpers.BENIGN_OTHER_SPAWNS``.
+# ``spawn_audit_helpers.BENIGN_PACKAGE_SPAWNS`` joins the last three.
 BENIGN_SPAWNS: frozenset[str] = BENIGN_PACKAGE_SPAWNS | BENIGN_APP_SPAWNS
+
+# Caller-confinement spawns, kept apart from ``BENIGN_SPAWNS`` because a row here is
+# not a claim that the child's command is not agent-influenced. Rule: an app SDK start
+# that runs in the calling process and starts the caller's own interpreter at that
+# process's own confinement; neither routed nor claimed not agent-influenced; no
+# src/kiro_crew module calls it; a call site becomes an unrouted spawn through
+# _SPAWN_NAMES and must be routed or listed on its own. Keyed by
+# ``<relpath>::<enclosing function>``.
+CALLER_CONFINEMENT_SPAWNS: frozenset[str] = frozenset(
+    {
+        # ``sys.executable -I -c <bootstrap>`` through ``sandbox.create_subprocess_limited``;
+        # the bootstrap runs only a file whose SHA-256 the caller pinned.
+        "apps/backend_sdk/python_spawn.py::spawn_python",
+    }
+)
 
 
 # First-party fixed-argv spawn sites: every call site in ``src/kiro_crew`` that
@@ -290,7 +308,10 @@ FIRST_PARTY_SPAWNS: frozenset[str] = frozenset(
         # env into the child environment and ``LD_PRELOAD`` changes what code
         # runs for the same argv. Third-party servers and any customized
         # managed command/args/env compare unequal, pass False, and keep the
-        # full fail-close + opt-in behavior.
+        # full fail-close + opt-in behavior. On a centrally governed host the
+        # argv may start with a trusted absolute ``env`` binary
+        # (``sandbox_argv._unset_env_argv``) plus the policy markers the gateway
+        # derives itself (``policy_cache_only_env``), never spec text.
         "mcp_discovery_probe.py::probe_server",
         # The built-in SAPI synthesizer. The flag value is COMPUTED
         # (``engine == SYSTEM_ENGINE_SAPI``), so only the Windows branch claims
@@ -412,7 +433,7 @@ def test_every_first_party_spawn_is_allowlisted():
         "chokepoint:\n  "
         + "\n  ".join(sorted(unexpected))
         + "\n\nThis flag permits an UNCONFINED spawn on a host with no sandbox "
-        "backend (issue #1563 carve-out). Confirm the full argv is derived "
+        "backend. Confirm the full argv is derived "
         "inside this package with zero agent/repo/user-config influence (or is "
         "the ACP kiro-cli from find_kiro_cli_candidates with a fixed argv), then "
         "add the file::function key to FIRST_PARTY_SPAWNS with a justification."
@@ -662,6 +683,8 @@ _CGROUP_TOKENS = (
     "cgroup_scope_argv",
     "sandboxed_spawn_argv",
     "_prepare_sandboxed_spawn",
+    "redeem_sandboxed_plan",
+    "sandboxed_argv_async(",
 )
 
 
@@ -724,15 +747,14 @@ def test_every_spawn_is_routed_or_allowlisted(part: int):
     census part per test keeps each test's work a bounded share of the tree; a new
     unrouted spawn is visible in the part that holds its file."""
     unrouted = _collect_unrouted_spawns(part)
-    unexpected = unrouted - BENIGN_SPAWNS
+    unexpected = unrouted - BENIGN_SPAWNS - CALLER_CONFINEMENT_SPAWNS
     assert not unexpected, (
         "New unrouted subprocess spawn(s) found in src/kiro_crew:\n  "
         + "\n  ".join(sorted(unexpected))
         + "\n\nRoute agent-influenced spawns through "
         "kiro_crew.sandbox.sandboxed_spawn_argv (OS sandbox + scrubbed env), "
         "or, if the command/args/cwd are NOT agent-influenced, add the "
-        "file::function key to BENIGN_SPAWNS in this test with a justification. "
-        "See security-review finding 92e24570."
+        "file::function key to BENIGN_SPAWNS in this test with a justification."
     )
 
 
@@ -770,17 +792,66 @@ def test_prerequisite_async_adapter_keeps_sandbox_chokepoint():
     assert "asyncio.to_thread" in owner_source or "run_in_executor" in owner_source
 
 
+def test_the_limited_spawn_only_redeems_a_chokepoint_plan():
+    """``redeem_sandboxed_plan`` counts as routed only while a plan comes from one place.
+
+    The backend SDK's ``spawn_limited`` starts what ``redeem_sandboxed_plan`` hands
+    back, and only ``issue_sandboxed_plan`` fills that registry. So the one function
+    that calls ``issue_sandboxed_plan`` must be ``sandboxed_argv_async``, and it must
+    call the chokepoint itself: then the token in a spawning function still means the
+    argv came out of ``sandboxed_spawn_argv``, and so does a call of
+    ``sandboxed_argv_async`` whose plan the caller starts itself.
+    """
+
+    def calls_issuer(node: ast.AST) -> bool:
+        func = node.func if isinstance(node, ast.Call) else None
+        return (isinstance(func, ast.Attribute) and func.attr == "issue_sandboxed_plan") or (
+            isinstance(func, ast.Name) and func.id == "issue_sandboxed_plan"
+        )
+
+    issuers: dict[str, str] = {}
+    for path, source in candidate_sources(require_all=("issue_sandboxed_plan(",)):
+        tree = ast.parse(source, str(path))
+        for func in ast.walk(tree):
+            if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                calls_issuer(node) for node in ast.walk(func)
+            ):
+                key = f"{path.relative_to(_SRC_ROOT).as_posix()}::{func.name}"
+                issuers[key] = ast.get_source_segment(source, func) or ""
+    assert list(issuers) == ["apps/backend_sdk/spawn.py::sandboxed_argv_async"]
+    assert "sandbox.sandboxed_spawn_argv_async(" in issuers[next(iter(issuers))]
+
+
 def test_benign_allowlist_has_no_stale_entries():
-    """Every BENIGN_SPAWNS entry must still name a real unrouted spawn, so the
-    allowlist cannot silently accumulate dead exemptions (e.g. after a spawn is
-    later routed through the chokepoint). A stale entry is visible only to the whole
-    census, read here from the parts' caches."""
+    """Every BENIGN_SPAWNS and CALLER_CONFINEMENT_SPAWNS entry must still name a real
+    unrouted spawn, so neither table keeps a dead exemption unnoticed (e.g. after a
+    spawn is later routed through the chokepoint), and no key is in both. A stale entry
+    is visible only to the whole census, read here from the parts' caches."""
+    assert not BENIGN_SPAWNS & CALLER_CONFINEMENT_SPAWNS
     unrouted = _collect_unrouted_spawns()
-    stale = BENIGN_SPAWNS - unrouted
+    stale = (BENIGN_SPAWNS | CALLER_CONFINEMENT_SPAWNS) - unrouted
     assert not stale, (
-        "Stale BENIGN_SPAWNS entries (no longer an unrouted spawn — remove "
-        "them or they mask future regressions):\n  " + "\n  ".join(sorted(stale))
+        "Stale BENIGN_SPAWNS or CALLER_CONFINEMENT_SPAWNS entries (no longer an unrouted "
+        "spawn; remove them or they mask future regressions):\n  " + "\n  ".join(sorted(stale))
     )
+
+
+#: The computer-use, speech and voice code ``BENIGN_DESKTOP_SPAWNS`` holds the rows of.
+_DESKTOP_SPAWN_PATHS = (
+    "computer_use/",
+    "apple_speech/",
+    "speech_providers.py",
+    "stt/",
+    "transcribe",
+    "voice_reply.py",
+)
+
+
+def test_a_desktop_row_keys_on_desktop_code():
+    """A row lives in the table of the path it keys on (the comment above ``BENIGN_SPAWNS``),
+    so a spawn primitive at the package root sits in ``BENIGN_OTHER_SPAWNS`` whoever calls it."""
+    misplaced = sorted(r for r in BENIGN_DESKTOP_SPAWNS if not r.startswith(_DESKTOP_SPAWN_PATHS))
+    assert not misplaced, misplaced
 
 
 def test_agent_influenced_sites_are_routed():
@@ -820,8 +891,7 @@ def test_every_routed_spawn_applies_resource_limits(part: int):
         + "\n  ".join(sorted(missing))
         + "\n\nPass preexec_fn=kiro_crew.sandbox.resource_limit_preexec() to the "
         "spawn (kernel RLIMIT ceiling — fork bomb / FD / mem / CPU), or add the "
-        "file::function key to PREEXEC_EXEMPT with a justification. "
-        "See security-review finding bdf0d7e5."
+        "file::function key to PREEXEC_EXEMPT with a justification."
     )
 
 
@@ -856,8 +926,7 @@ def test_every_routed_spawn_applies_cgroup_scope(part: int):
         + "\n  ".join(sorted(missing))
         + "\n\nWrap the final argv with kiro_crew.sandbox.cgroup_scope_argv() "
         "(pids.max + memory.max fork-bomb / memory-DoS ceiling), or route the "
-        "spawn through sandboxed_spawn_argv which applies it. "
-        "See security-review finding bdf0d7e5."
+        "spawn through sandboxed_spawn_argv which applies it."
     )
 
 
@@ -992,8 +1061,8 @@ _GATEWAY_REL = "slack/gateway.py + slack/gateway_runtime/*.py"
 
 #: Functions that own the kill-the-tree + bounded-reap contract. The shared
 #: helper is `platform_compat.kill_and_reap` (`_kill_and_reap` is its delegate
-#: in `platform/update_provider.py`); the two `_startup_child` methods are the
-#: boot-path equivalent (kill and reap split in two).
+#: in `platform/update_provider.py`); `_kill_startup_child` and
+#: `_reap_startup_child` are the boot-path equivalent (kill and reap split in two).
 _TREE_KILL_FUNCS = frozenset({"kill_and_reap", "_kill_and_reap", "_kill_startup_child"})
 
 
@@ -1081,8 +1150,8 @@ def test_gateway_spawns_all_own_session():
     )
     assert not missing, (
         "Spawn(s) in slack/gateway.py without start_new_session — a timeout "
-        "kill would reach only the direct child, abandoning its descendants "
-        "(issue #4210):\n  " + "\n  ".join(missing) + "\n\nAdd "
+        "kill would reach only the direct child, abandoning its descendants"
+        ":\n  " + "\n  ".join(missing) + "\n\nAdd "
         "start_new_session=platform_compat.IS_POSIX to the spawn."
     )
 
@@ -1169,8 +1238,9 @@ def test_gateway_proc_waits_all_kill_on_timeout_and_cancel():
         "rather than deleting the ratchet"
     )
     assert not offenders, (
-        "wait_for on a spawned proc without kill+reap discipline (issue "
-        "#4210):\n  " + "\n  ".join(offenders) + "\n\nWrap the wait in explicit "
+        "wait_for on a spawned proc without kill+reap discipline:\n  "
+        + "\n  ".join(offenders)
+        + "\n\nWrap the wait in explicit "
         "TimeoutError and CancelledError arms that call _kill_and_reap (or the "
         "startup-child kill/reap pair) on the proc before returning/re-raising."
     )

@@ -43,8 +43,8 @@ def _isolated_home(tmp_path, monkeypatch):
     # the drain: release rides the handle's refcount, so a lease still held here is
     # a retention, not a frame that has not finished unwinding. The table is
     # process-wide, so the key it names may belong to an EARLIER file on this
-    # worker (the macOS run of this PR caught ``test_crew_log_core_segments.py``'s
-    # chmod-refusal test that way); the path in the message says whose it is.
+    # worker (``test_crew_log_core_segments.py``'s chmod-refusal test, say); the
+    # path in the message says whose it is.
     assert not lease._held, f"a lease outlived its test on this worker: {sorted(lease._held)}"
 
 
@@ -105,9 +105,7 @@ def _held_drain_limits(**limits: int) -> WriterLimits:
     return WriterLimits(batch_deadline_seconds=_HOLD_DRAINER_SECONDS, **limits)
 
 
-# ===================================================================== #
 # 1.  ENOSPC and EIO on the WRITE path (not fsync)
-# ===================================================================== #
 
 
 @pytest.mark.parametrize("code", _WRITE_ERRNOS)
@@ -147,14 +145,8 @@ def test_cleared_error_lands_entries_in_order_with_contiguous_seq(code, monkeypa
     assert emit.dropped_writes() == 0
 
 
-# ===================================================================== #
 # 2.  A write that HANGS
-# ===================================================================== #
-
-
-# ===================================================================== #
 # 3.  Buffer under sustained pressure
-# ===================================================================== #
 
 
 def test_no_drops_under_sustained_pressure_and_peak_reflects_truth(monkeypatch, caplog):
@@ -199,9 +191,7 @@ def test_no_drops_under_sustained_pressure_and_peak_reflects_truth(monkeypatch, 
     assert len(hw) == 1, f"high-water warning fired {len(hw)} times, expected 1"
 
 
-# ===================================================================== #
 # 3b.  Hard memory ceiling: overflow is rejected at the tail and counted
-# ===================================================================== #
 
 
 def test_buffer_overflow_is_rejected_at_the_tail_and_counted(monkeypatch, caplog):
@@ -304,9 +294,7 @@ def test_a_ceiling_above_the_load_sheds_nothing(monkeypatch):
     assert len(calls) == count
 
 
-# ===================================================================== #
 # 4.  At and over MAX_ENTRY_BYTES (64 KiB)
-# ===================================================================== #
 
 
 def test_oversize_raw_entry_is_refused_immediately_not_retried(caplog):
@@ -357,9 +345,7 @@ def test_body_exactly_at_ceiling_fits_on_one_line():
     assert sent and sent[-1]["data"]["text"] == body
 
 
-# ===================================================================== #
 # 5.  Shutdown / SIGTERM-ish teardown with entries still buffered
-# ===================================================================== #
 
 
 def test_shutdown_drains_buffered_entries_within_deadline():

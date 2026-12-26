@@ -18,10 +18,10 @@ emoji, or a combining accent in half produces visible mojibake on both sides.
 from __future__ import annotations
 
 import re
-import unicodedata
 from collections.abc import Callable
 
 from kiro_crew.constants import md_link_destination
+from kiro_crew.messaging.graphemes import joins_previous as _joins_previous
 
 #: Fence delimiter line: three or more backticks or tildes, optional info string.
 _FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*(\S*)\s*$")
@@ -74,34 +74,12 @@ _KEPT_TOKEN_RE = re.compile(r"\x00(\d+)\x00")
 _EMPHASIS_RES = (
     re.compile(r"\*\*\*([^*]+)\*\*\*"),
     re.compile(r"\*\*([^*]+)\*\*"),
-    re.compile(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])"),
+    re.compile(r"(?<![\w*])\*(?![\s*])([^*\n]+?)(?<!\s)\*(?![\w*])"),
     re.compile(r"___([^_]+)___"),
     re.compile(r"__([^_]+)__"),
     re.compile(r"(?<![\w_])_([^_\n]+)_(?![\w_])"),
     re.compile(r"~~([^~]+)~~"),
 )
-
-#: Three or more consecutive newlines collapse to a paragraph break.
-_BLANK_RUN_RE = re.compile(r"\n{3,}")
-
-#: Characters that must never be separated from what precedes them.
-_ZWJ = "\u200d"
-_VARIATION_SELECTORS = range(0xFE00, 0xFE10)
-_VARIATION_SUPPLEMENT = range(0xE0100, 0xE01F0)
-_SKIN_TONES = range(0x1F3FB, 0x1F400)
-_REGIONAL_INDICATORS = range(0x1F1E6, 0x1F200)
-_KEYCAP = 0x20E3
-_TAG_RANGE = range(0xE0020, 0xE0080)
-
-#: General categories that carry Grapheme_Extend. ``unicodedata.combining``
-#: reports the canonical combining CLASS, which is 0 for a large share of real
-#: marks -- every Thai vowel sign above the baseline (U+0E31 MAO EK, U+0E34,
-#: U+0E47), Khmer and the Indic matras -- so testing the class alone would cut
-#: after those marks and split a grapheme the reader sees as one character. The
-#: CATEGORY is the property that holds: a mark belongs to the preceding base
-#: whatever its class. Erring wide can only move a cut earlier, never split a
-#: cluster, so it keeps the file's guarantee ("never separate a mark from its base").
-_MARK_CATEGORIES = frozenset({"Mn", "Mc", "Me"})
 
 
 def to_plaintext(text: str) -> str:
@@ -112,8 +90,19 @@ def to_plaintext(text: str) -> str:
     """
     if not text:
         return ""
+    # Imported here: this module's other importers (chat titles, computer-use
+    # output) only cut on graphemes and never flatten a reply.
+    from kiro_crew.messaging.markup import flatten_pipe_tables
+    from kiro_crew.messaging.split import rewrite_outside_fences
+
+    # A pipe table becomes one labelled line per row, the reduction WhatsApp
+    # applies; a table inside a fence is code and stays as written.
+    text = rewrite_outside_fences(text, flatten_pipe_tables)
     out: list[str] = []
     fence: str | None = None
+    # True while the last line kept was a blank prose line, so a run of them
+    # collapses to one paragraph break; fence bodies never set or read it.
+    after_blank_prose = False
     for line in text.split("\n"):
         match = _FENCE_RE.match(line)
         if match is not None:
@@ -133,14 +122,23 @@ def to_plaintext(text: str) -> str:
             # Same character but shorter, or a different delimiter entirely:
             # content inside the fence, not a closer.
             out.append(line)
+            after_blank_prose = False
             continue
         if fence is not None:
             out.append(line)
+            after_blank_prose = False
             continue
-        out.append(_flatten_block(line))
+        flat = _flatten_block(line)
+        if not flat:
+            if after_blank_prose:
+                continue
+            after_blank_prose = True
+        else:
+            after_blank_prose = False
+        out.append(flat)
     # Trim blank lines only. A bare .strip() would eat the indentation of a
     # leading code line, which is semantic inside a fence.
-    return _BLANK_RUN_RE.sub("\n\n", "\n".join(out)).strip("\n")
+    return "\n".join(out).strip("\n")
 
 
 def _flatten_block(line: str) -> str:
@@ -315,32 +313,3 @@ def _grapheme_end(text: str, index: int) -> int:
     while end < len(text) and _joins_previous(text, end):
         end += 1
     return end
-
-
-def _joins_previous(text: str, index: int) -> bool:
-    """True when cutting at ``index`` would break a grapheme cluster."""
-    following = text[index]
-    code = ord(following)
-    if (
-        following == _ZWJ
-        or unicodedata.combining(following)
-        or unicodedata.category(following) in _MARK_CATEGORIES
-        or code in _VARIATION_SELECTORS
-        or code in _VARIATION_SUPPLEMENT
-        or code in _SKIN_TONES
-        or code in _TAG_RANGE
-        or code == _KEYCAP
-    ):
-        return True
-    previous = text[index - 1]
-    if previous == _ZWJ:
-        return True
-    # A flag is an EVEN-length run of regional indicators. Cutting inside a
-    # pair turns one flag into two stray letters, so only an even offset from
-    # the run's start is a boundary.
-    if code in _REGIONAL_INDICATORS and ord(previous) in _REGIONAL_INDICATORS:
-        start = index - 1
-        while start > 0 and ord(text[start - 1]) in _REGIONAL_INDICATORS:
-            start -= 1
-        return (index - start) % 2 == 1
-    return False

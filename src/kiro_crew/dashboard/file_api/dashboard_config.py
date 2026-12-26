@@ -9,6 +9,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.files import (
+        ALL_CHATS_CHOICES,
         LINK_PATTERN_PATTERN_MAX_LEN,
         LINK_PATTERN_URL_MAX_LEN,
         LINK_PATTERNS_MAX,
@@ -19,13 +20,19 @@ if TYPE_CHECKING:
         VALID_MEMORY_MODES,
         _body_err_code,
         _sel,
+        all_chats_choice,
+        all_chats_stored,
         body_int,
         bytes_to_mb_figure,
+        dashboard_replacing_non_object,
         default_session_folder_choosable,
+        fsync_dir,
         knowledge_ceiling_bytes,
         link_pattern_url_ok,
         logger,
         read_bounded_json,
+        relayed_by_pane,
+        ring_for_refused_save,
         validate_session_folder_root,
     )
 
@@ -84,20 +91,26 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "restore_window_minutes",
             "merge_queued_messages",
             "default_memory_mode",
+            "default_approval_mode",
             "new_chat_crew_mode",
+            "new_chat_previous_project",
             "widget_density",
             "verbosity",
             "preferred_language",
             "quick_send",
             "session_grid",
             "tail_fork_enabled",
+            "fork_inherits_pin",
             "link_previews",
             "link_patterns",
             "mcp_app_panel",
             "auto_open_git_panel",
             "side_panel_always_open",
             "side_panel_pin_summary",
+            "show_bot_sessions_in_list",
+            "auto_open_conductor_board",
             "folder_suggestions_enabled",
+            "folder_suggestions_auto_apply",
             "project_tags_enabled",
             "topic_tags_enabled",
             "session_card_source_links",
@@ -250,6 +263,40 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     status=400,
                 )
             updates["default_memory_mode"] = val
+        if "default_approval_mode" in body:
+            from kiro_crew.dashboard.handlers.source_providers import (
+                is_host_owner_dashboard_request,
+            )
+
+            # The start mode of the machine owner's own new chats, Trust included,
+            # is theirs to set: a Shared Crew teammate passes the owner gate above
+            # but may not choose it for them, and a relayed pane (which the relay
+            # already refuses this route) gives no standing grant.
+            if not is_host_owner_dashboard_request(request) or relayed_by_pane(request):
+                _sel().log_tool_invocation(
+                    session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+                )
+                return web.json_response(
+                    {
+                        "error": "Only the machine owner can set the approval mode for new chats",
+                        "code": "default_approval_mode_owner_only",
+                    },
+                    status=403,
+                )
+            val = body["default_approval_mode"]
+            if not isinstance(val, str) or val not in ALL_CHATS_CHOICES:
+                _sel().log_tool_invocation(
+                    session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+                )
+                return web.json_response(
+                    {
+                        "error": "default_approval_mode must be 'off', 'normal', "
+                        "'trust_reads', 'approve_for_me' or 'trust'",
+                        "code": "invalid_default_approval_mode",
+                    },
+                    status=400,
+                )
+            updates["default_approval_mode"] = all_chats_stored(val)
         if "new_chat_crew_mode" in body:
             val = body["new_chat_crew_mode"]
             if not isinstance(val, bool):
@@ -264,6 +311,20 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     status=400,
                 )
             updates["new_chat_crew_mode"] = val
+        if "new_chat_previous_project" in body:
+            val = body["new_chat_previous_project"]
+            if not isinstance(val, bool):
+                _sel().log_tool_invocation(
+                    session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+                )
+                return web.json_response(
+                    {
+                        "error": "new_chat_previous_project must be a boolean",
+                        "code": "invalid_new_chat_previous_project",
+                    },
+                    status=400,
+                )
+            updates["new_chat_previous_project"] = val
         if "widget_density" in body:
             val = body["widget_density"]
             if val not in ("more", "less"):
@@ -374,6 +435,20 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     {"error": "tail_fork_enabled must be a boolean"}, status=400
                 )
             updates["tail_fork_enabled"] = val
+        if "fork_inherits_pin" in body:
+            val = body["fork_inherits_pin"]
+            if not isinstance(val, bool):
+                _sel().log_tool_invocation(
+                    session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+                )
+                return web.json_response(
+                    {
+                        "error": "fork_inherits_pin must be a boolean",
+                        "code": "invalid_fork_inherits_pin",
+                    },
+                    status=400,
+                )
+            updates["fork_inherits_pin"] = val
         if "folder_suggestions_enabled" in body:
             val = body["folder_suggestions_enabled"]
             if not isinstance(val, bool):
@@ -388,6 +463,20 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     status=400,
                 )
             updates["folder_suggestions_enabled"] = val
+        if "folder_suggestions_auto_apply" in body:
+            val = body["folder_suggestions_auto_apply"]
+            if not isinstance(val, bool):
+                _sel().log_tool_invocation(
+                    session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+                )
+                return web.json_response(
+                    {
+                        "error": "folder_suggestions_auto_apply must be a boolean",
+                        "code": "invalid_folder_suggestions_auto_apply",
+                    },
+                    status=400,
+                )
+            updates["folder_suggestions_auto_apply"] = val
         for tags_key in ("project_tags_enabled", "topic_tags_enabled"):
             if tags_key not in body:
                 continue
@@ -490,6 +579,34 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     status=400,
                 )
             updates["side_panel_pin_summary"] = val
+        if "show_bot_sessions_in_list" in body:
+            val = body["show_bot_sessions_in_list"]
+            if not isinstance(val, bool):
+                _sel().log_tool_invocation(
+                    session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+                )
+                return web.json_response(
+                    {
+                        "error": "show_bot_sessions_in_list must be a boolean",
+                        "code": "invalid_show_bot_sessions_in_list",
+                    },
+                    status=400,
+                )
+            updates["show_bot_sessions_in_list"] = val
+        if "auto_open_conductor_board" in body:
+            val = body["auto_open_conductor_board"]
+            if not isinstance(val, bool):
+                _sel().log_tool_invocation(
+                    session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+                )
+                return web.json_response(
+                    {
+                        "error": "auto_open_conductor_board must be a boolean",
+                        "code": "invalid_auto_open_conductor_board",
+                    },
+                    status=400,
+                )
+            updates["auto_open_conductor_board"] = val
         if "session_card_source_links" in body:
             val = body["session_card_source_links"]
             if not isinstance(val, bool):
@@ -585,6 +702,49 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             if error_response is not None:
                 return error_response
             updates["model_picker_configured"] = True
+        # 409, nothing written, when config.local.json sets a key this save writes:
+        # it merges over config.json, so the value would not take effect (the
+        # Settings save's answer, ``core_config_patch``).
+        from kiro_crew.config.loader import overlay_pins
+
+        written = [*updates]
+        if hidden_model_add is not None or hidden_model_remove is not None:
+            written.append("model_picker_hidden_models")
+        owned = await asyncio.to_thread(
+            lambda: next((key for key in written if overlay_pins("dashboard", key)), None)
+        )
+        if owned is not None:
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="dashboard_config_write",
+                outcome="failure",
+                error="config_overlay_owned",
+            )
+            return web.json_response(
+                {
+                    "error": f"dashboard.{owned} is set in config.local.json, which "
+                    "overrides this setting. Change or remove it there.",
+                    "code": "config_overlay_owned",
+                    "overlay_override": True,
+                },
+                status=409,
+            )
+        if "default_approval_mode" in updates:
+            # Newer than an old-YOLO move still waiting for the chats: dropped under
+            # the All chats lock the move runs under, so the move either finished
+            # before this save or never runs. A drop the disk refused writes nothing.
+            from kiro_crew.dashboard import mode_scope, yolo_migration
+
+            async with mode_scope._all_chats_lock(request.app["state"]):
+                move_dropped = await asyncio.to_thread(yolo_migration.cancel)
+            if not move_dropped:
+                _sel().log_tool_invocation(
+                    session_key="dashboard",
+                    tool_name="dashboard_config_write",
+                    outcome="failure",
+                    error="mode_not_saved",
+                )
+                return mode_scope.not_saved_response()
         # Serialize the read-modify-write under BOTH config locks so no concurrent
         # writer -- in-process OR another process -- can clobber it:
         #  * update_config_locked holds the cross-process advisory file lock
@@ -598,7 +758,10 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         # dashboard.<field> keys this request validated are written, leaving every
         # other config section on disk untouched. GET stays lock-free.
         from kiro_crew.config.loader import (  # noqa: F811
+            ConfigReadError,
             PendingEditBlocksSave,
+            _lock_target,
+            config_path,
             update_config_locked,
         )
         from kiro_crew.dashboard.handlers.agents import (  # lazy: import cycle
@@ -611,10 +774,13 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             # with a fresh dict rather than raising TypeError mid-write. The prior
             # non-dict value carried no valid dashboard settings, so this recovers
             # the section instead of losing data, and leaves other config keys
-            # untouched.
+            # untouched. It did read as every default-on preview off, and still does.
             section = data.get("dashboard")
             if not isinstance(section, dict):
-                section = data["dashboard"] = {}
+                fresh: dict = {}
+                if "dashboard" in data:
+                    fresh = dashboard_replacing_non_object(fresh)
+                section = data["dashboard"] = fresh
             if hidden_model_add is not None or hidden_model_remove is not None:
                 current = section.get("model_picker_hidden_models")
                 current_models = current if isinstance(current, list) else []
@@ -638,11 +804,28 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 section[_field] = _value
             return data
 
+        # False once a refused directory sync leaves the replaced file's survival
+        # across a power loss unconfirmed.
+        synced = True
         try:
             async with _get_config_lock():
+                durable = "default_approval_mode" in updates
                 await asyncio.to_thread(
-                    lambda: update_config_locked(mutate=_apply_dashboard_updates)
+                    update_config_locked, mutate=_apply_dashboard_updates, fsync=durable
                 )
+                if durable:
+                    try:
+                        await asyncio.to_thread(
+                            lambda: fsync_dir(_lock_target(config_path()).parent)
+                        )
+                    except OSError:
+                        # The file is already replaced and the config cache
+                        # invalidated, so the new default is in effect: answered
+                        # as saved but unconfirmed, as the All chats press answers.
+                        logger.warning(
+                            "Could not sync the new-chat default's directory", exc_info=True
+                        )
+                        synced = False
         except asyncio.CancelledError:
             # Cancellation (client disconnect / gateway shutdown) during the
             # off-thread write does NOT hit the `except Exception` below
@@ -669,11 +852,26 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 error="file_pending_review",
             )
             raise
+        except ConfigReadError:
+            # config.json does not parse: update_config_locked's fail-closed read
+            # refused it and left the bytes alone. Its own code lets the page say
+            # so and point at the bell note that names the line, instead of the
+            # generic failure below.
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="dashboard_config_write",
+                outcome="failure",
+                error="config_unreadable",
+            )
+            logger.warning("dashboard config write refused: config.json is unreadable")
+            await ring_for_refused_save(request.app.get("state"))
+            return web.json_response(
+                {"error": "failed to read config file", "code": "config_unreadable"},
+                status=500,
+            )
         except Exception:
-            # Any other failure to land the write -- e.g. a corrupt on-disk config
-            # makes update_config_locked's fail-closed read raise ConfigReadError
-            # (not an OSError, so nothing else catches it) -- must still leave a
-            # tamper-evident SEL entry rather than escaping as an unlogged 500.
+            # Any other failure to land the write must still leave a tamper-evident
+            # SEL entry rather than escaping as an unlogged 500.
             _sel().log_tool_invocation(
                 session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
             )
@@ -685,9 +883,22 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 },
                 status=500,
             )
-        _sel().log_tool_invocation(
-            session_key="dashboard", tool_name="dashboard_config_write", outcome="success"
-        )
+        if synced:
+            _sel().log_tool_invocation(
+                session_key="dashboard", tool_name="dashboard_config_write", outcome="success"
+            )
+        else:
+            from kiro_crew.dashboard import mode_scope
+
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="dashboard_config_write",
+                outcome="success",
+                error="dir_sync_refused",
+            )
+            state = request.app.get("state")
+            if state is not None:
+                mode_scope.notify_may_not_be_saved(state)
         chips_written = updates.get("session_card_source_links")
         if isinstance(chips_written, bool):
             # Publish the new value NOW instead of leaving it to the next
@@ -720,7 +931,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 # round picks the value up within one TTL. Failing the request
                 # here would report a saved setting as unsaved.
                 logger.debug("chip-switch snapshot publish failed", exc_info=True)
-        return web.json_response({"ok": True})
+        return web.json_response({"ok": True} if synced else {"ok": True, "saved": False})
     _sel().log_tool_invocation(
         session_key="dashboard", tool_name="dashboard_config_read", outcome="success"
     )
@@ -763,7 +974,9 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "restore_window_minutes": cfg.dashboard.restore_window_minutes,
             "merge_queued_messages": cfg.dashboard.merge_queued_messages,
             "default_memory_mode": cfg.dashboard.default_memory_mode,
+            "default_approval_mode": all_chats_choice(cfg.dashboard.default_approval_mode),
             "new_chat_crew_mode": cfg.dashboard.new_chat_crew_mode,
+            "new_chat_previous_project": cfg.dashboard.new_chat_previous_project,
             "widget_density": cfg.dashboard.widget_density,
             "verbosity": cfg.dashboard.verbosity,
             "preferred_language": cfg.dashboard.preferred_language,
@@ -773,12 +986,16 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "auto_open_git_panel": cfg.dashboard.auto_open_git_panel,
             "side_panel_always_open": cfg.dashboard.side_panel_always_open,
             "side_panel_pin_summary": cfg.dashboard.side_panel_pin_summary,
+            "show_bot_sessions_in_list": cfg.dashboard.show_bot_sessions_in_list,
+            "auto_open_conductor_board": cfg.dashboard.auto_open_conductor_board,
             "session_card_source_links": cfg.dashboard.session_card_source_links,
             "session_folder_root": cfg.dashboard.session_folder_root,
             "default_session_folder": cfg.dashboard.default_session_folder,
             "tail_fork_enabled": cfg.dashboard.tail_fork_enabled,
+            "fork_inherits_pin": cfg.dashboard.fork_inherits_pin,
             "link_previews": cfg.dashboard.link_previews,
             "folder_suggestions_enabled": cfg.dashboard.folder_suggestions_enabled,
+            "folder_suggestions_auto_apply": cfg.dashboard.folder_suggestions_auto_apply,
             "project_tags_enabled": cfg.dashboard.project_tags_enabled,
             "topic_tags_enabled": cfg.dashboard.topic_tags_enabled,
             "model_picker_hidden_models": list(cfg.dashboard.model_picker_hidden_models),

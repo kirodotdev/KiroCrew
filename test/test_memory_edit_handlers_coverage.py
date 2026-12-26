@@ -156,7 +156,14 @@ def _body(resp: web.Response) -> Any:
 
 class TestApiMemoryRecords:
     @pytest.mark.asyncio
-    async def test_malformed_limit_is_a_memory_edit_error_400(self, env) -> None:
+    @pytest.mark.parametrize(
+        "field",
+        [
+            pytest.param("limit", id="limit_is_a_memory_edit_error_400"),
+            pytest.param("offset", id="offset_is_also_a_400"),
+        ],
+    )
+    async def test_malformed_paging(self, env, field) -> None:
         env.declare(_FINANCE)
         env.tier(_FINANCE)
         resp = await memory_edit.api_memory_records(
@@ -164,22 +171,7 @@ class TestApiMemoryRecords:
                 "GET",
                 "/api/memory/records",
                 env.state(),
-                query={"store": _FINANCE, "limit": "nope"},
-            )
-        )
-        assert resp.status == 400
-        assert _body(resp)["code"] == "invalid_memory_edit"
-
-    @pytest.mark.asyncio
-    async def test_malformed_offset_is_also_a_400(self, env) -> None:
-        env.declare(_FINANCE)
-        env.tier(_FINANCE)
-        resp = await memory_edit.api_memory_records(
-            _request(
-                "GET",
-                "/api/memory/records",
-                env.state(),
-                query={"store": _FINANCE, "offset": "nope"},
+                query={"store": _FINANCE, field: "nope"},
             )
         )
         assert resp.status == 400
@@ -363,7 +355,11 @@ class TestApiMemoryRecordHistory:
         assert _body(resp)["code"] == "store_unavailable"
 
     @pytest.mark.asyncio
-    async def test_malformed_limit_is_a_400(self, env) -> None:
+    @pytest.mark.parametrize(
+        "field",
+        [pytest.param("limit", id="limit"), pytest.param("offset", id="offset")],
+    )
+    async def test_malformed_paging_is_a_400(self, env, field) -> None:
         env.declare(_FINANCE)
         env.tier(_FINANCE)
         resp = await memory_edit.api_memory_record_history(
@@ -371,22 +367,7 @@ class TestApiMemoryRecordHistory:
                 "GET",
                 "/api/memory/records/history",
                 env.state(),
-                query={"store": _FINANCE, "limit": "abc"},
-            )
-        )
-        assert resp.status == 400
-        assert _body(resp)["code"] == "invalid_memory_edit"
-
-    @pytest.mark.asyncio
-    async def test_malformed_offset_is_a_400(self, env) -> None:
-        env.declare(_FINANCE)
-        env.tier(_FINANCE)
-        resp = await memory_edit.api_memory_record_history(
-            _request(
-                "GET",
-                "/api/memory/records/history",
-                env.state(),
-                query={"store": _FINANCE, "offset": "abc"},
+                query={"store": _FINANCE, field: "abc"},
             )
         )
         assert resp.status == 400
@@ -463,7 +444,7 @@ class TestBulkPreviewAndApply:
         env.declare(_FINANCE)
         env.tier(_FINANCE)
 
-        async def _refuse(_state, _request, _operation):
+        async def _refuse(_state, _request, _operation, *, store=None):
             return web.json_response(
                 {"error": "write blocked", "code": "write_blocked"}, status=403
             )
@@ -489,7 +470,7 @@ class TestBulkPreviewAndApply:
         env.declare(_FINANCE)
         env.tier(_FINANCE)
 
-        async def _refuse(_state, _request, _operation):
+        async def _refuse(_state, _request, _operation, *, store=None):
             return web.json_response(
                 {"error": "write blocked", "code": "write_blocked"}, status=403
             )

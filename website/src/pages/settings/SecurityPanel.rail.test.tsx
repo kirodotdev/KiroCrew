@@ -7,7 +7,8 @@
  * The redaction describe sets only its own two mocks and reads the rest from the describe
  * before it, so it stays last.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { QueryClient } from '@tanstack/react-query'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { screen, fireEvent, waitFor } from '@testing-library/react'
 import { useLocation } from 'react-router-dom'
 import { renderWithProviders, createTestStore } from '../../test/helpers'
@@ -63,7 +64,8 @@ vi.mock('../../api/client', () => ({
 }))
 
 import { api } from '../../api/client'
-import { SecurityPanel } from './SecurityPanel'
+import { SECTION_LABEL_KEY, SecurityPanel } from './SecurityPanel'
+import { i18nT } from '../../i18n/t'
 import { TAILNET_OFF, snapshot, posture, govNoPolicy } from '../../test/SecurityPanelTestUtils'
 
 describe('SecurityPanel — inspector rail', () => {
@@ -91,18 +93,11 @@ describe('SecurityPanel — inspector rail', () => {
     renderWithProviders(<SecurityPanel />)
 
     const rows = railRows()
-    expect(rows.map(r => r.textContent)).toEqual([
-      expect.stringContaining('Live Security Posture'),
-      expect.stringContaining('YOLO (auto-approve)'),
-      expect.stringContaining('Denied Commands'),
-      expect.stringContaining('Tailnet origin'),
-      expect.stringContaining('Third-party apps'),
-      expect.stringContaining('Registry trust'),
-      expect.stringContaining('Redaction'),
-      expect.stringContaining('Defense-in-Depth Architecture'),
-      expect.stringContaining('Governance Policy'),
-      expect.stringContaining('Documentation'),
-    ])
+    // One row per section, in the registry's order, read from the registry itself.
+    const labels = Object.values(SECTION_LABEL_KEY).map(key => i18nT(key))
+    expect(labels.length).toBeGreaterThan(0)
+    expect(rows.map(r => r.textContent)).toEqual(labels.map(label => expect.stringContaining(label)))
+    expect(labels).toContain('Browser')
     expect(rows[0]).toHaveAttribute('aria-selected', 'true')
     // ...and exactly one row is selected, so the rail never reads as two panes.
     expect(rows.filter(r => r.getAttribute('aria-selected') === 'true')).toHaveLength(1)
@@ -118,6 +113,16 @@ describe('SecurityPanel — inspector rail', () => {
     expect(screen.queryByRole('button', { name: 'Expand all' })).not.toBeInTheDocument()
     expect(screen.queryByText('No enterprise policy in effect')).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Security deep dive' })).not.toBeInTheDocument()
+  })
+
+  it('the Documentation section links the security model page shipped with the user docs', async () => {
+    renderWithProviders(<SecurityPanel />, { route: '/?sub=docs' })
+
+    const link = await screen.findByRole('link', { name: 'Security Model' })
+    expect(link).toHaveAttribute(
+      'href',
+      'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/security-model.md',
+    )
   })
 
   it('choosing a section swaps the pane and records it in the URL', async () => {
@@ -150,89 +155,28 @@ describe('SecurityPanel — inspector rail', () => {
     })
   })
 
-  it('summarises an active grant by WHEN IT ENDS, not by repeating the label', async () => {
-    // The state that is currently weakening the install outranks the setting —
-    // but echoing the section's own label made the rail's most important row
-    // read "YOLO (auto-approve)" twice, stacked. The expiry is the useful fact.
-    const store = createTestStore({
-      dashboard: { status: { yolo: true, yolo_until_shutdown: true } } as never,
-    })
+  it('puts YOLO last, under Danger zone', async () => {
+    renderWithProviders(<SecurityPanel />, { route: '/?section=posture' })
+
+    const rows = railRows()
+    expect(rows[rows.length - 1]).toHaveTextContent('YOLO (auto-approve)')
+    expect(screen.getByText('Danger zone')).toBeInTheDocument()
+  })
+
+  it.each([
+    [{ yolo_scope: 'off', yolo: false }, 'Off'],
+    [{ yolo_scope: 'gateway', yolo: true }, 'On, whole gateway'],
+    [{ yolo_scope: 'chat', yolo: false }, 'On, per chat'],
+    // An older gateway sends no scope: its `yolo` is the whole-gateway grant.
+    [{ yolo: true }, 'On, whole gateway'],
+  ])('summarises YOLO by where it applies (%j)', async (status, summary) => {
+    const store = createTestStore({ dashboard: { status } as never })
     renderWithProviders(<SecurityPanel />, { route: '/?section=posture', store })
 
     const row = screen.getByRole('option', { name: /YOLO \(auto-approve\)/ })
-    expect(row).toHaveTextContent('Until restart')
+    expect(row).toHaveTextContent(summary)
     // The label appears once, not twice.
     expect(row.textContent!.match(/YOLO \(auto-approve\)/g)).toHaveLength(1)
-  })
-
-  it('falls back to a bare active marker when no expiry is known', async () => {
-    const store = createTestStore({ dashboard: { status: { yolo: true } } as never })
-    renderWithProviders(<SecurityPanel />, { route: '/?section=posture', store })
-
-    expect(screen.getByRole('option', { name: /YOLO \(auto-approve\)/ }))
-      .toHaveTextContent('Active now')
-  })
-
-  it('falls back to the active marker rather than "Until —" for an unparseable expiry', async () => {
-    // The backend sends ISO-or-empty, so this guards the field's shape rather
-    // than a live path: formatting an unparseable value yields an em-dash
-    // placeholder, and "Until —" would assert a live grant while withholding
-    // the expiry that makes the assertion actionable.
-    const store = createTestStore({
-      dashboard: { status: { yolo: true, yolo_expires_at: 'not-a-timestamp' } } as never,
-    })
-    renderWithProviders(<SecurityPanel />, { route: '/?section=posture', store })
-
-    const row = screen.getByRole('option', { name: /YOLO \(auto-approve\)/ })
-    expect(row).toHaveTextContent('Active now')
-    expect(row).not.toHaveTextContent('—')
-  })
-
-  it('shows a same-day expiry as a bare clock time, without seconds', async () => {
-    // The row is an 11px line that truncates, so "11:40:00 AM" spends three
-    // characters on precision no reader acts on. Clock pinned so the assertion
-    // does not depend on the day the suite happens to run.
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date('2026-08-07T12:00:00Z'))
-    try {
-      const store = createTestStore({
-        dashboard: {
-          status: { yolo: true, yolo_expires_at: '2026-08-07T18:40:00Z' },
-        } as never,
-      })
-      renderWithProviders(<SecurityPanel />, { route: '/?section=posture', store })
-
-      const row = screen.getByRole('option', { name: /YOLO \(auto-approve\)/ })
-      expect(row).toHaveTextContent('Until 6:40 PM')
-      expect(row).not.toHaveTextContent('6:40:00')
-      // The label still appears once, not twice.
-      expect(row.textContent!.match(/YOLO \(auto-approve\)/g)).toHaveLength(1)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('names the day when the expiry is not today, so it cannot read as already past', async () => {
-    // The offered durations reach 24h. A bare "Until 8:00 AM" on a grant that
-    // ends tomorrow morning reads as a time already gone by — on a security row
-    // that means believing a live grant has expired.
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date('2026-08-07T20:00:00Z'))
-    try {
-      const store = createTestStore({
-        dashboard: {
-          status: { yolo: true, yolo_expires_at: '2026-08-08T08:00:00Z' },
-        } as never,
-      })
-      renderWithProviders(<SecurityPanel />, { route: '/?section=posture', store })
-
-      const row = screen.getByRole('option', { name: /YOLO \(auto-approve\)/ })
-      // Saturday 2026-08-08 — the weekday disambiguates it from today.
-      expect(row).toHaveTextContent('Sat')
-      expect(row).toHaveTextContent('8:00 AM')
-    } finally {
-      vi.useRealTimers()
-    }
   })
 })
 
@@ -276,7 +220,7 @@ describe('SecurityPanel — review-round regressions', () => {
     renderWithProviders(<SecurityPanel />, { route: '/?section=posture', store })
 
     const row = screen.getByRole('option', { name: /YOLO \(auto-approve\)/ })
-    expect(row).not.toHaveTextContent('Interactive')
+    expect(row).not.toHaveTextContent('Off')
   })
 
   it('drops the expand/collapse controls while filtering, instead of leaving them inert', async () => {
@@ -322,9 +266,13 @@ describe('SecurityPanel — redaction allowed hosts', () => {
     renderWithProviders(<SecurityPanel />, { route: '/?section=redaction' })
     expect(await screen.findByText('reviews.corp.example')).toBeTruthy()
     expect(screen.getByText('Workspace: default')).toBeTruthy()
-    expect(screen.getByTestId('redaction-settings-note').textContent).toContain('always on')
+    const invalidate = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
+    onTestFinished(() => invalidate.mockRestore())
     fireEvent.click(screen.getByTestId('redaction-revoke'))
     await waitFor(() => expect(api.redactionRevokeHost).toHaveBeenCalledWith('default', 'reviews.corp.example'))
+    // The bell's briefs carry the links the gateway blocked, so they are read again with this list.
+    await waitFor(() => expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual(
+      expect.arrayContaining([['redaction-allowed-hosts'], ['notifications', 'inbox']])))
   })
 
   it('says so when no host is allowed', async () => {

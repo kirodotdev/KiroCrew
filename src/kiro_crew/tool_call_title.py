@@ -23,19 +23,26 @@ paths are shown as written, as in Codex); small formatting helpers are
 dropped from pipelines. If any segment stays Unknown the whole title falls back
 to the raw command. One display-only extension past Codex's grammar: the
 stderr-silencing redirects ``2>/dev/null`` / ``2>&1`` are stripped before
-parsing. Two safety departures the other way: a ``VAR=value`` env prefix (which
+parsing. A list or search title also reads a bundle of short options that ends
+in a value option (``du -hd 1``, ``grep -rnA 3``) as the options written apart,
+and a pattern option written as one word (``-eTODO``, ``--regexp=TODO``) as two
+words, so a value is never taken for the folder or the pattern. Two safety
+departures the other way: a ``VAR=value`` env prefix (which
 Codex strips) keeps the whole command raw, because the prefix can change what
 the command does; and a segment that writes, uploads, deletes or rewrites
 history through a flag the template would not show (``curl -T``,
 ``find -delete``, ``xargs rm``, ``git push --force``, ``gh api -X``) stays raw
-too. The title may say less than the command only in detail, never in effect.
-The invariant behind every such rule: no templated segment may carry code or
-an exec-capable option. An interpreter (``sed``, ``awk``, ``perl``, ``ruby``,
-``python``, ``node``) is never an ``xargs`` target, and is a formatting tail or a
-read only when its script matches a positive read-only grammar
-(``parse_sed_pure``, ``awk_program_is_pure``); a tool with an option that runs a
-program (``find -exec``, ``fd -x``, ``rg --pre``, ``git -c``, ``xargs <anything
-not on the read-only list>``) is raw whenever that option is present.
+too. Codex titles a ``find`` by its first name test; here a test that is
+negated or pruned (``! -path x``, ``-path x -prune -o``) names what the command
+skips, so it is never the query. The title may say less than the command only in
+detail, never in effect. The invariant behind every such rule: no templated
+segment may carry code or an exec-capable option. An interpreter (``sed``,
+``awk``, ``perl``, ``ruby``, ``python``, ``node``) is never an ``xargs`` target,
+and is a formatting tail or a read only when its script matches a positive
+read-only grammar (``parse_sed_pure``, ``awk_program_is_pure``); a tool with an
+option that runs a program (``find -exec``, ``fd -x``, ``rg --pre``, ``git -c``,
+``xargs <anything not on the read-only list>``) is raw whenever that option is
+present.
 
 Rule-change policy: every change to a rule here lands in the same commit with
 fixture cases in ``test/fixtures/tool_call_titles.json`` that exercise it, and
@@ -61,6 +68,7 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
@@ -242,6 +250,10 @@ MCP_SALIENT_KEYS = [
     "repo",
     "id",
 ]
+# A minted slot key (``chat-<n>-<unix-ts>``, maybe ``dashboard:``/``dashboard_``
+# prefixed) names a session to the machine, not to a person, so a title never
+# names one as its argument.
+MINTED_SESSION_KEY_RE = re.compile(r"^(?:dashboard[:_])?chat-[0-9]+-[0-9]+\Z")
 # Key-name segments that mark a value as a credential; applied after the
 # allowlist too, so ``api_key`` / ``authToken`` never enter a title.
 SENSITIVE_KEY_SEGMENTS = frozenset(
@@ -326,7 +338,60 @@ def rel_display_path(path: str, cwd: str = "") -> str:
     return "/".join(parts[-2:])
 
 
-_DIFF_TARGET_RE = re.compile(r"^\+\+\+ (?:b/)?(.+?)\s*$", re.MULTILINE)
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+# Characters a decoded segment must not gain, besides C0 controls and DEL:
+# bidi controls would let an encoded name render as something it is not, and a
+# separator would split one name into two. Mirrors ``UNSAFE_DECODED_RE`` in
+# pathBasename.ts.
+_UNSAFE_DECODED_CHARS = frozenset(
+    "/\\\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
+
+
+def _scan_escapes(text: str) -> tuple[bool, bool]:
+    """``(has_escape, malformed)`` for ``text``: whether some ``%`` is followed
+    by two hex digits, and whether some ``%`` is not (``decodeURIComponent``
+    rejects that)."""
+    has_escape = malformed = False
+    i = text.find("%")
+    while i != -1:
+        if text[i + 1 : i + 2] in _HEX_DIGITS and text[i + 2 : i + 3] in _HEX_DIGITS:
+            has_escape = True
+        else:
+            malformed = True
+        i = text.find("%", i + 1)
+    return has_escape, malformed
+
+
+def _is_unsafe_decoded(text: str) -> bool:
+    return any(ord(c) < 0x20 or ord(c) == 0x7F or c in _UNSAFE_DECODED_CHARS for c in text)
+
+
+def decode_path_for_display(path: str) -> str:
+    """``path`` with its percent-escapes decoded, for DISPLAY only (``a%20b.md``
+    -> ``a b.md``). Python half of ``decodePathForDisplay`` in pathBasename.ts.
+    Each segment decodes on its own and keeps its encoded form when decoding
+    fails or would yield a separator, a control or a bidi character. Never use
+    the result to open or probe a file: a name can genuinely contain ``%20``."""
+    if not _scan_escapes(path)[0]:
+        return path
+
+    def seg_decoded(seg: str) -> str:
+        if "%" not in seg or _scan_escapes(seg)[1]:
+            return seg
+        try:
+            d = urllib.parse.unquote(seg, errors="strict")
+        except UnicodeDecodeError:
+            return seg
+        return seg if _is_unsafe_decoded(d) else d
+
+    return DISPLAY_SEP.join(seg_decoded(s) for s in path.split(DISPLAY_SEP))
+
+
+# The path ends on a non-space (or is one character), so the trailing ``\s*``
+# is the only reader of the whitespace after it: a lazy path beside ``\s*$``
+# rescanned that run once per path character. Every match is unchanged.
+_DIFF_TARGET_RE = re.compile(r"^\+\+\+ (?:b/)?(.*\S|[^\n])\s*$", re.MULTILINE)
 _DIFF_DEV_NULL_RE = re.compile(r"^--- /dev/null\s*$", re.MULTILINE)
 _FINDING_RE = re.compile(r"^Finding\b", re.ASCII)
 
@@ -364,7 +429,7 @@ def classify_native(inp: _Input) -> ClassifiedToolCall | None:
     title = inp.title
 
     def rel(p: str) -> str:
-        return rel_display_path(p, inp.cwd)
+        return rel_display_path(decode_path_for_display(p), inp.cwd)
 
     # -- read ---------------------------------------------------------------
     if kind == "read" or tool in ("fs_read", "read", "Read"):
@@ -504,6 +569,12 @@ MCP_TITLE_RES = [
 ]
 
 
+#: claude-agent-acp's title for an MCP call, ``<server>: <tool>``. A sentence can
+#: take the same shape, so it names a tool only when the pair is one of Kiro
+#: Crew's own (``declared_tool_title``).
+MCP_SPACED_TITLE_RE = re.compile(r"^([a-z0-9][\w.-]*): (\w+)\Z", re.IGNORECASE | re.ASCII)
+
+
 def mcp_identity_from_title(title: str) -> tuple[str, str] | None:
     """``(server, tool)`` named by an MCP-shaped title, or None."""
     t = (title or "").strip()
@@ -511,6 +582,9 @@ def mcp_identity_from_title(title: str) -> tuple[str, str] | None:
         m = rx.match(t)
         if m:
             return m.group(1), m.group(2)
+    spaced = MCP_SPACED_TITLE_RE.match(t)
+    if spaced and declared_tool_title(spaced.group(1), spaced.group(2)):
+        return spaced.group(1), spaced.group(2)
     return None
 
 
@@ -539,7 +613,8 @@ def salient_mcp_arg(args: dict[str, Any] | None) -> str | None:
 
     Allowlisted keys only (``MCP_SALIENT_KEYS``), never a credential-marked key,
     never a fallback to whatever string comes first. ``None`` means the title is
-    the bare tool name.
+    the bare tool name, as it is when the first named argument is a minted
+    session key.
     """
     if args is None:
         return None
@@ -547,6 +622,8 @@ def salient_mcp_arg(args: dict[str, Any] | None) -> str | None:
         if k not in args or is_sensitive_arg_key(k):
             continue
         s = _str(args[k])
+        if s and MINTED_SESSION_KEY_RE.match(s.strip()):
+            return None
         if s:
             return one_line(s, MAX_MCP_ARG_CHARS)
     return None
@@ -801,8 +878,9 @@ def render_tool_action(action: ToolAction) -> str:
 
 
 def format_raw_command(cmd: str) -> str:
-    """Raw-command fallback: first line, whitespace collapsed, <= 80 chars on a
-    word boundary."""
+    """One display line of *cmd*: its first line, whitespace collapsed, <= 80
+    chars on a word boundary, ``…`` when more followed. The raw-command fallback
+    title, and the cut every Slack task-card title takes."""
     lines = [ln for ln in (ln.strip() for ln in cmd.split("\n")) if ln]
     if not lines:
         return ""

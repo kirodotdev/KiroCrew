@@ -55,6 +55,7 @@ from kiro_crew.messaging.link import (
 )
 from kiro_crew.messaging.renderer import render_options_as_text
 from kiro_crew.messaging.split import bounded_for_delivery, split_markdown_safe
+from kiro_crew.messaging.transport import MessagingTransport
 from kiro_crew.mirror_admission import restorable_link, sign_mirror_admission
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.platform.governance_profiles import vet_and_audit
@@ -76,6 +77,24 @@ _FALLBACK_MAX_MESSAGE_CHARS = 4096
 # preview outright, so the cap only bites on pathologically long history, and it
 # keeps the request inside a browser fetch timeout.
 _MAX_INLINE_BACKFILL_UNITS = 12
+
+#: The one transport whose private topics have a target grammar of their own.
+_TOPIC_CHANNEL = "telegram"
+
+# The notice a link posts into the conversation, first on connect and again as the
+# reminder. Only a link that carries replies back may say "continuing here": on a
+# send-only link a reply typed under the notice goes to the conversation's own
+# chat, which can be another session with its own open question.
+_LINK_NOTICE_TWO_WAY = "Session linked from dashboard — continuing here."
+_LINK_NOTICE_ONE_WAY = (
+    "Session linked from dashboard. Replies here do not reach the linked chat; "
+    "answer in the dashboard."
+)
+
+
+def _link_notice(accepts_inbound: bool) -> str:
+    """The link notice for a link that does, or does not, carry replies back."""
+    return _LINK_NOTICE_TWO_WAY if accepts_inbound else _LINK_NOTICE_ONE_WAY
 
 
 async def api_channel_targets(request: web.Request) -> web.Response:
@@ -107,6 +126,43 @@ async def api_channel_targets(request: web.Request) -> web.Response:
         except Exception:
             logger.warning("channel-targets: failed to enumerate %s", channel_type, exc_info=True)
     return web.json_response(targets)
+
+
+async def api_channel_topics(request: web.Request) -> web.Response:
+    """GET /api/chat/channel-topics — the private Telegram topics the bot already talks in.
+
+    The Bot API cannot list a chat's topics, so they are read from the persisted
+    mirror link of each open dashboard conversation: a Telegram link with a thread is
+    a topic, kept only when the transport's own allow-list resolves its
+    ``topic:<user id>:<topic id>`` target, and labelled with the conversation's
+    title. They are not configured targets: listing them as such would offer
+    them to the mirror-link picker as well.
+    """
+    # Function-local, like the cron routes' owner gate: ``source_providers``
+    # reaches back into chat-state modules this one is imported by.
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    owner_denied = await require_owner_dashboard_request(request, "chat.channel_topics")
+    if owner_denied is not None:
+        return owner_denied
+    state: DashboardState = request.app["state"]
+    transport = state.channel_transports.get(_TOPIC_CHANNEL)
+    if transport is None:
+        return web.json_response([])
+    topics: dict[str, str] = {}
+    for slot in list(state._slots.values()):
+        link = state.sessions.get_mirror_link(effective_session_key(slot))
+        if link is None or link.channel_type != _TOPIC_CHANNEL or not link.thread_id:
+            continue
+        target_id = f"topic:{link.channel_id}:{link.thread_id}"
+        if target_id not in topics and await transport.resolve_configured_target(target_id):
+            topics[target_id] = slot.title or target_id
+    return web.json_response(
+        [
+            {"channel_type": _TOPIC_CHANNEL, "target_id": target_id, "label": label}
+            for target_id, label in topics.items()
+        ]
+    )
 
 
 def _resumes_inbound(
@@ -178,13 +234,17 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         try:
             body = json.loads(raw_body)
         except ValueError:
-            return web.json_response({"error": "body must be valid JSON"}, status=400)
+            return web.json_response(
+                {"error": "body must be valid JSON", "code": "invalid_json"}, status=400
+            )
     else:
         body = {}
     # Reminder mode keys off an EMPTY body, so a non-dict payload must be
     # rejected here rather than reaching the truthiness test below.
     if not isinstance(body, dict):
-        return web.json_response({"error": "body must be a JSON object"}, status=400)
+        return web.json_response(
+            {"error": "body must be a JSON object", "code": "body_not_object"}, status=400
+        )
     channel_type = str(body.get("channel_type", "") or "").strip()
     target_id = str(body.get("target_id", "") or "").strip()
     thread_id = str(body.get("thread_id", "") or "").strip() or None
@@ -213,10 +273,17 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
                 )
             return web.json_response({"error": "mirror channel is not live"}, status=503)
         link, transport = target
+        # Whether replies come back is the binding's own flag. One that cannot be
+        # read gets the send-only text: it never promises a reply path.
+        try:
+            accepts_inbound = bool(state.sessions.mirror_accepts_inbound(session_key))
+        except Exception:
+            logger.debug("mirror-link reminder: could not read the inbound flag", exc_info=True)
+            accepts_inbound = False
         try:
             await transport.send_message(
                 link.channel_id,
-                "🔗 Session linked from dashboard — continuing here.",
+                _link_notice(accepts_inbound),
                 thread_id=link.thread_id,
             )
         except Exception:
@@ -589,7 +656,7 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         _, live_transport = governed
         await live_transport.send_message(
             conversation_id,
-            "Session linked from dashboard — continuing here.",
+            _link_notice(accepts_inbound),
             thread_id=thread_id,
         )
     except Exception:
@@ -610,8 +677,15 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
     selection = await asyncio.to_thread(select_backfill_messages, state, slot)
     capabilities = getattr(live_transport, "capabilities", None)
     max_chars = getattr(capabilities, "max_message_chars", 0) or _FALLBACK_MAX_MESSAGE_CHARS
+    # An answer is markdown and goes out through ``send_markdown``, as the live
+    # mirror's does. Where that renders (a transport overriding the base's plain
+    # send: Telegram), the label takes its own line, so an answer that opens with
+    # a heading, a list or a fence is read as one.
+    label_own_line = isinstance(live_transport, MessagingTransport) and (
+        type(live_transport).send_markdown is not MessagingTransport.send_markdown
+    )
 
-    def _units_for(row: dict) -> list[str]:
+    def _units_for(row: dict) -> list[tuple[str, bool]]:
         # redact_via_context is the canonical egress shim (a loaded companion's
         # extra credential regexes apply, not just the OSS baseline) and it never
         # truncates. Splitting at the transport's own limit matches how a normal
@@ -619,6 +693,7 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         # message arrives in full instead of being cut at 2,000 chars. No Slack
         # mrkdwn conversion here: this path targets Telegram/Discord/Teams.
         speaker = "You" if row.get("role") == "user" else "Kiro Crew"
+        answer = speaker == "Kiro Crew"
         # DISPLAY form, not just the byte scan: a catch-up row reaches the channel
         # without passing a renderer, so a markdown-collapse credential would be
         # reassembled whole by the client. Same floor and same context-aware
@@ -626,18 +701,21 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         text, _ = redact_for_display(
             strip_control_comments(backfill_content(row)), redact_via_context
         )
-        if speaker == "Kiro Crew" and capabilities is not None:
-            # ``send_message`` takes no choices, so a backfilled answer builds no
+        if answer and capabilities is not None:
+            # ``send_markdown`` takes no choices, so a backfilled answer builds no
             # button: number its ``[OPTIONS:]`` choices rather than ship the raw
             # marker, as the live mirror in ``_deliver_cross_surface_reply`` does.
             text = render_options_as_text(text, capabilities)
-        units = split_markdown_safe(f"{speaker}: {text}", max_chars, redactor=redact_via_context)
+        label = f"{speaker}:\n" if answer and label_own_line else f"{speaker}: "
+        units = split_markdown_safe(f"{label}{text}", max_chars, redactor=redact_via_context)
         # Re-bound: the splitter declines to cut when no budget is clean, and a
         # transport that caps what it accepts truncates the rest after every
-        # scan has run.
-        return bounded_for_delivery(units, max_chars, redact_via_context)
+        # scan has run. Each unit carries whether it is markdown.
+        return [
+            (unit, answer) for unit in bounded_for_delivery(units, max_chars, redact_via_context)
+        ]
 
-    def _compose_units() -> tuple[list[list[str]], list[str]]:
+    def _compose_units() -> tuple[list[list[tuple[str, bool]]], list[tuple[str, bool]]]:
         """Every selected row's units, composed off the loop thread.
 
         Offloaded for the same reason the selection above is, and it matters more
@@ -707,7 +785,7 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         + (1 if selection.first_turn and not include_head else 0)
     )
 
-    units: list[str] = list(head_units) if include_head else []
+    units: list[tuple[str, bool]] = list(head_units) if include_head else []
     if skipped_total and kept:
         summary = gap_summary(skipped_total)
         deep_link = ""
@@ -726,11 +804,11 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
             deep_link = session_deep_link(cfg.dashboard.url, slot.key, tunnel_url=tunnel_url)
         except Exception:
             logger.debug("mirror-link: could not build session link", exc_info=True)
-        units.append(f"… {summary} — {deep_link}" if deep_link else f"… {summary}")
+        units.append((f"… {summary} — {deep_link}" if deep_link else f"… {summary}", False))
     for turn_units in kept:
         units.extend(turn_units)
 
-    for unit in units:
+    for unit, markdown in units:
         try:
             # Historical context is a sequence of separate egress actions.
             # Stop immediately if policy narrows while the loop is yielding.
@@ -746,11 +824,8 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
                     status=403,
                 )
             _, live_transport = governed
-            await live_transport.send_message(
-                conversation_id,
-                unit,
-                thread_id=thread_id,
-            )
+            send = live_transport.send_markdown if markdown else live_transport.send_message
+            await send(conversation_id, unit, thread_id=thread_id)
         except Exception:
             logger.debug("mirror-link context delivery failed", exc_info=True)
 
@@ -866,7 +941,7 @@ async def api_chat_slot_mirror_pause(request: web.Request) -> web.Response:
                 note_permitted = False
             if note_permitted:
                 try:
-                    await transport.send_message(
+                    await transport.send_markdown(
                         mirror_link.channel_id,
                         "\U0001f50c _Disconnected — the conversation continues in the dashboard._",
                         thread_id=mirror_link.thread_id,

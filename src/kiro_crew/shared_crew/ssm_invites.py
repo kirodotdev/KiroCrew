@@ -16,16 +16,19 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.shared_crew.contracts import SsmGuest
 from kiro_crew.shared_crew.tailscale_invite_store import MAX_ALIAS_CHARS, clean_alias
+
+logger = logging.getLogger(__name__)
 
 ROOT_LEAF = "shared-crew-ssm"
 STATE_FILE = "invites.json"
@@ -38,10 +41,17 @@ _LOCK = threading.Lock()
 #: The parsed file, kept so a request never reads the disk. This process is the
 #: only writer, so the copy stays current.
 _cache: dict[str, dict[str, Any]] | None = None
+#: Whether ``_cache`` stands in for a file that exists but could not be read. A
+#: request answers from it, so no invite verifies; a create reads the file again.
+_unreadable = False
 
 
 class InviteLimitError(Exception):
     """The store already holds :data:`MAX_INVITES` invites."""
+
+
+class InvitesUnreadableError(Exception):
+    """The store's file exists but could not be read, so it is not rewritten."""
 
 
 def root() -> Path:
@@ -51,10 +61,14 @@ def root() -> Path:
 
 
 def _read() -> dict[str, dict[str, Any]]:
+    """The invites on disk; a missing file is empty, an unreadable or non-JSON one raises."""
+    path = root() / STATE_FILE
     try:
-        data = json.loads((root() / STATE_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as exc:
+        raise InvitesUnreadableError(f"{path}: {exc}") from exc
     rows = data.get("invites") if isinstance(data, dict) and data.get("schema") == SCHEMA else None
     if not isinstance(rows, dict):
         return {}
@@ -68,9 +82,13 @@ def _read() -> dict[str, dict[str, Any]]:
 
 
 def _invites() -> dict[str, dict[str, Any]]:
-    global _cache
+    global _cache, _unreadable
     if _cache is None:
-        _cache = _read()
+        try:
+            _cache = _read()
+        except InvitesUnreadableError as exc:
+            logger.warning("ssm invites could not be read, so none is admitted: %s", exc)
+            _cache, _unreadable = {}, True
     return _cache
 
 
@@ -81,19 +99,32 @@ def warm() -> None:
 
 
 def _write(rows: dict[str, dict[str, Any]]) -> None:
+    """Publish *rows* and serve them; returns once the file and its folder entry are on disk."""
+    global _cache
     mkdirs_owner_only(root())
     payload = json.dumps({"schema": SCHEMA, "invites": rows}, indent=2, sort_keys=True)
-    atomic_write(root() / STATE_FILE, payload, restrict_to_owner=True)
+    atomic_write(root() / STATE_FILE, payload, restrict_to_owner=True, fsync=True)
+    # The file at the name holds *rows* now, so the copy follows it before the folder sync.
+    _cache = rows
+    fsync_dir(root())
 
 
 def _digest(secret: str) -> str:
-    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+    # ``surrogatepass``: aiohttp decodes a header byte that is not UTF-8 to a lone
+    # surrogate, which a strict encode raises on instead of refusing.
+    return hashlib.sha256(secret.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def create(alias: object) -> tuple[str, str]:
-    """Make an invite and return ``(invite_id, credential)``. The credential is not stored."""
-    global _cache
+    """Make an invite and return ``(invite_id, credential)``. The credential is not stored.
+
+    Raises :class:`InvitesUnreadableError` while the file exists but cannot be read.
+    """
+    global _cache, _unreadable
     with _LOCK:
+        if _cache is None or _unreadable:
+            # Never publish an empty store over invites that could not be read.
+            _cache, _unreadable = _read(), False
         rows = dict(_invites())
         if len(rows) >= MAX_INVITES:
             raise InviteLimitError
@@ -107,20 +138,17 @@ def create(alias: object) -> tuple[str, str]:
             "created_at": time.time(),
         }
         _write(rows)
-        _cache = rows
     return invite_id, f"{invite_id}.{secret}"
 
 
 def revoke(invite_id: str) -> bool:
     """Delete an invite. ``False`` when there was none."""
-    global _cache
     with _LOCK:
         rows = dict(_invites())
         if invite_id not in rows:
             return False
         del rows[invite_id]
         _write(rows)
-        _cache = rows
     return True
 
 
@@ -143,7 +171,6 @@ def verify(credential: object) -> SsmGuest | None:
 
 def mark_joined(invite_id: str) -> None:
     """Record, once, that someone opened the Crew with this invite."""
-    global _cache
     with _LOCK:
         rows = dict(_invites())
         row = rows.get(invite_id)
@@ -151,7 +178,6 @@ def mark_joined(invite_id: str) -> None:
             return
         rows[invite_id] = {**row, "joined_at": time.time()}
         _write(rows)
-        _cache = rows
 
 
 def has_invites() -> bool:
@@ -181,13 +207,14 @@ def public_rows() -> list[dict[str, Any]]:
 
 
 def _reset_for_tests() -> None:
-    global _cache
+    global _cache, _unreadable
     with _LOCK:
-        _cache = None
+        _cache, _unreadable = None, False
 
 
 __all__ = [
     "InviteLimitError",
+    "InvitesUnreadableError",
     "MAX_INVITES",
     "SsmGuest",
     "create",

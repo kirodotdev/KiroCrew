@@ -40,10 +40,14 @@ def _fast_no_report_ceiling(monkeypatch):
     The fake backend never emits MCP registration frames, so the production ceiling
     would stall each session start for seconds. drain_init() reads the constant at
     call time; tests of the ceiling pass an explicit value.
+
+    A zero ceiling, the value production passes for an MCP-free runtime: any
+    positive one still holds the drain for its full ``duration``, because the
+    drain waits until ``max(duration, ceiling)`` for a first report.
     """
     import kiro_crew.acp.session_handle as sh
 
-    monkeypatch.setattr(sh, "_MCP_DRAIN_NO_REPORT_CEILING", 0.05, raising=False)
+    monkeypatch.setattr(sh, "_MCP_DRAIN_NO_REPORT_CEILING", 0.0, raising=False)
 
 
 def _spawn_client_mod():
@@ -145,6 +149,27 @@ def _replying_send(queue_for, *, error: dict | None = None, req_id: int = 1) -> 
         )
         queue_for(params).put_nowait(reply)
         return req_id
+
+    return AsyncMock(side_effect=_send)
+
+
+def _answering_send_for_answer(
+    result: dict | None = None, *, error: Exception | None = None
+) -> AsyncMock:
+    """A ``send_request_for_answer`` stand-in whose answer is already in.
+
+    The future holds *result* (``{}`` by default), or fails with *error* the way
+    the reader loop fails one for an error answer (``AcpRuntimeError`` carrying
+    ``rpc_error``). ``session/set_config_option`` reads its answer this way.
+    """
+
+    def _send(_method, _params, **_kwargs):
+        answer = asyncio.get_running_loop().create_future()
+        if error is not None:
+            answer.set_exception(error)
+        else:
+            answer.set_result({} if result is None else result)
+        return answer
 
     return AsyncMock(side_effect=_send)
 

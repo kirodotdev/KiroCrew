@@ -29,6 +29,7 @@ const UnrestoredTabsNotice = lazyRetry(() => import('./UnrestoredTabsNotice'), {
   layout: 'block',
   title: () => i18nT('pages.chatPage.could_not_check_restored_tabs'),
   scope: 'unrestored-tabs-notice',
+  read: true,
 })
 
 /**
@@ -102,6 +103,7 @@ function paneCopy(_languageGeneration: number, facts: {
   const { sidMatches, switchSlotGone, unresumableResume, undeletableHistory } = facts
   return {
     dismiss: i18nT('app.dismiss'),
+    retry: i18nT('components.chatPane.retry'),
     resumeChat: i18nT('components.notifications.notificationDetailPanel.resume_chat'),
     sidAlsoNames: sidMatches
       ? i18nT('pages.chatPage.short_name_also_names', {
@@ -115,7 +117,10 @@ function paneCopy(_languageGeneration: number, facts: {
       : [],
     effortUnavailable: facts.effortUnavailable ? i18nT('pages.chatPage.effort_options_unavailable') : '',
     configFailed: facts.configFailed ? i18nT('pages.settings.chatPanel.failed_to_load_config') : '',
-    switchSlotGone: switchSlotGone ? switchSlotNoticeCopy(switchSlotGone.kind, switchSlotGone.name) : '',
+    // A failed open says why under its sentence: the failure's own message.
+    switchSlotGone: switchSlotGone
+      ? [switchSlotNoticeCopy(switchSlotGone.kind, switchSlotGone.name), switchSlotGone.reason].filter(Boolean).join('\n')
+      : '',
     unresumable: unresumableResume ? unresumableNoticeMessage(unresumableResume) : '',
     undeletable: undeletableHistory ? historyDeleteRefusalMessage(undeletableHistory) : '',
   }
@@ -143,6 +148,8 @@ interface ChatPaneNoticesProps {
   actionError: { title?: string; message: string; preserveOnSwitch?: boolean; report?: ErrorReport } | null
   setActionError: Dispatch<SetStateAction<{ title?: string; message: string; preserveOnSwitch?: boolean; report?: ErrorReport } | null>>
   switchSlotGone: RootState['chat']['switchSlotGone']
+  /** Reopens the chat a failed open names, as the user's own open of it. */
+  retryOpen: (key: string) => void
   setVoiceRecoverySlot: (slot: string | null) => void
   pinError: string | null
   pinStatus: string | null
@@ -176,6 +183,7 @@ export default function ChatPaneNotices({
   actionError,
   setActionError,
   switchSlotGone,
+  retryOpen,
   setVoiceRecoverySlot,
   pinError,
   pinStatus,
@@ -185,11 +193,15 @@ export default function ChatPaneNotices({
   dispatch,
 }: ChatPaneNoticesProps) {
   const languageGeneration = useLanguageGeneration()
+  // A failed open is about one chat: over any other chat it would name the
+  // wrong one, so it shows only while the chat it names is open.
+  const failedKey = switchSlotGone?.kind === 'failed' ? switchSlotGone.key : undefined
+  const slotNotice = failedKey !== undefined && failedKey !== activeSlot ? null : switchSlotGone
   const copy = paneCopy(languageGeneration, {
     sidMatches,
     effortUnavailable: !!(activeSlot && provider.capabilities.reasoningEffort && selectionCapabilitiesFailed(selectionCapabilitiesQ)),
     configFailed: !!(activeSlot && chipDefault.failed),
-    switchSlotGone,
+    switchSlotGone: slotNotice,
     unresumableResume,
     undeletableHistory,
   })
@@ -201,7 +213,7 @@ export default function ChatPaneNotices({
           page's draft persistence), and an in-chat hand-off opens a FRESH slot
           without navigating away -- so the draft survives. */}
       {uploadHint && (
-        <div role="status" className="mx-4 mt-2 mb-0 bg-bg-elevated border rounded-lg p-3 flex items-center gap-3 animate-rise" style={{ borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}>
+        <div role="status" className="mx-4 mt-2 mb-0 bg-bg-elevated border rounded-lg pl-rail-offset-3 pr-rail-offset-3 py-3 flex items-center gap-3 animate-rise" style={{ borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}>
           <span className="text-sm text-text flex-1">{uploadHint}</span>
           <Btn onClick={() => setUploadHint('')} aria-label={copy.dismiss} className="shrink-0 px-1.5 py-0.5 text-muted hover:text-text"><X className="w-3.5 h-3.5" /></Btn>
         </div>
@@ -222,7 +234,7 @@ export default function ChatPaneNotices({
         testId="sid-error"
       />
       {sidMatches && (
-        <div role="status" data-testid="sid-matches" className="mx-4 mt-2 mb-0 bg-bg-elevated border rounded-lg p-3 flex items-start gap-3 animate-rise" style={{ borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}>
+        <div role="status" data-testid="sid-matches" className="mx-4 mt-2 mb-0 bg-bg-elevated border rounded-lg pl-rail-offset-3 pr-rail-offset-3 py-3 flex items-start gap-3 animate-rise" style={{ borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}>
           <div className="text-sm text-text flex-1 min-w-0">
             <p>{copy.sidAlsoNames}</p>
             {/* Bounded: one name can match many sessions, and the pane does not scroll. */}
@@ -243,12 +255,14 @@ export default function ChatPaneNotices({
       {/* No hand-off: navigating away would discard the unsent composer draft. */}
       <ErrorNotice
         message={copy.effortUnavailable}
+        read
         className="mx-4 mt-2 mb-0 animate-rise"
         testId="effort-capabilities-error"
       />
       {/* No hand-off: navigating away would discard the unsent composer draft. */}
       <ErrorNotice
         message={copy.configFailed}
+        read
         className="mx-4 mt-2 mb-0 animate-rise"
         testId="model-default-error"
       />
@@ -266,8 +280,11 @@ export default function ChatPaneNotices({
           the NAME; the sentence resolves here so a locale switch re-renders it. */}
       <ErrorNotice
         message={copy.switchSlotGone}
-        report={switchSlotGone?.report}
+        report={slotNotice?.report}
         onDismiss={() => dispatch(clearSwitchSlotGone())}
+        footer={failedKey !== undefined && slotNotice
+          ? <Btn type="button" onClick={() => retryOpen(failedKey)}>{copy.retry}</Btn>
+          : undefined}
         askAgent
         className="mx-4 mt-2 mb-0 animate-rise"
         testId="switch-slot-gone"
@@ -281,14 +298,13 @@ export default function ChatPaneNotices({
         testId="pin-error"
       />
       {pinStatus && (
-        <div role="status" className="mx-4 mt-2 mb-0 bg-bg-elevated border rounded-lg p-3 flex items-center gap-3 animate-rise" style={{ borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}>
+        <div role="status" className="mx-4 mt-2 mb-0 bg-bg-elevated border rounded-lg pl-rail-offset-3 pr-rail-offset-3 py-3 flex items-center gap-3 animate-rise" style={{ borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}>
           <span className="text-sm text-text flex-1">{pinStatus}</span>
           <button onClick={dismissPinStatus} aria-label={copy.dismiss} className="text-muted hover:text-text leading-none p-0.5"><X className="w-4 h-4" /></button>
         </div>
       )}
       {/* Every resume entry point converges here (#5925): the sidebar row,
-          this page's own "Continue a previous chat" list, the notification
-          panel's Resume button and the two command-palette providers all end
+          the notification panel's Resume button and the two command-palette providers all end
           on /chat -- and the two providers are plain modules with no component
           of their own, so one shared site is what lets them narrate at all.
 

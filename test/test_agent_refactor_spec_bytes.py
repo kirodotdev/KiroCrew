@@ -6,28 +6,137 @@ the SEL writer. Spec files, audit records and sidecar state are normalized and c
 to SHA-256 goldens, so a dropped, reordered or re-typed field fails here even when no
 field-level test names it; a mismatch prints the differing content.
 
+The goldens pin what kiro-cli reads from each spec (``tools``, ``allowedTools``,
+``permissions``, ``hooks``, ``mcpServers``, ``toolsSettings``) and the STRUCTURE of each
+``prompt``: every shipped prompt piece is replaced by its source name before hashing (see
+:func:`_mask_prompt`), so a piece that is dropped, swapped or added fails, and an edit to a
+piece's wording does not. Masking names a piece by the constant it is bound to, so it
+cannot see two constants trade their text or a role lose its core instruction:
+:data:`_CHARTERS` pins those as a contract, the sentences that say what each agent is for.
+
 The goldens carry POSIX paths and exec bits, so these run off Windows.
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import os
+import pkgutil
 import re
+import string
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
 import pytest
+from hook_root_helpers import (  # noqa: F401
+    admitted_tmp_path_fixture,
+    hook_plant_root_fixture,
+    no_git_bash_fixture,
+)
 
 import kiro_crew.config.paths as paths_mod
-from kiro_crew import agent, agent_state
+from kiro_crew import agent, agent_state, crewmate_prompts
+from kiro_crew.agent_spec_format import parse_markdown_spec
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
 
 #: One path segment under a normalized root, with the separator run before it: a
 #: Windows spec spells ``<TMP>\\bin\\kirocrew`` where POSIX spells ``<TMP>/bin/kirocrew``.
 _UNDER_ROOT = re.compile(r"(<TMP>|<HOME>|<PKG>)((?:\\+[^\\\"\s]+)+)")
 _SEPARATORS = re.compile(r"\\+")
+
+
+#: The packages whose module-level text the spec writers put into a ``prompt``.
+_PROMPT_PACKAGES = ("kiro_crew.agent_parts", "kiro_crew.agent_materialization")
+#: Shorter text is glue (a separator, a filled-in name) and stays in the digest.
+_MIN_PIECE = 40
+
+
+def _literal_parts(text: str) -> list[str]:
+    """*text* and, when it is a ``str.format`` template, each literal run between fields."""
+    try:
+        parts = [literal for literal, _f, _s, _c in string.Formatter().parse(text)]
+    except ValueError:
+        return [text]
+    return [text] + [part for part in parts if part != text]
+
+
+@lru_cache(maxsize=1)
+def _prompt_pieces() -> tuple[tuple[str, str], ...]:
+    """Every shipped prompt piece and its source name, longest first.
+
+    Read from the source itself: module-level strings, ``(name, text)`` section tuples,
+    ``{name: text}`` tables and shipped ``.md`` specs of the spec-writer packages and
+    :mod:`kiro_crew.agent`, plus every :mod:`kiro_crew.crewmate_prompts` piece. A template
+    contributes each literal run between its fields, since the writer fills them. Pieces
+    are stripped so two adjacent pieces cannot claim the same blank line. Longest first,
+    so a prompt joined from sections is replaced by the one name it is bound to: adding,
+    editing or removing one of its sections is an edit to that prompt's wording.
+    """
+    modules = [agent]
+    for package_name in _PROMPT_PACKAGES:
+        package = importlib.import_module(package_name)
+        modules += [
+            importlib.import_module(f"{package_name}.{info.name}")
+            for info in pkgutil.iter_modules(package.__path__)
+        ]
+    names: dict[str, set[str]] = {}
+
+    def add(label: str, text: str) -> None:
+        for index, part in enumerate(_literal_parts(text)):
+            part = part.strip()
+            if len(part) >= _MIN_PIECE:
+                names.setdefault(part, set()).add(label if index == 0 else f"{label}#{index}")
+
+    for module in modules:
+        for name, value in vars(module).items():
+            if name.startswith("__"):
+                continue
+            if isinstance(value, str):
+                add(name, value)
+            elif isinstance(value, tuple):
+                for item in value:
+                    if isinstance(item, tuple) and len(item) == 2:
+                        key, text = item
+                        if isinstance(key, str) and isinstance(text, str):
+                            add(f"{name}[{key}]", text)
+            elif isinstance(value, dict):
+                for key, text in value.items():
+                    if isinstance(key, str) and isinstance(text, str):
+                        add(f"{name}[{key}]", text)
+            elif isinstance(value, Path) and value.suffix == ".md" and value.is_file():
+                add(value.name, parse_markdown_spec(value.read_text(encoding="utf-8"))["prompt"])
+    for key in sorted(crewmate_prompts.keys()):
+        add(key, crewmate_prompts.text(key))
+    assert names, "no prompt pieces were found in the spec-writer packages"
+    return tuple(
+        (piece, min(labels))
+        for piece, labels in sorted(names.items(), key=lambda p: (-len(p[0]), p[0]))
+    )
+
+
+def _mask_prompt(text: str) -> str:
+    """*text* (one spec file) with each shipped piece of its ``prompt`` replaced by its name.
+
+    The glue between pieces, and any text no piece holds, is kept as written, so the
+    digest still sees which pieces a spec carries, in which order, and what joins them.
+    """
+    try:
+        spec = json.loads(text)
+    except ValueError:
+        return text
+    prompt = spec.get("prompt") if isinstance(spec, dict) else None
+    if not isinstance(prompt, str) or not prompt:
+        return text
+    masked = prompt
+    for piece, label in _prompt_pieces():
+        masked = masked.replace(piece, f"<{label}>")
+    for spelled in (json.dumps(prompt), json.dumps(prompt, ensure_ascii=False)):
+        if spelled in text:
+            return text.replace(spelled, json.dumps(masked))
+    raise AssertionError("a spec's prompt is not spelled in its file as JSON writes it")
 
 
 class _SelRecorder:
@@ -67,7 +176,7 @@ class _Materialized:
 
     def digests(self) -> dict[str, Any]:
         return {
-            "files": {name: _sha(text) for name, text in sorted(self.files.items())},
+            "files": {name: _sha(_mask_prompt(text)) for name, text in sorted(self.files.items())},
             "events": _sha(json.dumps(self.events, sort_keys=True)),
             "state": _sha(self.state),
             "unrefreshed": self.unrefreshed,
@@ -104,6 +213,9 @@ class _Rig:
         monkeypatch.setattr(agent, "_KIRO_MCP_JSON", self.kiro_mcp)
         monkeypatch.setattr(agent, "_DEFAULT_KIRO_HOOKS_DIR", self.hooks_dir)
         monkeypatch.setattr(agent, "sel", lambda: _SelRecorder(self.events))
+        # The goldens are the POSIX hooks; the Windows audit-hook form is pinned
+        # by test_default_audit_hook_windows.py.
+        monkeypatch.setattr(agent, "platform_spec_hooks", lambda hooks: hooks)
         monkeypatch.setattr(
             "kiro_crew.apps.bridges._mcp_json_path", lambda: self.agents / "kirocrew.json"
         )
@@ -408,51 +520,51 @@ def materialize(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str) 
     return rig.snapshot()
 
 
-#: Digests recorded from the pre-split ``kiro_crew.agent``. See the module docstring.
+#: Digests of each scenario's normalized output, prompts masked. See the module docstring.
 GOLDEN: dict[str, dict[str, Any]] = {
     "clean_over_customized": {
         "events": "8a1292a50cf6d7b109e4bfdb616cccb735a3e7af58d474f78f45657aa864e06f",
         "files": {
-            "kirocrew-conductor.json": "ce4ad37b1c03c893b717b39404692291ce55acbf13a4b70d97aa9b475e4add97",
-            "kirocrew-dashboard-author.json": "e59ffa49b68f1bd5a379b964d94807b958722cd368de4ca24cc3a626ae46f6d6",
-            "kirocrew-dashboard-manager.json": "5b54ed295115a122b696bdd05f8741ba3f869d0321d2f36b9e935371bddbc5d1",
-            "kirocrew-guest.json": "3ac87f33f4968a07c6f3dc45b29922d7002d38e93caabefa5005a7a1794fce38",
-            "kirocrew-heartbeat.json": "76c356cf714706d30d0e60062580ae82149ef00a4c9019368df57b1ba3e6506b",
-            "kirocrew-knowledge.json": "efcde26b5961417a7c9ed665ee20038461b5283b74099423cb8ee474400335f5",
-            "kirocrew-ledger-conductor.json": "460cc18f6f016620e3867bfd231b916c9834b5ce04a892dc48a1bc80c7d8c891",
+            "kirocrew-conductor.json": "b1dfdd3561809527daf0a05ab23ffcbbff487be6f04002b6e95e37a609217454",
+            "kirocrew-dashboard-author.json": "194e669965a46fb03eac5ad4dfdcfc9f682f80f1292fa479785ab93cf45e511c",
+            "kirocrew-dashboard-manager.json": "1839dfce0f7fbae4d5fc08a12f73bfba2ac365b56c86c692326473557217e38a",
+            "kirocrew-guest.json": "f80d828a806d2b1db0ad3d6834b39b3bc4dc44597d513235b7e14e689a2cff92",
+            "kirocrew-heartbeat.json": "fc8d646d52fcea34947739d561dfb0a4918d7373463cb34209deccde3f64b1fb",
+            "kirocrew-knowledge.json": "233c8529fd60b101f8a381a943147701921932103147c4b8472579c92037a825",
+            "kirocrew-ledger-conductor.json": "ad8c3ceae6a640bc1dac9ef8b548d17c0f4d4a93199c87da66fb56fb606dc11b",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
-            "kirocrew-mate-conductor.json": "b81902318c386504da2a9af9556f3a357c8656ef650e9a205fe55d51c1521b9c",
-            "kirocrew-mate-worker.json": "946db9c064d3cb95ad5075e1c8ce52f42154fb5cfe703109023ecce137c861ec",
-            "kirocrew-pipeline-conductor.json": "34085c2879f750abdfe39e75cacc1ed5010ec461be48248cf12479c72a13f53c",
-            "kirocrew-research.json": "e6f3ae6eaa577c909b7d28a9d3637efb8e75548312641b497d4c50418c9130b1",
-            "kirocrew-security-conductor.json": "60e9d78a6125fb02dc2e8a30bc3df8de70da7587c86dd83b852a1c75efd5789b",
-            "kirocrew-team-lead.json": "381dc67bf4b76aca83cf446e67a1f57f88a5313a3ca091831d4164908e044acb",
-            "kirocrew-worker.json": "16da3f4a9a5261872162436880a3293f9ce2dcd24e27d19626e91833d85b9328",
-            "kirocrew.json": "87525484764ecfa820f2e8997998af593f147f5836b6b2b97b69fef0a491e332",
+            "kirocrew-mate-conductor.json": "27d585eec4e4d6af8e291dd1d8e6424fe971b425f6f59e5dfc48ae704559eaa7",
+            "kirocrew-mate-worker.json": "b61f80f83c38e2ce49a7684181ce3252060a2c622501650a37da6c0220d88b41",
+            "kirocrew-pipeline-conductor.json": "d0dc4f0a70e6fdea710823da3595075b386e68a39f8b3d74fde6b1eed5b4e58b",
+            "kirocrew-research.json": "3dd954206ffa4dcdf8e66d60530398a287de4199680301b5044f945b31a2ca44",
+            "kirocrew-security-conductor.json": "92f0065a6dfd2526c7b2ab8a895a7c3f6cd9ae5386f6a1165c8fcbb084f30551",
+            "kirocrew-team-lead.json": "4b30abecba4ca512c9c799cfff0bfe859fcf2da9e022b03d88f7d89b27475b56",
+            "kirocrew-worker.json": "1705fcb101758e896a28f5fed30e95bf673dced187a8d030609fc3b3e0ea1688",
+            "kirocrew.json": "6485cbf0c0a9e9bfd19cf270f7a2baa3fccfdda31e783d5285b33bfd2f82665b",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         },
         "state": "d704db8fc2311b53ecec035ace4d3145224e00ab26bbedeb0a2e6977a7c16aac",
         "unrefreshed": [],
     },
     "customized": {
-        "events": "f21615ae2b4420abba400489a4b233c1f9375fb53e09eddf7c927bb3f3b6de5d",
+        "events": "689843ecdab4ac610c4ed655d61bde48f8ae9086467f92ec63665b3b5b2ff575",
         "files": {
-            "kirocrew-conductor.json": "ce4ad37b1c03c893b717b39404692291ce55acbf13a4b70d97aa9b475e4add97",
-            "kirocrew-dashboard-author.json": "e59ffa49b68f1bd5a379b964d94807b958722cd368de4ca24cc3a626ae46f6d6",
-            "kirocrew-dashboard-manager.json": "5b54ed295115a122b696bdd05f8741ba3f869d0321d2f36b9e935371bddbc5d1",
-            "kirocrew-guest.json": "3ac87f33f4968a07c6f3dc45b29922d7002d38e93caabefa5005a7a1794fce38",
-            "kirocrew-heartbeat.json": "76c356cf714706d30d0e60062580ae82149ef00a4c9019368df57b1ba3e6506b",
-            "kirocrew-knowledge.json": "efcde26b5961417a7c9ed665ee20038461b5283b74099423cb8ee474400335f5",
-            "kirocrew-ledger-conductor.json": "460cc18f6f016620e3867bfd231b916c9834b5ce04a892dc48a1bc80c7d8c891",
+            "kirocrew-conductor.json": "b1dfdd3561809527daf0a05ab23ffcbbff487be6f04002b6e95e37a609217454",
+            "kirocrew-dashboard-author.json": "194e669965a46fb03eac5ad4dfdcfc9f682f80f1292fa479785ab93cf45e511c",
+            "kirocrew-dashboard-manager.json": "1839dfce0f7fbae4d5fc08a12f73bfba2ac365b56c86c692326473557217e38a",
+            "kirocrew-guest.json": "f80d828a806d2b1db0ad3d6834b39b3bc4dc44597d513235b7e14e689a2cff92",
+            "kirocrew-heartbeat.json": "fc8d646d52fcea34947739d561dfb0a4918d7373463cb34209deccde3f64b1fb",
+            "kirocrew-knowledge.json": "233c8529fd60b101f8a381a943147701921932103147c4b8472579c92037a825",
+            "kirocrew-ledger-conductor.json": "ad8c3ceae6a640bc1dac9ef8b548d17c0f4d4a93199c87da66fb56fb606dc11b",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
-            "kirocrew-mate-conductor.json": "b81902318c386504da2a9af9556f3a357c8656ef650e9a205fe55d51c1521b9c",
-            "kirocrew-mate-worker.json": "946db9c064d3cb95ad5075e1c8ce52f42154fb5cfe703109023ecce137c861ec",
-            "kirocrew-pipeline-conductor.json": "34085c2879f750abdfe39e75cacc1ed5010ec461be48248cf12479c72a13f53c",
-            "kirocrew-research.json": "e6f3ae6eaa577c909b7d28a9d3637efb8e75548312641b497d4c50418c9130b1",
-            "kirocrew-security-conductor.json": "60e9d78a6125fb02dc2e8a30bc3df8de70da7587c86dd83b852a1c75efd5789b",
-            "kirocrew-team-lead.json": "381dc67bf4b76aca83cf446e67a1f57f88a5313a3ca091831d4164908e044acb",
-            "kirocrew-worker.json": "a23417eacc52d4c051c198388a3bb6fe0b4397dd28989b6386b674dfdb46ef55",
-            "kirocrew.json": "40bd42855deef2b045a474f0ee2244f6436e3c2047efabe96abe8100d3f65cd0",
+            "kirocrew-mate-conductor.json": "27d585eec4e4d6af8e291dd1d8e6424fe971b425f6f59e5dfc48ae704559eaa7",
+            "kirocrew-mate-worker.json": "b61f80f83c38e2ce49a7684181ce3252060a2c622501650a37da6c0220d88b41",
+            "kirocrew-pipeline-conductor.json": "d0dc4f0a70e6fdea710823da3595075b386e68a39f8b3d74fde6b1eed5b4e58b",
+            "kirocrew-research.json": "3dd954206ffa4dcdf8e66d60530398a287de4199680301b5044f945b31a2ca44",
+            "kirocrew-security-conductor.json": "92f0065a6dfd2526c7b2ab8a895a7c3f6cd9ae5386f6a1165c8fcbb084f30551",
+            "kirocrew-team-lead.json": "4b30abecba4ca512c9c799cfff0bfe859fcf2da9e022b03d88f7d89b27475b56",
+            "kirocrew-worker.json": "de1ff0866304dedc1b69cdf33cee2db9a83f15860823c9a5a292b446c7057726",
+            "kirocrew.json": "850c22e886fe172f7b3052d0dd06a07e3d21720d7df53dff7dad8715d9fbb940",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         },
         "state": "939d5770910a05fc49ac6fff3da064f2ff08347839f39e1eadebc5fa964eb6b5",
@@ -461,24 +573,24 @@ GOLDEN: dict[str, dict[str, Any]] = {
     "forks": {
         "events": "3df8217b2b62a2c0b59480c2c3b7da5f3e3ef2c891b45e490b7f1e9204526252",
         "files": {
-            "kirocrew-conductor.json": "b324b79ff7796be36366beae67b081efa30b09d61b0a476a4c57265c7d158480",
-            "kirocrew-dashboard-author.json": "13b26acb9db5423062b4ec8a1a27de3887cdb528a93754363ee428a4fea02a14",
-            "kirocrew-dashboard-manager.json": "3e9ab1723cfef7458566b28bab684e8df7c8d073c5d166cd3d2df39ed3eb6586",
-            "kirocrew-guest.json": "3ac87f33f4968a07c6f3dc45b29922d7002d38e93caabefa5005a7a1794fce38",
-            "kirocrew-heartbeat.json": "76c356cf714706d30d0e60062580ae82149ef00a4c9019368df57b1ba3e6506b",
-            "kirocrew-knowledge.json": "efcde26b5961417a7c9ed665ee20038461b5283b74099423cb8ee474400335f5",
-            "kirocrew-ledger-conductor.json": "7e9802b7c60257f085a588294dc93925267777a0a3d024d59266be2bf92cdb53",
+            "kirocrew-conductor.json": "1b96b048c51ac41697e1feceb1469784494204b04aa60f9af1b75526e621429c",
+            "kirocrew-dashboard-author.json": "8aee5dfc36146bc4a9f2e6b10eaa6a72354246b60bfe1ef0497129ca276eaf49",
+            "kirocrew-dashboard-manager.json": "faba27b816509f80e255c09b4097c37870de7202472df51d9a843d41fab5d8b6",
+            "kirocrew-guest.json": "f80d828a806d2b1db0ad3d6834b39b3bc4dc44597d513235b7e14e689a2cff92",
+            "kirocrew-heartbeat.json": "fc8d646d52fcea34947739d561dfb0a4918d7373463cb34209deccde3f64b1fb",
+            "kirocrew-knowledge.json": "233c8529fd60b101f8a381a943147701921932103147c4b8472579c92037a825",
+            "kirocrew-ledger-conductor.json": "a8e88f1407b7210c942ab1f14cb7d66b3b09f89d4528109364856a9e5acfdc8c",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
-            "kirocrew-mate-conductor.json": "03471f71e2e758ccaccde5ecdf8183c91f3f8b0203f23053a624c2e62e2d13e1",
-            "kirocrew-mate-worker.json": "ea79171326945785f21730a383bc0cace9abdb7f0b0e227c1f308d816e84f151",
-            "kirocrew-pipeline-conductor.json": "ec858a90ea7aa6b846b169a8090d6d4cb4ba5dd0c883738a91bf04ad1af8f5c0",
-            "kirocrew-research.json": "226891438f47950133f9fde98d5d7877321a2af2072ea47a4183337dc15d471b",
-            "kirocrew-security-conductor.json": "f9ae12d011e1c9243a30367544032f2d605412f79ce1be7cec6a5df062aec9c3",
-            "kirocrew-team-lead.json": "ee55667d96bf57a0e4295d564e62404a3fa058a1c8dc3b4513f22708690af3ab",
-            "kirocrew-worker.json": "b1d3400b0e7495160512b0c404cd28d2a6c9e738f1a7c822469eb7fc79a70fc1",
-            "kirocrew.json": "9d0783af8f9da1a0d3f7602fdd7ee0746171be63926bfc53978b3e2609bade2f",
+            "kirocrew-mate-conductor.json": "0d601324cac870ac679092c28b7bb8b7cbd04797a33130cb299265e256f84f28",
+            "kirocrew-mate-worker.json": "ef29b2cefb1de5fafe4a80bacc76f101fca7b39c96a227c45af233990aa2d06a",
+            "kirocrew-pipeline-conductor.json": "f711e57033713c5045927c0dd4438d973f0f49ee041f75e9bb92784f0b3a7303",
+            "kirocrew-research.json": "d4ffdd4f5f4da16c397574c3b32542c8d13344a35c5f5af9c1ef413ab398dac2",
+            "kirocrew-security-conductor.json": "08ba0921cc29e640ed97685a53994ffc0a13664727c17da66d0a7a9e8cf421e9",
+            "kirocrew-team-lead.json": "bca02744add7734fee1eb04310b0b53ba7bcef7225660ea67530a462bea5d99f",
+            "kirocrew-worker.json": "9eaf9094b4c1ea6fbd33cb302311314a8a94dd4bec0acb5ccb9774f61b9d39da",
+            "kirocrew.json": "12929381963879d117ff0bf4c35238c2b8cff3d8e6aab5c81f6e497a07f64106",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-            "my-crew.json": "a041707d1f911fd7eaae2ca2afbe4304e67d03bb66dc5a3cabd65c8c55538309",
+            "my-crew.json": "a8fd14659eddb33be9c41215bb3f79890eaccff97392c5bcef560198918aedbf",
             "orphan-crew.json": "30c576d8c4eb514bdbb5139402df6588504cc92cfef8b580ec2e16bc98f74056",
         },
         "state": "cbb4cfdf2675dd8efeed9a8b77fc63ce287172f38fe4db9fad37ecb6654ed485",
@@ -487,70 +599,70 @@ GOLDEN: dict[str, dict[str, Any]] = {
     "fresh": {
         "events": "93c96177077b06656eaa1c26e81098e451c2a5dcae0d1966b8194e339fec1011",
         "files": {
-            "kirocrew-conductor.json": "b324b79ff7796be36366beae67b081efa30b09d61b0a476a4c57265c7d158480",
-            "kirocrew-dashboard-author.json": "13b26acb9db5423062b4ec8a1a27de3887cdb528a93754363ee428a4fea02a14",
-            "kirocrew-dashboard-manager.json": "5b54ed295115a122b696bdd05f8741ba3f869d0321d2f36b9e935371bddbc5d1",
-            "kirocrew-guest.json": "3ac87f33f4968a07c6f3dc45b29922d7002d38e93caabefa5005a7a1794fce38",
-            "kirocrew-heartbeat.json": "76c356cf714706d30d0e60062580ae82149ef00a4c9019368df57b1ba3e6506b",
-            "kirocrew-knowledge.json": "efcde26b5961417a7c9ed665ee20038461b5283b74099423cb8ee474400335f5",
-            "kirocrew-ledger-conductor.json": "7e9802b7c60257f085a588294dc93925267777a0a3d024d59266be2bf92cdb53",
+            "kirocrew-conductor.json": "1b96b048c51ac41697e1feceb1469784494204b04aa60f9af1b75526e621429c",
+            "kirocrew-dashboard-author.json": "8aee5dfc36146bc4a9f2e6b10eaa6a72354246b60bfe1ef0497129ca276eaf49",
+            "kirocrew-dashboard-manager.json": "1839dfce0f7fbae4d5fc08a12f73bfba2ac365b56c86c692326473557217e38a",
+            "kirocrew-guest.json": "f80d828a806d2b1db0ad3d6834b39b3bc4dc44597d513235b7e14e689a2cff92",
+            "kirocrew-heartbeat.json": "fc8d646d52fcea34947739d561dfb0a4918d7373463cb34209deccde3f64b1fb",
+            "kirocrew-knowledge.json": "233c8529fd60b101f8a381a943147701921932103147c4b8472579c92037a825",
+            "kirocrew-ledger-conductor.json": "a8e88f1407b7210c942ab1f14cb7d66b3b09f89d4528109364856a9e5acfdc8c",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
-            "kirocrew-mate-conductor.json": "da334f8566ef749495b9668a76c7ab99dae0040e0be6c988c982e0e85957369b",
-            "kirocrew-mate-worker.json": "6ef7c53b6496a79508f205d9549cf689c1e0109ec36ebcf7d46f98a63458df71",
-            "kirocrew-pipeline-conductor.json": "ec858a90ea7aa6b846b169a8090d6d4cb4ba5dd0c883738a91bf04ad1af8f5c0",
-            "kirocrew-research.json": "f4ad1ea7fce492420f5e93905ff38ee0ef97cf362089e56aa8a51862c6266921",
-            "kirocrew-security-conductor.json": "f9ae12d011e1c9243a30367544032f2d605412f79ce1be7cec6a5df062aec9c3",
-            "kirocrew-team-lead.json": "5ab03f58283944b652d7293a969053c5524535326afa5fb30dedae3604a7485e",
-            "kirocrew-worker.json": "288f8ac9392b1130b4386048fc6955d2b5b85ea6215c86b0e306fac434011928",
-            "kirocrew.json": "8781b5ae68578a28a167334ed4bd9c66ed93374185fb3d0b11b08ca8302cc222",
+            "kirocrew-mate-conductor.json": "4c47768652f9244963b73d7465fa08ffeda8e8ce35431da4545906009a296af2",
+            "kirocrew-mate-worker.json": "a7da60c8494062f91aaf9f8a2937490bf619a939fa514b4389b4495b97604b45",
+            "kirocrew-pipeline-conductor.json": "f711e57033713c5045927c0dd4438d973f0f49ee041f75e9bb92784f0b3a7303",
+            "kirocrew-research.json": "2164681efac61d047b467101c1ad2e29baf71e325b09661841aac9f90fc89f62",
+            "kirocrew-security-conductor.json": "08ba0921cc29e640ed97685a53994ffc0a13664727c17da66d0a7a9e8cf421e9",
+            "kirocrew-team-lead.json": "5338340dcccf0caf1707ab0fb66aa492bebe621f5c6c2f3dea1a6e24f5f73633",
+            "kirocrew-worker.json": "2735eb40a80a4208d661329d89837f3d51444ca65762e9d2fa7dd9d0a855ab93",
+            "kirocrew.json": "5bf9b03ec3866d4a040c42e8bf4a6394483623f1eefa7cc9d55263c4db71a837",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         },
         "state": "d704db8fc2311b53ecec035ace4d3145224e00ab26bbedeb0a2e6977a7c16aac",
         "unrefreshed": [],
     },
     "governed": {
-        "events": "666bce07d1879ed8008fc0f90b45ec22cd94b718c2a874548d42cd3315b6f5a9",
+        "events": "93bd7d4f65263ee348127b986c34b3fdec387d4f931633394e9d2492aee63182",
         "files": {
-            "kirocrew-conductor.json": "b0143c35a4017f0cb956ee1805c4dff1aadf4ae8fa150f2ae1d8dc80b8429c08",
-            "kirocrew-dashboard-author.json": "e59ffa49b68f1bd5a379b964d94807b958722cd368de4ca24cc3a626ae46f6d6",
-            "kirocrew-dashboard-manager.json": "5b54ed295115a122b696bdd05f8741ba3f869d0321d2f36b9e935371bddbc5d1",
-            "kirocrew-guest.json": "3ac87f33f4968a07c6f3dc45b29922d7002d38e93caabefa5005a7a1794fce38",
-            "kirocrew-heartbeat.json": "76c356cf714706d30d0e60062580ae82149ef00a4c9019368df57b1ba3e6506b",
-            "kirocrew-knowledge.json": "efcde26b5961417a7c9ed665ee20038461b5283b74099423cb8ee474400335f5",
-            "kirocrew-ledger-conductor.json": "e226e881e8349eae48df6539b2b8f06cf2e1e0e8a708df1abb16e2241909f655",
+            "kirocrew-conductor.json": "3f0d65aecadc0fb567cfeeba9c9c3a183562ede6d1e3c2fadd69f044745e6403",
+            "kirocrew-dashboard-author.json": "194e669965a46fb03eac5ad4dfdcfc9f682f80f1292fa479785ab93cf45e511c",
+            "kirocrew-dashboard-manager.json": "1839dfce0f7fbae4d5fc08a12f73bfba2ac365b56c86c692326473557217e38a",
+            "kirocrew-guest.json": "f80d828a806d2b1db0ad3d6834b39b3bc4dc44597d513235b7e14e689a2cff92",
+            "kirocrew-heartbeat.json": "fc8d646d52fcea34947739d561dfb0a4918d7373463cb34209deccde3f64b1fb",
+            "kirocrew-knowledge.json": "233c8529fd60b101f8a381a943147701921932103147c4b8472579c92037a825",
+            "kirocrew-ledger-conductor.json": "121dca3b665571e1cc6e2078715502403baf6cb757e323d84a2806e189332ce0",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
-            "kirocrew-mate-conductor.json": "ca9a7c1447dfd7cc6c46b86a0b5313856937f5c5d66bf4b9210c1d19b17f8b50",
-            "kirocrew-mate-worker.json": "3e31ba208c734b23b30bd93ad28e3ed0bf41b0f686e334d859316e870fd1cd51",
-            "kirocrew-pipeline-conductor.json": "34085c2879f750abdfe39e75cacc1ed5010ec461be48248cf12479c72a13f53c",
-            "kirocrew-research.json": "0cb7038ce95c848b4fd6625a85cf9eccd0ef87224ce2f8ad65c0389990b5c7bb",
-            "kirocrew-security-conductor.json": "60e9d78a6125fb02dc2e8a30bc3df8de70da7587c86dd83b852a1c75efd5789b",
-            "kirocrew-team-lead.json": "0fe8e47005da456253700fc23adc332cb445cafd809f0e38350e3f514272cef6",
-            "kirocrew-worker.json": "d040da78c69d4b01f34315feb088188a4dc12a1e12d488cec4be1fc6f08d6ab4",
-            "kirocrew.json": "0dc8734e6cf2eb9ece78ebe1a72c28ca2b80f1a780ef07287d1640b5d201a9b3",
+            "kirocrew-mate-conductor.json": "486e9c6f32f9b1011487a45983cccb9cd47b7642fddfe3e59ad8928ab3fc0631",
+            "kirocrew-mate-worker.json": "f67cae7ecbcca43d3a95c36ea4f896ff6c1b48de212ed8f111e087d153299825",
+            "kirocrew-pipeline-conductor.json": "d0dc4f0a70e6fdea710823da3595075b386e68a39f8b3d74fde6b1eed5b4e58b",
+            "kirocrew-research.json": "4634ebe96321ddac989e1ecfd70986829ca0946e2e7143eb397b91e9a592b769",
+            "kirocrew-security-conductor.json": "92f0065a6dfd2526c7b2ab8a895a7c3f6cd9ae5386f6a1165c8fcbb084f30551",
+            "kirocrew-team-lead.json": "46f8b747e77162d0091e7b4f804d0841fa3ea38f6510ed35b8e1f5678784dcf3",
+            "kirocrew-worker.json": "60ab15c22f160171861f843765854221c43d2ea03445f261dd21a35ec5ea0a30",
+            "kirocrew.json": "29a0a9a88a2265c702707b5f314012fbc1b345a6df0a41ea8aa907148a3d69ea",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         },
         "state": "939d5770910a05fc49ac6fff3da064f2ff08347839f39e1eadebc5fa964eb6b5",
         "unrefreshed": [],
     },
     "object_hooks": {
-        "events": "00ad0b59a7575f63d3571802d1424b4146cc87a01e567590508ebd4832f572d1",
+        "events": "2bff45267202cae05b7f5135bcc175c70f4d55d934b72a01a8d8db31b3f3a364",
         "files": {
-            "kirocrew-conductor.json": "e5c496c10f41a2dc8095530c26a055857dc62d32a762054f37c8081bb942fae9",
-            "kirocrew-dashboard-author.json": "9f1f2a77b3bec1d748134ce04ac3c329df51a15c2d01a8891a4b4ff5d17eb0a9",
-            "kirocrew-dashboard-manager.json": "5b54ed295115a122b696bdd05f8741ba3f869d0321d2f36b9e935371bddbc5d1",
-            "kirocrew-guest.json": "3ac87f33f4968a07c6f3dc45b29922d7002d38e93caabefa5005a7a1794fce38",
-            "kirocrew-heartbeat.json": "76c356cf714706d30d0e60062580ae82149ef00a4c9019368df57b1ba3e6506b",
-            "kirocrew-knowledge.json": "efcde26b5961417a7c9ed665ee20038461b5283b74099423cb8ee474400335f5",
-            "kirocrew-ledger-conductor.json": "8e93c923fe3246e3b248d41e90bd484ab6d99b2a22d2c7f5fb9af8cefe25e2d5",
+            "kirocrew-conductor.json": "1db1de99f450a7e0dad9f316a6097c3b7c3af8e00d65903877d0b9a1a57aaaff",
+            "kirocrew-dashboard-author.json": "e8e23929204e16f79f76a7ce4a8d072e6e427769abf05da7cf3fae0f5baa35bb",
+            "kirocrew-dashboard-manager.json": "1839dfce0f7fbae4d5fc08a12f73bfba2ac365b56c86c692326473557217e38a",
+            "kirocrew-guest.json": "f80d828a806d2b1db0ad3d6834b39b3bc4dc44597d513235b7e14e689a2cff92",
+            "kirocrew-heartbeat.json": "fc8d646d52fcea34947739d561dfb0a4918d7373463cb34209deccde3f64b1fb",
+            "kirocrew-knowledge.json": "233c8529fd60b101f8a381a943147701921932103147c4b8472579c92037a825",
+            "kirocrew-ledger-conductor.json": "bd33e28980df5428bc2ee5d9ab0a2073471103270ee8108fee9eb343db1a7033",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
-            "kirocrew-mate-conductor.json": "1567a56945c0d6f4866ede268a7c9408e236e4de53e9aadbdb78c71a8d7d466f",
-            "kirocrew-mate-worker.json": "82458a8fb923878cbb92eda81316840a7e3ebde2fa550ce7d0deec205356a535",
-            "kirocrew-pipeline-conductor.json": "f85b7bc5279d60b70c08c607a3e96f8e16d923ff247bd9dc7122d1b725b3cb86",
-            "kirocrew-research.json": "7666a438bbdfc5d547687d5b473d04471aaddf9757194e6227669d9e86182980",
-            "kirocrew-security-conductor.json": "35bae9635bf2cb3964df11bb30e957e742db2360bb22a9db580ed2d5fc14a287",
-            "kirocrew-team-lead.json": "b963e007b4f836467cd201f283a5e91fa46ea1df96d01ae286a0125b7794d5b7",
-            "kirocrew-worker.json": "56441f7a4833a8d1e84fd3877e83d1f85442169e779e46f63dfc5e74762eea56",
-            "kirocrew.json": "3ab4930fa620e88feb1b25022777965434cf8b95942ad2a8f36586c574c75fe8",
+            "kirocrew-mate-conductor.json": "f7dfba2bb68ef8a7e5590aa501c494f5c85987aa098bcba9c871a55f4fb109cc",
+            "kirocrew-mate-worker.json": "5f813548c55571e4cc38eedc934ff5f73aefbf8566bbe420e9516449e4da30f7",
+            "kirocrew-pipeline-conductor.json": "e1cd40be339f2ebb7acf897cbed06cd7c52d68e8d70e20344ad05fe60a913c84",
+            "kirocrew-research.json": "9861d54d369bd70211ab7753280dea66c388038bedadadc8969567df877efb94",
+            "kirocrew-security-conductor.json": "c6f3eab7fdfbe5ebe296154657b8d049a7748f248643854550fefc6c6eb54fc1",
+            "kirocrew-team-lead.json": "21e5ca79670a861acc7e589b25a4912a5552e860733949a7e62c5619b6a935a9",
+            "kirocrew-worker.json": "947bd03dbcb51dfa30d433cbe86acf2b210f9366690976796b808de77bc4a549",
+            "kirocrew.json": "88a388bb19437cf0343364aa7b5f0d92a85ede944f519a81fbe265cfe92d8b22",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         },
         "state": "d704db8fc2311b53ecec035ace4d3145224e00ab26bbedeb0a2e6977a7c16aac",
@@ -559,46 +671,46 @@ GOLDEN: dict[str, dict[str, Any]] = {
     "registry_mode": {
         "events": "93c96177077b06656eaa1c26e81098e451c2a5dcae0d1966b8194e339fec1011",
         "files": {
-            "kirocrew-conductor.json": "dbf098eeaf245a0254cc350992ec69964fcedb102eaed0519691d237153c0bf5",
-            "kirocrew-dashboard-author.json": "9474463f6cdc27fc7b2e592a7037a78542a38392cc1a7b350529bb1889110b5a",
-            "kirocrew-dashboard-manager.json": "77f2f143beeba05ea8d04c7a954a584bac30ef56ddfd28f497698b714f7a4647",
-            "kirocrew-guest.json": "2423a7b447fbcedec2a64ab54a89d181cb2357456c8ddcfc189dc2afe3525780",
-            "kirocrew-heartbeat.json": "67b72c1885db892bcee38baeeb2b82647b26f21eb67164a56fc80ec058a23bb5",
-            "kirocrew-knowledge.json": "5275c0f70b6b42581c9c9841a572c16673b3a5ede1317936f4d4d870e2a883a0",
-            "kirocrew-ledger-conductor.json": "d94de6ff2dbd19aded2cd4089e51a7d4b001bde5986231124e04b0be4fd1537c",
+            "kirocrew-conductor.json": "c8d57fe6cfc906173851531e65faf57a0cd334b49f225fedcff4b0cfe3cbf3a3",
+            "kirocrew-dashboard-author.json": "5da8c34ed50bb51060668577187f8c40d668b5d7561794dc33760313818cc24c",
+            "kirocrew-dashboard-manager.json": "83f6808059c7811a0bbe2372c1241da3941ea47ea77fd99a7fe99ba7402f7122",
+            "kirocrew-guest.json": "fcaaecb0023ee4dde10ac4b91acecc02183aa56cfa43b1478cdb103ac9bbc5aa",
+            "kirocrew-heartbeat.json": "2f1c4d0ce3b359fb4cebb62b728f15dca2a72d9e69d72dd8bdc56dc30cfe94b5",
+            "kirocrew-knowledge.json": "69dd6a07083e0060eb8dc1c8bcbbe6a080b4e57aeca4648ce0f421a5a07a1f49",
+            "kirocrew-ledger-conductor.json": "a52b8fdbea67337386229d7ffc70490006a12572dad860a7c4aa95d1d4f944ff",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
-            "kirocrew-mate-conductor.json": "e646f13c752d0046bd943f7ab6157b8e708cd123c20c386149460e6147c1018a",
-            "kirocrew-mate-worker.json": "9bde55d468872d3dba385b666956056bd21ad4ed2dc4d8e5a9d43f222fba1579",
-            "kirocrew-pipeline-conductor.json": "74a9cbc00cc1fc482ba7773568b7cf36993d98229c994d9aa7c4d9d264458cc3",
-            "kirocrew-research.json": "4f6418d8353ac284af564ffe464e7e4852f0af510ba05c424387a7f0f6b9d961",
-            "kirocrew-security-conductor.json": "3f756ce0a18f71487da7aea2d6e87d7811cfb659711945ee316070d86208ac33",
-            "kirocrew-team-lead.json": "71d4beeeafec2feb52f9ce80d5f717eee8c57e40cde80fb991f9d8bd3ded6a16",
-            "kirocrew-worker.json": "dcdcbe197349887856a752f1ba8c92c0fe5c99cbc7b6ba3c592faf44f3dad5a7",
-            "kirocrew.json": "7632bfd1cc68721772a6e67ccf9b42a5a45d7a8bbdc40ca96de739da68280641",
+            "kirocrew-mate-conductor.json": "2bbb782c87ea346090556bbf5fed3abda1c1be23148f0140ea970b180295e969",
+            "kirocrew-mate-worker.json": "6200ba62e718a64a700762799315822bf7bf2c8d2f47340b76d8080d86fa34d8",
+            "kirocrew-pipeline-conductor.json": "7ff830c43ac7bb3614ae8199abc869f5276ec797a5b10570441a2238ee3098e1",
+            "kirocrew-research.json": "94d717179e489a77db57bc390f03845583163e511ac3d29609f6ff0c2b86e855",
+            "kirocrew-security-conductor.json": "de5189446dd757b4ec5e911ac22e9259f58125d842840c0d0f4c883723ebdba0",
+            "kirocrew-team-lead.json": "ef3a3ed9f5971ea0cd03fd849310db61adcefbcf4cece3662dafe83c922c0d9f",
+            "kirocrew-worker.json": "bec63d8c85c254ef2474b738ca200f459917bc206f8d7310bbf5f611db87a6d8",
+            "kirocrew.json": "73ed62e33346c2323979203ccfd94ad0321c391f46ee7b9010f51b0411565bd2",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         },
         "state": "d704db8fc2311b53ecec035ace4d3145224e00ab26bbedeb0a2e6977a7c16aac",
         "unrefreshed": [],
     },
     "user_hooks": {
-        "events": "77c888bf115c62f26548733291ed78336f6421baf700190ea8e44a8c1a3c6d41",
+        "events": "dd596928fdfe390df5f57e6684781d04f9f33a40e2b5bf168b714128c65906b4",
         "files": {
-            "kirocrew-conductor.json": "8a371ef9f8e9ca2a9139e001a8115fc36c33df1231d20a7f9a08fbd4c4b48e73",
-            "kirocrew-dashboard-author.json": "ed8fa5a35960b358808bd8ba677678ea358a115703c11819f3a37c50aafd2bb2",
-            "kirocrew-dashboard-manager.json": "5b54ed295115a122b696bdd05f8741ba3f869d0321d2f36b9e935371bddbc5d1",
-            "kirocrew-guest.json": "3ac87f33f4968a07c6f3dc45b29922d7002d38e93caabefa5005a7a1794fce38",
-            "kirocrew-heartbeat.json": "76c356cf714706d30d0e60062580ae82149ef00a4c9019368df57b1ba3e6506b",
-            "kirocrew-knowledge.json": "efcde26b5961417a7c9ed665ee20038461b5283b74099423cb8ee474400335f5",
-            "kirocrew-ledger-conductor.json": "3b3bc8e613c7f01654536d670a20f5612523afea675856d0a5ff22c81373c13a",
+            "kirocrew-conductor.json": "325352e82e5a344cc147a33d7666ff3295f2ca590842aa9f6af357c01016107d",
+            "kirocrew-dashboard-author.json": "89c1aad0eecd6a09624e12f912b5a05396b282e10465f2cd6dcd5bc593ad333e",
+            "kirocrew-dashboard-manager.json": "1839dfce0f7fbae4d5fc08a12f73bfba2ac365b56c86c692326473557217e38a",
+            "kirocrew-guest.json": "f80d828a806d2b1db0ad3d6834b39b3bc4dc44597d513235b7e14e689a2cff92",
+            "kirocrew-heartbeat.json": "fc8d646d52fcea34947739d561dfb0a4918d7373463cb34209deccde3f64b1fb",
+            "kirocrew-knowledge.json": "233c8529fd60b101f8a381a943147701921932103147c4b8472579c92037a825",
+            "kirocrew-ledger-conductor.json": "c4884f6dff8ff7ffa4310a429d70fa686aa8cba588d7f456ff62a542159e2325",
             "kirocrew-lite.json": "c24c577f0102ce20ccdd15f28e045888356e3a36db3e5646d86f02f62ca38612",
-            "kirocrew-mate-conductor.json": "a0cebaa2e4f06bd97e2006a07e74e8487b8c1fc2958317833ddefc97ef17716e",
-            "kirocrew-mate-worker.json": "53ce544ab2be35ca21f4f3c89ce0b14f1474466226e6a1c70d61b04a5dd5f8d9",
-            "kirocrew-pipeline-conductor.json": "7311b58489c28abc327c99329524ea1b0b340c416664005122472b26141d4020",
-            "kirocrew-research.json": "7db3afde79a24d50e572046bc40531b845cfa17972dc2e0c408dc3be648f769a",
-            "kirocrew-security-conductor.json": "6ca9e0531f16c3ba9552d40356e85cde3306d47dfb5ca5702de6b54f42b858d5",
-            "kirocrew-team-lead.json": "7897fc7e02dc9469b2af896180b9e60c48be95bd1f5bd23cff177a3eb2e4d49f",
-            "kirocrew-worker.json": "84aea3eefcc860b010913f190140f7d0879a3207e2c56b26bf72970e9a7e0a78",
-            "kirocrew.json": "1a97ecab3ec5f142700b7c3a10d41343daa59d9f98d555da515203a208ac5dd3",
+            "kirocrew-mate-conductor.json": "c4a9da44bac7d0fd2deaf8c43068ed3e2bc063ac7c6f1c136280523e991ca6c9",
+            "kirocrew-mate-worker.json": "153d0bc26ceec7e47de42ecb5970007673307b25912152421f32c5059da3d934",
+            "kirocrew-pipeline-conductor.json": "39a6406bd9dc54ed1f9763316d1c0ac42e075e07bcae22372ba5a8efef2f54d4",
+            "kirocrew-research.json": "7fac6930c96c20ddf6b037456e6e5f7d0177c601f04348abcddfbc63187ce0fa",
+            "kirocrew-security-conductor.json": "99f01f3536ce1cbae11b8d4072607f6c3514df0ed1ba789f85b78639034a14a8",
+            "kirocrew-team-lead.json": "521413bce6028868f0afc82b5b19aac26b4c4d67e55122bcee496651f7795be7",
+            "kirocrew-worker.json": "4007af2c034d0cd03b75b0bb82aa09db023db252f5dd46bbca9f29e947e26275",
+            "kirocrew.json": "3763dfb562eee8be2deb8a9f55f97012f0d2dea84e8ad09f4875dc5d21d2fd01",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         },
         "state": "d704db8fc2311b53ecec035ace4d3145224e00ab26bbedeb0a2e6977a7c16aac",
@@ -625,7 +737,7 @@ def test_every_written_spec_matches_the_pre_split_bytes(
     for name, digest in expected["files"].items():
         assert (
             digests["files"][name] == digest
-        ), f"{scenario}: {name} no longer matches the pre-split bytes:\n{got.files[name]}\n{regen}"
+        ), f"{scenario}: {name} no longer matches the pre-split bytes:\n{_mask_prompt(got.files[name])}\n{regen}"
     assert digests["events"] == expected["events"], (
         f"{scenario}: the audit record sequence changed:\n"
         + json.dumps(got.events, indent=1, sort_keys=True)
@@ -635,3 +747,68 @@ def test_every_written_spec_matches_the_pre_split_bytes(
         digests["state"] == expected["state"]
     ), f"{scenario}: the agent-state sidecar changed:\n{got.state}\n{regen}"
     assert digests["unrefreshed"] == expected["unrefreshed"], "the fork refresh verdict changed"
+
+
+#: Contract: the sentences that say what each built-in agent is for, and the specs that carry
+#: each one. Matched with whitespace collapsed, so rewrapping a line passes; rewording one of
+#: these sentences changes a role and updates this table in the same change.
+_CHARTERS: dict[str, frozenset[str]] = {
+    "You are `kirocrew-conductor`. You own a long-horizon goal": frozenset(
+        {"kirocrew-conductor.json", "kirocrew-ledger-conductor.json"}
+    ),
+    "You are `kirocrew-dashboard-author`. You author ONE dashboard template": frozenset(
+        {"kirocrew-dashboard-author.json"}
+    ),
+    "You change ONE Bot's Dashboard page, and you change nothing else.": frozenset(
+        {"kirocrew-dashboard-manager.json"}
+    ),
+    "You are answering a guest": frozenset({"kirocrew-guest.json"}),
+    "You are `kirocrew-heartbeat`, an unattended polling worker": frozenset(
+        {"kirocrew-heartbeat.json"}
+    ),
+    "You are a knowledge extraction specialist": frozenset({"kirocrew-knowledge.json"}),
+    "You ALWAYS output valid JSON.": frozenset({"kirocrew-knowledge.json"}),
+    "Treat that block as your system prompt": frozenset(
+        {"kirocrew.json", "kirocrew-mate-conductor.json", "kirocrew-mate-worker.json"}
+    ),
+    "You are the worker a Bot hands its work to": frozenset({"kirocrew-mate-worker.json"}),
+    "Start by calling `work_brief`, whatever the first message says.": frozenset(
+        {"kirocrew-worker.json", "kirocrew-mate-worker.json"}
+    ),
+    "You are `kirocrew-worker`. A conductor dispatched you for exactly ONE work item": frozenset(
+        {"kirocrew-worker.json"}
+    ),
+    "You are `kirocrew-pipeline-conductor`. You run ONE pipeline on ONE repository": frozenset(
+        {"kirocrew-pipeline-conductor.json"}
+    ),
+    "You are `kirocrew-research`, an autonomous research worker.": frozenset(
+        {"kirocrew-research.json"}
+    ),
+    "You are `kirocrew-security-conductor`. You run ONE security audit on ONE target": frozenset(
+        {"kirocrew-security-conductor.json"}
+    ),
+    "You are `kirocrew-team-lead`. A person hands you a goal and you own it end to end.": frozenset(
+        {"kirocrew-team-lead.json"}
+    ),
+}
+
+
+def test_each_spec_prompt_carries_its_own_charter_and_no_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    got = materialize(tmp_path, monkeypatch, "fresh")
+    prompts: dict[str, str] = {}
+    for name, text in got.files.items():
+        try:
+            spec = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(spec, dict) and isinstance(spec.get("prompt"), str):
+            prompts[name] = " ".join(spec["prompt"].split())
+    for sentence, carriers in _CHARTERS.items():
+        assert carriers <= prompts.keys(), f"no spec named {sorted(carriers - prompts.keys())}"
+        for name, prompt in sorted(prompts.items()):
+            if name in carriers:
+                assert sentence in prompt, f"{name} lost its charter sentence {sentence!r}"
+            else:
+                assert sentence not in prompt, f"{name} carries another role's {sentence!r}"

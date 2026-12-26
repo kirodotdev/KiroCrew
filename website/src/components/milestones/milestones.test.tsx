@@ -6,11 +6,11 @@
  * entry; direct send only for `widgets` and `parallel-chats`; each notice shows
  * once; no streak-loss or game wording.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent, act, waitFor, cleanup, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { MemoryRouter, useLocation, useNavigate, type NavigateFunction } from 'react-router-dom'
 import { useState, type ReactNode } from 'react'
 import type { MilestoneFeatureItem, Milestones } from '../../api/client/featureDiscovery'
 
@@ -58,9 +58,10 @@ vi.mock('../../hooks/useTheme', async (importOriginal) => ({
 
 import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
+import { refreshOnce, RENEWAL_WAIT_MS, __resetRefreshOnceForTests } from '../../api/refreshOnce'
 import { store } from '../../store'
 import { setActiveSlot, setPendingInput } from '../../store/chatSlice'
-import { PREVIEW_CREW_MODE, PREVIEW_EXPLORE, setPreviewFlag } from '../../utils/previewFlags'
+import { PREVIEW_EXPLORE, setPreviewFlag } from '../../utils/previewFlags'
 import enManual from '../../i18n/locales/en.manual.json'
 import WelcomeView from '../WelcomeView'
 import { NavigationLeaveGuardProvider, usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../NavigationLeaveGuard'
@@ -72,6 +73,7 @@ import { __resetMilestonesRouteMissing, __resetPendingArrival, ARRIVAL_WAIT_MS, 
 import { __resetExploreVideoPick, pickExploreVideo } from './ExploreIntroVideo'
 import type { FeatureVideo } from '../../api/client/featureDiscovery'
 import { BANNER_AUTO_HIDE_MS } from '../../hooks/notificationBanner'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 
@@ -187,7 +189,6 @@ beforeEach(() => {
   })
 })
 afterEach(() => {
-  setPreviewFlag(PREVIEW_CREW_MODE, false)
   setPreviewFlag(PREVIEW_EXPLORE, false)
   act(() => closeMilestonesPanel())
   cleanup()
@@ -196,7 +197,6 @@ afterEach(() => {
 
 describe('tryToday', () => {
   it('takes three untried features, the same all day, rotating with the local date', () => {
-    setPreviewFlag(PREVIEW_CREW_MODE, true)
     const data = payload({}, ALL_OPEN())
     const day = (d: number) => tryToday(data, new Date(2026, 9, d, 9)).map(i => i.id)
     expect(day(30)).toHaveLength(3)
@@ -211,7 +211,6 @@ describe('tryToday', () => {
   })
 
   it('keeps the rest of the day\'s picks when one of them is finished', () => {
-    setPreviewFlag(PREVIEW_CREW_MODE, true)
     const items = ALL_OPEN()
     items[0].state = 'done'
     items[1].state = 'done'
@@ -235,7 +234,7 @@ describe('tryToday', () => {
     expect(gettingStarted(payload({}, items))).toEqual([])
   })
 
-  it('drops done, skipped and unavailable rows, and the Crew Mode row while its preview is off', () => {
+  it('drops done, skipped and unavailable rows', () => {
     const items = ALL_OPEN()
     items[0].state = 'done'
     items[1].state = 'skipped'
@@ -247,7 +246,6 @@ describe('tryToday', () => {
   })
 
   it('never picks pr-watch or crew-mode, even when they are the only rows left', () => {
-    setPreviewFlag(PREVIEW_CREW_MODE, true)
     const items = ALL_OPEN().map(i => (['pr-watch', 'crew-mode'].includes(i.id) ? i : { ...i, state: 'done' as const }))
     for (let d = 1; d <= 7; d++) expect(tryToday(payload({}, items), new Date(2026, 10, d))).toEqual([])
   })
@@ -322,6 +320,15 @@ describe('top bar', () => {
     expect(within(pill).getAllByRole('button')).toHaveLength(1)
     // The streak words fold with the feedback labels on a narrow top bar; the ring stays.
     expect(within(pill).getByTestId('milestones-streak').className).toContain('tb-drop-feedback-label')
+  })
+
+  it('shows its name as an in-page hint, since the desktop drag band never paints a title', async () => {
+    vi.spyOn(api, 'milestones').mockResolvedValue(payload())
+    renderWith(<MilestonesPill />)
+    const button = await screen.findByTestId('milestones-indicator')
+    expect(button.getAttribute('title')).toBeNull()
+    act(() => { button.focus() })
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Explore: 1 of 7 features tried, 4-day streak')
   })
 })
 
@@ -744,7 +751,6 @@ describe('Explore panel', () => {
   })
 
   it('lists the longer features once the quick ones are done, instead of saying all tried', async () => {
-    setPreviewFlag(PREVIEW_CREW_MODE, true)
     const items = ALL_OPEN().map(i => (['pr-watch', 'crew-mode'].includes(i.id) ? i : { ...i, state: 'done' as const }))
     vi.spyOn(api, 'milestones').mockResolvedValue(payload({}, items))
     renderWith(<MilestonesSheet />)
@@ -1072,12 +1078,58 @@ describe('a failed read', () => {
   })
 })
 
-describe('Crew Mode preview', () => {
-  it('leaves the Crew Mode row out of the ring while the preview is off', async () => {
+describe('a first read refused because the sign-in ran out', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    __resetRefreshOnceForTests()
+  })
+
+  it('reads once more after the renewal that refusal started has answered, and the dot shows', async () => {
+    let renewed: (status: number) => void = () => {}
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { renewed = status => resolve(new Response('{}', { status })) })))
+    const read = vi.spyOn(api, 'milestones')
+      // What `checkSessionExpired` does on that 403: start the renewal, hand the refusal back.
+      .mockImplementationOnce(() => { void refreshOnce(); return Promise.reject(new ApiError(403, 'Token required', '', true)) })
+      .mockResolvedValue(payload())
+    renderWith(<MilestonesIndicator />)
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    await act(async () => {})
+    // Held: a second read sent now would carry the same lapsed sign-in.
+    expect(read).toHaveBeenCalledTimes(1)
+
+    await act(async () => { renewed(200) })
+    expect(await screen.findByTestId('milestones-ring-dot')).toBeTruthy()
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads once more when the renewal it stopped waiting on answers after the wait, and the dot shows', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    let renewed: (status: number) => void = () => {}
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { renewed = status => resolve(new Response('{}', { status })) })))
+    const read = vi.spyOn(api, 'milestones')
+      .mockImplementationOnce(() => { void refreshOnce(); return Promise.reject(new ApiError(403, 'Token required', '', true)) })
+      .mockResolvedValue(payload())
+    renderWith(<MilestonesIndicator />)
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    await act(async () => { await vi.advanceTimersByTimeAsync(RENEWAL_WAIT_MS) })
+    // The read has stopped waiting and failed; it has no retry of its own.
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('milestones-ring-dot')).toBeNull()
+
+    await act(async () => { renewed(200) })
+    expect(await screen.findByTestId('milestones-ring-dot')).toBeTruthy()
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('conductor mode row', () => {
+  it('counts the conductor mode row in the ring with no preview turned on', async () => {
     vi.spyOn(api, 'milestones').mockResolvedValue(payload({ features: { done: 1, total: 7 } }, ALL_OPEN()))
     renderWith(<MilestonesIndicator />)
     await screen.findByTestId('milestones-indicator')
-    expect(screen.getByTestId('milestones-ring').getAttribute('data-ratio')).toBe((1 / 6).toFixed(3))
+    expect(screen.getByTestId('milestones-ring').getAttribute('data-ratio')).toBe((1 / 7).toFixed(3))
   })
 })
 
@@ -1207,5 +1259,91 @@ describe('copy', () => {
     // owner's own word for the wall, so it is allowed; trophies and the rest are not.
     const values = text.replace(/"[a-z_]+":/g, '')
     expect(values).not.toMatch(/\b(milestones?|achievements?|quests?|unlock(ed)?|levels?|trophy|trophies|rewards?|XP)\b/i)
+  })
+})
+
+describe('Escape stack (#25202)', () => {
+  /** A layer open before the sheet, as the sidebar flyout is. The sheet ranks
+   *  with the flyouts; a list menu closes on the click that opens the sheet. */
+  function Below({ log, priority }: { log: string[]; priority: number }) {
+    useEscapeLayer(true, () => { log.push('below'); return 'take' }, priority)
+    return null
+  }
+
+  it.each([
+    { name: 'flyout', priority: ESCAPE_PRIORITY.flyout },
+  ])('one Escape closes only the sheet, and the next reaches the $name below', async ({ priority }) => {
+    vi.spyOn(api, 'milestones').mockResolvedValue(payload())
+    const log: string[] = []
+    renderWith(<><Below log={log} priority={priority} /><MilestonesSheet /></>)
+    act(() => openMilestonesPanel())
+    await screen.findByTestId('milestones-sheet')
+
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    await waitFor(() => expect(screen.queryByTestId('milestones-sheet')).toBeNull())
+    expect(log).toEqual([])
+
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    expect(log).toEqual(['below'])
+  })
+
+  it('a flyout that opens after the sheet closes first', async () => {
+    vi.spyOn(api, 'milestones').mockResolvedValue(payload())
+    const log: string[] = []
+    function LateFlyout() {
+      const [on, setOn] = useState(false)
+      useEscapeLayer(on, () => { log.push('flyout'); setOn(false); return 'take' }, ESCAPE_PRIORITY.flyout)
+      return <button type="button" onClick={() => setOn(true)}>hover flyout</button>
+    }
+    renderWith(<><MilestonesSheet /><LateFlyout /></>)
+    act(() => openMilestonesPanel())
+    await screen.findByTestId('milestones-sheet')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'hover flyout' })) })
+
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    expect(log).toEqual(['flyout'])
+    expect(screen.getByTestId('milestones-sheet')).toBeInTheDocument()
+
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    await waitFor(() => expect(screen.queryByTestId('milestones-sheet')).toBeNull())
+  })
+
+  it('leaves a press from inside another dialog in front, such as the command bar, to that dialog', async () => {
+    vi.spyOn(api, 'milestones').mockResolvedValue(payload())
+    const log: string[] = []
+    renderWith(
+      <>
+        <MilestonesSheet />
+        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- test harness listener only */}
+        <div role="dialog" aria-label="foreign" onKeyDown={e => { if (e.key === 'Escape') log.push('foreign') }}>
+          <input aria-label="foreign field" />
+        </div>
+      </>,
+    )
+    act(() => openMilestonesPanel())
+    await screen.findByTestId('milestones-sheet')
+    await act(async () => { fireEvent.keyDown(screen.getByRole('textbox', { name: 'foreign field' }), { key: 'Escape' }) })
+    expect(log).toEqual(['foreign'])
+    expect(screen.getByTestId('milestones-sheet')).toBeInTheDocument()
+  })
+})
+
+
+describe('Explore sheet and route changes', () => {
+  let navigate!: NavigateFunction
+  function Navigator() {
+    navigate = useNavigate()
+    return null
+  }
+
+  it('stays open when the page replaces its own address, and closes when the user leaves', async () => {
+    vi.spyOn(api, 'milestones').mockResolvedValue(payload())
+    renderWith(<><MilestonesSheet /><Navigator /></>)
+    act(() => openMilestonesPanel())
+    await screen.findByTestId('milestones-sheet')
+    act(() => { navigate('/chat/my-chat?sid=k1', { replace: true }) })
+    expect(screen.getByTestId('milestones-sheet')).toBeInTheDocument()
+    act(() => { navigate('/schedule') })
+    await waitFor(() => expect(screen.queryByTestId('milestones-sheet')).toBeNull())
   })
 })

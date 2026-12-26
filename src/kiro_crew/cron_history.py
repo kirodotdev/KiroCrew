@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import uuid
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,7 @@ from kiro_crew.config import live
 from kiro_crew.config.paths import config_dir
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.owner_only_files import owner_only_opener
+from kiro_crew.url_token_end import url_runs
 
 logger = logging.getLogger(__name__)
 
@@ -57,8 +59,9 @@ def _sandbox_confined() -> bool:
     """True when this process shows evidence of agent-shell confinement.
 
     ``cli.main`` pops ``KIROCREW_SANDBOX_ACTIVE`` before any subcommand runs, so
-    the launch mark it noted first is asked as well as the live probe. Used
-    only to pick a log level, never to grant anything.
+    the launch mark it noted first is asked as well as the live probe. It picks
+    a log level here, and ``kirocrew cron history`` reads an empty result as the
+    mask rather than as no runs when it is True. It never grants anything.
     """
     from kiro_crew import sandbox_launch_mark
     from kiro_crew.sandbox_unavailable import agent_confinement_evidence
@@ -71,8 +74,9 @@ def _sandbox_confined() -> bool:
         return False
 
 
-#: A URL run, stopped only at whitespace and at the characters that cannot
-#: appear in one. Which trailing characters actually belong to the address is
+#: A URL run, stopped at whitespace and at the characters that cannot appear in
+#: one; ``_url_runs`` also ends it at a fullwidth mark, and every reader goes
+#: through ``_url_runs``. Which trailing characters belong to the address is
 #: decided by ``_trim_url``, because a bracket can be either. The scheme is
 #: case-insensitive per RFC 3986, so ``HTTPS://…`` is still a link, not prose.
 _URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
@@ -167,6 +171,22 @@ def truncate_summary(text: str, cap: int) -> str:
     return "\n".join(parts)
 
 
+def keep_ends(text: str, cap: int) -> str:
+    """Cut ``text`` to one line of at most ``cap`` characters by removing its middle.
+
+    For a one-line record whose end matters as much as its start, such as a
+    refusal that names its rule after a long command. Newlines become spaces.
+    """
+    flat = text.replace("\n", " ")
+    if len(flat) <= cap:
+        return flat
+    room = cap - len(_CUT_MARKER) - 2
+    if room <= 0:
+        return flat[: max(cap, 0)]
+    tail = room // 2
+    return f"{flat[: room - tail]} {_CUT_MARKER} {flat[len(flat) - tail :]}"
+
+
 def _fit_links(candidates: list[str], budget: int) -> tuple[list[str], int]:
     """As many whole URLs as ``budget`` holds, in the order given, plus the spend.
 
@@ -191,12 +211,21 @@ def _url_spans(text: str) -> list[tuple[int, int, str]]:
     span tells them apart.
     """
     spans: list[tuple[int, int, str]] = []
-    for match in _URL_RE.finditer(text):
+    for start, end in _url_runs(text):
         # Never empty: the pattern needs a scheme plus one character, and
         # _trim_url stops at the scheme, so the shortest survivor is "http://a".
-        url = _trim_url(match.group(0))
-        spans.append((match.start(), match.start() + len(url), url))
+        url = _trim_url(text[start:end])
+        spans.append((start, start + len(url), url))
     return spans
+
+
+def _url_runs(text: str) -> Iterator[tuple[int, int]]:
+    """``(start, end)`` of every URL run in ``text``, front to back, untrimmed.
+
+    A run also ends at a fullwidth mark (:func:`url_runs`): CJK prose puts one
+    such as 。 or （ straight after a link, with no space between.
+    """
+    return url_runs(_URL_RE, text)
 
 
 def _unique_urls(text: str) -> list[str]:
@@ -265,9 +294,9 @@ def _outcome_tail(text: str, limit: int) -> str:
     if len(line) <= limit:
         return line
     start = len(line) - limit
-    for match in _URL_RE.finditer(line):
-        if match.start() < start < match.end():
-            start = match.end()
+    for run_start, run_end in _url_runs(line):
+        if run_start < start < run_end:
+            start = run_end
             break
     return line[start:]
 
@@ -280,11 +309,11 @@ def _head_before(text: str, limit: int) -> str:
     a scan of the slice would report no URL and leave a bare ``a http`` behind.
     """
     end = limit
-    for match in _URL_RE.finditer(text):
-        if match.start() >= end:
+    for run_start, run_end in _url_runs(text):
+        if run_start >= end:
             break
-        if match.start() < end < match.end():
-            end = match.start()
+        if run_start < end < run_end:
+            end = run_start
             break
     return text[:end]
 
@@ -337,13 +366,13 @@ def _raw_lines(path: Path) -> list[bytes]:
 
 
 # The text fields the dashboard redacts with string scanners before serving a run.
-_SERVED_TEXT_FIELDS = ("summary", "error", "trace")
+_SERVED_TEXT_FIELDS = ("job_name", "summary", "error", "trace")
 
 
 def _served_row(line: bytes) -> dict[str, Any] | None:
     """*line* as a run the history routes can serve, or ``None`` to skip it.
 
-    Read paths only. A row whose ``summary``, ``error`` or ``trace`` is present
+    Read paths only. A row whose ``job_name``, ``summary``, ``error`` or ``trace`` is present
     but not a string (a hand edit, a foreign writer) is skipped like a line
     that is not JSON: the routes redact those fields with string scanners, so
     one such row turned the whole history page into a 500. The rewrite paths
@@ -360,20 +389,84 @@ def _served_row(line: bytes) -> dict[str, Any] | None:
     return row
 
 
+def _served_rows(path: Path) -> list[dict[str, Any]]:
+    """The servable rows of *path*, oldest first; none when it is missing."""
+    try:
+        lines = _raw_lines(path)
+    except FileNotFoundError:
+        return []
+    return [row for line in lines if (row := _served_row(line)) is not None]
+
+
+def _first_served_row_with_run_id(lines: list[bytes], run_id: str) -> dict[str, Any] | None:
+    """The first servable row of *lines* whose ``run_id`` is *run_id*, or ``None``.
+
+    Only the lines that can hold the id are decoded, so opening one run does not
+    decode every other run's trace. JSON spells a printable ASCII character other
+    than ``"``, ``\\`` and ``/`` as itself or as a ``\\u00XX`` escape, so for such
+    an id a line holding neither its text nor an escape of one of its characters
+    is not that run. From the first line holding such an escape (a hand edit),
+    and for an id with any other character from the start, every line is decoded
+    in order, so the row returned is always the first match a full scan finds.
+    """
+    if run_id.isascii() and run_id.isprintable() and not set(run_id) & set('"\\/'):
+        needle = run_id.encode("ascii")
+        hex_codes = b"|".join(b"%02x" % ord(char) for char in sorted(set(run_id)))
+        escape = re.compile(rb"\\u00(?:" + hex_codes + rb")", re.IGNORECASE)
+        for index, line in enumerate(lines):
+            if needle in line:
+                row = _served_row(line)
+                if row is not None and row.get("run_id") == run_id:
+                    return row
+            elif escape.search(line):
+                lines = lines[index:]
+                break
+        else:
+            return None
+    for line in lines:
+        row = _served_row(line)
+        if row is not None and row.get("run_id") == run_id:
+            return row
+    return None
+
+
+def _finished_at(row: dict[str, Any]) -> float:
+    """*row*'s sort time; one that is not a number sorts as the oldest."""
+    value = row.get("finished_at")
+    return value if isinstance(value, (int, float)) else float("-inf")
+
+
+def history_job_name(row: dict[str, Any], names: Mapping[str, str]) -> str:
+    """The name History shows for *row*'s job.
+
+    The live job's name from *names* (job id to name), else the name the run
+    stored, so a job that removed itself is still named; a row from before the
+    field falls back to its id. ``_served_row`` already skipped a row whose
+    stored name is not a string.
+    """
+    job_id = row.get("job_id") or ""
+    return names.get(job_id) or row.get("job_name") or job_id
+
+
 @dataclass
 class CronRunRecord:
     """Single cron execution record."""
 
     run_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     job_id: str = ""
+    # The job's name when it ran: a job that removed itself keeps its runs, and
+    # History names them by it (``history_job_name``).
+    job_name: str = ""
     trigger: str = "scheduled"  # "scheduled" | "manual"
     started_at: float = 0.0
     finished_at: float = 0.0
     duration_ms: int = 0
-    status: str = "success"  # "success" | "failure" | "timeout" | "cancelled"
+    status: str = "success"  # "success" | "failure" | "timeout" | "cancelled" | "held"
     summary: str = ""
     trace: str = ""
     error: str = ""
+    # The run's CronJob.last_error_kind, including "host_sign_in_held".
+    last_error_kind: str = ""
     idle: bool = False  # a script's Skip(): it ran and found nothing to do
 
     def to_dict(self, include_trace: bool = True) -> dict[str, Any]:
@@ -412,6 +505,8 @@ class CronHistoryStore:
         # racing the prepare degrades rather than touching an unprepared store.
         self._prepared = False
         self._enabled = False
+        #: The last ``OSError`` ``_degrade`` handled; only ``kirocrew cron history`` reads it.
+        self.last_error: OSError | None = None
         if not _defer_prepare:
             self.prepare()
         # The caps above are copies of cron_history.*, so a config write reaches
@@ -550,6 +645,7 @@ class CronHistoryStore:
         (full disk, fd exhaustion, transient I/O) costs ONE record and the store
         stays enabled, because those clear on their own.
         """
+        self.last_error = exc
         if exc.errno in _DENIAL_ERRNOS:
             if self._enabled:
                 self._enabled = False
@@ -599,22 +695,51 @@ class CronHistoryStore:
         platform_compat.release_lock(fd)
         os.close(fd)
 
-    async def append(self, record: CronRunRecord) -> None:
-        """Write record to job file and index."""
+    def _fit(self, record: CronRunRecord) -> None:
         # The ONE truncation site for a summary: callers hand the text over
         # uncut, so the configured cap and the keep-the-links rule apply here.
         # A command cron's failure summary comes from ``job.last_error``, which
         # slack/gateway_runtime/cron_exec.py already caps at 200 for crons.json.
         record.summary = truncate_summary(record.summary, self._summary_cap)
-        if len(record.trace) > self._trace_cap:
-            record.trace = record.trace[:self._trace_cap] + "\n...[truncated]"
+        # The trace cap is in bytes, so the trace is measured and cut as UTF-8: a
+        # character count keeps three times the cap of Chinese, Japanese or Korean.
+        encoded = record.trace.encode("utf-8", "surrogatepass")
+        if len(encoded) > self._trace_cap:
+            head = encoded[: self._trace_cap]
+            # Whole characters only: while the first byte left out continues a
+            # character (0b10xxxxxx), that character is left out whole.
+            cut = len(head)
+            while cut and (encoded[cut] & 0xC0) == 0x80:
+                cut -= 1
+            record.trace = head[:cut].decode("utf-8", "surrogatepass") + "\n...[truncated]"
 
+    async def append(self, record: CronRunRecord) -> bool:
+        """Write record to job file and index. True once the row is written."""
+        self._fit(record)
         if not self._enabled:
-            return
+            return False
         try:
             await asyncio.to_thread(self._append_sync, record)
         except OSError as exc:
             self._degrade("append", exc)
+            return False
+        return True
+
+    def append_sync(self, record: CronRunRecord) -> bool:
+        """Synchronous :meth:`append`, for a worker-thread caller. True once the row is written.
+
+        Blocking filesystem I/O under the history lock, so it never runs on an
+        event loop; there, await :meth:`append`.
+        """
+        self._fit(record)
+        if not self._enabled:
+            return False
+        try:
+            self._append_sync(record)
+        except OSError as exc:
+            self._degrade("append", exc)
+            return False
+        return True
 
     def _append_sync(self, record: CronRunRecord) -> None:
         fd = self._lock()
@@ -673,13 +798,13 @@ class CronHistoryStore:
         return results, total
 
     async def get_all_history(
-        self, offset: int = 0, limit: int = 20, job_id: str | None = None
+        self, offset: int = 0, limit: int = 20, job_ids: Collection[str] | None = None
     ) -> tuple[list[dict[str, Any]], int]:
-        """Return records from global index, newest first, optionally filtered."""
+        """Return records newest first: the global index, or only *job_ids*' runs."""
         if not self._enabled:
             return [], 0
         try:
-            return await asyncio.to_thread(self._get_all_history_sync, offset, limit, job_id)
+            return await asyncio.to_thread(self._get_all_history_sync, offset, limit, job_ids)
         except OSError as exc:
             self._degrade("get_all_history", exc)
             return [], 0
@@ -687,17 +812,40 @@ class CronHistoryStore:
     # Reads are lock-free (eventually-consistent): a concurrent append may
     # produce a partial final line, silently skipped by the JSONDecodeError handler.
     def _get_all_history_sync(
-        self, offset: int, limit: int, job_id: str | None
+        self, offset: int, limit: int, job_ids: Collection[str] | None
     ) -> tuple[list[dict[str, Any]], int]:
-        if not self._index_path.exists():
-            return [], 0
-        try:
-            lines = _raw_lines(self._index_path)
-        except FileNotFoundError:
-            return [], 0
-        records = [row for line in lines if (row := _served_row(line)) is not None]
-        if job_id:
-            records = [row for row in records if row.get("job_id") == job_id]
+        records = _served_rows(self._index_path)
+        if job_ids is not None:
+            # A busy job can push another job's runs out of the capped index,
+            # so each job's own file (its newest runs) is merged back in.
+            wanted = set(job_ids)
+            for job_id in sorted(wanted):
+                try:
+                    job_path = self._job_path(job_id)
+                except ValueError:
+                    continue
+                if job_path.name != self._index_path.name:
+                    records.extend(_served_rows(job_path))
+            # A hand-edited id that is not a str cannot be hashed, so its row is skipped.
+            by_run = {
+                row["run_id"]: row
+                for row in records
+                if isinstance(row.get("run_id"), str)
+                and isinstance(row.get("job_id"), str)
+                and row["job_id"] in wanted
+            }
+            records = sorted(by_run.values(), key=_finished_at)
+            for row in records:
+                row.pop("trace", None)
+        else:
+            # The all-jobs callers look each row's job up by its job_id, so a row
+            # whose id is set to something other than a string (a hand edit) is
+            # left out, as the job-filtered branch above leaves it out.
+            records = [
+                row
+                for row in records
+                if all(isinstance(row.get(key), (str, type(None))) for key in ("job_id", "run_id"))
+            ]
         total = len(records)
         records.reverse()
         return records[offset : offset + limit], total
@@ -720,11 +868,15 @@ class CronHistoryStore:
             lines = _raw_lines(job_path)
         except FileNotFoundError:
             return None
-        for line in lines:
-            row = _served_row(line)
-            if row is not None and row.get("run_id") == run_id:
-                return row
-        return None
+        return _first_served_row_with_run_id(lines, run_id)
+
+    def has_run_sync(self, job_id: str, run_id: str) -> bool:
+        """Whether *job_id*'s own history file holds a row with *run_id*. WORKER-THREAD ONLY.
+
+        Raises the ``OSError`` of a read that failed, so a caller never takes a
+        file it could not read for one without the row.
+        """
+        return self._get_run_detail_sync(job_id, run_id) is not None
 
     async def rotate(self, job_id: str) -> None:
         """Trim job file to last _MAX_RECORDS_PER_JOB records."""

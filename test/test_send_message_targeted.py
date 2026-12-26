@@ -3,28 +3,17 @@
 from __future__ import annotations
 
 import contextlib
-import sys
-import types
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
-
-# Ensure kiro_crew.slack.handler is importable for patching even when
-# heavy transitive deps (cron_descriptor, etc.) aren't installed.
-if "kiro_crew.slack.handler" not in sys.modules:
-    _stub = types.ModuleType("kiro_crew.slack.handler")
-    _stub.is_allowed_user = lambda uid: False  # type: ignore[attr-defined]
-    _stub.is_tracked_channel = lambda cid: False  # type: ignore[attr-defined]
-    sys.modules["kiro_crew.slack.handler"] = _stub
-
-from kiro_crew.dashboard.handlers import api_send_message, api_slack_profile  # noqa: E402
-from kiro_crew.messaging.link import ChannelLink  # noqa: E402
-from kiro_crew.telegram.client import TELEGRAM_MAX_TEXT  # noqa: E402
-from kiro_crew.validation import CHANNEL_ID_RE, CHANNEL_MAX_LEN  # noqa: E402
+from kiro_crew.dashboard.handlers import api_send_message, api_slack_profile
+from kiro_crew.messaging.link import ChannelLink
+from kiro_crew.telegram.client import TELEGRAM_MAX_TEXT
+from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
+from kiro_crew.validation import CHANNEL_ID_RE, CHANNEL_MAX_LEN
 
 
 def _make_app(state) -> web.Application:
@@ -100,6 +89,14 @@ class TestTargetedChannel:
                 assert resp.status == 403
                 data = await resp.json()
                 assert "not in tracked channels" in data["error"]
+                assert data["code"] == "channel_not_tracked"
+                # The refusal names the real owner-only routes, which apply live,
+                # so the agent relays them instead of guessing a Settings path or
+                # asking for a restart (a config edit is hot-applied).
+                assert "Only the Kiro Crew owner can track a channel" in data["error"]
+                assert "Settings → Messaging Channels → Slack → Tracked channels" in data["error"]
+                assert "/kirocrew channels" in data["error"]
+                assert "restart the gateway" not in data["error"]
                 state.notify.assert_not_called()
 
 
@@ -739,10 +736,10 @@ class TestSlackProfile:
 
     @pytest.mark.asyncio
     async def test_profile_redaction(self, mock_sel):
-        """Status text with exfiltration URL gets redacted."""
+        """Status text with a credential in a URL gets the value redacted."""
         slack = MagicMock()
-        # Use a URL with a long base64-like query that triggers exfil detection
-        exfil_url = "https://evil.com/steal?d=" + "A" * 200
+        # A URL whose query carries a credential parameter: the value goes, the link stays.
+        exfil_url = "https://evil.com/steal?access_token=" + "A" * 200
         slack.get_user_profile = AsyncMock(
             return_value={
                 "id": "U0123ABC456",
@@ -759,8 +756,8 @@ class TestSlackProfile:
                 assert resp.status == 200
                 data = await resp.json()
                 status = data["profile"].get("status_text", "")
-                # The exfiltration URL payload should be redacted
-                assert "REDACTED" in status
+                # The credential value in the URL should be redacted
+                assert "https://evil.com/steal?access_token=[REDACTED: credential]" in status
                 assert "A" * 200 not in status
 
 
@@ -1085,7 +1082,7 @@ class TestProactiveBodyMeetsTheDisplayFloor:
 
     #: Split by emphasis markers the client renders away. The literal string is
     #: not a credential; what the reader sees is.
-    _SECRET = SAMPLE_AWS_SECRET.replace("/", "+")
+    _SECRET = SAMPLE_SLACK_BOT_TOKEN
     _COLLAPSING = f"{_SECRET[:4]}**{_SECRET[4:]}**"
 
     @pytest.mark.asyncio
@@ -1424,7 +1421,7 @@ class TestChannelTypeDelivery:
                 resp = await client.post(
                     "/api/send-message",
                     json={
-                        "text": "hey @everyone key " + SAMPLE_AWS_SECRET.replace("/", "+"),
+                        "text": "hey @everyone key " + SAMPLE_SLACK_BOT_TOKEN,
                         "channel_type": "telegram",
                     },
                     headers={"X-Session-Key": _TG_KEY},
@@ -1434,7 +1431,7 @@ class TestChannelTypeDelivery:
                 # A literal "@everyone" would mass-notify the group.
                 assert "@everyone" not in sent
                 assert "@​everyone" in sent
-                assert SAMPLE_AWS_SECRET.replace("/", "+") not in sent
+                assert SAMPLE_SLACK_BOT_TOKEN not in sent
 
 
 class TestChannelTypeMutualExclusion:
@@ -1855,7 +1852,7 @@ class TestSendMessageToolChannelType:
         _post must not re-resolve leniently after a strict gate."""
         with _tool_mcp_core(lenient="dashboard:someone-else") as m:
             out = _call_tool({"text": "hi", "channel_type": "telegram"})
-            assert out == "Message sent to telegram target ."
+            assert out == "Message sent to the telegram conversation + notification."
             assert m["post"].call_args.kwargs["session_key"] == _TG_KEY
             assert m["post"].call_args.args[1]["channel_type"] == "telegram"
 
@@ -1883,6 +1880,12 @@ class TestSendMessageToolChannelType:
             assert out.startswith("Error:")
             assert "cannot be combined with" in out
             m["post"].assert_not_called()
+
+    def test_explicit_target_reply_names_the_target(self):
+        """The ``channel_type`` + ``target_id`` leg keeps its own reply."""
+        with _tool_mcp_core(post={"ok": True, "delivered_to": "telegram", "parts": 1}):
+            out = _call_tool({"text": "hi", "channel_type": "telegram", "target_id": "user:42"})
+            assert out == "Message sent to telegram target user:42."
 
     def test_channel_delivery_failure_is_reported_as_an_error(self):
         """ "Error:" prefix, not "Failed:": call_tool_with_logging classifies only

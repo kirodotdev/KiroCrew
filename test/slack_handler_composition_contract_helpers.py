@@ -119,9 +119,9 @@ class _Slack(MockSlackClient):
         self._maybe_fail("post_ephemeral")
         return await super().post_ephemeral(channel, user_id, text, blocks, thread_ts)
 
-    async def stop_stream(self, channel, ts, final_text=None):
+    async def stop_stream(self, channel, ts, final_text=None, blocks=None):
         self._maybe_fail("stop_stream")
-        return await super().stop_stream(channel, ts, final_text)
+        return await super().stop_stream(channel, ts, final_text, blocks)
 
     async def update_message(self, channel, ts, text):
         self._maybe_fail("update_message")
@@ -183,7 +183,7 @@ class _Provider:
     async def reject_tool(self, request_id):
         self._log.add("provider.reject_tool", request_id=request_id)
 
-    async def steer(self, notice):
+    async def steer(self, notice, *, origin: str = "user"):
         self._log.add("provider.steer", notice=notice)
         return True
 
@@ -262,7 +262,7 @@ class _Sessions:
     def get_session_for_thread(self, thread_ts):
         return self.thread_owner
 
-    async def remove(self, key):
+    async def remove(self, key, *, forget_unused_start=False):
         self._log.add("sessions.remove", key=key)
 
     async def discard_conversation(self, key):
@@ -356,7 +356,11 @@ class _Config:
 
     def __init__(self) -> None:
         self.slack = SimpleNamespace(
-            reactions_enabled=True, show_thinking=True, sessions_limit=10, reactions={}
+            reactions_enabled=True,
+            show_thinking=True,
+            show_timing_footer=True,
+            sessions_limit=10,
+            reactions={},
         )
         self.agent = SimpleNamespace(default_agent="")
         self.raw: dict = {}
@@ -373,6 +377,9 @@ class _Config:
 
     def channel_config(self, channel: str) -> Any:
         return SimpleNamespace(activation="mention", agent="")
+
+    def slack_show_thinking(self, channel: str) -> bool:
+        return self.slack.show_thinking
 
 
 class _StepClock:

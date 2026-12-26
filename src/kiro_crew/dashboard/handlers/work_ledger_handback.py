@@ -35,7 +35,7 @@ class SendHandback:
 
     ``report`` is the identity of the report the conductor is answering. The stamp
     re-reads the item under the board lock and writes only when that identity is
-    unchanged, so a NEW ``blocked`` / ``question`` the worker files while the
+    unchanged, so a NEW report the worker files while the
     message is in flight is never marked answered by the message that preceded it.
     """
 
@@ -67,16 +67,31 @@ def _report_identity(item: Any) -> tuple[Any, ...]:
     )
 
 
-def _awaits_answer(item: Any, worker_key: str) -> bool:
-    """*item* is open, bound to *worker_key*, waiting on its conductor, and not yet answered."""
+def _awaits_answer(item: Any, worker_key: str, *, ask_current: bool = True) -> bool:
+    """*item* is open, bound to *worker_key*, waiting on its conductor, and not yet answered.
+
+    *ask_current* is :func:`kiro_crew.work_vocab.ask_is_current` over the item's
+    events: whether its ``ask`` record still stands (no report after it).
+    """
     return (
         item is not None
         and not item.is_terminal
         and item.worker_session_key == worker_key
-        and item.status in work_ledger.WAITING_STATUSES
+        # A send answers a wait, or a ``done`` it steers for one more fix: the stamp's
+        # ``decision`` event between two ``done`` reports is what makes the second one
+        # news to :func:`kiro_crew.ledger_wake.repeats_status`.
+        and (item.status in work_ledger.WAITING_STATUSES or item.status == "done")
         # A report with a ``reason`` (``approval`` / ``needs_human``) waits on a
         # person, not on the conductor's answer: a message about it hands nothing back.
         and not getattr(item, "reason", None)
+        # A ``done`` waiting on a person (a standing ``ask`` record: no report after
+        # it) or on its evaluation (``pending``, re-run every patrol) has no fix to
+        # steer: a message about it must not clear the ask or replace the conductor's
+        # recorded decision. A report never clears ``ask``, so an older one recorded
+        # before this ``done`` is stale and does not hold the stamp back.
+        and not (
+            item.status == "done" and ((item.ask and ask_current) or item.verdict == "pending")
+        )
         # One answer per report: a follow-up ("any update?") to an item already
         # handed back must not replace the recorded decision or restart the window.
         and work_ledger._decided_after_report(item) is None
@@ -93,7 +108,17 @@ async def _read_waiting_item(conductor_key: str, worker_key: str) -> "tuple[str,
         # Another board's worker: the caller's message is not that item's answer.
         return None
     item = await asyncio.to_thread(work_ledger.read_work_item, bound_conductor, item_id)
-    if not _awaits_answer(item, worker_key):
+    ask_current = True
+    if item is not None and item.status == "done" and item.ask:
+        # The ``ask`` field outlives the report that superseded it; the event order
+        # says whether it still stands, the same rule the board's welcome reads.
+        # Imported here: every top-level name of a family module is served by the
+        # facade, which must not grow a ``work_vocab`` export for this one call.
+        from kiro_crew.work_vocab import ask_is_current
+
+        events = await asyncio.to_thread(work_ledger.read_events, bound_conductor, item_id)
+        ask_current = ask_is_current([event.to_dict() for event in events])
+    if not _awaits_answer(item, worker_key, ask_current=ask_current):
         return None
     return item_id, item
 
@@ -155,7 +180,7 @@ async def stamp_send_handback(
     """The server half of the charter's "answer it, then record it".
 
     When a conductor's ``session_send`` reaches the worker session an OPEN item
-    reported ``blocked`` / ``question`` on, that message IS the decision the
+    reported ``blocked`` / ``question`` / ``done`` on, that message IS the decision the
     charter then tells the conductor to record with ``work_ledger_record
     action=decide`` -- a second call an LLM conductor can forget, and a forgotten
     one left the item pointing at the conductor forever: never handed back, so

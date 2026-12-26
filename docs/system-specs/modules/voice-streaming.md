@@ -7,8 +7,7 @@ and Amazon Polly. `voice_reply.DEFAULT_PROVIDER` selects the
 built-in engine unless configuration selects a valid provider, because it is the
 only one that needs nothing installed on macOS and Windows.
 `chat_voice.api_voice_synthesize()` sends built-in-engine output as one WAV
-chunk and streams Polly sentences as MP3. The local `piper` provider was removed
-([#23154](https://github.com/kirodotdev/KiroCrew/issues/23154)).
+chunk and streams Polly sentences as MP3. There is no local `piper` provider (`speech_providers.REMOVED_PROVIDERS`).
 Every synthesis has a request identity so the browser can reject audio from a
 stopped request.
 
@@ -23,6 +22,19 @@ agent-writable directory cannot be handed LLM text. The answer is `None` on any
 platform whose engine binary is missing; Linux is the common case — a stock
 Ubuntu Desktop ships the espeak-ng library and data but not the CLI — and that is
 reported as unavailable rather than papered over.
+
+Windows answers `None` too when Windows PowerShell runs in Constrained Language
+Mode, the mode an AppLocker or WDAC policy imposes: both SAPI scripts need
+`Add-Type` and `New-Object`, which that mode refuses, so the engine would be
+reported and then fail every call. `powershell_language_mode.full_language()`
+asks PowerShell for `$ExecutionContext.SessionState.LanguageMode` once per process
+(the headless desktop update's overnight check asks the same probe); a printed mode
+other than `FullLanguage` means no engine, so the dashboard's synthesis answers
+`voice_unavailable`. A manual Read aloud that allowed a client fallback is then
+spoken by the webview's own engine when client speech is available; any other
+request shows the failure notice. A probe that cannot run leaves the engine
+reported. The probe is a process start, so it sits behind the same worker-thread
+offload as the stats below.
 
 Resolution is a handful of directory stats, and a stat is not bounded: a fixed
 directory on a stalled network or fuse mount blocks, and one loop serves every
@@ -51,7 +63,9 @@ Two properties are load-bearing:
   provider skips it — each parses text it did not author. That entry point is
   chosen over a bare `wrap_argv` because it returns BOTH layers, the OS-level
   wrap and a credential-scrubbed environment, and the child is spawned with that
-  `env`. The distinction is load-bearing rather than stylistic: on a host with no
+  `env` (on Windows minus `PSModulePath`: the engine there is Windows PowerShell
+  5.1, see `windows_powershell_env` in platform-compat.md). The distinction is
+  load-bearing rather than stylistic: on a host with no
   sandbox backend the wrap is inert, so the env scrub is the only control that
   still applies, and a TTS child has no use for the gateway's credentials on any
   platform. macOS and Linux confine normally (`say` was
@@ -91,7 +105,12 @@ selector (a name for `say` and SAPI, a language code for `espeak-ng`); empty
 means the OS default voice.
 
 `list_system_voices()` enumerates the engine's voices and
-`_parse_system_voices()` normalizes the three listing formats.
+`_parse_system_voices()` normalizes the three listing formats. The SAPI listing
+script sets PowerShell's output encoding to UTF-8 before it writes anything:
+Windows PowerShell 5.1 otherwise writes piped output in the console's OEM code
+page, and a voice name outside ASCII would then not select its voice again. The
+pin switches the code page of the console the child runs in, so the listing gets a
+hidden console of its own (`CREATE_NO_WINDOW`) rather than sharing the gateway's.
 `chat_voice.api_voice_system_voices()` serves them at
 `GET /api/voice/system-voices` as `{available, voices}`, cached for an hour, and
 reports `available: false` for a host with no engine without spawning a probe.
@@ -144,6 +163,7 @@ A composed edition can add TTS providers through the `speech` slot on `PlatformC
 | Voice endpoints | `dashboard.chat_voice.api_voice_config()`, `api_voice_synthesize()`, `api_voice_cancel()`, `api_voice_voices()`, and `api_voice_system_voices()` | Read and persist configuration, synthesize and interrupt dashboard speech, and return the Polly and built-in-engine catalogues. |
 | Provider implementation | `voice_reply.synthesize_speech()`, `streaming_voice_reply()`, and `stitch_mp3s()` | Redacts text, selects a provider, and joins completed Polly chunks. |
 | Streaming playback | `website/src/hooks/websocket/voicePlayback.ts`, `website/src/lib/voicePlayback.ts` | Detects speech boundaries, coalesces pending requests, schedules PCM on one audio clock, and handles interruption. `website/src/hooks/useWebSocket.ts` composes it and routes the `voice_*` frames and the stream and turn boundaries to it. |
+| Duplex provider | `website/src/lib/duplexVoice.ts` | In the desktop agent panel only: gives each sentence to the duplex voice provider first (computer-use.md, "A duplex voice provider") |
 | Playback failures | `website/src/components/VoicePlaybackNotice.tsx` | Displays localized playback or provider failures and retains their machine code in the error report. |
 | Settings | `website/src/pages/settings/VoicePanel.tsx` | Updates auto-speak, provider, and the selected provider's settings; fetches each provider's voice catalogue only while that provider is selected. |
 | Slack reply | `slack.transport_dispatch.handle_message_transport()` (the default `messaging.use_transport` path, through `slack.transport_voice.speak_finished_turn()`) and the native `slack.handler.handle_message()`, both through `_reply_by_voice()` and `_safe_voice_reply()` (`slack/handler_runtime/voice.py`) | Starts a background provider-aware voice reply when thread, global, or voice-input settings allow it. |
@@ -165,12 +185,49 @@ reports blocked playback, the crewmate's replies reveal their action rows, as
 the Sessions chat's do. At `chat_done` with no streaming row, the tail falls
 back only to an assistant row of the turn that ended (`replyOfLastTurn` stops
 at the turn's opener), so a turn that failed before any reply text reads
-nothing aloud instead of an earlier reply. In a crewmate thread that row must
-also be one the chat draws as speech (`isCrewmateSpeech`), so a status row it
-hides, such as a compaction notice, is never read aloud.
+nothing aloud instead of an earlier reply. In a Sessions chat that row must
+also be one the transcript draws (`isHiddenReplyAt`), so an invisible-only or
+policy-block steering-only row cannot displace the visible reply above it; in a
+crewmate thread it must be one the chat draws as speech (`isCrewmateSpeech`),
+so a status row it hides, such as a compaction notice, is never read aloud.
 A crewmate reply's More menu offers the same Read aloud as a Sessions reply
 (`website/src/pages/chat/speakReply.ts`, wired by `ChatPaneTranscript` for a
 crewmate pane only).
+
+A view can have one chat's replies read aloud on its own switch, whatever the
+Auto-speak setting says: `speakRepliesOf(slot)` (`website/src/lib/autoSpeakSlots.ts`)
+registers the chat until the call it returns ends it, counted so a remount keeps it,
+and `autoSpeaks` in `hooks/websocket/voicePlayback.ts` speaks a registered slot's
+streamed sentences, segment tails and turn tail exactly as auto-speak does, the
+after-dictation rule below not applied. A registration made with `clientFallback`
+(`speaksRepliesWithFallback`) has a sentence the gateway cannot synthesize
+(`voice_unavailable`) spoken by the webview's own engine, as a manual Read aloud is;
+such a sentence queues after the client speech before it (`speakOnClient`'s
+`queue`) instead of cutting it off, and a pending request only merges with one of the
+same fallback. A registration made with `bySentence` (`speaksRepliesBySentence`) never
+merges, and `enqueueVoiceSynthesis` cuts what it is handed where each sentence and
+code fence ends (`voiceSentences`: never at a line break, a clause or a `?` inside a
+word, so a table or a link stays whole), so several sentences from one stream flush or one tail still go
+one per request: each sentence is its own request, so what plays (`noteAudible`) is the sentence
+that plays, for a view that compares it with what its microphone hears. The desktop agent panel registers its chat
+while its Speak replies is on (computer-use.md, desktop agent "Config").
+
+With `voice_reply.auto_speak_after_dictation` on (Settings > Voice, "Auto-speak
+only replies to dictated messages", under Auto-speak), auto-speak reads a reply
+aloud only when the turn it ends holds a message this tab sent from dictation:
+the turn's opener or a steer into it. Each composer send that consumed dictated
+provenance (`dictationProvenance.ts`, the record `stt.dictation_note` reads)
+notes its `meta.sendId` in memory (`noteDictatedSend`), and `turnWasDictated()`
+walks the slot's rows back to the opener looking for one among each user row's
+send ids (`rowSendIds`, so a merged queue row counts every send). A steer of any
+role stays inside the turn, and a crewmate send counts like any other send. A
+send still waiting in the queue counts toward the turn it later opens; once its
+row is written behind the running turn (`queuedEntryId`), it also decides the
+rest of that running reply, because the live tab sees no turn end between the
+two. Replies to typed messages, option clicks and app launches, and turns this
+tab did not send (a schedule, a sub-agent result, an auto-nudge, another tab)
+stay silent; after a reload the record is gone, so those replies stay silent
+too. Read aloud, mute and the focused-slot rule are unchanged.
 
 The socket's chat-stream buffer (`website/src/hooks/websocket/streamBuffers.ts`)
 batches `chat_chunk` text and, after it updates the Redux streaming message,
@@ -184,16 +241,28 @@ or resetting the active response.
 `voiceBoundary()` recognizes Chinese sentence punctuation without requiring a
 following space, Latin sentence endings, newlines, and clause boundaries in
 long text. It avoids splitting inside code fences or inline code and does not
-split the decimal point in a number. `flushVoiceTail()` submits every nonempty
+split the decimal point in a number. For a chat registered `bySentence` the live
+flush asks it for sentence ends only (`voiceBoundary(text, consumed, true)`): a
+stop, `!` or `?` before a space the text already holds, a CJK stop, a closed fence,
+or the first line after a table's rows; never a line break, a clause, a stop inside
+a table row or the end of text still arriving, so a link, a table and a sentence
+split across two flushes still go as one request. `flushVoiceTail()` submits every nonempty
 remaining tail at `chat_segment` and `chat_done`, including a short reply. It
 marks the whole message consumed so a later completion event cannot retry it.
 
 `enqueueVoiceSynthesis()` appends each request to `synthChainRef`. The first
 eligible text starts immediately; while a request is synthesizing, subsequent
 completed sentences merge into the next pending request up to a bounded text
-size. This reduces model launches while retaining source order. An interruption
+size, except for a chat registered `bySentence` (above). This reduces model launches while retaining source order. An interruption
 invalidates the chain's epoch, so an old promise cannot start its queued text
 after a newer response starts.
+
+Each `voice_chunk` carries `sentence`, the text that chunk voices with its markup
+taken out: Polly's split sentence, an edition provider's own, and on the default
+`system` engine's single-WAV path the request's `strip_markdown` form (`speakable`),
+never the source text. The client records `sentence` as what plays (falling back to
+the request's text when it is empty), so an echo check compares the microphone's
+words with what was said aloud, a fenced snippet's "code block" included.
 
 For Polly, `api_voice_synthesize()` iterates
 `voice_reply.streaming_voice_reply()`, broadcasts each `voice_chunk`, then
@@ -203,6 +272,18 @@ any chunk count (Windows refuses one over 32,767 characters). When the stitch
 fails (no ffmpeg, a non-zero exit, a timeout), every chunk has still been sent, so
 `voice_complete` is broadcast without `audio` or `audioMime`, a WARNING is
 logged, and the HTTP response is unchanged.
+When a voice child (the stitch's ffmpeg, a built-in engine, the system voice
+probe, the Polly `aws` call for synthesis or the voice list) is cancelled or
+passes its timeout (30 s for the stitch and Polly synthesis, 15 s for the
+voice list), it goes to `platform_compat.kill_and_reap()`: the child is killed
+and waited for, up to `REAP_TIMEOUT_SECS` (10 s), in a shielded task, so a
+repeat cancel cannot cut the wait short. On Windows the kill takes the child's
+whole tree, so the CLI an `aws.cmd` launcher runs ends with it. Only then are
+its temp files removed: Windows refuses to remove
+a file the child still holds, which would leave the stitch's list file, its
+output and the chunks in the temp folder. The cancel is raised afterwards; a
+cancel that lands on the reap after a timeout is raised too, instead of the
+timeout's result.
 The built-in engine broadcasts its completed WAV. Only the explicit Polly
 provider reaches the Polly branch; a future provider cannot silently reach a
 paid AWS service. Both event types echo the synthesis `request_id`, and carry
@@ -282,6 +363,69 @@ finishes. Cancelled work keeps its slot until the request task has unwound.
 `test/test_voice_streaming.py` covers request identity, cancellation before and
 during synthesis, and malformed requests.
 
+## Speaking speed
+
+The playback bar's speed control (`components/VoiceSpeedControl.tsx`) lives in
+the bar's second row, beside Read again (see "Playback bar, Pause and Resume").
+It is a labelled radio group ("Speed") of the presets in
+`lib/voiceSpeed.ts` (80%, 100%, 120%, 150%). Choosing one saves it with
+`PUT /api/voice/config` as the `rate` percentage, the same `voice_reply.rate`
+that Settings → Voice → Speed edits. The presets are a subset of the rates that
+dropdown lists (`VOICE_RATE_OPTIONS`, shared by both), so Settings always shows
+the rate chosen on the bar. Each option shows its rate as a locale-formatted
+percentage, and the checked one is the saved rate; a rate set in Settings that is
+not a preset leaves none checked. Tab reaches the checked option, the arrow keys,
+Home and End move focus between options without saving, and Space or Enter
+chooses, so passing over an option never writes it. The control shares the
+`['voiceConfig']` query with the Settings page, so the two always agree and the
+choice survives reloads. The options are disabled until the saved rate has
+loaded. While a save is pending they stay focusable but carry `aria-disabled`
+and `aria-busy` and ignore every choice, so the option just chosen keeps focus
+and optimistic updates cannot overlap. Choosing the checked option saves
+nothing. When Polly's neural engine is selected, the options are disabled and
+a short line explains that speed is unavailable; Polly rejects the prosody tag
+that applies a rate for its other engines. Load failures use a compact
+`ErrorNotice` row under the group and offer Retry. A save failure restores the
+previous rate and appears once in the composer dock, where it survives the
+playback bar unmounting until it is dismissed or another save starts. Every
+settlement invalidates and refetches `['voiceConfig']`, then broadcasts
+the rate the gateway actually stored. The choice also broadcasts
+`voice-config-changed` with only
+`{ rate }`; the playback owner records it for the client-speech fallback and
+ignores any such event that carries no `autoSpeak`, so a speed change never
+stops the reading. Read again replays through the same synthesis path, so the
+replayed sentences use the rate saved at that moment.
+
+An open tab holds auto-speak, its after-dictation switch and the speech rate
+from its last read (socket open, or the `voice-config-changed` event of its own
+Settings). When the config watcher adopts a `voice_reply` change from any other
+writer (the CLI, a hand edit, another tab), the gateway pushes a `refresh`
+frame of kind `voice` after the live state is in force. Every tab re-reads
+`voiceConfig` (the playback owner and the `['voiceConfig']` query behind
+Settings > Voice), and one whose auto-speak went from on to off stops a reply
+it is reading, as turning the switch off in that tab does. A change that leaves
+auto-speak off, such as a speed change, never stops a Read aloud. A read that a
+newer read or a local change has passed is dropped. A change the watcher defers (an
+unparseable config.json) sends no frame.
+
+The gateway applies the rate when it synthesizes, so pitch stays natural for
+every provider that accepts a speaking rate, and reads the saved value on each
+request. Polly's neural engine is the exception: it cannot accept the prosody
+tag, so the bar disables the speed options instead of claiming a change that
+would not happen. On every other path the new speed applies to sentences
+synthesized after the choice. Audio already synthesized or
+queued keeps its old speed, and a reply the built-in engine renders as one
+file (a manual Read aloud) keeps it until the next reply. The Web Speech
+fallback sets `utterance.rate` once when it starts, so it also applies from the
+next reply. Because a choice can therefore change nothing audible right away,
+a saved choice shows a one-line polite status under the group: "Applies to what
+is read next. Press Read again to hear the whole reply at this speed." Read
+again resynthesizes or respeaks the reply from its first sentence on every path,
+so it plays at the new rate. The note is empty until the first saved choice,
+clears while the next choice saves, stays empty after a failed save, and goes
+away with the bar. Its live region is always mounted but takes no space while
+empty, so the group never moves when it appears.
+
 ## Interruption
 
 `ChatPage` dispatches `voice-stop` when it sends a message and before a manual
@@ -292,8 +436,11 @@ recognizer does not capture ongoing synthesized speech. That covers every
 surface built on the hook: the chat composer and the document comment boxes'
 `CommentVoiceButton` (selection comment, image-box comment and thread reply;
 `stt-streaming.md` § "Comment-box dictation"), so pressing a comment box's mic
-stops a reply being read aloud. Hover prewarming does
-not interrupt playback. Clicking Read aloud while audio plays stops it, on
+stops a reply being read aloud. A start passed `duplex` skips that dispatch: the
+desktop agent's hands-free session keeps the microphone open while a reply plays,
+and stops the reply itself when the person talks over it (barge-in, through the
+same `voice-stop`; computer-use.md, "The hands-free voice session"). Hover
+prewarming does not interrupt playback. Clicking Read aloud while audio plays stops it, on
 whichever reply it is clicked, so while `voicePlaying` is set the More menu
 item reads "Stop reading" with a stop glyph (`SpeakMenuItem`). While audio
 is still being prepared a click starts that reply instead, so the item keeps
@@ -304,6 +451,42 @@ The playback owner (`website/src/hooks/websocket/voicePlayback.ts`) maps the
 event to `stopVoice()`, which stops scheduled PCM sources,
 pauses an active media element, revokes queued blob URLs, invalidates pending
 decodes and synthesis requests, and sets `voiceMutedRef`.
+
+The playback owner also notes the text of each line it reads aloud
+(`lib/spokenLines.ts` `noteSpoken`: every request `enqueueVoiceSynthesis` sends, and
+on `voice_start` a request made elsewhere) as a line of the current reply, in the
+renderer's memory only. The desktop agent's addressee check reads what the agent said
+last as the last of the reply's lines that played (`lastHeard`; the last handed to
+speech while none has played yet). Its self-echo guard reads only what
+played (`noteAudible`, which every playback path notes, read through `playedSince`):
+an utterance whose words are mostly lines that played is the reply's own sound, and a
+line still queued is not.
+
+Beside the lines, `spokenLines.ts` keeps the reply ledger: whether the current
+reply was heard to its end, per reply rather than per stretch of audio, because a
+reply plays as several stretches with gaps between them. `noteSpoken` adds a line to
+the current reply, or starts a new one once the current one is complete; a cut one
+goes on taking lines, so it stays cut to its end. `noteReplyStart` starts a new reply
+where one does: a new turn (`resetForNewTurn`), a replay (`restartVoice`) and a
+message read aloud by hand.
+`noteReplyComplete` marks it complete when the turn's tail has gone to synthesis
+(`chat_done`) or a whole message is read aloud (`voice_start` for a request made
+elsewhere). `noteVoiceCut` marks it cut: every `silenceVoice` (Stop, a barge-in's
+`stopSpeaking`, a new turn) calls it first, before stopping the PCM player reports
+the end of playback, and so does a sentence that failed to synthesize when the client
+fallback does not read it instead. A sentence the fallback reads is cut only when the
+webview stops short of its end or loses a queued sentence before it (`speakOnClient`'s
+`onCut`, heard just before its `onPlaying(false)`); one it reads to its end leaves the
+reply to play to its end.
+`noteVoiceIdle` runs whenever nothing is queued, playing on the media element or the
+PCM player, being spoken by client speech, or awaiting synthesis or audio
+(`replyEndedIfDone`); a reply that is complete and not cut has then played to its
+end, once, and `onReplyPlayed` tells its listeners the last of its lines the voice
+read aloud (`noteAudible`) and when it ended: when that line stopped playing (the
+newest stretch `noteAudible` closed), however much later `chat_done` marks the reply
+complete. A reply none of whose lines played tells them nothing, so it opens no
+window. The desktop agent's follow-up rule reads that (computer-use.md, "The
+hands-free voice session").
 
 While muted, `voice_chunk` frames are discarded and the `chat_segment`/
 `chat_done` tail paths do not synthesize more text. A new assistant message
@@ -343,16 +526,19 @@ In a Sessions chat, `VoicePlaybackBar` sits above the composer while
 `voicePlaying` or `voicePreparing` is set. It shows "Preparing audio…" or
 "Reading aloud" in two rows inside one glass pane. The first row holds the
 status and two buttons: Pause reading / Resume reading, then Stop reading. The
-second row, set off by a hairline and aligned to the end, holds Read again alone,
-so no row has more than two buttons. Stop dispatches `voice-stop`, Read again
+second row, set off by a hairline and aligned to the end, holds the Speed radio
+group (see "Speaking speed") and Read again, with the speed note and load error
+under them. A save error sits immediately after the bar in the composer dock so
+ending playback cannot hide it. A single-choice group is one control, not a row of actions, so no row
+has more than two buttons. Stop dispatches `voice-stop`, Read again
 dispatches `voice-restart` (see above). Pause dispatches `voice-pause`; the store flag
 `voicePaused` then turns the same button into Resume reading, which dispatches
 `voice-resume`, and the status text reads "Paused". The toggle is one element,
 so keyboard focus stays on it. The bar is a container: while it is narrower than
 680 px (a phone, or a narrow dock), the Pause / Resume and Stop labels hide
 visually and remain the buttons' accessible names, so the status text always has
-room, in every locale. Read again, alone on its row, keeps its label until the
-viewport is narrower than 360 px.
+room, in every locale. Read again keeps its label; where the second row is too
+narrow for it beside the Speed group, it wraps onto its own line under the group.
 
 `voicePaused` is the single source of truth. The playback owner sets it first
 and then holds every engine at its current position, so Resume continues from
@@ -387,7 +573,14 @@ the Web Speech queue, and its final `setVoicePlaying(false)` clears
 
 Configuration is stored under `voice_reply` in the Crew configuration file.
 `slack.handler.load_voice_reply_config()` (defined in `slack/handler_runtime/voice.py`)
-loads the live `_VoiceConfig`, which stays module state of `slack/handler.py`. A
+loads the live `_VoiceConfig`, which stays module state of `slack/handler.py`, at
+boot, and the live config watcher re-applies it on every change under `voice_reply`
+in config.json (`apply_voice_reply_change`, with config.local.json merged over it).
+The watcher fingerprints both files, but for a section config.json has, the live
+view keeps config.json's own value (`base_shadow`), so an edit to
+config.local.json alone applies at restart; when config.json has no
+`voice_reply` section, the overlay's section is carried as an unknown section
+(`_extra_sections`) and its edit applies live (see [config](config.md)). A
 `PUT /api/voice/config` validates the whole patch first, then persists it as a
 locked delta read-modify-write (`run_config_write` → `update_config_locked`)
 that sets only the named keys inside `voice_reply`, so voice settings owned by
@@ -406,6 +599,7 @@ unsaved while the rest of the patch applies, and the 200 then also carries
 | `provider` | Resolved by `voice_reply.resolve_configured_provider()` for every reader; invalid values and the removed `piper` fall back to `voice_reply.DEFAULT_PROVIDER`. |
 | `enabled` | Enables global Slack voice replies. |
 | `auto_speak` | Enables dashboard auto-speak; `api_voice_config()` exposes it as `autoSpeak`. |
+| `auto_speak_after_dictation` | Limits dashboard auto-speak to a turn the user dictated (Dashboard auto-speak, above); exposed as `autoSpeakAfterDictation`, off by default. |
 | `voice_id`, `engine`, `pitch` | Polly synthesis settings. The dashboard synthesis endpoint accepts per-request overrides on the Polly path only, as body fields `voice` (not `voice_id`), `engine`, `rate` and `pitch`. |
 | `rate` | Speech rate as a percentage. Shared by Polly and the built-in engine, which converts it to words per minute or to SAPI's `-10..10`. |
 | `system_voice` | The built-in engine's own voice selector; empty means the OS default voice. |
@@ -426,6 +620,10 @@ and synthesis HTTP results echo that ID. Cancellation requires `slot` and
 `request_id`. The synthesis endpoint validates body types, text size, and ID
 size before provider work. Provider failures produce `voice_error` and a non-2xx
 response with a stable `code`; empty audio is a failure, not successful silence.
+Text with nothing left to say after `strip_markdown()` (a lone `[OPTIONS: …]`
+line, an emoji) reaches no provider: it gets one `voice_complete` with
+`chunks: 0` and no audio, and a 200, so the auto-speak tail of a reply that
+ends in follow-up buttons settles instead of reporting a failure.
 
 `api_voice_voices()` caches a successful Polly catalogue in process, sorts it by
 language code and name, and does not cache the empty result produced when the
@@ -442,12 +640,18 @@ same account and region even when a config PUT lands mid-request.
 
 ## Provider safety
 
-`voice_reply.synthesize_speech()` redacts credentials and suspicious URLs before
+`voice_reply.synthesize_speech()` redacts credentials, inside URLs too, before
 provider selection. `text_to_ssml()` and `strip_markdown()` then produce
 speakable text. `strip_markdown()` replaces fenced code, diff blocks, widgets,
 tables, path-like inline code, and links with spoken placeholders or labels and
 removes option markers, emoji, formatting markers, and diff hunk headers. The
-thresholds and pattern details remain in `voice_reply.strip_markdown()`.
+thresholds and pattern details remain in `voice_reply.strip_markdown()`. It redacts before
+identifier underscores and runs of spaces become one space, and the finished text once more.
+`text_to_ssml()` speaks at most `MAX_CHARS` (2,900) characters, cut after a
+sentence end, and never returns more than `POLLY_MAX_REQUEST_CHARS` (6,000), the
+most Polly accepts in one request, tags included. A reply of short lines can pass
+that once each line break becomes a break tag; it is then cut at the latest
+earlier sentence end whose SSML fits.
 
 `_synthesize_polly()` calls `aws_consent.refuse_and_log()` before resolving or
 spawning the AWS CLI. It returns no audio when consent is absent, which lets its
@@ -467,7 +671,7 @@ not be re-checked, or the consent changed during the check) returns no audio for
 that sentence, and the next sentence is checked again.
 
 
-On the same `raise_refusal=True` path, the one Polly failure #17511 reports —
+On the same `raise_refusal=True` path, the one Polly failure a user can fix —
 the chosen voice or engine is not offered in the request's region, which AWS
 rejects identically for every sentence — is matched from the CLI stderr
 (`_classify_polly_failure`) and raises
@@ -500,7 +704,9 @@ the catalogue's `describe-voices`, the consent gate's probes and synthesis.
 aws-cli v1 is a Python program, so this keeps the gateway's `PYTHONPATH` /
 `PYTHONHOME` from making it import the gateway's packages, with or without a
 sandbox backend. Nothing else is dropped by it. The consent probes get it at
-`cloud.aws.run_aws`.
+`cloud.aws.run_aws`. Synthesis and the consent probes also drop the gateway-owned
+credentials the standard launcher keeps (`sandbox.scrub_agent_denied_env`);
+`describe-voices` does not.
 
 `_synthesize_polly()` runs its command through
 `wrap_argv_async(..., _prepare=wrap_argv)`. `_synthesize_system()` instead delegates
@@ -559,7 +765,15 @@ surface can show:
 
 `slack.handler` accepts `!voice` thread commands (`_bang_voice`,
 `slack/handler_runtime/commands.py`) for enabling and disabling a
-thread, toggling global replies, and choosing a voice, engine, speed, or pitch.
+thread, turning global replies on or off, and choosing a voice, engine, speed, or
+pitch. `!voice global on` and `!voice global off` set `voice_reply.enabled` in
+config.json (a bare `!voice global` toggles it; any other word gets a usage reply
+and writes nothing) under the config write lock first and change the live flag only
+after the write lands; a failed read or write of the file replies with a fixed line
+that points to the gateway log, a refused value with its own text; when
+config.local.json sets that key, the overlay's value stays live and the reply says
+so. `!voice off` clears the thread's own setting and does not silence a thread while
+`voice_reply.enabled` is `true`.
 Both Slack turn paths call `_reply_by_voice()` (`slack/handler_runtime/voice.py`)
 once the answer is out: the default transport path
 (`transport_dispatch.handle_message_transport()`, `messaging.use_transport`) and

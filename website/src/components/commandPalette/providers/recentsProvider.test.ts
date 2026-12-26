@@ -14,12 +14,14 @@ import {
   useRecentsProvider,
   type HistorySession,
 } from './recentsProvider'
-import { crewModePreviewOn, turnOnCrewModePreview } from '../../../test/crewModePreview'
 
 type MockState = {
   dashboard: { slots: ChatSlot[]; unreadSlots: string[] }
   chat: {
     slotStatusDetail: Record<string, { kind?: string; text?: string; toolName?: string; ts?: number }>
+    activeSlot?: string | null
+    slotState?: string
+    slotRun?: Record<string, { state: string }>
   }
 }
 
@@ -124,6 +126,20 @@ describe('slotRecency', () => {
         created: '2026-07-18T10:00:00Z',
       }).timestamp,
     ).toBe('2026-07-18T10:00:00Z')
+  })
+
+  it("ranks an idle chat by its turn time, so a boot's Trust row (last_ts) does not lift it", () => {
+    const idle = {
+      last_activity_ts: '2026-07-19T10:00:00Z',
+      last_turn_ts: '2026-07-19T10:00:05Z',
+      last_ts: '2026-07-22T10:00:00Z',
+      running: false,
+    }
+    expect(slotRecency(idle).timestamp).toBe('2026-07-19T10:00:05Z')
+    // While it runs, the live message time counts as before.
+    expect(slotRecency({ ...idle, running: true }).timestamp).toBe('2026-07-22T10:00:00Z')
+    // A row with no turn time yet keeps the message time.
+    expect(slotRecency({ ...idle, last_turn_ts: '' }).timestamp).toBe('2026-07-22T10:00:00Z')
   })
 })
 
@@ -340,11 +356,10 @@ describe('sessionStatus — running detail', () => {
 describe('useRecentsProvider — live status bridge', () => {
   beforeEach(() => {
     localStorage.clear()
-    turnOnCrewModePreview()
     vi.clearAllMocks()
     mocks.state.dashboard.slots = []
     mocks.state.dashboard.unreadSlots = []
-    mocks.state.chat.slotStatusDetail = {}
+    mocks.state.chat = { slotStatusDetail: {} }
     mocks.fetchQuery.mockImplementation(({ queryKey }: { queryKey: unknown[] }) =>
       Promise.resolve(queryKey[2] === 'history' ? { sessions: [] } : []),
     )
@@ -368,6 +383,30 @@ describe('useRecentsProvider — live status bridge', () => {
       statusPulse: true,
       statusLabel: 'Running: read /workspace/src/app.ts',
     })
+  })
+
+  it('says Compacting… for a compacting slot, active or not, as the chat footer does', async () => {
+    // The status detail still holds the pre-compaction thinking phase; only the
+    // slot's run state says a compaction is running.
+    mocks.state.dashboard.slots = [
+      slot({ key: 'active', running: true }),
+      slot({ key: 'background', running: true }),
+      slot({ key: 'thinking', running: true }),
+    ]
+    mocks.state.chat = {
+      slotStatusDetail: { active: { kind: 'thinking', ts: 1 }, background: { kind: 'thinking', ts: 1 } },
+      activeSlot: 'active',
+      slotState: 'compacting',
+      slotRun: { background: { state: 'compacting' }, thinking: { state: 'streaming' } },
+    }
+
+    const { result } = renderHook(() => useRecentsProvider())
+    const rows = await result.current.search('')
+    const labelFor = (key: string) => rows.find((row) => row.id === `recents:cur:${key}`)?.statusLabel
+
+    expect(labelFor('active')).toBe('Compacting…')
+    expect(labelFor('background')).toBe('Compacting…')
+    expect(labelFor('thinking')).toBe('Thinking…')
   })
 
   it('displays the newer last_ts when last_activity_ts is nonempty', async () => {
@@ -432,7 +471,6 @@ describe('useRecentsProvider — Older dedupe against live slots', () => {
 
   beforeEach(() => {
     localStorage.clear()
-    turnOnCrewModePreview()
     vi.clearAllMocks()
     mocks.state.dashboard.slots = []
     mocks.state.dashboard.unreadSlots = []
@@ -544,6 +582,3 @@ describe('useRecentsProvider — Older is the full History inventory', () => {
     expect(apiMock.sessions).toHaveBeenLastCalledWith(20, 0, true)
   })
 })
-
-// Last, after the file's own hooks that clear localStorage: Crew Mode is a feature preview.
-crewModePreviewOn()

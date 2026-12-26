@@ -8,8 +8,11 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from redaction_structured_cases import github_classic
 
 from kiro_crew.dashboard.state import DashboardState
+
+SECRET = github_classic(seed=141)
 
 
 def _get_handler():
@@ -73,25 +76,20 @@ class TestMemoryGraphNodeExtraction:
         assert any("vim" in n["title"] for n in pref_nodes)
 
     @pytest.mark.asyncio
-    async def test_short_preferences_skipped(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "prefs",
+        [
+            # only "Prefers concise output" is over 5 chars
+            pytest.param("- OK\n- Yes\n- Prefers concise output", id="short_preferences"),
+            pytest.param(
+                "# User Preferences\n<!-- comment -->\n- Prefers dark mode",
+                id="comments_and_headings",
+            ),
+        ],
+    )
+    async def test_skipped_in_prefs(self, tmp_path, monkeypatch, prefs):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = self._make_state(tmp_path, prefs="- OK\n- Yes\n- Prefers concise output")
-        request = MagicMock()
-        request.app = {"state": state}
-
-        resp = await _get_handler()(request)
-        data = json.loads(resp.body)
-
-        pref_nodes = [n for n in data["nodes"] if n["group"] == "preference"]
-        assert len(pref_nodes) == 1  # Only "Prefers concise output" (>5 chars)
-
-    @pytest.mark.asyncio
-    async def test_comments_and_headings_skipped_in_prefs(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        state = self._make_state(
-            tmp_path,
-            prefs="# User Preferences\n<!-- comment -->\n- Prefers dark mode",
-        )
+        state = self._make_state(tmp_path, prefs=prefs)
         request = MagicMock()
         request.app = {"state": state}
 
@@ -284,7 +282,7 @@ class TestMemoryGraphNodeExtraction:
         state = self._make_state(tmp_path)
         vs = MagicMock()
         vs.get_all_semantic.return_value = [
-            {"key": "secret.key", "value_json": "AKIAIOSFODNN7EXAMPLE"},
+            {"key": "secret.key", "value_json": SECRET},
         ]
         vs.get_lessons.return_value = []
         state.context_builder.memory.vector_store = vs
@@ -296,7 +294,27 @@ class TestMemoryGraphNodeExtraction:
 
         sem_nodes = [n for n in data["nodes"] if n["group"] == "semantic"]
         assert len(sem_nodes) == 1
-        assert "AKIAIOSFODNN7EXAMPLE" not in sem_nodes[0]["title"]
+        assert SECRET not in sem_nodes[0]["title"]
+
+    @pytest.mark.asyncio
+    async def test_graph_redacts_a_credential_in_the_record_a_node_opens(
+        self, tmp_path, monkeypatch
+    ):
+        """A node's ``record`` carries its key to the list; a secret in it is redacted too."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = self._make_state(tmp_path)
+        vs = MagicMock()
+        vs.get_all_semantic.return_value = [{"key": f"user.{SECRET}", "value_json": '"x"'}]
+        vs.get_lessons.return_value = []
+        state.context_builder.memory.vector_store = vs
+        request = MagicMock()
+        request.app = {"state": state}
+
+        data = json.loads((await _get_handler()(request)).body)
+
+        records = [n["record"] for n in data["nodes"] if "record" in n]
+        assert records
+        assert SECRET not in json.dumps(records)
 
 
 class TestMemoryEndpointRedaction:
@@ -308,7 +326,7 @@ class TestMemoryEndpointRedaction:
         mod = importlib.import_module("kiro_crew.dashboard.handlers")
         vs = MagicMock()
         vs.get_all_semantic.return_value = [
-            {"key": "AKIAIOSFODNN7EXAMPLE", "value_json": "ok"},
+            {"key": SECRET, "value_json": "ok"},
         ]
         state = MagicMock()
         state.context_builder.memory.vector_store = vs
@@ -316,7 +334,7 @@ class TestMemoryEndpointRedaction:
         req.app = {"state": state}
         resp = await mod.api_memory_semantic(req)
         data = json.loads(resp.body)
-        assert "AKIAIOSFODNN7EXAMPLE" not in data["entries"][0]["key"]
+        assert SECRET not in data["entries"][0]["key"]
 
     @pytest.mark.asyncio
     async def test_semantic_redacts_credential_in_value_json(self, tmp_path, monkeypatch):
@@ -324,7 +342,7 @@ class TestMemoryEndpointRedaction:
         mod = importlib.import_module("kiro_crew.dashboard.handlers")
         vs = MagicMock()
         vs.get_all_semantic.return_value = [
-            {"key": "k1", "value_json": "AKIAIOSFODNN7EXAMPLE"},
+            {"key": "k1", "value_json": SECRET},
         ]
         state = MagicMock()
         state.context_builder.memory.vector_store = vs
@@ -332,7 +350,7 @@ class TestMemoryEndpointRedaction:
         req.app = {"state": state}
         resp = await mod.api_memory_semantic(req)
         data = json.loads(resp.body)
-        assert "AKIAIOSFODNN7EXAMPLE" not in data["entries"][0]["value_json"]
+        assert SECRET not in data["entries"][0]["value_json"]
 
     @pytest.mark.asyncio
     async def test_semantic_redacts_tags_as_list(self, tmp_path, monkeypatch):
@@ -340,7 +358,7 @@ class TestMemoryEndpointRedaction:
         mod = importlib.import_module("kiro_crew.dashboard.handlers")
         vs = MagicMock()
         vs.get_all_semantic.return_value = [
-            {"key": "k1", "value_json": "ok", "tags": ["safe", "AKIAIOSFODNN7EXAMPLE"]},
+            {"key": "k1", "value_json": "ok", "tags": ["safe", SECRET]},
         ]
         state = MagicMock()
         state.context_builder.memory.vector_store = vs
@@ -350,7 +368,7 @@ class TestMemoryEndpointRedaction:
         data = json.loads(resp.body)
         tags = data["entries"][0]["tags"]
         assert "safe" in tags[0]
-        assert "AKIAIOSFODNN7EXAMPLE" not in tags[1]
+        assert SECRET not in tags[1]
 
     @pytest.mark.asyncio
     async def test_episodic_search_redacts_text(self, tmp_path, monkeypatch):
@@ -359,7 +377,7 @@ class TestMemoryEndpointRedaction:
         vs = MagicMock()
         vs.embed_fn = None
         vs.search_episodic.return_value = [
-            {"id": "1", "text": "secret AKIAIOSFODNN7EXAMPLE here", "tags": "t"},
+            {"id": "1", "text": f"secret {SECRET} here", "tags": "t"},
         ]
         state = MagicMock()
         state.context_builder.memory.vector_store = vs
@@ -368,7 +386,7 @@ class TestMemoryEndpointRedaction:
         req.query = {"q": "test", "limit": "10", "tags": ""}
         resp = await mod.api_memory_episodic_search(req)
         data = json.loads(resp.body)
-        assert "AKIAIOSFODNN7EXAMPLE" not in data["results"][0]["text"]
+        assert SECRET not in data["results"][0]["text"]
 
     @pytest.mark.asyncio
     async def test_episodic_list_redacts_tags_list(self, tmp_path, monkeypatch):
@@ -376,7 +394,7 @@ class TestMemoryEndpointRedaction:
         mod = importlib.import_module("kiro_crew.dashboard.handlers")
         vs = MagicMock()
         vs.get_episodic_list.return_value = [
-            {"id": "1", "text": "ok", "tags": ["AKIAIOSFODNN7EXAMPLE"]},
+            {"id": "1", "text": "ok", "tags": [SECRET]},
         ]
         state = MagicMock()
         state.context_builder.memory.vector_store = vs
@@ -385,7 +403,7 @@ class TestMemoryEndpointRedaction:
         req.query = {"limit": "10", "offset": "0", "tags": ""}
         resp = await mod.api_memory_episodic_list(req)
         data = json.loads(resp.body)
-        assert "AKIAIOSFODNN7EXAMPLE" not in data["entries"][0]["tags"][0]
+        assert SECRET not in data["entries"][0]["tags"][0]
 
     @pytest.mark.asyncio
     async def test_semantic_redacts_all_string_fields(self, tmp_path, monkeypatch):
@@ -394,7 +412,7 @@ class TestMemoryEndpointRedaction:
         mod = importlib.import_module("kiro_crew.dashboard.handlers")
         vs = MagicMock()
         vs.get_all_semantic.return_value = [
-            {"key": "k1", "value_json": "ok", "source": "AKIAIOSFODNN7EXAMPLE"},
+            {"key": "k1", "value_json": "ok", "source": SECRET},
         ]
         state = MagicMock()
         state.context_builder.memory.vector_store = vs
@@ -402,7 +420,7 @@ class TestMemoryEndpointRedaction:
         req.app = {"state": state}
         resp = await mod.api_memory_semantic(req)
         data = json.loads(resp.body)
-        assert "AKIAIOSFODNN7EXAMPLE" not in data["entries"][0]["source"]
+        assert SECRET not in data["entries"][0]["source"]
 
     @pytest.mark.asyncio
     async def test_episodic_search_redacts_all_string_fields(self, tmp_path, monkeypatch):
@@ -412,7 +430,7 @@ class TestMemoryEndpointRedaction:
         vs = MagicMock()
         vs.embed_fn = None
         vs.search_episodic.return_value = [
-            {"id": "1", "text": "ok", "conversation_id": "AKIAIOSFODNN7EXAMPLE"},
+            {"id": "1", "text": "ok", "conversation_id": SECRET},
         ]
         state = MagicMock()
         state.context_builder.memory.vector_store = vs
@@ -421,7 +439,7 @@ class TestMemoryEndpointRedaction:
         req.query = {"q": "test", "limit": "10", "tags": ""}
         resp = await mod.api_memory_episodic_search(req)
         data = json.loads(resp.body)
-        assert "AKIAIOSFODNN7EXAMPLE" not in data["results"][0]["conversation_id"]
+        assert SECRET not in data["results"][0]["conversation_id"]
 
     @pytest.mark.asyncio
     async def test_episodic_list_redacts_all_string_fields(self, tmp_path, monkeypatch):
@@ -430,7 +448,7 @@ class TestMemoryEndpointRedaction:
         mod = importlib.import_module("kiro_crew.dashboard.handlers")
         vs = MagicMock()
         vs.get_episodic_list.return_value = [
-            {"id": "1", "text": "ok", "conversation_id": "AKIAIOSFODNN7EXAMPLE"},
+            {"id": "1", "text": "ok", "conversation_id": SECRET},
         ]
         state = MagicMock()
         state.context_builder.memory.vector_store = vs
@@ -439,7 +457,7 @@ class TestMemoryEndpointRedaction:
         req.query = {"limit": "10", "offset": "0", "tags": ""}
         resp = await mod.api_memory_episodic_list(req)
         data = json.loads(resp.body)
-        assert "AKIAIOSFODNN7EXAMPLE" not in data["entries"][0]["conversation_id"]
+        assert SECRET not in data["entries"][0]["conversation_id"]
 
     @pytest.mark.asyncio
     async def test_redaction_preserves_non_string_fields(self, tmp_path, monkeypatch):
@@ -466,8 +484,8 @@ class TestMemoryEndpointRedaction:
         mod = importlib.import_module("kiro_crew.dashboard.handlers")
         original = {
             "key": "k1",
-            "value_json": "AKIAIOSFODNN7EXAMPLE",
-            "tags": ["AKIAIOSFODNN7EXAMPLE"],
+            "value_json": SECRET,
+            "tags": [SECRET],
         }
         vs = MagicMock()
         vs.get_all_semantic.return_value = [original]
@@ -477,8 +495,8 @@ class TestMemoryEndpointRedaction:
         req.app = {"state": state}
         await mod.api_memory_semantic(req)
         # Original dict must be untouched
-        assert original["value_json"] == "AKIAIOSFODNN7EXAMPLE"
-        assert original["tags"] == ["AKIAIOSFODNN7EXAMPLE"]
+        assert original["value_json"] == SECRET
+        assert original["tags"] == [SECRET]
 
 
 class TestMemoryGraphEdgeDetection:

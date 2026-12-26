@@ -44,6 +44,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew.constants import strip_control_comments
+from kiro_crew.messaging.approval import approval_input_block, approval_input_text
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.outbound_files import (
     ExtractLimits,
@@ -56,9 +57,11 @@ from kiro_crew.messaging.renderer import (
     apply_options_cap,
     chunk_for_transport,
     count_redaction_tags,
+    mcp_identity_line,
     new_approval_nonce,
     redaction_notice,
     split_options_trailer,
+    take_back_buffered,
 )
 from kiro_crew.messaging.tables import TABLE_POLICY_CARDS
 from kiro_crew.messaging.transport import TransportCapabilities
@@ -72,12 +75,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Webex allows 10 edits per message. Split that budget ONCE, here, so the
-# arithmetic is readable rather than implied by a single constant: status frames
-# get the first slice and the rest is held back for the final answer. A status
-# frame that FAILS burns the whole remaining status budget (an edit-cap or
-# rate-limit 400 means further status edits will fail too), so the final edit
-# can never race the cap.
+# Webex allows 10 edits per message, split here: status frames get the first
+# slice, the rest is kept for the final answer. A FAILED status edit spends the
+# whole status budget (an edit-cap or rate-limit 400 means more would fail too),
+# so the final edit never races the cap.
 _WEBEX_EDIT_CAP = 10
 # One edit for the answer itself, plus one of margin: a follow-up chunk is a new
 # message rather than an edit, so the answer path spends exactly one.
@@ -241,7 +242,9 @@ def _card_tool_label(label: str) -> str:
     clickable target in the one card the user is asked to trust. A word joiner
     after every ``:`` and ``&`` and before every dot breaks each link shape (and
     any HTML entity) while the text reads the same. Card only: the text prompt wraps the label in a code span,
-    which no client links.
+    which no client links. The card's copy of the tool's arguments gets the same
+    joiners, but not the label's NFKC fold, so a compatibility dot (``．``, ``｡``)
+    in them keeps none.
     """
     return _AUTOLINK_SEP_RE.sub(
         lambda m: m.group() + _WJ if m.group() in ":&" else _WJ + m.group(), label
@@ -312,6 +315,41 @@ class WebexRenderer(Renderer):
         self._buf.append(text)
         await self._status_frame()
 
+    async def retract_text(self) -> None:
+        """Drop the buffered notices, and take them off the status frame if it shows them.
+
+        The placeholder goes back to what a frame without text reads, at the cost
+        of one edit from the same status budget; with the budget spent it keeps
+        its frame, and the final answer replaces it either way.
+        """
+        self._buf.clear()
+        await self._refresh_status_frame()
+
+    async def on_refusal_hop(self, text: str) -> bool:
+        """Drop the refused text, and take it off the status frame if it shows it."""
+        if not take_back_buffered(self._buf, text):
+            return False
+        await self._refresh_status_frame()
+        return True
+
+    async def _refresh_status_frame(self) -> None:
+        """Redraw the status frame from what the buffer holds now, within the edit budget."""
+        if (
+            not self._last_frame
+            or self._placeholder_id is None
+            or self._edits_used >= _STATUS_EDIT_BUDGET
+        ):
+            return
+        frame = webex_display_safe(self._frame_text() or _THINKING)
+        if frame == self._last_frame:
+            return
+        if await self._client.edit_message(self._placeholder_id, self._room_id, frame):
+            self._edits_used += 1
+            self._last_frame = frame
+        else:
+            # Burned whole on a failure, as a status frame's failure is.
+            self._edits_used = _STATUS_EDIT_BUDGET
+
     async def on_thinking(self, text: str) -> None:
         # Webex does not surface reasoning inline: the 10-edit cap is spent on
         # tool progress and the final answer, so a reasoning edit would cost one of
@@ -358,7 +396,23 @@ class WebexRenderer(Renderer):
         # affordance, and it always ships. The card rides alongside it because the
         # inbound half of a press travels over the undocumented device websocket:
         # if that frame never arrives, a typed 1/2 still resolves the prompt.
-        text = f"🔐 Approve `{tool}`?\n\nReply **1** to approve or **2** to deny."
+        # The trusted server and tool, so the operator sees where the call goes. Not
+        # model text, but each name still passes the label sanitiser so it cannot
+        # style, link or overflow: a code span in the text, de-autolinked in the card.
+        identity = mcp_identity_line(
+            *self.prompt_mcp_identity, fmt=lambda name: f"`{_safe_tool_label(name)}`"
+        )
+        card_identity = mcp_identity_line(
+            *self.prompt_mcp_identity, fmt=lambda name: _card_tool_label(_safe_tool_label(name))
+        )
+        asked = f"🔐 Approve `{tool}`?\n{identity}" if identity else f"🔐 Approve `{tool}`?"
+        # The request's own arguments, so the operator sees WHAT runs: a code block
+        # in the text, a monospace run on the card. Off-loop: the screen can read a
+        # whole large write.
+        shown = await asyncio.to_thread(approval_input_text, tool_input)
+        if shown != "":
+            asked = f"{asked}\n{approval_input_block(shown)}"
+        text = f"{asked}\n\nReply **1** to approve or **2** to deny."
         attachments = None
         if self.capabilities.rich_blocks and self._mint_approval_nonce is not None:
             # The nonce is minted by the approval REGISTRY, against the pending
@@ -369,7 +423,11 @@ class WebexRenderer(Renderer):
             # already looked the decision up.
             attachments = [
                 approval_card(
-                    _card_tool_label(tool), nonce=self._mint_approval_nonce(rid), request_id=rid
+                    _card_tool_label(tool),
+                    nonce=self._mint_approval_nonce(rid),
+                    request_id=rid,
+                    identity=card_identity,
+                    tool_input=None if shown is None else _card_tool_label(shown),
                 )
             ]
         await self._client.send_message(
@@ -426,15 +484,15 @@ class WebexRenderer(Renderer):
         uploads: list[Any] = []
         if self._uploads_enabled():
             body, uploads = await self._extract_uploads(body)
-        content = webex_display_safe(body) or ("…" if ok else _ERROR_TEXT)
+        content = webex_display_safe(body) or self.empty_turn_notice or ("…" if ok else _ERROR_TEXT)
         if self._steered:
             content = f"{content}\n\n{_STEER_NOTE}"
-        # Byte-aware and fence-aware: Webex caps messages in UTF-8 bytes and
-        # tail-truncates anything larger, and nothing upstream seals a code fence,
-        # so a cut inside a fence closes it in one chunk and reopens it in the next.
-        # Off-loop: the redacting grade rescans per candidate boundary and can hold
-        # the thread for seconds, and the watchdog exits the process when the one
-        # shared loop goes quiet. ``_bounded_chunks`` re-cuts a whole-text answer.
+        # Byte-aware (Webex caps messages in UTF-8 bytes and tail-truncates the
+        # rest) and fence-aware (a cut inside a code fence closes it in one chunk
+        # and reopens it in the next). Off-loop: the redacting grade rescans each
+        # candidate boundary and can take seconds, and the watchdog exits the
+        # process when the shared loop stalls. ``_bounded_chunks`` re-cuts a
+        # whole-text answer.
         chunks = await asyncio.to_thread(_bounded_chunks, content) or ["…"]
         # The chunks that ship, not the source they were cut from: a boundary repair
         # can add a placeholder of its own, which the notice below has to count.
@@ -476,13 +534,12 @@ class WebexRenderer(Renderer):
         if uploads:
             await self._report_failed_uploads(await self._send_uploads(uploads))
         if card is not None:
-            # Its own message, threaded with the answer: Webex refuses to edit a
-            # message that carries an attachment, so folding the card in would
-            # forfeit the answer's edit and leave the card unretireable. The
-            # numbered choices ride the card message's markdown, the fallback Webex
-            # requires beside an attachment, so a client that cannot render cards
-            # still sees them (cards.py: a card is never the only affordance). The
-            # numbers match the button order.
+            # A separate message, threaded with the answer: Webex will not edit a
+            # message with an attachment, so a card folded into the answer would
+            # block its edit and could never be retired. The numbered choices go
+            # in the card message's markdown (the fallback Webex requires next to
+            # an attachment), so clients without cards still see them; numbers
+            # match the button order.
             sent = await self._client.send_message(
                 self._room_id,
                 self._numbered_text(_CHOICE_PROMPT, kept),
@@ -499,13 +556,10 @@ class WebexRenderer(Renderer):
                     self._numbered_text("", kept).lstrip("\n"),
                     parent_id=self._thread_id,
                 )
-        # Post-answer redaction notice, counted over the assembled answer the
-        # chunks above were cut from (the reference shape iMessage uses). A
-        # follow-up chunk that failed already announced its truncation, so a
-        # count over the full content can at most describe a placeholder the
-        # reader did not receive — the safe direction. Best-effort by the
-        # shared contract: the answer is out, so a failed notice send is
-        # logged, never raised.
+        # Redaction notice, counted over the whole answer the chunks came from
+        # (as iMessage does). If a follow-up chunk failed, the count may include
+        # a placeholder the reader never got, which errs safe. Best-effort: the
+        # answer is out, so a failed send is logged, never raised.
         cred_count, url_count = count_redaction_tags(delivered_text)
         if cred_count or url_count:
             try:

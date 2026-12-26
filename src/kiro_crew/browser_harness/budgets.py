@@ -31,13 +31,29 @@ SLOW_OP_TIMEOUT_S = 75.0
 DECISION_PRE_OP_S = 6.0
 DECISION_POST_OP_S = 6.0
 DECISION_HEADROOM_S = DECISION_PRE_OP_S + DECISION_POST_OP_S
+#: ``browser.report_changes`` (``browser_harness.ops``): the most the page reads
+#: before a ``click``, ``type`` or ``select_option`` and after it may take. The route
+#: adds their sum to those ops' budget while the setting is on, so a slow read
+#: costs the report, never the action's own answer.
+CHANGE_BEFORE_S = 4.0
+CHANGE_AFTER_S = 8.0
+CHANGE_REPORT_S = CHANGE_BEFORE_S + CHANGE_AFTER_S
+#: Signing a site in after a ``navigate`` was sent to the edition's sign-in host
+#: (``browser_harness.sign_in_guard``): the provider's ``sign_in_for_origin()``
+#: call, then the navigation that opens the page again. The route adds their sum to
+#: every ``navigate``'s budget, so a slow provider never turns a page into a timeout.
+SIGN_IN_PROVIDER_S = 15.0
+SIGN_IN_NAV_S = OP_TIMEOUT_S
+SIGN_IN_WORST_S = SIGN_IN_PROVIDER_S + SIGN_IN_NAV_S
 #: How long an op waits for the browser to come up (Kiro's Chromium launch, or
 #: the owner's Allow click) before answering ``browser_error``.
 ENSURE_TIMEOUT_S = 60.0
-#: How long an op waits for another chat's op to leave the gateway-wide lock
-#: before answering ``browser_busy``. One slow op's worth, so a fast op behind a
-#: navigate is served; two would push the total past the shim's budget.
-LOCK_WAIT_S = SLOW_OP_TIMEOUT_S + DECISION_HEADROOM_S
+#: How long an op waits, from arrival, for a free chat window under
+#: ``browser.windows.max_open`` and then for its own chat's earlier op to leave the
+#: window's lock (``browser_harness.windows``), before answering ``browser_busy``.
+#: One slow op's worth, so a fast op behind a navigate (and the sign-in it may
+#: finish) is served; two would push the total past the shim's budget.
+LOCK_WAIT_S = SLOW_OP_TIMEOUT_S + SIGN_IN_WORST_S + DECISION_HEADROOM_S
 #: Added to the gateway's worst case so the shim always hears the gateway's
 #: answer rather than inventing its own.
 SHIM_MARGIN_S = 10.0
@@ -101,6 +117,7 @@ GATEWAY_FAST_WORST_S = (
     + OP_TIMEOUT_S
     + OP_TIMEOUT_S
     + DECISION_HEADROOM_S
+    + CHANGE_REPORT_S
 )
 GATEWAY_SLOW_WORST_S = (
     ENSURE_TIMEOUT_S
@@ -108,6 +125,7 @@ GATEWAY_SLOW_WORST_S = (
     + CREDENTIAL_WORST_S
     + OP_TIMEOUT_S
     + SLOW_OP_TIMEOUT_S
+    + SIGN_IN_WORST_S
     + DECISION_HEADROOM_S
 )
 
@@ -121,6 +139,9 @@ __all__ = [
     "ASK_CALL_TIMEOUT_S",
     "ASK_TIMEOUT_S",
     "ASK_WAIT_S",
+    "CHANGE_AFTER_S",
+    "CHANGE_BEFORE_S",
+    "CHANGE_REPORT_S",
     "HUMAN_CHECK_TIMEOUT_S",
     "DECISION_HEADROOM_S",
     "DECISION_POST_OP_S",
@@ -142,6 +163,9 @@ __all__ = [
     "SHIM_FAST_TIMEOUT_S",
     "SHIM_MARGIN_S",
     "SHIM_SLOW_TIMEOUT_S",
+    "SIGN_IN_NAV_S",
+    "SIGN_IN_PROVIDER_S",
+    "SIGN_IN_WORST_S",
     "SLOW_OP_TIMEOUT_S",
     "TAKEOVER_IDLE_S",
 ]

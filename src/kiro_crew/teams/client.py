@@ -37,6 +37,7 @@ import aiohttp
 from aiohttp import web
 
 from kiro_crew import link_unfurl
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.messaging.split import truncate_utf8
 from kiro_crew.sel import sel
 from kiro_crew.teams.attachments import quoted_reply_text
@@ -57,14 +58,12 @@ except Exception:  # pragma: no cover - exercised only when PyJWT absent
     _PyJWKClient = None  # type: ignore[assignment,misc]
     HAS_JWT = False
 
-#: Byte ceiling a bot message is sized against. The Connector's hard limit is
-#: ~100 KB; Microsoft recommends staying under 80 KB, and the widely-quoted 28 KB
-#: figure is the Incoming-Webhook / message-extension-card limit, not a bot
-#: message. The recommended value, not the hard one: a rejected activity is a lost
-#: answer, and the gap absorbs the rest of the JSON envelope (ids, serviceUrl,
-#: recipient) that shares the body with the text. Enforced at the wire by
-#: ``_fit_activity`` in ``_post_activity``: an over-budget text-carrying activity
-#: is tail-truncated to fit rather than sent to a certain 413.
+#: Byte ceiling a bot message is sized against: Microsoft's recommended 80 KB, not
+#: the Connector's ~100 KB hard limit (the often-quoted 28 KB is the webhook /
+#: card limit). A rejected activity is a lost answer, and the gap absorbs the rest
+#: of the JSON envelope (ids, serviceUrl, recipient). ``_fit_activity`` in
+#: ``_post_activity`` tail-truncates an over-budget text activity instead of
+#: sending it to a certain 413.
 TEAMS_MAX_ACTIVITY_TEXT_BYTES = 80 * 1024
 
 #: Worst-case UTF-8 cost of ONE character on the wire: an astral codepoint (emoji,
@@ -176,7 +175,9 @@ TEAMS_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 #: file arrives in a handful of iterations, small enough that the over-cap check
 #: fires long before an oversized body is written whole.
 _DOWNLOAD_CHUNK_BYTES = 64 * 1024
-_DOWNLOAD_TIMEOUT_SECS = 30.0
+#: A silent peer is cut at the idle bound; the total fits the 20 MiB cap at ~0.3 Mbit/s.
+_DOWNLOAD_TIMEOUT_SECS = 600.0
+_DOWNLOAD_IDLE_SECS = 30.0
 #: Redirect hops followed for an attachment fetch. Followed MANUALLY, one hop at a
 #: time, so every hop is re-validated and the credential decision is retaken for
 #: the host that actually serves the bytes.
@@ -1035,7 +1036,10 @@ class TeamsClient:
                 "scope": _TOKEN_SCOPE,
             }
             async with session.post(
-                url, data=data, timeout=aiohttp.ClientTimeout(total=_CONNECTOR_API_TIMEOUT)
+                url,
+                data=data,
+                proxy=resolve_proxy(url),
+                timeout=aiohttp.ClientTimeout(total=_CONNECTOR_API_TIMEOUT),
             ) as resp:
                 if resp.status != 200:
                     raise RuntimeError(f"token endpoint returned HTTP {resp.status}")
@@ -1324,7 +1328,11 @@ class TeamsClient:
             async with session.get(
                 current,
                 headers=headers,
-                timeout=aiohttp.ClientTimeout(total=_DOWNLOAD_TIMEOUT_SECS),
+                timeout=aiohttp.ClientTimeout(
+                    total=_DOWNLOAD_TIMEOUT_SECS,
+                    sock_connect=_DOWNLOAD_IDLE_SECS,
+                    sock_read=_DOWNLOAD_IDLE_SECS,
+                ),
                 allow_redirects=False,
             ) as resp:
                 if 300 <= resp.status < 400:
@@ -1470,6 +1478,7 @@ class TeamsClient:
                     method,
                     url,
                     json=activity,
+                    proxy=resolve_proxy(url),
                     headers={"Authorization": f"Bearer {token}"},
                     timeout=aiohttp.ClientTimeout(total=_CONNECTOR_API_TIMEOUT),
                 ) as resp:

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -260,6 +260,7 @@ class TestAdoptProvider:
             consecutive_failures=3,
             prev_turn_cancelled=True,
             provider_switch_replay=True,
+            rotation_replay_window=200_000,
             needs_context_reinjection=True,
             first_turn=FirstTurnState.RESUMED,
         )
@@ -271,6 +272,7 @@ class TestAdoptProvider:
         assert sess.consecutive_failures == 0
         assert sess.prev_turn_cancelled is False
         assert sess.provider_switch_replay is False
+        assert sess.rotation_replay_window == 0
         assert sess.needs_context_reinjection is False
         assert sess.first_turn is FirstTurnState.FRESH, "a replacement is fresh, not resumed"
         assert sess.agent == "researcher"
@@ -295,6 +297,9 @@ class TestAdoptProvider:
 
 
 class _StreamingProvider:
+    # ``LLMProvider``'s default: no spawn tier to compare.
+    sandbox_mode = None
+
     def __init__(self, events=("a", "b"), sid="sid-9"):
         self._events = events
         self._sid = sid
@@ -571,6 +576,14 @@ class TestSessionSharingEligible:
         _register(mgr, "d1", provider=_stub_provider(is_session_sharing_eligible=True))
         assert mgr.is_session_sharing_eligible("d1") is True
 
+    def test_a_parent_marked_to_restart_on_the_current_sign_in_is_ineligible(self, mgr) -> None:
+        sess = _register(mgr, "d1", provider=_stub_provider(is_session_sharing_eligible=True))
+        sess.retire_on_identity_change = True
+        assert mgr.is_session_sharing_eligible("d1") is False
+        assert mgr.session_sharing_refusal("d1") == (
+            "the parent session restarts on the current sign-in"
+        )
+
 
 class TestContinuableKeys:
     def test_cache_hit_needs_no_disk_read(self, mgr) -> None:
@@ -698,7 +711,8 @@ class TestExpireIdle:
         """Run against the real ``reset``, so a swept entry would leave the map."""
         keys = (BACKGROUND_KEY, HEARTBEAT_KEY, "channel:slack:C1")
         sessions = {key: _register(mgr, key, last_used=0.0) for key in keys}
-        await mgr._expire_idle(1)
+        with patch.object(mgr, "_bg_backend_supports_runtime", return_value=False):
+            await mgr._expire_idle(1)
         for key, sess in sessions.items():
             assert mgr._sessions[key] is sess
             sess.provider.shutdown.assert_not_awaited()
@@ -732,7 +746,11 @@ class TestExpireIdle:
         with patch.object(mgr, "reset", AsyncMock(return_value=True)) as reset:
             await mgr._expire_idle(1)
         reset.assert_awaited_once_with(
-            "dashboard:1", expect_session=sess, skip_if_busy=True, skip_if_injecting=True
+            "dashboard:1",
+            expect_session=sess,
+            skip_if_busy=True,
+            skip_if_injecting=True,
+            refuse_if=ANY,
         )
         assert mgr._sessions["dashboard:1"] is sess, "only reset may drop the entry"
 
@@ -805,6 +823,7 @@ def _parked_provider(parked: float, *, since: object = 1.0, awaiting: bool = Fal
         parked_for_secs=lambda: parked,
         parked_since=since,
         awaiting_permission=awaiting,
+        rebind_watchdog=lambda *_a, **_k: None,  # the sweep's lookup reads a live ACP handle
     )
     provider = _stub_provider()
     provider._handle = handle
@@ -946,6 +965,7 @@ class TestStuckTurnCheck:
             parked_for_secs=lambda: "not-a-number",
             parked_since=1.0,
             awaiting_permission=False,
+            rebind_watchdog=lambda *_a, **_k: None,
         )
         await _busy(mgr, "d1", provider)
         with caplog.at_level(logging.ERROR, logger="kiro_crew.session"):

@@ -36,6 +36,7 @@ def _state(tmp_path):
     state.slack_client = MagicMock()
     state.slack_client.open_dm = AsyncMock(return_value="D123")
     state.slack_client.post_message = AsyncMock(return_value="newts")
+    state.slack_client.post_blocks = AsyncMock(return_value="blockts")
     state.owner_id = "U123"
     state.sessions.get_slack_link = MagicMock(return_value=(None, None))
     state.sessions.set_slack_link = MagicMock()
@@ -196,6 +197,24 @@ class TestBackfillSelection:
         assert "context compacted" not in body
 
     @pytest.mark.asyncio
+    async def test_a_stored_alternation_placeholder_is_not_posted(self, tmp_path):
+        state = _state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        _seed(
+            slot,
+            [
+                ("user", "real question"),
+                ("assistant", "real answer"),
+                ("user", "next question"),
+                ("assistant", "(No assistant response was recorded for the preceding turn.)"),
+            ],
+        )
+
+        body = "\n".join(await _drain(state, slot))
+        assert "real answer" in body and "next question" in body
+        assert "No assistant response was recorded" not in body
+
+    @pytest.mark.asyncio
     async def test_non_dict_meta_does_not_crash_selection(self, tmp_path):
         """``append``'s ``meta: dict | None`` is not enforced at runtime."""
         state = _state(tmp_path)
@@ -229,7 +248,7 @@ class TestBackfillFormatting:
         answer_parts = [text for text in posted if "line 0 " in text or "line 119 " in text]
         assert len(posted) >= 3, f"expected the answer to span parts, got {len(posted)}"
         assert all(len(text) <= SLACK_MSG_LIMIT for text in posted)
-        # Every line survives somewhere — the old 2,000-char cap dropped the rest.
+        # Every line survives somewhere; a fixed 2,000-char cap would drop the rest.
         body = "\n".join(posted)
         for i in (0, 60, 119):
             assert f"line {i} " in body, f"line {i} lost"
@@ -287,17 +306,23 @@ class TestBackfillFormatting:
             assert f"v{i:04d}" in body, f"row {i} value lost"
 
     @pytest.mark.asyncio
-    async def test_small_table_still_converts_for_readability(self, tmp_path):
-        """The raw-pipe fallback must not apply to messages that never split."""
+    async def test_small_table_is_posted_as_a_table_slack_draws(self, tmp_path):
+        """A table that fits one post goes out in a ``markdown`` block, the icon above it.
+
+        mrkdwn has no table; Slack draws one from a ``markdown`` block. The icon is
+        a line of its own there, since a table has to start its line to be drawn.
+        """
         state = _state(tmp_path)
         slot = state.get_or_create_slot("s1")
         table = "| name | value |\n| --- | --- |\n| alpha | 1 |\n| beta | 2 |"
         _seed(slot, [("user", "show it"), ("assistant", table)])
 
         posted = await _drain(state, slot)
-        body = "\n".join(posted)
-        assert "*name:*" in body, "small table lost its vertical-list conversion"
-        assert "alpha" in body and "beta" in body
+        assert posted == ["\U0001f9d1 show it"]
+        (call,) = state.slack_client.post_blocks.await_args_list
+        channel, blocks, _text, thread_ts = call.args
+        assert (channel, thread_ts) == ("C1", "1700.1")
+        assert blocks == [{"type": "markdown", "text": f"\U0001f916\n\n{table}"}]
 
     @pytest.mark.asyncio
     async def test_message_past_the_mrkdwn_limit_keeps_its_tail(self, tmp_path):
@@ -339,8 +364,10 @@ class TestBackfillFormatting:
         # snap to, cuts exactly there.
         boundary = SLACK_MAX_TEXT // 2
         cut = boundary - len(CONTINUATION)
-        filler = "q" * (cut - 12)
-        content = filler + split_secret + ("z" * 200)
+        filler = (
+            "q" * (cut - 13) + " "
+        )  # a blank: a token glued to a letter is no token by its format
+        content = filler + split_secret + " " + ("z" * 199)
 
         assert len(content) > boundary, "no split would happen at all"
         assert len(filler) < cut < len(filler) + len(split_secret), (
@@ -385,7 +412,9 @@ class TestBackfillFormatting:
         state = _state(tmp_path)
         slot = state.get_or_create_slot("s1")
         secret = _SECRET
-        filler = "x" * (SLACK_MAX_TEXT - 10)
+        filler = (
+            "x" * (SLACK_MAX_TEXT - 11) + " "
+        )  # a blank: a token glued to a letter is no token by its format
         content = filler + secret
         assert len(content) > SLACK_MAX_TEXT
         assert "\n" not in filler
@@ -406,6 +435,29 @@ class TestBackfillFormatting:
         user_post = next(text for text in posted if "ping" in text)
         agent_post = next(text for text in posted if "pong" in text)
         assert user_post[0] != agent_post[0], "user and agent posts share an icon"
+
+    @pytest.mark.asyncio
+    async def test_a_prompts_attachments_are_named_not_their_paths(self, tmp_path):
+        """A replayed dashboard prompt names its pasted picture and dropped file
+        the way the live mirror echo does, never as markup naming a host path."""
+        state = _state(tmp_path)
+        slot = state.get_or_create_slot("s1")
+        image = "/home/u/.kiro/crew/uploads/67ec3421ee184a8db0c1d2e3f4a5b6c7_shot.png"
+        report = "/home/u/.kiro/crew/uploads/report.pdf"
+        slot.append(
+            "user",
+            f"![image]({image})\n\nwhy does this fail?\n[attached_file 1] {report}",
+            meta={"files": [report]},
+        )
+        slot.append("assistant", "pong")
+        slot.drain()
+
+        posted = await _drain(state, slot)
+        user_post = next(text for text in posted if "why does this fail?" in text)
+        assert "Image: shot.png" in user_post
+        assert "File: report.pdf" in user_post
+        assert "/home/" not in user_post
+        assert "](" not in user_post
 
 
 class TestBackfillOffWindowFirstTurn:

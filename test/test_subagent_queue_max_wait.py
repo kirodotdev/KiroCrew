@@ -579,7 +579,9 @@ def _later_store(h: _Harness) -> taskq.TaskStore:
     return taskq.TaskStore(h.mgr._taskq.path, clock=h.clock, network_fs=False).open()
 
 
-def _write_lost_expiries(path: Path, agent_ids: list[str]) -> None:
+def _write_lost_expiries(
+    path: Path, agent_ids: list[str], *, error: str = QUEUED_WAIT_EXPIRED_TEXT
+) -> None:
     """An earlier process ended each wait and was lost before reporting it."""
     earlier = taskq.TaskStore(path, network_fs=False).open()
     try:
@@ -592,9 +594,7 @@ def _write_lost_expiries(path: Path, agent_ids: list[str]) -> None:
                     params={"task": "lost report", "parent_session_key": _PARENT},
                 )
             )
-            assert earlier.finish(
-                agent_id, taskq.FAILED, error=QUEUED_WAIT_EXPIRED_TEXT, report_owed=True
-            )
+            assert earlier.finish(agent_id, taskq.FAILED, error=error, report_owed=True)
     finally:
         earlier.close()
 
@@ -805,6 +805,30 @@ class TestAnExpiryOutlivesItsProcess:
             await mgr.cancel_all()
             if mgr._taskq is not None:
                 await asyncio.to_thread(mgr._taskq.close)
+
+    @pytest.mark.asyncio
+    @pytest.mark.timeout(60)
+    async def test_a_replay_reports_the_terminal_each_row_was_failed_with(
+        self, monkeypatch, caplog
+    ) -> None:
+        # The sweep fails a row the per-lane share held with the share's terminal;
+        # replayed after a lost process, its report and its WARNING say the same.
+        from kiro_crew.subagent_wait_reasons import LANE_SHARE_NEVER_STARTED
+
+        caplog.set_level(logging.WARNING, logger="kiro_crew.subagent_manager.admission")
+        async with _harness(monkeypatch) as h:
+            _write_lost_expiries(h.mgr._taskq.path, ["deadbeefdeadbeef"])
+            _write_lost_expiries(
+                h.mgr._taskq.path, ["feedfacefeedface"], error=LANE_SHARE_NEVER_STARTED
+            )
+            h.mgr._admission.taskq_boot_dispatch()
+            await _until_delivered(h, 2)
+            assert {d.id: d.error for d in h.delivered} == {
+                "deadbeefdeadbeef": QUEUED_WAIT_EXPIRED_TEXT,
+                "feedfacefeedface": LANE_SHARE_NEVER_STARTED,
+            }
+        (line,) = [r.getMessage() for r in caplog.records if "feedfacefeedface" in r.getMessage()]
+        assert LANE_SHARE_NEVER_STARTED in line and "memory" not in line, line
 
     @pytest.mark.asyncio
     @pytest.mark.timeout(60)

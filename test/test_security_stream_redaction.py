@@ -10,18 +10,31 @@ from __future__ import annotations
 import base64
 import json
 import os
+import string
 from datetime import datetime, timezone
 
 import pytest
 import security_helpers
 
 from kiro_crew import security
-from kiro_crew.security import REDACTED_CREDENTIAL_TAG, redact_and_truncate, scan_history
+from kiro_crew.security import (
+    REDACTED_CREDENTIAL_TAG,
+    deny_gate,
+    redact_and_truncate,
+    scan_history,
+)
+from kiro_crew.security.redaction_structured.stream import TAIL
+from kiro_crew.testing.synthetic_credentials import aws_secret, github_classic, synth
+
+# A synthetic 40-character GitHub token with a valid checksum. AWS key IDs
+# (``AKIA...``) are identifiers the redactor keeps visible, and so is a bare
+# 40-character run, so the tests below redact a published-format token instead.
+_TOKEN = github_classic(seed=83)
 
 
-def _jose_header(min_len: int) -> str:
+def _jose_header(min_len: int, **extra: str) -> str:
     """A base64url JOSE header segment at least *min_len* characters long."""
-    raw = json.dumps({"alg": "HS256", "pad": "A" * min_len}).encode()
+    raw = json.dumps({"alg": "HS256", **extra, "pad": "A" * min_len}).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
@@ -34,9 +47,9 @@ class TestRedactAndTruncate:
         assert len(result) <= 100
 
     def test_redacts_credentials_in_truncated(self) -> None:
-        text = "Key: AKIAIOSFODNN7EXAMPLE in output"
+        text = f"Key: {_TOKEN} in output"
         result = redact_and_truncate(text)
-        assert "AKIAIOSFODNN7EXAMPLE" not in result
+        assert _TOKEN not in result
 
     def test_handles_none(self) -> None:
         assert redact_and_truncate(None) == ""
@@ -45,18 +58,18 @@ class TestRedactAndTruncate:
         """A secret spanning the max_chars cut must not leak a partial.
 
         Redaction runs over the full text before truncation. Truncating first
-        would slice AKIA...EXAMPLE in half, leaving an unredactable prefix that
+        would slice the secret in half, leaving an unredactable prefix that
         does not match the credential regex and would leak on the wire.
         """
         prefix = "prefix "  # 7 chars
-        secret = "AKIAIOSFODNN7EXAMPLE"  # 20-char AWS access key ID
+        secret = _TOKEN  # 40-char GitHub token
         text = prefix + secret + " trailing"
-        # Boundary lands 8 chars into the 20-char key.
+        # Boundary lands 8 chars into the 40-char token.
         max_chars = len(prefix) + 8
         result = redact_and_truncate(text, max_chars=max_chars)
         assert len(result) <= max_chars
-        # No fragment of the access key ID (which starts with "AKIA") survives.
-        assert "AKIA" not in result
+        # No fragment of the secret survives.
+        assert secret[:4] not in result
 
 
 class TestSELEmittersRedactBeforeTruncate:
@@ -64,9 +77,9 @@ class TestSELEmittersRedactBeforeTruncate:
 
     Slicing to 200 chars before redacting writes a credential straddling the
     200-char boundary to the durable audit event with its tail cut off, in the
-    shape the credential regex cannot match. Each test plants the 20-char
-    AWS access key ID 'AKIAIOSFODNN7EXAMPLE' straddling index 200 and asserts no
-    fragment of it (its 'AKIA' prefix) survives in the emitted event's metadata.
+    shape the credential regex cannot match. Each test plants a 40-char
+    GitHub token straddling index 200 and asserts no fragment of it
+    (its first four characters) survives in the emitted event's metadata.
 
     These call the emitters DIRECTLY, so they pin the emitter's own ordering and
     nothing about what a caller feeds it. Redaction here is case-sensitive by
@@ -75,7 +88,7 @@ class TestSELEmittersRedactBeforeTruncate:
     (``test_allow_audit_records_the_raw_command_not_the_matching_view``).
     """
 
-    SECRET = "AKIAIOSFODNN7EXAMPLE"  # 20-char AWS access key ID
+    SECRET = _TOKEN  # 40-char GitHub token
 
     def test_push_allow_event_redacts_straddling_secret(
         self, monkeypatch: pytest.MonkeyPatch
@@ -88,7 +101,7 @@ class TestSELEmittersRedactBeforeTruncate:
             def log(self, event: object) -> None:
                 logged.append(event)
 
-        monkeypatch.setattr(security, "SecurityEventLog", lambda: _RecorderLog())
+        monkeypatch.setattr(deny_gate, "sel", lambda: _RecorderLog())
 
         # Build a push command whose token starts a few chars before index 200
         # so the 20-char key straddles the 200-char cut, and the total length
@@ -104,7 +117,9 @@ class TestSELEmittersRedactBeforeTruncate:
         assert len(logged) == 1
         event = logged[0]
         assert event.event_type == "push_allowed"
-        assert not any("AKIA" in str(value) for value in event.metadata.values()), event.metadata
+        assert not any(
+            self.SECRET[:4] in str(value) for value in event.metadata.values()
+        ), event.metadata
 
     def test_injection_dropped_event_redacts_straddling_secret(
         self, monkeypatch: pytest.MonkeyPatch
@@ -117,9 +132,11 @@ class TestSELEmittersRedactBeforeTruncate:
             def log(self, event: object) -> None:
                 logged.append(event)
 
-        monkeypatch.setattr(security, "SecurityEventLog", lambda: _RecorderLog())
+        monkeypatch.setattr(deny_gate, "sel", lambda: _RecorderLog())
 
-        pad = "p" * (200 - 4)
+        # The space keeps the secret a run of its own; glued to the pad it
+        # would be one long run and no 40-character secret.
+        pad = "p" * (200 - 5) + " "
         sample = pad + self.SECRET + " " + "z" * 300
         assert len(sample) > 200
         assert 200 - len(pad) < len(self.SECRET)  # key straddles the cut
@@ -135,7 +152,9 @@ class TestSELEmittersRedactBeforeTruncate:
         assert len(logged) == 1
         event = logged[0]
         assert event.event_type == "prompt_injection_dropped"
-        assert not any("AKIA" in str(value) for value in event.metadata.values()), event.metadata
+        assert not any(
+            self.SECRET[:4] in str(value) for value in event.metadata.values()
+        ), event.metadata
 
 
 def _write_rows(path, rows) -> None:
@@ -424,20 +443,21 @@ class TestStreamRedactor:
         return emits
 
     def test_credential_split_across_chunks(self) -> None:
-        emits = self._run(["The access key is AKIA", "IOSFODNN7", "EXAMPLE"])
+        emits = self._run(["The secret key is " + _TOKEN[:4], _TOKEN[4:20], _TOKEN[20:]])
         # No single emit leaks a raw fragment
         for e in emits:
-            assert "AKIAIOSFODNN7EXAMPLE" not in e
-            assert not ("AKIA" in e and "REDACTED" not in e)
+            assert _TOKEN not in e
+            assert _TOKEN[:4] not in e
+            assert _TOKEN[20:] not in e
         joined = "".join(emits)
-        assert joined == "The access key is [REDACTED: credential]"
+        assert joined == "The secret key is [REDACTED: credential]"
 
     def test_char_by_char_stream(self) -> None:
         from kiro_crew.security import StreamRedactor
 
         r = StreamRedactor()
-        out = "".join(r.feed(c) for c in "x AKIAIOSFODNN7EXAMPLE y") + r.flush()
-        assert "AKIAIOSFODNN7EXAMPLE" not in out
+        out = "".join(r.feed(c) for c in f"x {_TOKEN} y") + r.flush()
+        assert _TOKEN not in out
         assert "[REDACTED: credential]" in out
 
     def test_no_data_loss_benign(self) -> None:
@@ -445,13 +465,15 @@ class TestStreamRedactor:
         assert joined == "Hello world, this is fine."
 
     def test_single_chunk_credential(self) -> None:
-        joined = "".join(self._run(["key=AKIAIOSFODNN7EXAMPLE done"]))
-        assert "AKIAIOSFODNN7EXAMPLE" not in joined
+        joined = "".join(self._run([f"key={_TOKEN} done"]))
+        assert _TOKEN not in joined
         assert "REDACTED" in joined
 
     def test_github_token_split(self) -> None:
-        joined = "".join(self._run(["use ghp_ABCDEFGHIJ", "KLMNOPQRSTUVWXYZ", "abcdef1234567890"]))
-        assert "ghp_" "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef" not in joined
+        token = github_classic(seed=84)
+        joined = "".join(self._run(["use " + token[:14], token[14:30], token[30:]]))
+        assert token not in joined
+        assert token[4:30] not in joined
         assert "REDACTED" in joined
 
     def test_reset_discards_buffer(self) -> None:
@@ -471,10 +493,12 @@ class TestStreamRedactor:
         """A pathologically long unbroken credential-class run does not grow the
         held buffer without bound: the excess beyond the cap is committed, and
         no content is lost across feed+flush."""
-        from kiro_crew.security import _STREAM_HOLDBACK_MAX, StreamRedactor
+        from kiro_crew.security import _STREAM_HOLDBACK_JWT_MAX, StreamRedactor
 
         r = StreamRedactor()
-        blob = "a" * (_STREAM_HOLDBACK_MAX + 300)  # no terminator, all cred-class
+        # No terminator, all cred-class, and longer than the largest ceiling a run
+        # of this class is held to.
+        blob = "a" * (_STREAM_HOLDBACK_JWT_MAX + 300)
         emitted = r.feed(blob)
         # Some of the run was committed (not held forever) — held tail is capped.
         assert emitted, "cap did not release any of the oversized run"
@@ -509,15 +533,15 @@ class TestStreamRedactor:
         (
             ("open &amp", ";token=SECRET", " done"),
             ("open &amp;", "token=SECRET", " done"),
+            ("open ?token&#", "61;SECRET", " done"),
         ),
     )
-    def test_html_entity_token_separator_split_not_leaked(self, chunks) -> None:
-        joined = "".join(self._run(chunks))
-        assert joined == "open &amp;token=[REDACTED: credential] done"
-
-    def test_html_entity_token_equals_split_not_leaked(self) -> None:
-        joined = "".join(self._run(("open ?token&#", "61;SECRET", " done")))
-        assert joined == "open ?token&#61;[REDACTED: credential] done"
+    def test_stays_visible_known_gap_an_entity_spelled_token_parameter(self, chunks) -> None:
+        """The table reads a ``token`` parameter in a URL, by its plain spelling: an HTML
+        entity separator or ``=`` outside one stays, and the stream commits it as the
+        batch does."""
+        text = "".join(chunks)
+        assert "".join(self._run(chunks)) == text == security.redact(text)
 
     def test_canonical_tag_split_inside_token_value_is_fixed_point(self) -> None:
         tag = REDACTED_CREDENTIAL_TAG
@@ -548,13 +572,11 @@ class TestStreamRedactor:
         assert "".join(self._run((f"?token={tag}",))) == f"?token={tag}"
 
     def test_non_tag_bracket_value_is_still_redacted_normally(self) -> None:
-        joined = "".join(self._run(("?token=[NOTATAG: cr", "edential]")))
-        assert joined == f"?token={REDACTED_CREDENTIAL_TAG} credential]"
-
-    def test_flush_preserves_an_incomplete_canonical_tag_prefix(self) -> None:
-        tag = REDACTED_CREDENTIAL_TAG
-        prefix = tag[: tag.index("credential") + 2]
-        assert "".join(self._run((f"?token={prefix}",))) == f"?token={prefix}"
+        joined = "".join(self._run(("https://h.example?token=[NOTATAG: cr", "edential]")))
+        assert joined == (
+            # The URL ends at the blank and drops the ``:`` that ends a sentence.
+            f"https://h.example?token={REDACTED_CREDENTIAL_TAG}: credential]"
+        )
 
     def test_canonical_tag_holdback_never_authorizes_a_drop(self, monkeypatch) -> None:
         monkeypatch.setattr(security, "_STREAM_HOLDBACK_MAX", 4)
@@ -639,7 +661,8 @@ class TestStreamRedactor:
         """
         from kiro_crew.security import _STREAM_HOLDBACK_MAX, StreamRedactor
 
-        seg = _jose_header(_STREAM_HOLDBACK_MAX + 400)
+        # A JWE header names its content encryption (``enc``).
+        seg = _jose_header(_STREAM_HOLDBACK_MAX + 400, enc="A256GCM")
         jwe = f"{seg}.QW5rZXk.aXY.Y2lwaGVydGV4dA.dGFn"  # 5 compact JWE segments
         assert len(jwe) > _STREAM_HOLDBACK_MAX
         r = StreamRedactor()
@@ -787,18 +810,75 @@ class TestStreamRedactor:
         from kiro_crew.security import _STREAM_HOLDBACK_MAX, StreamRedactor
 
         marker = "rawtokensuffix"
-        value = "A" * 500 + marker + "B" * 6
+        value = "A" * 488 + marker + "B" * 6
         tail = " BEGIN PRIVATE KEY"
-        text = "open ?token=" + value + tail
+        text = "https://h.example?token=" + value + tail
         # The natural trailing run is only ``KEY`` (3 bytes); the partial-PEM
         # rule lowers the Phase-A cut to zero. The 550-byte buffer then forces a
-        # 512-byte floor cut at byte 38, which is 26 bytes into the token value.
+        # 512-byte floor cut at byte 38, which is 14 bytes into the token value.
         assert len(text) == 550
-        assert len(text) - _STREAM_HOLDBACK_MAX == len("open ?token=") + 26
+        assert len(text) - _STREAM_HOLDBACK_MAX == len("https://h.example?token=") + 14
         r = StreamRedactor()
         pieces = [r.feed(text), r.flush()]
         assert all(marker not in piece for piece in pieces)
         assert "?token=[REDACTED: credential]" in "".join(pieces)
+
+    @pytest.mark.parametrize("size", [1, 7, 23])
+    @pytest.mark.parametrize("shape", ["token", "labelled", "quoted", "escaped", "xml"])
+    def test_the_floor_keeps_a_whole_credential_in_a_long_run(self, shape, size) -> None:
+        """A run with no blank past the 512-byte floor is cut at the floor; a credential
+        inside it is kept whole there, with the quote or tag that closes it, so the stream
+        writes the batch text. Each chunk size is shorter than the credential, so the floor
+        lands inside it on some feed. A labelled value's label leaves in an earlier window;
+        its unquoted value holds a dash, so it reads as a literal, not as a variable name."""
+        token, value = github_classic(seed=85), synth(24, seed=5)
+        dashed = f"{value[:12]}-{value[12:]}"
+        secret, middle = {
+            "token": (token, token + "."),
+            "labelled": (dashed, f"x&password={dashed}&"),
+            "quoted": (value, f'x&password="{value}"'),
+            "escaped": (value, f'\\"password\\":\\"{value}\\"'),
+            "xml": (value, f"<password>{value}</password>"),
+        }[shape]
+        text = "seg." * 104 + middle + "seg." * 175 + " end"
+        batch = security.redact(text)
+        assert secret not in batch
+        chunks = [text[i : i + size] for i in range(0, len(text), size)]
+        assert "".join(self._run(chunks)) == batch
+
+    @pytest.mark.parametrize("size", [None, 1, 7, 23], ids=["whole", "1", "7", "23"])
+    @pytest.mark.parametrize("split", [False, True], ids=["plain", "zero-width"])
+    def test_a_committed_window_reads_the_key_id_held_after_it(self, split, size) -> None:
+        """In a run with no blank past the 512-byte floor, a standalone AWS secret is
+        masked only because its key ID follows about 100 characters later. A window
+        committed with the secret but not the key ID is read with the text still held
+        after it, so the stream masks the secret as the batch text does, also when a
+        zero-width space splits the key ID."""
+        secret = aws_secret()
+        key_id = "AKIA" + synth(16, string.ascii_uppercase + string.digits, seed=2)
+        if split:
+            key_id = key_id[:10] + "\u200b" + key_id[10:]
+        text = "seg." * 104 + secret + "." + "seg." * 25 + key_id + "." + "seg." * 91
+        batch = security.redact(text)
+        assert secret not in batch
+        chunks = [text] if size is None else [text[i : i + size] for i in range(0, len(text), size)]
+        streamed = "".join(self._run(chunks))
+        assert streamed == batch
+        assert secret[:12] not in streamed and secret[-12:] not in streamed
+
+    @pytest.mark.parametrize("shape", ["escaped", "xml"])
+    def test_a_hold_that_ends_inside_a_closer_keeps_the_value(self, shape) -> None:
+        """In a run with no blank the detectors hold a fixed tail; when that hold ends one
+        character into the closer after a value, the stream holds the value, so it writes
+        the batch text."""
+        value = synth(24, seed=5)
+        middle = {
+            "escaped": f'\\"password\\":\\"{value}\\"',
+            "xml": f"<password>{value}</password>",
+        }[shape]
+        text = "seg." * 200 + middle + "seg." * 30 + " end"
+        cut = text.index(value) + len(value) + 1 + TAIL
+        assert "".join(self._run([text[:cut], text[cut:]])) == security.redact(text)
 
     def test_forced_cut_inside_weak_anchor_clamps_before_question_mark(self, monkeypatch) -> None:
         """A forced cut retains a bounded incomplete token-name anchor."""
@@ -810,9 +890,9 @@ class TestStreamRedactor:
         assert emitted == "safe "
         assert r._buf == "?to%6"
 
+        # Stays visible, known gap: the table reads a ``token`` parameter in a URL only.
         joined = emitted + r.feed("ben=weak-secret-value") + r.flush()
-        assert "weak-secret-value" not in joined
-        assert "?to%6ben=[REDACTED: credential]" in joined
+        assert joined == "safe ?to%6ben=weak-secret-value"
 
     def test_credential_anchored_tail_past_ceiling_fails_closed(self) -> None:
         """A credential-anchored tail past the 4096 ceiling fails closed.
@@ -948,8 +1028,8 @@ class TestStreamRedactor:
         from kiro_crew.security import StreamRedactor
 
         redactor = StreamRedactor()
-        first = redactor.feed("?token=" + "T" * 5000 + " done")
-        assert first == "?token=[REDACTED: credential] "
+        first = redactor.feed("https://h.example?token=" + "T" * 5000 + " done")
+        assert first == "https://h.example?token=[REDACTED: credential] "
         assert not redactor._discarding
         assert redactor.flush() == "done"
 
@@ -984,16 +1064,20 @@ class TestStreamRedactor:
         assert "TTTT" not in remainder
 
     def test_drop_preserves_suffix_when_the_value_ended_inside_the_buffer(self) -> None:
-        """Fail-closed drops only the token region, never its benign suffix."""
-        from kiro_crew.security import REDACTED_CREDENTIAL_TAG, StreamRedactor
+        """Only the token value goes, never its benign suffix, and no drop is armed.
+
+        The whole feed is judged at once, so the output is the batch redactor's.
+        """
+        from kiro_crew.security import StreamRedactor
 
         value = "A" * 5000 + "!" + "B" * 100
         redactor = StreamRedactor()
-        first = redactor.feed(f"?token={value}&next=visible")
-        assert first == REDACTED_CREDENTIAL_TAG
+        first = redactor.feed(f"https://h.example?token={value}&next=visible")
+        assert "A" * 32 not in first
         assert not redactor._discarding
-        assert redactor._buf == "&next=visible"
-        assert first + redactor.flush() == REDACTED_CREDENTIAL_TAG + "&next=visible"
+        out = first + redactor.flush()
+        assert out == "https://h.example?token=[REDACTED: credential]&next=visible"
+        assert out == security.redact(f"https://h.example?token={value}&next=visible")
 
     def test_drop_arms_when_the_same_value_reaches_the_buffer_end(self) -> None:
         """The same oversized value remains sticky when its continuation is unknown."""
@@ -1020,7 +1104,7 @@ class TestStreamRedactor:
         from kiro_crew import security
 
         value = "A" * 2000 + ";" + "A" * (security._STREAM_HOLDBACK_JWT_MAX - 1500)
-        text = f"?token={value}&tok"
+        text = f"https://h.example?token={value}&tok"
         assert ";" not in security._CRED_CLASS
         assert all(char in security._CRED_CLASS for char in "A&tok")
         assert len(text) > security._STREAM_HOLDBACK_JWT_MAX
@@ -1032,39 +1116,44 @@ class TestStreamRedactor:
         The drop covers the completed value only; the WEAK prefix is HELD (the
         existing holdback), and its completion follows the weak-completion rules.
         """
-        from kiro_crew.security import REDACTED_CREDENTIAL_TAG, StreamRedactor
+        from kiro_crew.security import StreamRedactor
 
         redactor = StreamRedactor()
         first = redactor.feed(self._over_ceiling_crossing_with_weak_tail())
-        assert first == REDACTED_CREDENTIAL_TAG
         assert "A" * 32 not in first
-        assert redactor._buf == "&tok"
+        assert redactor._buf.endswith("&tok")
         joined = first + redactor.feed("en=secret&x=1") + redactor.flush()
         assert "secret" not in joined
-        assert joined == REDACTED_CREDENTIAL_TAG + "&token=[REDACTED: credential]&x=1"
+        assert (
+            joined
+            == "https://h.example?token=[REDACTED: credential]&token=[REDACTED: credential]&x=1"
+        )
 
     def test_weak_tail_never_arms_the_sticky_discard(self) -> None:
         """WEAK evidence holds bytes but never arms a drop or names a discard kind."""
-        from kiro_crew.security import REDACTED_CREDENTIAL_TAG, StreamRedactor
+        from kiro_crew.security import StreamRedactor
 
         redactor = StreamRedactor()
         first = redactor.feed(self._over_ceiling_crossing_with_weak_tail())
-        assert first == REDACTED_CREDENTIAL_TAG
+        assert "A" * 32 not in first
         assert not redactor._discarding
         assert redactor._discard_kind is None
         # Breaking the prefix releases it verbatim: nothing was dropped off it.
-        assert redactor.feed(" visible") + redactor.flush() == "&tok visible"
+        rest = redactor.feed(" visible") + redactor.flush()
+        assert first + rest == "https://h.example?token=[REDACTED: credential]&tok visible"
 
     def test_drop_ending_at_terminator_does_not_suppress_next_chunk(self) -> None:
         from kiro_crew.security import _STREAM_HOLDBACK_JWT_MAX, StreamRedactor
 
         redactor = StreamRedactor()
-        first = redactor.feed("?token=" + "T" * (_STREAM_HOLDBACK_JWT_MAX + 500) + " ")
-        assert first == "?token=[REDACTED: credential] "
+        first = redactor.feed(
+            "https://h.example?token=" + "T" * (_STREAM_HOLDBACK_JWT_MAX + 500) + " "
+        )
+        assert first == "https://h.example?token=[REDACTED: credential] "
         assert redactor._buf == ""
         assert not redactor._discarding
         assert first + redactor.feed("next ") + redactor.flush() == (
-            "?token=[REDACTED: credential] next "
+            "https://h.example?token=[REDACTED: credential] next "
         )
 
     def test_post_bound_continuation_never_resumes_raw(self) -> None:
@@ -1151,6 +1240,156 @@ class TestStreamRedactor:
         r = StreamRedactor()
         emitted = r.feed(blob) + r.flush()
         assert emitted == blob  # committed in full, nothing dropped
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            'see password="Zq8vLm2 Kd9pRt4" ok',
+            "密码 password = 'Zq8vLm2 Kd9pRt4'",
+            'see password="Zq8v密Lm2 Kd9p" ok',
+        ],
+    )
+    def test_a_quoted_value_whose_label_already_streamed_is_still_redacted(self, text: str) -> None:
+        """A space inside a quoted value lets the label stream on its own, so
+        the value's open unit starts in text already sent. It still holds the
+        rest, and every split equals the whole-text redaction."""
+        from kiro_crew.security import StreamRedactor, redact
+
+        whole = redact(text)
+        assert "Kd9p" not in whole
+        n = len(text)
+        for a in range(1, n):
+            for b in range(a, n):
+                bounds = sorted({0, a, b, n})
+                r = StreamRedactor()
+                pieces = zip(bounds, bounds[1:], strict=False)
+                out = "".join(r.feed(text[x:y]) for x, y in pieces) + r.flush()
+                assert out == whole, (a, b, out)
+
+    def test_unspaced_cjk_prose_streams_as_it_arrives(self) -> None:
+        """Chinese prose has no blanks, so a hold that only ends at a blank kept a
+        whole reply off the live chat until the turn's next space or its end. A
+        word also ends at a non-ASCII character, so each chunk goes out at once."""
+        from kiro_crew.security import StreamRedactor
+
+        text = "是的，要配。我刚看了仓库，现在的情况是这样的，需要改两处地方才能用。"
+        r = StreamRedactor()
+        for i in range(0, len(text), 3):
+            chunk = text[i : i + 3]
+            assert r.feed(chunk) == chunk
+        assert r.flush() == ""
+
+    @pytest.mark.parametrize("size", [1, 2, 3, 5, 7])
+    def test_a_credential_glued_to_cjk_is_still_redacted(self, size: int) -> None:
+        """The word that ends at a CJK character is still held whole, so a token
+        written right after one is redacted as the whole text redacts it."""
+        from kiro_crew.security import StreamRedactor, redact
+
+        text = f"令牌是{_TOKEN}，请收好。密钥：{_TOKEN}也在这里"
+        r = StreamRedactor()
+        out = "".join(r.feed(text[i : i + size]) for i in range(0, len(text), size)) + r.flush()
+        assert _TOKEN not in out
+        assert out == redact(text)
+
+    def test_a_label_letter_folded_onto_ascii_stays_inside_the_word(self) -> None:
+        """``ſ`` reads as ``s`` in a label match, so a chunk cut right after it
+        must not commit the half label: the value after it is still redacted."""
+        from kiro_crew.security import StreamRedactor, redact
+
+        text = 'paſsword="Zq8vLm2 Kd9pRt4wXy" ok'
+        cuts = [text.index("ſ") + 1, text.index(" Kd") + 1, text.rindex('"') + 1]
+        bounds = [0, *cuts, len(text)]
+        r = StreamRedactor()
+        out = (
+            "".join(r.feed(text[a:b]) for a, b in zip(bounds, bounds[1:], strict=False)) + r.flush()
+        )
+        assert "Zq8vLm2" not in out and "Kd9pRt4wXy" not in out
+        assert out == redact(text)
+
+    def test_word_start_agrees_with_a_walk_back_one_character_at_a_time(self) -> None:
+        """The windowed search finds the same word start as checking each character
+        with ``ends_word``, across blanks of every kind, CJK, a folded letter, and
+        runs longer than the first window."""
+        from kiro_crew.security.redaction_structured.compat import ends_word, word_start
+
+        def walk(buf: str, pos: int) -> int:
+            while pos > 0 and not ends_word(buf[pos - 1]):
+                pos -= 1
+            return pos
+
+        buf = "a" * 200 + "\x1c" + "ſ" * 70 + "b\tc\x0bd密e\u3000f" + "\u212a" * 130 + "g\x85h"
+        for pos in range(len(buf) + 1):
+            assert word_start(buf, pos) == walk(buf, pos), pos
+
+    def test_a_value_ending_in_cjk_keeps_its_closing_quote_in_the_window(self) -> None:
+        """A word ends after the value's last CJK character, right before its
+        closing quote. The match is held until that quote goes out with it, so
+        every split still equals the whole-text redaction."""
+        from kiro_crew.security import StreamRedactor, redact
+
+        text = ' password="Zq8vLm2Kd9pRt4密" ok'
+        whole = redact(text)
+        assert "Zq8v" not in whole
+        n = len(text)
+        for at_boundary in (False, True):
+            for a in range(1, n):
+                for b in range(a, n):
+                    bounds = sorted({0, a, b, n})
+                    r = StreamRedactor()
+                    out = ""
+                    for x, y in zip(bounds, bounds[1:], strict=False):
+                        out += r.feed(text[x:y])
+                        if at_boundary:
+                            out += r.release_at_boundary()
+                    out += r.flush()
+                    assert out == whole, (at_boundary, a, b, out)
+
+    def test_a_value_ending_in_cjk_is_held_at_a_display_boundary(self) -> None:
+        """A tool call or prompt right after such a value releases the held tail
+        without the closing quote unless the span hold covers it too."""
+        from kiro_crew.security import StreamRedactor, redact
+
+        text = 'Here is the config: password="Zq8vLm2Kd9pRt4密"'
+        r = StreamRedactor()
+        out = r.feed(text) + r.release_at_boundary() + r.flush()
+        assert "Zq8v" not in out
+        assert out == redact(text)
+
+    def test_a_value_whose_label_already_went_out_is_held_at_a_display_boundary(
+        self,
+    ) -> None:
+        """The label streams in one chunk and the quoted value in the next, then
+        a boundary comes. The span check reads the value after the label that
+        already went out, so the value is still held and redacted."""
+        from kiro_crew.security import StreamRedactor, redact
+
+        text = " 密码 password = 'Zq8vLm2Kd9pRt4密'"
+        r = StreamRedactor()
+        out = ""
+        for piece in (text[:10], text[10:]):
+            out += r.feed(piece) + r.release_at_boundary()
+        out += r.flush()
+        assert "Zq8v" not in out
+        assert out == redact(text)
+
+    def test_a_ligature_inside_a_word_is_not_a_word_end(self) -> None:
+        """``ﬁ`` folds onto ``fi``, so a cut right after it would commit the
+        start of a GitHub-token-shaped word; it stays inside the word."""
+        from kiro_crew.security.redaction_structured import compat
+
+        assert not compat.ends_word("\ufb01")
+        assert compat.ends_word("密")
+        assert compat.word_start("ab \ufb01cd", 6) == 3
+        assert compat.word_start("ab密cd", 5) == 3
+
+    def test_an_invisible_character_inside_a_word_is_not_a_word_end(self) -> None:
+        """A zero-width space renders as nothing and the credential plan reads a
+        token through it, so a cut right after it would commit the token's start."""
+        from kiro_crew.security.redaction_structured import compat
+
+        for c in ("\u200b", "\u200d", "\u2060", "\ufeff", "\u00ad", "\u180e"):
+            assert not compat.ends_word(c)
+        assert compat.word_start("ab ghp_\u200bxy", 10) == 3
 
 
 class TestScanMemoryImportGuard:

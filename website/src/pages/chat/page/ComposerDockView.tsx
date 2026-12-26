@@ -1,7 +1,6 @@
 import type { NavigateFunction } from 'react-router-dom'
 import { useId, useMemo, useState, type RefObject, type Dispatch, type SetStateAction, type MutableRefObject } from 'react'
 import { OverlayPortal } from '../../../components/overlayRoot'
-import { Undo2 } from 'lucide-react'
 import { CrewModeComposerChip } from '../../../components/crew/CrewModeMarks'
 import { CREW_STEER_MAX_CHARS, crewApprovalDecidableHere, crewModeRoot } from '../../../lib/crewMode'
 import CrewApprovalCards from '../../../components/crew/CrewApprovalCards'
@@ -22,18 +21,22 @@ import type { ResolvedSessionControl } from '../../../hooks/useSessionControls'
 import { useComposerActionItems } from '../../../composerActions/useComposerActionItems'
 import type { ProviderAdapter, ModelInfo } from '../../../providers/types'
 import type { AppDispatch } from '../../../store'
-import type { ChatMessage, SessionInfo, ChatSlot } from '../../../types'
+import type { ChatMessage, ChatSlot } from '../../../types'
 import type { ResizeInfo } from '../../../utils/resizeImage'
 import type { SessionRef } from '../../../utils/sessionRefs'
 import type { SlotApprovalMode } from '../../../utils/slotApprovalMode'
-import { SETTINGS_DEFAULT_MODEL_ID } from '../../../hooks/useSettingHighlight'
+import { SETTINGS_DEFAULT_MODEL_ID } from '../../../hooks/settingHighlightIds'
 import { settingsPath } from '../../../components/settingsPath'
+import { useKiroCliCanRunHere, useKiroCliSignInInTerminal } from '../../../components/KiroCliSignInInTerminal'
+import { useModelsAuthRequired } from '../../../providers/modelListHealth'
 import { agentOrDefaultLabel } from '../../../utils/agentLabel'
-import { isUntitledSession, sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
+import { sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import { sessionMemoryTag } from '../../../lib/agentMemorySource'
 import { dismissFollowupItem, type FollowupItem } from '../../../store/chatSlice'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { FOLLOWUP_START_SENDS_KEY } from '../followupStartSends'
+import { useNoteChips } from '../../../components/chat/noteChips'
+import { useShownFollowUps } from '../../../app-sdk/chatPanelHideContext'
 import { Input } from '../../../components/ui'
 import { KnowledgeBubbleChip } from '../ChatPageMessageContent'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
@@ -43,7 +46,7 @@ import type { useActiveSlotState } from './activeSlotState'
 import type { useModelPickerModels } from './sessionPicks'
 import { REFUSED_PRESS_TITLE_KEYS, type useRefusedPress } from './turnActions'
 import type { useComposerSend } from './composerSend'
-import type { useSessionControlChips } from './sessionControls'
+import { sessionControlClickHandler, sessionControlContext, type useSessionControlChips } from '../../../hooks/composerSessionControls'
 import { enclosingRepoRootOf, type useComposerChips } from './composerChips'
 import type { useSessionAutomation } from './sessionAutomation'
 import { SELECTION_INERT_ATTR } from '../useSelectionInertOverlays'
@@ -53,27 +56,36 @@ import ProjectPicker from '../../../components/ProjectPicker'
 import { ProjectAwsProfileSection } from '../../../components/ProjectAwsProfile'
 import ModelEffortDropdown from '../../../components/ModelEffortDropdown'
 import ChatInput from '../../../components/ChatInput'
+import type { ComposerSpotDraftState } from '../../../components/chat-input/AppComposerSpots'
+import AppComposerSpots from '../../../components/chat-input/LazyAppComposerSpots'
 import { useStableCallbackProps } from '../useStableCallbackProps'
 import type { ComposerTypingLock } from '../shared-crew/useComposerTypingLock'
-import SessionControlHost from '../../../components/SessionControlHost'
+import { OpenSessionControlHost } from '../../../components/OpenSessionControlHost'
 import ErrorNotice from '../../../components/ErrorNotice'
+import { Glass } from '../../../components/Glass'
+import { GUIDE_KEEP_CLEAR } from '../../../guide/trustRoot'
+import KiroSignInPrompt from '../../../components/KiroSignInPrompt'
 import { pinIsWithheld } from '../../../lib/model'
 import FollowUpCard, { type FollowupStartMode } from '../../../components/FollowUpCard'
 import PendingQuestionCard from '../../../components/PendingQuestionCard'
 import FlyingQuote from '../../../components/FlyingQuote'
 import QueueStack, { SubagentDeliveryProgress } from '../../../components/QueueStack'
 import McpLoadingBar from '../McpLoadingBar'
-import SubagentProgressBar from '../SubagentProgressBar'
+import ActivityDock from '../backgroundTasks/ActivityDock'
 import TaskProgressBar from '../TaskProgressBar'
 import type { ChatConfig } from '../ChatSettings'
 import { KnowledgePicker } from '../KnowledgePicker'
 import { JumpToBottomButton } from '../../../app-sdk/ChatScrollChrome'
 import WorkflowProgressBar from '../WorkflowProgressBar'
 import { tryQuickSend } from '../../../lib/quickSend'
+import { THEME_MUTE_SLOT_Z, registerThemeMuteSlot } from '../../../lib/themeDecorLayer'
 import { i18nT } from '../../../i18n/t'
 import { acpBackendName } from '../../../api/acpBackend'
-import { fmtDateFields, fmtNumber } from '../../../i18n/format'
+import { fmtNumber } from '../../../i18n/format'
 import { useSlotRunsHere } from '../../../components/sessionEnvironmentHooks'
+import { stagedProjectTurnKey } from '../../../components/chat-input/stagedProject'
+import { useExternalPrefillReviewDialog } from './externalPrefillGate'
+import type { QueuedMessageActions } from '../../../hooks/useQueuedMessageActions'
 
 /**
  * The main composer, with its callback props held at stable identities. This
@@ -88,8 +100,16 @@ function StableChatInput(props: React.ComponentProps<typeof ChatInput>) {
   return <ChatInput {...useStableCallbackProps(props)} value={value} />
 }
 
+/** The composer's Crew Mode chips, one element each: `memo(ChatInput)` compares
+ *  `agentBadge` by reference, so a chip built inline would re-render the whole
+ *  composer on every page render. */
+const CREW_CHIP = <CrewModeComposerChip />
+const CREW_WORKER_CHIP = <CrewModeComposerChip worker />
+
 /** The `/` menu of a composer that refuses `/fork` leaves it out. */
 const FORK_HIDDEN: readonly string[] = ['/fork']
+/** What a spent offer shows: nothing, with one identity across renders. */
+const NO_OPTIONS: readonly string[] = Object.freeze([])
 
 interface ComposerDockViewProps {
   embedded?: boolean
@@ -99,8 +119,6 @@ interface ComposerDockViewProps {
   activeSlot: string
   connected: boolean
   dispatch: AppDispatch
-  isMobile: boolean
-  isTouch: boolean
   navigate: NavigateFunction
   provider: ProviderAdapter
   activityOpen: boolean
@@ -118,8 +136,9 @@ interface ComposerDockViewProps {
   slotRunning: boolean
   slotStopping: boolean
   composerDraft: ComposerDraftStore
-  historySuggestions: SessionInfo[]
-  showHistorySuggestions: boolean
+  /** Closes the chat side panel: the message box's unclaimed Escape does,
+   *  while the panel is open on the main chat page. */
+  closeSidePanel?: () => void
   chatConfig: ChatConfig
   agentDropdown: boolean
   agentDropdownRef: RefObject<HTMLDivElement>
@@ -182,21 +201,15 @@ interface ComposerDockViewProps {
   composerRef: RefObject<ComposerHandle>
   composerVoiceOptions: ComposerVoiceOptions
   isMac: boolean
-  cancelUpload: () => void
   composerUploadFiles: (files: File[]) => Promise<void> | undefined
   dropTargetProps: ReturnType<typeof useChatPageResourcesController>['dropTargetProps']
   handleCapture: () => Promise<void>
   handleFileOpen: ReturnType<typeof useChatPageResourcesController>['handleFileOpen']
   handleOptimizeResult: (slot: string | null, optimized: string) => void
-  search: ReturnType<typeof useChatPageResourcesController>['search']
   tabsCtl: ReturnType<typeof useChatPageResourcesController>['tabsCtl']
-  /** Live uploads `cancelUpload` aborts: above zero the control is offered,
-   *  above one its label names the count. */
-  uploadCount: number
   sendHeld: boolean
   composerBandRef: (el: HTMLDivElement | null) => void
   scrollBottom: (instant?: boolean) => void
-  handleResumeSession: (key: string, title: string) => Promise<void>
   composerRootChange: (v: string) => void
   composerUserEdit: (v: string) => void
   followUpMulti: boolean
@@ -204,12 +217,15 @@ interface ComposerDockViewProps {
   followUpPicked: Set<string>
   followUpPickedRef: MutableRefObject<Set<string>>
   followUpSourceKey: string | null
+  /** The labels the newest reply's note tags offer. */
+  followUpNotes: readonly string[]
   toggleFollowUpOption: (o: string) => void
   dashCfg: ReturnType<typeof usePageFlags>['dashCfg']
   jevAutoConsented: boolean
   refusedPress: ReturnType<typeof useRefusedPress>['refusedPress']
   setRefusedPress: ReturnType<typeof useRefusedPress>['setRefusedPress']
   send: ReturnType<typeof useComposerSend>['send']
+  composerSend: ReturnType<typeof useComposerSend>['composerSend']
   pickModel: (modelName: string) => void
   setProject: (path: string) => Promise<void>
   /** A project pick on this chat is still waiting on its route. */
@@ -233,6 +249,7 @@ interface ComposerDockViewProps {
   mentionEditRange: ReturnType<typeof useFileMentionActions>['mentionEditRange']
   removeDirChip: (rel: string) => void
   removeFileChip: (p: string) => void
+  replacePendingFiles: (files: string[]) => void
   selectPickedFile: ReturnType<typeof useFileMentionActions>['selectPickedFile']
   followupAddToSession: (item: FollowupItem, index: number) => void
   followupStartInNewChat: (item: FollowupItem, index: number, mode: FollowupStartMode) => Promise<void>
@@ -245,13 +262,23 @@ interface ComposerDockViewProps {
   _slotProject: string
   defaultEffort: string
   effectiveEffort: string
+  /** The slot's level when this model does not offer it (`''` otherwise). */
+  effortNotOffered: string
   effortLevelsOverride: string[] | undefined
   effortSupported: boolean
   /** The picker says effort does not apply on `auto` (#11546). */
   effortAutoNote?: boolean
   /** The active slot's ultracode switch, from its selection-capabilities read. */
   ultracode?: boolean
-  modelMarker: 'auto' | 'default' | null
+  /** The active slot's Fast mode switch (the read's `fast` field). */
+  fastMode?: boolean
+  /** Why that switch cannot be turned on (the read's `fast_unavailable` field). */
+  fastUnavailable?: string
+  /** The active slot's Auto mode switch (the read's `auto_mode` field). */
+  autoMode?: boolean
+  /** The active slot's KAS approve-for-me (the read's `approve_for_me` field). */
+  approveForMe?: boolean
+  modelMarker: 'auto' | 'default' | 'agent' | null
   pinModelToAgentMut: ReturnType<typeof useComposerChips>['pinModelToAgentMut']
   projectBranch: string
   projectGit: ReturnType<typeof useComposerChips>['projectGit']
@@ -271,6 +298,7 @@ interface ComposerDockViewProps {
   isAtBottom: boolean
   answerQuestionCard: (text: string) => void
   handleCancelQueued: (queueId: string) => void
+  handleCancelAllQueued: QueuedMessageActions['onCancelAll']
   handleEditQueued: (queueId: string, content: string) => void
   handleEditOpenQueued: (queueId: string, open: boolean) => void
   handleInterruptQueued: (queueId: string) => void
@@ -297,7 +325,7 @@ interface ComposerDockViewProps {
   /** A plain chat that already has messages: the same chip sits right of the
    *  permission button and turns this chat into a conductor mode chat, one way. */
   crewModeMidChatOffered?: boolean
-  turnOnCrewMode: () => void
+  turnOnCrewMode: () => void | Promise<boolean>
   /** Set only while Crew Mode is on and no message is sent yet: the composer's
    *  Crew Mode mark is then a toggle that turns it off. */
   turnOffCrewMode?: () => void
@@ -305,15 +333,20 @@ interface ComposerDockViewProps {
    *  composer is held, its reason as placeholder, like a memory-mode switch. */
   crewModeSwitching?: 'on' | 'off' | null
   /** A conductor session (Crew Mode): the composer offers no agent picker, since
-   *  the conductor is chosen by Crew Mode itself. Workspace and model stay. */
+   *  the conductor is chosen by Crew Mode itself. Workspace and model stay. Not
+   *  set on a chat that keeps its picker while its conductor is also the default
+   *  agent (`conductorDefaultPicker`). */
   agentPickerHidden?: boolean
+  /** A conductor mode chat that keeps its agent picker (ChatPage's
+   *  `leaveCrewModeTo`): the bolt stays, before the picker. */
+  agentPickerKept?: boolean
   /** Conductor mode is on and no message is sent yet: the chip row stays
    *  with the chip pressed (a toggle), the memory chip is held, and the agent
    *  slot shows nothing. */
   crewChipPressed?: boolean
-  /** The gateway refuses any agent switch of this chat (a Crew Mode chat with a
-   *  message, `crew_mode_locked`) while the Crew Mode preview is off on this
-   *  device: no agent picker, and no Crew Mode mark either. */
+  /** The gateway refuses any agent switch of this chat (a conductor mode chat with
+   *  a message, `crew_mode_locked`) in a build without conductor mode (LTS): no
+   *  agent picker, and no conductor mode mark either. */
   agentSwitchLocked?: boolean
   /** The main pane holds a Crew Mode worker: the composer is that worker's steer
    *  composer. It looks like the conductor's normal composer; a running turn
@@ -325,37 +358,46 @@ interface ComposerDockViewProps {
 }
 
 /**
- * The floating composer dock, the next positioned sibling after the scroller (that DOM order is what paints it over the transcript), and its contents: the jump-to-bottom pill, the status stack (task, sub-agent and workflow bars, queued messages), the flying quote, and the input area (refused-press notice, history suggestions, knowledge picker, question and follow-up cards, memory-mode and Crew Mode chips, the composer), and the composer toolbar's popovers (the agent and model dropdowns, the project picker, the open app session control).
+ * The floating composer dock, the next positioned sibling after the scroller (that DOM order is what paints it over the transcript), and its contents: the jump-to-bottom pill, the status stack (task, sub-agent and workflow bars, queued messages), the flying quote, and the input area (refused-press notice, knowledge picker, question and follow-up cards, memory-mode and Crew Mode chips, the composer), and the composer toolbar's popovers (the agent and model dropdowns, the project picker, the open app session control).
  *
  * Its body is not re-indented: `ChatPage.statusStackLayering.test.tsx` finds the status stack's end by its closing tag's depth (14 spaces).
  */
 export default function ComposerDockView({
-  embedded, forkUnavailable = false, mode, activeSlot, connected, dispatch, isMobile, isTouch, navigate, provider, activityOpen, composerBusy, contextPct, contextTokens, knowledgeFetch, messages, pendingFollowup,
-  pendingQuestion, projectLocked, restoredQuestionNotice, sentMessages, slotRunning, slotStopping, composerDraft, historySuggestions, showHistorySuggestions, chatConfig, agentDropdown,
+  embedded, forkUnavailable = false, mode, activeSlot, connected, dispatch, navigate, provider, activityOpen, composerBusy, contextPct, contextTokens, knowledgeFetch, messages, pendingFollowup,
+  pendingQuestion, projectLocked, restoredQuestionNotice, sentMessages, slotRunning, slotStopping, composerDraft, closeSidePanel, chatConfig, agentDropdown,
   agentDropdownRef, agentFilter, agentInputRef, defaultAgent, defaultAgentFailed, effectiveAgents, filteredAgents, installedAgents, setAgentDropdown, setAgentFilter, toggleDefaultAgent,
   codexPairModels, filteredModels, hiddenModelsQ, ownModelsFailed, ownModelsFetching, retryOwnModels, modelsBackend, jevRouteOn, modelDropdown, modelDropdownRef, modelFilter, modelInputRef, modelPickerConfigured, modelPickerReturnsFocusRef, setModelDropdown,
   setModelFilter, onAgentListKeyDown, onModelListKeyDown, anchorModelBtn, modelBtnRect, messageQuote, onJumpToQuote, applyAutomationChange, automation, automationCreationReady, automationOpen,
   automationSnapshotFailed, setAutomationOpen, prefillHint, setPrefillHint, pasteSlice, pendingFiles, pendingSessions, resizedInfo, unstageSessionRef, uploading, agentBtnRect, anchorAgentBtn,
-  projectPickerOpen, setProjectPickerOpen, anchorProjectBtn, projectBtnRect, pendingDirs, composerRef, composerVoiceOptions, isMac, cancelUpload, composerUploadFiles, dropTargetProps, handleCapture,
-  handleFileOpen, handleOptimizeResult, search, tabsCtl, uploadCount, sendHeld, composerBandRef, scrollBottom, handleResumeSession, composerRootChange, composerUserEdit, followUpMulti,
-  followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, pickModel, setProject, projectSwitching, switchAgent,
+  projectPickerOpen, setProjectPickerOpen, anchorProjectBtn, projectBtnRect, pendingDirs, composerRef, composerVoiceOptions, isMac, composerUploadFiles, dropTargetProps, handleCapture,
+  handleFileOpen, handleOptimizeResult, tabsCtl, sendHeld, composerBandRef, scrollBottom, composerRootChange, composerUserEdit, followUpMulti,
+  followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, followUpNotes, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, composerSend, pickModel, setProject, projectSwitching, switchAgent,
   currentSlot, activeFolderName, anchorSessionControl, openSessionControl, refreshSessionControlStatuses, sessionControlKey, sessionControlRect, sessionControls, setOpenSessionControl,
-  activeAgentName, attachmentAnnouncement, clampOutOfTokens, handleAddToContext, mentionKeyEdit, optimizerMentionGuard, mentionEditRange, removeDirChip, removeFileChip, selectPickedFile, followupAddToSession,
-  followupStartInNewChat, followupStartInWorktree, displayMode, _modelPinActive, _modelPinAgent, _modelPinPinned, _pinShownModel, _slotProject, defaultEffort, effectiveEffort, effortLevelsOverride,
-  effortSupported, effortAutoNote = false, ultracode, modelMarker, pinModelToAgentMut, projectBranch, projectGit, projectGitError, shownModel, cardOwnsRecovery, resumeAfterSignIn, continuable, continuing, handleContinue, interrupted, dockGutter, dockRef,
-  endQuoteFlight, flyingQuote, inputAreaRef, isAtBottom, answerQuestionCard, handleCancelQueued, handleEditQueued, handleEditOpenQueued, handleInterruptQueued, handleReorderQueued, keepQuestionAnswer, queuedMessages,
+  activeAgentName, attachmentAnnouncement, clampOutOfTokens, handleAddToContext, mentionKeyEdit, optimizerMentionGuard, mentionEditRange, removeDirChip, removeFileChip, replacePendingFiles, selectPickedFile, followupAddToSession,
+  followupStartInNewChat, followupStartInWorktree, displayMode, _modelPinActive, _modelPinAgent, _modelPinPinned, _pinShownModel, _slotProject, defaultEffort, effectiveEffort, effortNotOffered, effortLevelsOverride,
+  effortSupported, effortAutoNote = false, ultracode, fastMode, fastUnavailable, autoMode, approveForMe, modelMarker, pinModelToAgentMut, projectBranch, projectGit, projectGitError, shownModel, cardOwnsRecovery, resumeAfterSignIn, continuable, continuing, handleContinue, interrupted, dockGutter, dockRef,
+  endQuoteFlight, flyingQuote, inputAreaRef, isAtBottom, answerQuestionCard, handleCancelQueued, handleCancelAllQueued, handleEditQueued, handleEditOpenQueued, handleInterruptQueued, handleReorderQueued, keepQuestionAnswer, queuedMessages,
   queuePendingIds, steer, stopTurn, systemDeliveryCount, handleEditLastRequest, composerOptimizing, handleOptimizingChange, memorySwitching, showComposerMemoryChip, switchMemoryMode, composerAbove, typingLock, composerPresence,
-  composerSessionControls, crewModeOffered, crewModeMidChatOffered = false, turnOnCrewMode, turnOffCrewMode, crewModeSwitching = null, agentPickerHidden = false, crewChipPressed = false, agentSwitchLocked = false, steerWorker, steerWorkerRoot = '',
+  composerSessionControls, crewModeOffered, crewModeMidChatOffered = false, turnOnCrewMode, turnOffCrewMode, crewModeSwitching = null, agentPickerHidden = false, agentPickerKept = false, crewChipPressed = false, agentSwitchLocked = false, steerWorker, steerWorkerRoot = '',
 }: ComposerDockViewProps) {
   // A chat on a Session Environment runs in its workspace; see ChatPane.
   const runsHere = useSlotRunsHere(currentSlot && currentSlot.executor !== 'remote' ? currentSlot.key : null)
   const crewModeNoteId = useId()
+  // A note chip's pick spends the whole offer, as a sent reply does.
+  const noteChips = useNoteChips(activeSlot, followUpSourceKey)
+  const shownFollowUpOptions = useShownFollowUps(noteChips.spent ? NO_OPTIONS : followUpOptions)
+  const shownFollowUpNotes = useShownFollowUps(noteChips.spent ? NO_OPTIONS : followUpNotes)
   // "Send follow-ups with one click": browser-local, off unless stored as '1'
   // (followupStartSends.ts). The card renders its footer and its Start mode
   // from this one value.
   const [followupStartSends] = usePersistedBool(FOLLOWUP_START_SENDS_KEY, false)
+  // Startup apps' boxes beside send. An embedded or pop-out chat page has none.
+  const appSpots = (state: ComposerSpotDraftState) => <AppComposerSpots sessionKey={activeSlot} {...state} />
   // App composer actions: rows in "+" whose apps insert plain text.
   const composerActions = useComposerActionItems()
+  // A queued turn opens without the composer going idle; the staged-pick badge
+  // re-takes its start project from this (#20350).
+  const projectTurnKey = useMemo(() => stagedProjectTurnKey(messages), [messages])
   // Someone else holds the typing lock: no dictation may start into the draft.
   const voiceOptions = useMemo(
     () => (typingLock ? { ...composerVoiceOptions, startBlocked: true } : composerVoiceOptions),
@@ -371,9 +413,19 @@ export default function ComposerDockView({
   const crewWorkerView = steerWorker !== undefined && !!steerWorkerRoot
   const { rootClosed: steerRootClosedRaw } = useCrewRoot(crewWorkerView ? steerWorkerRoot : '')
   const steerRootClosed = crewWorkerView && steerRootClosedRaw
+  // Text an external link chose is sent only after this dialog confirms it (see send()).
+  const externalPrefillDialog = useExternalPrefillReviewDialog(activeSlot)
   // A worker's steer is refused past the steer route's limit BEFORE the draft is
   // cleared, so an over-long paste stays in the box with the reason beside it.
   const [steerTooLong, setSteerTooLong] = useState(false)
+  // The configured list is short because kiro-cli's own login is missing: the
+  // picker says so and signs kiro-cli in through the Terminal panel. The flag
+  // speaks only for the configured list, never a harness's own (`modelsBackend`).
+  const kiroCliSignedOut = useModelsAuthRequired(provider.id) && modelsBackend === undefined
+  const kiroCliSignIn = useKiroCliSignInInTerminal()
+  // An embedded chat has no dock to run it in, and a chat that is not known to
+  // run here refuses a local run: those copy the command instead.
+  const kiroCliCanRun = useKiroCliCanRunHere(!embedded && currentSlot?.executor !== 'remote' ? runsHere : false)
   const steerFits = (text?: string): boolean => {
     if (steerWorker === undefined) return true
     const fits = (text ?? composerDraft.get()).length <= CREW_STEER_MAX_CHARS
@@ -405,6 +457,13 @@ export default function ComposerDockView({
                 `right: dockGutter` keeps the scrollbar column clear (above). */}
             <div ref={dockRef} className="absolute left-0 bottom-0 pointer-events-none" style={{ right: dockGutter }} data-testid="composer-dock-root" {...{ [SELECTION_INERT_ATTR]: '' }} data-scroll-peek-stop="">
               <JumpToBottomButton visible={!isAtBottom && messages.length > 0} onClick={() => scrollBottom(true)} />
+              {/* On a phone ThemeExperienceLayer portals its sound mute toggle
+                  here: right of the centred jump button, above the dock's top
+                  edge, so it rises with the dock and never lands on send/stop.
+                  Like the wave chip above, its z-index (THEME_MUTE_SLOT_Z)
+                  competes in the shell's stacking context, above a pointer-
+                  interactive theme overlay, so the toggle stays tappable. */}
+              <div ref={registerThemeMuteSlot} className="absolute -top-12 right-4 pointer-events-none" style={{ zIndex: THEME_MUTE_SLOT_Z }} data-testid="theme-mute-slot" />
               {/* Status chrome never claims more than half the pane. The dock
                   is anchored to the pane's bottom edge and grows upward, so an
                   opening keyboard — which shrinks the layout viewport — would
@@ -427,6 +486,11 @@ export default function ComposerDockView({
                   still fuses. Layout-neutral when the queue is empty: the pair
                   cancels. */}
               <div ref={composerBandRef} className="max-h-[50svh] overflow-y-auto overscroll-contain pb-[11px] mb-[-11px] dock-inert" data-testid="composer-status-stack">
+              {/* The Kiro sign-in, before a send fails for the lack of one: the
+                  gateway decides when a new chat needs it, and the flow inside
+                  is the same one Settings renders. In this capped stack so the
+                  Company SSO form stays scrollable on a short phone pane. */}
+              <KiroSignInPrompt />
               {/* Topmost, furthest from the composer: it is about the session's
                   setup, not about the work in hand, and is gone once every MCP
                   server has connected. */}
@@ -439,16 +503,20 @@ export default function ComposerDockView({
                   bar is redundant when the activity sidebar is actually SHOWING
                   its own view (Subagents / Workflows), but on any OTHER tab
                   (Files, Changes, Logs, Artifacts) hiding it would lose the live
-                  roster entirely. The condition mirrors the SidePanel's own
-                  render guard (`activityOpen && !search.isOpen`) — so opening the
-                  find pane, which UNMOUNTS the panel, re-shows the bar — and
-                  reads the live panel tab (`tabsCtl`), NOT the Redux
+                  roster entirely. The condition reads the panel's open state
+                  and the live panel tab (`tabsCtl`), NOT the Redux
                   `activityTab`, which only tracks programmatic openActivityToTab
                   calls and goes stale when the user clicks a tab in the panel. */}
-              {!(activityOpen && !search.isOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'subagents') && <SubagentProgressBar slot={activeSlot} />}
-              {!(activityOpen && !search.isOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'workflows') && <WorkflowProgressBar slot={activeSlot} />}
+              {/* Sub-agents and background tasks share one pane (`ActivityDock`);
+                  with no task to show it is the sub-agent chip alone. */}
+              <ActivityDock
+                slot={activeSlot}
+                showSubagents={!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'subagents')}
+                showTasks={!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'background')}
+              />
+              {!(activityOpen && tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)?.kind === 'workflows') && <WorkflowProgressBar slot={activeSlot} />}
               <SubagentDeliveryProgress count={systemDeliveryCount} />
-              <QueueStack key={activeSlot} messages={queuedMessages} onCancel={handleCancelQueued} onInterrupt={handleInterruptQueued} onEdit={handleEditQueued} onEditOpen={handleEditOpenQueued} onReorder={handleReorderQueued} pendingIds={queuePendingIds} fuseBelow={followUpOptions.length === 0 && !knowledgeFetch.pendingKnowledge} />
+              <QueueStack key={activeSlot} messages={queuedMessages} onCancel={handleCancelQueued} onCancelAll={handleCancelAllQueued} onInterrupt={handleInterruptQueued} onEdit={handleEditQueued} onEditOpen={handleEditOpenQueued} onReorder={handleReorderQueued} pendingIds={queuePendingIds} fuseBelow={shownFollowUpOptions.length === 0 && !knowledgeFetch.pendingKnowledge} />
               </div>
               {flyingQuote && <FlyingQuote text={flyingQuote.text} from={flyingQuote.from} targetRef={inputAreaRef} onComplete={endQuoteFlight} />}
               <div ref={inputAreaRef} className="relative z-10 dock-inert">
@@ -462,59 +530,33 @@ export default function ComposerDockView({
                   The title names the refused action. Without it the notice
                   reads as a generic error rather than "this is the answer to
                   the button you just pressed" — a first-time reader then
-                  concludes the click did nothing and presses again. */}
+                  concludes the click did nothing and presses again.
+
+                  On the dock's glass at the `thick` step, like the Read aloud
+                  bar: the notice's own translucent tint lets the transcript
+                  scrolling under the dock show through it. `nested`: the glass
+                  frames it, so it draws no box of its own; its top rule and
+                  padding are the pane's top edge. */}
               {refusedPress && (
                 <div
                   className="px-4 mb-1.5 mx-auto w-full"
                   style={{ maxWidth: 'var(--mc-content-width, 900px)' }}
                   data-testid="refused-press-error"
+                  {...GUIDE_KEEP_CLEAR}
                 >
-                  <ErrorNotice
-                    title={i18nT(REFUSED_PRESS_TITLE_KEYS[refusedPress.action])}
-                    message={refusedPress.message}
-                    onDismiss={() => setRefusedPress(null)}
-                    // Hand-off on. The composer beneath holds a live draft, but it
-                    // is persisted per slot on every keystroke and on slot switch
-                    // (the setDraft effects above), and an in-chat hand-off opens
-                    // a FRESH slot without navigating away — so the draft survives.
-                    askAgent
-                  />
-                </div>
-              )}
-              {showHistorySuggestions && (
-                <div className="absolute left-0 right-0 bottom-full mb-1 mx-auto w-full max-w-[760px] border border-border rounded-lg bg-card overflow-hidden animate-scale-in z-50 shadow-lg flex flex-col max-h-[min(300px,40vh)]">
-                  <div className="px-3.5 py-2.5 border-b border-border shrink-0">
-                    <span className="text-[12px] font-semibold text-muted tracking-[.02em]">{i18nT('pages.chatPage.continue_a_previous_chat')}</span>
-                  </div>
-                  <div className="overflow-y-auto flex-1 min-h-0" role="listbox" aria-label={i18nT('pages.chatPage.previous_chats')}>
-                    {historySuggestions.map((s) => (
-                      <div
-                        key={s.key}
-                        role="option"
-                        tabIndex={0}
-                        aria-selected={false}
-                        className="w-full text-left px-3.5 py-2.5 flex items-center gap-3 cursor-pointer transition-all border-b border-border last:border-0 hover:bg-bg-hover"
-                        onMouseDown={(e) => { e.preventDefault(); handleResumeSession(s.key, s.title || s.key) }}
-                        onKeyDown={(e) => { if (e.key === 'Enter') handleResumeSession(s.key, s.title || s.key) }}
-                      >
-                        <div className="flex-1 min-w-0">
-                          <div className="font-mono text-[13px] text-text truncate">{sessionDisplayTitle(s)}</div>
-                          {/* An untitled row's name does not say which session it is, so its
-                              key leads the second line: two untitled rows stay distinct, and a
-                              query typed as part of a key shows why the row matched. */}
-                          {(isUntitledSession(s) || s.created) && (
-                            <div className="text-[11px] text-muted font-mono mt-0.5 truncate">
-                              {[isUntitledSession(s) ? s.key : '', s.created ? fmtDateFields(s.created, { year: 'numeric', month: 'short', day: 'numeric' }) : ''].filter(Boolean).join(' · ')}
-                            </div>
-                          )}
-                        </div>
-                        <Undo2 size={14} className="text-accent shrink-0" />
-                      </div>
-                    ))}
-                  </div>
-                  <div className="px-3.5 py-2 border-t border-border flex justify-end shrink-0">
-                    <span className="text-[11px] text-muted-strong">{i18nT('pages.chatPage.esc_to_dismiss')}</span>
-                  </div>
+                  <Glass variant="chip" thickness="thick" radius={8} className="glass-danger px-3 pb-2.5">
+                    <ErrorNotice
+                      nested
+                      title={i18nT(REFUSED_PRESS_TITLE_KEYS[refusedPress.action])}
+                      message={refusedPress.message}
+                      onDismiss={() => setRefusedPress(null)}
+                      // Hand-off on. The composer beneath holds a live draft, but it
+                      // is persisted per slot on every keystroke and on slot switch
+                      // (the setDraft effects above), and an in-chat hand-off opens
+                      // a FRESH slot without navigating away — so the draft survives.
+                      askAgent
+                    />
+                  </Glass>
                 </div>
               )}
               {knowledgeFetch.results.length > 0 || knowledgeFetch.loading || knowledgeFetch.error ? (
@@ -598,7 +640,7 @@ export default function ComposerDockView({
                     <CrewWorkerComposerGate root={steerWorkerRoot} worker={activeSlot} workerTitle={steerWorker ?? ''}
                       waitingForApproval={!!currentSlot?.pending_approval} />
                   ) : (
-                    // Without the gate (the Crew Mode preview off) a send the server
+                    // Without the gate (a build without conductor mode, LTS) a send the server
                     // still took as a steer can come back unrecorded: say so here.
                     <CrewSteerUnrecordedNotice worker={activeSlot}
                       workerTitle={currentSlot ? sessionDisplayTitle(currentSlot) : ''} />
@@ -621,12 +663,14 @@ export default function ComposerDockView({
               // (typing, paste, undo, picker inserts), never for a parent-driven
               // seed -- so it is the signal that arms the prefill hint's expiry.
               onChange={composerUserEdit}
-              onSend={() => { if (!steerRootClosed && steerFits()) send() }}
+              // A refused send leaves the draft in the box, so it reports "not
+              // confirmed" and a restored stash entry is kept.
+              onSend={() => (!steerRootClosed && steerFits() ? composerSend() : Promise.resolve(false))}
               terminalCommands={activeSlot && !currentSlot ? 'pending'
                 : currentSlot?.executor === 'remote' || runsHere === false ? 'remote'
                   : currentSlot && runsHere === undefined ? 'pending' : 'local'}
               canSteer={composerBusy}
-              onSteer={opts => { if (!steerRootClosed && steerFits(opts?.text)) steer(opts) }}
+              onSteer={opts => (!steerRootClosed && steerFits(opts?.text) ? steer(opts) : Promise.resolve(false))}
               // AND a turn actually running. `composerBusy` is also true when only
               // background sub-agents are working, and there is no turn to decide
               // ABOUT in that state: the send starts a fresh turn and the point
@@ -659,11 +703,8 @@ export default function ComposerDockView({
               onDismissHint={() => setPrefillHint(false)}
               onScreenshot={handleCapture}
               onUploadFiles={composerUploadFiles}
-              /* Only while the active slot has a live upload request, whichever
-                 host started it. `uploading` is shared with the screenshot
-                 path, which has no request to cancel. */
-              onCancelUpload={uploadCount > 0 ? cancelUpload : undefined}
-              uploadCount={uploadCount}
+              /* The active slot's uploads in flight, whichever host started
+                 them, each a chip with its own cancel. */
               uploadSlot={activeSlot}
               /* The one collapsible composer. Opt-in rather than default so the
                  shared preference key and the window-level expand event stay
@@ -676,6 +717,7 @@ export default function ComposerDockView({
               pendingDirs={pendingDirs}
               resizedInfo={resizedInfo}
               onRemoveFile={removeFileChip}
+              onPendingFilesChange={replacePendingFiles}
               onRemoveDir={removeDirChip}
               attachmentAnnouncement={attachmentAnnouncement}
               pendingSessions={pendingSessions}
@@ -692,6 +734,8 @@ export default function ComposerDockView({
               optimizerMentionGuard={optimizerMentionGuard}
               mentionEditRange={mentionEditRange}
               project={currentSlot?.project || ''}
+              turnProject={currentSlot?.turn_project}
+              turnProjectFallback={currentSlot?.turn_project_fallback}
               projectBranch={projectBranch}
               projectDetached={!projectGitError && !!projectGit?.detached}
               isMac={isMac}
@@ -713,6 +757,7 @@ export default function ComposerDockView({
               modelName={shownModel}
               modelIsInheritedDefault={modelMarker === 'default'}
               modelIsAutoChosen={modelMarker === 'auto'}
+              modelIsAgentSet={modelMarker === 'agent'}
               // The turn's model is Jev's to pick exactly when the routing gate
               // says so: the slot names no model, and the preview is on. Reads the
               // slot's RAW model, not `shownModel` -- that one substitutes the
@@ -721,9 +766,12 @@ export default function ComposerDockView({
               // drawn from, so chip, menu and gate cannot disagree.
               modelIsJevRouted={jevRouteOn && isUnpinnedModel(currentSlot?.model)}
               harnessBackend={modelsBackend}
-              // A crew member's footer is the conductor's: the Crew Mode mark (never
-              // a switch there) in place of the agent picker and its label.
-              agentBadge={crewChipPressed ? undefined : agentPickerHidden || steerWorker !== undefined ? <CrewModeComposerChip /> : undefined}
+              // The conductor mode bolt, in place of the agent picker or before a
+              // kept one. On a crew member that is not itself a conductor its tip
+              // names the role, Worker, so it does not read as a conductor.
+              agentBadge={crewChipPressed ? undefined
+                : agentPickerHidden || agentPickerKept ? CREW_CHIP
+                : steerWorker !== undefined ? CREW_WORKER_CHIP : undefined}
               onAgentClick={provider.capabilities.agentTemplates && !agentPickerHidden && !agentSwitchLocked && steerWorker === undefined ? (rect, trigger) => { anchorAgentBtn(rect, trigger); setAgentDropdown(!agentDropdown) } : undefined}
               onModelClick={(rect, trigger, composerHadFocus) => {
                 modelPickerReturnsFocusRef.current = !!composerHadFocus
@@ -734,32 +782,19 @@ export default function ComposerDockView({
                 setProjectPickerOpen(o => !o)
               }}
               sessionControls={composerSessionControls}
+              appSpots={embedded ? undefined : appSpots}
               composerActions={composerActions}
-              onSessionControlClick={(key, rect, trigger) => {
-                anchorSessionControl(rect, trigger)
-                // Two independent setState calls, not one updater with a side
-                // effect: React may run an updater twice (StrictMode does in
-                // dev), which would bump the refresh token twice per toggle and
-                // fire a redundant status poll.
-                if (openSessionControl?.key === key) {
-                  setOpenSessionControl(null)
-                  refreshSessionControlStatuses()
-                } else {
-                  // Capture the slot the control is opened in: the host render
-                  // is gated on it still matching activeSlot, so a chat switch
-                  // can never mount the control against the next session.
-                  setOpenSessionControl({ key, slot: activeSlot })
-                }
-              }}
+              onSessionControlClick={sessionControlClickHandler({
+                activeSlot, openSessionControl, setOpenSessionControl, anchorSessionControl, refreshSessionControlStatuses,
+              })}
               contextPct={contextPct ?? 0}
               contextUnknown={contextPct === undefined && contextTokens?.used == null}
               contextUsedTokens={contextTokens?.used}
               contextWindowTokens={contextTokens?.window || provider.getContextWindow(shownModel)}
               derivePctFromUsed={contextTokens?.used != null && contextTokens.window == null}
-              showContextPct={chatConfig.showContextPct}
-              showContextTokens={chatConfig.showContextTokens}
               environmentSlot={activeSlot}
               isRunning={composerBusy}
+              projectTurnKey={projectTurnKey}
               projectLocked={projectLocked}
               projectSwitching={projectSwitching}
               /* Composed with `interrupted`, matching the ErrorCard gate above.
@@ -797,16 +832,21 @@ export default function ComposerDockView({
               onContinue={handleContinue}
               continuing={continuing}
               onStop={stopTurn}
+              // The stop-reply chord is the main chat's (a popout's included),
+              // never a chat embedded in another page.
+              stopShortcut={!embedded || !forkUnavailable}
               isQueued={slotStopping}
               stopState={currentSlot?.stop_state}
               compacting={!!currentSlot?.compacting}
               stopDeclined={!!currentSlot?.stop_declined}
               approvalMode={displayMode}
+              approveForMe={approveForMe}
               afterApprovalMode={crewModeMidChatOffered
-                ? <CrewModeChip testId="crew-mode-switch" onTurnOn={turnOnCrewMode} busy={crewModeBusy} disabled={memorySwitching || !!crewModeSwitching} />
+                ? <CrewModeChip testId="crew-mode-switch" iconOnly onTurnOn={turnOnCrewMode} busy={crewModeBusy} disabled={memorySwitching || !!crewModeSwitching} />
                 : undefined}
               providerId={provider.id}
               reasoningEffort={effectiveEffort}
+              effortNotOffered={effortNotOffered}
               effortIsDefault={!currentSlot?.reasoning_effort && !legacyCodexEffort(currentSlot?.model || '', '', codexPairModels) && !!defaultEffort}
               // Effort is edited INSIDE the model picker (one control, see
               // docs/decisions/2026-06-14-chat-composer-model-and-effort-are-one-control.md);
@@ -821,30 +861,33 @@ export default function ComposerDockView({
               onAutomationChange={applyAutomationChange}
               onOptimizeResult={handleOptimizeResult}
               onOptimizingChange={handleOptimizingChange}
+              onCloseSidePanel={activityOpen && !embedded ? closeSidePanel : undefined}
               memoryMode={currentSlot?.memory_mode ?? 'persistent'}
               sentMessages={sentMessages}
               onEditLastRequest={handleEditLastRequest}
-              sendOnEnter={isMobile && isTouch ? 'ctrl-enter' : chatConfig.sendOnEnter}
-              followUpOptions={followUpOptions}
+              followUpOptions={shownFollowUpOptions}
               followUpPicked={followUpPicked}
               quickSend={dashCfg?.quick_send}
               followUpLayout={chatConfig.followUpLayout}
               followUpSourceKey={followUpSourceKey}
               followUpMulti={followUpMulti}
+              // An embedded panel offers notes as well: a note leaves the panel's host in charge.
+              followUpNotes={shownFollowUpNotes}
+              onFollowUpNote={noteChips.postNote}
               onFollowUpSelect={(o: string, e: React.MouseEvent, _key: string | null | undefined, sendNow: (text: string) => void) => {
                 // One-click: enabled + no shift + not busy + not already in multi-select.
                 // `sendNow` is the composer's chip send: it steers or queues per the slot's busy-send mode.
                 if (tryQuickSend(o, dashCfg?.quick_send, e.shiftKey, slotRunning, followUpPickedRef.current.size, sendNow)) return
                 toggleFollowUpOption(o)
               }}
-              showFullPastes={chatConfig.showFullPastes}
               knowledgeChip={knowledgeFetch.pendingKnowledge ? <div className="flex items-start gap-1"><KnowledgeBubbleChip knowledge={{ items: knowledgeFetch.pendingKnowledge.items.length, tokens: knowledgeFetch.pendingKnowledge.totalTokens, titles: knowledgeFetch.pendingKnowledge.items.map(i => i.title), content: knowledgeFetch.pendingKnowledge.items.map(i => ({ title: i.title, text: i.content.slice(0, 2000) })) }} /><button type="button" onClick={() => knowledgeFetch.clearPending()} className="shrink-0 mt-0.5 p-0.5 text-muted hover:text-danger-text bg-transparent border-none cursor-pointer rounded hover:bg-danger/10 transition-colors" aria-label={i18nT('pages.chatPage.remove_knowledge_context')} title={i18nT('pages.chatPage.remove_knowledge_context')}>&times;</button></div> : undefined}
               connected={connected}
             />
               </Composer>
-              {steerWorker !== undefined && steerTooLong && <p role="alert" className="mt-1 px-4 mx-auto w-full text-[12px] text-danger-text" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="crew-steer-too-long">{i18nT('components.crewMode.steer_too_long', { name: steerWorker, max: fmtNumber(CREW_STEER_MAX_CHARS) })}</p>}
+              {steerWorker !== undefined && steerTooLong && <p role="alert" className="mt-1 px-4 mx-auto w-full text-[12px] text-danger-text" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="crew-steer-too-long" {...GUIDE_KEEP_CLEAR}>{i18nT('components.crewMode.steer_too_long', { name: steerWorker, max: fmtNumber(CREW_STEER_MAX_CHARS) })}</p>}
               </div>
             </div>
+            {externalPrefillDialog}
             {/* Agent dropdown portal — triggered from input bar */}
             {agentDropdown && agentBtnRect && <OverlayPortal>{
               // The keydown handler routes arrow/Enter navigation to the inner
@@ -881,6 +924,7 @@ export default function ComposerDockView({
                 modelsFailedMessage={i18nT('components.modelEffortDropdown.harness_models_failed', { harness: acpBackendName({ id: modelsBackend ?? '' }) })}
                 retryingModels={ownModelsFetching}
                 onRetryModels={retryOwnModels}
+                kiroCliSignIn={kiroCliSignedOut ? { run: () => { setModelDropdown(false); kiroCliSignIn.askToSignIn() }, command: kiroCliSignIn.command, canRun: kiroCliCanRun } : undefined}
                 filter={modelFilter}
                 setFilter={setModelFilter}
                 onClose={() => setModelDropdown(false)}
@@ -897,6 +941,9 @@ export default function ComposerDockView({
                 defaultEffort={defaultEffort}
                 effortLevelsOverride={effortLevelsOverride}
                 ultracode={ultracode}
+                fastMode={fastMode}
+                fastUnavailable={fastUnavailable}
+                autoMode={autoMode}
                 onManageModels={modelPickerConfigured ? undefined : () => {
                   setModelDropdown(false)
                   navigate(settingsPath({ tab: 'chat', sub: 'models', highlight: 'key:dashboard.model_picker_hidden_models' }))
@@ -921,6 +968,8 @@ export default function ComposerDockView({
                 }}
               />
             </OverlayPortal>}
+            {/* Outside the model picker's portal: the picker closes before it opens. */}
+            {kiroCliSignIn.dialog}
             {/* Project picker — triggered from input bar */}
             <ProjectPicker
               open={projectPickerOpen}
@@ -933,46 +982,25 @@ export default function ComposerDockView({
                 ? <ProjectAwsProfileSection project={_slotProject} errorHandoff onHandoff={() => setProjectPickerOpen(false)} />
                 : undefined}
             />
-            {/* App-contributed session control popover — triggered from input bar.
-                Only the open one is mounted, so an app's control costs nothing
-                while closed. Render is gated on the slot the control was opened
-                in: on a chat switch the committed render where activeSlot has
-                already moved would otherwise mount a fresh control (the host
-                keys on session) bound to the NEW chat, and a control that
-                writes per-session state on mount would write to the wrong
-                chat. The clearing effect above runs too late to prevent that
-                render — this gate is the correctness guard. */}
-            {(() => {
-              const sc =
-                openSessionControl && openSessionControl.slot === activeSlot
-                  ? sessionControls.find(c => c.key === openSessionControl.key)
-                  : null
-              if (!sc) return null
-              return (
-                <SessionControlHost
-                  /* Keyed on the control, and load-bearing: the host's error
-                     boundary holds `state.error`, and nothing clears it on a
-                     prop change. Unkeyed, React reuses the one instance across
-                     controls, so opening B after A crashed would show B the
-                     stale error and never mount it. The key makes switching
-                     controls a remount, which is the only thing that resets the
-                     boundary. Do not remove it. */
-                  key={sc.key}
-                  control={sc}
-                  anchorRect={sessionControlRect}
-                  onClose={() => {
-                    setOpenSessionControl(null)
-                    refreshSessionControlStatuses()
-                  }}
-                  session={{
-                    sessionKey: sessionControlKey,
-                    folderId: currentSlot?.folder_id || '',
-                    folderName: activeFolderName,
-                    cwd: currentSlot?.project || '',
-                  }}
-                />
-              )
-            })()}
+            {/* App-contributed session control popover — triggered from input
+                bar, gated on the slot it was opened in (see
+                `openedSessionControl`). */}
+            <OpenSessionControlHost
+              sessionControls={sessionControls}
+              openSessionControl={openSessionControl}
+              activeSlot={activeSlot}
+              anchorRect={sessionControlRect}
+              onClose={() => {
+                setOpenSessionControl(null)
+                refreshSessionControlStatuses()
+              }}
+              session={() => sessionControlContext({
+                sessionKey: sessionControlKey,
+                currentSlot,
+                folderName: activeFolderName,
+                agents: installedAgents,
+              })}
+            />
             </div>
     </>
   )

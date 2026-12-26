@@ -147,6 +147,7 @@ function colEmptyRow(container: HTMLElement): HTMLElement {
  *  tests can pin the autoscroll fix rather than only the auxclick create. */
 function middleClick(el: HTMLElement): boolean {
   const notPrevented = fireEvent(el, new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1 }))
+  fireEvent(el, new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 1 }))
   fireEvent(el, new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))
   return !notPrevented
 }

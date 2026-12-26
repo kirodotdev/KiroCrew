@@ -104,8 +104,8 @@
  * Accepted residue: the import edge is module-granular, not binding-granular, so
  * a module joins the set for importing ANY binding from a wrapper -- including a
  * type, or an unrelated helper the wrapper happens to export next to a
- * language-dependent one (`apps/issue-radar/context.tsx` enters on localStorage
- * helpers from `lib/format.ts`, and ten more enter behind it). The base rule
+ * language-dependent one (a module that takes only localStorage helpers from such
+ * a wrapper still enters, and so does every module behind it). The base rule
  * already accepts this: the regex is a trigger for a per-file audit, so a red
  * names a path to READ, not a proof that every hop on it is language-dependent.
  *
@@ -587,7 +587,7 @@ describe('wrapper closure and import resolution', () => {
     // the one of the five likeliest to gain a hook legitimately.
     const wrappers = languageWrapperModules(sourceMap())
     expect(wrappers.size).toBeGreaterThan(0)
-    for (const rel of ['utils/timeAgo.ts', 'utils/formatCost.ts', 'utils/scheduleCadence.ts', 'apps/issue-radar/lib/format.ts']) {
+    for (const rel of ['utils/timeAgo.ts', 'utils/formatCost.ts', 'utils/scheduleCadence.ts']) {
       expect(wrappers.has(rel), `expected wrapper: ${rel}`).toBe(true)
     }
   })

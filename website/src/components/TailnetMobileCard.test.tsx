@@ -52,10 +52,12 @@ vi.mock('../api/client', () => ({
   api: {
     tailnetMobile: vi.fn(),
     tailnetMobileConfigure: vi.fn(),
+    tailnetMobileClearOverrides: vi.fn(),
     restartGateway: vi.fn(),
     tailnetMobilePublish: vi.fn(),
     tailnetMobileUnpublish: vi.fn(),
     tailnetMobileQr: vi.fn(),
+    mobileLinkStatus: vi.fn(),
   },
 }))
 
@@ -113,6 +115,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   window.localStorage.clear()
   mockCopy.mockResolvedValue(undefined)
+  mockApi.mobileLinkStatus.mockReset()
+  mockApi.mobileLinkStatus.mockResolvedValue({ redeemed: false })
   mockApi.tailnetMobileConfigure.mockResolvedValue({
     restart_required: false,
   })
@@ -474,6 +478,63 @@ describe('TailnetMobileCard — the QR', () => {
 
     expect(await screen.findByText('zzz mint refused: not owner')).toBeInTheDocument()
   })
+
+  it('hides the code and says the phone signed in once the gateway reports it', async () => {
+    mockApi.tailnetMobileQr.mockResolvedValue(qrPayload())
+    mockApi.mobileLinkStatus
+      .mockResolvedValueOnce({ redeemed: false })
+      .mockResolvedValue({ redeemed: true })
+    await mount()
+    fireEvent.click(screen.getByRole('button', { name: /Set up & show QR/ }))
+    await screen.findByAltText('QR code linking to this dashboard')
+    expect(screen.queryByText('Your phone is signed in.')).toBeNull()
+
+    // Real timers: the card asks every LINK_STATUS_POLL_MS.
+    expect(
+      await screen.findByText('Your phone is signed in.', undefined, { timeout: 6000 }),
+    ).toHaveAttribute('role', 'status')
+    // The used code, its link and its warning are gone, not merely covered.
+    expect(screen.queryByAltText('QR code linking to this dashboard')).toBeNull()
+    expect(screen.queryByText(/Scan within 5 min/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Copy link' })).toBeNull()
+    expect(mockApi.mobileLinkStatus).toHaveBeenCalledWith('zzz-not-a-real-token')
+  }, 15000)
+
+  it('says so when it cannot find out whether the code was used, until a read succeeds', async () => {
+    mockApi.tailnetMobileQr.mockResolvedValue(qrPayload())
+    mockApi.mobileLinkStatus
+      .mockRejectedValueOnce(Object.assign(new Error('HTTP 500'), { status: 500 }))
+      .mockResolvedValue({ redeemed: false })
+    await mount()
+    fireEvent.click(screen.getByRole('button', { name: /Set up & show QR/ }))
+
+    const notice = await screen.findByTestId('tailnet-mobile-sign-in-check-error')
+    expect(notice).toHaveTextContent('Could not check whether your phone has signed in.')
+    // The code stays up to scan while the answer is unknown.
+    expect(screen.getByAltText('QR code linking to this dashboard')).toBeInTheDocument()
+
+    await waitFor(
+      () => expect(screen.queryByTestId('tailnet-mobile-sign-in-check-error')).toBeNull(),
+      { timeout: 6000 },
+    )
+  }, 15000)
+
+  it('a new code starts unused: the signed-in line goes and the code shows', async () => {
+    mockApi.tailnetMobileQr.mockResolvedValue(qrPayload())
+    mockApi.mobileLinkStatus.mockResolvedValue({ redeemed: true })
+    await mount()
+    fireEvent.click(screen.getByRole('button', { name: /Set up & show QR/ }))
+    await screen.findByText('Your phone is signed in.', undefined, { timeout: 6000 })
+
+    mockApi.mobileLinkStatus.mockResolvedValue({ redeemed: false })
+    mockApi.tailnetMobileQr.mockResolvedValue(
+      qrPayload({ url: `${ORIGIN}/?token=zzz-second-code` }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Set up & show QR/ }))
+
+    await screen.findByAltText('QR code linking to this dashboard')
+    expect(screen.queryByText('Your phone is signed in.')).toBeNull()
+  }, 15000)
 })
 
 describe('TailnetMobileCard — copy', () => {
@@ -578,6 +639,7 @@ describe('TailnetMobileCard — mutating actions', () => {
     await waitFor(() => expect(mockApi.restartGateway).toHaveBeenCalled())
     await waitFor(() => expect(mockApi.tailnetMobilePublish).toHaveBeenCalled())
     expect(await screen.findByAltText('QR code linking to this dashboard')).toBeInTheDocument()
+    expect(mockApi.restartGateway.mock.calls).toEqual([[{ keepTab: true }]])
   })
 
   it('migrates an already-ready user to persistent access before showing a QR', async () => {
@@ -622,6 +684,7 @@ describe('TailnetMobileCard — mutating actions', () => {
     await waitFor(() => expect(mockApi.restartGateway).toHaveBeenCalled())
     await waitFor(() => expect(mockApi.tailnetMobilePublish).toHaveBeenCalled())
     expect(await screen.findByAltText('QR code linking to this dashboard')).toBeInTheDocument()
+    expect(mockApi.restartGateway.mock.calls).toEqual([[{ keepTab: true }]])
   })
 
   it('labels the full operation as phone access setup while it is running', async () => {
@@ -691,6 +754,44 @@ describe('TailnetMobileCard — mutating actions', () => {
     fireEvent.click(screen.getByRole('button', { name: /Set up & show QR/ }))
 
     expect(await screen.findByText('zzz network unreachable')).toBeInTheDocument()
+    // Nothing in config.local.json caused it, so there is nothing to fix.
+    expect(screen.queryByRole('button', { name: 'Fix this' })).toBeNull()
+  })
+
+  it('removes the confirmed config.local overrides, then retries setup', async () => {
+    mockApi.tailnetMobileConfigure.mockRejectedValueOnce(Object.assign(
+      new Error('config.local.json overrides the safe phone-access settings'),
+      {
+        status: 409,
+        body: JSON.stringify({
+          code: 'config_overlay_conflict',
+          fields: ['dashboard.tailscale.allowed_logins'],
+          overrides: [{
+            field: 'dashboard.tailscale.allowed_logins',
+            local: ['someone@example.com'],
+            applies: ['owner@example.com'],
+          }],
+        }),
+      },
+    ))
+    mockApi.tailnetMobileClearOverrides.mockResolvedValue({
+      removed: ['dashboard.tailscale.allowed_logins'],
+    })
+    await mount(data({ step: 'trust_off' }))
+
+    fireEvent.click(screen.getByRole('button', { name: /Set up & show QR/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Fix this' }))
+
+    // Both values are on screen before anything is removed.
+    expect(await screen.findByText('["someone@example.com"]')).toBeInTheDocument()
+    expect(screen.getByText('["owner@example.com"]')).toBeInTheDocument()
+    expect(mockApi.tailnetMobileClearOverrides).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove and retry' }))
+
+    await waitFor(() => expect(mockApi.tailnetMobileClearOverrides)
+      .toHaveBeenCalledWith(['dashboard.tailscale.allowed_logins']))
+    await waitFor(() => expect(mockApi.tailnetMobileConfigure).toHaveBeenCalledTimes(2))
   })
 
   it('names the config.local overrides that block persistent setup', async () => {
@@ -738,6 +839,16 @@ describe('TailnetMobileCard — terminal steps', () => {
     await mount(data({ step: 'enable_magicdns' }))
     const link = screen.getByRole('link', { name: /Open Tailscale DNS settings/ })
     expect(link).toHaveAttribute('href', 'https://login.tailscale.com/admin/dns')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('sends a device waiting for approval to the admin console, not to a new sign-in', async () => {
+    await mount(data({ step: 'approve_device' }))
+
+    expect(screen.getByText('Waiting for device approval')).toBeInTheDocument()
+    expect(screen.queryByText('Sign in to Tailscale')).toBeNull()
+    const link = screen.getByRole('link', { name: 'Open Tailscale machines' })
+    expect(link).toHaveAttribute('href', 'https://login.tailscale.com/admin/machines')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
   })
 

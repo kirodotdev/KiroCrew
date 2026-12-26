@@ -25,6 +25,8 @@ export interface AppNavPage {
   /** Icon file for the nav row when the app is NOT selected, relative to `ui/`. */
   iconInactiveUrl?: string
   label?: string
+  /** The query parameter the page reads a file path from (`apps/pathOpener.ts`). */
+  opensPathParam?: string
 }
 
 /**

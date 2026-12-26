@@ -22,7 +22,9 @@ import pytest
 from acp_runtime_helpers import _fast_no_report_ceiling  # noqa: F401
 from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _make_runtime
+from session_handle_helpers import bare_session_handle
 
+from kiro_crew import kas_registry_loopback
 from kiro_crew.acp import runtime as runtime_facade
 from kiro_crew.acp import runtime_session_load
 from kiro_crew.acp.harness import SessionExtras
@@ -87,7 +89,7 @@ def _no_pooled_stub_read(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
         runtime_facade,
         "_pooled_session_servers_and_ref_spec",
-        lambda *_a, **_k: ([], None, ()),
+        lambda *_a, **_k: ([], None, (), ()),
     )
 
 
@@ -156,7 +158,7 @@ class TestTheFirstTurnAfterAReopen:
 
     def _handle(self) -> AcpSessionHandle:
         """A loaded session whose own server and bridge are up; the user's two still connect."""
-        handle = AcpSessionHandle.__new__(AcpSessionHandle)
+        handle = bare_session_handle(runtime=None)
         handle._session_id = _SID
         handle._mcp_report = McpSessionReport(folded_on_arrival=True)
         handle._mcp_report.begin_session([])
@@ -550,6 +552,53 @@ class TestAReopenAPersonWaitsOn:
         assert wire.stored == _OTHER_AGENT
 
     @pytest.mark.asyncio
+    async def test_the_parks_replay_is_counted_apart_from_the_loads_own(
+        self, tmp_path, monkeypatch
+    ):
+        """The park's ``session/load`` replays the conversation too, before any queue
+        is registered: the reader counts it as replay (``_load_replay_frames``), and
+        the load proper starts its own count, which ``require_replay`` reads."""
+        rt = _runtime(tmp_path)
+        wire = _Wire()
+        _resumable(rt, monkeypatch, wire)
+        counting: list[int | None] = []
+
+        async def _replaying(method: str, params: dict[str, Any], timeout=None, **_kw) -> dict:
+            if method == METHOD_SESSION_LOAD:
+                counting.append(rt._load_replay_frames.get(_SID))
+                # One replayed turn per load, as the reader would count it.
+                if _SID in rt._load_replay_frames:
+                    rt._load_replay_frames[_SID] += 1
+            return await wire(method, params, timeout=timeout)
+
+        monkeypatch.setattr(rt, "_send_and_await", _replaying)
+
+        handle = await rt.load_session(
+            "", _SID, cwd=str(tmp_path), agent=_AGENT, start_priority=FOREGROUND
+        )
+
+        assert wire.methods()[0] == METHOD_SESSION_LOAD and wire.methods()[3] == METHOD_SESSION_LOAD
+        # Both loads were counted from zero: the park's replay is not the load's own.
+        assert counting == [0, 0]
+        assert handle.holds_engine_state is True
+        assert rt._load_replay_frames == {}
+
+    @pytest.mark.asyncio
+    async def test_a_park_the_host_refused_drops_its_replay_count(self, tmp_path, monkeypatch):
+        """A park whose load failed leaves no count behind either."""
+        rt = _runtime(tmp_path)
+        wire = _Wire()
+        _resumable(rt, monkeypatch, wire)
+        wire.fail[METHOD_SESSION_LOAD] = AcpRuntimeError("session not found")
+
+        with pytest.raises(AcpRuntimeError, match="session not found"):
+            await rt.load_session(
+                "", _SID, cwd=str(tmp_path), agent=_AGENT, start_priority=FOREGROUND
+            )
+
+        assert rt._load_replay_frames == {}
+
+    @pytest.mark.asyncio
     async def test_a_parked_copy_that_was_not_freed_refuses_the_next_load_on_this_process(
         self, tmp_path, monkeypatch
     ):
@@ -626,6 +675,42 @@ class TestEveryOtherResume:
         assert wire.methods().count(METHOD_SESSION_LOAD) == 1
         assert METHOD_SESSION_CLOSE not in wire.methods()
         assert "kiro" not in wire.sent[0][1].get("_meta", {})
+
+
+class TestTheRegistryLoopbackRecord:
+    """Recorded for the load proper, and gone with a load that restored nothing."""
+
+    @pytest.mark.asyncio
+    async def test_it_is_recorded_after_the_park_frees_the_copy(self, tmp_path, monkeypatch):
+        """The park's release unregisters the id, which drops the id's record."""
+        rt = _runtime(tmp_path)
+        wire = _Wire()
+        _resumable(rt, monkeypatch, wire)
+        sent_before: list[int] = []
+        monkeypatch.setattr(
+            kas_registry_loopback, "register", lambda *_a, **_k: sent_before.append(len(wire.sent))
+        )
+
+        await rt.load_session("", _SID, cwd=str(tmp_path), agent=_AGENT, start_priority=FOREGROUND)
+
+        # The park's load, set_mode and close; then the record; then the load proper.
+        assert wire.methods()[:3] == [METHOD_SESSION_LOAD, METHOD_SET_MODE, METHOD_SESSION_CLOSE]
+        assert sent_before == [3]
+
+    @pytest.mark.asyncio
+    async def test_a_load_the_engine_refused_leaves_none(self, tmp_path, monkeypatch):
+        """The fresh session that replaces it on this runtime would be refused beside it."""
+        rt = _runtime(tmp_path)
+        wire = _Wire()
+        _resumable(rt, monkeypatch, wire)
+        wire.fail[METHOD_SESSION_LOAD] = AcpRuntimeError("no such session")
+        forgotten: list[dict[str, Any]] = []
+        monkeypatch.setattr(kas_registry_loopback, "forget", lambda **kw: forgotten.append(kw))
+
+        with pytest.raises(AcpRuntimeError):
+            await rt.load_session("", _SID, cwd=str(tmp_path), agent=_AGENT)
+
+        assert forgotten == [{"pid": rt.pid, "session_id": _SID}]
 
 
 @dataclass(frozen=True)

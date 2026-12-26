@@ -11,6 +11,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.acp.kas_policy_bundle import (  # noqa: F401 - read through here above the boundary
+    allows_beside_bundle,
+    bundle_ids,
+    is_allow_rule,
+    without_policy_bundle,
+)
+
 
 def clean_names(values: Any) -> list[str]:
     """The non-empty, stripped strings of *values*, in order, without repeats."""
@@ -103,7 +110,7 @@ def kas_tool_view(provider: object) -> dict[str, Any] | None:
 def permissions_block_readable(raw: Any) -> bool:
     """Whether KAS's projection would read the ``permissions`` block *raw* whole.
 
-    A block it refuses (a named bundle, an unknown key, a rule it cannot parse)
+    A block it refuses (an unknown key, a rule it cannot parse)
     travels as no rule at all, its denies included. Read without auditing: this
     asks, it projects nothing.
     """
@@ -113,6 +120,20 @@ def permissions_block_readable(raw: Any) -> bool:
         raw, audit_decision=kas_permissions._asking_only
     )
     return parsed is not None
+
+
+def permissions_block_refusal(raw: Any) -> str:
+    """Why KAS's projection would refuse the ``permissions`` block *raw* whole, or ``""``.
+
+    The same question as :func:`permissions_block_readable`, for a caller that
+    names the reason to the person (Add abilities); nothing is logged or audited.
+    """
+    from kiro_crew.acp import kas_permissions
+
+    probe = kas_permissions.RefusalReason()
+    if raw is None or kas_permissions.parse_user_permissions(raw, audit_decision=probe) is not None:
+        return ""
+    return probe.why or "it cannot be read"
 
 
 def allow_exclude_limit() -> int:
@@ -163,6 +184,23 @@ def _pattern_contains(granted: str, wanted: str) -> bool:
         return True
     server, sep, tool = granted.partition("/")
     return bool(sep) and tool == "*" and wanted.startswith(server + "/")
+
+
+def write_fallback_reading(value: Any) -> str:
+    """How KAS's projection and Crew's gate read write ``fallbackAction`` *value*.
+
+    ``"deny"`` for any value ``kas_permissions._write_falls_back_to_deny`` reads as
+    deny (any case, or a value that is not a string); ``"interactive"`` for the
+    values the translation treats as the default (``None``, ``""``,
+    ``"interactive"``); otherwise *value* itself.
+    """
+    from kiro_crew.acp import kas_permissions
+
+    if kas_permissions._write_falls_back_to_deny({"fallbackAction": value}):
+        return "deny"
+    if value in (None, "", "interactive"):
+        return "interactive"
+    return str(value)
 
 
 def permission_allow_derivable(rule: dict[str, Any]) -> bool:
@@ -256,3 +294,181 @@ def unreadable_allowed_commands(raw: Any) -> list[tuple[str, str, str]]:
         (aliases.as_authored(raw, key), entry, reason)
         for key, entry, reason in kas_unread_commands.unreadable_allowed_commands(settings)
     ]
+
+
+def spec_unjudged_denies(spec: dict[str, Any], *, conditional: bool = False) -> list[str]:
+    """The deny entries neither KAS nor Crew's gate can fully judge for *spec*.
+
+    Combine authored and translated rules as the worker projection does, then
+    use its classifier so the Add-abilities notice names the same shell hold.
+    With *conditional*, the entries only the gate checks, in a simple command or
+    chain (``kas_spec_denies.unjudged_denied_commands``).
+    """
+    from kiro_crew.acp.kas_permissions import tools_settings_to_permissions
+    from kiro_crew.acp.kas_spec_denies import unjudged_denied_commands
+    from kiro_crew.platform.tools_settings_aliases import canonical_tools_settings
+
+    settings, _dropped = canonical_tools_settings(spec.get("toolsSettings"))
+    if not isinstance(settings, dict):
+        return []
+    translated, _lost = tools_settings_to_permissions(settings)
+    permissions = spec.get("permissions")
+    authored = permissions.get("rules") if isinstance(permissions, dict) else None
+    rules = [
+        *(authored if isinstance(authored, list) else []),
+        *(translated or {}).get("rules", []),
+    ]
+    return unjudged_denied_commands(settings, {"rules": rules}, conditional=conditional)
+
+
+def worker_deny_records(value: Any) -> tuple[dict[str, Any] | str, ...]:
+    """Validate the Crew-only record; legacy strings and malformed items hold unconditionally."""
+    if not isinstance(value, (list, tuple)):
+        return (str(value),)
+    return tuple(
+        (
+            dict(item)
+            if (
+                isinstance(item, dict)
+                and isinstance(item.get("key"), str)
+                and "entry" in item
+                and all(
+                    isinstance(item.get(key), bool)
+                    for key in ("conditional", "past_bound", "whole")
+                )
+                and (
+                    not item["conditional"]
+                    or (
+                        isinstance(item["entry"], str)
+                        and not item["whole"]
+                        and not item["past_bound"]
+                    )
+                )
+            )
+            else str(item)
+        )
+        for item in value
+    )
+
+
+def unjudged_denies_for_command(
+    entries: tuple[dict[str, Any] | str, ...], command: str | None
+) -> tuple[str, ...]:
+    """Worker denies without a definite no-match, using structured classification.
+
+    The shared judge reads each command of a plain chain, whole or up to a word
+    end, and the whole line, so an entry whose text holds an ungrantable character
+    as regex syntax (a grouped alternation's ``|``, a ``$`` assertion, a named
+    group: ``Pattern.syntax_ungrantable``) can still name a leading piece of the
+    line that it reads neither way (``^tool push(\\s|$)`` names ``tool push origin``
+    by ``tool push ``, ``(fetch|grab) [a-z]+ .*run`` names ``fetch x | run; ls``
+    by ``fetch x | run``). Such a conditional entry also holds the command
+    unless the whole of it and every leading piece are a definite no-match
+    (``allowed_commands.denied_text_match``)."""
+    from kiro_crew.acp.kas_spec_denies import deny_entry_text
+    from kiro_crew.platform.spec_denied_gate import shell_denies_match
+
+    return tuple(
+        deny_entry_text(item) if isinstance(item, dict) else item
+        for item in worker_deny_records(entries)
+        if not isinstance(item, dict)
+        or not item["conditional"]
+        or shell_denies_match((item["entry"],), command) is not False
+        or _may_name_whole(item["entry"], command)
+    )
+
+
+def _may_name_whole(entry: Any, command: str | None) -> bool:
+    """Whether *entry*, holding an ungrantable character as regex syntax, may name
+    *command* as a whole or by a leading piece: an unknown answer (a spent match
+    budget, an ASCII read against a non-ASCII command) counts as naming it."""
+    from kiro_crew import platform_compat
+    from kiro_crew.platform import allowed_commands
+    from kiro_crew.platform.spec_denied_gate import deny_readings
+
+    pattern = allowed_commands.parse_deny(entry)
+    if pattern is None or not pattern.syntax_ungrantable:
+        return False
+    budget = allowed_commands.match_budget()
+    return any(
+        allowed_commands.denied_text_match(
+            (entry,), reading, budget=budget, fold_first_word=platform_compat.IS_WINDOWS
+        )
+        is not False
+        for reading in deny_readings(command)
+    )
+
+
+def split_deny_notices(keys: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """Render serialized deny records into judged/unjudged groups and leave other keys intact."""
+    import json
+
+    from kiro_crew.acp.kas_spec_denies import denied_command_notice
+
+    judged: list[str] = []
+    unjudged: list[str] = []
+    plain: list[str] = []
+    for key in keys:
+        if key.startswith('{"deniedCommand":'):
+            item = json.loads(key)["deniedCommand"]
+            target = judged if item["conditional"] else unjudged
+            target.append(denied_command_notice({**item, "conditional": False}))
+        else:
+            plain.append(key)
+    return judged, unjudged, plain
+
+
+def deny_sentences(
+    agent: str, judged: list[str], unjudged: list[str], worker: bool, shell_refused: bool = False
+) -> list[str]:
+    """The session-start notice's sentences for rendered deny records.
+
+    With *shell_refused* (the agent's own rules refuse every shell command) the
+    gate-only sentence does not go on to say what such a command does.
+
+    *judged* are gate-only entries; *unjudged* are ones nothing checks, passed
+    only for a Bot's *worker* (``kirocrew-mate-worker``, the agent the KAS
+    projection records them for, ``kas_spec_denies.with_unjudged_denies``). There
+    the ``spec-unjudged-denies`` row refuses a shell command that is not read-only
+    and that an entry cannot be checked against, so the notice says so instead of
+    "no effect" or "runs without a refusal".
+    """
+    out = []
+    if unjudged:
+        out.append(
+            f"Agent {agent} sets {' and '.join(unjudged)}, which this backend does not "
+            "receive and Kiro Crew cannot check, so this Bot's worker refuses every "
+            "shell command that is not read-only."
+        )
+    if judged:
+        out.append(
+            f"Agent {agent} sets {' and '.join(judged)}, which this backend does not "
+            "receive. Kiro Crew's own approval gate refuses a plain command they name, "
+            "and each command of a plain chain (&&, ||, ;, |), with a plain redirect "
+            "(> out.log, 2>&1) taken off when the command holds no quote, backslash, # "
+            "or non-ASCII character, and any command line they match whole."
+            + ("" if shell_refused else _unsplit_sentence(worker))
+        )
+    return out
+
+
+def _unsplit_sentence(worker: bool) -> str:
+    """What :func:`deny_sentences` says becomes of a command the gate does not
+    refuse by those rules: a Bot's *worker* refuses one the gate cannot split
+    unless it is read-only, and an ordinary session runs what they do not match."""
+    from kiro_crew.platform.allowed_commands import MAX_COMMAND_LENGTH
+
+    if worker:
+        return (
+            " It cannot split any other command, such as one with $(...), a backtick, "
+            "any other redirect, a newline, a trailing &, a tab, a ( ) group, or a "
+            "chain holding a quote, a backslash, a non-ASCII character, PowerShell's "
+            "--%, # or [[, so this Bot's worker refuses such a command, and any "
+            "command with a redirect, unless it is read-only."
+        )
+    return (
+        " Any other command runs without a refusal, such as one inside $(...), a "
+        "backtick or a ( ) group under an entry that does not start with .*, one with "
+        "a non-ASCII character under an entry using \\b, \\w, \\s, \\d or (?i), one "
+        f"over {MAX_COMMAND_LENGTH:,} characters, or one too costly to check."
+    )

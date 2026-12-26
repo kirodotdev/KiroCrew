@@ -72,7 +72,7 @@ def test_steering_is_still_the_backend_gated_half(doc_text: str) -> None:
         '        return ""\n'
         "    if not _group_included(context_groups, CONTEXT_GROUP_PROJECT):\n"
         '        return ""\n'
-        "    reads_agents_md = ctx.acp_driver.reads_project_agents_md(provider_type)\n"
+        "    reads_agents_md = _agent_spec.harness_reads_agents_md(\n"
     )
     assert gate in source, (
         "the steering block's gate no longer reads the backend set together with the "
@@ -408,12 +408,13 @@ def test_prompt_section_states_the_v3_absolute_rule_crew_keeps_looser(doc_text, 
 
     kiro-cli's v3 on-disk loader refuses an absolute or ``~`` ``file://`` prompt. Crew's
     KAS resolver inlines it, because the app bridge writes an app agent's prompt in that
-    form, and the Kiro CLI launch pins the v2 engine, which reads it. The behaviour
-    half is executed, so a resolver that starts refusing the form, or a launch pinned
-    to another engine, fails beside the sentence saying otherwise.
+    form, and a saved Kiro CLI pick runs on KAS too, so no chat reaches a kiro-cli
+    launch. The behaviour half is executed, so a resolver that starts refusing the
+    form, or a stored ``"kiro"`` that stops reading as KAS, fails beside the sentence
+    saying otherwise.
     """
     from kiro_crew.acp.kas_agents import resolve_prompt
-    from kiro_crew.kiro_cli import KIRO_ACP_ENGINE
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, backend_from_stored
 
     prompt = tmp_path / "prompt.md"
     prompt.write_text("app prompt", encoding="utf-8")
@@ -426,4 +427,40 @@ def test_prompt_section_states_the_v3_absolute_rule_crew_keeps_looser(doc_text, 
     assert "Absolute file:// URIs are not allowed in agent prompts" in flat
     assert "`apps/bridges_agents.py`" in flat
     assert "as on kiro-cli;" not in flat and "as kiro-cli does;" not in flat
-    assert f"`--agent-engine {KIRO_ACP_ENGINE}`" in flat
+    assert backend_from_stored("kiro") == ACP_BACKEND_KAS
+    assert "A Kiro CLI pick runs on KAS too." in flat
+    assert "--agent-engine v2" not in flat
+
+
+@pytest.mark.parametrize(
+    ("entry", "windows_reading", "doc_sample"),
+    [
+        (r"C:\work\**", "c:/work/**", r"(`C:\work\**`) covers what it names"),
+        (r"%USERPROFILE%\notes\**", None, r"an entry holding `%` (`%USERPROFILE%\...`)"),
+        (r"\\server\share\notes\**", None, r"a UNC or network-share entry (`\\server\share\...`)"),
+        (
+            r"$env:USERPROFILE\notes\**",
+            None,
+            "an entry with `[`, `{`, `$` or a `~user` covers nothing",
+        ),
+    ],
+)
+def test_allowed_paths_clause_agrees_with_the_windows_reader(
+    doc_text: str, entry: str, windows_reading: str | None, doc_sample: str
+) -> None:
+    """The ``toolsSettings`` row's ``allowedPaths`` clause says what ``parse`` does on Windows.
+
+    ``to_glob_path`` turns ``\\`` into ``/`` before the unread-character check, so a
+    backslashed drive-letter entry is read; ``%`` and a UNC share are refused first.
+    Each entry's reading is executed and paired with the sentence stating it.
+    """
+    from kiro_crew.platform import allowed_paths
+
+    assert allowed_paths.parse(entry, windows=True) == windows_reading
+    row = next(line for line in doc_text.splitlines() if line.startswith("| `toolsSettings` |"))
+    assert "`\\`, `$` or a `~user` covers nothing" not in row
+    assert "as does one with `\\` off Windows" in row
+    assert "on Windows `\\` is read as a path separator" in row
+    assert doc_sample in row
+    # Off Windows the backslash is still unread, as the row's scoping says.
+    assert allowed_paths.parse(entry, windows=False) is None

@@ -1,14 +1,17 @@
-"""The one-line usage-data notice for CLI and headless starts.
+"""The one-line usage-data notice printed when Kiro Crew starts.
 
-Local metric recording is on by default. A dashboard user is told in the first-run
-Privacy chapter; a CLI or headless install has no screen for it, so its first
-gateway (or ``kirocrew run``) start prints one line to stderr and logs it at INFO.
+Local metric recording, the daily heartbeat and, where the build ships it, the
+export of product usage metrics to Kiro telemetry are on by default. Nothing waits
+for an acknowledgement. This line is a disclosure only: the first gateway (or
+``kirocrew run`` / ``kirocrew chat``) start prints it to stderr and logs it at INFO,
+and Settings > Privacy shows the same switches in the dashboard.
 
-Printed once per install: a stamp file under the data home records that it was
-shown. If the stamp cannot be written the line prints again next start, and
-nothing else changes. The notice is NOT a recorded choice: it never writes
-``dashboard.privacy_ack_version``, and metric export stays off until recording is
-turned on explicitly (see ``provider.outbound_consented``).
+Printed once per install and notice version: a stamp file under the data home
+records the ``beacon.PRIVACY_NOTICE_VERSION`` it showed, so a later version prints
+once more. A stored ``dashboard.privacy_ack_version`` at or above that version
+(written by builds that showed a dashboard notice) counts as told. If the stamp
+cannot be written the line prints again next start, and nothing else changes. It
+is never a recorded choice and never writes config.
 
 Never raises and never waits for input. A failed read prints nothing.
 """
@@ -34,6 +37,13 @@ NOTICE_TEXT = (
     "To turn them off, run kirocrew telemetry disable or set DO_NOT_TRACK=1."
 )
 
+#: The same line where the build sends product usage metrics to Kiro telemetry.
+NOTICE_TEXT_KIRO = (
+    "Kiro Crew records local performance metrics and sends product usage metrics to "
+    "Kiro telemetry with a hashed install ID (no prompts, files or credentials). "
+    "To turn them off, run kirocrew telemetry disable or set DO_NOT_TRACK=1."
+)
+
 #: The last background notice thread, held so it is not collected mid-print.
 _notice_thread: "threading.Thread | None" = None
 
@@ -46,7 +56,10 @@ def print_notice_in_background(cfg: "KiroCrewConfig | None" = None) -> threading
     """
     global _notice_thread
     thread = threading.Thread(
-        target=maybe_print_notice, args=(cfg,), name="kirocrew-usage-notice", daemon=True
+        target=maybe_print_notice,
+        args=(cfg,),
+        name="kirocrew-usage-notice",
+        daemon=True,
     )
     _notice_thread = thread
     thread.start()
@@ -54,13 +67,15 @@ def print_notice_in_background(cfg: "KiroCrewConfig | None" = None) -> threading
 
 
 def maybe_print_notice(
-    cfg: "KiroCrewConfig | None" = None, *, stream: "TextIO | None" = None
+    cfg: "KiroCrewConfig | None" = None,
+    *,
+    stream: "TextIO | None" = None,
 ) -> bool:
-    """Print the notice once when no choice is recorded and recording is on.
+    """Print the notice once per version while recording is on.
 
-    Returns whether it printed. Silent when the user already acknowledged the
-    current notice (dashboard chapter, or ``kirocrew telemetry enable|disable``),
-    when recording is off by any switch, or when the stamp says it was shown.
+    Returns whether it printed. Silent when recording is off by any switch, when
+    the stamp says this version was shown, or when the stored
+    ``dashboard.privacy_ack_version`` already covers it.
     """
     try:
         from kiro_crew.beacon import PRIVACY_NOTICE_VERSION
@@ -70,25 +85,48 @@ def maybe_print_notice(
 
         if cfg is None:
             cfg = KiroCrewConfig.load()
-        if int(cfg.dashboard.privacy_ack_version) >= PRIVACY_NOTICE_VERSION:
-            return False
         if _held_consent(cfg, _consent_enabled(cfg.telemetry)) is not True:
             return False
-        stamp = config_dir() / NOTICE_STAMP_FILE
-        if stamp.exists():
+        if int(cfg.dashboard.privacy_ack_version) >= PRIVACY_NOTICE_VERSION:
             return False
+        if stamped_version() >= PRIVACY_NOTICE_VERSION:
+            return False
+        stamp = config_dir() / NOTICE_STAMP_FILE
+        from kiro_crew.metrics import kiro_export
+
+        text = NOTICE_TEXT_KIRO if kiro_export.destinations() else NOTICE_TEXT
+        out = stream if stream is not None else sys.stderr
     except Exception:
         logger.debug("usage notice check failed; not printing", exc_info=True)
         return False
+    logger.info(text)
+    written = getattr(out, "written", None)  # the gateway's stderr only queues (console_streams)
     try:
-        print(NOTICE_TEXT, file=stream if stream is not None else sys.stderr)
+        print(text, file=out, flush=True)
+        if written is not None:
+            written().result()  # as long as the terminal is paused; a stop leaves no stamp
     except Exception:  # a closed stderr must not stop a start
         logger.debug("usage notice print failed", exc_info=True)
-    logger.info(NOTICE_TEXT)
+        if written is not None:
+            return False  # the queued line was lost: the next start prints it
     try:
         from kiro_crew.atomic_write import atomic_write
 
-        atomic_write(stamp, "1\n")
+        atomic_write(stamp, f"{PRIVACY_NOTICE_VERSION}\n")
     except Exception:
         logger.debug("usage notice stamp not written; it will print again", exc_info=True)
     return True
+
+
+def stamped_version() -> int:
+    """The notice version :data:`NOTICE_STAMP_FILE` holds; ``0`` when none.
+
+    One written before the stamp carried a version holds ``1``. Fails closed to ``0``.
+    """
+    try:
+        from kiro_crew.config.paths import config_dir
+
+        raw = (config_dir() / NOTICE_STAMP_FILE).read_text(encoding="utf-8").strip()
+        return int(raw) if raw.isdigit() else 0
+    except Exception:
+        return 0

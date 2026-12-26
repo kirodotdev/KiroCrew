@@ -42,7 +42,7 @@ function FolderConfigModalWithCrews(props: React.ComponentProps<typeof FolderCon
 
 /** The modal for the folder the sidebar targets. */
 export function renderFolderModal(shell: SidebarScope, folderModal: FolderModalTarget): React.ReactNode {
-  const { createFolderMutation, defaultAgent, dispatch, flatView, folders, installedAgents, refetchTags, setFlatView,
+  const { createFolderMutation, defaultAgent, dispatch, flatView, folders, hideEmptyFolders, installedAgents, refetchTags, setFlatView,
     setFolderModal, tagsData, tagsQueryFailed, updateFolderMutation } = shell
   return (
         <FolderConfigModalWithCrews
@@ -77,6 +77,7 @@ export function renderFolderModal(shell: SidebarScope, folderModal: FolderModalT
                 defaultAgent: draft.defaultAgent,
                 defaultDestinationCrew: draft.defaultDestinationCrew,
                 defaultPrompt: draft.defaultPrompt,
+                chatExpiryHours: draft.chatExpiryHours.trim() ? Number(draft.chatExpiryHours) : undefined,
                 color: draft.color,
                 icon: draft.icon,
                 tags: draft.tags,
@@ -93,9 +94,11 @@ export function renderFolderModal(shell: SidebarScope, folderModal: FolderModalT
               // A subfolder lands inside its parent, and a collapsed parent would
               // hide it, so the create looked like it had done nothing. The folder
               // reveal opens the parent and every collapsed ancestor, scrolls the
-              // new row into view and flashes it.
+              // new row into view and flashes it. A new folder is also empty, so
+              // with empty folders hidden it would vanish the moment it lands; the
+              // reveal keeps it shown for this visit.
               const createdId = (created as { id?: unknown } | null)?.id
-              if (folderModal.parentId && typeof createdId === 'string' && createdId) {
+              if ((folderModal.parentId || hideEmptyFolders) && typeof createdId === 'string' && createdId) {
                 dispatch(requestFolderReveal(createdId))
               }
             } else {
@@ -112,6 +115,8 @@ export function renderFolderModal(shell: SidebarScope, folderModal: FolderModalT
               if (touched.has('defaultDestinationCrew')) body.default_destination_crew = draft.defaultDestinationCrew
               // '' clears the prompt: new chats here start with an empty composer.
               if (touched.has('defaultPrompt')) body.default_prompt = draft.defaultPrompt
+              // null clears it: the folder then follows its parent, else the global setting.
+              if (touched.has('chatExpiryHours')) body.chat_expiry_hours = draft.chatExpiryHours.trim() ? Number(draft.chatExpiryHours) : null
               // '' is a legitimate color instruction: it clears back to gray.
               if (touched.has('color')) body.color = draft.color
               // regenerate_icon and a manual icon are mutually exclusive on the

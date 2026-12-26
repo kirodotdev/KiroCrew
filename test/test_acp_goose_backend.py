@@ -28,6 +28,7 @@ from redaction_structured_cases import github_classic
 from kiro_crew import acp_backends
 from kiro_crew.acp import client as acp_client
 from kiro_crew.acp.client import AcpClient, AcpToolGateUnroutable
+from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.agent_sdk import backends as sdk_backends
 from kiro_crew.agent_sdk import tool_gate as gate
 
@@ -88,12 +89,12 @@ def test_goose_is_not_in_the_capability_sets_it_has_no_evidence_for() -> None:
 
 
 def test_goose_compacts_inline_on_a_driven_capture() -> None:
-    """goose 1.50.1 serves a manual ``/compact`` and finishes it inside the turn.
+    """goose 1.63.0 serves a manual ``/compact`` and finishes it inside the turn.
 
     ``test/fixtures/acp_frames/goose/compact-live.jsonl`` is the drive:
-    ``usage_update.used`` climbed 1529 -> 1991 -> 2453, the ``/compact`` turn
+    ``usage_update.used`` climbed 1172 -> 1248 -> 1324 -> 1400, the ``/compact`` turn
     ended with ``end_turn`` and no status frame, and the next ordinary turn read
-    1749. So Crew compacts it, and it is neither harness-managed nor recycled.
+    1275. So Crew compacts it, and it is neither harness-managed nor recycled.
     """
     assert GOOSE in sdk_backends.ACP_BACKENDS_COMPACT
     assert GOOSE in sdk_backends.ACP_BACKENDS_INLINE_COMPACTION
@@ -134,14 +135,15 @@ def test_goose_serves_session_load_so_it_needs_no_load_workaround() -> None:
 
 
 def _stub(backend: str = GOOSE) -> AcpClient:
-    """An ``AcpClient`` whose backend answers, without a spawn or a transport.
+    """The client class that serves *backend*, without a spawn or a transport.
 
     Built through ``__new__`` because the real ``__init__`` resolves a binary and builds
     a transport, and the method under test reads neither -- it reads one response dict
     and the backend id. ``backend`` is a read-only property over ``_acp_backend``, so the
-    attribute it reads is what gets set.
+    attribute it reads is what gets set. goose's own members live on ``GooseAcpClient``.
     """
-    client = AcpClient.__new__(AcpClient)
+    cls = AcpClient._client_class_by_backend.get(backend, AcpClient)
+    client = cls.__new__(cls)
     client._acp_backend = backend
     client._available_mode_ids = []
     client._modes_advertised = False
@@ -152,7 +154,7 @@ def _stub(backend: str = GOOSE) -> AcpClient:
 
 
 def _session_response(mode: str | None, *, advertised: bool = True) -> dict:
-    """A ``session/new`` / ``session/load`` result shaped as goose 1.50.1 sends one."""
+    """A ``session/new`` / ``session/load`` result shaped as goose 1.63.0 sends one."""
     resp: dict = {"sessionId": "goose-session-1"}
     if advertised:
         resp["modes"] = {
@@ -165,7 +167,6 @@ def _session_response(mode: str | None, *, advertised: bool = True) -> dict:
                     "name": "smart_approve",
                     "description": "Ask only for sensitive tool calls",
                 },
-                {"id": "chat", "name": "chat", "description": "Chat only, no tool calls"},
             ],
         }
     return resp
@@ -225,7 +226,26 @@ def test_the_read_back_is_scoped_to_goose() -> None:
     refused by a rule that is not about it.
     """
     for other in (acp_backends.ACP_BACKEND_KIRO, acp_backends.ACP_BACKEND_OPENCODE):
-        _stub(other)._verify_goose_routing(_session_response("auto"))
+        client = _stub(other)
+        assert client._reads_back_session_mode is False, other
+        assert not hasattr(client, "_verify_goose_routing"), other
+        client._verify_session_mode(_session_response("auto"))
+    assert _stub()._reads_back_session_mode is True
+
+
+def test_a_class_that_reads_no_mode_back_refuses_goose() -> None:
+    """goose's session contract is its client class: a class without it refuses.
+
+    An edition's subclass of ``AcpClient``, or the goose class not imported, would
+    otherwise start a goose session whose mode nothing reads back.
+    """
+
+    class _Edition(AcpClient):
+        pass
+
+    with pytest.raises(AcpError, match="reads back the session mode"):
+        _Edition(acp_backend=GOOSE)
+    assert type(AcpClient(acp_backend=GOOSE)).__name__ == "GooseAcpClient"
 
 
 @pytest.mark.parametrize("path", ["session/new", "session/load"])
@@ -247,7 +267,7 @@ def test_both_session_paths_call_the_read_back(path: str) -> None:
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "_verify_goose_routing"
+        and node.func.attr == "_verify_session_mode"
     ]
     assert len(calls) == 2, (
         "the routing read-back must run on the session/new response AND on the "
@@ -288,7 +308,7 @@ def test_the_restore_read_back_is_not_inside_the_load_try() -> None:
         return any(
             isinstance(n, ast.Call)
             and isinstance(n.func, ast.Attribute)
-            and n.func.attr == "_verify_goose_routing"
+            and n.func.attr == "_verify_session_mode"
             for n in ast.walk(node)
         )
 
@@ -317,9 +337,12 @@ def test_goose_gets_its_own_mcp_array_at_both_session_call_sites() -> None:
     import inspect
     import textwrap
 
-    # Three arrays are composed across two methods: the initial session/new and
-    # its substitution retry live in ``_new_session_following_substitution``;
-    # session/load lives in ``_initialize_session``.
+    # Two arrays are composed for a goose session: the initial session/new in
+    # ``_new_session_following_substitution`` and session/load in
+    # ``_initialize_session``. Each splices the client class's own servers
+    # (``_harness_session_mcp_servers``), which ``GooseAcpClient`` fills.
+    from kiro_crew.acp.client import GooseAcpClient
+
     splices = 0
     for method in (
         AcpClient._new_session_following_substitution,
@@ -331,19 +354,18 @@ def test_goose_gets_its_own_mcp_array_at_both_session_call_sites() -> None:
             for node in ast.walk(tree)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "_adapter_session_mcp_servers"
+            and node.func.attr == "_harness_session_mcp_servers"
         )
-    assert splices == 3, (
-        "goose is in ACP_BACKENDS_SESSION_MCP_ARRAY, so the adapter's array must be "
-        "spliced into the initial session/new, the substitution retry, and session/load; "
-        f"found {splices}"
+    assert splices == 2, (
+        "goose is in ACP_BACKENDS_SESSION_MCP_ARRAY, so its client class's array must be "
+        f"spliced into the initial session/new and session/load; found {splices}"
     )
-    # The adapter for goose answers with goose's own array.
-    from kiro_crew.acp.harness.goose import GooseLaunch
-
-    assert "session._goose_session_mcp_servers()" in inspect.getsource(
-        GooseLaunch.session_mcp_servers
-    )
+    # The goose client class answers that hook with goose's own array.
+    client = GooseAcpClient.__new__(GooseAcpClient)
+    placed = [{"name": "kirocrew-core", "command": "x", "args": [], "env": []}]
+    client._goose_session_mcp_servers = lambda: placed  # type: ignore[method-assign]
+    assert client._harness_session_mcp_servers() == placed
+    assert AcpClient.__new__(AcpClient)._harness_session_mcp_servers() == []
 
 
 def test_the_model_channel_matches_what_the_mirror_rules() -> None:
@@ -372,7 +394,7 @@ def test_goose_owns_its_own_sessions() -> None:
 #
 # The bug these pin: a spec ``mcp.deny`` set was silently ineffective on goose. The
 # identity readers knew codex's ``rawInput {server, tool}`` and kiro's ``_meta.kiro``;
-# goose sends ``rawInput`` as ``{"": "{}"}`` and states the identity in
+# goose's ``rawInput`` is the tool's own arguments and it states the identity in
 # ``_meta.goose.toolCall``. So the deny check found no identity to match AND the
 # compensating "unidentified MCP approval -> refuse" guard was gated on codex's marker,
 # which goose does not set. On an auto-approve path the switched-off tool ran.
@@ -403,31 +425,16 @@ def _corpus_update(fixture: str, tool_call_id: str) -> dict:
 
 def _goose_shell_update() -> dict:
     """The builtin shell ``tool_call`` from the live turn capture."""
-    return _corpus_update("turn-live.jsonl", "call_ub405veq")
+    return _corpus_update("turn-live.jsonl", "call_live_1")
 
 
 def _goose_tool_call_frame() -> dict:
-    """The ``tool_call`` update from the live MCP capture, field for field.
+    """The ``tool_call`` update from the live MCP capture.
 
-    Copied from ``test/fixtures/acp_frames/goose/mcp-stdio-mount-live.jsonl`` rather than
-    invented, including the ``rawInput`` of ``{"": "{}"}`` -- which is the whole reason
-    the rawInput channel cannot answer here and is the field a synthesized frame would
-    have gotten wrong.
+    Its ``rawInput`` is the tool's arguments (empty here), with no ``server`` or
+    ``tool`` key, which is why the rawInput channel cannot answer on this harness.
     """
-    return {
-        "sessionUpdate": "tool_call",
-        "toolCallId": "call_h6atgqyn",
-        "title": "crew-probe: crew probe echo",
-        "rawInput": {"": "{}"},
-        "_meta": {
-            "goose": {
-                "toolCall": {
-                    "toolName": "crew-probe__crew_probe_echo",
-                    "extensionName": "crew-probe",
-                }
-            }
-        },
-    }
+    return _corpus_update("mcp-stdio-mount-live.jsonl", "call_live_1")
 
 
 def test_the_shell_fixture_carries_the_harness_tool_identity() -> None:
@@ -637,12 +644,12 @@ def test_a_tool_call_no_channel_classified_is_refused_on_the_auto_approve_path()
 
     assert meta_builtin_shell(stripped) is False
     assert "kind" not in stripped
-    client._tool_call_unclassified["call_ub405veq"] = True
+    client._tool_call_unclassified["call_live_1"] = True
 
     event = AcpEvent(
         kind="permission_request",
         request_id="perm-9",
-        tool_call_id="call_ub405veq",
+        tool_call_id="call_live_1",
     )
     client._build_permission_event = lambda _msg: event  # type: ignore[method-assign]
 
@@ -732,7 +739,7 @@ def test_the_shared_builder_caches_the_shell_signal_for_the_permission_event() -
         tool_name_cache={},
     )
     assert event.is_shell is True
-    assert shell_cache["call_ub405veq"] is True
+    assert shell_cache["call_live_1"] is True
     # And the same frame's identity is still not an MCP server.
     assert event.mcp_server_name == ""
 
@@ -764,11 +771,11 @@ def test_the_client_tool_call_path_classifies_and_records_the_verdict() -> None:
 
     assert event is not None
     assert event.is_shell is True
-    assert client._tool_call_is_shell["call_ub405veq"] is True
+    assert client._tool_call_is_shell["call_live_1"] is True
     # Classified, so the fail-closed refusal does not apply to it.
-    assert client._tool_call_unclassified["call_ub405veq"] is False
+    assert client._tool_call_unclassified["call_live_1"] is False
     # A builtin is not a served tool.
-    assert client._tool_call_mcp_server["call_ub405veq"] == ""
+    assert client._tool_call_mcp_server["call_live_1"] == ""
 
 
 def test_a_frame_with_no_channel_is_recorded_as_unclassified() -> None:
@@ -796,7 +803,7 @@ def test_a_frame_with_no_channel_is_recorded_as_unclassified() -> None:
 
     assert event is not None
     assert event.is_shell is False
-    assert client._tool_call_unclassified["call_ub405veq"] is True
+    assert client._tool_call_unclassified["call_live_1"] is True
 
 
 def test_the_refusal_is_scoped_to_harnesses_that_publish_a_channel() -> None:
@@ -1011,7 +1018,7 @@ def test_a_trusted_identity_naming_an_unplaced_server_is_refused() -> None:
     drifted = AcpEvent(
         kind="permission_request",
         request_id="perm-d",
-        tool_call_id="call_ub405veq",
+        tool_call_id="call_live_1",
         mcp_server_name="dev",
         tool_name="shell",
         mcp_identity_trusted=True,
@@ -1148,9 +1155,9 @@ def test_the_mode_tripwire_is_gated_on_the_read_back_predicate() -> None:
     for backend in sorted(acp_backends.ACP_BACKENDS_KNOWN - {GOOSE}):
         client = _stub(backend)
         client._kill_process = AsyncMock()  # type: ignore[method-assign]
-        assert client._is_goose is False, backend
+        assert client._reads_back_session_mode is False, backend
         asyncio.run(
-            client._tripwire_goose_mode(
+            client._tripwire_session_mode(
                 JsonRpcMessage(**{k: auto[k] for k in ("method", "params")})
             )
         )
@@ -1291,14 +1298,47 @@ def test_the_credential_declaration_is_internally_consistent() -> None:
     from kiro_crew.agent_sdk.host_auth import declaration_for
 
     decl = declaration_for(GOOSE)
-    assert decl.credential_leaves == (".config/goose/secrets.yaml",)
+    assert decl.credential_leaves == (
+        ".config/goose/secrets.yaml",
+        "AppData/Roaming/Block/goose/config/secrets.yaml",
+    )
     assert set(decl.adapter_own_leaves) <= set(decl.credential_leaves)
-    assert decl.home_override_env_vars == ("XDG_CONFIG_HOME",)
+    assert decl.home_override_env_vars == ("XDG_CONFIG_HOME", "APPDATA")
     # The override replaces the ``.config`` PREFIX, so the relocated file keeps two
     # segments -- an override spelling of the final segment alone would fence a path
     # the harness never writes and leave the real one readable.
-    assert decl.override_relative_leaves == ("goose/secrets.yaml",)
+    assert decl.override_relative_leaves == (
+        "goose/secrets.yaml",
+        "Block/goose/config/secrets.yaml",
+    )
     assert decl.host_logout_retires_children is False
+
+
+def test_the_windows_config_folder_is_fenced_like_the_posix_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """goose keeps its config in ``%APPDATA%\\Block\\goose\\config`` on Windows.
+
+    There, and at that folder's default under the home, the file tools may not read
+    ``secrets.yaml`` or edit any of the three files, and the two permission files
+    stay readable: the same answers ``~/.config/goose`` gets. The tables are
+    platform-independent data, so this runs on every host.
+    """
+    from kiro_crew.security.paths import sensitive_path_refusal, sensitive_write_path_refusal
+
+    home, roaming = tmp_path / "home", tmp_path / "roaming"
+    home.mkdir()
+    # Path.home() reads HOME on POSIX and USERPROFILE on Windows.
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(roaming))
+    default = home / "AppData" / "Roaming"
+    for folder in (roaming / "Block" / "goose" / "config", default / "Block" / "goose" / "config"):
+        assert sensitive_path_refusal(str(folder / "secrets.yaml")), folder
+        for name in ("secrets.yaml", "permission.yaml", "config.yaml"):
+            assert sensitive_write_path_refusal(str(folder / name)), folder / name
+        for name in ("permission.yaml", "config.yaml"):
+            assert sensitive_path_refusal(str(folder / name)) is None, folder / name
 
 
 def test_every_declared_home_override_is_scrubbed_from_a_child_env() -> None:
@@ -1357,17 +1397,19 @@ class TestAReleaseOutsideTheVerifiedRangeIsNamedAtHandshake:
             self._client(tmp_path, "2.0.0")._note_goose_version()
         assert len(self._hits(caplog)) == 2
 
-    @pytest.mark.parametrize("version", ["1.50.1", "1.50.9"])
+    @pytest.mark.parametrize("version", ["1.63.0", "1.63.9"])
     def test_the_verified_range_is_silent(self, tmp_path, caplog, version):
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
             self._client(tmp_path, version)._note_goose_version()
         assert not self._hits(caplog)
 
-    @pytest.mark.parametrize("version", ["1.51.0", "1.500.1", "1.5.0", ""])
+    @pytest.mark.parametrize(
+        "version", ["1.64.0", "1.61.1", "1.630.1", "1.610.1", "1.6.0", "", "1.62.0"]
+    )
     def test_another_or_unknown_release_is_logged_with_both_versions(
         self, tmp_path, caplog, version
     ):
-        """The trailing dot on the prefix keeps 1.500.x and 1.5.x outside the range."""
+        """The trailing dot on the prefix keeps 1.630.x, 1.610.x and 1.6.x outside the range."""
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
             self._client(tmp_path, version)._note_goose_version()
         hits = self._hits(caplog)
@@ -1377,14 +1419,21 @@ class TestAReleaseOutsideTheVerifiedRangeIsNamedAtHandshake:
 
     def test_other_harnesses_are_untouched(self, tmp_path, caplog):
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
-            self._client(tmp_path, "9.9.9", sdk_backends.ACP_BACKEND_PI)._note_goose_version()
-            self._client(tmp_path, "9.9.9", sdk_backends.ACP_BACKEND_KIRO)._note_goose_version()
-        assert not caplog.records
+            for backend in (sdk_backends.ACP_BACKEND_PI, sdk_backends.ACP_BACKEND_KIRO):
+                client = self._client(tmp_path, "9.9.9", backend)
+                assert not hasattr(client, "_note_goose_version"), backend
+                client._note_harness_adapter_version()
+        assert not [r for r in caplog.records if r.name == "kiro_crew.acp.client"]
 
     def test_it_runs_at_the_handshake(self):
+        from kiro_crew.acp import client_goose_session
+
         source = inspect.getsource(AcpClient._initialize_session)
         assert "self._agent_version = agent_version_from_init(init_resp)" in source
-        assert "self._note_goose_version()" in source
+        assert "self._note_harness_adapter_version()" in source
+        assert acp_client.GooseAcpClient._note_harness_adapter_version is (
+            client_goose_session._note_harness_adapter_version
+        )
 
     def test_the_verified_prefix_is_the_recorded_handshake(self):
         """The range is anchored on the version the corpus binary actually reported."""
@@ -1440,7 +1489,7 @@ def test_an_unclassified_call_is_refused_on_goose_without_a_deny_set() -> None:
     from kiro_crew.acp.types import AcpEvent, JsonRpcMessage
 
     client = _no_deny_set_client(GOOSE)
-    client._tool_call_unclassified["call_ub405veq"] = True
+    client._tool_call_unclassified["call_live_1"] = True
     rejected: list = []
     audited: list = []
 
@@ -1453,7 +1502,7 @@ def test_an_unclassified_call_is_refused_on_goose_without_a_deny_set() -> None:
     client.reject_tool = _reject  # type: ignore[method-assign]
     client.approve_tool = _never  # type: ignore[method-assign]
     client._audit_spec_restriction = lambda **kw: audited.append(kw)  # type: ignore[method-assign]
-    event = AcpEvent(kind="permission_request", request_id="perm-nd", tool_call_id="call_ub405veq")
+    event = AcpEvent(kind="permission_request", request_id="perm-nd", tool_call_id="call_live_1")
     client._build_permission_event = lambda _msg: event  # type: ignore[method-assign]
 
     msg = JsonRpcMessage(id="perm-nd", method="session/request_permission", params={})
@@ -1575,12 +1624,13 @@ def test_the_drift_refusals_run_on_both_answering_sites() -> None:
 
 # ── An unconfigured harness: the declared message, and no retry ──
 
-#: The ``session/new`` error goose 1.50.1 and 1.52.0 return when no provider is
-#: configured, copied off the live wire (``goose acp``, empty config home).
+#: The ``session/new`` error goose 1.63.0 returns when no provider is configured,
+#: copied off the live wire (``goose acp``, empty config home). 1.50.1 and 1.52.0
+#: said ``Failed to resolve provider:``, which the same signature matches.
 _GOOSE_NO_PROVIDER_ERROR = {
     "code": -32603,
     "message": "Internal error",
-    "data": "Failed to resolve provider: Configuration value not found: GOOSE_PROVIDER",
+    "data": "Failed to resolve provider and model: Configuration value not found: GOOSE_PROVIDER",
 }
 
 
@@ -1829,6 +1879,8 @@ class TestGooseEffortReachesAThinkingModel:
             if ((frame.get("params") or {}).get("update") or {}).get("sessionUpdate")
             == "config_option_update"
         ][1]
+        # The capture is one session, so the client runs the session it names.
+        provider._client._session_id = switch["params"]["sessionId"]
 
         provider._client._handle_config_option_update(
             JsonRpcMessage(method=switch["method"], params=switch["params"])
@@ -1864,7 +1916,7 @@ class TestGooseEffortReachesAThinkingModel:
             sent.append((method, params))
             return 5
 
-        async def _read_message(timeout=None):
+        async def _read_message(timeout=None, *, check_cancel=True):
             return wire.pop(0) if wire else None
 
         client._send_request = _send_request

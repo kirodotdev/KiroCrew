@@ -303,9 +303,7 @@ def test_main_processes_messages_until_eof(monkeypatch):
     assert [m["id"] for m in _messages(buf)] == [1, 2]
 
 
-# --------------------------------------------------------------------------- #
 # Negative paths: cancel, errors, alternate stop reasons, gated permission.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture(autouse=True)
@@ -656,10 +654,30 @@ def test_ungated_permission_does_not_wait(monkeypatch):
     """The pre-existing fire-and-forget path must stay non-blocking."""
     monkeypatch.setattr(fake, "PERMISSION_WAIT_SECS", 30.0)
     buf = _capture(monkeypatch)
-    started = time.monotonic()
+
+    # Refuse every way the fake can wait for an answer: the bounded inbox poll
+    # and the sleep it polls with (a namespace proxy, so no other thread loses
+    # ``time.sleep``). Reaching either is the regression, named.
+    def _no_wait(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("the ungated permission path waited for an answer")
+
+    monkeypatch.setattr(fake, "_await_inbox", _no_wait)
+    monkeypatch.setattr(
+        fake,
+        "time",
+        type("_NoSleepTime", (), {"monotonic": staticmethod(time.monotonic), "sleep": _no_wait}),
+    )
     fake._handle(_prompt(fake.PERMISSION_TRIGGER))
-    assert time.monotonic() - started < 1.0
-    assert _messages(buf)[-1]["result"]["stopReason"] == "end_turn"
+    msgs = _messages(buf)
+    assert any(m.get("method") == "session/request_permission" for m in msgs)
+    tool_update = next(
+        m
+        for m in msgs
+        if m.get("method") == "session/update"
+        and m["params"]["update"]["sessionUpdate"] == "tool_call_update"
+    )
+    assert tool_update["params"]["update"]["status"] == "completed"
+    assert msgs[-1]["result"]["stopReason"] == "end_turn"
 
 
 def test_poll_inbox_puts_back_non_matching_messages():
@@ -680,9 +698,7 @@ def test_pump_stdin_forwards_messages_then_the_eof_sentinel(monkeypatch):
     assert fake._INBOX.get_nowait() is None
 
 
-# --------------------------------------------------------------------------- #
 # KAS relay spawn: managed MCP readiness on the wire.
-# --------------------------------------------------------------------------- #
 
 _KAS_NEW_PARAMS = {
     "cwd": "/w",
@@ -842,3 +858,49 @@ def test_main_arms_the_relay_from_argv(monkeypatch):
         "_kiro/tools/didChange",
     ]
     assert fake._KAS_RELAY is True
+
+
+def test_opt_in_host_token_check_gates_a_relay_prompt_on_the_hosts_answer(monkeypatch):
+    """With the variable set the relay asks for the host's credential before a
+    prompt and serves it only on the expected token; unset, nothing is asked."""
+    buf = _capture(monkeypatch)
+    monkeypatch.setattr(fake, "_KAS_RELAY", True)
+
+    def _answer(result: Any) -> None:
+        fake._INBOX.put({"jsonrpc": "2.0", "id": fake._HOST_TOKEN_REQ_ID, "result": result})
+
+    def _turn(req_id: int) -> list[dict[str, Any]]:
+        buf.seek(0)
+        buf.truncate()
+        fake._handle(_prompt("hello", req_id=req_id))
+        return _messages(buf)
+
+    monkeypatch.delenv(fake.HOST_TOKEN_ENV, raising=False)
+    assert [m.get("method") for m in _turn(1)] == ["session/update", None]
+
+    monkeypatch.setenv(fake.HOST_TOKEN_ENV, "seeded-token")
+    _answer({"accessToken": "another-token"})
+    ask, refused = _turn(2)
+    assert ask == {
+        "jsonrpc": "2.0",
+        "id": fake._HOST_TOKEN_REQ_ID,
+        "method": fake.HOST_TOKEN_METHOD,
+        "params": {},
+    }
+    assert refused["id"] == 2
+    assert "another token" in refused["error"]["message"]
+    assert "another-token" not in refused["error"]["message"]
+
+    fake._INBOX.put({"jsonrpc": "2.0", "id": fake._HOST_TOKEN_REQ_ID, "error": {"code": -1}})
+    assert "refused" in _turn(3)[-1]["error"]["message"]
+
+    _answer({"accessToken": "seeded-token", "expiresAt": "2099-01-01T00:00:00+00:00"})
+    ask, chunk, done = _turn(4)
+    assert ask["method"] == fake.HOST_TOKEN_METHOD
+    assert chunk["params"]["update"]["content"]["text"] == fake.REPLY_TEXT
+    assert done == {"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "end_turn"}}
+
+    # A plain kiro-cli spawn never asks, whatever the variable says.
+    monkeypatch.setattr(fake, "_KAS_RELAY", False)
+    assert [m.get("method") for m in _turn(5)] == ["session/update", None]
+    assert fake._INBOX.empty()

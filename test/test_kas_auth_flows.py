@@ -811,6 +811,44 @@ async def test_provider_maps_rejection_to_the_same_failure_as_before(tmp_path: P
     assert store.refresh_rejected("social") is not None
 
 
+async def test_a_refused_refresh_token_is_not_sent_to_the_issuer_again(tmp_path: Path):
+    """Once the issuer refused a refresh token, the next refresh of that same token
+    fails at once: two calls after a refusal make one HTTP request, not two. A KAS
+    engine asks for a token about twice a second while signed out."""
+    store = TokenStore(tmp_path)
+    stale = _fresh("social", "Google", ttl=0)
+    store.save(stale)
+    session = _FakeSession([_FakeResp(401, "invalid_grant"), _FakeResp(401, "invalid_grant")])
+    with pytest.raises(RefreshRejected):
+        await ensure_fresh(store, stale, session=session)
+    with pytest.raises(RefreshRejected):
+        await ensure_fresh(store, stale, session=session)
+    assert len(session.calls) == 1
+
+
+async def test_a_new_sign_in_after_a_refusal_refreshes_again(tmp_path: Path):
+    """A sign-in saves another refresh token, which the refusal does not cover: its
+    refresh goes to the issuer as usual."""
+    store = TokenStore(tmp_path)
+    stale = _fresh("social", "Google", ttl=0)
+    store.save(stale)
+    session = _FakeSession([_FakeResp(401, "invalid_grant"), _new_social()])
+    with pytest.raises(RefreshRejected):
+        await ensure_fresh(store, stale, session=session)
+    signed_in = KasToken(
+        access_token="at-signed-in",
+        expires_at=datetime.now(timezone.utc),
+        provider="Google",
+        identity="social",
+        refresh_token="rt-signed-in",
+        profile_arn="arn:x",
+    )
+    store.save(signed_in)
+    out = await ensure_fresh(store, signed_in, session=session)
+    assert out.access_token == "new-at"
+    assert len(session.calls) == 2
+
+
 # ---- a forced refresh of a token a service refused before its expiry -----------
 
 

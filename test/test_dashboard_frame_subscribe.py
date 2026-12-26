@@ -21,13 +21,16 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
+from node_vm_child import NodeVmChild
 
 from kiro_crew import dashboard_frame
+
+# One ``node`` serves every case in this module, so the module stays on one worker.
+pytestmark = pytest.mark.xdist_group(name="node_child_frame_subscribe")
 
 #: The DOM the bootstrap actually touches, and nothing else.
 #:
@@ -70,6 +73,18 @@ def _island(read: dict[str, Any]) -> str:
     return json.dumps(read, ensure_ascii=False)
 
 
+_CHILD = NodeVmChild()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _node_child():
+    """Always reap the module's one ``node``."""
+    try:
+        yield
+    finally:
+        _CHILD.close()
+
+
 def _run(bootstrap: str, read: dict[str, Any], page_js: str) -> list[Any]:
     """Run *bootstrap* then *page_js* over *read*; return what the page recorded.
 
@@ -77,11 +92,11 @@ def _run(bootstrap: str, read: dict[str, Any], page_js: str) -> list[Any]:
     and it pushes onto ``__calls``, so the assertion is about what the PAGE observed
     rather than about the bootstrap's internals.
     """
-    node = shutil.which("node")
-    if node is None:  # pragma: no cover - CI builds the website, so node is present
+    if shutil.which("node") is None:  # pragma: no cover - CI builds the website, so node is present
         pytest.skip("node is needed to execute the frame bootstrap")
     program = "\n".join(
         (
+            '"use strict";',
             f"const ISLAND = {json.dumps(_island(read))};",
             f"const DATA_TYPE = {json.dumps(dashboard_frame.DATA_MESSAGE_TYPE)};",
             _SHIM,
@@ -90,17 +105,7 @@ def _run(bootstrap: str, read: dict[str, Any], page_js: str) -> list[Any]:
             "console.log(JSON.stringify(globalThis.__calls));",
         )
     )
-    # On stdin, not `-e`: Windows caps a command line at 32767 characters.
-    done = subprocess.run(
-        [node, "--input-type=module"],
-        input=program,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=60,
-    )
-    assert done.returncode == 0, done.stderr
-    return list(json.loads(done.stdout.strip().splitlines()[-1]))
+    return list(_CHILD.run(program))
 
 
 def _read(**over: Any) -> dict[str, Any]:
@@ -210,6 +215,44 @@ class TestSubscribeOnEveryPush:
             "__push({ fields: { boards: 5 }, agentic: [], seq: 2, stale: false, missing: [] });",
         )
         assert calls == [2]
+
+    def test_a_subscriber_added_during_a_push_hears_that_push_once(self) -> None:
+        """Delivery walks a COPY of the subscriber list, so a callback that subscribes
+        mid-push does not also reach the newcomer from the same loop.
+
+        The newcomer already heard the push from its own first-load call. A field the
+        push names missing is told on every delivery (there is no "unmoved" check for
+        it), so a loop over the live list would tell the newcomer twice.
+        """
+        calls = _run(
+            dashboard_frame._BOOTSTRAP_JS,
+            _read(),
+            "globalThis.__pushing = false;"
+            "window.kirocrew.subscribe('owner', () => {"
+            "  if (!__pushing || globalThis.__added) return;"
+            "  globalThis.__added = true;"
+            "  window.kirocrew.subscribe('boards', (v, _n, meta) => __calls.push([v, meta.missing]));"
+            "});"
+            "__pushing = true;"
+            "__push({ fields: { owner: 'nyx', boards: 2 }, agentic: [], seq: 2, stale: false,"
+            "         missing: ['boards'] });",
+        )
+        assert calls == [[2, True]]
+
+    def test_a_non_string_name_registers_nothing(self) -> None:
+        """``subscribe`` with a name that is not a string is refused: no callback, and
+        the page does not count as one a refill reaches.
+
+        JavaScript reads ``fields[5]`` as ``fields['5']``, so without the type check a
+        numeric name would quietly bind to a field of that spelling.
+        """
+        calls = _run(
+            dashboard_frame._BOOTSTRAP_JS,
+            _read(fields={"boards": 2, "5": 1}),
+            "const off = window.kirocrew.subscribe(5, (v) => __calls.push(v));"
+            f"__calls.push(typeof off, window[{json.dumps(dashboard_frame._REFILL_FLAG)}] === true);",
+        )
+        assert calls == ["function", False]
 
     def test_a_push_from_another_frame_calls_nothing_back(self) -> None:
         """The sender check the refill already applies, asserted through the new path.
@@ -612,6 +655,30 @@ class TestSubscribeCountsAsAPageThatRefills:
         """``subscribe`` returns early for a bad name or callback, so no subscriber
         exists and nothing on the page would redraw."""
         assert self._flag_after("window.kirocrew.subscribe('boards', 'not a function');") is False
+
+
+@pytest.mark.parametrize(
+    ("page", "refills"),
+    [
+        ('<style>pre { white-space: pre }</style><pre data-dashboard-field="boards"></pre>', True),
+        ('<pre data-dashboard-field="boards"></pre><script>void 0;</script>', False),
+        ('<img src="x" onerror="void 0"><pre data-dashboard-field="boards"></pre>', False),
+    ],
+)
+def test_a_page_with_no_script_of_its_own_takes_refills(page: str, refills: bool) -> None:
+    """Every value a page with no script shows is a bound cell the refill fills, so its
+    beacon says it takes refills and a field write keeps the open document (and the
+    reader's scroll position). A page with script of its own still answers the probe.
+
+    Runs the host scripts the COMPOSED document puts before the page, so the test is
+    about what :func:`dashboard_frame.compose` chose for this page.
+    """
+    doc = dashboard_frame.compose(page, _read())
+    head = doc[: doc.index(f"</script>\n{page}\n")]
+    probe = head[head.rindex("<script>") + len("<script>") :]
+    flag = f"window[{dashboard_frame._REFILL_FLAG!r}]"
+    calls = _run(dashboard_frame._BOOTSTRAP_JS + "\n" + probe, _read(), f"__calls.push({flag});")
+    assert calls[-1] is refills
 
 
 def test_a_patch_naming_a_field_missing_dims_the_cell_it_carried_forward() -> None:

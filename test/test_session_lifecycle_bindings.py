@@ -14,6 +14,8 @@ binds every module-level name it bound before the split. This file pins that con
 * no bound function uses zero-argument ``super()``, ``__class__`` or a name-mangled
   attribute, which only work inside a class body;
 * no owner imports the facade at run time, and each imports only owners listed before it;
+* no module outside the family imports an owner directly, since a patch through the
+  facade would miss that module's bindings;
 * each owner's docstring names the instance fields its members write and read;
 * the moved module helpers log under the facade's logger, and a class moved to an owner
   keeps the facade as its ``__module__``;
@@ -38,6 +40,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -70,7 +73,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_parent_has_sparable_child": ("function", True, "1eda252b53bd", "parent_end"),
     "_parent_owes_child_work": ("function", True, "1eda252b53bd", "parent_end"),
     "_parent_owes_child_work_now": ("function", False, "1eda252b53bd", "parent_end"),
-    "_park_reset_queue": ("function", False, "9c24f37ef853", "teardown"),
+    "_park_reset_queue": ("function", False, "7c40d2a9507d", "teardown"),
     "_recycling": ("property", False, "fddda4965647", "session_lifecycle"),
     "_release_turn_ceiling": ("function", False, "3d48f535f3ee", "teardown"),
     "_respawn_as": ("function", True, "a068e8318381", "turn_stop"),
@@ -92,9 +95,14 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "close_replay_gap": ("function", False, "958babeb61c8", "turn_stop"),
     "destroy": ("function", True, "90a6b2cda311", "teardown"),
     "destroy_if": ("function", True, "b2e16ab8f2dd", "teardown"),
-    "discard_conversation": ("function", True, "69405409fda2", "teardown"),
+    "discard_conversation": ("function", True, "882e8ae87fe9", "teardown"),
+    # Added confirm_teardown (bool) and unconfirmed_handle_out (list | None):
+    # confirm_teardown=True makes shared-KAS close failures visible to callers
+    # (trust-revocation path), unconfirmed_handle_out receives the runtime handle
+    # for a later retry.
     "drain_active_turns": ("function", True, "5944c6af44b2", "fleet"),
     "drain_all_providers": ("function", True, "ea01599e24e7", "fleet"),
+    "reset_after_turns": ("function", True, "f9e72fdc099a", "fleet"),
     "end_children_for": ("function", True, "958babeb61c8", "parent_end"),
     "flag_identity_stamp_mismatches": ("function", True, "946212e80718", "identity_retirement"),
     "has_open_replay_gap": ("function", False, "1eda252b53bd", "turn_stop"),
@@ -108,15 +116,15 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "open_replay_gap": ("function", False, "958babeb61c8", "turn_stop"),
     "refresh_defaults": ("function", True, "8d9c819b471f", "fleet"),
     "reload_provider_factory": ("function", True, "80d446c30ec5", "fleet"),
-    "remove": ("function", True, "958babeb61c8", "teardown"),
+    "remove": ("function", True, "654d7fbe52bc", "teardown"),
     "remove_if_unclaimed": ("function", True, "1eda252b53bd", "teardown"),
-    "reset": ("function", True, "5c423b13a12d", "teardown"),
-    "retire_kiro_identity_sessions": ("function", True, "0929bcd2b0e5", "identity_retirement"),
+    "reset": ("function", True, "57ab425c2968", "teardown"),
+    "retire_kiro_identity_sessions": ("function", True, "4958c3f32d7e", "identity_retirement"),
     "retire_turn_permit": ("function", False, "a6707a152144", "turn_stop"),
     "set_child_teardown_handler": ("function", False, "fdd1c8c5bbb9", "parent_end"),
     "set_recycle_callback": ("function", False, "eb879633e29d", "session_lifecycle"),
     "stop_generation": ("function", False, "028659ce42ac", "turn_stop"),
-    "stop_turn": ("function", True, "67ebfe2370a5", "turn_stop"),
+    "stop_turn": ("function", True, "7ca4a9822b29", "turn_stop"),
     "swap_conversation": ("function", True, "f1d40e624ae4", "teardown"),
     "teardown_scope": ("function", False, "2b51a9463afa", "session_lifecycle"),
     "tearing_down": ("function", False, "8f783ea149c8", "session_lifecycle"),
@@ -399,6 +407,25 @@ def test_each_owner_imports_only_owners_listed_before_it() -> None:
     assert later == {owner: [] for owner in owners}
 
 
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(session_lifecycle._OWNERS)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py"
+        for name in (session_lifecycle.__name__, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # An owner importing a lower owner proves the scan reads real imports.
+    assert "session_lifecycle_parts/turn_stop.py" in importers
+    assert importers - family == set()
+
+
 #: Calls on ``self.<field>`` that change the field's value in place.
 _MUTATORS = frozenset({"add", "discard", "append", "pop", "update", "clear", "setdefault"})
 
@@ -459,9 +486,7 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
     assert _listed(doc, "Instance fields read") == read
 
 
-# --------------------------------------------------------------------------- #
 # Loggers, moved classes, the facade's namespace
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("owner", session_lifecycle._OWNERS)
@@ -548,9 +573,7 @@ def test_a_read_through_the_facade_sees_the_counter_its_owner_rebinds(
     assert too_long not in session_lifecycle._parked_queue
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_texts() -> list[tuple[str, str]]:

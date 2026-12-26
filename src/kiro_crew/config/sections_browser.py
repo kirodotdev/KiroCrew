@@ -29,6 +29,14 @@ logger = logging.getLogger("kiro_crew.config.loader")
 BROWSER_CHOICE_AUTO = "auto"
 BROWSER_CHOICES = (BROWSER_CHOICE_AUTO, "user_chrome", "kiro_chromium", "headless")
 
+#: How chats share the browser's sign-ins. ``shared``: every chat's tabs live in the
+#: browser's default context, with the person's own cookies. ``per_session``: each
+#: chat gets its own in-memory browser context (``browser_harness.session_contexts``),
+#: so two chats can be signed in to two accounts of one site at once.
+BROWSER_ISOLATION_SHARED = "shared"
+BROWSER_ISOLATION_PER_SESSION = "per_session"
+BROWSER_ISOLATIONS = (BROWSER_ISOLATION_SHARED, BROWSER_ISOLATION_PER_SESSION)
+
 #: Stream quality of the live view. ``auto`` lets the adaptive ladder in
 #: ``browser_harness/screencast.py`` pick a rung from the measured link; a fixed
 #: value pins the JPEG quality and scale and leaves only the frame rate adaptive.
@@ -79,11 +87,36 @@ def browser_choice_resolution(value: object) -> str:
     return BROWSER_CHOICE_AUTO
 
 
+def browser_isolation_resolution(value: object) -> str:
+    """The isolation ``browser.isolation`` of *value* selects. Pure; never logs.
+
+    Anything outside :data:`BROWSER_ISOLATIONS` is ``shared``: every chat's tabs in
+    the browser's default context.
+    """
+    if value in BROWSER_ISOLATIONS:
+        return str(value)
+    return BROWSER_ISOLATION_SHARED
+
+
 def live_quality_resolution(value: object) -> str:
     """The quality ``browser.live.quality`` of *value* selects. Pure; never logs."""
     if value in LIVE_QUALITIES:
         return str(value)
     return LIVE_QUALITY_AUTO
+
+
+def _spelled_int(value: object) -> int | None:
+    """The int a digit string spells, else None.
+
+    ``str.isdigit`` also passes ``"\u00b2"`` and a run past Python's integer-string
+    limit, which ``int`` refuses; both read as no number, so the caller falls back.
+    """
+    if not isinstance(value, str) or not value.strip().isdigit():
+        return None
+    try:
+        return int(value.strip())
+    except ValueError:
+        return None
 
 
 def live_max_fps_resolution(value: object) -> int:
@@ -96,8 +129,9 @@ def live_max_fps_resolution(value: object) -> int:
     """
     if isinstance(value, bool):
         return LIVE_MAX_FPS_DEFAULT
-    if isinstance(value, str) and value.strip().isdigit():
-        value = int(value.strip())
+    spelled = _spelled_int(value)
+    if spelled is not None:
+        value = spelled
     if isinstance(value, int) and value in LIVE_MAX_FPS_CHOICES:
         return value
     return LIVE_MAX_FPS_DEFAULT
@@ -110,6 +144,13 @@ def _validated_choice(value: object) -> str:
     return resolved
 
 
+def _validated_isolation(value: object) -> str:
+    resolved = browser_isolation_resolution(value)
+    if value is not None and value not in BROWSER_ISOLATIONS:
+        _warn_once("browser.isolation", value, resolved, BROWSER_ISOLATIONS)
+    return resolved
+
+
 def _validated_quality(value: object) -> str:
     resolved = live_quality_resolution(value)
     if value is not None and value not in LIVE_QUALITIES:
@@ -119,7 +160,8 @@ def _validated_quality(value: object) -> str:
 
 def _validated_max_fps(value: object) -> int:
     resolved = live_max_fps_resolution(value)
-    spelled = int(value.strip()) if isinstance(value, str) and value.strip().isdigit() else value
+    number = _spelled_int(value)
+    spelled = value if number is None else number
     if value is not None and not (
         isinstance(spelled, int) and not isinstance(spelled, bool) and spelled == resolved
     ):
@@ -238,6 +280,101 @@ class BrowserRecordingConfig:
         )
 
 
+#: ``browser.run`` ceilings. 0 is off; the bounds keep a hand-edited value sane.
+RUN_MAX_OPS_CAP = 1_000_000
+RUN_MAX_REPEATS_CAP = 10_000
+RUN_MAX_MINUTES_CAP = 1_440
+
+
+@dataclass
+class BrowserRunConfig:
+    """``browser.run``: a stop for a browser task that runs on or goes round in circles."""
+
+    max_ops: int = field(
+        default=0,
+        metadata=_meta(
+            "Most browser steps per chat",
+            "After this many browser steps in one chat, the next one is not run and "
+            "the agent is told why. Taking over the browser or starting a new chat "
+            "counts again from zero. 0 (the default) sets no limit.",
+        ),
+    )
+    max_repeats: int = field(
+        default=0,
+        metadata=_meta(
+            "Most repeats of one step",
+            "After this many times in a row of the same browser step with the same "
+            "details (the same click on the same element, the same scroll), the next "
+            "one is not run and the agent is told to try something else. Any "
+            "different step starts the count again. 0 (the default) sets no limit.",
+        ),
+    )
+    max_minutes: int = field(
+        default=0,
+        metadata=_meta(
+            "Most minutes of one browser run",
+            "Once a chat's browser run has lasted this many minutes since its first "
+            "step, the next step is not run and the agent is told why. Time between "
+            "turns counts, as the step count does. Taking over the browser or starting "
+            "a new chat starts the clock again. 0 (the default) sets no limit.",
+        ),
+    )
+
+    @classmethod
+    def from_raw(cls, section: object) -> "BrowserRunConfig":
+        if not isinstance(section, dict):
+            return cls()
+        reader = SectionReader(cls, section)
+        return cls(
+            max_ops=reader.read("max_ops", _safe_int, 0, RUN_MAX_OPS_CAP),
+            max_repeats=reader.read("max_repeats", _safe_int, 0, RUN_MAX_REPEATS_CAP),
+            max_minutes=reader.read("max_minutes", _safe_int, 0, RUN_MAX_MINUTES_CAP),
+        )
+
+
+#: The range ``browser.windows.max_open`` is held to.
+WINDOWS_MAX_OPEN_CAP = 16
+#: The range ``browser.windows.idle_minutes`` is held to: a day.
+WINDOWS_IDLE_MINUTES_CAP = 24 * 60
+
+
+@dataclass
+class BrowserWindowsConfig:
+    """``browser.windows``: how many chats browse at once, each in a window of its own."""
+
+    max_open: int = field(
+        default=4,
+        metadata=_meta(
+            "Most chat windows at once",
+            "Each chat browses in a browser window of its own, and chats in different "
+            "windows browse at the same time. This is how many such windows may be "
+            "open at once. A chat that needs one more waits up to about two minutes "
+            "for another chat's window to close, then is told the browser is busy. "
+            "Each window costs memory, about as much as one open tab.",
+        ),
+    )
+    idle_minutes: int = field(
+        default=15,
+        metadata=_meta(
+            "Close an idle chat window after (minutes)",
+            "A chat's browser window closes on its own after this many minutes "
+            "without a browser step, and when the chat ends. The chat's next step "
+            "opens a new one; shared sign-ins stay, a separate chat's own cookies "
+            "do not.",
+        ),
+    )
+
+    @classmethod
+    def from_raw(cls, section: object) -> "BrowserWindowsConfig":
+        if not isinstance(section, dict):
+            return cls()
+        reader = SectionReader(cls, section)
+        return cls(
+            max_open=reader.read("max_open", _safe_int, 1, WINDOWS_MAX_OPEN_CAP),
+            idle_minutes=reader.read("idle_minutes", _safe_int, 1, WINDOWS_IDLE_MINUTES_CAP),
+        )
+
+
 #: Most ``browser.credentials.domains`` entries kept; an allowlist is a handful of
 #: company domains, and the rest of a longer list is dropped with one warning.
 CREDENTIAL_DOMAINS_CAP = 64
@@ -328,6 +465,57 @@ class BrowserConfig:
             enum=list(BROWSER_CHOICES),
         ),
     )
+    isolation: str = field(
+        default=BROWSER_ISOLATION_SHARED,
+        metadata=_meta(
+            "Browser isolation",
+            "`per_session` gives each chat its own browser container: separate "
+            "cookies, site storage and cache that no other chat can see, discarded "
+            "when the chat ends; on a desktop its tabs open in their own window. "
+            "`shared` lets every chat use the one browser as it is.",
+            enum=list(BROWSER_ISOLATIONS),
+        ),
+    )
+    report_changes: bool = field(
+        default=False,
+        metadata=_meta(
+            "Report what a step changed",
+            "After a click, a typed entry or a choice in a list, the browser's answer "
+            "also says what the page did: a new address or title, a dialog that "
+            "opened or closed, new alert or status text, the names of fields that "
+            "failed validation, and the controls that appeared or went away. The "
+            "agent then needs fewer page reads between steps. Each step takes a "
+            "fraction of a second longer, and the report covers the page's own "
+            "document, not what is inside frames. Off by default.",
+        ),
+    )
+    task_judge: bool = field(
+        default=False,
+        metadata=_meta(
+            "Judge fast loops and keep site notes",
+            "When the browser's fast loop (`reflex`) ends, the decision model also "
+            "judges whether the goal was reached, whether the site blocked the "
+            "automated browser, and why it failed. Up to five short notes per site "
+            "about steps that failed or did nothing are kept on this computer, and "
+            "the next fast loop or page open on that site gets them. Notes never hold "
+            "the goal, typed values, links, e-mail addresses or long numbers. Works "
+            "only while the decision model may help the browser. Off by default.",
+        ),
+    )
+    local_network_access: bool = field(
+        default=True,
+        metadata=_meta(
+            "Let the agent's browser reach your local network",
+            "Kiro's Chromium lets every page it opens send requests to private-network "
+            "addresses this machine can reach (such as 10.x or 192.168.x), which some "
+            "internal sites need to load, including services on this machine that "
+            "listen on a network address. Loopback (127.0.0.1, localhost) and the "
+            "cloud metadata services (such as 169.254.169.254) stay blocked either "
+            "way. Off leaves Chromium's own default: blocked when it "
+            "runs with no window, a prompt when it has one. Takes effect the next "
+            "time the browser starts.",
+        ),
+    )
     live: BrowserLiveConfig = field(
         default_factory=BrowserLiveConfig,
         metadata=_meta("Live view", "The live view of the agent's browser in chat."),
@@ -348,6 +536,23 @@ class BrowserConfig:
         ),
     )
 
+    run: BrowserRunConfig = field(
+        default_factory=BrowserRunConfig,
+        metadata=_meta(
+            "Run limits",
+            "An optional stop for a long browser task: a most number of repeats of one "
+            "step. Off by default.",
+        ),
+    )
+    windows: BrowserWindowsConfig = field(
+        default_factory=BrowserWindowsConfig,
+        metadata=_meta(
+            "Chat windows",
+            "Each chat browses in a window of its own, at the same time as other "
+            "chats: how many such windows may be open, and when an idle one closes.",
+        ),
+    )
+
     @classmethod
     def from_raw(cls, section: object) -> "BrowserConfig":
         """Build from a raw ``browser`` dict -- the ONE parse site.
@@ -359,12 +564,29 @@ class BrowserConfig:
         would reach anyway). Accepts whatever ``json.loads`` produced, ``None`` and
         a non-dict included.
         """
+        # Imported here, not at module level: every module-level name an owner binds
+        # is served by the ``config.sections`` facade, whose import list is frozen.
+        from kiro_crew.config.fields import _coerce_bool
+
         if not isinstance(section, dict):
             return cls()
         reader = SectionReader(cls, section)
         return cls(
             choice=_validated_choice(reader.get("choice")),
+            isolation=_validated_isolation(reader.get("isolation")),
+            report_changes=reader.read("report_changes", _safe_bool),
+            task_judge=reader.read("task_judge", _safe_bool),
+            # ``_coerce_bool`` with an OFF fallback, as ``auto_update`` does: a
+            # hand-written ``"false"`` must stay off, and a value nobody can
+            # read must not widen what pages reach. Only an ABSENT key is on.
+            local_network_access=(
+                reader.default("local_network_access")
+                if "local_network_access" not in section
+                else _coerce_bool(section.get("local_network_access"), False)
+            ),
             live=BrowserLiveConfig.from_raw(section.get("live")),
             credentials=BrowserCredentialsConfig.from_raw(section.get("credentials")),
             recording=BrowserRecordingConfig.from_raw(section.get("recording")),
+            run=BrowserRunConfig.from_raw(section.get("run")),
+            windows=BrowserWindowsConfig.from_raw(section.get("windows")),
         )

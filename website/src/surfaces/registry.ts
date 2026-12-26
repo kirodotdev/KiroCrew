@@ -33,8 +33,9 @@
  *   })
  * — the badge, the route filter, and the unread routing fall out for free.
  */
-import type { ReactElement } from 'react'
+import { useMemo, type ReactElement } from 'react'
 import { selectUnreadByMode, slotSurfaceKey } from '../store/dashboardSlice'
+import { smartNotificationOn, useSmartNotificationKept } from '../utils/smartNotification'
 import type { ChatSlot } from '../types'
 import type { RootState } from '../store'
 import { readPreviewFlag } from '../utils/previewFlags'
@@ -45,6 +46,30 @@ import type { SurfaceGroup } from './surfaceData'
 // data without importing the store; re-exported so call sites keep one import.
 export { surfaceMachineValue } from './surfaceData'
 export type { SurfaceGroup } from './surfaceData'
+
+/**
+ * Values from outside the Redux store that a surface's count depends on. A
+ * selector reading one of them directly would not follow a change: nothing
+ * dispatches when it changes, and a memoized selector called with the same root
+ * state returns its last answer. So the host that shows a count subscribes to
+ * each value (`useSurfaceCountInputs`) and passes the current one in.
+ */
+export interface SurfaceCountInputs {
+  /** Whether Smart notification is on. */
+  smartNotification: boolean
+}
+
+/** The inputs as they are right now, for a caller that shows no count. */
+export function surfaceCountInputsNow(): SurfaceCountInputs {
+  return { smartNotification: smartNotificationOn() }
+}
+
+/** The inputs, subscribed: a component showing a count re-renders, and passes a
+ *  new object, as soon as one of them changes. */
+export function useSurfaceCountInputs(): SurfaceCountInputs {
+  const smartNotification = useSmartNotificationKept()
+  return useMemo(() => ({ smartNotification }), [smartNotification])
+}
 
 /** Anything that can appear as a top-level destination in the left rail. */
 export interface Surface {
@@ -94,15 +119,22 @@ export interface Surface {
    * non-trivial work (filter/sort/etc.), wrap it in `createSelector` at the
    * source slice (see `selectUnreadByMode` for the memoized pattern). The
    * slot-bearing path is already memoized via `selectUnreadByMode`.
+   *
+   * A count that depends on something outside the store reads it from
+   * `inputs`, never directly: see {@link SurfaceCountInputs}.
    */
-  unreadSelector?: (state: RootState) => number
-  /** Accessibility label for the badge ("X unread conversations"). */
+  unreadSelector?: (state: RootState, inputs: SurfaceCountInputs) => number
+  /** The badge's tooltip ("unread conversations"), and its accessible name
+   *  after the count when no `badgeCountKey` is set. */
   badgeLabel?: string
   /**
    * Catalog key for the badge label, resolved when the badge renders so it
    * follows the active language. Wins over `badgeLabel` when both are set.
    */
   badgeLabelKey?: string
+  /** Plural catalog key (in `pluralKeys.json`, strings carry `{{count}}`) for
+   *  the badge's accessible name, resolved with the count when it renders. */
+  badgeCountKey?: string
   /**
    * Optional live-activity count, rendered as a small pulsing dot on the rail
    * item rather than folded into the unread badge. Use for "something is
@@ -115,7 +147,8 @@ export interface Surface {
    * `createSelector`.
    */
   activitySelector?: (state: RootState) => number
-  /** Accessibility label for the activity dot ("X subagents running"). */
+  /** The activity readout's tooltip ("subagents in flight"), and its
+   *  accessible name after the count. */
   activityLabel?: string
   /**
    * Mark a surface as registered for badge wiring only — its nav item is
@@ -183,6 +216,13 @@ export interface Surface {
    * holds.
    */
   configSwitch?: string
+  /**
+   * What `configSwitch` reads as while the config holds no boolean for it (not
+   * read yet, or an older gateway): the setting's own default. Omitted means on;
+   * `false` is a surface its user turns on, which shows nothing until the
+   * gateway's value says it is on.
+   */
+  configSwitchDefault?: boolean
   /**
    * The built-in app this surface was before it moved into core. The rail's Apps
    * group lists installed apps in `GET /api/apps` order (by name), so until the
@@ -354,20 +394,26 @@ export function filterUnreadKeysBySurface(
  * fast-path effective. The cached function captures the navId by closure
  * and re-resolves the surface from the registry on each call so that HMR
  * replacements (same navId, new entry object) are picked up.
+ *
+ * A host that shows the count passes `useSurfaceCountInputs()`: the selector is
+ * then cached per navId and input value, so a changed input hands
+ * `useAppSelector` a new selector and the count is taken again. Without
+ * `inputs` the values are read at each call.
  */
 const _badgeCountSelectorCache = new Map<string, (state: RootState) => number>()
 const _activityCountSelectorCache = new Map<string, (state: RootState) => number>()
-export function selectSurfaceBadgeCount(navId: string): (state: RootState) => number {
-  let sel = _badgeCountSelectorCache.get(navId)
+export function selectSurfaceBadgeCount(navId: string, inputs?: SurfaceCountInputs): (state: RootState) => number {
+  const cacheKey = inputs ? `${navId}|${inputs.smartNotification ? 1 : 0}` : navId
+  let sel = _badgeCountSelectorCache.get(cacheKey)
   if (!sel) {
     sel = (state: RootState): number => {
       const surface = _builtins.find(s => s.navId === navId)
       if (!surface) return 0
-      if (surface.unreadSelector) return surface.unreadSelector(state)
+      if (surface.unreadSelector) return surface.unreadSelector(state, inputs ?? surfaceCountInputsNow())
       if (surface.slotMode !== undefined) return selectUnreadByMode(surface.slotMode)(state)
       return 0
     }
-    _badgeCountSelectorCache.set(navId, sel)
+    _badgeCountSelectorCache.set(cacheKey, sel)
   }
   return sel
 }
@@ -409,13 +455,16 @@ export function selectSurfaceActivityCount(navId: string): (state: RootState) =>
  * The cost is one synchronous `localStorage` read per gated surface per
  * dispatch, the same read `getAdvertisedSurfaces()` already performs on every
  * render, and it is paid only by surfaces that carry a flag at all.
+ *
+ * The tab title passes `useSurfaceCountInputs()`, so a changed input re-counts
+ * at once; see {@link SurfaceCountInputs}.
  */
-export function selectAllSurfacesAttention(state: RootState): number {
+export function selectAllSurfacesAttention(state: RootState, inputs: SurfaceCountInputs = surfaceCountInputsNow()): number {
   let total = 0
   for (const s of _builtins) {
     if (s.appOnly && !state.dashboard.enabledAppIds.includes(s.navId)) continue
     if (!surfacePreviewEnabled(s)) continue
-    if (s.unreadSelector) total += s.unreadSelector(state)
+    if (s.unreadSelector) total += s.unreadSelector(state, inputs)
     else if (s.slotMode !== undefined) total += selectUnreadByMode(s.slotMode)(state)
   }
   return total

@@ -36,8 +36,12 @@ from kiro_crew.telegram.client import (
     TelegramClient,
     TelegramInbound,
 )
-from kiro_crew.telegram.renderer import _split_markdown_bounded, md_to_telegram_html_safe
-from kiro_crew.telegram.renderer_display import _utf16_chunks, _utf16_len
+from kiro_crew.telegram.renderer import (
+    _split_markdown_bounded,
+    _utf16_chunks,
+    _utf16_len,
+    md_to_telegram_html_safe,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -109,11 +113,9 @@ _MAX_TOPIC_ID = 2**31 - 1
 # forum_gate_outcome authorizes on it. Declarations must match the code, not
 # the DM-only common case.
 # max_buttons=25: TOTAL interactive choices per prompt (the renderer packs 2
-# per row -> up to 13 scrollable rows), parity with discord's platform-
-# practical total. Enforced via apply_options_cap; overflow degrades to a
-# numbered text list. The genuinely unbounded keyboard was the defect this
-# closes (huge lists 400); 9-25 choice keyboards worked before and still do.
-# (The old declared 8 was a mislabeled per-row number, never a chosen total.)
+# per row -> up to 13 scrollable rows), matching discord's practical total.
+# Enforced via apply_options_cap; overflow degrades to a numbered text list,
+# because an unbounded keyboard gets a 400 from Telegram.
 TELEGRAM_CAPABILITIES = TransportCapabilities(
     streaming=True,
     edit=True,
@@ -454,7 +456,7 @@ class TelegramTransport(MessagingTransport):
         self, conversation_id: str, thread_id: str | None = None
     ) -> "ExtractLimits | None":
         """The renderer's own budgets: it uploads into any conversation it answers."""
-        from kiro_crew.telegram.renderer_uploads import _UPLOAD_LIMITS
+        from kiro_crew.telegram.renderer import _UPLOAD_LIMITS
 
         return _UPLOAD_LIMITS
 

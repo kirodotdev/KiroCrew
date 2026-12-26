@@ -6,6 +6,7 @@ The vault is a real ``TokenStore`` in a temporary directory.
 from __future__ import annotations
 
 import os
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -154,12 +155,32 @@ class TestSelection:
         with pytest.raises(AttributeError):
             found.profile_arn = _OTHER_ARN  # type: ignore[misc]
 
+    def test_lts_with_neither_sign_in_names_only_crews_sign_in(self, store) -> None:
+        # RFC D4: an LTS build never sends the user to kiro-cli.
+        with pytest.raises(sign_in.SignInError) as exc:
+            sign_in.resolve(policy=sign_in.LTS)
+        assert exc.value.cause == sign_in.CAUSE_NO_SIGN_IN
+        assert str(exc.value) == (
+            f"no Kiro sign-in was found; sign in with `{sign_in.vault_sign_in_command()}` "
+            "followed by your organisation's start URL"
+        )
+        assert "kiro-cli" not in _prose(exc.value)
+
     def test_neither_sign_in_names_both_ways_to_sign_in(self, store) -> None:
         with pytest.raises(sign_in.SignInError) as exc:
             sign_in.resolve(policy=sign_in.OSS)
         assert exc.value.cause == sign_in.CAUSE_NO_SIGN_IN
         assert "`kiro-cli login`" in str(exc.value)
         assert "kas login --provider idc" in str(exc.value)
+
+
+def _prose(exc: BaseException) -> str:
+    """*exc*'s message without the sign-in command, whose launcher path is this host's.
+
+    A checkout path can hold ``kiro-cli`` (a worktree named for the removal), which
+    says nothing about whether the message sends the user to kiro-cli.
+    """
+    return str(exc).replace(sign_in.vault_sign_in_command(), "")
 
 
 class TestLapsed:
@@ -171,6 +192,25 @@ class TestLapsed:
             sign_in.resolve(with_token=True)
         assert exc.value.cause == sign_in.CAUSE_SIGN_IN_UNUSABLE
         assert "kas login --provider idc" in str(exc.value)
+        assert "kiro-cli" not in _prose(exc.value)
+
+    def test_a_lapsed_vault_in_oss_says_logout_hands_over_to_kiro_cli(self, vault) -> None:
+        vault(expires_in=-3600, refresh_token=None, auth_method="external_idp")
+        with pytest.raises(sign_in.SignInError) as exc:
+            sign_in.resolve(policy=sign_in.OSS)
+        assert "kas logout" in str(exc.value) and "kiro-cli's sign-in instead" in str(exc.value)
+
+    def test_an_unreadable_vault_in_lts_names_only_crews_sign_in(self, monkeypatch) -> None:
+        class Broken:
+            def holds_no_identity(self) -> bool:
+                raise OSError("unreadable")
+
+        monkeypatch.setattr("kiro_crew.auth.bridge.default_token_store", lambda: Broken())
+        for policy, names_kiro_cli in ((sign_in.LTS, False), (sign_in.OSS, True)):
+            with pytest.raises(sign_in.SignInError) as exc:
+                sign_in.resolve(policy=policy)
+            assert exc.value.cause == sign_in.CAUSE_SIGN_IN_UNUSABLE
+            assert ("kiro-cli" in _prose(exc.value)) is names_kiro_cli
 
     def test_a_refused_refresh_is_unusable(self, vault, store) -> None:
         vault(expires_in=-3600)
@@ -203,7 +243,32 @@ class TestKiroCli:
         with pytest.raises(sign_in.SignInError) as exc:
             sign_in.resolve()
         assert exc.value.cause == sign_in.CAUSE_SIGN_IN_UNUSABLE
-        assert "`kiro-cli login`" in str(exc.value)
+        # LTS names only Kiro Crew's own sign-in (RFC D4).
+        assert "kas login --provider idc" in str(exc.value)
+        assert "kiro-cli login" not in str(exc.value)
+
+    def test_an_expired_kiro_cli_token_names_kiro_cli_login_in_oss(self, store, kiro_cli) -> None:
+        kiro_cli(expires_in=-60)
+        with pytest.raises(sign_in.SignInError) as exc:
+            sign_in.resolve(policy=sign_in.OSS)
+        assert str(exc.value) == (
+            "kiro-cli's own sign-in has expired; sign in again with `kiro-cli login`"
+        )
+
+    @pytest.mark.parametrize("policy", ["LTS", "OSS"])
+    def test_a_damaged_store_names_the_edition_s_sign_in(self, store, kiro_cli, policy) -> None:
+        kiro_cli().write_bytes(b"SQLite format 3\x00" + b"\xff" * 4096)
+        with pytest.raises(sign_in.SignInError) as exc:
+            sign_in.resolve(policy=getattr(sign_in, policy))
+        assert exc.value.cause == sign_in.CAUSE_SIGN_IN_UNUSABLE
+        assert exc.value.source is sign_in.Source.KIRO_CLI
+        if policy == "LTS":
+            assert "kiro-cli login" not in str(exc.value)
+            assert "kas login --provider idc" in str(exc.value)
+        else:
+            assert str(exc.value) == (
+                "kiro-cli's own sign-in could not be read; sign in again with `kiro-cli login`"
+            )
 
     def test_a_store_with_no_token_row_is_no_sign_in(self, store, kiro_cli) -> None:
         kiro_cli(token_row=False)
@@ -272,6 +337,42 @@ class TestKiroCli:
 
         assert sign_in.KIRO_CLI_STORE_READ_ID in hooks._AUDIT_ONLY_READ_IDS
 
+    @staticmethod
+    def _store_audits(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        from kiro_crew import hooks
+
+        outcomes: list[str] = []
+        real = hooks.emit_internal_read_audit
+
+        def emit(read_id: str, outcome: str) -> bool:
+            if read_id == sign_in.KIRO_CLI_STORE_READ_ID:
+                outcomes.append(outcome)
+            return real(read_id, outcome)
+
+        monkeypatch.setattr(hooks, "emit_internal_read_audit", emit)
+        return outcomes
+
+    def test_one_block_reads_the_store_once_and_audits_that_read(
+        self, store, kiro_cli, monkeypatch
+    ) -> None:
+        audits = self._store_audits(monkeypatch)
+        kiro_cli()
+        with sign_in.one_kiro_cli_store_read():
+            assert sign_in.resolve().source is sign_in.Source.KIRO_CLI
+            assert sign_in.resolve(with_token=True).token == "cli-access"
+        assert audits == ["success"]
+        # Nothing outlives the block: the next answer reads and audits again.
+        assert sign_in.resolve().source is sign_in.Source.KIRO_CLI
+        assert audits == ["success", "success"]
+
+    def test_a_failed_read_in_a_block_is_read_again(self, store, kiro_cli, monkeypatch) -> None:
+        audits = self._store_audits(monkeypatch)
+        kiro_cli().write_bytes(b"SQLite format 3\x00" + b"\xff" * 4096)
+        with sign_in.one_kiro_cli_store_read():
+            assert _cause() == sign_in.CAUSE_SIGN_IN_UNUSABLE
+            assert _cause() == sign_in.CAUSE_SIGN_IN_UNUSABLE
+        assert audits == ["unreadable", "unreadable"]
+
     def test_a_malformed_token_row_is_unusable_not_absent(self, store, kiro_cli) -> None:
         kiro_cli(raw_token="{not json")
         assert _cause() == sign_in.CAUSE_SIGN_IN_UNUSABLE
@@ -279,7 +380,39 @@ class TestKiroCli:
     def test_a_builder_id_sign_in_counts_in_oss_only(self, store, kiro_cli) -> None:
         kiro_cli(profile_arn=None)
         assert sign_in.resolve(policy=sign_in.OSS).source is sign_in.Source.KIRO_CLI
-        assert _cause() == sign_in.CAUSE_NOT_ELIGIBLE
+        # LTS: kiro-cli's sign-in is only a fallback, and one with no profile cannot
+        # serve, so an empty vault beside it is "no sign-in" that points at Crew's own.
+        with pytest.raises(sign_in.SignInError) as exc:
+            sign_in.resolve()
+        assert exc.value.cause == sign_in.CAUSE_NO_SIGN_IN
+        assert exc.value.source is sign_in.Source.KIRO_CLI
+        assert "kiro-cli's own sign-in has no profile" in str(exc.value)
+        assert "kas login --provider idc" in str(exc.value)
+
+    def test_a_builder_id_kiro_cli_beside_an_empty_vault_gets_the_sign_in_screen(
+        self, store, kiro_cli, monkeypatch
+    ) -> None:
+        from kiro_crew import lts_signin_gateway as signin
+        from kiro_crew.platform import enterprise_policy_fetch as epf
+        from kiro_crew.platform.context import PlatformCompositionError
+
+        kiro_cli(profile_arn=None)
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
+        monkeypatch.setattr(epf, "_last_failure", ("", ""))
+        # The rules fetch refuses, and the start serves the sign-in screen instead
+        # of exiting: signing in to Kiro Crew is the fix.
+        with pytest.raises(epf.EnterprisePolicyError) as exc:
+            epf.signed_in_identity()
+        assert exc.value.cause == sign_in.CAUSE_NO_SIGN_IN
+        assert not signin.signed_in()
+        assert signin.applies(PlatformCompositionError(f"rules not loaded: {exc.value}"))
+
+    def test_a_builder_id_kiro_cli_never_shadows_the_vault(self, vault, kiro_cli) -> None:
+        vault()
+        kiro_cli(profile_arn=None)
+        found = sign_in.resolve(with_token=True)
+        assert (found.source, found.token) == (sign_in.Source.VAULT, "vault-access")
 
     def test_both_present_the_vault_wins(self, vault, kiro_cli) -> None:
         vault()
@@ -632,6 +765,59 @@ class TestDoctor:
         assert "no Kiro sign-in was found" in capsys.readouterr().out
         assert issues and issues[0].startswith("LTS sign-in: no Kiro sign-in")
 
+    @pytest.mark.parametrize(
+        ("confined", "printed", "absent", "counted"),
+        [
+            (
+                True,
+                "sign-in: ⏭  skipped — {denied} is not readable from this shell",
+                "kas logout",
+                0,
+            ),
+            (False, "Kiro Crew's own sign-in could not be read; sign in again", "skipped", 1),
+        ],
+        ids=["agent-shell", "own-terminal"],
+    )
+    def test_a_vault_the_sandbox_hides_is_a_skip_from_its_shell(
+        self, store, tmp_path, monkeypatch, capsys, confined, printed, absent, counted
+    ) -> None:
+        """From an agent's shell the sandbox refuses the vault read, so the row is a
+        skip with no sign-out remedy and no issue; from the user's own terminal a
+        refused read is still a refusal the build will not start on."""
+        import errno
+
+        from kiro_crew import cli_doctor
+        from kiro_crew.doctor_checks import confinement
+
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        denied = str(tmp_path / "vault" / "kas" / ".vault" / "secrets.enc")
+
+        def refused() -> bool:
+            raise PermissionError(errno.EPERM, "Operation not permitted", denied)
+
+        monkeypatch.setattr(store, "holds_no_identity", refused)
+        monkeypatch.setattr(confinement, "_doctor_vantage_confined", lambda: confined)
+        issues: list[str] = []
+        cli_doctor._doctor_lts_sign_in(issues)
+        out = capsys.readouterr().out
+        assert printed.format(denied=repr(denied)) in out
+        assert absent not in out
+        assert len(issues) == counted
+
+    def test_a_vault_probe_that_cannot_load_keeps_the_refusal(self, monkeypatch, capsys) -> None:
+        """A broken install's vault module (the cryptography wheel) is no hidden vault:
+        the refusal row and its issue stay, and doctor goes on."""
+        from kiro_crew import cli_doctor
+
+        row = "❌ Kiro Crew's own sign-in could not be read"
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        monkeypatch.setattr(sign_in, "describe", lambda: row)
+        monkeypatch.setitem(sys.modules, "kiro_crew.auth.bridge", None)
+        issues: list[str] = []
+        cli_doctor._doctor_lts_sign_in(issues)
+        assert f"sign-in:     {row}" in capsys.readouterr().out
+        assert len(issues) == 1
+
     def test_an_oss_doctor_prints_no_sign_in_row(self, store, capsys) -> None:
         from kiro_crew import cli_doctor
 
@@ -664,3 +850,183 @@ class TestEditionFree:
         from kiro_crew.dashboard.lts_gate_middleware import lts_login_source
 
         assert await lts_login_source() is None
+
+
+class TestStoredSignIns:
+    """Both stored sign-ins, kept apart, for a surface that says which one is used."""
+
+    @pytest.mark.parametrize(
+        "vault_kind, vault_arn, cli_kind, cli_arn, expected",
+        [
+            ("identity_center", _ARN, "aws", _ARN, True),
+            ("identity_center", _ARN, "aws", _OTHER_ARN, False),
+            # No two ARNs to compare: a different kind is a different account.
+            ("builder_id", "", "social", "", False),
+            ("builder_id", "", "external_idp", _ARN, False),
+            ("social", _ARN, "aws", "", False),
+            # A Builder ID has no profile; a kiro-cli sign-in that names one is another account.
+            ("builder_id", "", "aws", _ARN, False),
+            # Nothing tells one Builder ID from another.
+            ("builder_id", "", "aws", "", None),
+            ("identity_center", _ARN, "aws", "", None),
+            ("social", "", "social", "", None),
+        ],
+    )
+    def test_the_verdict(self, vault_kind, vault_arn, cli_kind, cli_arn, expected) -> None:
+        assert sign_in.same_account(vault_kind, vault_arn, cli_kind, cli_arn) is expected
+
+    @pytest.mark.parametrize(
+        "named, expected",
+        [
+            # Without ARNs, names can still prove two accounts differ.
+            ({"vault_type": "BuilderId", "cli_type": "IamIdentityCenter"}, False),
+            ({"vault_type": "BuilderId", "cli_type": "BuilderId"}, None),
+            # A social kind with no provider named decides nothing.
+            ({"vault_type": "BuilderId", "cli_type": "Social"}, None),
+            ({"vault_portal": "one.awsapps.com", "cli_portal": "TWO.awsapps.com"}, False),
+            ({"vault_portal": "one.awsapps.com", "cli_portal": "ONE.awsapps.com"}, None),
+            ({"vault_portal": "one.awsapps.com"}, None),
+        ],
+    )
+    def test_the_names_decide_where_the_arns_cannot(self, named, expected) -> None:
+        assert sign_in.same_account("builder_id", "", "aws", "", **named) is expected
+
+    @pytest.mark.parametrize(
+        "vault_kind, cli_kind, named, expected",
+        [
+            ("social", "social", {}, None),
+            ("social", "social", {"vault_type": "SocialGoogle", "cli_type": "SocialGoogle"}, None),
+            ("social", "social", {"vault_type": "SocialGoogle", "cli_type": "SocialGithub"}, False),
+            ("", "", {"vault_type": "SocialGoogle", "cli_type": "SocialGoogle"}, None),
+            ("social", "social", {"vault_type": "Social", "cli_type": "SocialGoogle"}, None),
+            ("social", "aws", {}, False),
+            (
+                "identity_center",
+                "aws",
+                {"vault_type": "BuilderId", "cli_type": "IamIdentityCenter"},
+                False,
+            ),
+            (
+                "identity_center",
+                "aws",
+                {"vault_portal": "one.awsapps.com", "cli_portal": "two.awsapps.com"},
+                False,
+            ),
+            (
+                "identity_center",
+                "aws",
+                {"vault_portal": "one.awsapps.com", "cli_portal": "ONE.awsapps.com"},
+                True,
+            ),
+        ],
+    )
+    def test_equal_arns_respect_kind_names_and_portals(
+        self, vault_kind, cli_kind, named, expected
+    ) -> None:
+        assert sign_in.same_account(vault_kind, _ARN, cli_kind, _ARN, **named) is expected
+
+    @pytest.mark.parametrize("kind", ["identity_center", "external_idp"])
+    def test_equal_organization_profile_arns_count_as_one_account(self, kind) -> None:
+        # One organization can share this ARN. Calling two people one account only
+        # leaves the two-accounts notice out; it never claims a wrong account.
+        assert sign_in.same_account(kind, _ARN, kind, _ARN) is True
+
+    def test_different_social_arns_are_different_accounts(self) -> None:
+        assert sign_in.same_account("social", _ARN, "social", _OTHER_ARN) is False
+
+    def test_a_kiro_cli_builder_id_beside_a_vault_builder_id_is_unknown(self) -> None:
+        from kiro_crew.auth.provider import BUILDER_ID_PROFILE_ARN
+
+        assert sign_in.same_account("builder_id", "", "aws", BUILDER_ID_PROFILE_ARN) is None
+
+    def test_nothing_stored(self, store, kiro_cli) -> None:
+        found = sign_in.stored_sign_ins()
+        assert (found.vault, found.kiro_cli) == (None, None)
+        assert found.vault_readable and found.kiro_cli_readable
+
+    def test_only_kiro_cli(self, store, kiro_cli) -> None:
+        kiro_cli(key="kirocli:social:token")
+        found = sign_in.stored_sign_ins()
+        assert found.vault is None
+        assert (found.kiro_cli.kind, found.kiro_cli.live) == ("social", True)
+
+    def test_both_for_two_accounts(self, vault, kiro_cli) -> None:
+        vault()
+        kiro_cli(profile_arn=_OTHER_ARN)
+        found = sign_in.stored_sign_ins()
+        assert (found.vault.kind, found.kiro_cli.kind) == ("identity_center", "aws")
+        assert (
+            sign_in.same_account(
+                found.vault.kind,
+                found.vault.profile_arn,
+                found.kiro_cli.kind,
+                found.kiro_cli.profile_arn,
+            )
+            is False
+        )
+
+    def test_a_lapsed_kiro_cli_sign_in_is_stored_and_not_live(self, store, kiro_cli) -> None:
+        kiro_cli(expires_in=-60)
+        found = sign_in.stored_sign_ins()
+        assert found.kiro_cli is not None and found.kiro_cli.live is False
+
+    def test_an_unreadable_kiro_cli_store_is_unknown_not_signed_out(self, vault, kiro_cli) -> None:
+        vault()
+        kiro_cli().write_bytes(b"SQLite format 3\x00" + b"\xff" * 4096)
+        found = sign_in.stored_sign_ins()
+        assert found.kiro_cli is None and found.kiro_cli_readable is False
+        assert found.vault is not None
+
+    def test_the_answer_prints_no_token_or_arn(self, vault, kiro_cli) -> None:
+        vault()
+        kiro_cli(profile_arn=_OTHER_ARN)
+        printed = repr(sign_in.stored_sign_ins())
+        for secret in ("vault-access", "cli-access", _ARN, _OTHER_ARN):
+            assert secret not in printed
+
+    def test_the_stamp_changes_with_the_stored_entry(self, store, kiro_cli) -> None:
+        kiro_cli()
+        first = sign_in.stored_sign_ins().kiro_cli.stamp
+        kiro_cli(profile_arn=_OTHER_ARN)
+        assert first and sign_in.stored_sign_ins().kiro_cli.stamp != first
+
+    def test_oss_warns_once_about_a_builder_id_beside_another_account(
+        self, vault, kiro_cli, caplog, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(sign_in, "_warned_mismatches", set())
+        vault(None, auth_method="builder_id")
+        kiro_cli(profile_arn=_OTHER_ARN)
+        with caplog.at_level("WARNING", logger="kiro_crew.lts_sign_in"):
+            assert sign_in.select(policy=sign_in.OSS).source is sign_in.Source.VAULT
+            assert sign_in.select(policy=sign_in.OSS).source is sign_in.Source.VAULT
+        warnings = [r for r in caplog.records if "different accounts" in r.getMessage()]
+        assert len(warnings) == 1
+        assert _OTHER_ARN not in warnings[0].getMessage()
+
+    def test_lts_still_refuses_only_on_two_different_profiles(self, vault, kiro_cli) -> None:
+        vault()
+        kiro_cli(profile_arn=None, key="kirocli:social:token")
+        assert sign_in.select().source is sign_in.Source.VAULT
+
+    def test_sign_in_command_rejects_trailing_newline_in_start_url(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from types import SimpleNamespace
+
+        stored_url = "https://example-org.awsapps.com/start"
+        monkeypatch.setattr(
+            "kiro_crew.auth.bridge.default_token_store",
+            lambda: SimpleNamespace(resolve=lambda: SimpleNamespace(region="us-east-1")),
+        )
+        monkeypatch.setattr(
+            "kiro_crew.auth.whoami.recorded_start_url",
+            lambda _tok: stored_url,
+        )
+        cmd, has_url = sign_in.sign_in_command()
+        assert has_url is True and stored_url in cmd
+
+        monkeypatch.setattr(
+            "kiro_crew.auth.whoami.recorded_start_url",
+            lambda _tok: stored_url + "\n",
+        )
+        assert sign_in.sign_in_command() == (sign_in.vault_sign_in_command(), False)

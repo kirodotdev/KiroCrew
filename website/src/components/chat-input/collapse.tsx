@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
 import { COMPOSER_EXPAND_EVENT } from '../../pages/chat/composerFocus'
-import { safeSetItem } from '../../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import type { ComposerControl } from '../composerControl'
@@ -54,7 +54,7 @@ export function useComposerCollapse({ collapsible, composerControl, value }: {
     // MAIN composer wrote and comes up collapsed, which is how "hiding is not
     // collapsing" gets shipped by accident. `collapsible` is host-supplied and
     // constant for a mount, so a lazy initializer is the whole story.
-    () => collapsible && localStorage.getItem(COMPOSER_COLLAPSED_LS_KEY) === '1',
+    () => collapsible && safeGetItem(COMPOSER_COLLAPSED_LS_KEY) === '1',
   )
   const collapsedBarRef = useRef<HTMLButtonElement | null>(null)
   /** Latest-value mirror for the window listener below, which is bound once. */
@@ -161,14 +161,10 @@ export function useComposerCollapse({ collapsible, composerControl, value }: {
  * The collapse entry point, defined once and rendered by whichever menu the
  * layout has.
  *
- * There are two hosts because there are two layouts, and the split is forced:
- * on a pointer device the "+" opens a drop-up and this is a row in it, but on
- * touch `directFilePicker` turns that "+" into a bare file-input `<label>` and
- * no menu mounts at all -- so the same row hangs off the touch overflow
- * instead. Review found this the hard way: moving the control off the capped
- * action row into the "+" menu fixed a blocking rule and simultaneously made
- * the action unreachable at 390px, which `narrow-viewport-required` names in
- * as many words ("if a control is the only host of an action, removing it on a
+ * There are two hosts: the "+" drop-up, where this is a row, and the ⋯
+ * overflow on a host with no "+" (no `onUploadFiles`), so the action stays
+ * reachable at 390px either way. `narrow-viewport-required` names why in as
+ * many words ("if a control is the only host of an action, removing it on a
  * phone removes the action").
  *
  * ONE definition rather than a copy per host, so the label, the description,

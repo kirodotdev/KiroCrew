@@ -93,3 +93,68 @@ export function resolveTunnelOrigin(
   if (port === null) return null
   return portToId.get(port) ?? null
 }
+
+/**
+ * Attribute a `postMessage` to the pane that sent it by the identity of the
+ * sending window, not by what the message says it is.
+ *
+ * On the relay path every pane shares ONE origin (the hub), so `event.origin`
+ * cannot tell two panes apart, and a self-reported id in the body could be
+ * forged by any pane. `event.source` cannot: it is the sending window itself,
+ * and the parent already holds each pane iframe's element. So the primary key is
+ * `event.source === iframe.contentWindow`; the origin is then a SECOND condition,
+ * checked against the origin that pane is expected to post from:
+ *
+ *   - a relay pane is served under a CSP `sandbox` with no `allow-same-origin`,
+ *     so the browser gives it an OPAQUE origin and serializes its postMessage
+ *     origin as the literal string `"null"` -- NOT the hub's tuple origin. So a
+ *     relay pane's expected origin is `"null"`;
+ *   - a direct/loopback pane posts from its own `http://<loopback>:<port>`.
+ *
+ * A message whose source matches no warm iframe, or whose origin does not match
+ * the matched pane's expected origin, returns `null` and is dropped.
+ *
+ * The origin check is bound to the SPECIFIC pane, not merely to its KIND. A
+ * direct pane must post from ITS OWN loopback port, the one `portToId` maps back
+ * to the matched id. Accepting any loopback origin for a direct pane would let a
+ * message carrying pane B's origin be attributed to pane A whenever A's
+ * `contentWindow` is the sender (A navigated to B's port, say), applying B's
+ * privileged actions to A -- the regression this guards. For a relay pane the
+ * `event.source` identity is the whole authenticator (every relay pane shares
+ * the one opaque `"null"` origin), so the origin check only confirms the frame
+ * really is the opaque sandbox it should be.
+ *
+ * @param source           the untrusted `event.source` (a `MessageEventSource`)
+ * @param origin           the untrusted `event.origin`
+ * @param frames           id -> that pane's iframe element (parent-held)
+ * @param portToId         loopback port -> id for currently-warm direct tunnels
+ * @param isRelayPane      true if the pane with this id loads through the relay
+ */
+export function resolvePaneBySource(
+  source: unknown,
+  origin: string,
+  frames: Map<string, { contentWindow: Window | null }>,
+  portToId: Map<number, string>,
+  isRelayPane: (id: string) => boolean,
+): string | null {
+  if (!source) return null
+  let matchedId: string | null = null
+  for (const [id, el] of frames) {
+    if (el.contentWindow && el.contentWindow === source) {
+      matchedId = id
+      break
+    }
+  }
+  if (matchedId === null) return null
+  // Defense in depth, bound to THIS pane: the matched pane must post from the
+  // exact origin it is served on, not merely an origin of the right kind.
+  if (isRelayPane(matchedId)) {
+    // The relay pane is an opaque sandbox: its postMessage origin is `"null"`.
+    return origin === 'null' ? matchedId : null
+  }
+  // A direct pane must post from its OWN loopback port -- the one that maps back
+  // to the matched id. A loopback origin for a DIFFERENT port is refused.
+  const port = parseLoopbackOriginPort(origin)
+  if (port === null) return null
+  return portToId.get(port) === matchedId ? matchedId : null
+}

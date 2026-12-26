@@ -295,7 +295,12 @@ async def test_the_list_still_answers_when_the_store_cannot_be_read(loader, even
     resp = await H.api_skills_pending(_Req(loader))
 
     assert resp.status == 200
-    assert _payload(resp) == {"pending": []}
+    assert _payload(resp) == {
+        "pending": [],
+        "drafting": False,
+        "last_check": None,
+        "check_hours": None,
+    }
     assert [(e["tool_name"], e["outcome"], e["metadata"]) for e in events] == [
         ("api_skills_pending", "ok", {"count": 0})
     ]

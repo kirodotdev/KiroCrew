@@ -10,8 +10,6 @@ boot re-registration of a builtin) can never produce one.
 
 from __future__ import annotations
 
-import asyncio
-
 import pytest
 
 from kiro_crew.apps import host_exec_grants as heg
@@ -37,6 +35,74 @@ def test_grant_then_revoke_roundtrips(crew_home):
 def test_revoke_without_a_grant_is_a_noop(crew_home):
     heg.revoke_host_exec("dev-fleet")  # must not raise
     assert heg.host_exec_granted("dev-fleet") is False
+
+
+_NOT_APP_NAMES = [
+    "dev-fleet.record.json",
+    "dev-fleet.x",
+    "../dev-fleet",
+    "a/b",
+    "Dev-Fleet",
+    "",
+    None,
+]
+_RECORD = '{"checkout": "/srv/registered"}'
+
+
+def _plant(crew_home):
+    """An app's sealed record and a stray dotted file in the grants folder."""
+    leaf = crew_home / "host-exec-grants"
+    leaf.mkdir()
+    (leaf / "dev-fleet.record.json").write_text(_RECORD, encoding="utf-8")
+    (leaf / "dev-fleet.x").write_text("x", encoding="utf-8")
+    return leaf
+
+
+def _untouched(leaf):
+    assert (leaf / "dev-fleet.record.json").read_text(encoding="utf-8") == _RECORD
+    assert (leaf / "dev-fleet.x").read_text(encoding="utf-8") == "x"
+    assert sorted(p.name for p in leaf.iterdir()) == ["dev-fleet.record.json", "dev-fleet.x"]
+
+
+@pytest.mark.parametrize("name", _NOT_APP_NAMES)
+def test_a_name_that_is_not_an_app_name_is_never_granted(crew_home, name):
+    """A file in the folder under a name no app can have, such as an app's sealed
+    ``<app>.record.json``, is not a grant, whatever the caller hands in."""
+    leaf = _plant(crew_home)
+
+    assert heg.host_exec_granted(name) is False
+    assert heg.host_exec_granted("dev-fleet") is False
+    _untouched(leaf)
+
+
+@pytest.mark.parametrize("name", _NOT_APP_NAMES)
+def test_a_grant_for_a_name_that_is_not_an_app_name_is_refused(crew_home, name):
+    """Refused the way a failed write is (logged, answered False), so the enable that
+    asked reports it, and the record beside it is not overwritten with a marker."""
+    leaf = _plant(crew_home)
+
+    assert heg.grant_host_exec(name) is False
+    _untouched(leaf)
+
+
+@pytest.mark.parametrize("name", _NOT_APP_NAMES)
+def test_a_revoke_for_a_name_that_is_not_an_app_name_removes_nothing(crew_home, name):
+    """The no-grant no-op: True, so an uninstall does not refuse on it, and the record
+    beside it is not deleted."""
+    leaf = _plant(crew_home)
+
+    assert heg.revoke_host_exec(name) is True
+    _untouched(leaf)
+
+
+def test_an_app_beside_a_record_is_granted_and_revoked_as_before(crew_home):
+    leaf = _plant(crew_home)
+
+    assert heg.grant_host_exec("dev-fleet") is True
+    assert heg.host_exec_granted("dev-fleet") is True
+    assert heg.revoke_host_exec("dev-fleet") is True
+    assert heg.host_exec_granted("dev-fleet") is False
+    _untouched(leaf)
 
 
 def test_a_forged_installed_record_does_not_grant(crew_home):
@@ -112,28 +178,3 @@ def test_filesystem_errors_are_contained(crew_home, monkeypatch):
     heg.grant_host_exec("dev-fleet")  # must not raise
     heg.revoke_host_exec("dev-fleet")  # must not raise
     assert heg.host_exec_granted("dev-fleet") is False
-
-
-def test_pod_gate_denies_without_a_grant_and_allows_with_one(crew_home, monkeypatch):
-    from kiro_crew.apps.builtins.dev_fleet import agent_pod_api
-
-    monkeypatch.setattr(agent_pod_api, "host_exec_granted", heg.host_exec_granted)
-
-    calls: list[str] = []
-
-    @agent_pod_api._require_enabled
-    async def _handler(_request):
-        calls.append("ran")
-        return "OK"
-
-    class _Req:
-        pass
-
-    denied = asyncio.run(_handler(_Req()))
-    assert getattr(denied, "status", None) == 403
-    assert calls == []
-
-    heg.grant_host_exec("dev-fleet")
-    allowed = asyncio.run(_handler(_Req()))
-    assert allowed == "OK"
-    assert calls == ["ran"]

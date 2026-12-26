@@ -25,6 +25,8 @@ import {
 vi.mock('../../api/client', () => ({
   api: {
     members: vi.fn(),
+    // The owner check behind Import from file (`useViewerIsNotOwner`): the owner.
+    viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
     // The roster's team grouping reads the team list; "no teams" keeps the
     // list flat, which is the shape every case here was written against.
     teams: { list: vi.fn(() => Promise.resolve({ teams: [] })), create: vi.fn(), update: vi.fn(), remove: vi.fn() },
@@ -208,8 +210,10 @@ vi.mock('../../components/WebPreviewPanel', () => ({
   ),
 }))
 vi.mock('../../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../../components/CliPanel', () => ({
+vi.mock('../../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -1013,6 +1017,8 @@ describe('New mate dialog', () => {
     const membersMock = api.members as ReturnType<typeof vi.fn>
     await renderPage([row()])
     expect(await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)).toHaveTextContent('member-oncall')
+    // The count line's Pause bots… menu is there for the owner while the count is known.
+    expect(await screen.findByTestId('bots-pause-menu')).toBeInTheDocument()
     await openDialog()
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     // The create lands; the re-read that follows rejects. react-query keeps
@@ -1025,6 +1031,9 @@ describe('New mate dialog', () => {
     // The retry names the one step it repeats — never a second "Create".
     expect(screen.getByTestId('member-post-create-retry')).toHaveTextContent('Refresh the list')
     expect(screen.queryByTestId('member-gone-notice')).toBeNull()
+    // The count line reads a dash, and with it goes the menu: the listed Bots are unknown.
+    expect(screen.getByTestId('member-count')).toHaveTextContent('\u2014')
+    expect(screen.queryByTestId('bots-pause-menu')).toBeNull()
     expect(screen.queryByTestId('member-gone-roster-notice')).toBeNull()
     // oncall's arrival open is the only thread POST; radar's never happened.
     expect(api.memberThread).not.toHaveBeenCalledWith('radar')
@@ -1039,6 +1048,7 @@ describe('New mate dialog', () => {
     await waitFor(() => expect(api.memberThread).toHaveBeenCalledWith('radar'))
     await waitFor(() => expect(api.memberGreet).toHaveBeenCalledWith('radar'), PANE_READY)
     expect(screen.queryByTestId('member-post-create-error')).toBeNull()
+    expect(screen.getByTestId('bots-pause-menu')).toBeInTheDocument()
   })
 
   it('the roster retry is a list re-read, not a greeting resend: its label reads the list, and a click sends no create and no message', async () => {

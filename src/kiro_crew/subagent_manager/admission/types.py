@@ -5,6 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Mapping
 
+# The tombstone writer owns the parent-end cause, because a restart tombstone written
+# over a parent-end one keeps it; the admission readers import it from here.
+from kiro_crew.subagent_persistence import PARENT_END_TOMBSTONE_CAUSE  # noqa: F401
+
 if TYPE_CHECKING:
     from kiro_crew import taskq as _taskq
     from kiro_crew.subagent import SubagentInfo
@@ -82,6 +86,9 @@ class MemoryWait:
     nested: bool
     durable: bool
     remote: bool = False
+    #: The gate's sentence for its latest deferral of this start. A start with
+    #: no durable row keeps it nowhere else, so its queued reads answer with it.
+    detail: str = ""
 
 
 def outcome_task_state(outcome: str) -> str | None:
@@ -108,7 +115,7 @@ def tombstone_terminal_state(cause: str, outcome: str = "") -> str | None:
     live settle decided it (:func:`outcome_task_state`); the coarser ``cause``
     answers for a tombstone that recorded none. ``gateway_restart`` proves
     nothing by itself, and is the one cause missing here
-    (``test_every_tombstone_cause_has_a_terminal_state`` pins that).
+    (``test_a_gateway_restart_tombstone_proves_no_terminal_state`` pins that).
     """
     from kiro_crew import taskq
     from kiro_crew.subagent import _NEUTRAL_REAP_REASONS
@@ -136,6 +143,7 @@ def tombstone_terminal_state(cause: str, outcome: str = "") -> str | None:
         QUEUED_STOP_TOMBSTONE_CAUSE: taskq.CANCELLED,
         "timeout": taskq.FAILED,
         "turn_limit": taskq.FAILED,
+        "credit_limit": taskq.FAILED,
         "child_escalation_limit": taskq.FAILED,
         "reaped": taskq.FAILED,
         "startup_timeout": taskq.FAILED,
@@ -270,7 +278,9 @@ class QueuedRun:
     It is per parent, last writer wins, like the ``subagent_queued`` event it
     comes from (``_emit_queue_depth``). ``reason_detail`` is the gate's own
     sentence from the row's latest ``deferred`` event, present only while that
-    deferral is in force and newer than the row's last claim or transition.
+    deferral is in force and newer than the row's last claim or transition; for
+    an entry with no durable row, the sentence its memory wait record keeps,
+    while the entry is still parked.
 
     ``resuming`` is set for a run that already STARTED and waits to go on: a
     ``recovering`` row after a gateway restart (``RESUMING_AFTER_RESTART``) or a

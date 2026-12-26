@@ -8,6 +8,7 @@ import { renderWithProviders } from './helpers'
 import ProjectPicker from '../components/ProjectPicker'
 import { api, ApiError } from '../api/client'
 import { i18nT } from '../i18n/t'
+import { pressMouse } from './mousePress'
 
 const rect = (top: number, left: number, width = 80, height = 24): DOMRect => ({
   top, left, width, height, bottom: top + height, right: left + width, x: left, y: top, toJSON: () => ({}),
@@ -66,7 +67,7 @@ describe('ProjectPicker: New folder', () => {
     await waitFor(() => expect(screen.queryByTestId('pp-new-folder-name')).toBeNull())
     expect(screen.getByText(i18nT('components.projectPicker.no_subdirectories'))).toBeTruthy()
 
-    fireEvent.mouseDown(screen.getByRole('button', { name: 'Select' }))
+    pressMouse(screen.getByRole('button', { name: 'Select' }))
     expect(onSelect).toHaveBeenCalledWith('/home/u/new-app')
   })
 
@@ -105,6 +106,38 @@ describe('ProjectPicker: New folder', () => {
     fireEvent.keyDown(field, { key: 'Enter' })
     const notice = await screen.findByTestId('pp-new-folder-error')
     expect(notice.textContent).toContain(i18nT(`components.projectPicker.${key}`, { name: 'x', path: '/home/u' }))
+  })
+
+  it('keeps Create disabled for an empty or spaces-only name', async () => {
+    const create = vi.spyOn(api, 'createBrowseDir')
+    mount()
+    const field = await openField()
+    const button = screen.getByTestId('pp-new-folder-create')
+    expect(button.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.change(field, { target: { value: '   ' } })
+    expect(button.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.keyDown(field, { key: 'Enter' })
+    fireEvent.click(button)
+    expect(create).not.toHaveBeenCalled()
+    fireEvent.change(field, { target: { value: ' a ' } })
+    expect(button.getAttribute('aria-disabled')).toBeNull()
+  })
+
+  it('opens the path the server answers, not the name typed', async () => {
+    // Windows drops a trailing dot: "app." makes "app", and the server answers that path.
+    const create = vi.spyOn(api, 'createBrowseDir').mockResolvedValue({ path: '/home/u/app' })
+    const { onSelect } = mount()
+    const field = await openField()
+    fireEvent.change(field, { target: { value: 'app.' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+
+    await waitFor(() => expect(create).toHaveBeenCalledWith('/home/u', 'app.'))
+    await waitFor(() => expect(api.browseDirs).toHaveBeenCalledWith('/home/u/app'))
+    expect(api.browseDirs).not.toHaveBeenCalledWith('/home/u/app.')
+    const path = screen.getByPlaceholderText('/path/to/project') as HTMLInputElement
+    await waitFor(() => expect(path.value).toBe('/home/u/app/'))
+    pressMouse(screen.getByRole('button', { name: 'Select' }))
+    expect(onSelect).toHaveBeenCalledWith('/home/u/app')
   })
 
   it('closes only the field on Escape and hands focus back to the path field', async () => {

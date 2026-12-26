@@ -424,13 +424,13 @@ def list_microvms(
     next_token = ""
     while True:
         # 50, which is this parameter's own documented maximum -- botocore's model
-        # says ``{'min': 1, 'max': 50}``. 100 is refused outright:
+        # says ``{'min': 1, 'max': 50}``. A larger value is refused outright:
         #   ValidationException: Value '100' at 'maxResults' failed to satisfy
         #   constraint: Member must have value less than or equal to 50
-        # so the call never returned a page. This list is an ORPHAN sweep's only
-        # input, and a sweep that cannot list is one that reports every leaking VM
-        # as absent -- which is why it was failing closed on an unreadable list
-        # rather than reporting zero orphans. Measured against the real service.
+        # and the call returns no page. This list is an ORPHAN sweep's only input,
+        # and a sweep that cannot list would report every leaking VM as absent, so
+        # an unreadable list fails closed rather than reporting zero orphans.
+        # Measured against the real service.
         args = ["--max-results", str(MAX_LIST_RESULTS)]
         if next_token:
             args += ["--next-token", next_token]
@@ -465,7 +465,8 @@ def terminate_microvm(
 
     The platform delivers no ``SIGTERM`` at teardown and the call returns before
     the guest's own terminate hook fires, so nothing inside the VM can be relied
-    on to run after this. That is why the pack sequence terminates LAST.
+    on to run after this. That is why the teardown releases the crew's activation,
+    node and secret from the host rather than leaving them to the guest.
     """
     checked_json(
         _argv("terminate-microvm", ["--microvm-identifier", microvm_id], endpoint_url=endpoint_url),
@@ -575,40 +576,22 @@ def describe_activation_registrations(
     endpoint_url: str = "",
     timeout: int = 60,
 ) -> Optional[dict[str, Any]]:
-    """One SSM hybrid activation, or ``None`` when it is gone.
+    """One SSM hybrid activation, or ``None`` when it is gone (``ssm_hybrid``).
 
-    Lives here rather than in a second SSM module because the only reason this
-    lane touches activations is to launch and reap MicroVMs. ``RegistrationsCount``
-    is what tells a leaked activation from a used one, which is the question an
-    account-wide orphan sweep asks; this lane does not run one yet.
+    ``RegistrationsCount`` is what tells a leaked activation from a used one, which is the
+    question an account-wide orphan sweep asks; this lane does not run one yet.
     """
-    data = checked_json(
-        [
-            "ssm",
-            "describe-activations",
-            # ``FilterKey`` / ``FilterValues``, which are this filter's own member
-            # names. ``key`` / ``value`` is refused client-side:
-            #   Unknown parameter in Filters[0]: "key", must be one of:
-            #   FilterKey, FilterValues
-            # Note these differ from DescribeInstanceInformation's filter, whose
-            # members really are ``Key`` and ``Values`` -- two SSM calls in this
-            # one lane, two different spellings, and the lane had them swapped.
-            # Measured against real SSM.
-            "--filters",
-            f"FilterKey=ActivationIds,FilterValues={activation_id}",
-            *(["--endpoint-url", endpoint_url] if endpoint_url else []),
-        ],
-        profile,
-        region,
-        action="ssm:DescribeActivations",
+    from kiro_crew.cloud import ssm_hybrid
+
+    return ssm_hybrid.describe_activation(
+        activation_id,
+        profile=profile,
+        region=region,
+        endpoint_url=endpoint_url,
         timeout=timeout,
+        # This module's binding, read now, so a test that patches it reaches the call.
+        call=checked_json,
     )
-    if not isinstance(data, dict):
-        return None
-    entries = data.get("ActivationList") or []
-    if not entries or not isinstance(entries[0], dict):
-        return None
-    return entries[0]
 
 
 # ── Image build ──────────────────────────────────────────────────────────────
@@ -710,7 +693,7 @@ def create_microvm_image(
     """Ask Lambda to build an image from the recipe zip at *code_artifact_uri*.
 
     Returns as soon as the service accepts the build, with the image in
-    ``CREATING``. Waiting for it is :func:`wait_image_active`'s job, because a
+    ``CREATING``. Waiting for it is :meth:`ImageResolver.wait_active`'s job, because a
     build takes minutes and a single blocking call for that dies to any timeout --
     the same reason ``RunMicrovm`` answers ``PENDING`` rather than provisioning
     inside the request.
@@ -911,25 +894,17 @@ def image_version_status(
 def staging_dir(prefix: str) -> Iterator[Path]:
     """A private directory for a file the AWS CLI must read by name.
 
-    Cut by the app that provides the ``transfer_staging`` seam, under the
-    ``aws-control-staging`` root, which every agent sandbox masks, so a same-UID
-    sandboxed agent cannot read a control secret or an activation code while the
-    call runs. A ``0600`` file in the shared temp directory does not stop that,
+    Cut under the gateway's own transfer staging root
+    (:mod:`kiro_crew.deploy.transfer_staging`), which every agent sandbox masks, so a
+    same-UID sandboxed agent cannot read a control secret or an activation code while
+    the call runs. A ``0600`` file in the shared temp directory does not stop that,
     because the agent runs as the same user. The CLI child is granted this one
-    directory through ``visible_dirs``. Removed on exit.
-
-    Refused, with :class:`RuntimeError`, when no app provides the seam: falling back
-    to the shared temp directory would hand the secret to that same agent.
+    directory through ``visible_dirs``. Removed on exit. A root that cannot be cut
+    raises; there is never a fallback to the shared temp directory.
     """
-    from kiro_crew.apps import seams
+    from kiro_crew.deploy.transfer_staging import pinned_staging
 
-    staging = seams.transfer_staging()
-    if staging is None:
-        raise RuntimeError(
-            "no sandbox-masked staging root is available, so no secret is written: "
-            "the app that provides the transfer_staging seam is not installed"
-        )
-    with staging.pinned_staging(prefix) as (path, _fd):
+    with pinned_staging(prefix) as (path, _fd):
         yield Path(path)
 
 

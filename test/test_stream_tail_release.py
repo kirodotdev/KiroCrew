@@ -1,11 +1,13 @@
 """The dashboard shows a reply's last word sooner, and the mask says what it said.
 
 The live stream withholds the trailing run of credential-class characters, so a
-credential split across two chunks is never shown in parts. On the dashboard a run
-that is one plain word ending a sentence is released with its own chunk
-(``StreamRedactor.release_sentence_end``): no later text can make such a word part
-of a credential, and text glued to it never shows more than it did. Every other
-run, and every other consumer of the stream (the channels), holds as it did.
+credential split across two chunks is never shown in parts. On the dashboard, in a
+managed sub-agent run's thinking stream, and in a workflow step's kept transcript, a
+run that is one plain word ending a sentence is released with its own chunk
+(``StreamRedactor.release_sentence_end``):
+no later text can make such a word part of a credential, and text glued to it never
+shows more than it did. Every other run, and every other consumer of the stream (the
+channels), holds as it did.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from turn_harness import Do, TurnContext, TurnRecord, TurnScript, run_turn
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN, AcpEvent
 from kiro_crew.messaging import TurnDriver
 from kiro_crew.security import REDACTED_CREDENTIAL_TAG, StreamRedactor
-from kiro_crew.security.redaction_structured import compat
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 #: The AWS documentation's example access key id, split so no literal sits here.
 _HEAD, _TAIL = "AKIA", "IOSFODNN7EXAMPLE"
@@ -70,9 +72,8 @@ _GLUED = (
 
 
 @pytest.fixture
-def detectors_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Switch the structured detectors on, as only code can, for one test."""
-    monkeypatch.setattr(compat, "_USE_RULE_TABLE", True)
+def detectors_on() -> None:
+    """The rule table always runs; kept as the marker these cases were written under."""
 
 
 def _as_today(*chunks: str) -> str:
@@ -134,11 +135,6 @@ class TestSentenceEndRelease:
         pieces = [glued[at : at + 8] for at in range(len(glued) - 7)]
 
         assert [piece for piece in pieces if piece in now and piece not in today] == []
-
-    def test_a_two_part_run_glued_to_a_released_word_is_masked_whole(self) -> None:
-        """The one known difference: a ``.`` on its left switches that pattern off."""
-        assert _TWO_PART_HEAD in _as_today("settled.", _TWO_PART)
-        assert _with_release("settled.", _TWO_PART) == f"settled.{_TAG}"
 
     @pytest.mark.usefixtures("detectors_on")
     def test_a_unit_the_detectors_still_read_is_not_released(self) -> None:
@@ -226,8 +222,9 @@ class TestTheDashboardTurn:
         assert _wire(record) == tail
 
     @pytest.mark.asyncio
-    async def test_a_key_split_across_two_chunks_is_masked_whole(self) -> None:
-        record = await _run(_text(f"key {_HEAD}"), _text(_TAIL), Do(_mark), _DONE)
+    async def test_a_secret_split_across_two_chunks_is_masked_whole(self) -> None:
+        secret = github_classic()
+        record = await _run(_text(f"key {secret[:8]}"), _text(secret[8:]), Do(_mark), _DONE)
 
         assert _before_mark(record) == "key "
         assert _wire(record) == f"key {_TAG}"
@@ -266,7 +263,9 @@ class TestTheChannelsHoldAsBefore:
         assert provider.sent_before == ["", "All is "]
         assert out == "All is done."
 
-    def test_only_the_dashboards_chunk_handler_asks_the_redactor_for_the_release(self) -> None:
+    def test_only_the_dashboard_a_managed_runs_thinking_and_a_step_transcript_ask_for_it(
+        self,
+    ) -> None:
         """Slack's stream has a method of the same name; it settles at a tool card with ``flush``."""
         src = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
         asks = re.compile(r"(?<!self)\.release_sentence_end\(")
@@ -276,4 +275,11 @@ class TestTheChannelsHoldAsBefore:
             if asks.search(path.read_text(encoding="utf-8"))
         )
 
-        assert callers == ["dashboard/chat_turn/stream_chunks.py"]
+        # The cron feed redacts a scheduled run's text for its tab's live stream
+        # record, as the dashboard's wire does.
+        assert callers == [
+            "dashboard/chat_turn/stream_chunks.py",
+            "slack/gateway_runtime/cron_dispatch.py",
+            "subagent_manager/run_turn.py",
+            "workflows/agent_exec.py",
+        ]

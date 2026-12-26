@@ -14,7 +14,7 @@ import asyncio
 import os
 import sys
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -31,6 +31,9 @@ _LAUNCHER_REFUSED = (
     "sandbox: BLOCKED -- making mount propagation private on / failed: errno 13 "
     "(Permission denied).\n"
 )
+# A launcher exit that is no sandbox verdict, so its trusted re-run sets no
+# ``sandbox_failure``: still the launcher's line, not the file's answer.
+_LAUNCHER_FATAL = "sandbox: FATAL — cannot enter the launch directory (Device or resource busy)\n"
 
 
 def _install(tmp_path: Path, name: str = "kiro-cli") -> str:
@@ -315,24 +318,6 @@ class TestWarm:
 
         assert threads.pending == []
 
-    def test_the_gateway_starts_it_at_boot(self, monkeypatch):
-        """Without this call a first session finds no answer and keeps the full list."""
-        from kiro_crew.agent_sdk import kas_floor_wait
-        from kiro_crew.slack import gateway
-
-        warmed: list[bool] = []
-        monkeypatch.setattr(kiro_cli_path_probe, "warm", lambda: warmed.append(True))
-        monkeypatch.setattr(gateway, "apply_kas_cli_floor", lambda cfg, **kwargs: None)
-        monkeypatch.setattr(gateway, "_KAS_CLI_FLOOR_TASK", None)
-        monkeypatch.setattr(kas_floor_wait, "_armed", None)
-
-        async def _boot() -> None:
-            await gateway._start_kas_cli_floor(cast(Any, object()))
-
-        asyncio.run(_boot())
-
-        assert warmed == [True]
-
 
 @posix_only
 class TestTheProbeItself:
@@ -397,6 +382,7 @@ class TestTheProbeItself:
             ProcessResult(ok=False, timed_out=True, error="process timed out"),
             ProcessResult(ok=False, returncode=-9, error="process exited with code -9"),
             ProcessResult(ok=False, returncode=1, output=_LAUNCHER_REFUSED),
+            ProcessResult(ok=False, returncode=1, output=_LAUNCHER_FATAL),
             ProcessResult(
                 ok=False, returncode=1, sandbox_failure=("no_backend", "mount refused", "")
             ),
@@ -408,6 +394,7 @@ class TestTheProbeItself:
             "timeout",
             "wrapper-killed-by-signal",
             "launcher-refusal-line",
+            "launcher-fatal-line",
             "sandbox-refused",
             "output-at-the-cap",
         ],

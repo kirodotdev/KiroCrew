@@ -48,6 +48,7 @@ from typing import Any, Iterator
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.loader import config_dir
+from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.user_json import loads_user_json
 from kiro_crew.validation import sanitize_string
 from kiro_crew.webhook_sources import SOURCE_AGENT, source_refusal
@@ -58,8 +59,20 @@ logger = logging.getLogger(__name__)
 
 TOKEN_PREFIX = "kc_whk_"
 TOKEN_ENTROPY_CHARS = 32
+#: Tokens that run a one-shot agent session (``POST /api/hooks/agent``).
 MAX_TOKENS = 20
+#: Tokens bound to one chat, Bot or new session (``POST /api/hooks/send``), counted
+#: apart: an agent opens one per long job, which must not use up the first kind.
+MAX_CONNECTIONS = 100
 LABEL_MAX_LEN = 64
+
+#: The longest a rotated token's old value may keep working beside the new one.
+ROTATE_OVERLAP_MAX_SECONDS = 3600
+
+#: Stored as the agent of a token with a target, never served. A build from before targets
+#: reads no target, and a token with no agent there may start any agent; no agent can have
+#: this name, so that build refuses the token.
+CONNECTION_AGENT = "connection:target"
 
 LEGACY_TOKEN_ID = "legacy"
 LEGACY_TOKEN_LABEL = "Legacy token (config)"
@@ -139,9 +152,16 @@ OUTCOME_DISABLED = "disabled"
 #: The turn finished, but without an MCP server the agent spec declares (it
 #: failed, waits for authorization, or never reported). The detail names it.
 OUTCOME_DEGRADED = "degraded"
+#: A message reached the chat or Bot its token is bound to: it started a turn or waits
+#: behind the running one. How that turn ends is in the chat, not here.
+OUTCOME_DELIVERED = "delivered"
+#: The place a token is bound to could not take the message. The detail says why.
+OUTCOME_UNDELIVERED = "undelivered"
 
 VALID_OUTCOMES = frozenset(
     {
+        OUTCOME_DELIVERED,
+        OUTCOME_UNDELIVERED,
         OUTCOME_COMPLETED,
         OUTCOME_DEGRADED,
         OUTCOME_TIMEOUT,
@@ -172,7 +192,8 @@ TURN_OUTCOMES = frozenset({OUTCOME_COMPLETED, OUTCOME_DEGRADED, OUTCOME_TIMEOUT,
 # falls to zero while the integration is still broken, which an alert reads as
 # recovered.
 
-#: An inbound request refused by the per-source auth-failure throttle. Its own
+#: An inbound request refused by the per-source auth-failure throttle, or a
+#: connection's message over its send budget. Its own
 #: member rather than ``unauthorized``: the caller never presented a credential
 #: this build judged, so counting it as an auth failure would double-count the
 #: flood that tripped the throttle.
@@ -206,10 +227,16 @@ METRIC_REFUSAL_OUTCOMES = frozenset(
 METRIC_OUTCOME_OTHER = "other"
 
 #: Every value ``outcome`` can carry on ``kirocrew.webhook.requests``: the
-#: recorded-run outcomes, the refusal outcomes, and the remainder. Pinned by a
-#: test, so widening either half without restating it in the metrics doc fails.
-METRIC_OUTCOMES = frozenset(
-    VALID_OUTCOMES | METRIC_REFUSAL_OUTCOMES | {METRIC_OUTCOME_OTHER}
+#: recorded-run outcomes, the refusal outcomes, and the remainder. A test pins the
+#: union and the refusal half; the recorded-run half is ``VALID_OUTCOMES``, and no test
+#: checks it against the metrics doc.
+METRIC_OUTCOMES = frozenset(VALID_OUTCOMES | METRIC_REFUSAL_OUTCOMES | {METRIC_OUTCOME_OTHER})
+
+
+#: The recorded-run outcomes in which the agent ran: these count ``webhook`` in
+#: ``kirocrew.feature.used``.
+FEATURE_DAY_OUTCOMES = frozenset(
+    {OUTCOME_COMPLETED, OUTCOME_DEGRADED, OUTCOME_TIMEOUT, OUTCOME_ERROR, OUTCOME_DELIVERED}
 )
 
 
@@ -234,11 +261,18 @@ def count_request(outcome: str) -> None:
 
     An in-memory add behind the ``telemetry.enabled`` consent gate: no disk
     write, no network call and no log line, which is what makes it safe on a
-    refusal path whose whole purpose is to stop doing work.
+    refusal path whose whole purpose is to stop doing work. A run that reached
+    the agent (:data:`FEATURE_DAY_OUTCOMES`) also counts ``webhook`` in
+    ``kirocrew.feature.used``, at most one queued write a day; a refusal never does.
     """
     from kiro_crew.metrics.events import WEBHOOK_REQUESTS, emit_counter
 
-    emit_counter(WEBHOOK_REQUESTS, {"outcome": metric_outcome(outcome)})
+    label = metric_outcome(outcome)
+    emit_counter(WEBHOOK_REQUESTS, {"outcome": label})
+    if label in FEATURE_DAY_OUTCOMES:
+        from kiro_crew.feature_days import record_feature
+
+        record_feature("webhook")
 
 
 # ── Context registrations (hooks.json) ──
@@ -330,6 +364,13 @@ class WebhookStoreUnreadable(WebhookError):
     """
 
 
+class WebhookTokenExpired(WebhookError):
+    """Raised for a change that would bring a token past its end back into use."""
+
+    def __init__(self) -> None:
+        super().__init__("this connection has expired: remove it and make a new one")
+
+
 # ── Shared on-disk primitives ──
 
 
@@ -394,8 +435,7 @@ def _read_json(path: Path, default: Any) -> Any:
     except (ValueError, OSError) as exc:
         logger.warning("webhook store unreadable (%s): %s", path, exc)
         raise WebhookStoreUnreadable(
-            f"webhook store at {path.name} is unreadable; "
-            "refusing to overwrite it"
+            f"webhook store at {path.name} is unreadable; " "refusing to overwrite it"
         ) from exc
 
 
@@ -409,12 +449,106 @@ def sanitize_label(label: str) -> str:
     return cleaned
 
 
+def _masked(text: str) -> str:
+    """*text* with any credential, or link that carries one out, masked."""
+    return redact_credentials(redact_exfiltration_urls(str(text or ""))[0])[0]
+
+
 def hash_token(raw: str) -> str:
     """Return the sha256 hex digest persisted for *raw*."""
     return hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def _mint_secrets(require_signature: bool) -> tuple[str, str]:
+    """A new bearer token and, when asked for, its signing secret (else ``""``)."""
+    raw = TOKEN_PREFIX + secrets.token_urlsafe(32)[:TOKEN_ENTROPY_CHARS]
+    if not require_signature:
+        return raw, ""
+    signing = SIGNING_SECRET_PREFIX + secrets.token_urlsafe(32)[:SIGNING_SECRET_ENTROPY_CHARS]
+    return raw, signing
+
+
 # ── Token store ──
+
+
+def token_rows(raw: Any, name: str) -> list[dict[str, Any]]:
+    """The token rows of a decoded token store, or refuse if the shape is not the
+    one we wrote (:meth:`WebhookTokenStore._load` explains why refusing matters).
+
+    *raw* is what :func:`_read_json` returned for the file named *name*. Public so
+    a read-only view (``automations_inventory``) validates a store exactly as
+    intake does, from its own single read.
+    """
+    if isinstance(raw, dict) and "tokens" not in raw:
+        # No store yet, or a store that only carries the kill switch. Absent
+        # is not malformed: there is nothing to lose by treating it as empty.
+        return []
+    entries = raw.get("tokens") if isinstance(raw, dict) else raw
+    if not isinstance(entries, list):
+        raise WebhookStoreUnreadable(
+            f"webhook store at {name} holds a "
+            f"{type(entries).__name__} where a list of tokens belongs; "
+            "refusing to overwrite it"
+        )
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("token_hash"):
+            raise WebhookStoreUnreadable(
+                f"webhook store at {name} holds a token row "
+                "without a usable hash; refusing to overwrite it"
+            )
+    return list(entries)
+
+
+def stored_switch(raw: Any) -> bool:
+    """The kill switch a decoded token store holds; on when the key is absent.
+
+    The stored value only: :meth:`WebhookTokenStore.is_switch_on` also applies
+    the ``webhooks`` governance scope.
+    """
+    if not isinstance(raw, dict):
+        return True
+    return raw.get("enabled", True) is not False
+
+
+def _stamp_or_none(value: Any) -> float | None:
+    """A stored timestamp as a float, or None for an absent or malformed one."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def webhook_target(entry: dict[str, Any]) -> dict[str, str] | None:
+    """The one place a stored token delivers to, or None for a token bound to none."""
+    raw = entry.get("target")
+    if not isinstance(raw, dict):
+        return None
+    return {key: str(raw.get(key) or "") for key in ("kind", "id", "label")}
+
+
+def token_expired(entry: dict[str, Any], now: float) -> bool:
+    """Whether a token made for a limited time has passed it.
+
+    A present expiry this build cannot read counts as passed: the token was made
+    to end, so it is never read as one that does not.
+    """
+    if entry.get("expires_at") is None:
+        return False
+    expires_at = _stamp_or_none(entry["expires_at"])
+    return expires_at is None or now >= expires_at
+
+
+def _previous_is_live(entry: dict[str, Any], now: float) -> bool:
+    """Whether the value a rotation replaced still authenticates beside the new one."""
+    until = _stamp_or_none(entry.get("previous_until"))
+    return bool(entry.get("previous_hash")) and until is not None and now < until
+
+
+def signing_secrets(entry: dict[str, Any], now: float | None = None) -> list[str]:
+    """The secrets a request for *entry* may be signed with, the current one first."""
+    secrets_ = [str(entry.get("signing_secret") or "")]
+    if _previous_is_live(entry, time.time() if now is None else now):
+        secrets_.append(str(entry.get("previous_signing_secret") or ""))
+    return [value for value in secrets_ if value]
 
 
 class WebhookTokenStore:
@@ -443,25 +577,7 @@ class WebhookTokenStore:
         the bytes on disk for an operator to inspect, at the cost of erroring the
         surface until they do.
         """
-        raw = _read_json(self.path, {})
-        if isinstance(raw, dict) and "tokens" not in raw:
-            # No store yet, or a store that only carries the kill switch. Absent
-            # is not malformed: there is nothing to lose by treating it as empty.
-            return []
-        entries = raw.get("tokens") if isinstance(raw, dict) else raw
-        if not isinstance(entries, list):
-            raise WebhookStoreUnreadable(
-                f"webhook store at {self.path.name} holds a "
-                f"{type(entries).__name__} where a list of tokens belongs; "
-                "refusing to overwrite it"
-            )
-        for entry in entries:
-            if not isinstance(entry, dict) or not entry.get("token_hash"):
-                raise WebhookStoreUnreadable(
-                    f"webhook store at {self.path.name} holds a token row "
-                    "without a usable hash; refusing to overwrite it"
-                )
-        return list(entries)
+        return token_rows(_read_json(self.path, {}), self.path.name)
 
     def list_entries(self) -> list[dict[str, Any]]:
         """All stored entries, oldest first. Includes ``token_hash``."""
@@ -483,10 +599,7 @@ class WebhookTokenStore:
         # policy names it -- RFC LTS edition, Red "Webhooks by source").
         if source_refusal(SOURCE_AGENT):
             return False
-        raw = _read_json(self.path, {})
-        if not isinstance(raw, dict):
-            return True
-        return raw.get("enabled", True) is not False
+        return stored_switch(_read_json(self.path, {}))
 
     def set_switch(self, enabled: bool) -> bool:
         """Persist the kill switch. Returns the switch as it now reads.
@@ -508,9 +621,16 @@ class WebhookTokenStore:
             else:
                 data = {}
             data["enabled"] = bool(enabled)
+            if not enabled:
+                data["cut_at"] = time.time()
             data.setdefault("tokens", [])
             write_json_atomic(self.path, data)
         return bool(enabled) and not source_refusal(SOURCE_AGENT)
+
+    def switched_off_at(self) -> float:
+        """When the switch was last turned off; 0 when it never was."""
+        raw = _read_json(self.path, {})
+        return _stamp_or_none(raw.get("cut_at")) or 0.0 if isinstance(raw, dict) else 0.0
 
     @staticmethod
     def _public_entry(entry: dict[str, Any], *, legacy: bool = False) -> dict[str, Any]:
@@ -526,8 +646,19 @@ class WebhookTokenStore:
             "require_signature": bool(entry.get("require_signature")),
             # Rows minted before source routing remain readable and preserve
             # their legacy caller-selected routing behavior.
-            "agent": str(entry.get("agent") or ""),
+            "agent": "" if webhook_target(entry) else str(entry.get("agent") or ""),
             "enabled": entry.get("enabled", True) is not False,
+            # Set only on a token bound to one place (``webhook_connections``).
+            "target": webhook_target(entry),
+            "instruction": str(entry.get("instruction") or ""),
+            "created_by": str(entry.get("created_by") or ""),
+            "expires_at": _stamp_or_none(entry.get("expires_at")),
+            "rotated_at": _stamp_or_none(entry.get("rotated_at")),
+            "previous_until": (
+                _stamp_or_none(entry.get("previous_until"))
+                if _previous_is_live(entry, time.time())
+                else None
+            ),
         }
 
     def public_entries(self, legacy_token: str = "") -> list[dict[str, Any]]:
@@ -594,13 +725,23 @@ class WebhookTokenStore:
         hold the file lock.
         """
         raw = _read_json(self.path, {})
-        data: dict[str, Any] = {k: v for k, v in raw.items() if k != "tokens"} \
-            if isinstance(raw, dict) else {}
+        data: dict[str, Any] = (
+            {k: v for k, v in raw.items() if k != "tokens"} if isinstance(raw, dict) else {}
+        )
         data["tokens"] = entries
         write_json_atomic(self.path, data)
 
     def create(
-        self, label: str, require_signature: bool = True, agent: str = ""
+        self,
+        label: str,
+        require_signature: bool = True,
+        agent: str = "",
+        *,
+        target: dict[str, str] | None = None,
+        instruction: str = "",
+        created_by: str = "",
+        expires_at: float | None = None,
+        max_for_creator: int | None = None,
     ) -> tuple[str, str, dict[str, Any]]:
         """Mint a token. Returns ``(raw_secret, signing_secret, public_entry)``.
 
@@ -609,35 +750,53 @@ class WebhookTokenStore:
         returned here so the create response can reveal it once; every read path
         strips it. ``signing_secret`` is ``""`` when *require_signature* is
         false — a caller that cannot compute an HMAC gets a bearer-only token.
+
+        *target* binds the token to one place, and is stored as given: the caller
+        has checked it (``webhook_connections.parse_target``). *max_for_creator*
+        caps the live tokens *created_by* may hold. The words of an agent or an app
+        (*created_by*) are kept with any credential in them masked: Settings and the
+        Crew API show them.
         """
+        if created_by:
+            label, instruction = _masked(label), _masked(instruction)
         clean_label = sanitize_label(label)
         if not isinstance(agent, str):
             raise WebhookError("agent must be a string")
         clean_agent = agent.strip()
-        raw = TOKEN_PREFIX + secrets.token_urlsafe(32)[:TOKEN_ENTROPY_CHARS]
-        signing_secret = (
-            SIGNING_SECRET_PREFIX + secrets.token_urlsafe(32)[:SIGNING_SECRET_ENTROPY_CHARS]
-            if require_signature
-            else ""
-        )
+        raw, signing_secret = _mint_secrets(require_signature)
+        now = time.time()
         entry = {
             "id": "wht_" + secrets.token_hex(3),
             "label": clean_label,
             "token_hash": hash_token(raw),
             "display_prefix": raw[: len(TOKEN_PREFIX) + 4],
             "last4": raw[-4:],
-            "created_at": time.time(),
+            "created_at": now,
             "last_used_at": None,
             "require_signature": bool(require_signature),
             "signing_secret": signing_secret,
             "agent": clean_agent,
             "enabled": True,
         }
+        if target is not None:
+            entry["target"] = dict(target)
+            entry["agent"] = CONNECTION_AGENT
+        if instruction:
+            entry["instruction"] = instruction
+        if created_by:
+            entry["created_by"] = created_by
+        if expires_at is not None:
+            entry["expires_at"] = float(expires_at)
         path = self.path
         with locked(path):
-            entries = self._load()
-            if len(entries) >= MAX_TOKENS:
-                raise WebhookError(f"token limit reached ({MAX_TOKENS})")
+            entries = [e for e in self._load() if not token_expired(e, now)]
+            bound = target is not None
+            limit = MAX_CONNECTIONS if bound else MAX_TOKENS
+            if sum((webhook_target(e) is not None) == bound for e in entries) >= limit:
+                raise WebhookError(f"token limit reached ({limit})")
+            if max_for_creator is not None and created_by:
+                if sum(e.get("created_by") == created_by for e in entries) >= max_for_creator:
+                    raise WebhookError(f"token limit reached ({max_for_creator})")
             existing_ids = {e.get("id") for e in entries}
             while entry["id"] in existing_ids:
                 entry["id"] = "wht_" + secrets.token_hex(3)
@@ -653,11 +812,14 @@ class WebhookTokenStore:
         agent: str | None = None,
         enabled: bool | None = None,
         label: str | None = None,
+        instruction: str | None = None,
     ) -> dict[str, Any] | None:
         """Update operator-owned source fields and return its public shape.
 
-        Credentials and signing policy are intentionally absent: rotating either
-        requires minting a new source so secrets retain one-time reveal semantics.
+        Credentials and signing policy are intentionally absent: a new secret comes
+        only from :meth:`rotate`, which reveals it once. Turning an expired token on
+        raises :class:`WebhookTokenExpired`. A token with a target takes no *agent*: the
+        reserved name it holds is what makes a version without targets refuse it.
         """
         if agent is not None and not isinstance(agent, str):
             raise WebhookError("agent must be a string")
@@ -673,18 +835,65 @@ class WebhookTokenStore:
             for entry in entries:
                 if entry.get("id") != token_id:
                     continue
+                if enabled and token_expired(entry, time.time()):
+                    raise WebhookTokenExpired
+                if clean_agent is not None and webhook_target(entry):
+                    raise WebhookError("a token with a target has no agent to change")
                 if clean_label is not None:
                     entry["label"] = clean_label
                 if clean_agent is not None:
                     entry["agent"] = clean_agent
                 if enabled is not None:
                     entry["enabled"] = enabled
+                if enabled is False:
+                    entry["cut_at"] = time.time()
+                if instruction is not None:
+                    entry["instruction"] = instruction
                 updated = entry
                 break
             if updated is None:
                 return None
             self._write_tokens(entries)
         return self._public_entry(updated)
+
+    def rotate(
+        self, token_id: str, *, overlap_seconds: float = 0
+    ) -> tuple[str, str, dict[str, Any]] | None:
+        """Replace *token_id*'s secrets. ``(raw, signing_secret, public)``, None when unknown.
+
+        The id, label, place and history stay. The old values stop at once, or keep
+        working for *overlap_seconds* so a caller can be moved over without a gap. A
+        second rotation ends the first one's overlap: only one old value ever lives.
+        An expired token raises :class:`WebhookTokenExpired`: a new secret would not
+        make it work.
+        """
+        overlap = min(max(0.0, float(overlap_seconds)), float(ROTATE_OVERLAP_MAX_SECONDS))
+        path = self.path
+        with locked(path):
+            entries = self._load()
+            now = time.time()
+            entry = next((e for e in entries if e.get("id") == token_id), None)
+            if entry is None:
+                return None
+            if token_expired(entry, now):
+                raise WebhookTokenExpired
+            raw, signing_secret = _mint_secrets(bool(entry.get("require_signature")))
+            for key in ("previous_hash", "previous_signing_secret", "previous_until"):
+                entry.pop(key, None)
+            if overlap:
+                entry["previous_hash"] = entry["token_hash"]
+                entry["previous_signing_secret"] = entry.get("signing_secret") or ""
+                entry["previous_until"] = now + overlap
+            entry["token_hash"] = hash_token(raw)
+            entry["signing_secret"] = signing_secret
+            entry["display_prefix"] = raw[: len(TOKEN_PREFIX) + 4]
+            entry["last4"] = raw[-4:]
+            entry["rotated_at"] = now
+            if not overlap:
+                # What was admitted before this must not run (``dashboard.webhook_queue``).
+                entry["cut_at"] = now
+            self._write_tokens(entries)
+        return raw, signing_secret, self._public_entry(entry)
 
     def delete(self, token_id: str) -> bool:
         """Remove the entry with *token_id*. False when unknown."""
@@ -696,6 +905,17 @@ class WebhookTokenStore:
                 return False
             self._write_tokens(kept)
         return True
+
+    def delete_by_creator(self, created_by: str) -> int:
+        """Remove every entry *created_by* made; how many. ``""`` names no creator."""
+        if not created_by or all(e.get("created_by") != created_by for e in self._load()):
+            return 0  # nothing to write, so a store that does not exist is not created
+        with locked(self.path):
+            entries = self._load()
+            kept = [e for e in entries if e.get("created_by") != created_by]
+            if len(kept) != len(entries):
+                self._write_tokens(kept)
+        return len(entries) - len(kept)
 
     def stamp_used(self, token_id: str, when: float | None = None) -> None:
         """Record that *token_id* just authenticated a request."""
@@ -731,17 +951,23 @@ class WebhookTokenStore:
         if not candidate:
             return None
         digest = hash_token(candidate).encode("ascii")
+        now = time.time()
         for entry in self._load():
-            stored_digest = str(entry.get("token_hash", "")).encode("utf-8", "surrogatepass")
-            if hmac.compare_digest(stored_digest, digest):
+            if token_expired(entry, now):
+                continue
+            stored = [entry.get("token_hash", "")]
+            if _previous_is_live(entry, now):
+                stored.append(entry["previous_hash"])
+            if any(
+                hmac.compare_digest(str(value).encode("utf-8", "surrogatepass"), digest)
+                for value in stored
+            ):
                 token_id = str(entry.get("id", ""))
                 if stamp_used:
                     try:
                         self.stamp_used(token_id)
                     except OSError:
-                        logger.warning(
-                            "webhook token last_used_at stamp failed", exc_info=True
-                        )
+                        logger.warning("webhook token last_used_at stamp failed", exc_info=True)
                 return token_id
         if legacy_token and hmac.compare_digest(
             candidate.encode("utf-8", "surrogatepass"),
@@ -867,7 +1093,7 @@ def verify_signature(
     candidate = str(signature).strip()
     if not candidate.startswith(SIGNATURE_SCHEME):
         return SIG_ERR_MALFORMED
-    provided = candidate[len(SIGNATURE_SCHEME):].lower()
+    provided = candidate[len(SIGNATURE_SCHEME) :].lower()
     if not provided or any(c not in "0123456789abcdef" for c in provided):
         return SIG_ERR_MALFORMED
     expected = _expected_digest(secret, sent_raw, body)
@@ -955,8 +1181,13 @@ class WebhookRunStore:
         delivered: bool = False,
         detail: str = "",
         missing_servers: tuple[str, ...] = (),
+        counted: bool = False,
     ) -> dict[str, Any]:
-        """Append a run record, evicting the oldest beyond :data:`MAX_RUNS`."""
+        """Append a run record, evicting the oldest beyond :data:`MAX_RUNS`.
+
+        *counted* says the caller already counted this request, under a refusal member
+        finer than *outcome*, so the row adds nothing to the series.
+        """
         if outcome not in VALID_OUTCOMES:
             raise WebhookError(f"unknown outcome: {outcome}")
         record = {
@@ -996,7 +1227,8 @@ class WebhookRunStore:
         # Outside the try, and deliberately not conditional on the write landing:
         # the series counts the DECISION, not the history row, and the decision
         # was made whether or not the ring could persist it.
-        count_request(outcome)
+        if not counted:
+            count_request(outcome)
         return record
 
 
@@ -1023,9 +1255,9 @@ def run_store() -> WebhookRunStore:
 # security boundary — the boundary is the 190-bit token compared with
 # hmac.compare_digest. Persisting it would add a disk write to every rejected
 # request, which is the opposite of what a flood needs.
-_AUTH_FAIL_LIMIT = 10          # failures per source within the window
-_AUTH_FAIL_WINDOW = 60.0       # seconds
-_AUTH_FAIL_BLOCK = 300.0       # how long a tripped source stays blocked
+_AUTH_FAIL_LIMIT = 10  # failures per source within the window
+_AUTH_FAIL_WINDOW = 60.0  # seconds
+_AUTH_FAIL_BLOCK = 300.0  # how long a tripped source stays blocked
 _AUTH_FAIL_MAX_SOURCES = 1024  # bound the dict so a spoofed-IP flood cannot grow it
 
 # source -> (failure count, window start, blocked-until)
@@ -1049,7 +1281,8 @@ def record_auth_failure(source: str, now: float | None = None) -> bool:
         # Drop entries whose window and block have both lapsed. If everything is
         # live, drop the oldest window so the dict stays bounded either way.
         stale = [
-            k for k, (_c, started, blocked) in _auth_failures.items()
+            k
+            for k, (_c, started, blocked) in _auth_failures.items()
             if blocked <= now and started + _AUTH_FAIL_WINDOW <= now
         ]
         for k in stale:

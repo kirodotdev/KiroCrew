@@ -70,6 +70,18 @@ def segments_of(message: str) -> tuple[PromptSegment, ...]:
     return (PromptSegment(SOURCE_USER, message),) if message else ()
 
 
+def sole_user_segment(message: str) -> str | None:
+    """The one user segment of a prompt its producer marked as partly context, else None.
+
+    An API request's flattened prompt has one: its last user message. A plain string,
+    and a segmented prompt with no user segment or with several, have none.
+    """
+    if not isinstance(message, SegmentedPrompt):
+        return None
+    own = [text for source, text in message.segments if source == SOURCE_USER]
+    return own[0] if len(own) == 1 else None
+
+
 def prepend_injected(prefix: str, message: str) -> str:
     """Prepend injected text without losing an assembled prompt's provenance."""
     if not prefix:
@@ -77,6 +89,28 @@ def prepend_injected(prefix: str, message: str) -> str:
     if isinstance(message, SegmentedPrompt):
         return SegmentedPrompt([(SOURCE_INJECTED, prefix), *message.segments])
     return prefix + message
+
+
+#: The frame of the text a turn's script hooks print, in front of the message.
+_HOOK_OPENER = "[Hook context]\n"
+_HOOK_CLOSER = "[End hook context]"
+
+
+def hook_context_block(text: str) -> str:
+    """*text*, printed by a turn's script hooks, in its frame.
+
+    The block holds one closing line, its own: a hook can print one too, or echo one from
+    the message it was given (:func:`behind_hook_context` reads the first).
+    """
+    return f"{_HOOK_OPENER}{text.replace(_HOOK_CLOSER, '[marker-removed]')}\n{_HOOK_CLOSER}\n\n"
+
+
+def behind_hook_context(message: str) -> str:
+    """*message* without the :func:`hook_context_block` it starts with, if it does."""
+    if not message.startswith(_HOOK_OPENER):
+        return message
+    _block, closed, rest = message.partition(f"\n{_HOOK_CLOSER}\n\n")
+    return rest if closed else message
 
 
 def around(message: str, start: int, end: int) -> SegmentedPrompt:

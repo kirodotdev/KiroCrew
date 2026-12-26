@@ -19,6 +19,7 @@ import pytest
 from consolidation_lease_helpers import lease_aware_log
 
 from kiro_crew.history import HistoryConsolidator, _is_plausible_memory_file
+from kiro_crew.history_schema import HUMAN_TURN_META_KEY
 
 _PREFS_HEADER = "# User Preferences"
 _PROJECTS_HEADER = "# Active Projects"
@@ -89,7 +90,7 @@ class TestIsPlausibleMemoryFile:
     def test_header_with_empty_body_accepted(self):
         # An empty body after the exact header is the legitimate COMPLETE file
         # when the last entry is deleted (final project goes inactive);
-        # rejecting it would pin the stale entry forever (GPT 5.6 finding).
+        # rejecting it would pin the stale entry forever.
         assert _is_plausible_memory_file("# User Preferences\n\n", _PREFS_HEADER)
         assert _is_plausible_memory_file("# Active Projects", _PROJECTS_HEADER)
 
@@ -107,8 +108,9 @@ class TestIsPlausibleMemoryFile:
 
 def _make_consolidator(memory: MagicMock) -> HistoryConsolidator:
     log = lease_aware_log()
+    # A person's turn: the fact origin gate keeps the preferences file update.
     log.snapshot_for_consolidation.return_value = (
-        [{"role": "user", "content": "hi"}],
+        [{"role": "user", "content": "hi", "meta": {HUMAN_TURN_META_KEY: True}}],
         1,
         0,
         0,

@@ -9,7 +9,9 @@ tracked background tasks. The dashboard never waits on a transport.
 Routing comes from each source channel's settings
 (``notifications.settings.ChannelSettings``): ``deliver_to`` names the transports,
 ``deliver_min_priority`` the floor a note's EFFECTIVE priority (after the user's
-overrides and mutes) must clear. A silenced note never routes, whatever the floor.
+overrides and mutes) must clear. A silenced note never routes, whatever the floor, and
+neither does a quiet keyed replacement, which raises no alert anywhere else either, or a
+note the notification inbox rule held (``notifications.inbox``).
 
 Transports plug in as :class:`BridgeSink` objects (``bridge_slack.py`` is the
 first); a routed transport with no registered sink is skipped. Each delivery is
@@ -30,6 +32,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from kiro_crew import redaction_seams
+from kiro_crew.notifications import inbox
 from kiro_crew.notifications.bridge_egress import audit_delivery, redact_note, vet_delivery
 from kiro_crew.notifications.rate_limit import AppRateLimiter
 
@@ -44,6 +48,12 @@ DELIVER_MIN_PRIORITIES: tuple[str, ...] = ("critical", "default", "all")
 
 #: The floor a route gets when ``deliver_to`` is set without one.
 DEFAULT_DELIVER_MIN_PRIORITY = "critical"
+
+#: Channels whose notes stay in the dashboard: no bridge route posts them to a chat
+#: app and no Web Push banner carries them to a closed device. A Crew API app's scope
+#: promises the owner the bell only, and either path would hand a third party's text
+#: to another service without the app's name beside it.
+BELL_ONLY_CHANNELS: frozenset[str] = frozenset({"system.crew_api"})
 
 #: The note priorities each floor lets through.
 _FLOOR_ADMITS: dict[str, frozenset[str]] = {
@@ -184,7 +194,16 @@ class BridgeDispatcher:
 
     def routes(self, note: Mapping[str, Any]) -> tuple[str, ...]:
         """The transports *note* routes to, after the local sink applied the user's settings."""
-        if note.get("silenced"):
+        # A quiet keyed replacement updates a note already shown: it plays no sound,
+        # shows no banner and skips Web Push, so it posts no new chat message either.
+        if note.get("silenced") or note.get("quiet"):
+            return ()
+        # A note the inbox rule held waits on nobody: it posts nothing, even on a
+        # route whose floor admits passive notes.
+        if inbox.is_held(note):
+            return ()
+        # A bell-only channel's notes stay in the dashboard whatever route is set.
+        if note.get("channel") in BELL_ONLY_CHANNELS:
             return ()
         rule = self.rule_for(note.get("channel"))
         if not rule.transports or not rule.admits(note.get("priority")):
@@ -279,6 +298,9 @@ class BridgeDispatcher:
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
 
+    # A delivery is a channel post: its redaction and its sink run in full whatever
+    # seam the note was pushed from (a dashboard chat turn included).
+    @redaction_seams.in_seam(redaction_seams.CHANNELS)
     async def _deliver_one(
         self, sink: BridgeSink, note: dict[str, Any], subjects: tuple[str, ...]
     ) -> None:
@@ -311,5 +333,9 @@ class BridgeDispatcher:
 
     async def drain(self) -> None:
         """Wait for every delivery started so far (shutdown and tests)."""
-        while self._tasks:
-            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+        # Only the tasks still running: a finished task leaves the set in a done
+        # callback that runs on a later loop pass, and gathering only finished tasks
+        # completes without yielding (Python 3.12+), so waiting for the set to empty
+        # would spin and never give the loop that pass.
+        while pending := [task for task in self._tasks if not task.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)

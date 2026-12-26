@@ -68,8 +68,8 @@ _SPELLS_THE_FACADE = re.compile(
 
 #: Names the test trees are known to patch, by the spelling they use: the alternation, the
 #: pre-filter literals and gate, the JWT branch scan, the bare-secret gates, the
-#: commit-permalink pattern, the macOS directory id, the token-parameter destination guard, the
-#: path label key and the redactor itself. The scan must find all of them, so a scanner that
+#: commit-permalink pattern, the token-parameter destination guard, the path label key and
+#: the redactor itself. The scan must find all of them, so a scanner that
 #: stops matching goes red instead of passing over nothing.
 _KNOWN_SEAMS: dict[str, frozenset[str]] = {
     FACADE: frozenset(
@@ -78,7 +78,6 @@ _KNOWN_SEAMS: dict[str, frozenset[str]] = {
             "_CREDENTIAL_PATTERNS_NO_PEM_BLOCK",
             "_PATH_LABEL_KEY",
             "_ROUTED_COMMIT_RE",
-            "_host_darwin_user_dir_id",
             "_jwt_branch_matches_at",
             "_segment_run_end",
             "_token_param_destination_signal",
@@ -89,7 +88,6 @@ _KNOWN_SEAMS: dict[str, frozenset[str]] = {
     PACKAGE: frozenset(
         {
             "_CREDENTIAL_PREFILTER_LITERALS",
-            "_might_contain_credential",
             "_looks_like_secret_key",
             "_SECRET_MAX_SLASHES",
             "_shannon_entropy",
@@ -116,9 +114,7 @@ def _family_sources() -> dict[str, str]:
     return {name: path.read_text(encoding="utf-8") for name, path in files.items()}
 
 
-# --------------------------------------------------------------------------- #
 # The patch scan
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
@@ -133,7 +129,7 @@ def _test_tree_files() -> list[Path]:
         name = path.name
         if rel == "conftest.py" or path.is_relative_to(test_root):
             out.append(path)
-        elif rel.startswith("src/kiro_crew/apps/builtins/") and (
+        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel
             or name.startswith("test_")
             or name.endswith("_test.py")
@@ -282,9 +278,7 @@ _SPELLING_CASES = {
 }
 
 
-# --------------------------------------------------------------------------- #
 # Reach
-# --------------------------------------------------------------------------- #
 
 
 def reach_problems(
@@ -358,9 +352,7 @@ def test_a_patch_of_every_scanned_function_reaches_every_holder_and_undoes(
     assert _index().divergent() == ()
 
 
-# --------------------------------------------------------------------------- #
 # The family
-# --------------------------------------------------------------------------- #
 
 
 def _relative_owner_imports(tree: ast.Module) -> set[str]:

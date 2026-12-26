@@ -39,11 +39,6 @@ NOT_WRAPPED: dict[tuple[str, str], str] = {
         "daily, and every run re-derives the complete contributor set, so the"
         " next run re-covers a failed one; its sweeps already retry"
     ),
-    ("fix-loop-analysis.yml", "analyze"): (
-        "its model step holds Write over the runner's disk, so neither a wrapper"
-        " installed before it nor an action read from the checkout after it can"
-        " be trusted by the steps that hold the token"
-    ),
     ("fork-pr-label.yml", "label"): "hourly sweep; the next tick labels what this one missed",
     ("memory-benchmark.yml", "accept"): (
         "daily; the next run measures again and opens the same baseline PR"
@@ -210,6 +205,13 @@ EVENT_WRAPPED: dict[tuple[str, str], str] = {
     ("design-review.yml", "design-review"): ACTION_REF,
     ("first-principles-review.yml", "first-principles-review"): ACTION_REF,
     ("ux-review.yml", "ux-review"): ACTION_REF,
+    # Their API calls are inside a third-party action, so they wait with the
+    # action's `gh-rate-limit-wait` (test_gh_rate_limit_wait.py).
+    ("codeql.yml", "analyze"): ACTION_REF,
+    ("dependency-review.yml", "license-gate"): ACTION_REF,
+    # A red run of main it cannot record leaves pull requests failing on tests
+    # they did not break until the next run of main ends, about 50 minutes on.
+    ("main-red-watch.yml", "watch"): ACTION_REF,
 }
 
 

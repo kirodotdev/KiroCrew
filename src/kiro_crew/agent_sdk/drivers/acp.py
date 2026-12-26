@@ -44,7 +44,9 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
+    from contextlib import AbstractContextManager
 
+    from kiro_crew.agent_sdk.capabilities import SubagentRun
     from kiro_crew.agent_sdk.context import ContextPromptProvider
     from kiro_crew.providers.acp import AcpProvider
 
@@ -57,7 +59,11 @@ __all__ = [
     "context_provider_of",
     "crew_loads_spec_steering",
     "projected_session_mcp_servers",
+    "kas_session_spec",
     "spec_with_default_crew_servers",
+    "spec_withholds_server_whole",
+    "spec_narrows_server_tools",
+    "default_crew_servers_pass",
     "agent_spec_mcp_refs",
     "claude_adapter_cached_negative",
     "claude_adapter_honours_session_options",
@@ -70,6 +76,7 @@ __all__ = [
     "forget_cached_resolution",
     "is_auth_failure_output",
     "is_recoverable_auth_failure",
+    "is_tool_interrupted_marker",
     "kas_engine_gap",
     "kas_engine_start_verdict",
     "kas_engine_unsupported_reason",
@@ -86,6 +93,8 @@ __all__ = [
     "resolve_usable_model",
     "run_kiro_native_commands",
     "settings_default_model",
+    "strands_model_is_foreign",
+    "strands_provider_request_shape",
     "drain_skill_view_aliases",
     "prune_skill_view_aliases_at_stop",
     "skill_view_alias_census",
@@ -123,6 +132,13 @@ def finish_suspended_spawn(process: object, pid: int, *, label: str) -> bool:
     except AcpError:
         return False
     return True
+
+
+def is_tool_interrupted_marker(chunk: str) -> bool:
+    """Whether *chunk* is the text a backend ends a turn with after interrupting its tool use."""
+    from kiro_crew.acp.client import _is_tool_interrupted_marker as _impl
+
+    return _impl(chunk)
 
 
 def provider_data_text(error: object) -> str:
@@ -198,6 +214,40 @@ def resolve_usable_model(preferred: str, advertised: object, *, backend: str = "
     return _impl(preferred, advertised, backend=backend)  # type: ignore[arg-type]
 
 
+async def apply_configured_model(
+    handle: object, configured_model: str, *, backend: str, raise_on_error: bool = False
+) -> None:
+    """Put a session that has just started on its configured model.
+
+    Thin delegation to
+    :func:`kiro_crew.acp.session_handle_model_selection.apply_configured_model`, the
+    function a process's own first session goes through, so a sub-agent's session on
+    its parent's process (``subagent_parts/model_choice.py``) reaches it through the
+    SDK surface instead of importing the ACP layer. *handle* is the session the
+    caller already holds; *backend* stays a plain string. Function-local import for
+    the same reason as :func:`resolve_pin_spelling`.
+    """
+    from kiro_crew.acp.session_handle_model_selection import apply_configured_model as _impl
+
+    await _impl(handle, configured_model, backend=backend, raise_on_error=raise_on_error)  # type: ignore[arg-type]
+
+
+async def apply_effort_config_option(
+    session: object,
+    level: str,
+    *,
+    backend: str,
+    advertised: list[str] | None,
+    require_exact: bool = False,
+) -> bool | None:
+    """Apply effort through the ACP writer shared by standalone and shared sessions."""
+    from kiro_crew.acp.client_model_selection import apply_effort_config_option as _impl
+
+    return await _impl(
+        session, level, backend=backend, advertised=advertised, require_exact=require_exact
+    )
+
+
 def build_acp_provider(
     *,
     work_dir: "str | Path | None" = None,
@@ -209,6 +259,7 @@ def build_acp_provider(
     extra_env: dict[str, str] | None = None,
     acp_backend: str = "",
     harness_pin: str = "",
+    model_pin_scoped_out: str = "",
     effort_per_model: dict[str, str] | None = None,
     unbound_effort: str = "",
     inherited_effort: str = "",
@@ -228,6 +279,8 @@ def build_acp_provider(
     disposable_work_dir: bool = False,
     side_read_only: bool = False,
     include_memory: bool = True,
+    subagent_run: "SubagentRun" = "",
+    clear_effort_overlay: bool = False,
 ) -> "AcpProvider":
     """Construct an ``AcpProvider`` from already-resolved session parameters.
 
@@ -267,6 +320,7 @@ def build_acp_provider(
         extra_env=extra_env,
         acp_backend=acp_backend,
         harness_pin=harness_pin,
+        model_pin_scoped_out=model_pin_scoped_out,
         effort_per_model=effort_per_model,
         unbound_effort=unbound_effort,
         inherited_effort=inherited_effort,
@@ -286,6 +340,8 @@ def build_acp_provider(
         disposable_work_dir=disposable_work_dir,
         side_read_only=side_read_only,
         include_memory=include_memory,
+        subagent_run=subagent_run,
+        clear_effort_overlay=clear_effort_overlay,
     )
 
 
@@ -335,8 +391,8 @@ def crew_loads_spec_steering(provider_type: str | None) -> bool:
     """Whether Crew puts the agent spec's ``file://`` steering into this session's prompt.
 
     *provider_type* is the session's provider label, as context assembly receives
-    it. True for a harness in ``ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`` (claude and
-    codex), which is handed no spec and so reads none of its ``resources``.
+    it. True for a harness in ``ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`` (claude,
+    codex, opencode and pi), which is handed no spec and so reads none of its ``resources``.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_LOADS_SPEC_STEERING
 
@@ -346,7 +402,8 @@ def crew_loads_spec_steering(provider_type: str | None) -> bool:
 def reads_project_agents_md(provider_type: str | None) -> bool:
     """Whether the harness behind *provider_type* reads the project's ``AGENTS.md`` itself.
 
-    True for a harness in ``ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD`` (codex), which
+    True for a harness in ``ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD`` (codex, opencode,
+    pi), which
     reads the file from the session's working directory. Crew's steering load
     leaves that file out there.
     """
@@ -403,6 +460,86 @@ def advertised_model_ids(entries: object) -> list[str]:
     from kiro_crew.acp.client import advertised_model_ids as _impl
 
     return _impl(entries)
+
+
+def strands_provider_request_shape(entry: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """``(shape, key)`` for a Test connection on one ``agent.strands_providers`` entry.
+
+    *shape* is what the entry's preset flags change on the wire: ``bearer`` (the
+    Anthropic auth flag), ``chat_thinking`` (the Chat ``thinking`` field or ``None``)
+    and ``responses_drop`` (Responses fields left out), plus ``headers``: the entry's
+    extra headers with their values read from the vault. *key* is the entry's key read
+    from the vault, ``""`` for none. Raises :exc:`ValueError` when the key's vault
+    entry is missing, and ``StrandsHeaderUnusable`` (a :exc:`ValueError`) when a
+    header's value is missing or cannot be sent. Blocking. Delegates to the Strands harness so the route reaches
+    it through the SDK surface, function-local as :func:`strands_model_is_foreign`.
+    """
+    import json
+
+    from kiro_crew.acp.harness import strands_presets as presets
+    from kiro_crew.acp.harness.strands import _strands_entry_env, strands_entry_flags
+
+    flags = strands_entry_flags(entry)
+    thinking = flags.get(presets.CHAT_THINKING_FLAG)
+    shape = {
+        "bearer": flags.get(presets.ANTHROPIC_AUTH_FLAG) == "bearer",
+        "chat_thinking": json.loads(thinking) if thinking else None,
+        "responses_drop": [f for f in flags.get(presets.RESPONSES_DROP_FLAG, "").split(",") if f],
+    }
+    key_ref = entry.get("key", "")
+    key = _strands_entry_env({"key": key_ref}).pop("key", "") if key_ref else ""
+    # The entry's extra headers, read from the vault as a launch reads them; the
+    # caller sends them on its one request and clears them.
+    from kiro_crew.config.strands_providers import HEADER_VALUE_PREFIX
+
+    names = list(entry.get("headers") or {})
+    refs = {f"{HEADER_VALUE_PREFIX}{n}": entry["headers"][name] for n, name in enumerate(names, 1)}
+    values = _strands_entry_env(refs, names, entry.get("id", "")) if refs else {}
+    shape["headers"] = {
+        name: values.pop(f"{HEADER_VALUE_PREFIX}{n}", "") for n, name in enumerate(names, 1)
+    }
+    return shape, key
+
+
+def strands_model_is_foreign(model_id: str) -> bool:
+    """Whether the Strands launch drops *model_id* as another harness's id.
+
+    Thin delegation to :func:`kiro_crew.acp.harness.strands.strands_model_is_foreign`,
+    so the spawn route (``dashboard/messaging_api/spawn.py``) refuses such a pin
+    through the SDK surface instead of importing the ACP layer. Function-local import
+    for the same reason as :func:`resolve_pin_spelling`.
+    """
+    from kiro_crew.acp.harness.strands import strands_model_is_foreign as _impl
+
+    return _impl(model_id)
+
+
+def pick_served_default(current: str, advertised: object) -> str:
+    """The served model a session on *current* must switch to, or ``""``.
+
+    Thin delegation to :func:`kiro_crew.acp.client.pick_served_default`, so the
+    Knowledge extraction pool (``knowledge/extraction_backend.py``) reaches it
+    through the SDK surface instead of importing the ACP layer (the
+    agent-sdk-boundary gate refuses a new edge). Function-local import for the
+    same reason as :func:`resolve_pin_spelling`.
+    """
+    from kiro_crew.acp.client import pick_served_default as _impl
+
+    return _impl(current, advertised)  # type: ignore[arg-type]
+
+
+def new_runtime(**kwargs: Any) -> Any:
+    """A new, unspawned ``AcpRuntime`` built from *kwargs*, for a caller that owns its process.
+
+    Thin delegation to :class:`kiro_crew.acp.runtime.AcpRuntime`, so the Knowledge
+    extraction pool's own KAS runtime (``knowledge/llm_pool_runtime.py``) is built
+    through the SDK surface instead of importing the ACP layer (the
+    agent-sdk-boundary gate refuses a new edge). Function-local import for the
+    same reason as :func:`resolve_pin_spelling`.
+    """
+    from kiro_crew.acp.runtime import AcpRuntime
+
+    return AcpRuntime(**kwargs)
 
 
 def model_is_unusable(model_id: str, advertised: object) -> bool:
@@ -517,9 +654,10 @@ def narrowed_agent_permissions(
     """*derived* with the ``deny`` and ``ask`` rules of the authored block *inherited* first.
 
     *inherited* is read with the parser KAS's projection uses
-    (``parse_user_permissions``), so a block it refuses whole on every session -- a
-    named policy bundle, an unknown key, a capability KAS does not define -- yields
-    no rule: none of its rules ever applied. Duplicates are dropped, so a writer
+    (``parse_user_permissions``), so a block it refuses whole on every session -- an
+    unknown key, a capability KAS does not define -- yields no rule: none of its
+    rules ever applied. A named policy bundle is left out with the ``allow`` rules
+    beside it, so its ``deny`` and ``ask`` rules are carried. Duplicates are dropped, so a writer
     that runs over its own output does not grow the list.
 
     The block returned is one that same projection accepts, because a refused block
@@ -568,7 +706,8 @@ def backend_delivers_spec_servers(backend: str) -> bool:
 
     kiro-cli and KAS read the spec itself (``ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE``); a
     backend with a mirror (``providers.mirrors.has_mirror``) is handed them in its
-    ``session/new`` array. A broker-only backend runs only the pooled stubs. Asked here
+    ``session/new`` array. A broker-only backend (pi) runs the pooled stubs and, outside
+    crewmate sessions, only Crew's own control plane from the spec. Asked here
     so a caller above the boundary need not import the mirror registry.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE
@@ -614,18 +753,19 @@ def agent_spec_mcp_refs(
     *backends* narrows the rows to those ids, for a caller that asks about one
     backend: each row costs a full translation of the spec.
 
-    On kiro-cli and KAS, the two backends that run the spec's own servers, the
-    refs are judged against the spec with Crew's default servers added
-    (:func:`kiro_crew.acp.default_crew_servers.with_default_crew_servers`), as a
-    spawn on a custom agent runs it, so a user's agent that relies on them is not
-    reported for ``@kirocrew-core``. KAS adds them in its own projected agent
-    whatever the skill view does. kiro-cli adds them only in the skill view, so
-    they count there only while a spawn would project one
+    Each row judges the spec a session on that backend runs
+    (:func:`kiro_crew.acp.default_crew_servers.session_spec_on`, the one list of
+    the spawns that add Crew's default servers to a custom agent), so a user's
+    agent that relies on them is not reported for ``@kirocrew-core`` where its
+    spawn gets them. KAS adds them, after the template's approved additions, in its
+    own projected agent whatever the skill view does. kiro-cli adds them only in
+    the skill view, so they count there only while a spawn would project one
     (:func:`kiro_crew.acp.skill_projection.next_spawn_projects_skill_view`:
     projection switched on and the view ceiling not reached); otherwise the spawn
-    falls back to the authored agent and the spec as written is judged. Every
-    other backend is judged on the spec as written, because no projection there
-    adds them. On kiro-cli and KAS a server the
+    falls back to the authored agent and the spec as written is judged. A mirror in
+    ``ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY`` adds them, refs included, to the
+    copy the array read here is built from, recording nothing, and its row judges
+    that copy. Every other backend is judged on the spec as written. On kiro-cli and KAS a server the
     global settings ``mcp.json`` defines also counts, but only for a spec that
     states ``includeMcpJson: true`` (or ``useLegacyMcpJson: true``); a spec that
     states neither key, or false, is judged without that file.
@@ -634,10 +774,10 @@ def agent_spec_mcp_refs(
     be resolved is omitted rather than reported wrongly. Function-local imports
     for the same boot-path reason as every other function here.
     """
-    from kiro_crew.acp.mcp_ref_guard import drop_gate_withheld
+    from kiro_crew.acp.default_crew_servers import session_spec_on
+    from kiro_crew.acp.mcp_ref_guard import drop_gate_withheld, drop_opted_out
     from kiro_crew.acp.session_mcp import agent_spec_snapshot
     from kiro_crew.acp_backends import selectable_backend_values
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO, ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE
     from kiro_crew.agent_sdk.mcp_json_reach import mcp_json_server_names
     from kiro_crew.agent_sdk.mcp_refs import unresolved_server_refs
     from kiro_crew.providers.mirrors import has_mirror, mirror_for
@@ -645,7 +785,6 @@ def agent_spec_mcp_refs(
     spec = agent_spec_snapshot(agent)
     if not spec:
         return False, []
-    spawned = _with_default_crew_servers(agent, spec)
     rows: list[tuple[str, list[str], bool]] = []
     for backend in selectable_backend_values() if backends is None else backends:
         try:
@@ -655,21 +794,19 @@ def agent_spec_mcp_refs(
                 params = mirror.session_params(agent, permission_surface_owned=True)
                 raw = params.get("mcpServers")
                 wire = list(raw) if isinstance(raw, list) else []
-            adds_defaults = backend in ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE
-            if adds_defaults and backend == ACP_BACKEND_KIRO:
-                # kiro-cli adds them only through the skill view, so a spawn that
-                # falls back to the authored agent runs without them. Asked here,
-                # for the kiro-cli row alone: the doctor calls this once per agent.
-                from kiro_crew.acp.skill_projection import next_spawn_projects_skill_view
-
-                adds_defaults = next_spawn_projects_skill_view()
-            judged = spawned if adds_defaults else spec
-            # Same filter as the runtime detector, so doctor's per-backend rows
-            # and a session's report agree on a gate-withheld server.
-            unresolved = drop_gate_withheld(
-                unresolved_server_refs(
-                    judged, wire, backend=backend, mcp_json=mcp_json_server_names(spec, backend)
-                )
+            judged = session_spec_on(backend, agent, spec)
+            # Same filters as the runtime detector, so doctor's per-backend rows and a
+            # session's report agree on a gate-withheld or an excluded server.
+            unresolved = drop_opted_out(
+                judged,
+                drop_gate_withheld(
+                    unresolved_server_refs(
+                        judged,
+                        wire,
+                        backend=backend,
+                        mcp_json=mcp_json_server_names(spec, backend),
+                    )
+                ),
             )
         except Exception:
             continue
@@ -700,18 +837,18 @@ def mirror_withheld_crew_refs(agent: str) -> frozenset[str]:
 def _with_default_crew_servers(agent: str, spec: dict[str, Any]) -> dict[str, Any]:
     """*spec* with Crew's default servers added, or *spec* itself when that cannot be read.
 
-    Only ``tools`` and ``mcpServers`` decide a ref, so the helper is handed the spec
-    without ``allowedTools``: under a governance ceiling it withholds an entry that
-    would auto-approve the added servers and records that in the security event
-    log, a decision a spawn makes and a read-only diagnostic must not record. The
-    helper also reads capability and app state from disk; a diagnostic that cannot
-    read them judges the spec as written rather than failing.
+    The helper is handed the whole spec, ``allowedTools`` included, because a
+    wildcard there keeps an app's server out as it does at a spawn. ``audit=False``:
+    under a governance ceiling the helper withholds an entry that would
+    auto-approve the added servers and records that in the security event log, a
+    decision a spawn makes and a read-only diagnostic must not record. The helper
+    also reads capability and app state from disk; a diagnostic that cannot read
+    them judges the spec as written rather than failing.
     """
     from kiro_crew.acp.default_crew_servers import with_default_crew_servers
 
-    probe = {key: value for key, value in spec.items() if key != "allowedTools"}
     try:
-        return with_default_crew_servers(agent, probe)
+        return with_default_crew_servers(agent, spec, audit=False)
     except Exception:
         logger.debug("default Crew servers for %r could not be resolved", agent, exc_info=True)
         return spec
@@ -720,6 +857,63 @@ def _with_default_crew_servers(agent: str, spec: dict[str, Any]) -> dict[str, An
 def spec_with_default_crew_servers(agent: str, spec: dict[str, Any]) -> dict[str, Any]:
     """*spec* with Crew's default servers added, for a read-only check; see :func:`_with_default_crew_servers`."""
     return _with_default_crew_servers(agent, spec)
+
+
+def crew_added_server_entries(agent: str, spec: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+    """The entries Crew adds to custom agent *agent*'s *spec* at spawn, and its ``tools``.
+
+    For the overlay rewrite, which wraps them as broker stubs under *agent*'s own
+    identity: only :data:`~kiro_crew.acp.default_crew_servers.DEFAULT_CREW_SERVERS`
+    entries that :func:`~kiro_crew.acp.default_crew_servers.crew_added_servers`
+    reports for the spec as the KAS projection hands it, which are the only ones a
+    session mounts from such a stub. Never raises: unreadable answers ``({}, None)``,
+    and the session then starts them itself, as before.
+    """
+    from kiro_crew.acp.default_crew_servers import crew_added_servers, with_default_crew_servers
+
+    try:
+        session = with_default_crew_servers(agent, spec, audit=False, edition_ask_rules=True)
+        names = crew_added_servers(agent, session)
+        servers = session.get("mcpServers") or {}
+        return {name: servers[name] for name in names}, session.get("tools")
+    except Exception:
+        logger.debug("Crew's added servers for %r could not be resolved", agent, exc_info=True)
+        return {}, None
+
+
+def kas_session_spec(agent: str, spec: dict[str, Any]) -> dict[str, Any]:
+    """*agent*'s user-level *spec* as a KAS spawn hands it to the session.
+
+    For a read-only check that must agree with the KAS spawn, such as whether the
+    session lists any tool. Never raises: see
+    :func:`kiro_crew.acp.default_crew_servers.session_spec_on`.
+    """
+    from kiro_crew.acp.default_crew_servers import session_spec_on
+    from kiro_crew.acp_backends import ACP_BACKEND_KAS
+
+    return session_spec_on(ACP_BACKEND_KAS, agent, spec)
+
+
+def default_crew_servers_pass() -> AbstractContextManager[None]:
+    """:func:`kiro_crew.acp.default_crew_servers.one_pass`, for a check that walks many agents."""
+    from kiro_crew.acp.default_crew_servers import one_pass
+
+    return one_pass()
+
+
+def spec_withholds_server_whole(spec: Any, server: str) -> bool:
+    """Whether *spec* excludes *server* whole; see :func:`kiro_crew.acp.default_crew_servers.withheld_whole`."""
+    from kiro_crew.acp.default_crew_servers import withheld_whole
+
+    return bool(withheld_whole(spec, [server]))
+
+
+def spec_narrows_server_tools(spec: Any, server: str) -> bool:
+    """Whether an exclusion or deny rule of *spec* may reach a tool of *server*; see
+    :func:`kiro_crew.acp.default_crew_servers.narrowed_per_tool`."""
+    from kiro_crew.acp.default_crew_servers import narrowed_per_tool
+
+    return isinstance(spec, dict) and narrowed_per_tool(spec, server)
 
 
 def kiro_cli_resolves() -> bool:
@@ -907,8 +1101,7 @@ def kas_engine_start_verdict(
     (:func:`kas_engine_verdict`) cannot tell those hosts apart. ``starts`` is
     ``False``, with the refusal as *reason*, when the start printed that refusal;
     ``True`` when it exited without it; ``None`` for every unknown (no pinned
-    binary, a failed spawn, a start that never exited). Read by the gateway's KAS
-    floor, by ``ensure_kiro_cli_kas_verdict`` and by ``kirocrew doctor``. *binary*
+    binary, a failed spawn, a start that never exited). Read by ``kirocrew doctor``. *binary*
     is the one :func:`kas_engine_verdict` probes when omitted
     (:func:`kas_engine_start_binary`); doctor passes the binary its help probe read.
     The start runs outside the sandbox, so only the pinned install is started. For
@@ -1033,6 +1226,20 @@ def claude_adapter_disk_version() -> str:
     return _claude_adapter_installed_version(adapter_argv)
 
 
+def claude_required_run_build() -> str:
+    """The Claude Code build the installed claude-agent-acp ships, or ``""``.
+
+    The build a required run is pinned to (``harness.claude.required_run_claude_code``):
+    the SDK's native package of the exact version the adapter's manifest names.
+    ``""`` when the adapter does not resolve or ships no such build. Blocking
+    (small file reads).
+    """
+    from kiro_crew.acp.client import _resolve_claude_acp_bin
+    from kiro_crew.acp.harness.claude import required_run_claude_code
+
+    return required_run_claude_code(_resolve_claude_acp_bin()) or ""
+
+
 def claude_adapter_version_is_below_floor(version: str) -> bool:
     """Whether a READABLE *version* is below the floor the installers pin to.
 
@@ -1053,7 +1260,8 @@ def claude_adapter_cached_negative() -> bool:
 
     ``AcpClient`` resolves the adapter once per process and keeps the answer for
     the process's whole life (``_claude_acp_argv_cache``, set behind an
-    ``_UNRESOLVED`` sentinel and never invalidated). A fresh resolve can therefore
+    ``_UNRESOLVED`` sentinel; only a found path whose file is gone is resolved
+    again, by the spawn itself). A fresh resolve can therefore
     disagree with what a spawn will actually do, and the dangerous direction is
     exactly the one an operator walks into: a failed Claude session caches
     ``None``, they install the adapter the panel told them to install, and a fresh
@@ -1097,29 +1305,32 @@ def claude_adapter_honours_session_options() -> bool:
 
     ``CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION`` is where the adapter is verified to
     spread ``_meta.claudeCode.options`` into the session, which the read-only
-    shape of a Side Chat or thread-reply session depends on. A missing adapter, or
-    one whose version cannot be read, answers False. The spawn's own cached
+    shape of a Side Chat or thread-reply session depends on. The version is the
+    adapter's package.json, or for a wrapper script what it reported at its latest
+    handshake (``_claude_adapter_known_version``). A missing adapter, or one whose
+    version is not known, answers False. The spawn's own cached
     resolution is read first, as :func:`claude_adapter_cached_negative` does.
     Blocking (resolves the adapter and reads its package.json); call it off the loop.
     """
     from kiro_crew.acp import client as _client
+    from kiro_crew.acp.launch import resolution_gone
 
     resolution = _client._claude_acp_argv_cache
-    if resolution is _client._UNRESOLVED:
+    if resolution is _client._UNRESOLVED or resolution_gone(resolution):
         resolution = _client._resolve_claude_acp_bin()
     argv = resolution[0] if isinstance(resolution, tuple) else None
     if not argv:
         return False
-    version = _client._claude_adapter_installed_version(argv)
+    version = _client._claude_adapter_known_version(argv)
     if _client._claude_adapter_honours_setting_sources(version):
         return True
     logger.warning(
         "claude-agent-acp %r is not verified to honour session options (needs %s or "
         "newer), so Side Chat and thread replies run without tools. Upgrade with "
-        "'npm i -g %s'.",
+        "'%s'.",
         _client._scrub_observed(version),
         ".".join(str(part) for part in _client.CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION),
-        _client.CLAUDE_ACP_NPM_PKG,
+        claude_adapter_install_command(),
     )
     return False
 
@@ -1136,6 +1347,19 @@ def codex_adapter_resolves() -> bool:
 
     adapter_argv, _searched_path = _resolve_codex_acp_bin()
     return bool(adapter_argv)
+
+
+def host_codex_resolves() -> bool:
+    """Whether the host's own ``codex`` CLI resolves, through the spawn's resolver.
+
+    For the install row only, which names it when the adapter is what is missing.
+    It says nothing about which Codex a session runs: the spawn decides that against
+    the adapter's bundled version (``acp/harness/codex.py``). Blocking (one bounded
+    ``mise`` call and a PATH walk).
+    """
+    from kiro_crew.acp.harness.codex import _resolve_host_codex
+
+    return bool(_resolve_host_codex())
 
 
 def codex_adapter_disk_install() -> tuple[str, str]:
@@ -1193,15 +1417,15 @@ def codex_adapter_cached_negative() -> bool:
 
 
 def codex_adapter_install_command() -> str:
-    """``npm i -g <adapter package>``, with the package name read from the repo.
+    """``npm i -g <adapter package>@<tested major>``, the tested-range notice's command.
 
     A global install of the SCOPED package puts the UNSCOPED ``codex-acp`` binary
     on PATH, which is what the resolution ladder looks for -- so this command and
     that ladder agree by construction rather than by coincidence.
     """
-    from kiro_crew.acp.client import CODEX_ACP_NPM_PKG
+    from kiro_crew.acp.client_turn_control import CODEX_ACP_TESTED_INSTALL
 
-    return f"npm i -g {CODEX_ACP_NPM_PKG}"
+    return CODEX_ACP_TESTED_INSTALL
 
 
 def self_served_resolves(backend: str) -> bool:
@@ -1212,10 +1436,44 @@ def self_served_resolves(backend: str) -> bool:
     second executable whose absence would be a different verdict -- which is what
     makes one function correct for all of them rather than three that read alike.
     """
+    return bool(self_served_binary(backend))
+
+
+def self_served_binary(backend: str) -> str | None:
+    """The path *backend*'s own binary resolves to on this host right now, or None."""
     from kiro_crew.acp.client import _resolve_self_served_bin
 
     binary, _searched_path = _resolve_self_served_bin(backend)
-    return bool(binary)
+    return binary
+
+
+def antigravity_components_resolve() -> tuple[bool, bool]:
+    """``(server, helper)`` for Google Antigravity's two-file distribution.
+
+    The install probe must distinguish a complete archive from either half, so
+    unlike a self-served binary this is not one conjunction. The fresh resolve
+    does not replace the spawn cache: a probe after an install reports
+    ``restart_required`` instead of changing what the running gateway will spawn.
+    """
+    from kiro_crew.acp.harness.antigravity import probe_antigravity_runtime
+
+    resolution = probe_antigravity_runtime()
+    return bool(resolution.server), bool(resolution.helper)
+
+
+def antigravity_cached_negative() -> bool:
+    """Whether the running process cached an incomplete Antigravity pair."""
+    from kiro_crew.acp.harness.antigravity import antigravity_cached_resolution
+
+    cached = antigravity_cached_resolution()
+    return cached is not None and (not cached.server or not cached.helper)
+
+
+def antigravity_install_hint() -> str:
+    """The install steps for this host's archive, with the verified-version rule."""
+    from kiro_crew.acp.harness.antigravity import antigravity_install_hint as _hint
+
+    return _hint()
 
 
 def self_served_cached_negative(backend: str) -> bool:
@@ -1256,23 +1514,44 @@ def self_served_wrong_version(backend: str) -> str:
     """The release *backend*'s binary would run, when it is not the one Crew verified.
 
     ``""`` when the binary does not resolve, when its release cannot be read, when it
-    is the verified one, and for every harness with no single verified release. Only
-    Copilot CLI has one (``COPILOT_VERIFIED_VERSION``): a session on any other release
-    is refused at the handshake, so an install row that only looked for the binary
-    would call a harness ready that refuses every chat. Read from the install's own
-    manifest, never by running it.
+    is the verified one, and for every harness with no verified release. Copilot CLI
+    has one release (``COPILOT_VERIFIED_VERSION``) and OpenCode one major line
+    (``OPENCODE_TESTED_RELEASE``): a session on any other is refused at the start, so
+    an install row that only looked for the binary would call a harness ready that
+    refuses every chat. Read from the install's own manifest, never by running it.
     """
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_COPILOT, COPILOT_VERIFIED_VERSION
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKEND_COPILOT,
+        ACP_BACKEND_OPENCODE,
+        COPILOT_VERIFIED_VERSION,
+    )
 
-    if backend == ACP_BACKEND_COPILOT:
-        from kiro_crew.acp.client import _resolve_self_served_bin
-        from kiro_crew.acp.harness.copilot import copilot_installed_version
+    if backend not in (ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE):
+        return ""
+    from kiro_crew.acp.client import _resolve_self_served_bin
 
-        binary, _searched_path = _resolve_self_served_bin(backend)
-        version = copilot_installed_version(binary) if binary else ""
-        if version and version != COPILOT_VERIFIED_VERSION:
-            return version
-    return ""
+    binary, _searched_path = _resolve_self_served_bin(backend)
+    if not binary:
+        return ""
+    if backend == ACP_BACKEND_OPENCODE:
+        from kiro_crew.acp.harness.opencode import opencode_wrong_major_version
+
+        return opencode_wrong_major_version(binary)
+    from kiro_crew.acp.harness.copilot import copilot_installed_version
+
+    version = copilot_installed_version(binary)
+    return version if version and version != COPILOT_VERIFIED_VERSION else ""
+
+
+def self_served_verified_release(backend: str) -> str:
+    """The release a wrong-version row of *backend* names as missing (Copilot or OpenCode)."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE, COPILOT_VERIFIED_VERSION
+
+    if backend == ACP_BACKEND_OPENCODE:
+        from kiro_crew.acp.harness.opencode import OPENCODE_TESTED_RELEASE
+
+        return OPENCODE_TESTED_RELEASE
+    return COPILOT_VERIFIED_VERSION
 
 
 def strands_wrong_version() -> str:
@@ -1296,9 +1575,11 @@ def strands_python_env_missing() -> tuple[str, str]:
     on the way, owner-only, which is also what the first spawn would do. Blocking.
     """
     from kiro_crew.acp.harness.strands import (
+        STRANDS_PYTHON_FLOOR,
         strands_project_dir,
         strands_python_env_issue,
         strands_python_setup_command,
+        strands_venv_too_old,
     )
 
     try:
@@ -1307,6 +1588,16 @@ def strands_python_env_missing() -> tuple[str, str]:
         return f"Strands project directory ({exc})", ""
     if not strands_python_env_issue(project_dir):
         return "", ""
+    old = strands_venv_too_old(project_dir)
+    if old is not None:
+        # The setup command alone leaves the old environment in place.
+        venv = os.path.join(project_dir, ".venv")
+        need = ".".join(str(part) for part in STRANDS_PYTHON_FLOOR)
+        return (
+            f"Strands Python environment (Python {old[0]}.{old[1]} at {venv}; delete it and "
+            f"create it again with Python {need} or newer)",
+            strands_python_setup_command(project_dir),
+        )
     return "Strands Python environment", strands_python_setup_command(project_dir)
 
 
@@ -1326,6 +1617,20 @@ def pi_components_resolve() -> tuple[bool, bool]:
     return bool(adapter_argv), bool(pi_bin)
 
 
+def pi_too_old() -> tuple[str, str]:
+    """``(found, floor)`` for a pi on disk that the launch would refuse, else two ``""``.
+
+    The launch's own floor and manifest read; an unreadable release passes. Blocking.
+    """
+    from kiro_crew.acp.client import PI_MIN_VERSION, _pi_installed_version, _resolve_pi_bin
+
+    pi_bin, _searched = _resolve_pi_bin()
+    installed = _pi_installed_version(pi_bin) if pi_bin else None
+    if installed is None or installed[0] >= PI_MIN_VERSION:
+        return "", ""
+    return ".".join(map(str, installed[0])), ".".join(map(str, PI_MIN_VERSION))
+
+
 def pi_cached_negative() -> bool:
     """Has the RUNNING gateway already resolved either pi component as absent?
 
@@ -1343,6 +1648,7 @@ def pi_cached_negative() -> bool:
         try:
             found, _searched = cached  # type: ignore[misc]
         except Exception:
+            # A cache value that is not a (found, searched) pair is skipped.
             continue
         if not found:
             return True
@@ -1416,6 +1722,13 @@ def forget_cached_resolution(backend: str) -> None:
         if hasattr(_client, name):
             setattr(_client, name, unresolved)
 
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY
+
+    if backend == ACP_BACKEND_ANTIGRAVITY:
+        from kiro_crew.acp.harness.antigravity import forget_antigravity_resolution
+
+        forget_antigravity_resolution()
+
     # The self-served harnesses share one dict keyed by backend, so forgetting one
     # is a key deletion and the others keep their answers.
     caches = getattr(_client, "_self_served_bin_caches", None)
@@ -1439,14 +1752,14 @@ def claude_adapter_min_version() -> str:
 
 
 def claude_adapter_install_command() -> str:
-    """``npm i -g <adapter package>`` -- the adapter's remedy, from the repo.
+    """``npm i -g <adapter package>@<tested release>`` -- the adapter's remedy.
 
-    The package name is imported rather than restated so it cannot drift from
-    the constant the resolver's own docstring points at.
+    The tested-range notice's own command, imported rather than restated, so the
+    command before an install and the one after it cannot drift apart.
     """
-    from kiro_crew.acp.client import CLAUDE_ACP_NPM_PKG
+    from kiro_crew.acp.client_claude_session import CLAUDE_ACP_TESTED_INSTALL
 
-    return f"npm i -g {CLAUDE_ACP_NPM_PKG}"
+    return CLAUDE_ACP_TESTED_INSTALL
 
 
 def _native_command_client_factory():
@@ -1474,6 +1787,7 @@ async def run_kiro_native_commands(
 
     from kiro_crew.acp.client import AcpAuthRequired, AcpError, AcpTimeoutError
     from kiro_crew.sandbox import configured_sandbox_mode
+    from kiro_crew.startup_deadline import startup_deadline
 
     sandbox_mode = await asyncio.to_thread(configured_sandbox_mode)
     client = _native_command_client_factory()(
@@ -1491,7 +1805,9 @@ async def run_kiro_native_commands(
         return results
 
     try:
-        return "ok", await asyncio.wait_for(_run(), timeout=timeout_seconds)
+        # Not wait_for: a start this deadline cuts is a startup timeout.
+        async with startup_deadline(timeout_seconds):
+            return "ok", await _run()
     except AcpAuthRequired:
         return "kiro_auth_required", []
     except (asyncio.TimeoutError, AcpTimeoutError):

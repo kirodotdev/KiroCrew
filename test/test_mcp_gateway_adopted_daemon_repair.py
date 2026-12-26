@@ -740,9 +740,9 @@ class TestElection:
 
     @pytest.mark.asyncio
     async def test_a_fit_incumbent_is_adopted_with_no_stand_down(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        manager = _manager(tmp_path, {"KIROCREW_MCP_TARGET_PDF": "npx -y server-pdf"})
+        manager = _manager(short_sock_dir, {"KIROCREW_MCP_TARGET_PDF": "npx -y server-pdf"})
         monkeypatch.setattr(
             manager,
             "_ping_payload",
@@ -763,9 +763,9 @@ class TestElection:
 
     @pytest.mark.asyncio
     async def test_a_stale_incumbent_that_yields_is_replaced(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        manager = _manager(tmp_path, {"KIROCREW_MCP_TARGET_CORE": "kirocrew mcp-core"})
+        manager = _manager(short_sock_dir, {"KIROCREW_MCP_TARGET_CORE": "kirocrew mcp-core"})
         monkeypatch.setattr(
             manager,
             "_ping_payload",
@@ -791,10 +791,10 @@ class TestElection:
 
     @pytest.mark.asyncio
     async def test_a_foreign_stale_daemon_forces_one_more_round(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Round two assesses whoever won the freed lock; here it yields."""
-        manager = _manager(tmp_path, {"KIROCREW_MCP_TARGET_CORE": "kirocrew mcp-core"})
+        manager = _manager(short_sock_dir, {"KIROCREW_MCP_TARGET_CORE": "kirocrew mcp-core"})
         monkeypatch.setattr(
             manager,
             "_ping_payload",
@@ -828,9 +828,12 @@ class TestElection:
 
     @pytest.mark.asyncio
     async def test_rounds_are_bounded_and_exhaustion_is_loud(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+        self,
+        short_sock_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        manager = _manager(tmp_path, {"KIROCREW_MCP_TARGET_CORE": "kirocrew mcp-core"})
+        manager = _manager(short_sock_dir, {"KIROCREW_MCP_TARGET_CORE": "kirocrew mcp-core"})
         monkeypatch.setattr(
             manager,
             "_ping_payload",
@@ -963,7 +966,13 @@ async def test_the_stand_down_frame_is_wired_into_the_serving_daemon(
     sock = short_sock_dir / "gw.sock"
     stop = asyncio.Event()
     daemon = asyncio.create_task(
-        gw.run_gatewayd(socket_path=sock, max_backends=1, idle_timeout_secs=60, stop_event=stop)
+        gw.run_gatewayd(
+            socket_path=sock,
+            max_backends=1,
+            idle_timeout_secs=60,
+            stop_event=stop,
+            owner_pid=os.getpid(),
+        )
     )
     try:
         await _await_endpoint(sock)
@@ -997,17 +1006,12 @@ async def test_a_stale_survivor_is_repaired_end_to_end(
     run_dir = _isolate(monkeypatch, home)
     sock = short_sock_dir / "gw.sock"
 
-    # The manager rejects a daemon whose reported code_fingerprint differs from
-    # its own, and code_fingerprint() caches ONE value per worker process --
-    # seeded by its first read, often long before this test runs. When that
-    # single cached read took the mtime fallback (the git probe timed out or
-    # failed once under a loaded run) while the real daemon subprocesses this
-    # test spawns resolve the git revision live, the two schemes never compare
-    # equal, every daemon reads as stale code, the election exhausts its rounds
-    # and start() returns False. Pin the manager to a fingerprint resolved the
-    # same way, from the same tree, as the daemons it is comparing against, so
-    # code drift reflects only real code differences -- which this test plants
-    # none of; the drift it does exercise is the target-map drift below.
+    # The manager rejects a daemon whose code_fingerprint differs from its own,
+    # and code_fingerprint() caches ONE value per worker process. If that cached
+    # read took the mtime fallback (a git probe timed out under load) while the
+    # spawned daemons resolve the git revision, the schemes never match, every
+    # daemon reads as stale and start() returns False. Pin the manager to the
+    # daemons' scheme, so the only drift here is the target-map drift below.
     monkeypatch.setattr(mgr, "code_fingerprint", lambda: _cf.fingerprint_of(_cf._PACKAGE_ROOT))
 
     stale_env = {

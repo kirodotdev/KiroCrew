@@ -41,6 +41,7 @@ from kiro_crew.autonudge_authz import MAX_BANNER_CHARS
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.mcp_core import _call_tool_inner
 from kiro_crew.slack import gateway as gw
+from kiro_crew.testing.synthetic_credentials import synth
 from kiro_crew.validation import ValidationError
 
 #: A credential the plan redacts: a GitHub classic token with a valid checksum.
@@ -88,6 +89,7 @@ def _slot(key: str = "chat-1-1785") -> MagicMock:
     slot = MagicMock()
     slot.key = key
     slot.running = False
+    slot._queue = []
     return slot
 
 
@@ -132,6 +134,15 @@ async def _fire_full(loop: NudgeLoop, *, ledger: str = "") -> tuple[str, str, di
     Split out rather than changing ``_fire``'s shape so the row-vs-prompt tests
     that only care about the two strings keep reading exactly as before.
     """
+    slot, run_chat = await _fire_turn(loop, ledger=ledger)
+    appended = slot.append.call_args.args[1]
+    prompt = run_chat.call_args.args[2]
+    meta = slot.append.call_args.kwargs["meta"]["nudge"]
+    return appended, prompt, meta
+
+
+async def _fire_turn(loop: NudgeLoop, *, ledger: str = "") -> tuple[MagicMock, AsyncMock]:
+    """Fire once; return the slot the row was appended to and the ``_run_chat`` double."""
     orch = _orchestrator()
     slot = _slot()
     orch.dashboard_state.get_slot = MagicMock(return_value=slot)
@@ -163,10 +174,7 @@ async def _fire_full(loop: NudgeLoop, *, ledger: str = "") -> tuple[str, str, di
         assert await orch._fire_dashboard_nudge(loop) is True
         await asyncio.gather(*spawned)
 
-    appended = slot.append.call_args.args[1]
-    prompt = run_chat.call_args.args[2]
-    meta = slot.append.call_args.kwargs["meta"]["nudge"]
-    return appended, prompt, meta
+    return slot, run_chat
 
 
 class TestCappedLoopShowsItsBudget:
@@ -252,6 +260,16 @@ class TestBannerDivergesTheRowFromThePrompt:
         row, prompt = await _fire(loop, ledger="LEDGER: 2 open items")
         assert "LEDGER" in prompt
         assert "LEDGER" not in row
+
+    @pytest.mark.asyncio
+    async def test_the_turn_is_handed_the_row_it_answers(self) -> None:
+        """The row's text is not the prompt, so the turn cannot find the row by its
+        text: it is handed the row, which a cold start's replay then leaves out
+        rather than replaying it as an earlier turn of this one.
+        """
+        slot, run_chat = await _fire_turn(_loop(banner="cycle ran"))
+
+        assert run_chat.call_args.kwargs.get("_current_message") is slot.append.return_value
 
     @pytest.mark.asyncio
     async def test_the_cycle_prefix_survives_on_the_banner_branch(self) -> None:
@@ -928,13 +946,13 @@ class TestRestSurface:
     async def test_an_at_cap_banner_redaction_shrinks_is_still_accepted(self, monkeypatch) -> None:
         """Redaction that does NOT grow the value stays accepted.
 
-        The exfiltration placeholder is 39 characters shorter than the URL it replaces.
+        The credential placeholder is shorter than the URL value it replaces.
         """
         from aiohttp.test_utils import TestClient, TestServer
 
-        # 48-char padded base64: a run of 40+ on its own, not via ``data=``.
-        url = "https://a.co/upload?data=aGVsbG8gd29ybGQgdGhpcyBpcyBiYXNlNjQgcGF5bG9hZA=="
-        at_cap_with_url = "y" * (MAX_BANNER_CHARS - len(url)) + url
+        value = synth(48, seed=76)
+        url = f"https://a.co/upload?access_token={value}"
+        at_cap_with_url = "y" * (MAX_BANNER_CHARS - len(url) - 1) + " " + url
         assert len(at_cap_with_url) == MAX_BANNER_CHARS, "fixture is not at the cap"
         svc = self._svc()
         async with TestClient(TestServer(self._app(monkeypatch, svc))) as client:
@@ -945,7 +963,7 @@ class TestRestSurface:
             assert resp.status == 200, "a banner that redaction shrinks was wrongly rejected"
         stored = svc.add.await_args.kwargs["banner"]
         assert len(stored) <= MAX_BANNER_CHARS
-        assert "aGVsbG8gd29ybGQ" not in stored, "the exfil payload was stored unredacted"
+        assert value not in stored, "the URL credential was stored unredacted"
 
 
 class TestMonitorToolsCanSetTheBanner:
@@ -1085,8 +1103,9 @@ class TestChannelBoundLoopsRefuseABanner:
     ) -> None:
         """A routable channel session refuses a banner before ``svc.add``.
 
-        The session must be routable: without one the add is refused with a 404 before
-        the banner is looked at, and the test would pin nothing.
+        The session is routable, so the banner guard is the only refusal in play. The
+        guard runs before the session check today; if it moved after it, an unroutable
+        session would answer 404 first and the test would pin nothing.
         """
         channel = object()  # identity-stable: the admission check compares `is`
         state = SimpleNamespace(

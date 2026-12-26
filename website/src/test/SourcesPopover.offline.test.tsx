@@ -15,6 +15,8 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createConnectedTestStore, createTestStore } from './helpers'
+import { sseDisconnected } from '../store/dashboardSlice'
+import en from '../i18n/locales/en.manual.json'
 
 const mocks = vi.hoisted(() => ({
   listRegistries: vi.fn(),
@@ -37,6 +39,13 @@ import SourcesPopover from '../components/appstore/SourcesPopover'
 
 const OFFLINE_TITLE = 'Gateway offline — reconnect to manage apps'
 const REG = { name: 'demo', repo: 'https://github.com/example/demo-registry', branch: 'main', trust: 'index' }
+
+/** A socket that opened and dropped: the outage wording, not the first-socket "Connecting" one (#53269). */
+function droppedStore() {
+  const s = createTestStore()
+  s.dispatch(sseDisconnected())
+  return s
+}
 
 function renderPopover(store: ReturnType<typeof createTestStore>) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } } })
@@ -72,7 +81,7 @@ beforeEach(() => {
 
 describe('SourcesPopover offline', () => {
   it('Install from path is inert on click and Enter, says why, and installs nothing', async () => {
-    renderPopover(createTestStore())
+    renderPopover(droppedStore())
     fireEvent.change(pathInput(), { target: { value: '/home/u/apps/my-app' } })
     const install = screen.getByRole('button', { name: 'Install disabled — gateway offline' })
     expect(install).toBeDisabled()
@@ -83,7 +92,7 @@ describe('SourcesPopover offline', () => {
   })
 
   it("each row's Refresh and Remove, and Sync apps, are inert, say why, and write nothing", async () => {
-    renderPopover(createTestStore())
+    renderPopover(droppedStore())
     const refresh = await screen.findByRole('button', { name: 'Refresh demo registry disabled — gateway offline' })
     const remove = screen.getByRole('button', { name: 'Remove demo registry disabled — gateway offline' })
     const sync = screen.getByRole('button', { name: 'Sync registry apps disabled — gateway offline' })
@@ -99,7 +108,7 @@ describe('SourcesPopover offline', () => {
   })
 
   it('the add form opens, but its submit and Enter in its fields add nothing', async () => {
-    renderPopover(createTestStore())
+    renderPopover(droppedStore())
     await openAddForm()
     const submit = screen.getByRole('button', { name: 'Add Registry disabled — gateway offline' })
     expect(submit).toBeDisabled()
@@ -114,10 +123,35 @@ describe('SourcesPopover offline', () => {
 
   it('the repository link stays live', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
-    renderPopover(createTestStore())
+    renderPopover(droppedStore())
     fireEvent.click(await screen.findByRole('button', { name: `Open ${REG.repo} repository` }))
     expect(open).toHaveBeenCalledTimes(1)
     open.mockRestore()
+  })
+})
+
+describe('SourcesPopover while the first socket opens', () => {
+  it('Install, each row\'s Refresh and Remove, Sync apps and the add submit say what the top bar says (#53269)', async () => {
+    renderPopover(createTestStore())
+    fireEvent.change(pathInput(), { target: { value: '/home/u/apps/my-app' } })
+    const refused = [
+      screen.getByRole('button', { name: 'Install' }),
+      await screen.findByRole('button', { name: 'Refresh demo registry' }),
+      screen.getByRole('button', { name: 'Remove demo registry' }),
+      screen.getByRole('button', { name: 'Sync registry apps' }),
+    ]
+    expect(refused.map(b => b.getAttribute('aria-disabled'))).toEqual(['true', 'true', 'true', 'true'])
+    expect(new Set(refused.map(b => b.getAttribute('title')))).toEqual(new Set([en.app.gateway_connecting]))
+    for (const b of refused) fireEvent.click(b)
+    // The add form replaces Sync apps, so its submit is read once it is open.
+    await openAddForm()
+    const submit = screen.getByRole('button', { name: 'Add Registry' })
+    expect(submit).toHaveAttribute('aria-disabled', 'true')
+    expect(submit).toHaveAttribute('title', en.app.gateway_connecting)
+    fireEvent.click(submit)
+    expect(mocks.installApp).not.toHaveBeenCalled()
+    expect(mocks.refreshRegistries).not.toHaveBeenCalled()
+    expect(mocks.updateRegistries).not.toHaveBeenCalled()
   })
 })
 

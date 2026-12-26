@@ -10,8 +10,9 @@ newline-delimited stdio) that ``kiro_crew.acp.client.AcpClient`` drives:
     session/set_model -> {}
     session/prompt    -> stream update(s), then {stopReason: "end_turn"}
 
-Spawned as the KAS relay (``acp --agent-engine v3 ...``, the argv
-``kiro_crew.acp.kas_transport.build_kas_argv`` renders) it also reports every
+Spawned as KAS (Kiro Crew's own engine argv, ``... --transport=stdio ...``, through
+the launcher ``kiro_crew.testing.fake_kas_engine`` lays down; or the kiro-cli relay's
+``acp --agent-engine v3 ...``) it also reports every
 managed MCP server the host declared -- the session-level ``mcpServers`` array
 and the active ``_meta.kiro.customAgents`` entry's ``mcpServers`` block -- as
 ``connected`` through ``_kiro/mcp/status`` plus ``_kiro/tools/didChange``,
@@ -83,6 +84,40 @@ Prompt-driven behaviour on ``session/prompt`` (the reply is always sent last):
   ``session/cancel`` during the hold acks with ``stopReason: "cancelled"``.
 * ``[[ERROR]]`` -> reply with a JSON-RPC error instead of a result.
 * ``[[MAXTOKENS]]`` / ``[[REFUSAL]]`` -> alternate terminal ``stopReason``.
+
+With ``KIROCREW_FAKE_ACP_REPUBLISH_SECS`` set to a positive number of seconds,
+the KAS relay re-sends, that often and to every open session, a
+``_kiro/mcp/status`` snapshot whose servers each list
+``KIROCREW_FAKE_ACP_CATALOG_TOOLS`` tools with full descriptions and input
+schemas, followed by a ``config_option_update`` carrying a large select. A
+real engine sends both whenever its servers or options change, idle sessions
+included; this is how a load test gets those frames at a realistic size.
+
+With ``KIROCREW_FAKE_ACP_RESUME`` set to a non-empty value (off by default, or
+by launching ``kiro_crew.testing.fake_acp_backend_resume``, which sets it) the
+fake can resume a session, including one a replaced process created: it
+advertises ``loadSession: true``, mints ``sess_<uuid>`` ids, keeps each session
+as ``<KIRO_HOME or ~/.kiro>/sessions/cli/<sid>.json`` plus a ``<sid>.jsonl`` of
+its turns (the two files the host's ``session_files_resumable`` looks for on
+kiro-cli; a KAS-routed spawn reads the same files in ``session/load``), and
+answers ``session/load`` by replaying each turn with ``_meta.kiro.replay: true``
+-- the marker the host counts for ``require_replay``. An unknown id is an error.
+With it unset nothing changes: ``loadSession`` stays ``false``.
+
+With ``KIROCREW_FAKE_ACP_SCRIPT`` naming a JSON file, a chat prompt the script
+answers gets the script's reply instead of any of the above
+(:mod:`kiro_crew.testing.scripted_replies` documents the file).
+
+With ``KIROCREW_FAKE_ACP_EXPECT_HOST_TOKEN`` set (off by default), the KAS relay
+spawn asks the host for its credential before it answers any ``session/prompt``,
+as the engine does on a relay started with ``--auth-method client`` (the fake
+asks whatever ``--auth-method`` says): it sends the connection-level
+``_kiro/auth/getAccessToken`` request (no ``sessionId``, empty params) and
+waits for the answer (bounded by ``PERMISSION_WAIT_SECS``). Unless the
+answer's ``result.accessToken`` equals the variable's value the prompt fails with a JSON-RPC error that names the outcome
+(no answer, an error, the wrong token) and never echoes a token. A plain kiro-cli
+spawn (no engine flag) never sends the request, and with the variable unset
+nothing changes.
 
 Observing a cancel mid-turn requires reading stdin while a prompt is streaming,
 so ``main()`` reads on a background thread into a queue rather than looping
@@ -226,7 +261,22 @@ _POLL_INTERVAL_SECS = 0.02
 ERROR_CODE = -32603
 ERROR_MESSAGE = "fake ACP backend: injected failure"
 
+#: Names the reply script (``kiro_crew.testing.scripted_replies.SCRIPT_ENV``,
+#: spelled here so this module stays stdlib-only at import time).
+SCRIPT_ENV = "KIROCREW_FAKE_ACP_SCRIPT"
+_SCRIPT_TOOL_IDS = itertools.count(1)
+#: Characters per scripted message chunk. A character grows to at most 12 bytes
+#: once JSON-escaped, so a chunk stays near 3 MiB, well under the 10 MiB line
+#: limit of the transports that read these frames.
+_SCRIPT_CHUNK_CHARS = 256 * 1024
 _SESSION_IDS = itertools.count(1)
+#: Opt-in session resume (module docstring), OFF unless this is non-empty. An
+#: env var the backend reads, plus a launcher module that sets it, because a
+#: ``pod_up`` throwaway instance takes only a fake engine root as an override
+#: (``fake_kas_engine.fake_kas_engine_root(dir, backend=<launcher>)``).
+RESUME_ENV = "KIROCREW_FAKE_ACP_RESUME"
+#: The turn being answered, ``{"sid", "prompt", "reply"}``; ``None`` between turns.
+_TURN: dict[str, Any] | None = None  # process-cache-ok: every session/prompt resets it first
 _SESSION_ID = "fake-1"
 _SESSIONS: dict[str, tuple[list[dict[str, Any]], str]] = {}
 #: ``_meta.kiro.customAgents`` as each session/new declared them, by session id:
@@ -238,15 +288,19 @@ _SESSION_AGENTS: dict[str, list[dict[str, Any]]] = {}
 #: ``sess_<uuid>`` id and creates ``<dir>/<id>/``, every ``session/prompt``
 #: builds the request a model would see -- the whole conversation so far, not
 #: just the new prompt -- and appends it to ``<dir>/<id>/messages.jsonl`` and to
-#: the append-only ``<dir>/requests.jsonl``, and ``_kiro/session/delete`` removes
-#: ``<dir>/<id>/`` (KAS's delete drops the record; kiro-cli's terminate does not,
-#: so terminate leaves it). Tests read ``requests.jsonl`` to see what each turn
+#: the append-only ``<dir>/requests.jsonl`` (each line names the serving process
+#: by ``process``, an id no later process reuses, beside its ``pid``), and
+#: ``_kiro/session/delete`` removes ``<dir>/<id>/`` (KAS's delete drops the
+#: record; kiro-cli's terminate does not, so terminate leaves it). Tests read ``requests.jsonl`` to see what each turn
 #: would have sent and the directory to see which records outlived their session.
 NATIVE_STORE_ENV = "KIROCREW_FAKE_ACP_STORE_DIR"
 NATIVE_REQUEST_LOG = "requests.jsonl"
 _NATIVE_SID_RE = re.compile(r"^sess_[0-9a-f-]{36}$")
 #: The conversation each session has had, by session id, for the request above.
 _HISTORY: dict[str, list[str]] = {}
+#: An id unique to this process, written on each request line. Unlike the pid,
+#: no later process carries the same value.
+_PROCESS_ID = uuid.uuid4().hex
 
 
 def _native_store() -> str:
@@ -277,6 +331,7 @@ def _native_prompt(store: str, session_id: str, text: str) -> None:
         {
             "sid": session_id,
             "pid": os.getpid(),
+            "process": _PROCESS_ID,
             "turn": len(history),
             "cwd": (_SESSIONS.get(session_id) or ([], ""))[1],
             "request_chars": len(request),
@@ -302,10 +357,13 @@ def _native_delete(store: str, session_id: str) -> None:
     os.rmdir(record)
 
 
-# The KAS relay's engine flag (kas_transport.KAS_RELAY_ENGINE_FLAG; spelled here
-# so this module stays stdlib-only). Its presence in argv is what tells a KAS
-# spawn from a kiro-cli one, and only the KAS spawn reports MCP readiness.
+# The KAS relay's engine flag (kas_transport.KAS_RELAY_ENGINE_FLAG) and the
+# engine's own transport argument (kas_transport.KAS_BUNDLE_TRANSPORT_ARG), which
+# Kiro Crew's engine spawn passes (testing.fake_kas_engine); spelled here so this
+# module stays stdlib-only. Either in argv tells a KAS spawn from a kiro-cli one,
+# and only the KAS spawn reports MCP readiness.
 KAS_RELAY_FLAG = "--agent-engine"
+KAS_ENGINE_TRANSPORT_ARG = "--transport=stdio"
 _KAS_RELAY = False
 #: The one tool every reported managed server advertises; a non-empty catalog on
 #: the connected entry is the readiness barrier's exposure evidence.
@@ -322,6 +380,13 @@ _BROWSER_TOOL_CALL_ID = "fake-browser-1"
 _TOOL_PURPOSE = "Say hello from the fake backend"
 _PERMISSION_REQ_ID = 9001
 _ELICIT_REQ_ID = 9002
+_HOST_TOKEN_REQ_ID = 9003
+#: Opt-in host credential check (module docstring): the token the host must
+#: answer ``_kiro/auth/getAccessToken`` with before a prompt is served.
+HOST_TOKEN_ENV = "KIROCREW_FAKE_ACP_EXPECT_HOST_TOKEN"
+#: The engine's credential callback (``kas_transport.METHOD_KAS_AUTH_GET_ACCESS_TOKEN``,
+#: spelled here so this module stays stdlib-only).
+HOST_TOKEN_METHOD = "_kiro/auth/getAccessToken"
 _ELICIT_FORM_SCHEMA = {
     "type": "object",
     "properties": {
@@ -344,12 +409,20 @@ def slow_hold_path(hold_dir: str, token: str) -> str:
     return os.path.join(hold_dir, token)
 
 
+#: Serializes stdout: the republish thread writes beside the main loop.
+_SEND_LOCK = threading.Lock()
+
+
 def _send(obj: dict[str, Any]) -> None:
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
+    line = json.dumps(obj) + "\n"
+    with _SEND_LOCK:
+        sys.stdout.write(line)
+        sys.stdout.flush()
 
 
 def _result(req_id: Any, result: dict[str, Any]) -> None:
+    if _TURN is not None:
+        _resume_record_turn(result)
     _send({"jsonrpc": "2.0", "id": req_id, "result": result})
 
 
@@ -357,12 +430,97 @@ def _notify(method: str, params: dict[str, Any]) -> None:
     _send({"jsonrpc": "2.0", "method": method, "params": params})
 
 
+def _resume_on() -> bool:
+    return bool(os.environ.get(RESUME_ENV, ""))
+
+
+def _resume_dir() -> str:
+    """Where kiro-cli keeps ``<sid>.json`` / ``<sid>.jsonl`` (``KIRO_HOME`` aware)."""
+    home = os.environ.get("KIRO_HOME") or os.path.join(os.path.expanduser("~"), ".kiro")
+    return os.path.join(home, "sessions", "cli")
+
+
+def _resume_new(session_id: str, cwd: str) -> None:
+    os.makedirs(_resume_dir(), exist_ok=True)
+    with open(os.path.join(_resume_dir(), f"{session_id}.json"), "w", encoding="utf-8") as fh:
+        json.dump({"id": session_id, "cwd": cwd}, fh)
+
+
+def _resume_save_cursor(session_id: str, script: Any) -> None:
+    """Keep how far the ordered script has run in ``<sid>.json``, for a later process."""
+    path = os.path.join(_resume_dir(), f"{session_id}.json")
+    with open(path, encoding="utf-8") as fh:
+        record = json.load(fh)
+    # shortcut: reads the script's private cursor, the one place that knows it.
+    record["cursor"] = script._cursor.get(session_id, 0)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(record, fh)
+
+
+def _resume_turns(session_id: str) -> list[dict[str, str]]:
+    try:
+        with open(os.path.join(_resume_dir(), f"{session_id}.jsonl"), encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+    except OSError:
+        return []
+
+
+def _resume_load(req_id: Any, params: dict[str, Any]) -> None:
+    """``session/load``: replay every stored turn, then answer like kiro-cli."""
+    session_id = str(params.get("sessionId", ""))
+    path = os.path.join(_resume_dir(), f"{session_id}.json")
+    if not _NATIVE_SID_RE.fullmatch(session_id) or not os.path.isfile(path):
+        _error(req_id, message=f"Session not found: {session_id}")
+        return
+    _SESSIONS[session_id] = (params.get("mcpServers") or [], params.get("cwd") or "")
+    _SESSION_AGENTS[session_id] = _custom_agents(params)
+    script = _script()
+    if script is not None:
+        with open(path, encoding="utf-8") as fh:
+            script._cursor[session_id] = int(json.load(fh).get("cursor", 0))
+    replay = {"kiro": {"replay": True}}
+    for turn in _resume_turns(session_id):
+        for kind, key in (("user_message_chunk", "prompt"), ("agent_message_chunk", "reply")):
+            _update(
+                session_id,
+                {
+                    "sessionUpdate": kind,
+                    "content": {"type": "text", "text": turn.get(key, "")},
+                    "_meta": replay,
+                },
+            )
+    _result(req_id, {"modes": {}})
+    _report_mcp_ready(session_id)
+
+
+def _resume_record_turn(result: dict[str, Any]) -> None:
+    """Append the finished turn to the session's ``.jsonl`` (resume mode only)."""
+    global _TURN
+    turn, _TURN = _TURN, None
+    if turn is None or "stopReason" not in result:
+        return
+    with open(os.path.join(_resume_dir(), f"{turn['sid']}.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"prompt": turn["prompt"], "reply": "".join(turn["reply"])}) + "\n")
+
+
 def _update(session_id: str, update: dict[str, Any]) -> None:
+    if _TURN is not None and update.get("sessionUpdate") == "agent_message_chunk":
+        _TURN["reply"].append(str((update.get("content") or {}).get("text", "")))
     _notify("session/update", {"sessionId": session_id, "update": update})
 
 
-def _error(req_id: Any, code: int = ERROR_CODE, message: str = ERROR_MESSAGE) -> None:
-    _send({"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}})
+def _error(
+    req_id: Any,
+    code: int = ERROR_CODE,
+    message: str = ERROR_MESSAGE,
+    data: dict[str, Any] | None = None,
+) -> None:
+    global _TURN
+    _TURN = None  # a failed turn is not kept
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    _send({"jsonrpc": "2.0", "id": req_id, "error": error})
 
 
 def _custom_agents(params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -424,6 +582,86 @@ def _report_mcp_ready(session_id: str, mode_id: str | None = None) -> None:
             "tags": [{"source": "mcp", "tag": f"@{name}/{MCP_CATALOG_TOOL}"} for name in names],
         },
     )
+
+
+REPUBLISH_ENV = "KIROCREW_FAKE_ACP_REPUBLISH_SECS"
+CATALOG_TOOLS_ENV = "KIROCREW_FAKE_ACP_CATALOG_TOOLS"
+
+
+def _catalog(server: str, count: int) -> list[dict[str, Any]]:
+    """*count* tools for *server*, each with a description and an input schema."""
+    tools = [{"name": MCP_CATALOG_TOOL, "description": "probe", "disabled": False}]
+    for i in range(1, count):
+        tools.append(
+            {
+                "name": f"{server}_tool_{i}",
+                "description": f"Tool {i} of {server}. " + "Reads and writes things. " * 40,
+                "disabled": False,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        f"arg_{j}": {"type": "string", "description": "An argument. " * 6}
+                        for j in range(6)
+                    },
+                    "required": ["arg_0"],
+                },
+            }
+        )
+    return tools
+
+
+def _republish(session_id: str, tools: int) -> None:
+    """One status snapshot and one config update for *session_id*."""
+    names = _managed_server_names(session_id, None)
+    _notify(
+        "_kiro/mcp/status",
+        {
+            "sessionId": session_id,
+            "servers": [
+                {
+                    "name": name,
+                    "status": "connected",
+                    "tools": _catalog(name, tools),
+                    "prompts": [],
+                    "resources": [],
+                    "resourceTemplates": [],
+                    "_meta": _MCP_CLIENT_ORIGIN,
+                }
+                for name in names
+            ],
+        },
+    )
+    _update(
+        session_id,
+        {
+            "sessionUpdate": "config_option_update",
+            "configOptions": [
+                {
+                    "id": "fake_profile",
+                    "name": "Profile",
+                    "type": "select",
+                    "currentValue": "p0",
+                    "options": [
+                        {
+                            "value": f"p{i}",
+                            "name": f"Profile {i}",
+                            "description": "A profile. " * 30,
+                        }
+                        for i in range(60)
+                    ],
+                }
+            ],
+        },
+    )
+
+
+def _republish_loop(every: float, tools: int) -> None:
+    """Re-send every open session's status and options every *every* seconds."""
+    while True:
+        time.sleep(every)
+        for session_id in list(_SESSIONS):
+            if session_id in _SESSIONS:
+                _republish(session_id, tools)
 
 
 # Mid-turn inbox: main() reads stdin on a background thread into this queue, so a
@@ -672,6 +910,33 @@ def _emit_elicitation(session_id: str, mode: str) -> str:
     return ELICIT_ANSWER_PREFIX + json.dumps(echoed, sort_keys=True)
 
 
+def _host_token_refusal() -> str | None:
+    """Why the host's credential answer fails the opt-in check, or ``None`` to serve.
+
+    ``None`` without asking when ``HOST_TOKEN_ENV`` is unset or this is not the KAS
+    relay spawn. Otherwise sends the engine's credential request and compares the
+    answer's ``accessToken`` with the variable's value. The message never carries a
+    token, only which way the answer missed.
+    """
+    expected = os.environ.get(HOST_TOKEN_ENV, "")
+    if not expected or not _KAS_RELAY:
+        return None
+    _send({"jsonrpc": "2.0", "id": _HOST_TOKEN_REQ_ID, "method": HOST_TOKEN_METHOD, "params": {}})
+    answer = _await_inbox(
+        lambda m: m.get("method") is None and m.get("id") == _HOST_TOKEN_REQ_ID,
+        PERMISSION_WAIT_SECS,
+    )
+    if answer is None:
+        return f"fake ACP backend: the host did not answer {HOST_TOKEN_METHOD}"
+    if "error" in answer:
+        return f"fake ACP backend: the host refused {HOST_TOKEN_METHOD}"
+    result = answer.get("result")
+    token = result.get("accessToken") if isinstance(result, dict) else None
+    if token != expected:
+        return f"fake ACP backend: the host answered {HOST_TOKEN_METHOD} with another token"
+    return None
+
+
 class _SlowHoldExpired(Exception):
     """A held stream was not released within ``SLOW_HOLD_WAIT_SECS``."""
 
@@ -742,8 +1007,93 @@ def _stream_slowly(
     return bool(cancelled or (cancel_aware and _cancel_requested(session_id)))
 
 
+def _script() -> Any:
+    """The reply script, or ``None`` when ``SCRIPT_ENV`` is unset or unusable.
+
+    With the variable unset nothing below changes. The script module is
+    imported only then: it reads the file through Kiro Crew's guarded reader,
+    which this stdlib-only module cannot import at load time.
+    """
+    if not os.environ.get(SCRIPT_ENV, "").strip():
+        return None
+    try:
+        from kiro_crew.testing import scripted_replies
+    except ImportError:
+        sys.stderr.write(
+            f"fake ACP backend script: {SCRIPT_ENV} ignored: "
+            "kiro_crew is not importable by this interpreter\n"
+        )
+        return None
+    return scripted_replies.active_script()
+
+
+def _send_scripted(req_id: Any, session_id: str, reply: Any) -> None:
+    """Stream one ``scripted_replies.ScriptedReply``, then its result or error."""
+    if reply.error is not None:
+        code = ERROR_CODE if reply.error_code is None else reply.error_code
+        _error(req_id, code=code, message=reply.error, data=reply.error_data)
+        return
+    for tool in reply.tools:
+        tool_call_id = f"fake-script-tool-{next(_SCRIPT_TOOL_IDS)}"
+        call: dict[str, Any] = {
+            "sessionUpdate": "tool_call",
+            "toolCallId": tool_call_id,
+            "title": tool.title,
+            "kind": tool.kind,
+            "status": "pending",
+            "rawInput": tool.input,
+        }
+        if tool.name:
+            # Where kiro-cli names its own tool: the tool_call frame alone.
+            call["_meta"] = {"kiro": {"toolName": tool.name}}
+        _update(session_id, call)
+        status = tool.status
+        if tool.ask:
+            _send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": _PERMISSION_REQ_ID,
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": session_id,
+                        "toolCall": {
+                            "toolCallId": tool_call_id,
+                            "title": tool.title,
+                            "kind": tool.kind,
+                        },
+                        "options": [
+                            {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                            {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+                        ],
+                    },
+                }
+            )
+            if _permission_status(session_id) == "failed":
+                status = "failed"
+        done: dict[str, Any] = {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": tool_call_id,
+            "status": status,
+        }
+        if tool.output is not None:
+            done["rawOutput"] = tool.output
+        _update(session_id, done)
+    for start in range(0, len(reply.text), _SCRIPT_CHUNK_CHARS):
+        _update(
+            session_id,
+            {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {
+                    "type": "text",
+                    "text": reply.text[start : start + _SCRIPT_CHUNK_CHARS],
+                },
+            },
+        )
+    _result(req_id, {"stopReason": reply.stop})
+
+
 def _handle(msg: dict[str, Any]) -> None:
-    global _SESSION_ID
+    global _SESSION_ID, _TURN
 
     method = msg.get("method")
     if method is None:
@@ -760,14 +1110,14 @@ def _handle(msg: dict[str, Any]) -> None:
             req_id,
             {
                 "protocolVersion": PROTOCOL_VERSION,
-                "agentCapabilities": {"loadSession": False},
+                "agentCapabilities": {"loadSession": _resume_on()},
             },
         )
     elif method == "session/new":
         # Warm reset creates the new handle before destroying the old one.
         # Reusing an ID makes old.destroy() remove the new runtime event queue.
         store = _native_store()
-        if store:
+        if store or _resume_on():
             _SESSION_ID = f"sess_{uuid.uuid4()}"
         else:
             _SESSION_ID = f"fake-{next(_SESSION_IDS)}"
@@ -776,8 +1126,12 @@ def _handle(msg: dict[str, Any]) -> None:
         _SESSION_AGENTS[_SESSION_ID] = _custom_agents(params)
         if store:
             _native_new(store, _SESSION_ID, params.get("cwd") or "")
+        if _resume_on():
+            _resume_new(_SESSION_ID, params.get("cwd") or "")
         _result(req_id, {"sessionId": _SESSION_ID})
         _report_mcp_ready(_SESSION_ID)
+    elif method == "session/load" and _resume_on():
+        _resume_load(req_id, msg.get("params") or {})
     elif method in ("_kiro.dev/session/terminate", "_kiro/session/delete"):
         params = msg.get("params") or {}
         _SESSIONS.pop(str(params.get("sessionId", "")), None)
@@ -785,7 +1139,8 @@ def _handle(msg: dict[str, Any]) -> None:
         store = _native_store()
         if store and method == "_kiro/session/delete":
             _native_delete(store, str(params.get("sessionId", "")))
-        _result(req_id, {})
+        # KAS answers its delete with a Boolean ``success`` (``mcp-live-apply-live.jsonl``).
+        _result(req_id, {"success": True} if method == "_kiro/session/delete" else {})
     elif method == "session/set_mode":
         # Reported again here, not only after session/new: the host counts every
         # frame queued before its set_mode request as describing the pre-switch
@@ -804,8 +1159,15 @@ def _handle(msg: dict[str, Any]) -> None:
         if session is None:
             _error(req_id, message="Unknown or terminated ACP session")
             return
+        refusal = _host_token_refusal()
+        if refusal is not None:
+            _error(req_id, message=refusal)
+            return
         servers, cwd = session
         text = _prompt_text(params)
+        _TURN = None
+        if _resume_on() and not text.lstrip().startswith(NAMING_PROMPT_OPENING):
+            _TURN = {"sid": session_id, "prompt": text, "reply": []}
         store = _native_store()
         if store:
             _native_prompt(store, session_id, text)
@@ -834,6 +1196,13 @@ def _handle(msg: dict[str, Any]) -> None:
                 },
             )
             _result(req_id, {"stopReason": "end_turn"})
+            return
+        script = _script()
+        scripted = script.reply_for(session_id, text) if script is not None else None
+        if script is not None and _resume_on():
+            _resume_save_cursor(session_id, script)
+        if scripted is not None:
+            _send_scripted(req_id, session_id, scripted)
             return
         if ERROR_TRIGGER in text:
             # A JSON-RPC error instead of a result: the turn fails, not stops.
@@ -929,7 +1298,7 @@ def main() -> None:
     global _KAS_RELAY
 
     args = sys.argv[1:]
-    _KAS_RELAY = KAS_RELAY_FLAG in args
+    _KAS_RELAY = KAS_RELAY_FLAG in args or KAS_ENGINE_TRANSPORT_ARG in args
     if args == ["--version"]:
         print(FAKE_VERSION)
         return
@@ -960,6 +1329,12 @@ def main() -> None:
     # option: the backend suite also runs on Windows.
     reader = threading.Thread(target=_pump_stdin, name="fake-acp-stdin", daemon=True)
     reader.start()
+    every = float(os.environ.get(REPUBLISH_ENV, "0") or 0)
+    if _KAS_RELAY and every > 0:
+        tools = max(1, int(os.environ.get(CATALOG_TOOLS_ENV, "25") or 25))
+        threading.Thread(
+            target=_republish_loop, args=(every, tools), name="fake-acp-republish", daemon=True
+        ).start()
     while True:
         msg = _INBOX.get()
         if msg is None:

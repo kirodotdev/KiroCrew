@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         config_local_path,
         default_template,
         discovery_executor,
+        is_internal_agent_spec,
         kiro_agents_dir_path,
         list_agents,
         logger,
@@ -47,6 +48,10 @@ class _AppRegisteredTemplate(Exception):
 
 class _BackgroundOnlyTemplate(Exception):
     """The template is a managed background-only spec, which no chat runs."""
+
+
+class _InternalTemplate(Exception):
+    """The template is a spec Kiro Crew generates for its own use (``is_internal_agent_spec``)."""
 
 
 def _is_app_registered(info: AgentInfo) -> bool:
@@ -67,6 +72,10 @@ def _default_template_ineligible_reason(info: AgentInfo) -> str | None:
 
     if _is_background_only(info):
         return "background_only"
+    # The agent sync and the spawn roster leave generated specs out by the
+    # same predicate.
+    if is_internal_agent_spec(info):
+        return "internal"
     if _is_app_registered(info):
         return "app_registered"
     return None
@@ -109,6 +118,9 @@ async def _installed_template_alias(
     (AIM) and user-authored agents remain eligible; this function makes no
     claim about what an external package lifecycle does to their files.
 
+    A spec Kiro Crew generates for its own use raises :class:`_InternalTemplate`:
+    a side turn's ``<agent>--readonly`` has no grants, hooks or ``mcp.json``.
+
     Lineage is NOT decided here: ``AgentInfo.private_to`` is display data that an
     unreadable sidecar degrades to ``""``. The locked write re-reads it strictly
     through :func:`_foreign_private_copy_owner`, as every binding writer does.
@@ -129,6 +141,8 @@ async def _installed_template_alias(
                 raise _BackgroundOnlyTemplate(name)
             if reason == "app_registered":
                 raise _AppRegisteredTemplate(name)
+            if reason == "internal":
+                raise _InternalTemplate(name)
             # Stamped ``kirocrew`` (the mark every non-sync writer leaves), not the
             # spec's discovery source: the owner chose this crewmate, so neither
             # the startup prune of generated sync rows nor the sync's prune of
@@ -239,7 +253,7 @@ async def api_default_agent(request: web.Request) -> web.Response:
     overridden = await asyncio.to_thread(_overlay_kiro_agent) is not None
     # Two defaults, two fields. `default_template` is what an agent-less session,
     # cron or slot RUNS, so the surfaces that label one (the Schedule page's
-    # agent column, the Worlds agent rail) read it here rather than the alias.
+    # agent column) read it here rather than the alias.
     response: dict[str, object] = {
         "default_agent": cfg.default_agent,
         "default_template": default_template(cfg),
@@ -283,7 +297,8 @@ async def _set_default_template(
 
     Writes ``agent.default_agent`` (read back through :func:`default_template`)
     and touches no crewmate record. Refused for a name no user-level template
-    declares, for an app's agent (its install lifecycle removes the file), for
+    declares, for an app's agent (its install lifecycle removes the file), for a
+    spec Kiro Crew generates for its own use (``is_internal_agent_spec``), for
     another crew's private copy, when the template vanished between the probe
     and the locked write, and when ``config.local.json`` pins the field, since
     the base write would then change nothing a new session reads.
@@ -323,6 +338,15 @@ async def _set_default_template(
             },
             status=409,
         )
+    except _InternalTemplate:
+        return web.json_response(
+            {
+                "error": f"agent {name!r} is a spec Kiro Crew generates for its own use; "
+                "it cannot be the default for new sessions",
+                "code": "default_template_internal",
+            },
+            status=409,
+        )
     if installed is None:
         return web.json_response(
             {
@@ -348,10 +372,13 @@ async def _set_default_template(
                 current = list_agents(agents_dir=agents_dir)
             except Exception as exc:
                 raise _StaleBinding() from exc
+            # A side turn can publish its generated spec at the probed filename
+            # in the window: that file is a different template too.
             if not any(
                 info.scope == SCOPE_GLOBAL
                 and info.name == name
                 and info.filename == installed_filename
+                and not is_internal_agent_spec(info)
                 for info in current
             ):
                 raise _StaleBinding()

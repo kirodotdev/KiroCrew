@@ -4,7 +4,6 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../api/client'
 import { createTestStore, renderWithProviders } from './helpers'
 import SessionDashboardsPage from '../pages/chat/command-center/SessionDashboardsPage'
-import { crewModePreviewOn } from './crewModePreview'
 
 vi.mock('../hooks/useSandboxDoc', () => ({
   useSandboxDoc: (html: string | null) => ({ url: html ? '/sandbox/card' : null, pending: false, failed: false, retry: vi.fn() }),
@@ -61,6 +60,17 @@ describe('all session dashboards', () => {
     expect(generate).not.toHaveBeenCalled()
     fireEvent.click(within(inbox).getByRole('button', { name: 'Approve once' }))
     await waitFor(() => expect(approve).toHaveBeenCalledWith({ origin: 'coordinator', id: 'approval-2', slot: 'slot-2', instance: 'inst-2' }, 'approve'))
+  })
+
+  it('badges a turn queued in fair admission as Queued, not Idle or Running', async () => {
+    const initial = createTestStore().getState()
+    const queued = createTestStore({ ...initial, dashboard: { ...initial.dashboard, connected: true, slotsLoaded: true, slots: [
+      { key: 'slot-q', title: 'Queued one', messages: 2, running: true, admission_queued: true },
+    ] } })
+    renderWithProviders(<SessionDashboardsPage />, { store: queued })
+    const [card] = await screen.findAllByTestId('session-dashboard-card')
+    expect(within(card).getByText('Queued')).toBeVisible()
+    expect(within(card).queryByText('Idle')).toBeNull()
   })
 
   it('keeps cards in place on live activity and re-sorts on a filter change', async () => {
@@ -352,6 +362,3 @@ describe('all session dashboards', () => {
   })
 
 })
-
-// Last, after the file's own hooks that clear localStorage: Crew Mode is a feature preview.
-crewModePreviewOn()

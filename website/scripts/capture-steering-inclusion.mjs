@@ -71,7 +71,7 @@ try {
       },
     })
     await page.goto(`${base}/capabilities?tab=steering`, { waitUntil: 'networkidle' })
-    const list = page.getByRole('listbox', { name: 'Steering files' })
+    const list = page.getByRole('group', { name: 'Steering files' })
     await list.waitFor({ timeout: 20000 })
     await page.waitForTimeout(500)
     await list.screenshot({ path: `${OUT}/inclusion-chips-${scheme}.png` })

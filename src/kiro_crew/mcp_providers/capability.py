@@ -2,13 +2,15 @@
 
 The public core carries no package-manager CLI of its own: an *edition* may
 install a ``CapabilityManager`` that owns its registry grammar, output parsing,
-and error translation. This
-provider surfaces that seam inside MCP discovery so a companion edition's
-registry shows up next to the official MCP registry with a provider badge.
+and error translation. This provider surfaces that seam inside MCP discovery so
+a companion edition's registry shows up next to the official MCP registry with a
+provider badge.
 
-On the public build the Default manager reports ``available() → False`` and
-this provider is simply never registered — external installs only see the
-official registry.
+The provider is always registered and asks the manager on every search: on the
+public build the Default manager reports ``available() → False``, so external
+installs only ever search the official registry, while an edition manager that
+becomes available later (its CLI installed after the gateway started) is
+searched from the next request.
 
 The manager is injected as a zero-arg factory rather than imported from the
 dashboard layer so ``kiro_crew.mcp_providers`` stays importable standalone
@@ -79,10 +81,8 @@ def _normalize_row(row: Any) -> dict[str, str | bool] | None:
 def _matches(entry: dict[str, str | bool], needle: str) -> bool:
     """Client-side match for one normalized entry against a lowercased needle.
 
-    One spelling, used by both the pre-cap filter in
-    :meth:`CapabilityProvider._list_entries` and :meth:`CapabilityProvider.search`.
-    They must agree: the cap is applied to what this returns, so a needle the
-    search would have accepted but this rejects is a row search can never see.
+    The one match :meth:`CapabilityProvider._list_entries` applies, before its
+    cap, to every row it hands to :meth:`CapabilityProvider.search`.
     ``fetch_detail`` passes a server id, which is part of the haystack, so the
     row it wants passes this filter — and :meth:`CapabilityProvider._list_entries`
     keeps the first entry whose id equals the needle, ignoring case, even when
@@ -112,6 +112,23 @@ class CapabilityProvider:
             return bool(self._manager_factory().available())
         except Exception:
             return False
+
+    def unavailable_reason(self) -> str:
+        """Why the edition manager cannot be searched right now, or ``""``.
+
+        The manager's optional ``unavailable_reason()`` (see
+        ``CapabilityManager.available``), passed through without asking
+        ``available()`` again: the registry asks only after :meth:`is_available`
+        returned False, and the op reads the state that probe left. The public
+        Default has no such op, so a build without an edition package manager says
+        nothing here and its search carries no outcome for this provider.
+        """
+        try:
+            read = getattr(self._manager_factory(), "unavailable_reason", None)
+            reason = read() if callable(read) else ""
+        except Exception:
+            return ""
+        return reason if isinstance(reason, str) else ""
 
     async def _list_entries(self, query: str | None = None) -> list[dict[str, str | bool]]:
         """Registry rows, optionally asking the manager to filter first.
@@ -181,20 +198,17 @@ class CapabilityProvider:
         return entries
 
     async def search(self, query: str, *, limit: int = 20) -> list[McpSearchResult]:
-        """List the edition registry and filter client-side.
+        """List the edition registry, filtered client-side by ``_list_entries``.
 
         The needle is also passed DOWN to the manager, which may filter
-        server-side. The client-side pass stays regardless, so a manager that
-        ignores the hint is still correct — and ``_list_entries`` applies the
-        same match before its guard, so an ignored hint costs the manager a
-        full listing, never reach."""
+        server-side. ``_list_entries`` matches every row itself before its
+        guard, so a manager that ignores the hint is still correct: an ignored
+        hint costs the manager a full listing, never reach."""
         needle = query.strip().lower()
         if not needle:
             return []
         results: list[McpSearchResult] = []
         for entry in await self._list_entries(needle):
-            if not _matches(entry, needle):
-                continue
             results.append(self._result(entry))
             if len(results) >= limit:
                 break

@@ -15,11 +15,13 @@ earlier writer left in the file.
 
 from __future__ import annotations
 
+import copy
 import math
 from typing import Any
 
 from kiro_crew import agent as agent_mod
 from kiro_crew import kiro_cli
+from kiro_crew.build_reuse import reuse
 from kiro_crew.env import sanitize_spec_env
 from kiro_crew.mcp_cleanup import CONTROL_PLANE_SERVERS
 from kiro_crew.platform.governance import CU_MCP_SERVER
@@ -30,8 +32,9 @@ def _managed_mcp_env() -> dict[str, str]:
     """Env every managed Kiro Crew MCP server is launched with.
 
     Pins ``KIROCREW_HOME`` when the gateway is running under an override, because
-    a child process does NOT inherit it: the spec's ``env`` is the only channel.
-    That pin doubles as the spec's write provenance — see
+    whether a child inherits it depends on what its harness passes it, so the
+    spec's ``env`` carries it. That pin doubles as the spec's write provenance —
+    see
     :func:`_existing_specs_are_mine`.
     Without this the gateway and its own stdio shims read DIFFERENT data homes,
     which is silent and self-contradictory rather than merely wrong —
@@ -123,9 +126,8 @@ def drop_policy_markers(entry: dict[str, Any]) -> None:
 def add_policy_markers(entry: dict[str, Any]) -> None:
     """Put :func:`policy_cache_only_env` on a managed stdio entry's ``env``, in place.
 
-    A harness that starts the child with a minimal environment (KAS) gives it
-    only what the entry declares, so a centrally governed child needs the
-    markers here to adopt the gateway's verified cache.
+    On KAS the entry carries them, so a centrally governed child adopts the
+    gateway's verified cache whatever the engine's own environment holds.
     """
     policy_env = policy_cache_only_env()
     if policy_env:
@@ -161,12 +163,11 @@ def _registry_marker_for(name: str, registry_mode: bool) -> bool:
 # reviewed against an external source instead of against someone's memory:
 # docs/reference/kiro-cli/mcp/configuration.md lists command, args, env,
 # disabled, autoApprove and disabledTools for a local (stdio) server, and
-# url/headers for a REMOTE one. The remote pair is deliberately absent -- these
-# servers are stdio-only, a leftover ``url`` would shadow the command, and older
-# builds left both behind -- so they are dropped by the rule below rather than by
-# name. ``timeout`` is the one addition: not in that table, but emitted by base
-# and one of the customizations this rule preserves, so dropping it would
-# re-introduce the very bug this filter exists to prevent.
+# url/headers for a REMOTE one. The remote pair is deliberately absent: these
+# servers are stdio-only and a leftover ``url`` would shadow the command, so both
+# are dropped by the rule below rather than by name. ``timeout`` is the one
+# addition: not in that table, but emitted by base and one of the user
+# customizations this rule preserves.
 #
 # ``type`` is here, and only the ``registry`` VALUE is ours. A transport hint the
 # user wrote (``"type": "stdio"``) is theirs and kiro-cli tolerates it, which
@@ -175,8 +176,8 @@ def _registry_marker_for(name: str, registry_mode: bool) -> bool:
 # below, rather than the whole key being treated as ours.
 #
 # Of the rest, three are OURS and are set on each pass (``command``, ``args``,
-# ``autoApprove``); the other four are the customizations a user may declare and
-# this fix exists to preserve. ``disabledTools`` is a user GUARD, not a
+# ``autoApprove``); the other four are customizations a user may declare, and
+# they are preserved. ``disabledTools`` is a user GUARD, not a
 # preference: dropping it would silently re-expose tools the user turned off,
 # which is why it is carried rather than re-derived (the custom-server PUT
 # endpoint round-trips it for the same reason).
@@ -285,6 +286,16 @@ _LAUNCHER_EXEC_ENV_KEYS: frozenset[str] = frozenset(
 
 
 def _mcp_registry_mode() -> bool:
+    """:func:`_read_mcp_registry_mode`, read once per :func:`kiro_crew.build_reuse.one_build`.
+
+    A skill-view preparation asks this for every agent and every managed server it
+    projects; inside one session start's block the effective config is loaded once.
+    Outside a block it is read on every call, as before.
+    """
+    return reuse(("managed_mcp.registry_mode",), _read_mcp_registry_mode, weight=lambda _: 1)
+
+
+def _read_mcp_registry_mode() -> bool:
     """True when the operator has declared this install registry-governed.
 
     An enterprise Kiro profile with an MCP Registry URL puts the client in
@@ -306,13 +317,25 @@ def _mcp_registry_mode() -> bool:
     --local`` writes. Reading only the base file would ignore an overlay that
     declares the mode, emit no marker, and reproduce the silent drop this whole
     change exists to prevent.
+
+    The admin's security policy can also turn the mode on for the whole fleet
+    (``registry_mode_set_by_policy``); local config cannot turn that off.
     """
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
+    if registry_mode_set_by_policy():
+        return True
     try:
         # Function-local like spec_build._background_agent_model's: importing the
         # loader at module scope closes an import cycle through the config plane.
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        return KiroCrewConfig.load().agent.mcp_registry_mode is True
+        return load_memo.memoized(
+            "agent.mcp_registry_mode",
+            KiroCrewConfig.load,
+            lambda c: c.agent.mcp_registry_mode is True,
+        )
     except Exception:
         # A config that cannot be loaded is not a governed declaration. Fall back
         # to the base file so a partially broken overlay still cannot flip the
@@ -509,7 +532,21 @@ def managed_mcp_spec_entry(name: str, *, include_opt_in: bool = False) -> dict[s
 
     Never raises: an invocation that cannot be resolved yields ``None``, because
     the caller is on a spawn path where no MCP server is better than no session.
+
+    Inside one :func:`kiro_crew.build_reuse.one_build` block (one session start)
+    the entry is resolved once per name and each caller gets its own copy; a
+    skill-view preparation otherwise re-resolves the launcher for every agent.
     """
+    entry = reuse(
+        ("managed_mcp.spec_entry", name, include_opt_in),
+        lambda: _resolve_managed_mcp_spec_entry(name, include_opt_in=include_opt_in),
+        weight=lambda value: len(repr(value)),
+    )
+    return copy.deepcopy(entry)
+
+
+def _resolve_managed_mcp_spec_entry(name: str, *, include_opt_in: bool) -> dict[str, Any] | None:
+    """:func:`managed_mcp_spec_entry`, resolved live."""
     spec = agent_mod._MANAGED_MCP_SERVERS.get(name)
     if not isinstance(spec, dict):
         return None
@@ -715,9 +752,15 @@ def _enforce_managed_mcp_ownership(
     # comment above), the home-deriving names are dropped for this population
     # (see _HOME_DERIVING_ENV_KEYS), and KIROCREW_HOME is re-pinned to the
     # gateway's actual override afterwards so ours is the value that reaches the
-    # child.
+    # child. The pin is passed to the sanitizer too, so reading back the value the
+    # last rebuild wrote is not reported as a config declaring our namespace.
+    pins = _managed_mcp_env()
     existing_env = entry.get("env")
-    env = sanitize_spec_env(existing_env.items()) if isinstance(existing_env, dict) else {}
+    env = (
+        sanitize_spec_env(existing_env.items(), pinned=pins)
+        if isinstance(existing_env, dict)
+        else {}
+    )
     for home_key in [k for k in env if k.upper() in _HOME_DERIVING_ENV_KEYS]:
         env.pop(home_key, None)
         agent_mod.logger.warning(
@@ -733,7 +776,7 @@ def _enforce_managed_mcp_ownership(
             "_LAUNCHER_EXEC_ENV_KEYS)",
             exec_key,
         )
-    env.update(_managed_mcp_env())
+    env.update(pins)
     if env:
         entry["env"] = env
     else:

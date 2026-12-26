@@ -9,6 +9,8 @@ gateway's boot path, where the crew log's storage subsystem must stay unloaded.
 from __future__ import annotations
 
 import hashlib
+import re
+from collections.abc import Mapping, Sequence
 from typing import Any, NotRequired, TypedDict
 
 #: The projection that folds ``work/recorded`` into a board, as its readers name it.
@@ -32,6 +34,7 @@ WORK_ACTIONS: tuple[str, ...] = (
     "steer",
     "retire",
     "destroy",
+    "release",
 )
 WORK_ITEM_STATES: tuple[str, ...] = ("open", "accepted", "rejected", "abandoned")
 WORK_VERDICTS: tuple[str, ...] = ("pass", "fail", "pending", "refused", "error")
@@ -65,13 +68,61 @@ WORK_REMOTE_DISPATCH_SETTING: str = "work_ledger.remote_dispatch"
 WORK_BLOCKED_REASONS: tuple[str, ...] = ("approval", "needs_human")
 #: The statuses a ``reason`` may ride on.
 WORK_REASON_STATUSES: tuple[str, ...] = ("blocked", "question")
+
+
+def waits_on_person(
+    status: object, reason: object, *, answered: bool, running: bool = False
+) -> bool:
+    """Whether an OPEN item's last report waits on the PERSON: a ``blocked`` /
+    ``question`` naming one of :data:`WORK_BLOCKED_REASONS`, not answered since (a
+    conductor ``decide`` or a person's ``steer`` after the report), and its worker's
+    turn not *running*. The one rule behind every "needs you" count: the Board and
+    sidebar (``work_ledger_board.awaits_person``) and the crew-log workstreams fold."""
+    return (
+        not running
+        and not answered
+        and status in WORK_REASON_STATUSES
+        and reason in WORK_BLOCKED_REASONS
+    )
+
+
+def verdict_after_report(status: object, verdict: str | None) -> str | None:
+    """The verdict an item keeps once a worker's report of *status* lands.
+
+    A ``done`` clears a ``fail``: the retry it reports is not the work that verdict
+    ruled on, so the next move is the conductor's again (``is_stale`` reads a
+    ``done`` under a ``fail`` as the worker's move). Every other report keeps the
+    verdict. One rule for the local report, the ingested peer report and the
+    crew-log fold, so a rebuilt board reads the same move as the store."""
+    if status == "done" and verdict == "fail":
+        return None
+    return verdict
+
+
+def ask_is_current(events: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the item's ``ask`` record explains the question waiting now, by the
+    ledger's own event order (*events*, oldest first): no ``report`` was appended
+    after the newest ``ask`` event. Stamps have whole-second resolution and would
+    tie, so the order decides. A tail cut short of the ``ask`` event counts as
+    current only when it holds no report either."""
+    for event in reversed(events):
+        kind = event.get("kind")
+        if kind == "ask":
+            return True
+        if kind == "report":
+            return False
+    return True
+
+
 #: ``steer`` is a person's own text typed into a worker (actor ``person``). A person's
 #: steer outranks the conductor's decision: the conductor reads new steer events
 #: before it decides and never overrules them. ``retire`` is the hub moving a remote
 #: binding into the item's history (rfc-conductor-remote-dispatch §5b); only the
 #: gateway writes it, and only with :data:`WORK_REMOTE_DISPATCH_SETTING` on.
 #: ``destroy`` marks a retired binding ``destroyed`` once its peer slot is closed,
-#: under the same switch.
+#: under the same switch. ``release`` is the gateway unbinding a LOCAL open item
+#: because its worker's transcript is being permanently deleted; only the history
+#: delete writes it, before the unlink, and the item stays open and unbound.
 WORK_EVENT_KINDS: tuple[str, ...] = (
     "create",
     "bind",
@@ -83,6 +134,7 @@ WORK_EVENT_KINDS: tuple[str, ...] = (
     "retire",
     "destroy",
     "ask",
+    "release",
 )
 #: Item records the ``work`` fold may hold for one board at once: a memory bound on
 #: the fold, not on the board's life. The fold holds the open items (at most 32) plus
@@ -107,6 +159,52 @@ WORK_MAX_DEPTH_DEFAULT: int = 2
 WORK_MAX_DEPTH_MIN: int = 2
 WORK_MAX_DEPTH_MAX: int = 10
 WORK_MAX_DEPTH_SETTING: str = "work_ledger.max_depth"
+
+#: The characters a dispatch tag may hold, and the ones it may start with. Fixed
+#: ASCII sets: ``str.isalnum`` and its kin accept non-ASCII letters and digits.
+_TAG_LETTERS = frozenset("abcdefghijklmnopqrstuvwxyz")
+_TAG_FIRST = _TAG_LETTERS | frozenset("0123456789")
+_TAG_CHARS = _TAG_FIRST | frozenset("_-")
+
+#: Longest dispatch tag, in characters.
+MAX_DISPATCH_TAG_LEN: int = 32
+
+
+def is_dispatch_tag(tag: str) -> bool:
+    """True when *tag* is one crew tag (``work_ledger.remote_dispatch_tags``) or one
+    remote-dispatch ``requires`` name.
+
+    The rule: 1-32 characters, each ASCII ``a-z``, ``0-9``, ``_`` or ``-``; the
+    first is not ``_`` or ``-``; at least one is ``a-z``. A short lower-case word
+    with no dot, so a tag cannot carry a path, a URL, a dotted host name or a bare
+    account number. The length is checked first, so a huge peer string is refused
+    without a scan. Here because the config package needs it and may not import the
+    remote-dispatch modules.
+    """
+    if not 1 <= len(tag) <= MAX_DISPATCH_TAG_LEN or tag[0] not in _TAG_FIRST:
+        return False
+    return all(c in _TAG_CHARS for c in tag) and any(c in _TAG_LETTERS for c in tag)
+
+
+#: Most tags a crew advertises, and most names one ``requires`` list holds.
+MAX_DISPATCH_TAGS: int = 16
+
+
+def coerce_dispatch_tags(raw: object) -> tuple[str, ...]:
+    """*raw* as a deduplicated tuple of valid tags, in order; anything else dropped."""
+    if not isinstance(raw, list):
+        return ()
+    out: list[str] = []
+    for tag in raw:
+        if isinstance(tag, str) and is_dispatch_tag(tag) and tag not in out:
+            out.append(tag)
+            # A peer's headroom feeds this list too: stop at the cap so a long
+            # one costs one pass, not a quadratic scan of the tail.
+            if len(out) == MAX_DISPATCH_TAGS:
+                break
+    return tuple(out)
+
+
 #: Fields a conductor action may set on an item. What the write route logs from
 #: the committed item is what the fold applies to the rebuilt one; the two read
 #: this one table so they cannot drift apart. A worker's fields are fixed.
@@ -120,6 +218,7 @@ WORK_CONDUCTOR_FIELDS: dict[str, tuple[str, ...]] = {
     "ask": ("ask",),
     "retire": ("worker_session_key", "worker_instance_id", "retired_bindings"),
     "destroy": ("retired_bindings",),
+    "release": ("worker_session_key",),
 }
 
 #: The acceptance conditions the evaluator can judge, one example object per kind, as
@@ -131,7 +230,8 @@ ACCEPTANCE_SHAPES: str = (
     'One of: {"kind": "pr_checks", "pr": 123, "repo": "owner/name"}; {"kind": '
     '"pr_merged", "pr": 123, "repo": "owner/name"}; {"kind": "file", "path": '
     '"/absolute/path"} (add "exists": false for a path that must be gone); {"kind": '
-    '"human_approval"}; {"kind": "edition_check", "check": "<name>", "ref": "<id>"}.'
+    '"human_approval"}; {"kind": "edition_check", "check": "<name>", "ref": "<id>"}; '
+    '{"kind": "git_commit", "repo": "/abs/repo", "branch": "<name>", "base": "<sha>"}.'
 )
 
 
@@ -152,6 +252,10 @@ WORK_MAX_ARTIFACT_VALUE_CHARS: int = 512
 #: A retire reason and a stamp, as stored on a retired binding.
 WORK_MAX_RETIRE_REASON_CHARS: int = 64
 WORK_MAX_STAMP_CHARS: int = 64
+#: The retire reasons a conductor may give on ``work_ledger_record action=retire``
+#: (rfc-conductor-remote-dispatch §5b): the worker is stuck on a login, or the crew
+#: lacks what the item needs. ``crew_unreachable`` is the hub's own, never a caller's.
+WORK_CONDUCTOR_RETIRE_REASONS: tuple[str, ...] = ("login_blocked", "wrong_crew")
 
 #: Each retired binding's text fields and their caps.
 _RETIRED_BINDING_TEXT: dict[str, int] = {
@@ -241,6 +345,246 @@ def coerce_ask(raw: Any) -> dict[str, Any] | None:
     }
 
 
+#: A ``work_report``'s optional ``discussion``: where a worker-hosted discussion
+#: stands, for the Board's "discussing" row. Every report carries the whole object
+#: and replaces the last one. Caps per text field, then per list
+#: (``(max items, {key: max chars})``); a value over a cap is refused, never cut.
+WORK_DISCUSSION_PHASES: tuple[str, ...] = ("talking", "checking", "asking", "done")
+WORK_DISCUSSION_TEXT_CHARS: dict[str, int] = {"direction": 200, "thread": 512}
+WORK_DISCUSSION_STRING_LISTS: dict[str, tuple[int, int]] = {
+    "agreed": (8, 120),
+    "checking": (3, 120),
+}
+WORK_DISCUSSION_OBJECT_LISTS: dict[str, tuple[int, dict[str, int]]] = {
+    "disputed": (5, {"point": 120, "sides": 160}),
+    "recent": (6, {"who": 20, "text": 200}),
+}
+WORK_DISCUSSION_COUNTS: dict[str, int] = {"round": 99, "minutes": 1440}
+#: ``rounds``: the talk so far, one entry a round (``{round, lines}``), each line
+#: one participant's ``{who, text}``, so the Board reads it in place. Caps:
+#: ``(max rounds, max lines a round, {key: max chars})``; the grill stops by six.
+WORK_DISCUSSION_ROUNDS: tuple[int, int, dict[str, int]] = (6, 4, {"who": 20, "text": 120})
+#: What ``thread`` must look like: the Board's own LINKABLE rule, so the link it
+#: draws is one the host opens.
+WORK_DISCUSSION_THREAD_RE = re.compile(
+    r"^(?:https?://|/(?:artifacts|chat|schedule|capabilities|settings)\b)"
+)
+
+
+def discussion_problem(raw: Any) -> tuple[str, str, str] | None:
+    """Why *raw* is not a valid ``discussion``, as ``(kind, field, message)``, or ``None``.
+
+    ``kind`` is ``"too_long"`` for a value over a cap and ``"invalid"`` otherwise;
+    ``field`` names the exact part, e.g. ``discussion.agreed[3]``. Unknown keys are
+    refused, so a typo is not silently dropped.
+    """
+    if not isinstance(raw, dict):
+        return ("invalid", "discussion", "discussion must be an object")
+    known = {"phase", *WORK_DISCUSSION_TEXT_CHARS, *WORK_DISCUSSION_STRING_LISTS}
+    known |= {*WORK_DISCUSSION_OBJECT_LISTS, *WORK_DISCUSSION_COUNTS, "rounds"}
+    for key in raw:
+        if key not in known:
+            return ("invalid", f"discussion.{key}", f"discussion has no field {key!r}")
+    if raw.get("phase") not in WORK_DISCUSSION_PHASES:
+        return (
+            "invalid",
+            "discussion.phase",
+            f"discussion.phase must be one of {', '.join(WORK_DISCUSSION_PHASES)}",
+        )
+
+    def text(value: Any, cap: int, where: str) -> tuple[str, str, str] | None:
+        if not isinstance(value, str):
+            return ("invalid", where, f"{where} must be a string")
+        if len(value) > cap:
+            return ("too_long", where, f"{where} is {len(value)} chars; the cap is {cap}")
+        return None
+
+    for name, cap in WORK_DISCUSSION_TEXT_CHARS.items():
+        if name in raw and (bad := text(raw[name], cap, f"discussion.{name}")):
+            return bad
+    thread = raw.get("thread")
+    if thread and not WORK_DISCUSSION_THREAD_RE.match(thread):
+        return (
+            "invalid",
+            "discussion.thread",
+            "discussion.thread must be an http(s) URL or a /artifacts, /chat, /schedule, "
+            "/capabilities or /settings path",
+        )
+    for name, cap in WORK_DISCUSSION_COUNTS.items():
+        value = raw.get(name, 0)
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= cap:
+            return ("invalid", f"discussion.{name}", f"discussion.{name} must be 0..{cap}")
+    lists: dict[str, tuple[int, Any]] = {
+        **WORK_DISCUSSION_STRING_LISTS,
+        **WORK_DISCUSSION_OBJECT_LISTS,
+    }
+    for name, (most, shape) in lists.items():
+        value = raw.get(name, [])
+        where = f"discussion.{name}"
+        if not isinstance(value, list):
+            return ("invalid", where, f"{where} must be a list")
+        if len(value) > most:
+            return ("too_long", where, f"{where} has {len(value)} entries; the cap is {most}")
+        for i, entry in enumerate(value):
+            at = f"{where}[{i}]"
+            if isinstance(shape, int):
+                if bad := text(entry, shape, at):
+                    return bad
+                continue
+            if not isinstance(entry, dict):
+                return ("invalid", at, f"{at} must be an object")
+            for key in entry:
+                if key not in shape:
+                    return ("invalid", f"{at}.{key}", f"{at} has no field {key!r}")
+            for key, cap in shape.items():
+                if bad := text(entry.get(key), cap, f"{at}.{key}"):
+                    return bad
+    return _rounds_problem(raw.get("rounds", []), text)
+
+
+def _rounds_problem(value: Any, text: Any) -> tuple[str, str, str] | None:
+    """Why ``discussion.rounds`` is not valid, as :func:`discussion_problem` says it."""
+    most, most_lines, shape = WORK_DISCUSSION_ROUNDS
+    where = "discussion.rounds"
+    if not isinstance(value, list):
+        return ("invalid", where, f"{where} must be a list")
+    if len(value) > most:
+        return ("too_long", where, f"{where} has {len(value)} entries; the cap is {most}")
+    for i, entry in enumerate(value):
+        at = f"{where}[{i}]"
+        if not isinstance(entry, dict):
+            return ("invalid", at, f"{at} must be an object")
+        for key in entry:
+            if key not in ("round", "lines"):
+                return ("invalid", f"{at}.{key}", f"{at} has no field {key!r}")
+        number = entry.get("round")
+        cap = WORK_DISCUSSION_COUNTS["round"]
+        if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= cap:
+            return ("invalid", f"{at}.round", f"{at}.round must be 1..{cap}")
+        lines = entry.get("lines")
+        if not isinstance(lines, list):
+            return ("invalid", f"{at}.lines", f"{at}.lines must be a list")
+        if len(lines) > most_lines:
+            return (
+                "too_long",
+                f"{at}.lines",
+                f"{at}.lines has {len(lines)} entries; the cap is {most_lines}",
+            )
+        for j, line in enumerate(lines):
+            line_at = f"{at}.lines[{j}]"
+            if not isinstance(line, dict):
+                return ("invalid", line_at, f"{line_at} must be an object")
+            for key in line:
+                if key not in shape:
+                    return ("invalid", f"{line_at}.{key}", f"{line_at} has no field {key!r}")
+            for key, chars in shape.items():
+                if bad := text(line.get(key), chars, f"{line_at}.{key}"):
+                    return bad
+    return None
+
+
+def coerce_discussion(raw: Any) -> dict[str, Any] | None:
+    """*raw* as a complete ``discussion`` (absent parts filled), or ``None``. NEVER raises.
+
+    The store refuses an invalid one on write, so ``None`` here means a value no
+    writer of this version produced; a reader then shows no discussion at all.
+    """
+    if discussion_problem(raw) is not None:
+        return None
+    out: dict[str, Any] = {"phase": raw["phase"]}
+    for name in WORK_DISCUSSION_COUNTS:
+        out[name] = raw.get(name, 0)
+    for name in WORK_DISCUSSION_TEXT_CHARS:
+        out[name] = raw.get(name, "")
+    for name in WORK_DISCUSSION_STRING_LISTS:
+        out[name] = list(raw.get(name, []))
+    for name in WORK_DISCUSSION_OBJECT_LISTS:
+        out[name] = [dict(entry) for entry in raw.get(name, [])]
+    # Only when sent: an older report has none, and its fold stays as it was.
+    if "rounds" in raw:
+        out["rounds"] = [
+            {"round": entry["round"], "lines": [dict(line) for line in entry["lines"]]}
+            for entry in raw["rounds"]
+        ]
+    return out
+
+
+#: Paths or URLs one ``work_report`` may name in ``deliverables``, and the most rows
+#: an item keeps, newest first. A report naming any wakes its conductor whatever its
+#: status (the reported-deliverable entry under ``docs/decisions/``).
+WORK_MAX_DELIVERABLES: int = 10
+#: The longest one deliverable path or URL may be.
+WORK_MAX_DELIVERABLE_CHARS: int = 1024
+
+
+def coerce_deliverables(raw: Any) -> list[dict[str, Any]]:
+    """An item's stored ``deliverables``: ``{seq, ref, at}`` rows, newest first. NEVER raises.
+
+    ``seq`` counts up per item, so a reader tells new rows from ones it has seen by
+    number; a row the hub took from a remote worker also names that worker's crew
+    (``worker_instance_id``). A row of the wrong shape is dropped rather than failing
+    the read.
+    """
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for row in raw:
+        if not isinstance(row, dict):
+            continue
+        seq, ref, at = row.get("seq"), row.get("ref"), row.get("at")
+        if isinstance(seq, bool) or not isinstance(seq, int) or seq < 1:
+            continue
+        if not isinstance(ref, str) or not ref or len(ref) > WORK_MAX_DELIVERABLE_CHARS:
+            continue
+        if not isinstance(at, str) or len(at) > WORK_MAX_STAMP_CHARS:
+            continue
+        kept: dict[str, Any] = {"seq": seq, "ref": ref, "at": at}
+        crew = row.get("worker_instance_id")
+        if isinstance(crew, str) and 0 < len(crew) <= WORK_MAX_INSTANCE_ID_CHARS:
+            kept["worker_instance_id"] = crew
+        out.append(kept)
+        if len(out) >= WORK_MAX_DELIVERABLES:
+            break
+    return out
+
+
+def merge_deliverables(held: Any, refs: Sequence[str], at: str) -> list[dict[str, Any]]:
+    """*held* with one report's *refs* added at the front, numbered on, capped.
+
+    A ref already held moves to the front under a new ``seq``: a file saved again is
+    a new version the conductor has not seen. A row a remote worker reported (one
+    that names a crew) stays, since its file is on another machine. The oldest rows
+    fall off past :data:`WORK_MAX_DELIVERABLES`.
+    """
+    rows = coerce_deliverables(held)
+    if not refs:
+        return rows
+    seq = max((row["seq"] for row in rows), default=0)
+    fresh: list[dict[str, Any]] = []
+    for ref in refs:
+        seq += 1
+        fresh.insert(0, {"seq": seq, "ref": ref, "at": at})
+    named = set(refs)
+    kept = [row for row in rows if row["ref"] not in named or "worker_instance_id" in row]
+    return (fresh + kept)[:WORK_MAX_DELIVERABLES]
+
+
+def merge_peer_deliverables(held: Any, peer_rows: Any, crew: str) -> list[dict[str, Any]]:
+    """*held* with each of *peer_rows* added at the front, oldest first, numbered on, capped.
+
+    The caller passes only rows the item has not taken. Each keeps its own ``ref`` and
+    ``at``, takes the hub's next ``seq`` and names *crew*, the crew that saved it. It
+    replaces a held row only when that row has the same ``ref`` and the same crew.
+    """
+    rows = coerce_deliverables(held)
+    for row in reversed(coerce_deliverables(peer_rows)):
+        seq = max((r["seq"] for r in rows), default=0) + 1
+        kept = [r for r in rows if r["ref"] != row["ref"] or r.get("worker_instance_id") != crew]
+        fresh = {"seq": seq, "ref": row["ref"], "at": row["at"], "worker_instance_id": crew}
+        rows = [fresh, *kept][:WORK_MAX_DELIVERABLES]
+    return rows
+
+
 def worker_statuses(remote_dispatch: bool) -> tuple[str, ...]:
     """The statuses a ``work_report`` may be written with, in declaration order."""
     if remote_dispatch:
@@ -305,8 +649,14 @@ class WorkBoardItem(TypedDict):
     decided_at: str | None
     #: When the item's current run of ``pending`` verdicts began, or unset.
     pending_since: str | None
+    #: When a ``pending`` verdict asked for its recheck; present only while set.
+    pending_wake_at: NotRequired[str]
     #: The conductor's ``ask`` record (:func:`coerce_ask`); present only while set.
     ask: NotRequired[dict[str, Any]]
+    #: The worker's last ``discussion`` (:func:`coerce_discussion`); present only while set.
+    discussion: NotRequired[dict[str, Any]]
+    #: The worker's reported files (:func:`coerce_deliverables`); present only while set.
+    deliverables: NotRequired[list[dict[str, Any]]]
     events: list[WorkBoardEvent]
 
 
@@ -373,8 +723,7 @@ def work_event_id(ts: str, item_id: str, kind: str, text: str, *, status: str | 
     undetected. The fold may not import the store (it has a fixed importer list),
     hence this leaf.
 
-    Pipe-separated, as in Issue Radar's ``_event_id``, so two different tuples
-    cannot concatenate to one string.
+    Pipe-separated, so two different tuples cannot concatenate to one string.
 
     ``status`` is part of the identity: timestamps are seconds-precision, so a
     ``progress`` and a ``blocked`` report with the same summary in one second would

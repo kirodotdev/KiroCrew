@@ -14,6 +14,8 @@
  * trailing report lands after the last keystroke; the host ends the lease after
  * its idle window. A draft that goes empty (cleared, or sent) is reported at
  * once with the content-free `draft: 'empty'` flag, which releases the lease.
+ * Every other report from a tab that has drafted carries `draft: 'open'`, so
+ * the keep-alive keeps an app send that asked to wait for drafts waiting.
  */
 import { useCallback, useEffect, useRef } from 'react'
 import type { Activity } from '../../api/sharedCrew'
@@ -58,7 +60,7 @@ export function usePresenceReporter(sessionKey: string | null | undefined, enabl
   const flush = useCallback(() => {
     pending.current = null
     if (!keyRef.current) return
-    if (sendActivity(keyRef.current, current.current)) {
+    if (sendActivity(keyRef.current, current.current, { draftOpen: drafting.current })) {
       lastSent.current = Date.now()
       sent.current = { key: keyRef.current, activity: current.current }
     }
@@ -83,6 +85,9 @@ export function usePresenceReporter(sessionKey: string | null | undefined, enabl
   }, [enabled, flush])
 
   useEffect(() => {
+    // Another session's composer holds its own draft, which this tab has not
+    // edited here: it is not reported open until the person types in it.
+    drafting.current = false
     if (!enabled || !sessionKey) return
     report(visible() ? 'viewing' : 'idle', true)
     const keepAlive = setInterval(() => report(current.current, true), KEEPALIVE_MS)

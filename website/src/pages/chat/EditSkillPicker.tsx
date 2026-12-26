@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useComposerPickers } from '../../chat-core/composer/pickers'
 import { ComposerPickerMenus } from '../../chat-core/composer/PickerMenus'
 import type { ComposerPickerSource } from '../../chat-core/composer/pickerSource'
-import type { ComposerControl } from '../../components/composerControl'
+import { nextFrameCaret, type ComposerControl } from '../../components/composerControl'
 import { usePickerSource } from '../../components/dashboardPickerSource'
 
 /** What the edit field needs from its host to open the `$` skill menu: the
@@ -65,6 +65,7 @@ export default function EditSkillPicker({ target, value, onValueChange, textarea
       },
     }
   }, [textareaRef])
+  const placeCaret = useMemo(() => nextFrameCaret(composerControl), [composerControl])
   const pickers = useComposerPickers({
     source,
     project: target.project,
@@ -72,6 +73,7 @@ export default function EditSkillPicker({ target, value, onValueChange, textarea
     value,
     onChange: onValueChange,
     composerControl,
+    placeCaret,
     queryClient,
     slotId: target.slotId,
     agentName: target.agentName,

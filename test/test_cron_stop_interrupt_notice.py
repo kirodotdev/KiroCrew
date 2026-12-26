@@ -81,7 +81,7 @@ async def test_a_gateway_stop_tells_the_owner_about_the_run_it_cut(tmp_path, mon
     gw.dashboard_state.notify.assert_called_once()
     kind, title, body = gw.dashboard_state.notify.call_args.args
     assert (kind, title) == ("cron", "Cron: nightly-sync")
-    assert body.startswith(f"⏹ {_FINISHED_NOTE}.")
+    assert body.startswith(f"Stopped: {_FINISHED_NOTE}.")
     assert "The job runs again at its next scheduled time" in body
     assert gw.dashboard_state.notify.call_args.kwargs["meta"] == {"job_id": job.id}
     gw.slack.post_message.assert_awaited_once()
@@ -138,7 +138,7 @@ async def test_the_notice_says_when_the_job_runs_again(schedule: CronSchedule, t
     await gw._alert_cron_interrupted(job, _FINISHED_NOTE)
 
     _, _, body = gw.dashboard_state.notify.call_args.args
-    assert body == f"⏹ {_FINISHED_NOTE}.{tail}"
+    assert body == f"Stopped: {_FINISHED_NOTE}.{tail}"
     assert gw._deliver_failure_alert.await_args.kwargs["plain"].endswith(f"{_FINISHED_NOTE}.{tail}")
 
 
@@ -172,7 +172,7 @@ async def test_a_paused_job_is_not_promised_a_next_run(
 
     _, _, body = gw.dashboard_state.notify.call_args.args
     assert body == (
-        f"⏹ {_FINISHED_NOTE}. The job is paused, so it does not run again until you"
+        f"Stopped: {_FINISHED_NOTE}. The job is paused, so it does not run again until you"
         " resume it in Schedule."
     )
     stored = svc.get_job(job.id)
@@ -218,7 +218,7 @@ async def test_a_pause_or_resume_from_another_process_is_told_right(
         )
     else:
         tail = " The job is paused, so it does not run again until you resume it in Schedule."
-    assert body == f"⏹ {_FINISHED_NOTE}.{tail}"
+    assert body == f"Stopped: {_FINISHED_NOTE}.{tail}"
     stored = svc.get_job(job.id)
     assert stored is not None and stored.enabled is paused_at_start
 
@@ -409,7 +409,7 @@ def _slack_orchestrator(
 ) -> SimpleNamespace:
     monkeypatch.setattr(events, "is_owner", lambda _caller: owner)
     monkeypatch.setattr(events, "sel", lambda: MagicMock())
-    monkeypatch.setenv("INVOCATION_ID", "restart-test")
+    monkeypatch.setenv("KIROCREW_SERVICE_MANAGED", "1")
     monkeypatch.setattr("kiro_crew.cli.drain_log_queue_before_hard_exit", AsyncMock())
     monkeypatch.setattr(platform_compat, "hard_exit", restart.end("exit"))
     return SimpleNamespace(
@@ -492,13 +492,14 @@ async def _slack_from_a_non_owner(restart: _PlannedRestart, monkeypatch) -> None
     assert "Only the owner can restart the gateway." in refusal.args[0]
 
 
-async def _slack_with_no_supervisor(restart: _PlannedRestart, monkeypatch) -> None:
+async def _slack_before_the_dashboard_is_up(restart: _PlannedRestart, monkeypatch) -> None:
     orch = _slack_orchestrator(restart, monkeypatch)
-    monkeypatch.delenv("INVOCATION_ID")
+    monkeypatch.delenv("KIROCREW_SERVICE_MANAGED")
+    orch.dashboard_state = None
     respond = AsyncMock()
     await events._handle_restart(orch, "U1", "", respond)
     (refusal,) = respond.await_args_list
-    assert "Restart requires a process supervisor" in refusal.args[0]
+    assert "still starting" in refusal.args[0]
 
 
 @pytest.mark.parametrize(
@@ -507,7 +508,7 @@ async def _slack_with_no_supervisor(restart: _PlannedRestart, monkeypatch) -> No
         pytest.param(_dashboard_with_an_invalid_launcher, id="dashboard-invalid-launcher"),
         pytest.param(_dashboard_with_its_interpreter_gone, id="dashboard-interpreter-gone"),
         pytest.param(_slack_from_a_non_owner, id="slack-non-owner"),
-        pytest.param(_slack_with_no_supervisor, id="slack-no-supervisor"),
+        pytest.param(_slack_before_the_dashboard_is_up, id="slack-not-ready"),
     ],
 )
 @pytest.mark.asyncio
@@ -581,6 +582,8 @@ def _restart_through_the_service(capsys) -> list[str]:
             "kiro_crew.cli_server.service_controller.restart_service",
             side_effect=_restart_service,
         ),
+        # The real read asks the host's service manager.
+        patch("kiro_crew.cli_server.service_controller.restarted_headless", return_value=False),
         patch("kiro_crew.cli_server._print_token_url"),
     ):
         cli_server._restart(None)

@@ -92,8 +92,8 @@ class TestAgentRegistration:
         monkeypatch.setattr(agent_mod, "ambient_agents_dir", lambda: shared)
         monkeypatch.setattr(
             agent_mod,
-            "_decline_shared_agent_home",
-            lambda **_kw: shared / agent_mod.AGENT_FILENAME,
+            "_declined_foreign_spec_write",
+            lambda _path: True,
         )
 
         registered = _register_agents("test-app", manifest, app_root)
@@ -735,7 +735,7 @@ class TestTopLevel:
         assert result.crons == []
         assert result.mcp_servers == []
         assert any("blocked by execution policy" in error for error in result.errors)
-        assert not any(app_env["kiro_agents"].iterdir())
+        assert list(app_env["kiro_agents"].iterdir()) == []
         assert not (app_env["home"] / "skills" / "test-app").exists()
         assert load_app_cron_defs("test-app") == []
         assert not (tmp_path / "mcp.json").exists()
@@ -1142,6 +1142,19 @@ class TestStdioInterpreterResolution:
             tmp_path, app_env, monkeypatch,
             {"command": "python3",
              "args": ["-cimport server", "-m", "kiro_crew.x"]},
+            setup=lambda root: created.append(_fake_venv_python(root)),
+        )
+        assert entry["command"] == str(created[0])
+
+    def test_a_double_dash_ends_option_parsing_and_never_triggers_the_pin(
+        self, tmp_path, app_env, monkeypatch
+    ):
+        # ``--`` ends CPython's option parsing; a ``-m`` after it is argv for the
+        # script, not a module launch, so the venv-first default applies.
+        created: list[Path] = []
+        entry = self._register_stdio(
+            tmp_path, app_env, monkeypatch,
+            {"command": "python3", "args": ["--", "-m", "kiro_crew.x"]},
             setup=lambda root: created.append(_fake_venv_python(root)),
         )
         assert entry["command"] == str(created[0])

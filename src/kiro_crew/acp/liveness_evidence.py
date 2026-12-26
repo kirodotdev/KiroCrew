@@ -68,8 +68,8 @@ EVIDENCE_SHARED_TREE = "shared_tree"
 # compare it against yet. Structurally non-informative: it says "ask me again",
 # never "this process is idle". A caller whose non-WORKING branch destroys work
 # must therefore defer on it rather than treat it as a negative verdict — see
-# ``client._prompt_loop``'s stale-turn gate, which reaped a live turn on its
-# first silent read because the priming answer landed past the cutoff.
+# ``client._prompt_loop``'s stale-turn gate, which would otherwise reap a live
+# turn on its first silent read whenever the priming answer lands past the cutoff.
 EVIDENCE_SAMPLING = "sampling"
 
 # Evidence prefix for a verdict the oracle could NOT sharpen because the
@@ -146,8 +146,10 @@ _KEEPALIVE_TOOL_NAMES: frozenset[str] = frozenset({"spawn_sub_agents", "mcp_serv
 # never a surprise cancel — but the fast-detection this list exists for is
 # lost). No handshake advertises the model-wrapping property today, so a
 # name list is the only attribution available; update it alongside any
-# kiro-cli subagent-tool surface change.
-_MODEL_WRAPPING_TOOLS: frozenset[str] = frozenset({"use_subagent"})
+# kiro-cli subagent-tool surface change. kiro-cli's engine stamps its sub-agent
+# tool ``subagent`` on the wire (``test/fixtures/acp_frames/kiro/
+# tool-classes-b-live.jsonl``); ``use_subagent`` is the spec spelling.
+_MODEL_WRAPPING_TOOLS: frozenset[str] = frozenset({"use_subagent", "subagent"})
 
 # ── Tunables (contract constants, not config — config governs the caller) ──
 

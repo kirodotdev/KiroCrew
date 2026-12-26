@@ -1034,12 +1034,14 @@ def test_a_notice_that_cannot_be_recorded_loses_its_buttons_and_tells_the_dashbo
 
 def test_a_lost_post_of_resumed_work_still_tells_the_dashboard(world, monkeypatch):
     notes: list[tuple] = []
-    world.state.notify = lambda *a, **k: notes.append(a)
+    waits: list[bool] = []
+    world.state.notify = lambda *a, **k: (notes.append(a), waits.append(k["waits_on_person"]))
     monkeypatch.setattr(world.slack, "post_blocks", AsyncMock(side_effect=TimeoutError()))
     world.slot.title = "Billing retry fix"
     _interrupt(world.slot)
     _restart(world)
     assert notes and "Billing retry fix" in notes[-1][2] and "press Stop" in notes[-1][2]
+    assert waits == [False], "work that resumed on its own only reports"
 
 
 @pytest.mark.parametrize(
@@ -1065,7 +1067,8 @@ def test_a_malformed_stop_record_names_no_session(keys):
 
 def test_a_held_notice_that_cannot_be_recorded_loses_its_resume_button(world, monkeypatch):
     notes: list[tuple] = []
-    world.state.notify = lambda *a, **k: notes.append(a)
+    waits: list[bool] = []
+    world.state.notify = lambda *a, **k: (notes.append(a), waits.append(k["waits_on_person"]))
     real = world.store.record_resume
     _interrupt(world.slot)
     _restart(world)  # resumed once; the next restart holds it
@@ -1082,6 +1085,7 @@ def test_a_held_notice_that_cannot_be_recorded_loses_its_resume_button(world, mo
     assert resume.UNREGISTERED_TEXT in text
     assert not any(b["type"] == "actions" or b.get("accessory") for b in blocks)
     assert notes[-1][1] == "Code channel work to resume" and "press Resume" in notes[-1][2]
+    assert waits[-1] is True
 
 
 def test_a_turn_ts_carrying_a_delimiter_cannot_add_a_stop_target(world, stops):
@@ -1716,7 +1720,7 @@ def test_stop_never_reaches_a_rebound_conductor(world, stops):
     assert stops == []
 
 
-# ── round on ed6d3b0d71: compaction, already running, unit, overlay state ─
+# ── stop edge cases: compaction, already running, unit, overlay state ─────
 
 
 def test_a_stop_declined_by_compaction_gives_the_button_back(world, monkeypatch):
@@ -1792,7 +1796,7 @@ def test_an_approval_wait_links_the_session_and_does_not_say_retry(world, monkey
     assert world.store.resume_record(f"notice:{CHANNEL}")["state"] == "button", "still pressable"
 
 
-# ── GPT on ab90c3719f: a concurrent press on the other button ─────────────
+# ── a concurrent press on the other button ────────────────────────────────
 
 
 def test_a_resume_refusal_after_a_stop_meanwhile_keeps_both_states(world, monkeypatch, stops):

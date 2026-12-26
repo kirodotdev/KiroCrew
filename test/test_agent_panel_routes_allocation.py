@@ -144,10 +144,10 @@ def test_every_refusal_in_the_crew_resolver_audits_its_denial():
         for node in ast.walk(tree)
         if isinstance(node, ast.Return) and "json_response" in ast.dump(node)
     )
-    # Every refusal this resolver can return: internal secret, crew_panel off,
-    # restricted session, no dashboard slot, unresolved session, not a root session
-    # (the dynamic dashboard's own branch), no crew, bad slug.
-    assert refusals == 8, refusals
+    # Every refusal this resolver can return: internal secret, unattested session
+    # key, crew_panel off, restricted session, no dashboard slot, unresolved session,
+    # not a root session (the dynamic dashboard's own branch), no crew, bad slug.
+    assert refusals == 9, refusals
     assert audits(tree.body[0].body) == []
 
 
@@ -806,3 +806,22 @@ async def test_the_gateway_registers_exactly_these_paths_without_importing_us():
         "does not bind them through the deferred binder, so they are either "
         "unserved or imported eagerly"
     )
+
+
+def test_the_gateway_binds_no_agent_panel_path_this_module_does_not_register():
+    """The other direction: a path the boot path still binds after the module dropped it.
+
+    That path would answer from a handler the module does not route, so the two
+    spellings would disagree while the check above stays green.
+    """
+    import inspect
+    import re
+
+    from kiro_crew.dashboard import server
+
+    ours = {str(r.resource.canonical) for r in _mounted().router.routes()}
+    flat = " ".join(inspect.getsource(server._register_mcp_routes).split())
+    bound = set(re.findall(r'"([^"]+)", _deferred\("agent_panel",', flat))
+    assert bound, "found no deferred agent_panel binding; the scan broke"
+    stale = bound - ours
+    assert not stale, f"the gateway boot path binds {sorted(stale)}, which this module does not"

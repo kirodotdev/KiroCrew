@@ -8,7 +8,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
 import { useWebSocket, ROW_STALL_MS, ROW_STALL_TICK_MS } from '../hooks/useWebSocket'
 import { api } from '../api/client'
-import chatReducer from '../store/chatSlice'
+import chatReducer, { appendMessage, confirmOptimisticSend, markSendUnconfirmed, selectSlotRunEpoch, startLocalTurn } from '../store/chatSlice'
+import { warnDeliveryUnconfirmed } from '../utils/deliveryWarning'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -427,5 +428,72 @@ describe('row-delivery stall watchdog', () => {
     expect(testStore.getState().chat.slotRunning).toBe(false)
     expect(testStore.getState().chat.messages[0].content).toBe(shape === 'same-length edit' ? 'new' : 'live frame')
     unmount()
+  })
+
+  /* #53865: a send whose receipt missed the deadline and that the gateway never got sends no
+   * frame, so only this re-read ends the turn the send started locally. */
+  describe('a turn only an unconfirmed send started', () => {
+    const lostSend = ({ pageStrip = true } = {}) => {
+      testStore.dispatch(startLocalTurn('chat-active'))
+      testStore.dispatch(appendMessage({ role: 'user', content: 'lost', cls: '', meta: { sendId: 's-lost', optimistic: true } }))
+      testStore.dispatch(markSendUnconfirmed({ slot: 'chat-active', sendId: 's-lost' }))
+      const epoch = selectSlotRunEpoch(testStore.getState(), 'chat-active')
+      if (pageStrip) warnDeliveryUnconfirmed('chat-active', { sendId: 's-lost', surface: 'page', epoch, sent: {} })
+    }
+    const bubble = () => testStore.getState().chat.messages.find(m => m.role === 'user')
+    const twoTicks = async () => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ROW_STALL_TICK_MS) })
+      expect(detailCalls()).toBe(0)
+      await act(async () => { await vi.advanceTimersByTimeAsync(ROW_STALL_TICK_MS) })
+    }
+
+    it('is re-read at the first quiet tick, and a page without the send ends the turn and keeps the bubble', async () => {
+      lostSend()
+      const { unmount } = renderHook(() => useWebSocket(), { wrapper })
+      await twoTicks()
+      expect(detailCalls()).toBe(1)
+      expect(testStore.getState().chat.slotRunning).toBe(false)
+      expect(testStore.getState().chat.pendingTurnSlot).toBeNull()
+      expect(bubble()?.meta).toMatchObject({ sendId: 's-lost', optimistic: true, deliveryUnconfirmed: true })
+      unmount()
+    })
+
+    it('is confirmed by a re-read whose page holds the send', async () => {
+      lostSend()
+      vi.mocked(api.chatSlotDetail).mockResolvedValue({
+        messages: [{ role: 'user', content: 'lost', meta: { sendId: 's-lost', mid: 'm-lost' } }],
+        running: false, has_more: false, total: 1, queue: [],
+      })
+      const { unmount } = renderHook(() => useWebSocket(), { wrapper })
+      await twoTicks()
+      expect(detailCalls()).toBe(1)
+      expect(testStore.getState().chat.messages.filter(m => m.role === 'user')).toHaveLength(1)
+      expect(bubble()?.meta?.mid).toBe('m-lost')
+      expect(bubble()?.meta?.optimistic).toBeUndefined()
+      expect(bubble()?.meta?.deliveryUnconfirmed).toBeUndefined()
+      unmount()
+    })
+
+    it.each([
+      ['once its receipt confirmed the send', () => {
+        lostSend()
+        testStore.dispatch(confirmOptimisticSend({ slot: 'chat-active', sendId: 's-lost' }))
+      }],
+      // An app launch's send raises no page strip, and the re-read would drop its bubble.
+      ['for a send the page strip does not hold', () => lostSend({ pageStrip: false })],
+      // A Queue send from the busy composer mints no row but starts a turn, and its POST may still be in flight.
+      ['once a later send moved the run on', () => {
+        lostSend()
+        testStore.dispatch(startLocalTurn('chat-active'))
+      }],
+    ])('still waits the full window %s', async (_name, arrange) => {
+      arrange()
+      const { unmount } = renderHook(() => useWebSocket(), { wrapper })
+      await twoTicks()
+      expect(detailCalls()).toBe(0)
+      await act(async () => { await vi.advanceTimersByTimeAsync(ROW_STALL_MS) })
+      expect(detailCalls()).toBe(1)
+      unmount()
+    })
   })
 })

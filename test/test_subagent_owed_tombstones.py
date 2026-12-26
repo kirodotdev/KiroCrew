@@ -317,7 +317,9 @@ def test_a_retry_that_fails_again_keeps_the_entry_without_a_warning(monkeypatch,
         assert sp.retry_owed_tombstones() == 0
         assert sp.retry_owed_tombstones() == 0
     assert sp.has_owed_tombstones()
-    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert [
+        r for r in caplog.records if r.name == sp.logger.name and r.levelno >= logging.WARNING
+    ] == []
 
 
 def test_past_the_cap_a_failed_write_is_not_retried_and_stays_an_orphan(monkeypatch):

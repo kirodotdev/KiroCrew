@@ -16,9 +16,11 @@ from __future__ import annotations
 import re
 
 from kiro_crew.discord.client import DISCORD_MAX_TEXT
-from kiro_crew.messaging.display_safety import redact_for_display
+from kiro_crew.messaging.display_safety import outside_redaction_tags, redact_for_display
 from kiro_crew.messaging.outbound_files import protected_ref_spans
 from kiro_crew.messaging.renderer import chunk_text, split_options_trailer
+from kiro_crew.messaging.split import rewrite_outside_fences
+from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 
@@ -35,23 +37,9 @@ def _redact_steer(text: str) -> str:
 # kiro-cli's inline "[STEERING steer-<id>: …]" steer-ack marker (see the
 # Telegram renderer for the full rationale — Discord likewise has no parser).
 #
-# The frame is recognised by its GRAMMAR, and that is where the summary is
-# allowed to contain newlines: ``messaging.driver._STEER_MARKER_RE`` reads the
-# same frame with ``re.DOTALL``, ``constants._STEERING_TAIL_PREFIX_RE`` closes
-# that grammar's prefix with ``re.DOTALL`` too, and the dashboard's own parser
-# (``website/src/app-sdk/protocol/steering.ts``) spells the summary
-# ``[\s\S]*?``. kiro-cli's rephrase is free to wrap, so a class that stopped at
-# the first line end left a real marker unrecognised. ``]`` is the terminator
-# this grammar actually has.
-#
-# Requiring ``steer-<id>`` rather than a bare ``[STEERING`` is the ruling
-# ``messaging.driver`` already applies: opening with the sentinel is not being a
-# marker, so prose that merely mentions it stays visible now that the class no
-# longer stops at a line end. The id class matches driver's, and is the SAME in
-# both patterns, because the summary is matched at the offset the marker pattern
-# chose -- a narrower id class there would silently drop the summary.
-_STEER_MARKER_RE = re.compile(r"\[STEERING\s+steer-[0-9a-f-]+(?:\s*:[^\]]*)?\]", re.IGNORECASE)
-_STEER_SUMMARY_RE = re.compile(r"\[STEERING\s+steer-[0-9a-f-]+\s*:\s*([^\]]*)\]", re.IGNORECASE)
+# The frame's grammar and where it ends (the ``]`` that balances its ``[``, so a
+# markdown link in the summary stays inside it) come from
+# ``messaging.steer_ack``, the one place every reader takes them from.
 
 
 def _extract_options(text: str) -> tuple[str, list[str]]:
@@ -68,10 +56,16 @@ def _strip_steering(text: str) -> str:
     """Remove kiro-cli's inline ``[STEERING …]`` steer-ack marker from output,
     including an UNCLOSED trailing fragment still streaming in (see the
     Telegram renderer for the show-then-vanish rationale)."""
-    cleaned = _STEER_MARKER_RE.sub("", text)
-    cleaned = re.sub(r"\[STEERING\b[^\]\r\n]*$", "", cleaned)  # unclosed, streaming
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    return cleaned
+    cleaned = strip_steering_acks(text)
+    # A match cannot start before the last character that ends it, so the literal
+    # runs on the text after that point only. A final newline stays in the tail
+    # because ``$`` also matches just before it.
+    last_end = max(cleaned.rfind("]"), cleaned.rfind("\r"))
+    bound = max(last_end, cleaned.rfind("\n", 0, len(cleaned) - 1)) + 1
+    tail = re.sub(r"\[STEERING\b[^\]\r\n]*$", "", cleaned[bound:])  # unclosed, streaming
+    cleaned = cleaned[:bound] + tail
+    # A blank line inside a code block separates code, so only the prose is capped.
+    return rewrite_outside_fences(cleaned, lambda prose: re.sub(r"\n{3,}", "\n\n", prose))
 
 
 def _delivered_form(source: str) -> str:
@@ -126,14 +120,17 @@ def _neutralize_md(raw: str) -> str:
     list bullet alike. A typed backslash is escaped first so it cannot cancel
     one of ours.
 
-    The text is redacted BEFORE the escapes go in: an inserted ``\`` splits a
+    The text is redacted before the strip and again BEFORE the escapes go in: an inserted ``\`` splits a
     token such as ``abc~SECRET`` so the send-time redaction pass misses it,
     while Discord renders the ``\`` away and shows the reader the
     whole credential.
     NOT idempotent: apply it once, to the raw text.
     """
     t = " ".join((raw or "").split())[:120]
-    t = re.sub(r"[*_`\[\]()]", "", t)
+    # Redacted before the strip too: dropping ``_`` takes a token's own separator
+    # (``ghp_``) with it, and the stripped text does not read as that token.
+    t, _ = redact_for_display(t, _redact_steer)
+    t = outside_redaction_tags(t, lambda text: re.sub(r"[*_`\[\]()]", "", text))
     t, _ = redact_for_display(t, _redact_steer)
     t = re.sub(r"([\\|~])", r"\\\1", t)
     return re.sub(r"^([-#])", r"\\\1", t)

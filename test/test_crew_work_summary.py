@@ -55,6 +55,10 @@ def _item(item_id: str, **over):
     return base
 
 
+#: The conductor's ask record: only a question it vetted is the person's.
+ASK = {"what": "pick one", "options": [], "written_at": "2026-11-01T05:59:00+00:00"}
+
+
 def _summary(items, *, closed=(), looping=()):
     return crew_work.summarize(
         items, closed=lambda k: k in closed, looping=lambda k: k in looping, now=NOW
@@ -65,8 +69,8 @@ def test_summary_counts_open_items_and_splits_out_the_person():
     summary = _summary(
         [
             _item("a"),
-            _item("b", status="question", reason="needs_human"),
-            _item("c", status="blocked", reason="approval"),
+            _item("b", status="question", reason="needs_human", ask=ASK),
+            _item("c", status="blocked", reason="approval", ask=ASK),
             _item("e", status="question"),
         ]
     )
@@ -86,8 +90,8 @@ def test_summary_counts_open_items_and_splits_out_the_person():
 
 
 def test_a_person_wait_with_no_local_worker_names_none():
-    remote = _item("r", status="blocked", reason="approval", worker_instance_id="peer-1")
-    unbound = _item("u", status="question", reason="needs_human", worker_session_key="")
+    remote = _item("r", status="blocked", reason="approval", worker_instance_id="peer-1", ask=ASK)
+    unbound = _item("u", status="question", reason="needs_human", worker_session_key="", ask=ASK)
     assert _summary([remote, unbound])["person_workers"] == ["", ""]
 
 
@@ -97,6 +101,26 @@ def test_an_answered_person_wait_is_the_worker_s_again():
     assert summary["person"] == 0
     (only,) = summary["items"]
     assert only["stale_at_ms"] == NOW_MS - 2 * 60_000 + WINDOW_MS
+
+
+def test_a_standing_ask_is_never_stalled_and_a_decide_for_a_hold_is():
+    # The person put the item on hold and the conductor left its ask standing: an
+    # hour of quiet still counts it as the person's, never as stalled.
+    asked = dict(ASK, written_at=_stamp(59))
+    held = _item("h", status="question", reason="needs_human", last_report_at=_stamp(60), ask=asked)
+    summary = _summary([held])
+    assert (summary["person"], summary["items"]) == (1, [])
+    # A `decide` clears the ask, so the same quiet item is its worker's: stale now.
+    decided = _item(
+        "h",
+        status="question",
+        reason="needs_human",
+        last_report_at=_stamp(60),
+        decided_at=_stamp(30),
+    )
+    summary = _summary([decided])
+    assert summary["person"] == 0
+    assert summary["items"][0]["stale_at_ms"] == NOW_MS
 
 
 def test_a_quiet_item_is_stale_now_and_a_looping_worker_never():
@@ -135,6 +159,29 @@ def test_a_remote_worker_is_never_flagged_stalled_here():
     quiet = _item("r", worker_instance_id="peer-1", last_report_at=_stamp(40))
     (only,) = _summary([quiet], closed={"dashboard:chat-w"})["items"]
     assert only == {"worker": "", "stale_at_ms": 0, "looping": False}
+
+
+@pytest.mark.parametrize("no_worker", [None, ""])
+@pytest.mark.parametrize("minutes_ago", [1, 60])
+def test_an_item_with_no_worker_and_no_report_is_never_stalled(no_worker, minutes_ago):
+    """The Board reads it Not started: there is no crew member to call stalled."""
+    planned = _item(
+        "p",
+        worker_session_key=no_worker,
+        status=None,
+        last_report_at=None,
+        created_at=_stamp(minutes_ago),
+    )
+    summary = _summary([planned])
+    assert summary["open"] == 1
+    assert summary["items"] == [{"worker": "", "stale_at_ms": 0, "looping": False}]
+
+
+def test_a_silent_worker_and_a_reported_item_that_lost_its_worker_still_stall():
+    silent = _item("s", status=None, last_report_at=None)
+    released = _item("r", worker_session_key=None, last_report_at=_stamp(40))
+    items = _summary([silent, released])["items"]
+    assert [i["stale_at_ms"] for i in items] == [NOW_MS, NOW_MS]
 
 
 def test_remember_keeps_open_items_by_slot_and_reports_only_a_move():
@@ -316,6 +363,7 @@ def test_a_person_s_steer_after_the_ask_answers_it():
         "b",
         status="question",
         reason="needs_human",
+        ask=ASK,
         events=[{"ts": _stamp(1), "kind": "steer", "text": "use the blue one"}],
     )
     assert _summary([asked])["person"] == 0
@@ -353,7 +401,9 @@ def test_a_steer_before_a_new_question_in_the_same_second_does_not_answer_it():
         events=[
             {"ts": same, "kind": "steer", "text": "earlier"},
             {"ts": same, "kind": "report", "status": "question", "text": "which one?"},
+            {"ts": same, "kind": "ask", "text": ""},
         ],
+        ask=ASK,
     )
     assert _summary([asked])["person"] == 1
     answered = dict(asked, events=[*asked["events"], {"ts": same, "kind": "steer", "text": "blue"}])
@@ -435,3 +485,22 @@ def test_a_channel_conductor_s_loop_is_found_under_its_session_key(monkeypatch, 
     crew_work.remember("discord:agent:direct:1", {"items": [_item("a")]})
     summary = crew_work.summary_for_state("discord_agent_direct_1", SimpleNamespace(_slots={}))
     assert summary["conductor_looping"] is expected
+
+
+def test_a_question_the_conductor_has_not_vetted_is_not_the_person_s():
+    unvetted = _item("b", status="question", reason="needs_human")
+    assert _summary([unvetted])["person"] == 0
+    # A record a newer report superseded is not current either.
+    stale = _item(
+        "c",
+        status="question",
+        reason="needs_human",
+        ask=ASK,
+        events=[
+            {"ts": _stamp(3), "kind": "ask", "text": ""},
+            {"ts": _stamp(2), "kind": "report", "status": "question", "text": "and now?"},
+        ],
+    )
+    assert _summary([stale])["person"] == 0
+    vetted = dict(stale, events=[*stale["events"], {"ts": _stamp(1), "kind": "ask", "text": ""}])
+    assert _summary([vetted])["person"] == 1

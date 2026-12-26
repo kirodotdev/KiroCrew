@@ -34,7 +34,7 @@ The list started from the harness parity invariants and the capability card. It 
 
 | ID | Rule | Why | Edge cases | Verify |
 |---|---|---|---|---|
-| R-LAU-1 | Kiro CLI is the floor; an unknown or unselectable backend degrades with a logged reason and never raises. | H1/H3/H4 (`harness-parity.md`); #20359; #25808, #26393 (Kiro pick runs on KAS, own engine when relay cannot) | LTS floor is KAS; a hand-edited non-string `acp_backend`; a Bot pin refuses instead (H17) | `test_harness_parity.py::test_unselectable_backend_degrades_to_default`, `test_lts_harness_floor.py` |
+| R-LAU-1 | KAS is the floor (the Kiro CLI harness is removed, and a stored `kiro` reads as KAS); an unknown or unselectable backend degrades with a logged reason and never raises. | H1/H3/H4 (`harness-parity.md`); #20359; #25808, #26393 (Kiro pick runs on KAS) | LTS floor is KAS; a hand-edited non-string `acp_backend`; a Bot pin refuses instead (H17) | `test_harness_parity.py::test_unselectable_backend_degrades_to_default`, `test_lts_harness_floor.py` |
 | R-LAU-2 | Every known harness has a launch golden (argv, labels, env). | Stage 3; H13; #30674 (`--agent-engine v2` pin) | Windows `.cmd` shims (#29116, #32142); `CLAUDE_CODE_EXECUTABLE` must be `claude.exe` (#29920) | `test_acp_launch_goldens.py` |
 | R-LAU-3 | The installed release is read and compared with a tested range: below the floor it is refused or warned, above the last tested release one notice names version, range and install command. | #25171 (KAS dropped prompts below kiro-cli 2.33.1); #27998, #27926 (codex, goose ranges); #30683, #30011, #35322; #36125 (kiro-cli 3.1 changed what it loads) | Adapter that reports no version gets no notice; wrapped adapter reports wrong version (open #26459); exact-pin harness must re-read copied lists on bump (copilot); KAS relay route vs pinned bundle | `untested_version_issue` tests; **no check** that every harness has both bounds |
 | R-LAU-4 | A harness has an install probe that names the missing part and its command. | Stage 6; #31027, #35357, #22754, #29958, #35262 | Two-part installs (pi, node adapters); bundled binary (#30624); node not needed on the KAS bundle route | `test_agent_backend_editable.py::test_baseline_ships_every_known_backend`, `backend_install` tests |
@@ -61,7 +61,7 @@ The list started from the harness parity invariants and the capability card. It 
 
 | ID | Rule | Why | Edge cases | Verify |
 |---|---|---|---|---|
-| R-SBX-1 | `is_kiro_cli` (sandbox stand-down) is granted only by positive membership, and a conflict with kiro-cli's own sandbox is named. | H7; #26596 | KAS relay route stands down, bundle route does not | `check_harness_parity.py` `sandbox-delegation` rule |
+| R-SBX-1 | `is_kiro_cli` (sandbox stand-down) is granted only by positive membership, and a conflict with kiro-cli's own sandbox is named. | H7; #26596 | KAS's own engine does not stand down (the relay route is removed) | `check_harness_parity.py` `sandbox-delegation` rule |
 | R-SBX-2 | The card names every boundary move (stand-down, host credential to child, pod HOME). | `SECURITY_LINES` | Per-route facts cannot show on one card | `test_backend_cards` |
 | R-SBX-3 | Native config files the harness reads at start (user and project) are fenced or pinned. | #32471; open #30765 | User and project config scopes | per-fix tests |
 | R-SBX-4 | The env scrub keeps what children need: ssh keys, kerberos, launcher PATH, and the OS certificate store. | #34328, #32600, #28565, #33153, #32587; open #33997 | Windows env names are case-insensitive (#33724, #35531) | per-fix tests |
@@ -73,7 +73,7 @@ The list started from the harness parity invariants and the capability card. It 
 | R-APP-1 | Every tool call reaches Crew's PreToolUse gate by a declared and verified routing mechanism, including calls the spec auto-approves. | `Routing` (`agent_sdk/backends_routing.py`) | Calls a spec auto-approves | routing tests |
 | R-APP-2 | A spec with `"tools": []` gets no tool at all. | #30093 | `UNASKED_NATIVE_TOOLS` | G2 `HONOR_ZERO_TOOL_BAN` |
 | R-APP-3 | A user-input question is answered as a question, never as yes. | KAS question tools | Timeout default must be deny | per-fix tests |
-| R-APP-4 | Sub-agent calls are told apart from parent calls before a deny override card. | `*_CHILD_CALLS_MARKED` | Fail-closed list | `test_x_feature_captures.py` |
+| R-APP-4 | Sub-agent calls are told apart from parent calls before Approve for me answers a deny override card. | `*_CHILD_CALLS_MARKED` | Fail-closed list | `test_x_feature_captures.py` |
 | R-APP-5 | A call reaches the gate and the hooks under one canonical tool identity, whatever name the harness used (title, `toolId`, alias, remote wrapper, harness-native name). | #24779, #24910; #30086 (claude names) | pi `read`/`find` vs `fs_read`/`glob`; Crew's own read-only MCP tools under Reads mode | `tool_names` / `tool_identity` tests; **no per-harness table test** |
 
 ### Spec, hooks and auto-approve
@@ -84,13 +84,13 @@ The list started from the harness parity invariants and the capability card. It 
 | R-SPEC-2 | Spec hooks and kiro-cli's user hook files (`~/.kiro/hooks/*.json`) run, by harness or Crew, up to the documented cap (64), on every turn kind, or a notice names what runs nowhere. | #13893, #30134, #31950, #26873, #31241, #33016, #30571 | Cron turns (#33189), channel turns, subagent and task runs, > 4096-char command (#28925) | `spec_hooks_run_nowhere` tests; card `ineffective` |
 | R-SPEC-3 | A spec's `allowedTools` / server `autoApprove` either auto-approves or the card lists `auto_approve` as ineffective. | #25106, #25339, #33228, #33544, #29473, #21512 | Globs, `@builtin`, `*`, regex commands | card `mcp.ineffective` |
 | R-SPEC-4 | `toolsSettings` allowlists are enforced by Crew's gate or named as applied nowhere. | #30108, #30088, 11 KAS PRs incl. #33045, #34579 | Alias names (#32649); 1024-command cap (#35687) | `CREW_ENFORCES_SPEC_TOOLS_SETTINGS`; notice tests |
-| R-SPEC-5 | Built-in tool limits in a spec are applied or named. | Spec built-in tool fields | Read-only spec on a full built-in harness | member `native_tools` tests |
+| R-SPEC-5 | Built-in tool limits in a spec are applied or named. | Spec built-in tool fields; #37393 (claude applies a named agent's `tools` list to its built-ins) | Read-only spec on a full built-in harness; on claude a built-in outside the mapped table is withheld from a narrowed agent, and Side Chat keeps its own read-only shape | member `native_tools` tests; `test_claude_named_agent_tools.py` |
 | R-SPEC-6 | Steering files load once, global and project, with `auto` front matter honoured. | #35637, #32179, #35244, #34255, #35736 | Escaped `auto`; Windows `file:///c:/` | `CREW_LOADS_SPEC_STEERING` |
 | R-SPEC-7 | A custom agent prompt is sent once and reaches the model; `prompt` and `systemPrompt` are both read, `$VAR` is expanded, and an unreadable file is named. | #31875, #25171, #26382, #25907, #25361 | `file://` with `$HOME` or `..`; shared reader `_load_agent_prompt` (`context_assembly/agent_spec.py`) | KAS tests; **no cross-harness check** |
 | R-SPEC-8 | Where Crew reads kiro-cli's matcher grammar, it reads it as kiro-cli does. | 14 PRs, e.g. #28437, #31892, #33478, #35087, #35687 | Pipe into an unlisted command still asks (#28926); plain redirects come off first, as on kiro-cli v3 (#36798); brace globs (#32602) | per-fix tests in `platform/allowed_commands.py`, `platform/tool_names.py` |
 | R-SPEC-9 | Crew-fired hooks get kiro-cli's stdin keys, `session_id`, `tool_input` shape, length bound and cron coverage. | #28912, #30937, #33173, #28925, #24952, #28923 | > 4096-char commands; cron turns | `agent_sdk/spec_hooks.py` tests |
 | R-SPEC-10 | After a Crew-driven compaction, kept agentSpawn hook output is sent again on every harness where Crew fires that hook. | #33212 | A compaction the harness runs on its own | **no cross-harness check** |
-| R-SPEC-11 | On KAS, kiro-cli's own user and workspace settings (`chat.defaultModel`, telemetry opt-out, mcp.json settings, `useLegacyMcpJson`) are carried or named, and Crew's workspace writes never land in the global settings. | #30712, #33222, #33026, #34155, #34356, #35788, #33510 | `.kiro/settings` linked to `~/.kiro`; notice shown once per chat | per-fix tests; **no settings-key table** |
+| R-SPEC-11 | On KAS, kiro-cli's own user and workspace settings (`chat.defaultModel`, telemetry opt-out, mcp.json settings, `useLegacyMcpJson`) are carried or named, and Crew's workspace writes never land in the global settings. | #30712, #33222, #33026, #34155, #34356, #35788, #33510 | `.kiro/settings` linked to `~/.kiro`; unconfirmed opt-out is one bell note per install, not-applied opt-out a row once per chat | per-fix tests; **no settings-key table** |
 | R-SPEC-12 | Every tool a spec names is mounted under the engine's own id, and the sub-agents it may call are registered. | #26435, #28852, #30827, #34877, #33215 | `subagent` alias; session starting in the agent's own mode | per-fix tests; **no name-map test** against captures |
 | R-SPEC-13 | Crew never rewrites an agent file it does not own, and an agent that cannot load (same-name conflict, kiro-cli built-in agent, leftover crewmate file) is refused with the reason and the fix. | #25325, #28423, #32090, #33215 | Shared templates kiro-cli loads outside Crew | per-fix tests |
 
@@ -112,7 +112,7 @@ The list started from the harness parity invariants and the capability card. It 
 | R-MCP-6 | A per-tool deny reaches the tool, or the card says it costs the whole server. | `mcp.per_tool_deny` | Spared control-plane servers (codex) | `backend_mcp_ability` tests |
 | R-MCP-7 | An unattended run (cron, webhook) waits for slow MCP servers before its first prompt. | #30898, #30325, #33074 | Harness that never reports MCP readiness | **no check yet** |
 | R-MCP-8 | A spec's remote MCP `oauth` block that cannot reach the harness is named in the session notice. | #27712, #28782, #34643, #31671 | Only kiro-cli honours the block; a server Crew signs in through its bridge | `test_mcp_oauth_drop_notice_harnesses.py` |
-| R-MCP-9 | A tool-less helper spawn starts none of the harness's own MCP config. | #30969 | claude user settings, codex config layers | **no check yet** |
+| R-MCP-9 | A tool-less helper spawn starts none of the harness's own MCP config. | #30969 | claude user settings, codex config layers | codex: harness probe `toolless_ambient`; others **no check yet** |
 | R-MCP-10 | Session start and load mount every declared server, Crew's own first, within one start budget carried across resume, re-attempt a timed-out managed server once, and never restart a shared engine pool through a per-session launch identity. | #26148, #35278, #35123, #34542, #19905, #32602, #33074 | Queued managed server while the host connect queue moves | per-fix tests |
 | R-MCP-11 | Under an admin MCP registry, Crew's own servers keep working (marked or opted in), filtered servers are named, and the session starts instead of aborting. | #22375, #29017, #28534, #29419 | Unmarked control plane when no registry applies; crewmate stub retyped `registry` | per-fix tests |
 | R-MCP-12 | Tool-search deferral is decided per engine: Crew's tools defer only where the engine supports it, the gate reads the resolved executable, the deferred envelope keeps the tool's purpose, prompt guidance matches the active mode, and budgets use the engine's unit. | #24297, #26403, #29375, #30205, #30540, #29892, #35340 | kiro-cli 3.x single binary; spec with no `tool_search` grant | per-fix tests |
@@ -137,7 +137,7 @@ The list started from the harness parity invariants and the capability card. It 
 
 | ID | Rule | Why | Edge cases | Verify |
 |---|---|---|---|---|
-| R-MOD-1 | The picker lists what the session advertises; a stored id from another harness is not sent blind. | #25671, #34090, #34062, #36249, #30890 | Degraded list must not shrink cache; `auto` absent | `ADVERTISED_MODEL_SELECTION` tests |
+| R-MOD-1 | The picker lists what the session advertises; a stored id from another harness is not sent blind. | #25671, #34090, #34062, #36249, #30890 | Degraded list must not shrink cache (codex excepted: `ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE`); `auto` absent | `ADVERTISED_MODEL_SELECTION` tests |
 | R-MOD-2 | Effort goes down one channel per harness, and a refused level is named. | #18630, #21376, #34860 | Default pseudo-model; pair ids (codex) | effort channel disjoint test |
 | R-MOD-3 | The model a turn ran on is recorded. | #30003, #29984 | Auto pick | KAS test; advertised-selection path |
 
@@ -186,7 +186,7 @@ The list started from the harness parity invariants and the capability card. It 
 
 | ID | Rule | Why | Edge cases | Verify |
 |---|---|---|---|---|
-| R-CMD-1 | The `/` menu lists only commands the session's harness runs, and Crew's harness commands are answered locally or refused, never sent to the model as text. | #25098, #32009, #34696, #30112 | `ACP_BACKEND_PROMPT_HANDLER_COMMANDS` row per harness | `GET /api/slash-commands` tests; **no per-harness table** beyond codex |
+| R-CMD-1 | The `/` menu lists only commands the session's harness runs, and Crew's harness commands are answered locally or refused, never sent to the model as text. | #25098, #32009, #34696, #30112 | `ACP_BACKEND_PROMPT_HANDLER_COMMANDS` row per harness; on KAS, a message that is only an advertised prompt's `/<name>` is the harness's own command and goes out raw (`ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS`) | `GET /api/slash-commands` tests; per-harness rows pinned by `test/test_slash_command_no_channel.py` (`TestPromptHandlerRows`); KAS prompts by `test/test_kas_advertised_prompt_command.py` |
 
 ### Error surfacing
 
@@ -194,6 +194,6 @@ The list started from the harness parity invariants and the capability card. It 
 |---|---|---|---|---|
 | R-ERR-1 | The harness's own error frame is logged even when Crew shows curated wording. | #28513, #30038 | Unattributed terminal error (codex) | per-fix tests |
 | R-ERR-2 | Overflow and transient errors are classified (retry vs context overflow). | #28549, #30087, #30901 | goose active-run refusal is busy (#28414) | **no cross-harness table** |
-| R-ERR-3 | A worker's failed call to a work tool by name is flagged to its conductor. | #22611 | Each harness's own "tool not available" text | `undelivered_call_watch.py` KAS pattern only |
+| R-ERR-3 | A worker's failed call to a work tool by name is flagged to its conductor. | #22611 | Each harness's own "tool not available" text; OpenCode ends the call `completed`; codex-acp sends no frame for it | `test_work_ledger_undelivered.py` from live KAS, pi, OpenCode and Claude frames (`agent_sdk/unresolved_tool_answers.py`); no check for the other harnesses |
 | R-ERR-4 | "Built-in tools not ready" is said plainly. | #35765 | | per-fix test |
 | R-ERR-5 | Liveness keeps a trusted tool identity for Crew's `wait` and samples only the tool's own server for opaque-MCP movement. | #30669, #29972 | copilot owned by open #34092, #34117 | **no check yet** |

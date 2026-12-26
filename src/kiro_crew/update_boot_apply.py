@@ -54,6 +54,11 @@ INTERRUPT_GRACE_SECS = INSTALLER_TIMEOUT_TERM_GRACE_SECS + 15.0
 #: Longest of the child's output kept for the log and the error.
 _OUTPUT_TAIL_CHARS = 1500
 
+#: How long the installer helper must stay running before this process exits.
+#: The helper waits for this process to exit, so a helper gone by then has failed
+#: to start, and nothing else would start the gateway again.
+HELPER_CONFIRM_SECS = 2.0
+
 #: Set by the desktop app on the gateway it spawns.
 DESKTOP_HOSTED_ENV = "KIROCREW_DESKTOP_GATEWAY"
 
@@ -61,6 +66,141 @@ DESKTOP_HOSTED_ENV = "KIROCREW_DESKTOP_GATEWAY"
 def hosted_by_desktop() -> bool:
     """Whether the desktop app spawned this gateway (and so owns the apply)."""
     return bool(os.environ.get(DESKTOP_HOSTED_ENV))
+
+
+def _headless_desktop() -> bool:
+    """The Windows desktop bundle with no desktop app hosting this gateway.
+
+    ``False`` whenever a policy provider owns updates: its own apply (or its
+    refusal) runs through ``kirocrew update`` below, and the desktop installer
+    must never stand in for it.
+    """
+    from kiro_crew.platform.desktop_installer_update import (
+        headless_desktop_install,
+        provider_owns_updates,
+    )
+
+    return headless_desktop_install() and not provider_owns_updates()
+
+
+async def _record_failure_best_effort(error: str) -> None:
+    """End the arm with *error*; a record that cannot be written must not stop the start.
+
+    The gateway then starts on the version it has, as every other refused apply does.
+    """
+    try:
+        await asyncio.to_thread(lambda: update_next_start.finish(error=error))
+    except Exception:
+        logger.warning("Could not record the update failure; starting anyway", exc_info=True)
+
+
+def _forget_desktop_hand_off(version: str) -> None:
+    """Drop the hand-off record, the helper's result and the installer of *version*
+    once that update runs."""
+    from kiro_crew.platform import desktop_installer_update as desktop
+
+    update_next_start.clear_applying()
+    desktop.clear_result()
+    desktop.drop_staged_installer(version)
+
+
+async def _hand_off_desktop_install(state: update_next_start.NextStartState, running: str) -> bool:
+    """Verify the armed installer and hand it to the helper, then end this process.
+
+    The installer replaces the files this process runs from, which Windows keeps
+    locked while it runs, so the gateway cannot install it itself: a detached
+    helper waits for this process to exit, verifies the file again, installs it
+    and starts the gateway again with the same arguments. A refusal here (a
+    helper gone within ``HELPER_CONFIRM_SECS`` included), or a
+    failure the helper recorded on an earlier start, ends the arm with the error
+    and the gateway starts on the version it has. Returns ``False`` in those
+    cases; a hand-off does not return.
+    """
+    from kiro_crew.platform import desktop_installer_update as desktop
+
+    if await asyncio.to_thread(desktop.desktop_app_running):
+        # The helper would wait on the app, and the app's own updater owns this
+        # install while it runs: the arm stays for a start without it.
+        logger.info(
+            "Update armed (%s): the desktop app is running and owns the apply", state.armed_version
+        )
+        return False
+    # The record a previous start left for its restart waiter: that start is over.
+    await asyncio.to_thread(update_next_start.clear_applying)
+    failed = await asyncio.to_thread(desktop.result_error_for, state.armed_version)
+    if failed:
+        logger.error(
+            "Desktop update %s failed in the installer helper: %s", state.armed_version, failed
+        )
+        await _record_failure_best_effort(failed)
+        try:
+            await asyncio.to_thread(desktop.clear_result)
+        except OSError:
+            logger.warning("Could not clear the installer helper's result", exc_info=True)
+        return False
+    if state.attempts >= update_next_start.MAX_BOOT_ATTEMPTS:
+        logger.error(
+            "Armed update %s gave up after %d boot attempts", state.armed_version, state.attempts
+        )
+        await _record_failure_best_effort(
+            f"The update to {state.armed_version} did not complete after "
+            f"{state.attempts} starts; run `kirocrew update`."
+        )
+        return False
+    helper: int | None = None
+    try:
+        await asyncio.to_thread(update_next_start.note_boot_attempt)
+        # The download binds nothing and can take minutes: a restart waiter reads
+        # this record to wait it out rather than report a wedged start.
+        await asyncio.to_thread(update_next_start.mark_applying)
+        prepared = await desktop.prepare(running, expected_version=state.armed_version)
+        # The installer rewrites this install: copy every memory store first, and
+        # install nothing when the copy did not land.
+        from kiro_crew.platform.wheel_apply import (
+            snapshot_memory_before_update,
+            snapshot_refusal,
+        )
+
+        _copied, failure = await asyncio.to_thread(snapshot_memory_before_update)
+        if failure:
+            raise RuntimeError(snapshot_refusal(failure))
+        helper = await asyncio.to_thread(
+            lambda: desktop.hand_off(prepared, wait_pids=(os.getpid(),), restart=True)
+        )
+        await asyncio.sleep(HELPER_CONFIRM_SECS)
+        if not await asyncio.to_thread(platform_compat.pid_exists, helper):
+            # Reported here, so its start record must not also end a later arm.
+            await asyncio.to_thread(desktop.clear_result)
+            raise RuntimeError(
+                f"The installer helper (pid {helper}) exited before it installed "
+                f"{state.armed_version}; run `kirocrew update`."
+            )
+    except asyncio.CancelledError:
+        if helper is not None and await asyncio.to_thread(platform_compat.pid_exists, helper):
+            # The helper is running: it installs and starts the gateway once this
+            # process exits, so a restart waiter must still see the hand-off.
+            await asyncio.to_thread(update_next_start.mark_handed_off, helper)
+        else:
+            await asyncio.to_thread(update_next_start.clear_applying)
+        raise
+    except Exception as exc:
+        logger.error("Desktop update %s refused: %s", state.armed_version, exc)
+        message = str(exc) or type(exc).__name__
+        try:
+            await asyncio.to_thread(update_next_start.clear_applying)
+        except Exception:
+            logger.debug("could not clear the applying record", exc_info=True)
+        await _record_failure_best_effort(message)
+        return False
+    await asyncio.to_thread(update_next_start.mark_handed_off, helper)
+    logger.info(
+        "Update armed (%s): verified the installer; exiting so helper pid %d can install it",
+        state.armed_version,
+        helper,
+    )
+    # Before the listeners and the session restore, so nothing is cut; the
+    # helper starts the gateway again once the installer has finished.
+    raise SystemExit(0)
 
 
 async def _stop_apply_child(proc: asyncio.subprocess.Process) -> None:
@@ -79,7 +219,8 @@ async def _stop_apply_child(proc: asyncio.subprocess.Process) -> None:
 
 async def _run_apply_child() -> tuple[bool, str]:
     """Run ``kirocrew update`` as a child. ``(ok, tail of its output or the reason)``."""
-    from kiro_crew.security import redact
+    from kiro_crew.platform.context import PlatformCompositionError, redact_via_context
+    from kiro_crew.security.redaction_switch import always_scan
 
     proc = await asyncio.create_subprocess_exec(
         *platform_compat.isolated_python_argv("-P", "-m", "kiro_crew", "update"),
@@ -97,7 +238,15 @@ async def _run_apply_child() -> tuple[bool, str]:
     except asyncio.CancelledError:
         await _stop_apply_child(proc)
         raise
-    text = redact((out or b"").decode("utf-8", "replace")).strip()
+    try:
+        # The context's redactor applies a loaded companion's patterns too; a
+        # standalone install gets the same ``security.redact`` as before. The tail
+        # is cut below, so the credential pass runs in full whatever seam is open.
+        with always_scan():
+            text = redact_via_context((out or b"").decode("utf-8", "replace")).strip()
+    except PlatformCompositionError:
+        # No redactor we can trust: withhold the output rather than show it raw.
+        return proc.returncode == 0, ""
     tail = text[-_OUTPUT_TAIL_CHARS:]
     return proc.returncode == 0, tail
 
@@ -131,6 +280,16 @@ def _reexec(launcher: str | None, exe: str | None) -> None:
         platform_compat.reexec_launcher(launcher, sys.argv[1:])
     else:
         platform_compat.reexec_python_module("kiro_crew", sys.argv[1:], executable=exe)
+
+
+def _settle_channel_move_best_effort() -> None:
+    """Settle the channel move record; a record left in place only costs a host approval."""
+    try:
+        from kiro_crew.platform import update_channel_move
+
+        update_channel_move.settle_followed()
+    except Exception:
+        logger.warning("Could not settle the channel move record", exc_info=True)
 
 
 async def apply_armed_update_at_boot() -> bool:
@@ -174,6 +333,19 @@ def _exit_with_sigterm_status() -> None:
     """End this process as a SIGTERM would have, once the apply child has been stopped."""
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _desktop_running_reaches(running: str, armed: str) -> bool:
+    """The desktop installer's ordering: a full nightly stamp and edition builds count.
+
+    Unordered versions are not "reached" (equal text aside): the apply then runs
+    and its own newer-than check refuses, with a reason, rather than dropping the arm.
+    """
+    if running == armed:
+        return True
+    from kiro_crew.platform.desktop_installer_update import is_newer
+
+    return is_newer(armed, running) is False
 
 
 def _running_reaches(running: str, armed: str) -> bool:
@@ -222,14 +394,20 @@ async def _apply_armed_update_at_boot() -> bool:
     # A git checkout can be behind its upstream with no version bump, so its arm
     # carries the distance and an equal version is not "already running" for it.
     git_ahead = state.armed_behind > 0
-    # Order decides only where the desktop owns the apply: there an older arm is always
-    # stale. Elsewhere a policy provider's check may name an older version on purpose
-    # (a rollback), and that arm still applies, so only equality clears it.
-    reached = not git_ahead and (
-        _running_reaches(running, state.armed_version)
-        if hosted_by_desktop()
-        else running == state.armed_version
-    )
+    headless_desktop = _headless_desktop()
+    # Order decides only where the desktop installer applies: there an older arm is
+    # always stale (that path never downgrades), and the arm names the feed's SemVer
+    # while this build reports its PEP 440 form. Elsewhere a policy provider's check
+    # may name an older version on purpose (a rollback), and that arm still applies,
+    # so only equality clears it.
+    if headless_desktop:
+        reached = _desktop_running_reaches(running, state.armed_version)
+    else:
+        reached = not git_ahead and (
+            _running_reaches(running, state.armed_version)
+            if hosted_by_desktop()
+            else running == state.armed_version
+        )
     if hosted_by_desktop() and not reached:
         logger.info("Update armed (%s): the desktop app owns the apply", state.armed_version)
         return False
@@ -242,7 +420,11 @@ async def _apply_armed_update_at_boot() -> bool:
             running,
         )
         await _clear_arm_best_effort()
+        if headless_desktop:
+            await asyncio.to_thread(_forget_desktop_hand_off, state.armed_version)
         return False
+    if headless_desktop:
+        return await _hand_off_desktop_install(state, running)
     if state.attempts >= update_next_start.MAX_BOOT_ATTEMPTS:
         logger.error(
             "Armed update %s gave up after %d boot attempts", state.armed_version, state.attempts
@@ -286,6 +468,11 @@ async def _apply_armed_update_at_boot() -> bool:
         # Cleared BEFORE the exec: a restart that lands on this version again must
         # not apply again, for ever.
         await asyncio.to_thread(update_next_start.finish)
+        if moved:
+            # The boot apply installs the followed channel's release, so the
+            # install now came from that channel: settle the channel move record
+            # the one-click update reads (`platform.update_channel_move`).
+            await asyncio.to_thread(_settle_channel_move_best_effort)
         if not moved and not git_ahead:
             logger.info("Update applied, and this install already runs it")
             return False
@@ -297,6 +484,14 @@ async def _apply_armed_update_at_boot() -> bool:
                 )
             )
             return False
+        # The exec runs no atexit handler, so the queued gateway.log lines, the
+        # apply's output among them, are written first; the listener keeps
+        # running for the error below if the exec fails. Looked up, not imported:
+        # the apply may have removed the install tree this image imports from,
+        # and only the CLI starts that listener.
+        cli_module = sys.modules.get("kiro_crew.cli")
+        if cli_module is not None:
+            await cli_module.flush_log_queue_before_exec()
         try:
             _reexec(launcher, exe)
         except OSError as exc:

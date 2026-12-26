@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 import types
 from pathlib import Path
@@ -243,8 +244,9 @@ class TestProvisionBuildPaths:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Pod provisioning resolves uv through ``kiro_crew.env.resolve_uv`` — the
-        one ladder pptx-maker also consumes — so the declared wheel wins over
-        PATH and a systemd/launchd gateway with a minimal PATH still finds it."""
+        one ladder the backend SDK's ``uv_executable`` also answers — so the declared
+        wheel wins over PATH and a systemd/launchd gateway with a minimal PATH still
+        finds it."""
         monkeypatch.setenv(prov.USE_UV_ENV, "1")
         wheel_uv = tmp_path / "site" / "uv"
         wheel_uv.parent.mkdir()
@@ -288,7 +290,7 @@ class TestProvisionBuildPaths:
     ) -> None:
         """A DANGLING link at `static/dist` must be replaced, not tripped over.
 
-        `frontend._ensure_tree_dist` makes it with `platform_compat.symlink_or_junction`,
+        `frontend._point_static_dist_at` makes it with `platform_compat.symlink_or_junction`,
         a junction on unelevated Windows. A dangling junction is False for
         `is_symlink()`, `is_file()` and `is_dir()`, so `shutil.copytree` would raise
         `FileExistsError [WinError 183]`. The test uses the same helper.
@@ -605,6 +607,30 @@ class TestProbePythonAgainstRealProcesses:
         reason = prov._probe_python(cand)
         assert reason is not None and reason.startswith("exit 127")
         assert "libpython3.12.so.1.0" in reason
+
+    @pytest.mark.parametrize("module", ["ctypes", "ssl", "sqlite3"])
+    def test_a_venv_that_cannot_load_a_boot_extension_is_refused(
+        self, tmp_path: Path, module: str
+    ) -> None:
+        """The venv starts and imports ``ensurepip``, but a C extension the gateway
+        imports at boot links a library only the launcher's path finds (libffi)."""
+        fake_venv_python = tmp_path / "venv-python"
+        self._script(
+            fake_venv_python,
+            f'case "$3" in *{module}*) '
+            f'echo "ImportError: lib{module}.so.6: cannot open shared object file" >&2; '
+            "exit 1;; esac\n"
+            f'exec {shlex.quote(sys.executable)} "$@"\n',
+        )
+        cand = self._script(
+            tmp_path / "python3",
+            'for a; do last="$a"; done\n'
+            'mkdir -p "$last/bin"\n'
+            f'cp {shlex.quote(str(fake_venv_python))} "$last/bin/python"\n',
+        )
+        reason = prov._probe_python(cand)
+        assert reason is not None and reason.startswith("exit 1")
+        assert f"lib{module}.so.6" in reason
 
     def test_an_interpreter_below_the_floor_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -929,7 +955,7 @@ class TestProvisionProvenance:
         # A website change does not touch the venv's input.
         self._commit(co, "website/package.json", '{"v":1}')
         assert prov.has_venv(co) is True
-        # A setup.cfg dependency bump restales it (the GPT finding).
+        # A setup.cfg dependency bump restales it.
         self._commit(co, "setup.cfg", "[options]\ninstall_requires =\n    requests\n")
         assert prov.has_venv(co) is False
         # Re-stamp, then a pyproject change also restales it.
@@ -1129,6 +1155,95 @@ class TestProvisionProvenance:
         # No manifest dist key exists; has_dist is satisfied by the staged build-id.
         assert "dist" not in prov._read_provenance(co)
         assert prov.has_dist(co) is True
+
+    def _fake_build(self, co: Path, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+        """Stub the npm build: it records each run and writes a dist stamped
+        with the current HEAD:website tree, as a clean vite build does."""
+        runs: list[Path] = []
+        tree = prov._resolve_oid(co, "website") or ""
+
+        def fake_run(cmd: list[str], cwd: Path, env: dict | None = None) -> int:
+            runs.append(cwd)
+            d = co / "website" / "dist"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "build-id.json").write_text(json.dumps({"buildId": "t", "websiteTree": tree}))
+            return 0
+
+        monkeypatch.setattr(prov, "ensure_node_modules", lambda website: True)
+        monkeypatch.setattr(prov, "_npm_bin", lambda: "npm")
+        monkeypatch.setattr(prov, "_run", fake_run)
+        return runs
+
+    def test_build_dist_keeps_a_dist_built_from_the_clean_current_tree(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        co = self._repo(tmp_path)
+        self._stage_dist(co)
+        runs = self._fake_build(co, monkeypatch)
+
+        assert prov.build_dist(co) is True
+        assert runs == []
+
+    def test_build_dist_rebuilds_a_dist_vite_built_from_a_dirty_tree(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Vite writes an empty websiteTree when website/ was dirty at build time.
+        has_dist cannot verify such a dist and still reports it built (the Fleet
+        view never hides one), but provision must not keep serving it once the
+        edits are committed: a pod would run the old bundle."""
+        co = self._repo(tmp_path)
+        self._stage_dist(co, website_tree="")
+        self._commit(co, "website/src.ts", "export const fixed = true")
+        runs = self._fake_build(co, monkeypatch)
+
+        assert prov.has_dist(co) is True
+        assert prov.build_dist(co) is True
+        assert runs == [co / "website"]
+        from kiro_crew.dashboard.stale_bundle_guard import read_dist_tree
+
+        built = read_dist_tree(prov.dist_dir(co))
+        assert built is not None and built[0] == prov._resolve_oid(co, "website")
+
+    def test_build_dist_rebuilds_when_website_has_uncommitted_edits(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A clean build stamped with HEAD:website does not carry an uncommitted
+        website/ edit, though its stamp still matches HEAD."""
+        co = self._repo(tmp_path)
+        self._stage_dist(co)
+        (co / "website" / "src.ts").write_text("export const edited = 1")
+        runs = self._fake_build(co, monkeypatch)
+
+        assert prov.has_dist(co) is True
+        assert prov.build_dist(co) is True
+        assert runs == [co / "website"]
+
+    def test_build_dist_sees_a_new_untracked_website_file_whatever_status_shows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        co = self._repo(tmp_path)
+        self._git(co, "config", "status.showUntrackedFiles", "no")
+        self._stage_dist(co)
+        (co / "website" / "new-asset.svg").write_text("<svg/>")
+        runs = self._fake_build(co, monkeypatch)
+
+        assert prov.build_dist(co) is True
+        assert runs == [co / "website"]
+
+    def test_a_checkout_naming_a_clean_filter_reads_dirty_without_git_status(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """git status would run a repo-named filter driver, so the probe refuses
+        to run it and takes the rebuild direction."""
+        from kiro_crew.platform import update_governance
+
+        co = self._repo(tmp_path)
+        monkeypatch.setattr(
+            update_governance, "repo_exec_driver_reason", lambda proj, git="": "filter.x.clean"
+        )
+        monkeypatch.setattr(prov.subprocess, "run", lambda *a, **k: pytest.fail("git status ran"))
+
+        assert prov._website_dirty(co) is True
 
     def test_node_modules_rebase_gap_closes(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

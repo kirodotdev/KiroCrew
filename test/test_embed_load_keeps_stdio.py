@@ -203,6 +203,8 @@ def _bundled_runtime_cannot_run_here() -> str | None:
         return "no vendored llama.cpp runtime for this platform"
     if libs == "win_amd64" and embeddings_native._missing_windows_msvc_runtime():
         return "the Microsoft Visual C++ runtime is not installed"
+    if libs == "win_amd64" and embeddings_native._windows_x86_64_missing_cpu_flags() != []:
+        return "this CPU lacks an instruction the bundled build needs"
     if libs == "linux_x86_64":
         flags = embeddings_native._linux_x86_64_cpu_flags()
         if flags is None or embeddings_native._LINUX_X86_64_REQUIRED_CPU_FLAGS - flags:
@@ -340,16 +342,29 @@ def test_the_quiet_block_leaves_the_streams_and_their_descriptors_alone(binding)
 #: long-lived process is neither: it is how the ready line was lost. Add a row
 #: only for one of those two cases; otherwise silence the writer itself.
 _ALLOWED_REDIRECTS: dict[str, tuple[int, str]] = {
+    "_bootstrap.py": (2, "a stream whose writes fail anyway: it discards nothing; then exit 141"),
     "_process_group_supervisor.py": (1, "a forked child, before it execs ps"),
+    "_spawn_exec_shim.py": (3, "a forked group anchor, before it execs cat"),
     "_vendor/llama_cpp/_utils.py": (
         8,
         "upstream's suppress_stdout_stderr; embeddings_native replaces its enter and"
         " exit, so these statements never run (the tests above hold it open)",
     ),
+    "browser_harness/helper_worker.py": (
+        1,
+        "the venv's helper worker, its own process: one helper call's prints go to"
+        " stderr so they cannot corrupt the JSON-line replies; never imported by the gateway",
+    ),
     "cli_logging.py": (
         1,
         "a detached gateway's descriptors 1 and 2 already point at gateway.log and"
         " follow it across a rename; the null device only once the log cannot be written",
+    ),
+    "connected_computers/desktop_host.py": (
+        1,
+        "dedicated desktop-host CLI child: stdout is duplicated for JSON-line replies,"
+        " then fd 1 goes to stderr before controller startup so incidental prints"
+        " cannot corrupt the protocol; never called by the gateway",
     ),
     "connections/l1_smoke.py": (1, "stdout is already dead; rebound so shutdown can flush"),
     "consolidation_write_child.py": (4, "first statements of a child's entry point"),
@@ -357,6 +372,11 @@ _ALLOWED_REDIRECTS: dict[str, tuple[int, str]] = {
     "desktop_stdio.py": (1, "first call of an entry point, when the desktop shell names a log"),
     "embeddings_child.py": (4, "first statements of a child's entry point"),
     "pod/cli.py": (1, "`pod prune --json`, a one-shot command; the lines are re-printed"),
+    "pod/detached.py": (
+        2,
+        "the detached pod boot's last step before it execs the gateway: fds 1 and 2 go"
+        " to the pod's own gateway.log, which that gateway rotates; never in the host gateway",
+    ),
     "recall_pool.py": (4, "first statements of a child's entry point"),
     "sandbox_pin_scan_child.py": (2, "first statements of a child's entry point"),
 }

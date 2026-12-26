@@ -51,9 +51,11 @@ docstring.
 from __future__ import annotations
 
 import ast
+import contextlib
 import functools
 import os
 import subprocess
+import sys
 import tempfile
 import unicodedata
 from collections import deque
@@ -239,6 +241,24 @@ def parsed_candidates(
         yield path, text, tree
 
 
+@contextlib.contextmanager
+def untraced() -> Iterator[None]:
+    """Run the block with this thread's trace function removed, then put it back.
+
+    The full-suite Linux shards run under coverage, and its tracer runs on every
+    Python call a tree scan makes, gate code included, though only the package is
+    measured. A scan of the whole test or source tree then costs far more CPU
+    there than untraced. A gate wraps only its corpus read in this: the read is
+    test-side code that coverage does not report, so nothing it measures is lost.
+    """
+    tracer = sys.gettrace()
+    sys.settrace(None)
+    try:
+        yield
+    finally:
+        sys.settrace(tracer)
+
+
 def repo_root() -> Path:
     """The checkout root -- the directory holding ``src/``, ``test/`` and ``.git``."""
     return Path(__file__).resolve().parent.parent
@@ -279,7 +299,6 @@ def _fallback_walk() -> list[Path]:
     return found
 
 
-@functools.lru_cache(maxsize=1)
 def repo_files() -> tuple[Path, ...]:
     """Every file the checkout CONTAINS, enumerated the way git sees it.
 
@@ -301,7 +320,17 @@ def repo_files() -> tuple[Path, ...]:
     Scope exclusions (``_vendor``, ``test/``, generated trees) stay in the
     CALLING gate: this says what the checkout holds, never what a gate polices.
     """
-    root = repo_root()
+    return _repo_files_under(repo_root())
+
+
+@functools.lru_cache(maxsize=1)
+@untraced()
+def _repo_files_under(root: Path) -> tuple[Path, ...]:
+    """:func:`repo_files` for *root*, memoised on it.
+
+    Keyed on the root, so a test that points :func:`repo_root` at a temporary
+    checkout is answered for that checkout, never from the memo of the real one.
+    """
     scratch = _run_scratch_roots(root)
     # What ``_is_run_scratch`` drops below is also handed to git as exclusions, so
     # ``--others`` does not WALK it first: a sweep's ``TMPDIR`` under the checkout

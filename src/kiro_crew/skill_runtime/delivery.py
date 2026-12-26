@@ -13,9 +13,14 @@ opted out. Matching itself (``SkillsLoader.get_triggered_skills``) lives in
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import logging
+import re
+import sys
 import time
-from pathlib import Path
+from collections.abc import Collection
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from kiro_crew.skill_runtime import listing as _listing
@@ -32,6 +37,12 @@ _SKIPPED_PROJECT_KEYS_MAX_CHARS = 2000
 #: Characters of each skipped key the warning keeps; the notice keeps whole keys,
 #: since a cut key cannot be read back.
 _SKIPPED_PROJECT_KEY_LOG_CHARS = 200
+
+#: Packaged skills a row would tell a reader nothing about: a deprecated alias of
+#: ``goal-conductor``, and the helper code ``living-ui`` says when to read.
+_ROWLESS_SKILLS = ("goal-ledger-conductor", "living-ui-blocks")
+#: Packaged skills whose procedure needs a macOS host.
+_MACOS_SKILLS = ("ios-simulator-preview",)
 
 
 class SkippedProjectSkills:
@@ -109,6 +120,83 @@ def _namespace_groups(skills: list[dict]) -> list[tuple[str, int]]:
     )
 
 
+def _is_package_key(key: str) -> bool:
+    """Whether *key* names a package's skill an agent maps: ``mapped/<digest>/<leaf>``."""
+    return re.fullmatch(r"mapped/[0-9a-f]{16}/[^/]+", key) is not None
+
+
+#: How many user-only skills :func:`_user_only_hint` names.
+_USER_ONLY_NAMES_MAX = 20
+
+
+def _user_only_hint(skills: list[dict]) -> str:
+    """The sentence that stands for the user-only *skills*, which get no row; ``""`` for none.
+
+    Measured wording. Without the names, a listed skill with a similar name was loaded in
+    place of the one the user named. Without "merely sounds like one", a request for a
+    handoff document started the handoff skill.
+    """
+    # 64 characters is the longest name the Agent Skills format allows.
+    names = sorted({" ".join(str(s["name"]).split())[:64] for s in skills})
+    if not names:
+        return ""
+    more = len(names) - _USER_ONLY_NAMES_MAX
+    listed = ", ".join(names[:_USER_ONLY_NAMES_MAX]) + (f" and {more} more" if more > 0 else "")
+    return (
+        f"Only the user starts these skills: {listed}. A request that merely sounds like one "
+        "is not a request for it: do that work yourself. When the user asks for one as a "
+        "skill, skill_search that exact name first, not a similar row."
+    )
+
+
+def _index_header(by_key: bool, hint: str = "") -> str:
+    """The startup index's instructions, offering the exact-key read when *by_key*.
+
+    Measured wording: saying what a row starts with, and "the key, not the path", is what
+    stops the model passing the path as the key. A shorter form that only said "bold key"
+    did not. *hint* is :func:`_user_only_hint`.
+    """
+    if by_key:
+        rows = "`key: when to use it -> file`"
+        load = (
+            ": read the file, or skill_search(action='read', key='<key>') "
+            "with the key, not the path"
+        )
+    else:
+        rows, load = "`name: when to use it -> how to load it`", ""
+    return (
+        f"## Available Skills\n\nRows are {rows}. Before acting on a request that matches a "
+        f"row, load it and follow it{load}. Run scripts from its directory. "
+        "skill_search(query) searches; action='list' pages through all."
+        + (f" {hint}" if hint else "")
+        + "\n\n"
+    )
+
+
+def _index_row(skill: dict, description: str) -> str:
+    """One startup index line: the key ``skill_search`` reads, then how to load the skill.
+
+    The key is shown because a row with only a name and a path makes the model pass the
+    path as the key and get refused. The path stays because it is what makes the model
+    open the skill at all: rows without it had the user's own skills loaded less often,
+    and an agent may have no ``skill_search``. A package's key carries a digest that says
+    nothing to the model, so its row keeps the name.
+    """
+    key, name = str(skill["key"]), str(skill["name"])
+    if _is_package_key(key):
+        label = f"**{name}**"
+    else:
+        label = f"**{key}**" + ("" if name in (key, PurePosixPath(key).name) else f" ({name})")
+    # A checkout's path is never offered: a direct read would skip the trust gate.
+    # Spelled as a read: a bare argument is a search, which can miss the skill it names.
+    load = (
+        f"skill_search(action='read', key={key!r})"
+        if skill.get("confine_root")
+        else f"`{skill['path']}`"
+    )
+    return f"- {label}: {description} -> {load}"
+
+
 def _family_line(skills: list[dict]) -> str:
     """One short line naming the families *skills* belong to, or ``""``.
 
@@ -164,9 +252,7 @@ def split_triggered(
         meta = loader._readable_frontmatter(skill_file, within=within)
         if meta is None:
             continue
-        if within is not None:
-            enforced.append(name)
-        elif meta.get("inject_on_trigger", "").strip().lower() == "false":
+        if within is None and meta.get("inject_on_trigger", "").strip().lower() == "false":
             pointer_only.append(name)
         else:
             enforced.append(name)
@@ -261,6 +347,8 @@ def get_context(
     *,
     discovery_only: bool = False,
     required_parts_out: list[str] | None = None,
+    index_counts_out: dict[str, int] | None = None,
+    unlisted: Collection[str] = (),
 ) -> str:
     """Build a bounded directory over the agent's resolved available set.
 
@@ -276,6 +364,15 @@ def get_context(
     ``required_parts_out`` separates complete required bodies for the caller's
     protected-content admission. ``only=[]`` admits nothing. The explicit
     ``budget=None`` catalog reader retains its legacy unbudgeted rendering.
+    ``index_counts_out`` receives ``{"listed": N, "total": M}`` for the on-demand
+    index of a budgeted render: *total* on-demand skills, of which *listed* reached
+    the model by name (the pinned bodies above are injected whole and not counted).
+    The dashboard's Context budget screen reads it, so the figure it shows is the
+    one admission arithmetic that renders the block, not a second estimate.
+    *total* counts a gated row too: a whole-catalog render (*only* None) leaves out
+    the packaged skills :func:`_listed` gates, the caller's *unlisted* keys among them,
+    and every other route to a gated skill (search, list, read, ``$key``, triggers)
+    stays as it was. A mapped render lists its whole mapping.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
 
@@ -298,6 +395,10 @@ def get_context(
     # `_dedupe_identical_skills` verifies exactly that: same-metadata rows
     # whose content differs are all kept.
     all_skills = _listing._dedupe_identical_skills(all_skills)
+    # A skill only the user may start is never offered, in either renderer.
+    offered = [s for s in all_skills if not s.get("user_only")]
+    user_only_hint = _user_only_hint([s for s in all_skills if s.get("user_only")])
+    all_skills = offered
     # A first-run scope whose discovery pass has not finished enumerates to
     # nothing, and nothing is indistinguishable from a machine with no skills.
     # That matters here and nowhere else: `always: true` bodies are REQUIRED
@@ -313,7 +414,7 @@ def get_context(
     notice = (
         sk._DISCOVERY_IN_PROGRESS_NOTICE if loader.catalog_status(project_dir) == "building" else ""
     )
-    if not all_skills:
+    if not all_skills and not (user_only_hint and budget is not None):
         return notice
     if budget is None:
         return notice + loader._legacy_context(
@@ -322,12 +423,10 @@ def get_context(
             project_dir=project_dir,
             project_body_budget=project_body_budget,
         )
-    # get_always_skills() returns the _iter() identifier — the same value
-    # list_skills() exposes as "key" (the dir-relative path, e.g.
-    # "team-capabilities/build-helper"), NOT the frontmatter "name". So the
-    # pinned check below, _record_use() (also called with the _iter
-    # identifier), and _rank_key()'s score(s["key"]) are all consistently
-    # keyed by "key" — there is no key/name mismatch here.
+    # Pinned rows are keyed by "key" (the dir-relative path, e.g.
+    # "team-capabilities/build-helper"), NOT the frontmatter "name": the same
+    # identifier the usage ledger records through _record_use() and
+    # _rank_key() scores, so the pinned check, usage and ranking agree.
     pinned = {str(s["key"]) for s in all_skills if s.get("always")}
 
     parts: list[str] = []
@@ -414,10 +513,8 @@ def get_context(
         return "[Skills:]\n" + "\n\n---\n\n".join(items) + "\n[End of skills]\n\n"
 
     required = wrap(parts)
-    if required_parts_out is not None:
-        if required:
-            required_parts_out.append(required)
-        parts = []
+    if required_parts_out is not None and required:
+        required_parts_out.append(required)
     # Without a split consumer, required bodies still spend the total
     # allowance before optional entries. They are never clipped to fit it.
     # The discovery notice is charged here too, so an incomplete catalog cannot
@@ -427,6 +524,7 @@ def get_context(
     )
     optional: list[str] = []
     on_demand = [s for s in all_skills if s["key"] not in pinned]
+    listable = on_demand if only is not None else [s for s in on_demand if _listed(s, unlisted)]
     if on_demand and discovery_only:
         pointer = (
             "## Skill discovery\n\n"
@@ -438,36 +536,50 @@ def get_context(
         )
         # Equal usage ranks fall back to key order so the eight names shown
         # do not depend on directory iteration order.
-        by_key = sorted(on_demand, key=lambda s: s["key"])
+        in_key_order = sorted(listable, key=lambda s: s["key"])
         named: set[str] = set()
-        for skill in loader._user_first(sorted(by_key, key=loader._rank_key, reverse=True))[
+        for skill in loader._user_first(sorted(in_key_order, key=loader._rank_key, reverse=True))[
             : sk._INDEX_HEAD_SLOTS
         ]:
             line = f"- {skill['key']}: {loader._short_desc(skill['description'])[:100]}\n"
             if len(wrap([pointer + line])) <= optional_budget:
                 pointer += line
                 named.add(str(skill["key"]))
+        # The count, after the names: the eight-name entry otherwise reads as
+        # complete, and the model has no way to know how much of the catalog it
+        # hides. Charged like every other line, and ahead of the family hint:
+        # a budget too small for both keeps the count, never a name already
+        # admitted.
+        if len(named) < len(on_demand):
+            line = (
+                f"{len(named)} of {len(on_demand)} skills listed here; "
+                "skill_search reaches the rest.\n"
+            )
+            if len(wrap([pointer + line])) <= optional_budget:
+                pointer += line
         # Families last, and only over what was NOT named: the line exists to
         # cover what the entry hides, so repeating a family whose members are
         # all listed spends the budget saying nothing and can crowd out a
         # family that is genuinely unreachable. A name that did not fit is
         # still hidden, so only an admitted one is excluded here.
-        groups = _family_line([s for s in on_demand if str(s["key"]) not in named])
+        groups = _family_line([s for s in listable if str(s["key"]) not in named])
         if groups:
             line = f"More families: {groups}\n"
             if len(wrap([pointer + line])) <= optional_budget:
                 pointer += line
+        # Last, so it never takes the room of a line about a skill the model may start.
+        if user_only_hint and len(wrap([f"{pointer}{user_only_hint}\n"])) <= optional_budget:
+            pointer += f"{user_only_hint}\n"
         if len(wrap([pointer])) <= optional_budget:
             optional.append(pointer)
+        if index_counts_out is not None:
+            index_counts_out["listed"] = len(named) if optional else 0
+            index_counts_out["total"] = len(on_demand)
     elif on_demand:
-        ranked = loader._user_first(sorted(on_demand, key=loader._rank_key, reverse=True))
-        header = (
-            "## Available Skills\n\n"
-            "Search this agent's scope with skill_search(query). "
-            "Browse all pages with skill_search(action='list', offset=0); "
-            "load instructions with skill_search(action='read', key='full/key'). "
-            "Read instructions before use; run scripts from the skill directory.\n\n"
-        )
+        ranked = loader._user_first(sorted(listable, key=loader._rank_key, reverse=True))
+        # The key read is offered only when every row shows its key (see _index_row).
+        by_key = not any(_is_package_key(str(s["key"])) for s in ranked)
+        header = _index_header(by_key)
 
         def summary(lines: list[str], hidden: list[dict]) -> str:
             # *hidden* is passed in rather than derived from the row count: the
@@ -485,11 +597,18 @@ def get_context(
                     footer.append(f"- _Families not shown: {families}._")
             return header + "\n".join(lines + footer)
 
-        candidates = [
-            f"- **{s['name']}**: {loader._short_desc(s['description'])} -> "
-            + (f"skill_search('{s['key']}')" if s.get("confine_root") else f"`{s['path']}`")
-            for s in ranked
-        ]
+        candidates = [_index_row(s, loader._short_desc(s["description"])) for s in ranked]
+        # An allowance the instructions would fill on their own gets the shorter form,
+        # so it still lists a skill.
+        one_row = len(wrap([summary([], ranked)])) + min(map(len, candidates), default=0) + 1
+        if min(one_row, len(wrap([summary(candidates, [])]))) > optional_budget:
+            by_key = False
+            header = _index_header(by_key)
+        # The user-only sentence never takes the room of a row: it joins the instructions
+        # of a complete index, and else follows the rows, each only where it fits.
+        plain, header = header, _index_header(by_key, user_only_hint)
+        if len(wrap([summary(candidates, [])])) > optional_budget:
+            header = plain
         lines: list[str] = []
         admitted: list[int] = []
         hidden: list[dict] = []
@@ -516,10 +635,67 @@ def get_context(
             lines = [candidates[i] for i in admitted]
             hidden = [row for i, row in enumerate(ranked) if i not in taken]
             block = summary(lines, hidden)
-        if len(wrap(optional + [block])) <= optional_budget:
+        if user_only_hint and header == plain:
+            followed = f"{block}\n\n{user_only_hint}"
+            if len(wrap(optional + [followed])) <= optional_budget:
+                block = followed
+        admitted_block = len(wrap(optional + [block])) <= optional_budget
+        if admitted_block:
             optional.append(block)
+        if index_counts_out is not None:
+            index_counts_out["listed"] = len(lines) if admitted_block else 0
+            index_counts_out["total"] = len(on_demand)
+    else:
+        # Nothing to list, but the user can still name a skill that was held back.
+        alone = f"## Available Skills\n\n{user_only_hint}\n"
+        if user_only_hint and len(wrap([alone])) <= optional_budget:
+            optional.append(alone)
+        if index_counts_out is not None:
+            index_counts_out["listed"] = 0
+            index_counts_out["total"] = 0
 
     return notice + (required if required_parts_out is None else "") + wrap(optional)
+
+
+def _listed(skill: dict, unlisted: Collection[str]) -> bool:
+    """Whether a whole-catalog index gives *skill* a row of its own.
+
+    Not for one of :data:`_ROWLESS_SKILLS`, one of :data:`_MACOS_SKILLS` on another
+    host, or a key the caller names in *unlisted*. Each is left out for what the
+    packaged skill does, so a skill the user wrote in that folder, or edited there,
+    keeps its row.
+    """
+    key = str(skill["key"])
+    left_out = (
+        key in unlisted
+        or key in _ROWLESS_SKILLS
+        or (key in _MACOS_SKILLS and sys.platform != "darwin")
+    )
+    return not (left_out and _is_packaged_file(skill))
+
+
+def _is_packaged_file(skill: dict) -> bool:
+    """Whether the row's ``SKILL.md`` is byte for byte the one the package ships.
+
+    Read off the digest the row carries. The builtin sync's provenance marker cannot
+    tell: it stays beside an installed copy the user then edits.
+    """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    digest = skill.get("content_digest")
+    return bool(digest) and digest == _packaged_digest(sk._BUILTIN_SKILLS_DIR / str(skill["key"]))
+
+
+@functools.lru_cache(maxsize=32)
+def _packaged_digest(folder: Path) -> str:
+    """SHA-256 of the packaged ``SKILL.md`` in *folder*, or ``""`` when there is none.
+
+    Read once per process, as the packaged tree does not change while it runs.
+    """
+    try:
+        return hashlib.sha256((folder / "SKILL.md").read_bytes()).hexdigest()
+    except OSError:
+        return ""
 
 
 def _legacy_context(
@@ -547,7 +723,11 @@ def _legacy_context(
     block must not be the one that leaks a repo-scoped skill.
     """
     always = loader.get_always_skills(project_dir)
-    if restricted:
+    if not restricted:
+        # A session that maps nothing does not take another agent's own skills.
+        owned = loader._agent_owned_keys(project_dir)
+        always = [a for a in always if a not in owned]
+    else:
         allowed = {s["key"] for s in all_skills} | {s["name"] for s in all_skills}
         # Always-loading reads the winning copy by key, so a key whose mapped
         # copy is another root's (it carries its own mapping_root) is left out.
@@ -561,7 +741,7 @@ def _legacy_context(
     for name in always:
         if name in project_keys:
             continue
-        content = loader.load_skill(name, project_dir)
+        content = loader.load_visible_skill(name, project_dir)
         if content:
             stripped = loader.strip_frontmatter(content)
             parts.append(f"### Skill: {name}\n\n{stripped}")
@@ -626,7 +806,13 @@ def _append_project_skill_bodies(
             if max_bytes <= 0 or int(skill.get("size_bytes", 0)) > max_bytes:
                 skip(key, over_budget)
                 continue
-        content = loader.load_skill(key, project_dir, max_bytes=max_bytes)
+        content = loader.load_selected_skill(
+            key,
+            skill["path"],
+            skill["confine_root"],
+            project_dir=project_dir,
+            max_bytes=max_bytes,
+        )
         if not content:
             skip(key, "unreadable, empty or over its byte limit")
             continue

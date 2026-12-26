@@ -45,6 +45,14 @@ OWNER = "u-0001.example-owner"
 CONTRACT = "Kiro Relay protocol v1"
 
 
+def drop_unanswered(request: web.Request) -> web.Response:
+    """Drop *request*'s connection with no response head; the server keeps its port."""
+    transport = request.transport
+    assert transport is not None
+    transport.abort()
+    return web.Response()
+
+
 class StaticHostTokenSource:
     """One fixed credential, replaced only through :meth:`publish`.
 
@@ -55,6 +63,8 @@ class StaticHostTokenSource:
         self._credential = credential
         self._callback: Optional[NewTokenCallback] = None
         self.renewals: list[bool] = []
+        #: How many times the client said a connection reached ready.
+        self.ready_reports = 0
 
     async def current(self) -> HostCredential:
         return self._credential
@@ -72,6 +82,9 @@ class StaticHostTokenSource:
         people: Optional[ConnectedPeople] = None,
     ) -> None:
         return None
+
+    def relay_ready(self) -> None:
+        self.ready_reports += 1
 
     async def aclose(self) -> None:
         return None
@@ -216,6 +229,8 @@ class FakeRelay:
         self.legs: asyncio.Queue[FakeHostLeg] = asyncio.Queue()
         self.refused: List[str] = []
         self.dials = 0
+        #: False drops every dial with no answer, while the server keeps its port.
+        self.reachable = True
         self._server: Optional[TestServer] = None
 
     @property
@@ -235,6 +250,8 @@ class FakeRelay:
             await self._server.close()
 
     async def _host(self, request: web.Request) -> web.StreamResponse:
+        if not self.reachable:
+            return drop_unanswered(request)
         self.dials += 1
         auth = request.headers.get("Authorization", "")
         token = auth[len("Bearer ") :] if auth.startswith("Bearer ") else ""

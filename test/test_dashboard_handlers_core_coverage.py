@@ -18,6 +18,7 @@ import json
 import os
 import platform
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -68,6 +69,7 @@ class TestPageAndAssets:
         body = json.loads(resp.body)
         assert body == {
             "bot_name": "Kiro Crew",
+            "instance_label": "",
             "avatar": "/logo.png",
             "direct_local": True,
             "desktop_launcher": True,
@@ -229,10 +231,12 @@ class TestFfmpegInstallCommands:
         monkeypatch.setattr(core_mod, "_find_ffmpeg", lambda: None)
         assert core_mod._ffmpeg_install_commands() == ["brew install ffmpeg"]
 
-    def test_windows_uses_winget(self, monkeypatch) -> None:
+    def test_windows_offers_no_command(self, monkeypatch) -> None:
+        # winget's Gyan.FFmpeg lands under WinGet\Packages, which the resolver never
+        # searches, so a command here would install a decoder nothing finds.
         monkeypatch.setattr(platform, "system", lambda: "Windows")
         monkeypatch.setattr(core_mod, "_find_ffmpeg", lambda: None)
-        assert core_mod._ffmpeg_install_commands() == ["winget install --id Gyan.FFmpeg"]
+        assert core_mod._ffmpeg_install_commands() == []
 
     def test_debian_uses_apt_get(self, monkeypatch) -> None:
         monkeypatch.setattr(platform, "system", lambda: "Linux")
@@ -319,8 +323,8 @@ class TestSttPrereqCommands:
         monkeypatch.setattr(core_mod.os, "name", "posix")
         cmds = core_mod._stt_prereq_commands("local")
         assert len(cmds) == 1
-        # The extra's own distributions, never `kirocrew[voice]`: this project is
-        # published on no index, so the extras form cannot resolve for anyone.
+        # The extra's own distributions, never `kirocrew[voice]`: Kiro Crew is not
+        # on PyPI, so the extras form can fetch a different project of that name.
         assert "kirocrew[" not in cmds[0]
         for req in extras.requirements_for_extra("voice"):
             assert f"'{req}'" in cmds[0]
@@ -936,6 +940,29 @@ class TestSttConfigEndpoint:
             assert json.loads(seeded_config.read_text(encoding="utf-8"))["stt"]["threads"] == 0
 
     @pytest.mark.asyncio
+    async def test_get_reads_the_cpu_quota_off_the_event_loop(
+        self, seeded_config, monkeypatch
+    ) -> None:
+        """Auto follows a cgroup quota, and a cold host reading is probed in the GET's
+        worker thread, never on the event loop."""
+        from kiro_crew import session_start_sizing as sss
+
+        probed_on: list[int] = []
+
+        def _probe() -> sss.HostCapacity:
+            probed_on.append(threading.get_ident())
+            return sss.HostCapacity(affinity_cpus=64, quota_cpus=2.0, cpus=2, available_gb=16.0)
+
+        monkeypatch.setattr(core_mod, "affinity_cpu_count", lambda: 64)
+        monkeypatch.setattr(sss, "_host_cached", None)
+        monkeypatch.setattr(sss, "probe_host_capacity", _probe)
+        monkeypatch.setenv(STT_THREADS_ENV, "auto")
+        async with TestClient(TestServer(_stt_app())) as client:
+            body = await (await client.get("/api/config/stt")).json()
+        assert (body["threads_auto"], body["threads_env"]) == (1, "1")
+        assert probed_on and threading.get_ident() not in probed_on
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("junk", [-1, MAX_THREADS + 1, 1.5, True, "lots", [8]])
     async def test_threads_put_skips_junk(self, seeded_config, junk) -> None:
         async with TestClient(TestServer(_stt_app())) as client:
@@ -1126,9 +1153,10 @@ class TestSttConfigCustomModelBoundary:
         """
         resp = await core_mod.api_stt_config(self._put(body, user=self._OTHER_DASHBOARD))
 
+        # The route's own owner gate refuses this session before the custom-model
+        # check runs (and audits through the shared SEL path).
         assert resp.status == 403
         assert json.loads(resp.body)["code"] == "owner_only"
-        assert fake_sel.log_api_access.call_args.kwargs["outcome"] == "denied"
         assert self._stored(seeded_config) == {}
 
     @pytest.mark.asyncio
@@ -1159,19 +1187,19 @@ class TestSttConfigCustomModelBoundary:
         assert stored["endpointing"] is False
 
     @pytest.mark.asyncio
-    async def test_a_non_owner_dashboard_token_still_writes_the_ordinary_stt_fields(
+    async def test_a_non_owner_dashboard_token_is_refused_the_ordinary_stt_fields(
         self, seeded_config, fake_sel
     ) -> None:
-        """Narrowing the custom-model pair to the owner must not narrow the rest:
-        a second dashboard session keeps its language and toggles."""
+        """The speech settings are the owner's (and a teammate's): a dashboard
+        session that is neither, such as an allow-listed messaging user's, is
+        refused the whole write, not only the custom-model pair."""
         resp = await core_mod.api_stt_config(
             self._put({"language_code": "de-DE", "streaming": False}, user=self._OTHER_DASHBOARD)
         )
 
-        assert resp.status == 200
-        stored = self._stored(seeded_config)
-        assert stored["language_code"] == "de-DE"
-        assert stored["streaming"] is False
+        assert resp.status == 403
+        assert json.loads(resp.body)["code"] == "owner_only"
+        assert self._stored(seeded_config) == {}
 
     @pytest.mark.asyncio
     async def test_an_app_token_cannot_write_back_a_custom_selection_already_in_force(
@@ -1255,8 +1283,12 @@ class TestSttConfigCustomModelBoundary:
         assert owner["custom_model_path"] == self._PATH
         assert owner["custom_model_sha256"] == self._DIGEST
 
+        # A dashboard session that is neither the owner nor a teammate is refused
+        # the whole read.
+        refused = await core_mod.api_stt_config(self._get(user=self._OTHER_DASHBOARD))
+        assert refused.status == 403
+        assert json.loads(refused.body)["code"] == "owner_only"
         for withheld in (
-            self._get(user=self._OTHER_DASHBOARD),
             self._get(app_token="meetings"),
             self._get(app_token=None),
         ):
@@ -1283,7 +1315,8 @@ class TestSttConfigCustomModelBoundary:
         )
 
         await core_mod.api_stt_config(self._get())
-        await core_mod.api_stt_config(self._get(user=self._OTHER_DASHBOARD))
+        # An app token reads the settings but is withheld the pair.
+        await core_mod.api_stt_config(self._get(app_token="meetings"))
 
         reads = [
             call.kwargs
@@ -1358,7 +1391,9 @@ class TestCustomModelPairIsMaskedOnTheGeneralConfigRead:
         )
 
     @pytest.mark.asyncio
-    async def test_a_non_owner_general_read_masks_both_fields(self, seeded_config) -> None:
+    async def test_the_general_read_masks_both_fields_for_the_owner_too(
+        self, seeded_config
+    ) -> None:
         _seed_stt(
             seeded_config,
             model=stt_models.CUSTOM_MODEL,
@@ -1367,7 +1402,7 @@ class TestCustomModelPairIsMaskedOnTheGeneralConfigRead:
         )
         req = _req(
             app={"state": SimpleNamespace(owner_id="owner-1")},
-            user="messaging-user",
+            user="owner-1",
             app_token="",
         )
         req.method = "GET"

@@ -22,6 +22,7 @@ from unittest.mock import patch
 import pytest
 
 from kiro_crew import dep_sync
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _SETUP_CFG = textwrap.dedent("""
     [options]
@@ -208,6 +209,7 @@ def _git(repo: Path, *args: str) -> str:
         # Keeps the autouse `_git_identity` isolation the rest of the module
         # runs under; only HOME is pinned so no user gitconfig leaks in.
         env={**os.environ, "HOME": str(repo)},
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 
@@ -462,6 +464,15 @@ def test_console_script_target_still_reads_setup_cfg_when_scripts_is_dynamic(rep
     assert dep_sync.console_script_target(repo, "kirocrew") == "kiro_crew.old:main"
 
 
+def test_a_requirement_name_is_judged_whole_not_as_a_prefix():
+    """The name pattern ends in `$`, which alone lets a trailing newline through."""
+    for valid in ["boto3", "a", "zope.interface", "my_pkg-2"]:
+        assert dep_sync._PLAIN_NAME.fullmatch(valid), valid
+        assert dep_sync.rejected_specs([valid]) == [], valid
+    for trailing in ["boto3\n", "boto3\nx", "boto3 ", "-e", ""]:
+        assert dep_sync._PLAIN_NAME.fullmatch(trailing) is None, repr(trailing)
+
+
 def test_rejected_specs_refuses_paths_archives_and_the_project_itself():
     """The premise -- pip is never asked for the project -- is enforced, not assumed."""
     for hostile in [".", "./local", "/abs/path", r"C:\pkgs\x", "file:./x", "x.whl", "-e"]:
@@ -533,6 +544,14 @@ def test_a_sibling_directory_sharing_the_prefix_does_not_count_as_inside(tmp_pat
     sibling = tmp_path / "main-wt" / "src" / "kiro_crew" / "__init__.py"
 
     assert dep_sync.venv_not_mapped_to(str(sibling), tmp_path / "main") is not None
+
+
+def test_a_checkout_at_a_filesystem_root_serves_its_own_venv(tmp_path):
+    """A root (``/``, ``C:\\``) keeps its separator; the prefix must not double it."""
+    root = Path(tmp_path.anchor)
+    origin = tmp_path / "src" / "kiro_crew" / "__init__.py"
+
+    assert dep_sync.venv_not_mapped_to(str(origin), root) is None
 
 
 def test_main_hands_every_spec_to_pip_and_stops_on_failure(repo):

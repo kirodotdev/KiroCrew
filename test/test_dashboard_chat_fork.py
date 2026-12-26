@@ -5,23 +5,39 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_app_with_agent_routes, _make_state
+from image_destination_helpers import md_image_dest
 from redaction_structured_cases import github_classic
 
+from kiro_crew.dashboard.chat_persistence import DeleteWitness, save_slot_off_loop
+from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 from kiro_crew.dashboard.slot_buffers import (
     MAX_FORK_PARENT_KEY_CHARS,
     MERGED_FROM_MAX_CREATED_AT_CHARS,
 )
+from kiro_crew.messaging.outbound_files import iter_local_refs
 
 # A GitHub token with a valid checksum: the plan redacts it, while an AWS key ID
 # stays visible as an identifier.
 _SECRET = github_classic(seed=81)
 _OVER_LONG_FORK_PARENT = "s" * (MAX_FORK_PARENT_KEY_CHARS + 1)
+
+# A valid 1x1 PNG.
+_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+    "0000000d49444154789c6360000002000001e221bc330000000049454e44ae426082"
+)
+
+
+def _image_dests(text: str) -> list[str]:
+    """The destination of each ``![alt](dest)`` in a row, as the product reads it."""
+    return [ref.dest for ref in iter_local_refs(text)]
 
 
 class TestForkSlot:
@@ -160,7 +176,7 @@ class TestForkSlot:
 
     @pytest.mark.asyncio
     async def test_fork_aborts_and_keeps_dirty_when_source_save_fails(self, tmp_path):
-        # Regression (double-persistence data-loss): the fork persists the dirty
+        # Double-persistence data loss: the fork persists the dirty
         # source slot before reading it as the source of truth, then clears
         # `_dirty` (which also disables the periodic retry). If that save is
         # best-effort it can silently drop the write under a lock timeout / I/O
@@ -656,7 +672,7 @@ class TestForkSlot:
         slot = state.get_or_create_slot("src")
         slot.append("user", "hi", "msg msg-u")
         slot.drain()
-        state.flush_slot_now(slot)
+        await asyncio.to_thread(state.flush_slot_now, slot)
         long_identity = "t" * (MERGED_FROM_MAX_CREATED_AT_CHARS + 1)
         await asyncio.to_thread(
             state.conversation_log.update_metadata,
@@ -684,12 +700,15 @@ class TestForkSlot:
         slot = state.get_or_create_slot("src")
         slot.append("user", "hi", "msg msg-u")
         slot.drain()
-        state.flush_slot_now(slot)
+        await asyncio.to_thread(state.flush_slot_now, slot)
         slot.linked_session_key = _OVER_LONG_FORK_PARENT
 
         with (
             patch("kiro_crew.dashboard.chat_fork.slot_history_key", return_value="dashboard:src"),
-            patch("kiro_crew.dashboard.chat_fork.session_was_deleted", return_value=False),
+            patch(
+                "kiro_crew.dashboard.chat_fork.session_delete_witness",
+                return_value=DeleteWitness.PRESENT,
+            ),
         ):
             async with TestClient(TestServer(_make_app(state))) as client:
                 resp = await client.post("/api/chat/slots/src/fork", json={})
@@ -1106,7 +1125,7 @@ class TestForkSlot:
         slot.drain()
         from kiro_crew.dashboard.chat import _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         # Simulate restore cap: keep only last 50 in memory.
         # Clear _dirty so the endpoint's flush-if-dirty path doesn't overwrite disk.
         slot.messages = slot.messages[-50:]
@@ -1137,7 +1156,7 @@ class TestForkSlot:
         slot.drain()
         from kiro_crew.dashboard.chat import _save_slot_to_history
 
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         # Simulate restore with cap: real path caps messages then sets
         # _resumed_count to the capped length. User then sends new messages.
         slot.messages = slot.messages[-50:]
@@ -1391,3 +1410,60 @@ class TestForkSlot:
             "new-q1",
             "new-a1",
         ]
+
+    @pytest.mark.asyncio
+    async def test_fork_keeps_a_stored_channel_picture_after_the_parent_is_deleted(
+        self, tmp_path, monkeypatch
+    ):
+        """A channel picture is stored in the parent's attachments folder, and the
+        user row names that copy. The fork must own a copy of its own, so deleting
+        the parent leaves every picture the fork shows. A path the person typed is
+        still left as written, even one naming another session's stored picture."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        parent = state.get_or_create_slot("src")
+        parent_key = slot_history_key(parent)
+        downloads = tmp_path / "downloads"
+        downloads.mkdir()
+        photo, typed, other, shot = (
+            downloads / n for n in ("photo.png", "typed.png", "other.png", "shot.png")
+        )
+        for i, picture in enumerate((photo, typed, other, shot)):
+            picture.write_bytes(_PNG + bytes(i))
+        # Stored before the hand-off to the linked slot, as a channel does.
+        stored = await asyncio.to_thread(
+            log.store_ingested_images, parent_key, f"see this\n{photo}", [str(photo)]
+        )
+        elsewhere = await asyncio.to_thread(
+            log.store_ingested_images, "dashboard:elsewhere", str(other), [str(other)]
+        )
+        other_dest = _image_dests(elsewhere)[0]
+        parent.append(
+            "user",
+            f"{stored}\nand ![mine]({md_image_dest(typed)})"
+            f"\nand ![theirs]({md_image_dest(other_dest)})",
+            "msg msg-u",
+        )
+        parent.append("assistant", f"here is mine ![shot]({md_image_dest(shot)})", "msg msg-a")
+        await save_slot_off_loop(state, parent, best_effort=False)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat/slots/src/fork", json={})
+            assert resp.status == 200, await resp.text()
+            data = await resp.json()
+        child_key = slot_history_key(state._slots[data["key"]])
+        assert await asyncio.to_thread(log.delete_session, parent_key) is True
+
+        rows = log.read_messages(child_key)
+        user = _image_dests(next(m for m in rows if m["role"] == "user")["content"])
+        agent = _image_dests(next(m for m in rows if m["role"] == "assistant")["content"])
+        own_folder = f"{log._path(child_key).stem}.attachments"
+        assert [Path(dest).parent.name for dest in user + agent] == [
+            own_folder,
+            "downloads",
+            f"{log._path('dashboard:elsewhere').stem}.attachments",
+            own_folder,
+        ]
+        assert user[1:] == [typed.as_posix(), other_dest]
+        assert [Path(dest).is_file() for dest in user + agent] == [True, True, True, True]

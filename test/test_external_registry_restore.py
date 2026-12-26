@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from apps_registry_helpers import _install_script_runs_on_this_host  # noqa: F401 - fixture
+from apps_registry_helpers import CommunicatedProc
 from external_registry_helpers import _catalog_absent  # noqa: F401
 from external_registry_helpers import _explicit_registry_execution_admission  # noqa: F401
 
@@ -52,7 +53,7 @@ class TestBuildFailureRestoresOldCheckout:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _SuccessProc:
+        class _SuccessProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):
@@ -130,7 +131,7 @@ class TestBuildFailureRestoresOldCheckout:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _SuccessProc:
+        class _SuccessProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):
@@ -206,7 +207,7 @@ class TestRestoreCollision:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _FailProc:
+        class _FailProc(CommunicatedProc):
             returncode = 128
 
             async def communicate(self):
@@ -221,8 +222,9 @@ class TestRestoreCollision:
         def _stubborn_rmtree(path, ignore_errors=False, **kwargs):
             nonlocal rmtree_call_count
             rmtree_call_count += 1
-            # ALL rmtree calls on dest silently fail (simulating locked files).
-            if Path(str(path)) == dest:
+            # ALL rmtree calls on dest silently fail (simulating locked files),
+            # also in the extended-length spelling rmtree_force uses on Windows.
+            if Path(str(path).removeprefix("\\\\?\\")) == dest:
                 return  # silently fail — dest remains
             original_rmtree(path, ignore_errors=ignore_errors)
 
@@ -301,7 +303,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
 
-        class _SuccessProc:
+        class _SuccessProc(CommunicatedProc):
             returncode = 0
 
             async def communicate(self):
@@ -578,6 +580,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
             message = "installed"
             error = None
             notice = ""
+            warnings = ("a warning",)
 
         with (
             patch(
@@ -607,6 +610,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
             result = await install_from_registry("testapp")
 
         assert result["ok"], result
+        assert result["warnings"] == ["a warning"]
         assert (
             pkg_dir / "replacement.txt"
         ).exists(), "a durable success must keep the tree it installed"
@@ -614,6 +618,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
 
     @pytest.mark.asyncio
     async def test_self_managed_install_propagates_reconsent_notice(self, tmp_path):
+        from kiro_crew.apps.app_redaction import unknown_permissions_warnings
         from kiro_crew.apps.registry import install_from_registry
 
         pkg_dir = tmp_path / "testapp"
@@ -624,6 +629,7 @@ class TestInstallScriptFailurePreservesStaleCheckout:
                     "name": "testapp",
                     "version": "1.0.0",
                     "resources": "app",
+                    "permissions": {"chat": True},
                 }
             ),
             encoding="utf-8",
@@ -631,6 +637,11 @@ class TestInstallScriptFailurePreservesStaleCheckout:
 
         async def _fake_clone_build(git_url, app_name, log_lines, branch="main", **kwargs):
             return {"ok": True, "pkg_dir": pkg_dir}
+
+        def _off_the_loop(keys):
+            with pytest.raises(RuntimeError):
+                asyncio.get_running_loop()
+            return unknown_permissions_warnings(keys)
 
         registration = SimpleNamespace(
             ok=True,
@@ -667,11 +678,15 @@ class TestInstallScriptFailurePreservesStaleCheckout:
                 new=AsyncMock(),
             ),
             patch("kiro_crew.apps.registry.sel"),
+            patch("kiro_crew.apps.registry.unknown_permissions_warnings", new=_off_the_loop),
         ):
             result = await install_from_registry("testapp")
 
         assert result["ok"] is True
         assert result["notice"] == "session_approval_reconsent"
+        [ignored] = result["warnings"]
+        assert "permissions.chat" in ignored
+        assert ignored in result["log"]
 
     @pytest.mark.asyncio
     async def test_self_managed_install_republishes_config_keys_off_the_loop(self, tmp_path):

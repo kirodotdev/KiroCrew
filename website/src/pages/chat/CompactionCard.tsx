@@ -6,7 +6,7 @@ import MarkdownRenderer from '../../components/MarkdownRenderer'
 import { fmtPercent } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
-import { isSystemNoticeKind } from '../../lib/systemNotice'
+import { noticeKindOf } from '../../lib/systemNotice'
 import CompactionKeepLine from './CompactionKeepLine'
 import { decisionStripFieldOf, readCompactionKeepRecord } from './decisionRecord'
 import MarkdownDisclosureCard from './MarkdownDisclosureCard'
@@ -19,8 +19,8 @@ import type { ChatMessage } from '../../types'
  * skipped by the last-real-message scans (see lib/systemNotice.ts), so the
  * content is one of a closed set of shapes, not one:
  *
- *   ✅ Conversation compacted: <summary>     kiro-cli's /compaction/status
- *   ✅ Conversation compacted.               no summary (Claude backend, manual)
+ *   ✅ Conversation compacted: <summary>     kiro-cli's /compaction/status, claude's compaction_update
+ *   ✅ Conversation compacted.               no summary (the backend shipped none)
  *   ❌ Compaction failed: <reason>           first failures of a streak
  *   ❌ Compaction has failed Nx in a row …   the streak's collapsed notice
  *   ⚠️ Compaction timed out.                 the manual /compact wait
@@ -64,9 +64,10 @@ export interface ParsedCompaction {
   afterTurn?: { pct: number; limit: number }
 }
 
-// `✅` is U+2705 (no variation selector in practice, tolerate one). The colon
-// is optional: the no-summary form ends in a period instead.
-const COMPLETED_RE = /^\s*\u2705\uFE0F*\s*Conversation compacted\s*[:.]?\s*/u
+// `✅` is U+2705 (no variation selector in practice, tolerate one). Current
+// gateways write no lead at all; saved history keeps the glyph, so it is
+// optional. The colon is optional: the no-summary form ends in a period instead.
+const COMPLETED_RE = /^\s*(?:\u2705\uFE0F*\s*)?Conversation compacted\s*[:.]?\s*/u
 // Failure shapes. Two writers, two glyphs: chat_utils / chat_turn/slash_commands.py lead a
 // failure with ❌ (U+274C) — "Compaction failed: …", "Compaction has failed
 // Nx …" — and the manual /compact timeout and state.py's threshold path lead
@@ -75,8 +76,10 @@ const COMPLETED_RE = /^\s*\u2705\uFE0F*\s*Conversation compacted\s*[:.]?\s*/u
 // that FAILED, so all four are errors however they are dressed (AUTOSDE
 // errors-use-error-notice decides by where the value comes from). The lookahead
 // pins the failure wording, so a ⚠ row that is merely a warning stays a notice.
+// Current gateways write the lead as a word (`Error:`, `Warning:`) or none;
+// both glyphs stay accepted for saved history.
 const FAILED_LEAD_RE =
-  /^\s*(?:\u274C|\u26A0)\uFE0F*\s*(?=(?:Compaction|Auto-compact)\b[^\n]*?\b(?:failed|timed out)\b)/u
+  /^\s*(?:(?:\u274C|\u26A0)\uFE0F*\s*|(?:Error|Warning):\s*)?(?=(?:Compaction|Auto-compact)\b[^\n]*?\b(?:failed|timed out)\b)/u
 // Status glyphs the state.py writers bake into the text (🔄 auto-compacted,
 // ♻️ recycled, ⏳ stuck turn). NoticeCard strips only its own ℹ️/⚠️/⛔ set and
 // keeps any other leading glyph as content, so these would render as raw emoji
@@ -84,17 +87,18 @@ const FAILED_LEAD_RE =
 // where the writer set is known; the tone stays info — none is a warning.
 // ⏳ is U+23F3 (HOURGLASS WITH FLOWING SAND), the glyph state.py writes — not
 // U+231B (⌛ HOURGLASS). ⏹ is U+23F9, the lead on the "compaction ended by
-// Stop" notice (#14841): a status, not a failure, so it lands here.
-const STATUS_LEAD_RE = /^\s*(?:\u{1F504}|\u267B|\u23F3|\u23F9)\uFE0F*\s*/u
+// Stop" notice (#14841): a status, not a failure, so it lands here. Its word
+// form `Stopped:` is the same lead on current gateways.
+const STATUS_LEAD_RE = /^\s*(?:(?:\u{1F504}|\u267B|\u23F3|\u23F9)\uFE0F*|Stopped:)\s*/u
 // The one lead that names an actor rather than the app: the notice for a
 // compaction the user's own forced Stop ended. It keeps the info tone but takes
 // a stop-square glyph, so the two restart notices (this and ♻️'s) are told apart
 // at a glance and the reader is not left guessing which restart was theirs.
-const STOP_LEAD_RE = /^\s*\u23F9\uFE0F*\s*/u
+const STOP_LEAD_RE = /^\s*(?:\u23F9\uFE0F*|Stopped:)\s*/u
 // The mid-turn row chat_turn/recovery.py writes once per turn when the context crosses the
 // compaction threshold (COMPACT_AFTER_TURN_NOTICE). Matched whole, so it renders
 // from the catalog in the reader's language instead of the stored English.
-const AFTER_TURN_RE = /^\s*\u{1F504}\uFE0F*\s*Context at (\d+)% \(limit (\d+)%\) \u2014 will compact after this turn\.\s*$/u
+const AFTER_TURN_RE = /^\s*(?:\u{1F504}\uFE0F*\s*)?Context at (\d+)% \(limit (\d+)%\) \u2014 will compact after this turn\.\s*$/u
 
 export function parseCompactionNotice(content: string): ParsedCompaction {
   const raw = content ?? ''
@@ -113,20 +117,6 @@ export function parseCompactionNotice(content: string): ParsedCompaction {
     text: raw.replace(STATUS_LEAD_RE, ''),
     stopCaused: STOP_LEAD_RE.test(raw),
   }
-}
-
-/** The tag lives on `kind` for a row that arrived live over the websocket and
- *  on `meta.kind` for one reloaded from disk — the same split systemNotice.ts /
- *  completedTurns.ts already read. */
-function noticeKindOf(m: Pick<ChatMessage, 'kind' | 'meta'>): string | undefined {
-  return m.kind ?? (m.meta?.kind as string | undefined)
-}
-
-/** Any assistant-role system notice the gateway injects (compaction, session
- *  reload). One predicate shared with the last-real-message scans, so a kind
- *  those scans skip can never fall through to the reply bubble here. */
-export function isSystemNoticeRow(m: Pick<ChatMessage, 'role' | 'kind' | 'meta'>): boolean {
-  return m.role === 'assistant' && isSystemNoticeKind(noticeKindOf(m))
 }
 
 /**
@@ -152,9 +142,14 @@ export function isSystemNoticeRow(m: Pick<ChatMessage, 'role' | 'kind' | 'meta'>
  *
  * Expansion is per-row disclosure state, not persisted (same as RecoveryCard).
  */
-const CompactionCard = memo(function CompactionCard({ content, disclosureKey, keepRecord }: { content: string; disclosureKey?: string;
+const CompactionCard = memo(function CompactionCard({ content, disclosureKey, keepRecord, compactionMethod }: { content: string; disclosureKey?: string;
   /** Raw `decisions_strip` field off the notice row, validated here. Absent renders nothing. */
-  keepRecord?: unknown }) {
+  keepRecord?: unknown
+  /** Raw `meta.compaction_method` off the notice row: the rotation method
+   *  (`session.compaction_method`) the turn read when it wrote the mid-turn
+   *  "will compact after this turn" row. Absent with `native`, and on every
+   *  row written before the key existed. */
+  compactionMethod?: unknown }) {
   // memo() boundary rendering i18nT() strings: subscribe so a language switch repaints.
   useLanguageGeneration()
   const parsed = parseCompactionNotice(content)
@@ -199,10 +194,13 @@ const CompactionCard = memo(function CompactionCard({ content, disclosureKey, ke
     if (after) {
       // About what comes next, not a receipt: a clock glyph tells it apart from the
       // "Auto-compacted" row that follows, on the same calm info tone (nothing to do).
-      const text = i18nT('pages.chat.compactionCard.after_turn', {
-        pct: fmtPercent(after.pct / 100),
-        limit: fmtPercent(after.limit / 100),
-      })
+      const vars = { pct: fmtPercent(after.pct / 100), limit: fmtPercent(after.limit / 100) }
+      // `native` summarizes in place. A rotation method keeps recent turns instead,
+      // and when it cannot run `native` runs: "compacted" is true either way.
+      const rotation = typeof compactionMethod === 'string' && compactionMethod !== '' && compactionMethod !== 'native'
+      const text = rotation
+        ? i18nT('pages.chat.compactionCard.after_turn_rotation', vars)
+        : i18nT('pages.chat.compactionCard.after_turn', vars)
       return withKeep(<NoticeCard content={text} icon={Clock} />)
     }
     return withKeep(<NoticeCard content={parsed.text} icon={parsed.stopCaused ? Square : undefined} />)
@@ -268,6 +266,7 @@ export function SystemNoticeRow({ message, disclosureKey }: { message: ChatMessa
         // The same field the assistant and user receipts ride, read through the same
         // helper so a live frame and a row reloaded from history are treated alike.
         keepRecord={decisionStripFieldOf(message)}
+        compactionMethod={message.meta?.compaction_method}
       />
     )
   }

@@ -104,6 +104,12 @@ def test_off_imports_no_sdk_and_starts_no_thread(tmp_path):
             assert steps.approval_opened("r1", session_key="k") is None
             steps.approval_closed(None, approved=True, by="person")
             steps.steered(steps.STEER_INTERRUPT, source=S())
+            steps.note_queued("q1")
+            with steps.sending("k") as meta:
+                assert meta == {}
+            with steps.drained([{"id": "q1", "meta": {}}]):
+                assert steps.take_queued() == ((), {})
+            assert not steps._queued_at
 
         asyncio.run(main())
         assert provider.current() is None
@@ -351,6 +357,56 @@ async def test_the_exit_flush_writes_queued_spans(tmp_path, monkeypatch):
         shards = list((tmp_path / "traces").glob("spans-*.jsonl"))
         assert shards and shards[0].read_text(encoding="utf-8").count("\n") == 5
     finally:
+        provider.reset_for_testing()
+
+
+@pytest.mark.parametrize(
+    "flush",
+    [lambda: provider.flush_for_exit_blocking(), lambda: asyncio.run(provider.flush_for_exit())],
+    ids=["blocking", "async"],
+)
+def test_a_second_exit_flush_waits_for_the_one_still_writing(monkeypatch, flush):
+    """A second Ctrl+C's force exit flushes while the graceful exit's flush still
+    writes: it returns only once those spans are written, not over them."""
+    import threading
+
+    writing, release, written = threading.Event(), threading.Event(), threading.Event()
+
+    class _SlowProvider:
+        def shutdown(self):
+            writing.set()
+            release.wait(default_timeout())
+            written.set()
+
+    monkeypatch.setattr(provider, "EXIT_FLUSH_SECS", default_timeout())
+    provider.install_for_testing(provider.TraceState(None, _SlowProvider(), NS, None))
+    real_shutdown, decided, at_return = provider.shutdown, threading.Event(), []
+
+    def _second_shutdown():
+        real_shutdown()  # finds the tracer taken; must not wait itself
+        decided.set()
+
+    def _second_flush():
+        flush()
+        at_return.append(written.is_set())
+        decided.set()
+
+    graceful = threading.Thread(target=real_shutdown)
+    second = threading.Thread(target=_second_flush)
+    try:
+        graceful.start()
+        assert writing.wait(default_timeout())
+        monkeypatch.setattr(provider, "shutdown", _second_shutdown)
+        second.start()
+        # Released only once the second flush has either returned or shut down
+        # all it could, so it cannot see the spans written by luck of timing.
+        assert decided.wait(default_timeout())
+        release.set()
+        second.join(default_timeout())
+        graceful.join(default_timeout())
+        assert at_return == [True]
+    finally:
+        release.set()
         provider.reset_for_testing()
 
 

@@ -1,8 +1,9 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 // Shared by ipc-registrar.test.js and its ipc-registrar.*.test.js parts. (Not a
 // *.test.js file, so `node --test test/*.test.js` does not run it.)
 //
 // Holds the registrar load/harness scaffolding every ipc-registrar suite needs:
-// the module sources read once at load, the channel inventories, the fake store
+// the module sources read once at load, the preload channel scan, the fake store
 // and hotkey stubs, loadRegistrar, harness, and the small per-channel helpers.
 
 "use strict";
@@ -15,75 +16,56 @@ const Module = require("node:module");
 
 const ROOT = path.join(__dirname, "..");
 const MODULE_PATH = path.join(ROOT, "ipc-registrar.js");
-const SOURCE = fs.readFileSync(MODULE_PATH, "utf8");
-const MAIN_SOURCE = fs.readFileSync(path.join(ROOT, "main.js"), "utf8");
-const GATEWAY_SOURCE = fs.readFileSync(
+const SOURCE = readSource(MODULE_PATH, "utf8");
+const MAIN_SOURCE = readSource(path.join(ROOT, "main.js"), "utf8");
+const GATEWAY_SOURCE = readSource(
   path.join(ROOT, "gateway-supervisor.js"),
   "utf8",
 );
 
-const SHELL_HANDLES = [
-  "app-menu:execute",
-  "app-menu:items",
-  "browser:annotate",
-  "browser:close",
-  "browser:get-state",
-  "browser:navigate",
-  "browser:open",
-  "browser:set-bounds",
-  "browser:set-inactive",
-  "browser:set-overlay",
-  "close-action:get",
-  "close-action:set",
-  "crash-reports:get",
-  "crash-reports:reveal",
-  "dashboard:can-pick-folder",
-  "dashboard:open-file",
-  "dashboard:pick-folder",
-  "external-terminal:detect",
-  "external-terminal:open",
-  "first-run:can-use-remote-crew",
-  "first-run:use-remote-crew",
-  "gateway:can-restart",
-  "gateway:restart",
-  "global-hotkey:get",
-  "image:copy-at",
-  "local-gateway:get",
-  "local-gateway:set",
-  "pane:clear-http-cache",
-  "relay-crew:open",
-  "remote-crew:forward-pane-ports",
-  "tray-icon:get",
-  "tray-icon:set",
-  "wsl:detect",
-  "zoom:get",
-  "zoom:set",
-  "zoom:step",
-].sort();
+// The channels the preload scripts call, read from their source: every
+// `ipcRenderer.invoke("x")` needs an `ipcMain.handle("x")` and every
+// `ipcRenderer.send("x")` / `sendSync("x")` an `ipcMain.on("x")` somewhere in
+// the main process. A channel passed through a variable is not seen here.
+const PRELOAD_FILES = fs.readdirSync(ROOT)
+  .filter((name) => name.endsWith(".js"))
+  .filter((name) => /\bipcRenderer\b/.test(readSource(path.join(ROOT, name), "utf8")))
+  .filter((name) => name !== "ipc-registrar.js");
 
-const SHELL_LISTENERS = [
-  "badge:set",
-  "dev-mode-changed",
-  "focus-mode-chrome",
-  "focus-mode-watch-cursor",
-  "memory-sample",
-  "mic:denied",
-  "theme-accent-changed",
-  "theme-mode-changed",
-  "theme-splash-changed",
-  "titlebar-overlay-theme",
-  "window-control",
-].sort();
+function preloadChannels() {
+  const invoked = new Set();
+  const sent = new Set();
+  for (const name of PRELOAD_FILES) {
+    const text = readSource(path.join(ROOT, name), "utf8");
+    for (const [, kind, channel] of text.matchAll(/ipcRenderer\.(invoke|send|sendSync)\(\s*"([^"]+)"/g)) {
+      (kind === "invoke" ? invoked : sent).add(channel);
+    }
+  }
+  return { invoked, sent };
+}
 
-const UPDATE_HANDLES = [
-  "update:check",
-  "update:download",
-  "update:get-info",
-  "update:install",
-  "update:relaunch",
-  "update:set-auto-download",
-  "update:set-channel",
-].sort();
+// Channels the main process registers outside the registrar, read from source:
+// `ipcMain.on("x")` / `webContents.ipc.on("x")` literals in every other
+// electron module and every runtime owner (gateway-owned `boot-complete`,
+// `navigate-ready`, the desktop agent's `desktop-agent:*`, ...).
+function channelsRegisteredOutsideRegistrar() {
+  const owned = new Set();
+  const files = fs.readdirSync(ROOT)
+    .filter((name) => name.endsWith(".js") && name !== "ipc-registrar.js" && !PRELOAD_FILES.includes(name));
+  const runtimeDir = path.join(ROOT, "runtime");
+  for (const area of fs.readdirSync(runtimeDir)) {
+    for (const name of fs.readdirSync(path.join(runtimeDir, area))) {
+      if (name.endsWith(".js")) files.push(path.join("runtime", area, name));
+    }
+  }
+  for (const name of files) {
+    const text = readSource(path.join(ROOT, name), "utf8");
+    for (const [, channel] of text.matchAll(/\b(?:ipcMain|\.ipc)\.(?:on|once|handle)\(\s*"([^"]+)"/g)) {
+      owned.add(channel);
+    }
+  }
+  return owned;
+}
 
 function fakeStore(initial = {}) {
   const data = { ...initial };
@@ -117,6 +99,11 @@ function makeHotkeyStub() {
     state,
     module: {
       DEFAULT_GLOBAL_HOTKEY,
+      // Stands in for the real check, which global-hotkey.test.js covers: ""
+      // and anything starting "Alt+" pass, the rest is refused.
+      parseRecordedHotkey(value) {
+        return value === "" || (typeof value === "string" && value.startsWith("Alt+")) ? value : null;
+      },
       createSummonHandler(deps) {
         state.summonDeps = deps;
         return () => { state.summonCalls += 1; };
@@ -216,10 +203,17 @@ function harness({
   // What the fake native folder dialog answers: a value, or a function of the
   // call's arguments so a test can hold the dialog open.
   dialogResult = { canceled: true, filePaths: [] },
+  // Whether the fake shell.openExternal rejects, as when no browser is registered.
+  openExternalRejects = false,
   externalTerminal = undefined,
+  downloadExpectations = undefined,
   internalSecret = "",
   getRequiredChannel = undefined,
   relayCrewOpenerOverride = null,
+  // The gateway credential chain main.js wires in, and Electron's net.fetch.
+  fetchGatewayAuth = null,
+  cookieHeader = null,
+  netFetch = null,
   detectWsl = async () => ({
     available: true,
     distros: [],
@@ -301,8 +295,13 @@ function harness({
         if (openPathThrows) throw new Error("shell.openPath blew up");
         return openPathResult;
       },
+      openExternal: async (...args) => {
+        shellCalls.push(["openExternal", ...args]);
+        if (openExternalRejects) throw new Error("no browser registered");
+      },
     },
     webContents: { getAllWebContents: () => [liveContents, destroyedContents] },
+    ...(netFetch ? { net: { fetch: netFetch } } : {}),
     clipboard: {
       formats: [],
       clears: 0,
@@ -445,8 +444,11 @@ function harness({
     },
     glog: (line) => logs.push(line),
     ...(externalTerminal ? { externalTerminal } : {}),
+    ...(downloadExpectations ? { downloadExpectations } : {}),
     ...(getRequiredChannel ? { getRequiredChannel } : {}),
     relayCrewOpenerOverride,
+    fetchGatewayAuth,
+    cookieHeader,
     // Like main.js's readInternalSecret: the secret belongs to one gateway
     // URL, so a read that names no URL gets nothing.
     readInternalSecret: (gatewayUrl) => {
@@ -454,6 +456,14 @@ function harness({
       return gatewayUrl === backendUrl ? internalSecret : "";
     },
     clipboardImageTimeoutMs: 20,
+    // The desktop pets' screen-capture setting; its calls land in windowCalls.
+    petContentProtection: {
+      get: recordWindow("petContentProtection.get", true),
+      set: (...args) => {
+        windowCalls.push(["petContentProtection.set", ...args]);
+        return args[0] !== false;
+      },
+    },
   });
 
   return {
@@ -508,6 +518,15 @@ function wslEvent(url = "http://localhost:5476/system/services") {
   };
 }
 
+// Senders the three-gate local-dashboard check refuses: [label, harness
+// options, sender URL].
+const PICK_REJECTIONS = [
+  ["wrong origin", {}, "https://remote.example/chat"],
+  ["remote window", { wslOwner: { fake: "remote-window" }, wslGatewayLocal: false }, undefined],
+  ["foreign port owner", { primaryPortOwner: "foreign" }, undefined],
+  ["unknown port owner", { primaryPortOwner: "unknown" }, undefined],
+];
+
 async function assertWslRejected(invoke) {
   await assert.rejects(invoke, (error) => {
     assert.equal(error && error.message, WSL_RESTRICTED_ERROR);
@@ -515,15 +534,101 @@ async function assertWslRejected(invoke) {
   });
 }
 
+// Review list: every main-process IPC channel the renderer can reach. A new
+// channel is a new surface renderer content can call, so it is added here on
+// purpose; the preload cross-checks in ipc-registrar.test.js catch a channel
+// that one side has and the other lacks.
+const SHELL_HANDLES = [
+  "app-menu:execute",
+  "app-menu:items",
+  "browser:annotate",
+  "browser:close",
+  "browser:get-state",
+  "browser:navigate",
+  "browser:open",
+  "browser:set-bounds",
+  "browser:set-inactive",
+  "browser:set-overlay",
+  "close-action:get",
+  "close-action:set",
+  "crash-reports:get",
+  "crash-reports:reveal",
+  "dashboard:can-pick-folder",
+  "dashboard:open-file",
+  "dashboard:pick-folder",
+  "external-terminal:detect",
+  "external-terminal:open",
+  "first-run:can-use-remote-crew",
+  "first-run:use-remote-crew",
+  "gateway:can-restart",
+  "gateway:restart",
+  "global-hotkey:get",
+  "global-hotkey:set",
+  "image:copy-at",
+  "local-gateway:get",
+  "local-gateway:set",
+  "minimize-to-tray:get",
+  "minimize-to-tray:set",
+  "pane:clear-http-cache",
+  "pet-content-protection:get",
+  "pet-content-protection:set",
+  "relay-crew:close-all",
+  "relay-crew:open",
+  "relay-crew:open-pane",
+  "relay-crew:open-requests",
+  "relay-crew:pane-bounds",
+  "relay-crew:pane-close",
+  "relay-crew:pane-inactive",
+  "relay-crew:pane-overlay",
+  "relay-crew:prewarm-pane",
+  "remote-crew:forward-pane-ports",
+  "remote-crew:usage",
+  "tray-icon:get",
+  "tray-icon:set",
+  "wakatime:open-in-browser",
+  "wsl:detect",
+  "zoom:get",
+  "zoom:set",
+  "zoom:step",
+].sort();
+
+const SHELL_LISTENERS = [
+  "badge:set",
+  "dev-mode-changed",
+  "focus-mode-chrome",
+  "focus-mode-watch-cursor",
+  "memory-sample",
+  "mic:denied",
+  "theme-accent-changed",
+  "theme-mode-changed",
+  "theme-splash-changed",
+  "titlebar-overlay-theme",
+  "window-control",
+].sort();
+
+const UPDATE_HANDLES = [
+  "update:can-relaunch",
+  "update:check",
+  "update:download",
+  "update:get-info",
+  "update:install",
+  "update:relaunch",
+  "update:set-auto-download",
+  "update:set-channel",
+].sort();
+
 module.exports = {
   ROOT,
   MODULE_PATH,
   SOURCE,
   MAIN_SOURCE,
   GATEWAY_SOURCE,
+  PRELOAD_FILES,
   SHELL_HANDLES,
   SHELL_LISTENERS,
   UPDATE_HANDLES,
+  preloadChannels,
+  channelsRegisteredOutsideRegistrar,
   fakeStore,
   makeHotkeyStub,
   loadRegistrar,
@@ -533,4 +638,5 @@ module.exports = {
   WSL_RESTRICTED_ERROR,
   wslEvent,
   assertWslRejected,
+  PICK_REJECTIONS,
 };

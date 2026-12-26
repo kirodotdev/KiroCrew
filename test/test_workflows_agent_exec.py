@@ -238,8 +238,8 @@ async def test_invalid_effort_fails_the_step_before_allocating() -> None:
 
 async def test_step_backend_reaches_get_or_create_as_override() -> None:
     """ctx.agent(backend=) reaches the factory as backend_override, spelled as a
-    governance rule spells it ("kiro" is Kiro CLI's empty id), and a named
-    session is keyed by its backend so one name never reaches another harness."""
+    governance rule spells it ("kiro" reads as KAS), and a named session is keyed
+    by its backend so one name never reaches another harness."""
     from kiro_crew.workflows.runner import WorkflowRunner
 
     sessions = FakeSessions()
@@ -252,8 +252,26 @@ async def test_step_backend_reaches_get_or_create_as_override() -> None:
     )
     res = await runner.run(script, run_id="wf_be", now="2026-11-06T00:00:00Z")
     assert res.ok, res.error
-    assert sessions.extra_kwargs == [{"backend_override": "claude"}, {"backend_override": ""}]
+    assert sessions.extra_kwargs == [
+        {"backend_override": "claude"},
+        {"backend_override": "kas"},
+    ]
+    # The name keeps the step's own spelling, so it never merges with a "kas" step's.
     assert sessions.created[1][0] == "chain@kiro"
+
+
+async def test_step_backend_kiro_runs_on_kas(monkeypatch) -> None:
+    """backend='kiro' runs where spawn_run(backend='kiro') runs: on KAS."""
+    from kiro_crew.agent_sdk import backends
+
+    monkeypatch.setattr(
+        agent_exec,
+        "selectable_backends",
+        lambda: [backends.ACP_BACKEND_KIRO, backends.ACP_BACKEND_KAS],
+    )
+    assert agent_exec.step_backend_kwargs({"backend": "kiro"}) == {
+        "backend_override": backends.ACP_BACKEND_KAS
+    }
 
 
 async def test_unknown_backend_fails_the_step_before_allocating() -> None:

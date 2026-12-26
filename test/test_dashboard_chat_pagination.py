@@ -90,24 +90,23 @@ class TestSlotDetailPagination:
         return state
 
     @pytest.mark.asyncio
-    async def test_non_integer_limit_is_a_bad_request(self, tmp_path, monkeypatch):
-        """A junk limit is the client's mistake, so it must not surface as a 500."""
-        state = await self._slot_with_history(tmp_path, monkeypatch, "badlimit")
+    @pytest.mark.parametrize(
+        "slot, field, value",
+        [
+            pytest.param("badlimit", "limit", "abc", id="limit"),
+            pytest.param("badbefore", "before", "xyz", id="before"),
+        ],
+    )
+    async def test_non_integer_param_is_a_bad_request(
+        self, tmp_path, monkeypatch, slot, field, value
+    ):
+        """A junk limit or cursor is the client's mistake, so it must not surface as a 500."""
+        state = await self._slot_with_history(tmp_path, monkeypatch, slot)
         async with TestClient(TestServer(_make_app(state))) as client:
-            resp = await client.get("/api/chat/slots/badlimit?limit=abc")
+            resp = await client.get(f"/api/chat/slots/{slot}?{field}={value}")
             assert resp.status == 400
             body = await resp.json()
-            assert "limit" in body["error"]
-            assert body["code"] == "invalid_query_params"
-
-    @pytest.mark.asyncio
-    async def test_non_integer_before_is_a_bad_request(self, tmp_path, monkeypatch):
-        state = await self._slot_with_history(tmp_path, monkeypatch, "badbefore")
-        async with TestClient(TestServer(_make_app(state))) as client:
-            resp = await client.get("/api/chat/slots/badbefore?before=xyz")
-            assert resp.status == 400
-            body = await resp.json()
-            assert "before" in body["error"]
+            assert field in body["error"]
             assert body["code"] == "invalid_query_params"
 
     @pytest.mark.asyncio
@@ -154,7 +153,7 @@ class TestSlotDetailPagination:
         any of the archive probe, the page composition, or the re-probe is inlined
         onto the event loop.
         """
-        from kiro_crew.dashboard import chat_handlers
+        from kiro_crew.dashboard import archived_prefix, chat_handlers
 
         state = await self._slot_with_history(tmp_path, monkeypatch, "bounded-reader", count=30)
 
@@ -164,7 +163,7 @@ class TestSlotDetailPagination:
         monkeypatch.setattr(state.conversation_log, "read_messages_chained", full_read_forbidden)
         seen: list[int] = []
         original_page = chat_handlers._bounded_slot_page
-        original_probe = state.conversation_log.read_rotated_messages_chained
+        original_probe = archived_prefix.count
 
         def recording_page(*args, **kwargs):
             seen.append(threading.get_ident())
@@ -175,9 +174,7 @@ class TestSlotDetailPagination:
             return original_probe(*args, **kwargs)
 
         monkeypatch.setattr(chat_handlers, "_bounded_slot_page", recording_page)
-        monkeypatch.setattr(
-            state.conversation_log, "read_rotated_messages_chained", recording_probe
-        )
+        monkeypatch.setattr(archived_prefix, "count", recording_probe)
         loop_thread = threading.get_ident()
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.get("/api/chat/slots/bounded-reader?limit=10")
@@ -230,10 +227,10 @@ class TestSlotDetailPagination:
             assert body["code"] == "history_corpus_unreadable"
 
     @pytest.mark.asyncio
-    async def test_undecodable_transcript_bytes_fail_closed_on_bounded_page(
+    async def test_undecodable_transcript_bytes_cost_only_their_row_on_bounded_page(
         self, tmp_path, monkeypatch
     ):
-        """Invalid UTF-8 past the first page is a 503, never a shorter transcript."""
+        """Invalid UTF-8 reads as U+FFFD in its row, never a shorter transcript."""
         state = await self._slot_with_history(tmp_path, monkeypatch, "bad-utf8", count=30)
         path = state.conversation_log._path("dashboard:bad-utf8")
         corrupt = path.read_bytes().replace(b'"msg 25"', b'"msg 2\xff"', 1)
@@ -243,9 +240,14 @@ class TestSlotDetailPagination:
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.get("/api/chat/slots/bad-utf8?limit=10")
-            assert resp.status == 503, await resp.text()
-            body = await resp.json()
-            assert body["code"] == "history_corpus_unreadable"
+            assert resp.status == 200, await resp.text()
+            data = await resp.json()
+        # Never a shorter transcript. The slot's own window still holds the row
+        # as it was written ("msg 25"), so the disk row with U+FFFD is shown beside it.
+        assert data["total"] >= 30
+        contents = [m["content"] for m in data["messages"]]
+        assert "msg 2\ufffd" in contents
+        assert contents[-1] == "msg 29"
 
     @pytest.mark.asyncio
     async def test_splitlines_boundary_row_uses_full_reader_without_retrying(
@@ -399,11 +401,11 @@ class TestSlotDetailPagination:
         ]
         probes: list[int] = []
 
-        def rotated_probe(_key):
-            # Empty before the bounded read (no archive yet), populated after it:
-            # the size rotation landed while the page was being composed.
+        def rotated_probe(_log, _key):
+            # No archived row before the bounded read (no archive yet), five after
+            # it: the size rotation landed while the page was being composed.
             probes.append(len(probes))
-            return [] if len(probes) == 1 else list(archived)
+            return 0 if len(probes) == 1 else len(archived)
 
         full_reads: list[str] = []
         real_full = log.read_messages_chained_full
@@ -412,7 +414,7 @@ class TestSlotDetailPagination:
             full_reads.append(key)
             return list(archived) + real_full(key)
 
-        monkeypatch.setattr(log, "read_rotated_messages_chained", rotated_probe)
+        monkeypatch.setattr("kiro_crew.dashboard.archived_prefix.count", rotated_probe)
         monkeypatch.setattr(log, "read_messages_chained_full", full_reader)
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.get("/api/chat/slots/rotate-race?limit=10&before=12")

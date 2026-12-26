@@ -14,7 +14,12 @@ in ``VOCABULARY_PATHS``, which is what lets its ``ACP_BACKEND*`` names be define
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import Any
+
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
     ACP_BACKEND_COPILOT,
@@ -40,7 +45,8 @@ from kiro_crew.agent_sdk.backends import (
 # 2751 MB for one session. So a member's teardown disposes the in-memory session, and
 # ``spawn_continue`` re-reaches the conversation by loading the record the host kept.
 # Membership therefore asks one question: after this backend's teardown verb, can a
-# ``session/load`` still restore the thread?
+# restore (``session/load``, or ``session/resume`` for a member of
+# ``ACP_BACKENDS_RESUME_WITHOUT_LOAD``) still bring the thread back?
 #
 # kiro-cli answers yes with a transcript Crew holds under ``<kiro home>/sessions/cli``
 # that ``_kiro.dev/session/terminate`` leaves on disk.
@@ -66,18 +72,28 @@ from kiro_crew.agent_sdk.backends import (
 # What is measured where, because the halves have different reach.
 # ``test_real_codex_acp_session_close_evicts`` carries the ``real_adapter`` marker, so
 # the contract lane runs it on a pinned adapter and an adapter bump that stops
-# ``session/close`` evicting goes red there. The RESTORE half is in the lane too, on
-# 2.2.2: ``test_real_codex_acp_closed_session_loads_again`` runs real turns against a
-# loopback model, closes, and loads in the same and in a restarted adapter, and the
-# next turn's model request carries the first turn. ``session/delete`` and the recall
+# ``session/close`` evicting goes red there. The RESTORE half is in the lane too:
+# ``test_real_codex_acp_closed_session_loads_again`` runs real turns against a
+# loopback model, closes, and restores with ``session/resume`` (the verb Crew sends
+# codex) in the same and in a restarted adapter, and the next turn's model request
+# carries the first turn. ``session/delete`` and the recall
 # ANSWER stay with the opt-in ``test_real_codex_acp_load_after_close_restores``.
 #
-# KAS answers NO, and that is the whole of its exclusion: its teardown maps to
-# ``_kiro/session/delete``, which REMOVES the persisted record, so there is nothing
-# for a load to restore and a shared subagent would strand ``spawn_continue`` on
-# ``conversation_gone``. A different gap from anything codex had, owned by whoever
-# gives KAS a non-destroying teardown; until then its subagents get dedicated
-# sessions, which is working behaviour rather than a degraded one.
+# KAS answers yes with the record its engine keeps after ``session/close``. Its
+# teardown verb is ``_kiro/session/delete``, which removes the record, so a shared
+# sub-agent's teardown never sends it: ``AcpSessionProvider.shutdown`` destroys the
+# handle inside ``keep_record_on_teardown`` whenever the transcript is kept and the
+# runtime ``can_release()``, so the session leaves with ``session/close`` (the verb
+# a shared KAS chat's teardown already sends), and the tombstone pruner deletes the
+# record once no other run folder holds it back. Measured on the kiro-cli 3.6.2 relay (engine
+# ``@kiro/agent`` 0.66.127) by ``test_kas_subagent_sharing_real.py``: sessions on
+# one process each reach their own same-named per-session MCP server; a close stops
+# only the closed session's server; the same process and a restarted one load the
+# closed session, and the next turn recalls the first. Membership is necessary,
+# not sufficient: the process in hand must qualify as well
+# (``acp.kas_subagent_sharing.runtime_hosts_subagents``: close advertised, engine at
+# or above the chat-sharing floor, no machine mode, no chat lease), or its
+# sub-agents keep the dedicated path.
 #
 # opencode is not a member: one binary serves one session over its own stdio pipe,
 # so there is no second session to share.
@@ -94,7 +110,7 @@ from kiro_crew.agent_sdk.backends import (
 # demux Crew has -- see ``ACP_BACKENDS_ACP_RUNTIME`` -- so Crew opens one process per
 # session and there is no shared session to persist. A harness capability Crew cannot
 # reach is recorded here rather than claimed.
-ACP_BACKENDS_SESSION_SHARING = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_CODEX})
+ACP_BACKENDS_SESSION_SHARING = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_CODEX, ACP_BACKEND_KAS})
 
 # Backends a top-level DASHBOARD CHAT slot may share a runtime on, behind the
 # off-by-default ``chat_runtime_sharing`` feature preview. Deliberately SEPARATE
@@ -104,22 +120,91 @@ ACP_BACKENDS_SESSION_SHARING = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_CODEX})
 # safety this set asserts. A chat leaving a shared process must evict only its own
 # session and keep its resume record.
 #
-# kiro-cli: ``_kiro.dev/session/terminate`` frees the session and the
-# ``keep_transcript`` guard skips the transcript unlink, so
-# ``~/.kiro/sessions/cli/{sid}.json(l)`` survives for ``session/load``.
-#
 # KAS: the shared teardown evicts with ``session/close``, which keeps the stored
 # record (``AcpRuntime.evict_session``); the delete verb is never sent for a shared
-# chat. Membership here is necessary, not sufficient: a KAS start may share only on
-# the kiro-cli relay at or above ``KAS_CHAT_SHARING_MIN_KIRO_CLI``, whose engine
-# (``@kiro/agent`` 0.66.91) admits one turn per session itself, orders turns of
-# different sessions in its own model queue, and names the session on every
+# chat. Membership here is necessary, not sufficient: a KAS start may share only
+# when the engine its route runs is at or above ``KAS_CHAT_SHARING_MIN_ENGINE``
+# (``@kiro/agent`` 0.66.104), which admits one turn per session itself, runs
+# turns of different sessions in parallel, and names the session on every
 # ``session/update`` (``acp.chat_runtime_sharing.kas_chat_sharing_ready``).
 #
-# codex is NOT a member although it shares subagent sessions: its chat teardown's
-# record preservation has no lane cover. Every other backend is out because it is
-# not served by ``AcpRuntime`` (one process per session).
-ACP_BACKENDS_CHAT_RUNTIME_SHARING = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
+# codex: the shared teardown ends the session with the harness's own teardown
+# verb, ``session/close``, which evicts the thread and keeps its rollout under
+# ``CODEX_HOME``; a shared chat's rollout is never deleted by Crew
+# (``delete_disposable_record`` runs for incognito and temporary sessions, which
+# never share, and for Crew's own background one-liners). codex-acp keeps one thread per session on its one
+# ``app-server`` and runs their turns in parallel, so a chat waits for no other
+# chat. The lane covers both, through the verb Crew sends:
+# ``test_codex_chat_runtime_sharing_real.py``.
+#
+# claude: one claude-agent-acp process serves each shared session with its own
+# ``claude`` child, and runs their turns in parallel; ``session/close`` ends one
+# session and keeps its transcript, which ``session/load`` replays. claude is not
+# served by ``AcpRuntime`` otherwise, so a claude chat moves onto it ONLY when it
+# shares (``ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS`` below), and its own setup
+# -- the settings seed, the starting-mode pin, the session's identity -- is done
+# per session by ``ClaudeHarness``.
+#
+# goose: one ``goose acp`` process keeps an agent per session and runs their turns
+# in parallel (goose 1.57.0: a 60 s command in one session, the other answering in
+# 0.02 s); ``session/close`` drops one session and keeps its record, which
+# ``session/load`` restores on the same process. Like claude it is served by
+# ``AcpRuntime`` only for a chat that shares, and ``GooseHarness`` reads each
+# session's mode back and holds it there. A goose Side Chat never shares: its goose
+# home is a process-wide setting.
+#
+# deepseek: one ``dsh --profile acp`` process keeps a record per session, runs their
+# turns in parallel (dsh 0.2.2-rc.5: a 50 s command in one session, the other
+# answering in 0.12 s) and mounts each session's MCP servers on that session alone;
+# ``session/close`` keeps the record, which ``session/resume`` restores on the same
+# process. Like claude and goose it is served by ``AcpRuntime`` only for a chat
+# that shares; Crew's gate is composed into the process once, and
+# ``DeepseekHarness`` keeps each session's tripwire ledger. A deepseek Side Chat
+# never shares: its read-only proof is a process-wide reading.
+#
+# kiro-cli is NOT a member although it shares subagent sessions: some of its
+# session-control frames (compaction, ``/clear``, an agent switch) name no
+# session, so chats sharing one kiro-cli process would have to take turns to keep
+# each frame's owner unambiguous, and a shared chat must never wait for another
+# chat. Every other backend is out because it is not served by ``AcpRuntime``
+# (one process per session).
+#
+# The members are the keys of ``CHAT_RUNTIME_SHARING_HARNESSES`` just below, so
+# letting a harness share chats is one row there.
+ACP_BACKENDS_CHAT_RUNTIME_SHARING = frozenset(
+    {
+        ACP_BACKEND_KAS,
+        ACP_BACKEND_CODEX,
+        ACP_BACKEND_CLAUDE,
+        ACP_BACKEND_GOOSE,
+        ACP_BACKEND_DEEPSEEK,
+    }
+)
+
+# Members of ``ACP_BACKENDS_CHAT_RUNTIME_SHARING`` that ``AcpRuntime`` serves only
+# for a chat that shares: every other session of theirs keeps its own process on
+# ``AcpClient``. A chat start asks the placement first and takes the shared runtime
+# only when it got one (``providers.acp_lifecycle.start``).
+ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS = frozenset(
+    {ACP_BACKEND_CLAUDE, ACP_BACKEND_GOOSE, ACP_BACKEND_DEEPSEEK}
+)
+
+# One row per member of ``ACP_BACKENDS_CHAT_RUNTIME_SHARING``: the backend and the
+# default of its own switch under the preview (``agent.chat_runtime_sharing_harnesses``,
+# Settings > Developer > Feature previews > ACP runtime sharing). KAS defaults on:
+# it shared before the per-harness switches existed, so an upgrade keeps it
+# sharing. codex, claude, goose and deepseek default off: they are new to chat
+# sharing, so an operator turns each on deliberately. ``test_chat_runtime_sharing``
+# pins that the keys equal the set.
+CHAT_RUNTIME_SHARING_HARNESSES: Mapping[str, bool] = MappingProxyType(
+    {
+        ACP_BACKEND_KAS: True,
+        ACP_BACKEND_CODEX: False,
+        ACP_BACKEND_CLAUDE: False,
+        ACP_BACKEND_GOOSE: False,
+        ACP_BACKEND_DEEPSEEK: False,
+    }
+)
 
 # Backends served by AcpRuntime + AcpSessionHandle — the kiro-agent family
 # (kiro-cli and KAS) whose single process hosts N sessions via demux.
@@ -187,6 +272,7 @@ ACP_BACKENDS_ACP_CLIENT_SPAWNABLE = frozenset(
         ACP_BACKEND_DEEPSEEK,
         ACP_BACKEND_COPILOT,
         ACP_BACKEND_STRANDS,
+        ACP_BACKEND_ANTIGRAVITY,
     }
 )
 
@@ -236,26 +322,35 @@ ACP_BACKENDS_ACP_CLIENT_SPAWNABLE = frozenset(
 # (set_mode, then ``_kiro.dev/session/terminate``, then set_mode -> -32603 Session
 # not found); KAS 0.66.70 ``test/fixtures/acp_frames/kas/session-evict-live.jsonl``
 # (set_mode, then ``_kiro/session/delete`` -> success, then set_mode -> -32000 not
-# found); codex-acp 2.3.0 ``test/fixtures/acp_frames/codex/session-evict-live.jsonl``
+# found); codex-acp 2.15.0 ``test/fixtures/acp_frames/codex/session-evict-live.jsonl``
 # (set_config_option, then ``session/close`` -> {}, then set_config_option -> Session
 # not found). The real-adapter lane's live test is the anti-drift guard; these
 # captures are the replayed record.
 ACP_BACKENDS_SESSION_EVICTION = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS, ACP_BACKEND_CODEX})
 
 # Backends on their own ``AcpClient`` whose process starts a fresh conversation in
-# place: ``AcpClient.new_conversation`` closes the old session and opens a new one
-# on the same process, instead of a kill and respawn. Read only by that method; a
-# reused workflow-pool worker and a consolidation pass reach it through
-# ``AcpProvider.new_conversation``, and a non-member raises there so both callers take
-# their kill-and-respawn fallback. The method runs claude's own session setup, so a
-# second member brings its harness's setup steps into it with its capture.
+# place: ``AcpClient.new_conversation`` opens a new session on the same process and
+# ends the old one with the harness's teardown verb (``session/close`` on claude,
+# ``_kiro.dev/session/terminate`` on kiro), instead of a kill and respawn. Read only
+# by that method, which a reused workflow-pool worker, a consolidation pass and the
+# shared background session reach through ``AcpProvider.new_conversation`` and the
+# knowledge pool's ``AcpWorker`` calls directly. A non-member raises: the background
+# session then keeps its conversation, and every other caller takes its
+# kill-and-respawn fallback.
+# ``ClaudeAcpClient`` runs claude's own session setup and the base client runs the
+# cold start's setup without ``initialize``, so a further member brings its harness's
+# setup steps with its capture. KAS is not a member: it never runs on its own
+# ``AcpClient``, and ``AcpSessionProvider.new_conversation`` resets it on the shared
+# runtime.
 #
-# claude is a member on a live capture: claude-agent-acp 0.94.0
-# ``test/fixtures/acp_frames/claude/new-conversation-live.jsonl`` answered two
-# ``session/new`` on one process, then ``session/close`` for the first with {}; the
-# first id then answered set_mode with -32603 Session not found while the second
-# still answered, and the first session's Claude Code process had exited.
-ACP_BACKENDS_CLIENT_NEW_CONVERSATION = frozenset({ACP_BACKEND_CLAUDE})
+# Each member is in on a live capture of two ``session/new`` on one process, then
+# "not found" for the ended id while the second still answers: claude-agent-acp
+# 0.115.0 ``test/fixtures/acp_frames/claude/new-conversation-live.jsonl``
+# (``session/close`` -> {}, then set_mode -> -32002 Resource not found, and the
+# first session's Claude Code process had exited); kiro-cli 2.36.0
+# ``test/fixtures/acp_frames/kiro/new-conversation-live.jsonl``
+# (``_kiro.dev/session/terminate`` -> {}, then set_mode -> -32603 Session not found).
+ACP_BACKENDS_CLIENT_NEW_CONVERSATION = frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO})
 
 # Backends whose process answers ``session/new``, ``session/load`` and
 # ``session/set_mode`` one at a time, so a session start sent while one of those is
@@ -318,6 +413,7 @@ ACP_BACKENDS_HARNESS_OWNED_SESSIONS = frozenset(
         # module's ``session`` option) and restores it on ``session/load`` by id:
         # ``test/fixtures/acp_frames/strands/session-load-live.jsonl``.
         ACP_BACKEND_STRANDS,
+        ACP_BACKEND_ANTIGRAVITY,
     }
 )
 
@@ -382,7 +478,41 @@ ACP_BACKENDS_LOAD_WITHOUT_MODES = frozenset(
 # on the day, with no record of what Crew verified and no place to write down why. The
 # set is the record, and adding a harness to it is a deliberate edit with a capture
 # behind it (harness-parity H6, the same reason every capability here is opt-in).
-ACP_BACKENDS_RESUME_WITHOUT_LOAD = frozenset({ACP_BACKEND_DEEPSEEK})
+#
+# codex is a member although it serves ``session/load`` too: of the two restore
+# requests, codex-acp holds only a ``session/resume`` reply for
+# ``_meta.mcpStartupAwaitTimeoutMs`` (``CodexHarness.session_request``), as it holds a
+# ``session/new`` reply, so a chat re-opened with ``session/load`` starts
+# its first turn before a slow server is up and that turn has none of its tools.
+# Measured on 2.3.0 and 2.12.0: ``session/resume`` with the key waited for a 4 s
+# server, offered its tool on the first prompt, and kept the conversation; the same
+# request as ``session/load`` answered in 0.1 s. Membership means a codex-acp that
+# advertised ``loadSession`` without ``sessionCapabilities.resume`` would not restore
+# (a re-open would start fresh with the transcript replayed); the six releases
+# checked, 1.0.0 to 2.12.0, advertise both, as the capture does
+# (``test/fixtures/acp_frames/codex/session-live.jsonl``).
+ACP_BACKENDS_RESUME_WITHOUT_LOAD = frozenset({ACP_BACKEND_DEEPSEEK, ACP_BACKEND_CODEX})
+
+
+def can_restore_session(backend: str, agent_capabilities: Mapping[str, Any]) -> bool:
+    """Whether a host that answered ``initialize`` with *agent_capabilities* restores
+    a saved session. The one reading both ACP drivers use (``AcpClient`` and
+    ``AcpRuntime``).
+
+    Both spellings are standard ACP v1: ``loadSession`` is the flag for
+    ``session/load``, and ``sessionCapabilities.resume`` is the object -- an empty
+    one means supported -- for ``session/resume``. Keyed on
+    ``ACP_BACKENDS_RESUME_WITHOUT_LOAD`` rather than probing both, so a harness
+    cannot be read as restorable through a capability it never advertised and then
+    sent a verb it does not serve.
+    """
+    if backend in ACP_BACKENDS_RESUME_WITHOUT_LOAD:
+        session_capabilities = agent_capabilities.get("sessionCapabilities")
+        return isinstance(session_capabilities, dict) and isinstance(
+            session_capabilities.get("resume"), dict
+        )
+    return bool(agent_capabilities.get("loadSession", False))
+
 
 # Harnesses that keep a saved session on the directory it was created in, so it is
 # restored only in that directory. opencode 1.x runs one instance per directory and
@@ -405,6 +535,18 @@ ACP_BACKENDS_CWD_BOUND_SESSIONS = frozenset({ACP_BACKEND_OPENCODE})
 # ``CLAUDE_ACP_FORK_POINT_MIN_VERSION``).
 ACP_BACKENDS_FORK_AT_MESSAGE = frozenset({ACP_BACKEND_CLAUDE})
 
+# Harnesses whose sessions Crew names itself: each ``session/new`` carries a name (a
+# fresh conversation included), and ``session/set_title`` renames the running session with
+# its chat. A session Crew restored or forked keeps its title at the start, which may be
+# one the operator gave it in the harness. claude-agent-acp titles an unnamed session from
+# its first prompt with a model request (``generate_session_title``, repeated at every
+# prompt while it yields no title), and it generates nothing over a title it was given.
+# The name is what Crew calls the session (``session_names``), because the harness lists
+# and addresses its sessions by it. A member is sent a name only where its handshake
+# advertises ``sessionCapabilities.title`` (``acp/client_claude_session_name.py``,
+# ``acp/harness/claude.py``).
+ACP_BACKENDS_CREW_NAMES_SESSION = frozenset({ACP_BACKEND_CLAUDE})
+
 # Harnesses that can dispose ONE session's backend inside a process that stays up,
 # after which every ``session/prompt`` on that id answers the same error. The
 # process is no use to that session any more, but its saved session is: a fresh
@@ -424,4 +566,9 @@ ACP_BACKENDS_FORK_AT_MESSAGE = frozenset({ACP_BACKEND_CLAUDE})
 # the conversation and answered the next prompt
 # (``test/fixtures/acp_frames/strands/cancel-dispose-live.jsonl``, then
 # ``test/fixtures/acp_frames/strands/cancel-dispose-reload-live.jsonl``).
+#
+# antigravity is NOT a member: membership needs a capture of the disposal error and
+# of a ``session/load`` in a second process, and Antigravity ACP 1.4.4 has neither
+# (no cancelled turn was captured, ``test/fixtures/acp_frames/antigravity/``), so its
+# prompt errors stay ordinary turn failures.
 ACP_BACKENDS_RELOAD_DISPOSED_SESSION = frozenset({ACP_BACKEND_STRANDS})

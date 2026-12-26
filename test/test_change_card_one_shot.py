@@ -241,3 +241,133 @@ def test_undo_deletes_the_one_shot_job():
     undo, reason = catalog.build_undo(KIND, p, {}, [{"id": "job1"}], 1)
     assert reason is None
     assert undo == [{"method": "DELETE", "path": "/api/crons/job1", "body": None}]
+
+
+# ── a host with no time-zone data ──
+
+
+def _hide_tzdata(monkeypatch) -> None:
+    """Make every ``tzdata`` module unimportable, submodules a past load cached included."""
+    import sys
+
+    for name in [n for n in sys.modules if n == "tzdata" or n.startswith("tzdata.")]:
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.setitem(sys.modules, "tzdata", None)
+    monkeypatch.setitem(sys.modules, "tzdata.zoneinfo", None)
+
+
+@pytest.fixture
+def no_zone_data(monkeypatch):
+    """Hide every zone, UTC included, as on Windows without the ``tzdata`` wheel."""
+    import zoneinfo
+
+    _hide_tzdata(monkeypatch)
+    zoneinfo.reset_tzpath([])
+    zoneinfo.ZoneInfo.clear_cache()
+    yield
+    zoneinfo.reset_tzpath()
+    zoneinfo.ZoneInfo.clear_cache()
+
+
+def _post_crons(body: dict[str, Any], tmp_path, monkeypatch) -> tuple[int, list[Any]]:
+    """Send *body* to the real ``POST /api/crons`` handler and store."""
+    from unittest.mock import MagicMock
+
+    from body_stream_helpers import attach_body
+
+    from kiro_crew.cron import CronService
+    from kiro_crew.dashboard.handlers import api_crons_create
+
+    monkeypatch.setattr("kiro_crew.cron._DEFAULT_DIR", tmp_path)
+    crons = CronService()
+    request = MagicMock()
+    request.app = {"state": MagicMock(crons=crons)}
+    attach_body(request, body)
+    resp = asyncio.run(api_crons_create(request))
+    return resp.status, crons.list_jobs()
+
+
+@pytest.mark.parametrize("tz", ["", "local", "UTC"])
+def test_no_zone_data_reads_the_card_in_fixed_utc(no_zone_data, tz, tmp_path, monkeypatch):
+    from datetime import timezone as dt_timezone
+
+    expected = datetime(2099, 10, 4, 9, tzinfo=dt_timezone.utc).timestamp()
+    ctx = cards.one_shot_context(FUTURE, tz)
+    assert ctx["at_ts"] == expected and ctx["timezone"] == "UTC" and ctx["fixed_utc"] is True
+    p = catalog.validate_params(KIND, _one_shot(**({"timezone": tz} if tz else {})))
+    body = catalog.build_preview(KIND, p, {}, ctx)["apply"][0]["body"]
+    # The route refuses every zone name on such a host, so the plan sends none.
+    assert "timezone" not in body and body["at"] == int(expected)
+    status, jobs = _post_crons(body, tmp_path, monkeypatch)
+    assert status == 200
+    assert len(jobs) == 1 and jobs[0].schedule.at_ts == expected
+
+
+def test_no_zone_data_reads_local_in_utc_even_with_a_host_zone_name(no_zone_data, monkeypatch):
+    from kiro_crew import host_timezone
+
+    monkeypatch.setattr(host_timezone, "published_host_timezone", lambda: LA)
+    assert cards.one_shot_context(FUTURE, "local")["timezone"] == "UTC"
+
+
+def test_a_zone_tree_without_utc_still_reads_a_loadable_host_zone(tmp_path, monkeypatch):
+    import zoneinfo
+    from importlib import resources
+
+    from kiro_crew import host_timezone
+
+    # Read while zone data is still visible: the tree below holds the only zone.
+    expected = datetime(2099, 10, 4, 9, tzinfo=ZoneInfo(LA)).timestamp()
+    # tzdata is a dependency on every platform, so this zone file is always there.
+    zone_file = resources.files("tzdata.zoneinfo") / "America" / "Los_Angeles"
+    tree = tmp_path / "tz"
+    (tree / "America").mkdir(parents=True)
+    (tree / LA).write_bytes(zone_file.read_bytes())
+    _hide_tzdata(monkeypatch)
+    monkeypatch.setattr(host_timezone, "published_host_timezone", lambda: LA)
+    zoneinfo.reset_tzpath([str(tree)])
+    zoneinfo.ZoneInfo.clear_cache()
+    try:
+        ctx = cards.one_shot_context(FUTURE, "local")
+    finally:
+        zoneinfo.reset_tzpath()
+        zoneinfo.ZoneInfo.clear_cache()
+    assert ctx["timezone"] == LA and "fixed_utc" not in ctx
+    assert ctx["at_ts"] == expected
+
+
+def test_no_zone_data_refuses_a_named_zone_and_says_why(no_zone_data):
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        cards.one_shot_context(FUTURE, LA)
+    assert exc.value.code == "invalid_timezone"
+    assert (
+        exc.value.message == f"cannot read timezone '{LA}': this host has no time-zone data for it"
+    )
+
+
+def test_no_zone_data_still_refuses_a_time_already_gone(no_zone_data):
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        cards.one_shot_context("2000-01-01T09:00", "")
+    assert exc.value.code == "at_in_past"
+
+
+def test_utc_with_zone_data_keeps_the_named_zone_in_the_plan(tmp_path, monkeypatch):
+    ctx = cards.one_shot_context(FUTURE, "UTC")
+    assert "fixed_utc" not in ctx and ctx["timezone"] == "UTC"
+    p = catalog.validate_params(KIND, _one_shot(timezone="UTC"))
+    body = catalog.build_preview(KIND, p, {}, ctx)["apply"][0]["body"]
+    assert body["timezone"] == "UTC"
+    status, jobs = _post_crons(body, tmp_path, monkeypatch)
+    assert status == 200 and jobs[0].timezone == "UTC"
+
+
+def test_unknown_zone_with_zone_data_keeps_todays_message():
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        cards.one_shot_context(FUTURE, "Mars/Olympus")
+    assert exc.value.message == "unknown timezone 'Mars/Olympus'"
+
+
+def test_the_route_still_refuses_an_unknown_zone(tmp_path, monkeypatch):
+    body = {"name": "n", "message": "m", "timezone": "Mars/Olympus", "at": 4100000000}
+    status, jobs = _post_crons(body, tmp_path, monkeypatch)
+    assert status == 400 and jobs == []

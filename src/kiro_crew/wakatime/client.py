@@ -10,9 +10,13 @@ they raise on a failed call, for callers that need a hard signal.
 
 Auth has two modes, chosen by :meth:`_headers` from whether an OAuth access
 token was given at construction. With a token the client sends
-``Authorization: Bearer <token>`` on every call; without one it sends HTTP
-Basic with the API key as the username (WakaTime's own scheme):
-``Authorization: Basic base64(<api_key>:)``. WakaTime makes API keys write-only
+``Authorization: Bearer <token>`` on every call; without one it sends the API
+key in WakaTime's own Basic scheme, the base64 of the key alone:
+``Authorization: Basic base64(<api_key>)``. The key is the whole credential,
+not the username of a ``user:pass`` pair, so no trailing colon is appended.
+wakatime.com tolerates a trailing colon, but a self-hosted Wakapi/Hackatime
+backend base64-decodes and matches the value exactly, so a colon makes the key
+miss and the backend answers 401 (and 404 on the stats path). WakaTime makes API keys write-only
 on 1 November 2026 (https://wakatime.com/developers, Authentication), so after
 that date reading stats, summaries, or durations needs an OAuth token; the key
 still works for the heartbeat-send path and against a self-hosted
@@ -31,17 +35,32 @@ import base64
 import logging
 import math
 import platform
+import urllib.parse
 from typing import Any
 
 import aiohttp
 
 from kiro_crew import __version__ as _kirocrew_version
+from kiro_crew.dashboard.urls import is_loopback
+from kiro_crew.http_proxy import resolve_proxy
 
 logger = logging.getLogger(__name__)
 
 # Public WakaTime API. A self-hosted Wakapi/Hackatime backend overrides this via
 # config.wakatime.api_base_url; both expose the same v1 surface.
 DEFAULT_API_BASE = "https://wakatime.com/api/v1"
+
+
+def _proxy_for(url: str) -> str | None:
+    """The configured forward proxy for *url*, or ``None`` to dial it directly.
+
+    A self-hosted Wakapi on this machine (``api_base_url`` on a loopback host) is
+    never sent through a remote proxy: the request carries the API key, and a
+    loopback destination must not leave the machine.
+    """
+    host = urllib.parse.urlparse(url).hostname or ""
+    return None if is_loopback(host) else resolve_proxy(url)
+
 
 # WakaTime's own recommended cap on heartbeats per request. Callers batching
 # more than this should chunk; the client does not silently drop the tail.
@@ -184,8 +203,11 @@ class WakaTimeClient:
         if self._oauth_access_token:
             auth = f"Bearer {self._oauth_access_token}"
         else:
-            # WakaTime Basic auth: the API key is the username, password empty.
-            token = base64.b64encode(f"{self._api_key}:".encode()).decode("ascii")
+            # WakaTime Basic auth: the whole API key is the credential, base64
+            # of the key alone. No trailing colon -- the key is not the username
+            # of a user:pass pair, and a colon makes a self-hosted Wakapi/
+            # Hackatime backend's exact-match decode reject the key.
+            token = base64.b64encode(self._api_key.encode()).decode("ascii")
             auth = f"Basic {token}"
         return {"Authorization": auth, "User-Agent": _user_agent()}
 
@@ -262,6 +284,7 @@ class WakaTimeClient:
                     params=params,
                     json=payload,
                     headers=self._headers(),
+                    proxy=_proxy_for(url),
                     timeout=aiohttp.ClientTimeout(total=timeout),
                 ) as resp:
                     if resp.status == 429 and attempt == 0:
@@ -311,6 +334,7 @@ class WakaTimeClient:
             async with session.get(
                 url,
                 headers=self._headers(),
+                proxy=_proxy_for(url),
                 timeout=aiohttp.ClientTimeout(total=_DEFAULT_TIMEOUT_SECS),
             ) as resp:
                 if resp.status in (401, 403):

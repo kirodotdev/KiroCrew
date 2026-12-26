@@ -50,7 +50,7 @@ from kiro_crew.instances.constants import (
     TTL_PATTERN,
 )
 from kiro_crew.instances.validation import _AWS_PROFILE_RE as _validation_aws_profile_re
-from kiro_crew.instances.validation import split_ecs_target, ssm_target_matches
+from kiro_crew.instances.validation import split_ecs_target, split_ssm_resolver, ssm_target_matches
 from kiro_crew.slugs import slug_hash_fallback
 
 logger = logging.getLogger(__name__)
@@ -77,7 +77,8 @@ _REMOTE_BIN_RE = re.compile(r"^[A-Za-z0-9._/~\- ]{0,512}\Z")
 
 # ssm_target (i-<hex>, mi-<hex>, or ecs:<cluster>_<taskId>_<runtimeId> for Fargate)
 # is matched by validation.ssm_target_matches, imported rather than re-spelled so
-# both lanes always accept the same charset.
+# both lanes always accept the same charset; an ssm row's asg:/param: resolver by
+# validation.split_ssm_resolver, for the same reason.
 # aws_profile: named profile in ~/.aws/config; no shell metacharacters ('+' is
 # legal: SSO-derived profiles use "<account>+<permission-set>"). Owned by
 # validation.py; the empty "default credential chain" value is handled by the
@@ -169,6 +170,10 @@ class InstanceNotFoundError(InstancesError):
 
 class InstanceDisabledError(InstancesError):
     """The crew is disabled, so no tunnel may be opened for it."""
+
+
+class InstanceStoppedError(InstanceDisabledError):
+    """The crew's cloud machine was stopped from the panel, so no tunnel may be opened."""
 
 
 class InvalidInstanceError(InstancesError):
@@ -310,6 +315,10 @@ class Instance:
     # ``was_connected`` intent, but no tunnel is opened for it -- not by a click,
     # not by auto-connect, not by the startup revive -- until it is enabled again.
     disabled: bool = False
+    # The owner stopped this crew's EC2 instance from the panel. Like ``disabled``
+    # no tunnel is opened for it, and the panel shows it as Stopped with Start as
+    # the way back; the cloud Start route clears it.
+    cloud_stopped: bool = False
 
     def validate(self) -> None:
         """Raise :class:`InvalidInstanceError` if any field is malformed."""
@@ -357,12 +366,18 @@ class Instance:
             # ``ssm_target`` as typed, and ``validate_ssm_target`` (the layer that
             # strips) runs later, at connect time. A pasted ``i-``/``mi-`` id with
             # a trailing space or newline is refused here rather than stored.
-            if not self.ssm_target or not ssm_target_matches(self.ssm_target):
+            # An ``asg:``/``param:`` resolver is stored as typed and looked up
+            # each time a forward is built (never written back here).
+            if not self.ssm_target or not (
+                ssm_target_matches(self.ssm_target)
+                or split_ssm_resolver(self.ssm_target) is not None
+            ):
                 # No regex in the message — it reaches the Settings form verbatim.
                 raise InvalidInstanceError(
                     f"invalid ssm_target {self.ssm_target!r}: must be an EC2/SSM "
                     f"managed-instance id (i-... or mi-...) followed by 8 to 17 "
-                    f"hex digits"
+                    f"hex digits, asg:<Auto Scaling group name>, or "
+                    f"param:<SSM parameter name>"
                 )
             self._validate_aws_coordinates()
             if not _SSM_RUN_AS_RE.match(self.ssm_run_as):
@@ -497,6 +512,7 @@ class Instance:
             "forwarder_sig": self.forwarder_sig,
             "forwarder_argv_sig": self.forwarder_argv_sig,
             "disabled": self.disabled,
+            "cloud_stopped": self.cloud_stopped,
         }
 
     @classmethod
@@ -512,19 +528,6 @@ class Instance:
                 return int(value)  # type: ignore[call-overload]
             except (TypeError, ValueError):
                 return default
-
-        def _as_epoch(value: object, default: float) -> float:
-            """Coerce a stored epoch second with this loader's own tolerance.
-
-            A file written before the reservation existed has no such key, and a
-            hand-edited one may hold anything, so an unreadable value reads as
-            "none outstanding" rather than raising out of the loader. The cost of
-            that is one port becoming allocatable early -- which is exactly the
-            behaviour before the field existed.
-            """
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                return default
-            return default if float(value) < 0 else float(value)
 
         return cls(
             id=str(data.get("id", "")),
@@ -560,6 +563,7 @@ class Instance:
             # A record written before this field existed has no key: enabled.
             # `is True`: a hand-edited "false" string must not switch a crew off.
             disabled=data.get("disabled", False) is True,
+            cloud_stopped=data.get("cloud_stopped", False) is True,
         )
 
 
@@ -996,6 +1000,7 @@ class InstancesRegistry:
             "via_instance_id",
             "via_remote_port",
             "disabled",
+            "cloud_stopped",
         }
         unknown = set(changes) - allowed
         if unknown:

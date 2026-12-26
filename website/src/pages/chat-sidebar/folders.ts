@@ -8,6 +8,7 @@ import { useOptimisticConfigPaths, setConfigPathValue } from '../settings/useOpt
 import { useFolderSortRead, type FolderSortConfigBody } from '../../hooks/useFolderSortMode'
 import { type FolderSortMode, folderComparator, coveredByHiddenAncestor, collectFolderSubtreeIds } from '../../utils/folderTree'
 import { api } from '../../api/client'
+import { saveFailureText } from '../../api/apiError'
 import { CHAT_FOLDERS_WRITE_KEY, invalidateFoldersWhenIdle, seedCreatedChatFolder } from '../../api/chatFoldersWrite'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
@@ -123,7 +124,7 @@ export function useFolderSort({ queryClient, mcCfg, mcCfgStatus, mcCfgError, mcC
       // Nothing changed on screen (the tree never left the stored order), so the
       // person has to be told why their pick did not take, on the same notice the
       // other folder actions report through.
-      onFailure: e => setFolderActionError(errMessage(e) || i18nT('components.errorBoundary.something_went_wrong')),
+      onFailure: e => setFolderActionError(saveFailureText(e, errMessage(e) || i18nT('components.errorBoundary.something_went_wrong'))),
     }),
     // ONE save on the wire at a time, in pick order. Two picks inside one
     // round-trip would otherwise be two concurrent PATCHes to the same path,
@@ -182,7 +183,7 @@ export function useUnfiledAboveFolders({ queryClient, mcCfg }: {
       path: () => UNFILED_ABOVE_FOLDERS_CONFIG_PATH,
       displayValue: v => v,
       applyToCache: (cached, on) => setConfigPathValue(cached, UNFILED_ABOVE_FOLDERS_CONFIG_PATH, on),
-      onFailure: e => setUnfiledAboveFoldersError(errMessage(e) || i18nT('components.errorBoundary.something_went_wrong')),
+      onFailure: e => setUnfiledAboveFoldersError(saveFailureText(e, errMessage(e) || i18nT('components.errorBoundary.something_went_wrong'))),
       onSupersede: () => setUnfiledAboveFoldersError(''),
     }),
     scope: { id: UNFILED_ABOVE_FOLDERS_CONFIG_PATH },
@@ -196,10 +197,12 @@ export function useUnfiledAboveFolders({ queryClient, mcCfg }: {
 }
 
 /** Which folders each slot sits in and which folders are hidden. */
-export function useFolderVisibility({ folders, localSlots, filterHiddenFolders }: {
+export function useFolderVisibility({ folders, localSlots, filterHiddenFolders, hideEmptyFolders }: {
   folders: ChatFolder[]
   localSlots: Slot[]
   filterHiddenFolders: Set<string>
+  /** Hide every folder whose subtree holds no active session (`ChatConfig.hideEmptyFolders`). */
+  hideEmptyFolders: boolean
 }) {
   const slotFolders = useMemo(() => {
     const valid = new Set(folders.map(f => f.id))
@@ -216,9 +219,10 @@ export function useFolderVisibility({ folders, localSlots, filterHiddenFolders }
     return computeActiveSubtree(folders, direct)
   }, [folders, localSlots, slotFolders])
 
-  // A folder drops out of the active list only when the user hid it AND it is
-  // currently empty (no active session in its subtree). Re-engaging a session
-  // clears `hidden` server-side, so visibility is `!hidden || hasActive`.
+  // A folder drops out of the active list only when the user hid it (or hides
+  // every empty folder) AND it is currently empty (no active session in its
+  // subtree). Re-engaging a session clears `hidden` server-side, so visibility
+  // is `hasActive || !(hidden || hideEmptyFolders)`.
   //
   // A reveal adds its target's ancestor chain to `revealForcedVisible`, which
   // overrides the hide for as long as this component lives. That is the whole
@@ -228,8 +232,8 @@ export function useFolderVisibility({ folders, localSlots, filterHiddenFolders }
   // so the override cannot outlive the visit it was needed for.
   const [revealForcedVisible, setRevealForcedVisible] = useState<Set<string>>(new Set())
   const isFolderHidden = useCallback(
-    (f: ChatFolder) => !revealForcedVisible.has(f.id) && folderIsHidden(f, foldersWithActiveSubtree),
-    [foldersWithActiveSubtree, revealForcedVisible],
+    (f: ChatFolder) => !revealForcedVisible.has(f.id) && folderIsHidden(f, foldersWithActiveSubtree, hideEmptyFolders),
+    [foldersWithActiveSubtree, revealForcedVisible, hideEmptyFolders],
   )
 
   // Folder IDs covered by a folder pin (the pinned folders and everything under
@@ -467,12 +471,13 @@ export function useFolderMutations({ queryClient, setFolderActionError, setFolde
 }) {
   // Folder mutations
   const createFolderMutation = useMutation({
-    mutationFn: (v: { name: string; parentId?: string; projectDir?: string; defaultAgent?: string; defaultDestinationCrew?: string; defaultPrompt?: string; color?: string; icon?: string; tags?: string[]; steeringDirs?: string[] }) =>
+    mutationFn: (v: { name: string; parentId?: string; projectDir?: string; defaultAgent?: string; defaultDestinationCrew?: string; defaultPrompt?: string; chatExpiryHours?: number; color?: string; icon?: string; tags?: string[]; steeringDirs?: string[] }) =>
       api.createChatFolder(v.name.trim(), v.parentId, {
         project_dir: v.projectDir || undefined,
         default_agent: v.defaultAgent || undefined,
         default_destination_crew: v.defaultDestinationCrew || undefined,
         default_prompt: v.defaultPrompt || undefined,
+        chat_expiry_hours: v.chatExpiryHours,
         color: v.color || undefined,
         icon: v.icon || undefined,
         tags: v.tags && v.tags.length > 0 ? v.tags : undefined,

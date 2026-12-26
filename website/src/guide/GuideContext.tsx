@@ -28,7 +28,7 @@ import { getViewedThreadSlot, subscribeViewedThreadSlot } from '../lib/viewedThr
 import { useGuardedLeave } from '../components/NavigationLeaveGuard'
 import { ApiError, apiErrorCode } from '../api/apiError'
 import { i18nT } from '../i18n/t'
-import { GUIDE_FOUND_MAX_ATTEMPTS } from './useGuideStepTracker'
+import { GUIDE_FOUND_MAX_ATTEMPTS } from './findAttempts'
 import { TAB_ID } from '../api/tabId'
 import {
   GUIDE_PENDING_QUERY_KEY,
@@ -41,11 +41,33 @@ import {
   type GuideMissingDetail,
   type GuideOutcome,
 } from '../api/guide'
-import { currentGuideViewport, guideClaimPlacements, replanPlacementFor, resolveGuideActions, subscribeGuideViewport, type GuideStepPlan, type ResolvedGuideAction } from './guideActions'
-import { abortProbes, findReport } from './findByName'
+import type { GuideStepPlan, ResolvedGuideAction, resolveGuideActions as ResolveGuideActions } from './guideActions'
+import type { FindReport } from './findByName'
+import { loadGuideEngine, loadedGuideEngine, useGuideEngine, type GuideEngine } from './guideEngineLoader'
+import { announceGuideLinkNotice, registerGuideLinkOpener } from './guideLinkEvents'
+import { reportForError } from '../utils/errorReport'
+import { appPathname } from '../lib/basePath'
+
+/**
+ * The loaded guide engine (`guideEngineLoader.ts`). No guide is shown before
+ * it lands, so every call below runs once it has; `abortProbes` alone can be
+ * pressed earlier, when there is no probe to stop.
+ */
+function engineNow(): GuideEngine {
+  const engine = loadedGuideEngine()
+  if (!engine) throw new Error('guide: the guide engine is not loaded')
+  return engine
+}
+const resolveGuideActions: typeof ResolveGuideActions = (...args) => engineNow().resolveGuideActions(...args)
+const guideClaimPlacements: GuideEngine['guideClaimPlacements'] = (...args) => engineNow().guideClaimPlacements(...args)
+const replanPlacementFor: GuideEngine['replanPlacementFor'] = (...args) => engineNow().replanPlacementFor(...args)
+const findReport: GuideEngine['findReport'] = (...args) => engineNow().findReport(...args)
+const abortProbes = (): void => loadedGuideEngine()?.abortProbes()
+const NO_VIEWPORT_CHANGE = () => () => undefined
+const DESKTOP_VIEWPORT = () => 'desktop' as const
 
 /** A `ui.find` step's search, as the gateway may hear it (`findReport`); undefined for any other step. */
-function findReportFor(step: GuideStepPlan | null): ReturnType<typeof findReport> | undefined {
+function findReportFor(step: GuideStepPlan | null): FindReport | undefined {
   const t = step?.target
   if (t?.kind === 'find') return findReport(t.query, t.key)
   if (t?.kind === 'find-container' && step?.complete.kind === 'reach') {
@@ -116,6 +138,17 @@ export function isOnActionPage(pathname: string, page: string): boolean {
   return pathname === page || pathname === base || pathname.startsWith(`${base}/`)
 }
 
+/** The address the browser is at now, in the router's frame: ahead of the
+ *  router's `location` while a navigation is still being committed. */
+export function liveAddress(): { pathname: string; search: string } {
+  return { pathname: appPathname(window.location.pathname), search: window.location.search }
+}
+
+/** Whether entering *action* from *here* would navigate nowhere. */
+function entersWhereItIs(action: ResolvedGuideAction, here: { pathname: string; search: string }): boolean {
+  return action.enter.to(here) === `${here.pathname}${here.search}`
+}
+
 interface GuideContextValue {
   view: GuideView | null
   busy: boolean
@@ -145,6 +178,12 @@ interface GuideContextValue {
   /** Returns whether a request was actually sent. `detail` names why a
    *  `target_missing` target is missing, when the page can tell. */
   report: (outcome: GuideOutcome, resumeStepIndex?: number, detail?: GuideMissingDetail) => boolean
+  /** Next, or the press of the highlighted place: `report('observed')`, and in
+   *  a tour whose next stop needs no navigation, that stop is entered in
+   *  place. `afterHandlers`: the place's own handlers have not run yet, so the
+   *  address is read a macrotask later. `pressedAt`: the address when that
+   *  press began, compared in place of the one read at its click. */
+  pressNext: (afterHandlers: boolean, pressedAt?: { pathname: string; search: string } | null) => void
   /** Headers for the committed save of *actionId*, or undefined. Read at
    *  submit time; calling it marks the step as submitted. */
   requestHeadersFor: (actionId: string) => Record<string, string> | undefined
@@ -183,6 +222,13 @@ interface GuideContextValue {
   records: Readonly<Record<string, Guide>>
   /** Hide *slotKey*'s result line, for every tab. */
   dismissRecord: (slotKey: string) => void
+  /** A press on the guide link *href* (`/go/...`): start its guide in this tab
+   *  in one step, open the plain route when the guide cannot run here, or show
+   *  the link notice when the link may not open its place. `replace`: the
+   *  `/go` page itself, which every navigation replaces in the history.
+   *  `waitForTab`: the page just loaded, so its socket may not be registered on
+   *  the gateway yet; a `not_own_tab` refusal is retried a few times. */
+  openLink: (href: string, opts?: { replace?: boolean; waitForTab?: boolean }) => void
 }
 
 const GuideContext = createContext<GuideContextValue | null>(null)
@@ -215,6 +261,10 @@ export function useGuideSaveLifecycle(actionId: string): { sync: () => Promise<b
 
 /** How long a save waits for an in-flight guide report before going ahead. */
 export const GUIDE_SYNC_WAIT_MS = 3_000
+/** A `/go` page's press, refused because the gateway has not registered this
+ *  tab's socket yet, is retried this many times, this far apart. */
+export const LINK_TAB_RETRIES = 6
+export const LINK_TAB_RETRY_MS = 500
 /** Cancel attempts, for the person's Cancel and for closing a guide whose save
  *  went through without it. After a 409 the next one waits for the re-read to
  *  land, not for a timer. */
@@ -266,6 +316,21 @@ export function reconcilePending(prev: readonly Guide[] | undefined, fresh: read
   })
 }
 const stepKey = (g: Guide) => `${g.guide_id}:${g.action_index}:${g.step_index}`
+/** Keyed by revision too: a step that went missing, came back and went
+ *  missing again reports each change once, never one write twice. */
+const reportKey = (g: Guide, outcome: GuideOutcome) => `${stepKey(g)}:${g.revision}:${outcome}`
+const nextActionKey = (g: Guide) => `${g.guide_id}:${g.action_index + 1}`
+
+/**
+ * Whether the guide is a tour: several stops, each pointing at one place
+ * (`ui.show` or `ui.find`), like the first Bot's walk through its tabs. A
+ * tour stop also ends when the person presses the place, as Next does, and a
+ * `ui.show` stop's card is the place's name over the agent's note.
+ */
+export function isGuideTour(view: Pick<GuideView, 'resolved'>): boolean {
+  return view.resolved.ok && view.resolved.actions.length > 1
+    && view.resolved.actions.every(a => a.id === 'ui.show' || a.id === 'ui.find')
+}
 
 export function GuideProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
@@ -282,6 +347,12 @@ export function GuideProvider({ children }: { children: ReactNode }) {
   // an unrelated failure (a lease heartbeat) or a first retry never says so.
   const [reportFailures, setReportFailures] = useState<{ key: string; count: number } | null>(null)
   const [entered, setEntered] = useState<ReadonlySet<string>>(() => new Set())
+  /** The next tour stop (`guide:action`) a press entered without navigating.
+   *  It counts only while that stop's enter plan keeps the live address, and
+   *  only until its page is seen, when it becomes an ordinary entry. */
+  const [inPlace, setInPlace] = useState<string | null>(null)
+  const inPlaceRef = useRef(inPlace)
+  inPlaceRef.current = inPlace
   const [submittedKey, setSubmittedKey] = useState<string | null>(null)
   /** The action (`guide:action`) whose page this tab has been on, with the
    *  step's target found there: only a tab that reached the step can be said
@@ -304,13 +375,18 @@ export function GuideProvider({ children }: { children: ReactNode }) {
     staleTime: 5_000,
   })
 
-  const guide = selectGuide(guides, viewedSlot)
+  // The guide engine loads with the first guide; until it lands none is shown.
+  const engine = useGuideEngine(guides.length > 0)
+  const guide = engine ? selectGuide(guides, viewedSlot) : null
   const here = { pathname: location.pathname, search: location.search }
   const resolvedHere = guide ? resolveGuideActions(guide.actions, guide.guide_id) : null
   const currentAction = resolvedHere?.ok && guide ? resolvedHere.actions[guide.action_index] ?? null : null
   const onPage = !!currentAction && isOnActionPage(here.pathname, actionPathname(currentAction, here))
   const onPageRef = useRef(onPage)
   onPageRef.current = onPage
+  // Read on every render: a leave or a push can move the address before the
+  // router's location (or the guide) changes.
+  const { pathname: livePathname, search: liveSearch } = liveAddress()
   const view = useMemo<GuideView | null>(() => {
     if (!guide) return null
     const resolved = resolveGuideActions(guide.actions, guide.guide_id)
@@ -318,10 +394,11 @@ export function GuideProvider({ children }: { children: ReactNode }) {
     const action = resolved.ok ? resolved.actions[guide.action_index] ?? null : null
     const step = action ? action.steps[guide.step_index] ?? null : null
     const needsEnter = ownedHere && !entered.has(actionKey(guide))
+      && !(inPlace === actionKey(guide) && !!action && entersWhereItIs(action, { pathname: livePathname, search: liveSearch }))
     const offStepPage = ownedHere && !!action && !onPage && seenPage === actionKey(guide)
     const leftStep = offStepPage && !needsEnter && guide.status === 'active'
     return { guide, resolved, ownedHere, needsEnter, action, step, offStepPage, leftStep }
-  }, [guide, entered, onPage, seenPage])
+  }, [guide, entered, inPlace, livePathname, liveSearch, onPage, seenPage])
 
   const viewRef = useRef(view)
   viewRef.current = view
@@ -342,7 +419,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
 
   /** Navigate for the owned guide's current action. Only ever runs after
    *  this tab holds the claim. */
-  const enter = useCallback((g: Guide, leaveGranted = false) => {
+  const enter = useCallback((g: Guide, leaveGranted = false, replace = false) => {
     const resolved = resolveGuideActions(g.actions, g.guide_id)
     if (!resolved.ok) return
     const action = resolved.actions[g.action_index]
@@ -354,7 +431,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
     // draft typed meanwhile was never part of that answer.
     navigate(
       action.enter.to({ pathname: locationRef.current.pathname, search: locationRef.current.search }),
-      leaveGranted ? { state: { leaveGranted: true } } : undefined,
+      leaveGranted || replace ? { ...(leaveGranted ? { state: { leaveGranted: true } } : {}), ...(replace ? { replace: true } : {}) } : undefined,
     )
   }, [navigate])
 
@@ -385,6 +462,85 @@ export function GuideProvider({ children }: { children: ReactNode }) {
 
   const start = useCallback((g?: Guide) => claim(false, g), [claim])
 
+  // The latest press wins: an answer to an earlier one neither navigates nor
+  // starts its guide.
+  const linkPress = useRef(0)
+  const openLink = useCallback((href: string, opts?: { replace?: boolean; waitForTab?: boolean }) => {
+    const replace = opts?.replace === true
+    const press = ++linkPress.current
+    const locationKey = locationRef.current.key
+    const linkEngine = loadedGuideEngine()
+    if (!linkEngine) {
+      // A pending load belongs to this press and route entry, not a later draft.
+      loadGuideEngine().then(() => {
+        if (press !== linkPress.current || locationKey !== locationRef.current.key) return
+        openLinkRef.current(href, opts)
+      }, (err: unknown) => {
+        if (press !== linkPress.current || locationKey !== locationRef.current.key) return
+        announceGuideLinkNotice('load_failed', { report: reportForError(err) })
+        if (replace) guardedLeave(() => navigate('/', { replace: true }))
+      })
+      return
+    }
+    const res = linkEngine.resolveGuideLink(href)
+    if (!res.ok) {
+      announceGuideLinkNotice(res.reason)
+      if (replace) navigate('/', { replace: true })
+      return
+    }
+    const here = linkEngine.linkWalkableHere(res)
+    if (!here.ok || busy) {
+      guardedLeave(() => navigate(res.fallbackRoute, replace ? { replace: true } : undefined))
+      return
+    }
+    guardedLeave(async () => {
+      setBusy(true)
+      setError(null)
+      try {
+        let next: Guide | null = null
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            next = await guideApi.open(res.action, here.placements)
+            break
+          } catch (err) {
+            if (!opts?.waitForTab || attempt >= LINK_TAB_RETRIES || apiErrorCode(err) !== 'not_own_tab' || press !== linkPress.current) throw err
+            await new Promise(resolve => window.setTimeout(resolve, LINK_TAB_RETRY_MS))
+          }
+        }
+        store(next)
+        if (press !== linkPress.current) {
+          // A later press superseded this one: end the guide this answer opened.
+          if (next && next.owner_tab === TAB_ID) guideApi.cancel(next).then(store, () => undefined)
+          return
+        }
+        if (next && next.owner_tab === TAB_ID && (next.status === 'active' || next.status === 'target_missing')) guardedLeave(() => enter(next, false, replace))
+        else guardedLeave(() => navigate(res.fallbackRoute, replace ? { replace: true } : undefined))
+      } catch (err) {
+        if (press !== linkPress.current) return
+        // The gateway said this place is not one a link opens: say so, and
+        // never open its route instead (B3). Any other failure (an older
+        // gateway without the route, a dropped connection) opens the plain
+        // route, which this tab's own check already allowed.
+        const code = apiErrorCode(err)
+        if (code === 'link_refused' || code === 'link_unknown') {
+          announceGuideLinkNotice(code === 'link_unknown' ? 'unknown' : 'refused', { report: reportForError(err) })
+          if (replace) navigate('/', { replace: true })
+        } else {
+          // Asked again: a draft typed while the request was out was never
+          // part of the first answer.
+          guardedLeave(() => navigate(res.fallbackRoute, replace ? { replace: true } : undefined))
+        }
+      } finally {
+        setBusy(false)
+      }
+    })
+  }, [busy, guardedLeave, store, enter, navigate])
+
+  // A guide link pressed outside this provider (the notification region).
+  const openLinkRef = useRef(openLink)
+  openLinkRef.current = openLink
+  useEffect(() => registerGuideLinkOpener(href => openLinkRef.current(href)), [])
+
   // One report per step: a second tick must not repeat a write the gateway
   // already accepted, and an owner that lost the claim never writes at all.
   const reportedRef = useRef<Set<string>>(new Set())
@@ -404,6 +560,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
         const prefix = `${g.guide_id}:`
         reportedRef.current = new Set([...reportedRef.current].filter(k => !k.startsWith(prefix)))
         setEntered(prev => new Set([...prev].filter(k => !k.startsWith(prefix))))
+        setInPlace(prev => (prev?.startsWith(prefix) ? null : prev))
         const next = await guideApi.claim(offered, false, guideClaimPlacements(offered.actions))
         store(next)
         if (next && next.owner_tab === TAB_ID && next.status === 'active') guardedLeave(() => enter(next))
@@ -439,7 +596,15 @@ export function GuideProvider({ children }: { children: ReactNode }) {
 
   const notePageSeen = useCallback(() => {
     const v = viewRef.current
-    if (v?.ownedHere && onPageRef.current) setSeenPage(actionKey(v.guide))
+    if (!v?.ownedHere || !onPageRef.current) return
+    const key = actionKey(v.guide)
+    // The layer can find the target before this provider re-renders for a
+    // leave already under way: an in-place entry is read live once more.
+    if (inPlaceRef.current === key && !(v.action && entersWhereItIs(v.action, liveAddress()))) return
+    setSeenPage(key)
+    if (v.needsEnter) return
+    setEntered(prev => (prev.has(key) ? prev : new Set(prev).add(key)))
+    setInPlace(prev => (prev === key ? null : prev))
   }, [])
 
   // Progress reports still in flight, and saves waiting for them to land.
@@ -467,6 +632,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
     const first = target ?? viewRef.current?.guide
     if (!first || busy || cancellingRef.current) return
     cancellingRef.current = true
+    setInPlace(null)
     // Stopped here and now, not when the gateway answers: a probe holding a
     // container open restores it and opens nothing more.
     abortProbes()
@@ -525,9 +691,7 @@ export function GuideProvider({ children }: { children: ReactNode }) {
       if (v.guide.status !== 'target_missing') return false
       if (resumeStepIndex !== undefined && resumeStepIndex >= v.guide.step_index) resumeStepIndex = undefined
     } else if (v.guide.status !== 'active' || v.needsEnter) return false
-    // Keyed by revision too: a step that went missing, came back and went
-    // missing again reports each change once, never one write twice.
-    const key = `${stepKey(v.guide)}:${v.guide.revision}:${outcome}`
+    const key = reportKey(v.guide, outcome)
     if (reportedRef.current.has(key)) return false
     reportedRef.current.add(key)
     // The step is over (Next, Done, or its control pressed): a probe still
@@ -547,12 +711,36 @@ export function GuideProvider({ children }: { children: ReactNode }) {
       if (outcome === 'target_found' && next?.status === 'active') setEntered(prev => new Set(prev).add(actionKey(g)))
     }, (err) => {
       reportedRef.current.delete(key)
+      if (outcome === 'observed') setInPlace(prev => (prev === nextActionKey(g) ? null : prev))
       const failedKey = stepKey(g)
       setReportFailures(prev => (prev && prev.key === failedKey ? { key: failedKey, count: prev.count + 1 } : { key: failedKey, count: 1 }))
       refused(err)
     })
     return true
   }, [store, refused])
+
+  const pressNext = useCallback((afterHandlers: boolean, pressedAt?: { pathname: string; search: string } | null) => {
+    const v = viewRef.current
+    if (!report('observed') || !v?.action || !isGuideTour(v) || v.guide.step_index !== v.action.steps.length - 1) return
+    const g = v.guide
+    const next = v.resolved.ok ? v.resolved.actions[g.action_index + 1] : undefined
+    if (!next) return
+    // Where the press began, else before the place's own click handlers: a
+    // press that moved the page keeps Continue.
+    const at = pressedAt ?? liveAddress()
+    const mark = () => {
+      const cur = viewRef.current?.guide
+      if (cancellingRef.current || cur?.guide_id !== g.guide_id || cur.revision !== g.revision) return
+      // Refused meanwhile, or forgotten by a replay.
+      if (!reportedRef.current.has(reportKey(g, 'observed'))) return
+      const here = liveAddress()
+      if (here.pathname === at.pathname && here.search === at.search && entersWhereItIs(next, at)) setInPlace(nextActionKey(g))
+    }
+    // A microtask would run before React's root handler: the place's own
+    // handlers run in the same dispatch, after this element listener.
+    if (afterHandlers) window.setTimeout(mark, 0)
+    else mark()
+  }, [report])
 
   // A save waits for the condition it needs, not merely for the network to go
   // quiet: this tab owns the guide, and its current step IS *actionId*'s commit
@@ -671,7 +859,9 @@ export function GuideProvider({ children }: { children: ReactNode }) {
   // from here. Asked once per guide revision and placement; the gateway allows
   // it only at a step boundary both placements share, and a refusal changes
   // nothing (the step then shows its target missing, as before).
-  const viewport = useSyncExternalStore(subscribeGuideViewport, currentGuideViewport, currentGuideViewport)
+  const subscribeViewport = engine?.subscribeGuideViewport ?? NO_VIEWPORT_CHANGE
+  const readViewport = engine?.currentGuideViewport ?? DESKTOP_VIEWPORT
+  const viewport = useSyncExternalStore(subscribeViewport, readViewport, readViewport)
   const replanRef = useRef<Set<string>>(new Set())
   const replanTo = view?.ownedHere && !view.needsEnter && (view.guide.status === 'active' || view.guide.status === 'target_missing')
     ? replanPlacementFor(view.guide.actions[view.guide.action_index], viewport)
@@ -766,10 +956,10 @@ export function GuideProvider({ children }: { children: ReactNode }) {
     : null
 
   const value = useMemo<GuideContextValue>(() => ({
-    view, busy, cancelling, error, start, takeOver, continueAction, returnToStep, trackNonce, notePageSeen, cancel, replay, report,
+    view, busy, cancelling, error, start, takeOver, continueAction, returnToStep, trackNonce, notePageSeen, cancel, replay, report, pressNext,
     requestHeadersFor, awaitSync, noteSaveRefused, noteSavedWithoutGuide, submitted, stalled, finished: finishedShown, finishedAt, dismissFinished,
-    pendingError, guides, guidesLoaded, records, dismissRecord,
-  }), [view, busy, cancelling, error, start, takeOver, continueAction, returnToStep, trackNonce, notePageSeen, cancel, replay, report, requestHeadersFor, awaitSync, noteSaveRefused, noteSavedWithoutGuide, submitted, stalled, finishedShown, finishedAt, dismissFinished, pendingError, guides, guidesLoaded, records, dismissRecord])
+    pendingError, guides, guidesLoaded, records, dismissRecord, openLink,
+  }), [view, busy, cancelling, error, start, takeOver, continueAction, returnToStep, trackNonce, notePageSeen, cancel, replay, report, pressNext, requestHeadersFor, awaitSync, noteSaveRefused, noteSavedWithoutGuide, submitted, stalled, finishedShown, finishedAt, dismissFinished, pendingError, guides, guidesLoaded, records, dismissRecord, openLink])
 
   return <GuideContext.Provider value={value}>{children}</GuideContext.Provider>
 }

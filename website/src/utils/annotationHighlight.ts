@@ -16,6 +16,9 @@
  * Feature-detected at runtime: where the API is absent the calls are no-ops
  * (no highlight, nothing else changes).
  */
+
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 type NativeHighlight = object
 const HighlightCtor: (new (...ranges: Range[]) => NativeHighlight) | undefined =
   typeof window !== 'undefined'
@@ -79,3 +82,9 @@ export function paintAnnotationHighlight(owner: object, range: Range): void {
 export function clearAnnotationHighlight(owner: object): void {
   setAnnotationHighlightRanges(owner, [])
 }
+
+/** Test seam: no owner has paint, as at load. */
+export function __resetAnnotationHighlightForTests(): void {
+  for (const owner of [...rangesByOwner.keys()]) clearAnnotationHighlight(owner)
+}
+registerModuleStateReset(__resetAnnotationHighlightForTests)

@@ -109,6 +109,7 @@ import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Callable, Dict, Optional, Tuple
 
+from kiro_crew.asset_downloader import network_failure_cause
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry  # noqa: F401 - re-export
 from kiro_crew.bounded_read import bounded_read  # noqa: F401 - re-export
 from kiro_crew.config.paths import config_dir  # noqa: F401 - re-export
@@ -366,8 +367,9 @@ def refresh_now(*, force: bool = False) -> RefreshOutcome:
             incident="rejected",
         )
     except Exception as exc:
+        why = network_failure_cause(exc) or exc
         return _refresh_failure(
-            REFRESH_UNREACHABLE, dist, f"could not fetch {dist.source}: {exc}", incident="refresh"
+            REFRESH_UNREACHABLE, dist, f"could not fetch {dist.source}: {why}", incident="refresh"
         )
 
     # A 304 is answered against the CACHE's validators, and the cache is written by
@@ -1152,6 +1154,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_cache_only,
         _load_from_cached_winner,
         _LoadOutcome,
+        _lts_boot_fetches_first,
         _redact_source,
         _request_header_secrets,
         _unavailable,
@@ -1179,6 +1182,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         reset_process_state,
     )
     from kiro_crew.platform.policy_distribution_source import (  # noqa: F401
+        _ENCODED_DRIVE_PREFIX,
         _FETCHER_LOCK,
         _FETCHERS,
         _LOOPBACK_HOSTNAME,
@@ -1205,6 +1209,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NoRedirects,
         _open,
         _opener_handlers,
+        _windows_drive_prefix,
+        _windows_url_path,
         host_pinned_source,
         register_policy_fetcher,
         registered_policy_schemes,

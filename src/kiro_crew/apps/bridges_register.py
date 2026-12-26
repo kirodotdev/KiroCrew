@@ -1,8 +1,8 @@
 """Registering and deregistering an app's resources as a whole.
 
 ``register_app`` / ``deregister_app`` and their :class:`RegistrationResult`, refreshing
-just an app's agents, pruning resources a manifest upgrade dropped, the startup
-reconcile of every enabled app, and dropping the session resume pointers an app's
+just an app's agents, pruning resources a manifest upgrade dropped, the per-app
+boot reconcile the gateway runs for each admitted enabled app, and dropping the session resume pointers an app's
 conversations held (``discard_app_session_pointers``).
 
 Part of the ``kiro_crew.apps.bridges`` family: callers and tests reach every name here
@@ -18,7 +18,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from kiro_crew.apps.bridges_agents import _deregister_agents, _register_agents
+from kiro_crew.apps.bridges_agents import (
+    _deregister_agents,
+    _owned_agents_dir,
+    _register_agents,
+)
 from kiro_crew.apps.bridges_crons import _deregister_crons, _register_crons
 from kiro_crew.apps.bridges_mcp import (
     _deregister_mcp_servers,
@@ -28,6 +32,7 @@ from kiro_crew.apps.bridges_mcp import (
 from kiro_crew.apps.bridges_mcp_config import (
     _mcp_lock,
     _read_mcp_json_unlocked,
+    _sync_app_tool_refs,
     _write_mcp_json_unlocked,
 )
 from kiro_crew.apps.bridges_skills import _deregister_skills, _register_skills
@@ -39,7 +44,7 @@ from kiro_crew.apps.bridges_sources import (
     _registration_source,
     _safe_link_name,
 )
-from kiro_crew.apps.manager import app_enabled_state, get_app, get_app_manifest, list_apps
+from kiro_crew.apps.manager import app_enabled_state, get_app, get_app_manifest
 from kiro_crew.apps.manifest import (
     AppManifest,
     Containment,
@@ -50,6 +55,7 @@ from kiro_crew.config.loader import config_dir
 from kiro_crew.gateway_lock import GatewayLock, GatewayLockError, LockFileError
 from kiro_crew.history import ConversationLog
 from kiro_crew.session_map import SUPPRESS_REPLAY_FLAG, SessionMap
+from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger("kiro_crew.apps.bridges")
 
@@ -68,6 +74,10 @@ class RegistrationResult:
     crons: list[str] = field(default_factory=list)
     mcp_servers: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    #: One line per declared agent or skill that registration left out and handed back,
+    #: naming the entry and the reason. Not part of ``to_dict``: a route answers these
+    #: as ``warnings``.
+    left_out: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -106,7 +116,7 @@ def _prune_stale_app_resources(app_name: str, manifest: AppManifest, app_root: P
                 # Outside the root or refused by the path screen: registration
                 # never links it, so it carries no current name either.
                 continue
-            data = json.loads(agent_path.read_text(encoding="utf-8"))
+            data = loads_user_json(agent_path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
             # A declared agent we CANNOT read is not the same as a removed one. If
             # we skipped it, its name would be absent from `current_links` and the
@@ -140,23 +150,47 @@ def _prune_stale_app_resources(app_name: str, manifest: AppManifest, app_root: P
         current_agent_names.add(str(agent_name))
     agents_dir = _kiro_agents_dir()
     if current_links is not None and agents_dir.is_dir():
-        prefix = _safe_link_name(app_name + "/")
-        for entry in agents_dir.iterdir():
-            if (
-                entry.name.startswith(prefix)
-                and entry.name.endswith(".json")
-                and entry.name not in current_links
-            ):
-                try:
-                    entry.unlink()
-                    logger.info("Pruned stale app agent %s (absent from manifest)", entry.name)
-                except OSError:
-                    pass
         # A dropped agent's launch copy (apps.agent_launch) carries its grants, and
         # kiro-cli would keep loading it as a mode, so it goes with the spec.
-        from kiro_crew.apps.agent_launch import remove_app_agent_launches
+        from kiro_crew.apps.agent_launch import (
+            app_agent_launch_copy_predicate,
+            remove_app_agent_launches,
+        )
 
-        remove_app_agent_launches(app_name, keep_agents=current_agent_names)
+        prefix = _safe_link_name(app_name + "/")
+        is_launch_copy = app_agent_launch_copy_predicate(app_name, keep_agents=current_agent_names)
+
+        def has_candidates() -> bool:
+            return any(
+                (
+                    entry.name.startswith(prefix)
+                    and entry.name.endswith(".json")
+                    and entry.name not in current_links
+                )
+                or is_launch_copy(entry)
+                for entry in agents_dir.iterdir()
+            )
+
+        try:
+            with _owned_agents_dir(agents_dir, has_candidates) as owned:
+                if owned:
+                    for entry in agents_dir.iterdir():
+                        if (
+                            entry.name.startswith(prefix)
+                            and entry.name.endswith(".json")
+                            and entry.name not in current_links
+                        ):
+                            try:
+                                entry.unlink()
+                                logger.info(
+                                    "Pruned stale app agent %s (absent from manifest)",
+                                    entry.name,
+                                )
+                            except OSError:
+                                pass
+                    remove_app_agent_launches(app_name, keep_agents=current_agent_names)
+        except OSError as exc:
+            logger.warning("Could not prune stale agents for %s: %s", app_name, exc)
 
     # MCP servers: keep only servers the current manifest still declares.
     current_servers = {f"{app_name}:{srv}" for srv in (manifest.mcpServers or {})}
@@ -170,8 +204,9 @@ def _prune_stale_app_resources(app_name: str, manifest: AppManifest, app_root: P
             for k in stale:
                 del servers[k]
             if stale:
-                _write_mcp_json_unlocked(data)
-                logger.info("Pruned %d stale app MCP server(s) for %s", len(stale), app_name)
+                _sync_app_tool_refs(data, app_name)
+                if _write_mcp_json_unlocked(data, removal=True):
+                    logger.info("Pruned %d stale app MCP server(s) for %s", len(stale), app_name)
 
 
 def register_app(
@@ -242,12 +277,23 @@ def register_app(
     except Exception as exc:
         result.errors.append(f"MCP server registration failed: {exc}")
 
+    retry_agents: list[str] = []
     try:
         result.agents = _register_agents(
-            app_name, manifest, app_root, prior_configs=prior_agent_configs
+            app_name,
+            manifest,
+            app_root,
+            io_failures=retry_agents,
+            prior_configs=prior_agent_configs,
+            left_out=result.left_out,
         )
     except Exception as exc:
         result.errors.append(f"agent registration failed: {exc}")
+    if retry_agents:
+        result.errors.append(
+            "agent(s) could not be read, written or checked yet, retry registration: "
+            + ", ".join(retry_agents)
+        )
 
     declared = len(manifest.agents or [])
     if declared and not result.agents:
@@ -258,7 +304,9 @@ def register_app(
 
     unchecked_skills: list[str] = []
     try:
-        result.skills = _register_skills(app_name, manifest, app_root, unchecked_skills)
+        result.skills = _register_skills(
+            app_name, manifest, app_root, unchecked_skills, result.left_out
+        )
     except Exception as exc:
         result.errors.append(f"skill registration failed: {exc}")
     if unchecked_skills:
@@ -333,82 +381,52 @@ def refresh_app_agents_if_enabled(app_name: str) -> None:
         _deregister_agents(app_name)
 
 
-def reconcile_enabled_app_resources() -> dict[str, int]:
-    """Re-register resources for every ENABLED gateway-managed app.
+def reconcile_enabled_app_resources(app_name: str) -> RegistrationResult:
+    """Re-register *app_name*'s resources at gateway boot. Blocking.
 
-    Called once at gateway startup.  Registering ONLY in the enable path would
-    leave an app that gains agents/skills in a later version unregistered for a
-    user who has already enabled it — silently, because a missing resource only
-    logs a warning.  Reconciling at boot makes the on-disk state a function of
-    the current manifests rather than of install history.
+    The boot reconcile in ``backend_runtime.startup.start_enabled_app_backends``
+    calls this once per ENABLED app, after that app has passed its governance,
+    admission and execution vet; this function lists no apps, and its only check
+    is the execution one inside :func:`register_app`. Registering ONLY in the
+    enable path would leave an app that gains agents/skills in a later version
+    unregistered for a user who has already enabled it — silently, because a
+    missing resource only logs a warning. Reconciling at boot makes the on-disk
+    state a function of the current manifests rather than of install history.
 
     Idempotent: agent configs are rewritten from their template, skills/crons/MCP
     registration already overwrite in place.  Apps with ``resources="app"`` are
-    skipped by :func:`register_app` itself.
+    skipped by :func:`register_app` itself. Errors are returned in the result for
+    the caller to log.
     """
-    counts = {"apps": 0, "agents": 0, "skills": 0, "errors": 0}
+    # Prune stale resources a manifest UPGRADE removed, BEFORE re-registering.
+    # This runs ONLY here, on the off-loop boot reconcile: register_app does
+    # not prune (it is also called on the event loop, where the directory
+    # walk + lock would stall chat/heartbeat), and this is the one path that
+    # re-registers without a preceding deregister_app(), so a dropped agent or
+    # MCP server would otherwise stay registered and callable.
     try:
-        apps = list_apps()
-    except Exception as exc:  # noqa: BLE001 — never block startup
-        logger.warning("Resource reconcile skipped: cannot list apps: %s", exc)
-        return counts
-
-    for info in apps:
-        if not info.get("enabled"):
-            continue
-        name = info.get("name") or ""
-        if not name:
-            continue
-        # Prune stale resources a manifest UPGRADE removed, BEFORE re-registering.
-        # This runs ONLY here, on the off-loop boot reconcile: register_app no
-        # longer prunes (it is also called on the event loop, where the directory
-        # walk + lock would stall chat/heartbeat), and this is the one path that
-        # re-registers without a preceding deregister_app(), so a dropped agent or
-        # MCP server would otherwise stay registered and callable.
-        try:
-            _man, _root = _registration_source(name)
-            if _man is not None:
-                _prune_stale_app_resources(name, _man, _root)
-        except Exception as exc:  # noqa: BLE001 — a prune failure must not block reconcile
-            logger.warning("Could not prune stale resources for %s: %s", name, exc)
-        try:
-            result = register_app(name)
-        except Exception as exc:  # noqa: BLE001 — one bad app must not stop the rest
-            logger.warning("Resource reconcile failed for %s: %s", name, exc)
-            counts["errors"] += 1
-            continue
-        counts["apps"] += 1
-        counts["agents"] += len(result.agents)
-        counts["skills"] += len(result.skills)
-        counts["errors"] += len(result.errors)
-        # Finish the shared-file migration for apps that are ALREADY enabled.
-        # Registration now targets the agent config, but an older build wrote
-        # this app's servers into the shared ``~/.kiro/settings/mcp.json``, and
-        # re-registering does not remove what is already there. Scrubbing only
-        # on deregister meant the leak this change exists to fix (one app's
-        # private tools visible to Kiro IDE and every other kiro-cli agent, plus
-        # dead-port entries that break unrelated sessions) survived until the
-        # user happened to disable the app. Best-effort and idempotent.
-        scrubbed = _scrub_legacy_shared_mcp(name)
-        if scrubbed:
-            logger.info(
-                "Removed %d stale %s entr%s from the shared kiro MCP config",
-                scrubbed,
-                name,
-                "y" if scrubbed == 1 else "ies",
-            )
-        for err in result.errors:
-            logger.warning("Resource reconcile issue for %s: %s", name, err)
-
-    if counts["apps"]:
+        _man, _root = _registration_source(app_name)
+        if _man is not None:
+            _prune_stale_app_resources(app_name, _man, _root)
+    except Exception as exc:  # noqa: BLE001 — a prune failure must not block reconcile
+        logger.warning("Could not prune stale resources for %s: %s", app_name, exc)
+    result = register_app(app_name)
+    # Finish the shared-file migration for apps that are ALREADY enabled.
+    # Registration targets the agent config, but an install may still have
+    # this app's servers in the shared ``~/.kiro/settings/mcp.json``, and
+    # re-registering does not remove them. Scrubbing only on deregister would
+    # leave one app's private tools visible to Kiro IDE and every other
+    # kiro-cli agent, plus dead-port entries that break unrelated sessions,
+    # until the user disables the app. Best-effort and idempotent.
+    scrubbed = _scrub_legacy_shared_mcp(app_name)
+    if scrubbed:
         logger.info(
-            "Reconciled resources for %d enabled app(s): %d agent(s), %d skill(s), %d error(s)",
-            counts["apps"],
-            counts["agents"],
-            counts["skills"],
-            counts["errors"],
+            "Removed %d stale %s entr%s from the shared kiro MCP config",
+            scrubbed,
+            app_name,
+            "y" if scrubbed == 1 else "ies",
         )
-    return counts
+    return result
 
 
 def app_conversation_keys(app_name: str, *, mapped_keys: Iterable[str] | None = None) -> list[str]:

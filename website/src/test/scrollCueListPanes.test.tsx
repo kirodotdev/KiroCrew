@@ -53,7 +53,7 @@ const MASK_CLASS = MORE_BELOW_MASK.split(' ')[0]
 
 class InertObserver { observe() {} unobserve() {} disconnect() {} }
 
-/** Pixels hidden below the fold of every listbox. */
+/** Pixels hidden below the fold of every list scroller (a listbox, or a group of button rows). */
 let hiddenBelow = 0
 
 const proto = HTMLElement.prototype
@@ -68,7 +68,7 @@ beforeEach(() => {
   Object.defineProperty(proto, 'clientHeight', { configurable: true, get() { return 200 } })
   Object.defineProperty(proto, 'scrollHeight', {
     configurable: true,
-    get(this: HTMLElement) { return 200 + (this.getAttribute('role') === 'listbox' ? hiddenBelow : 0) },
+    get(this: HTMLElement) { return 200 + (this.hasAttribute('aria-label') && ['listbox', 'group'].includes(this.getAttribute('role') ?? '') ? hiddenBelow : 0) },
   })
   Object.values(mockApi).forEach(m => m.mockReset())
   mockApi.prompts.mockResolvedValue([
@@ -100,16 +100,16 @@ function renderTab(tab: ReactElement) {
 }
 
 const CASES = [
-  { tab: 'PromptsTab', el: <PromptsTab />, list: 'Prompts' },
-  { tab: 'SteeringTab', el: <SteeringTab />, list: 'Steering files' },
-  { tab: 'SkillsTab', el: <SkillsTab />, list: 'Skills' },
+  { tab: 'PromptsTab', el: <PromptsTab />, list: 'Prompts', role: 'listbox' as const },
+  { tab: 'SteeringTab', el: <SteeringTab />, list: 'Steering files', role: 'group' as const },
+  { tab: 'SkillsTab', el: <SkillsTab />, list: 'Skills', role: 'group' as const },
 ]
 
-describe.each(CASES)('$tab list pane scroll cue', ({ el, list }) => {
+describe.each(CASES)('$tab list pane scroll cue', ({ el, list, role }) => {
   it('fades the bottom while rows sit below the fold', async () => {
     hiddenBelow = 120
     renderTab(el)
-    const box = await screen.findByRole('listbox', { name: list })
+    const box = await screen.findByRole(role, { name: list })
     await waitFor(() => expect(box.className).toContain(MASK_CLASS))
     // The bordered pane itself is never masked.
     const pane = box.parentElement as HTMLElement
@@ -119,7 +119,7 @@ describe.each(CASES)('$tab list pane scroll cue', ({ el, list }) => {
 
   it('shows no fade when the list fits', async () => {
     renderTab(el)
-    const box = await screen.findByRole('listbox', { name: list })
+    const box = await screen.findByRole(role, { name: list })
     await waitFor(() => expect(box.querySelector('[aria-current], [role="option"]')).not.toBeNull())
     expect(box.className).not.toContain(MASK_CLASS)
   })

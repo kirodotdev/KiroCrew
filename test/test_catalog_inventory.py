@@ -12,6 +12,7 @@ import pathlib
 from typing import Any
 
 import pytest
+from apps_registry_helpers import CommunicatedProc
 
 from kiro_crew.apps import official_catalog as oc
 from kiro_crew.apps import registry as reg
@@ -79,6 +80,21 @@ class TestInventory:
         assert install_row["manifest"] == expected
         assert display_row["manifest"] == expected
 
+    def test_declared_api_paths_are_disclosed_for_the_trust_prompt(self, monkeypatch):
+        entry = catalog_git(permissions={"api": ["/api/chat", "", "  ", 7, "/apps/demo-app/api/*"]})
+        (install_row,) = oc.inventory([entry])
+        monkeypatch.setattr(oc, "load_official_catalog", lambda: [entry])
+        (display_row,) = oc.list_catalog_rows()
+
+        expected = {"permissions": {"api": ["/api/chat", "/apps/demo-app/api/*"]}}
+        assert install_row["manifest"] == expected
+        assert display_row["manifest"] == expected
+
+    @pytest.mark.parametrize("raw", ["/api/chat", {"0": "/api/chat"}, [], ["", 3]])
+    def test_an_api_grant_that_is_not_a_list_of_paths_discloses_nothing(self, raw):
+        (row,) = oc.inventory([catalog_git(permissions={"api": raw})])
+        assert "manifest" not in row
+
     @pytest.mark.parametrize("raw", ["true", "yes", 1, False, {}, [], None])
     def test_session_approval_disclosure_requires_json_true(self, monkeypatch, raw):
         entry = catalog_git(permissions={"sessionApproval": raw})
@@ -122,6 +138,25 @@ class TestInventory:
         (row,) = oc.inventory([catalog_git(stargazersCount=bad)])
         assert "stargazersCount" not in row
 
+    def test_a_git_entrys_updated_at_is_carried(self):
+        """The publisher bakes ``updatedAt`` into git entries; the store's
+        "Recently updated" sort reads it. Dropping it here disables the sort."""
+        (row,) = oc.inventory([catalog_git(updatedAt="2026-10-27T21:33:03Z")])
+        assert row["updatedAt"] == "2026-10-27T21:33:03Z"
+
+    @pytest.mark.parametrize(
+        "bad",
+        [None, "", "yesterday", "2026-10-27", "2026-10-27T21:33:03+00:00", "2026-13-45T00:00:00Z",
+         "2026-10-27T21:33:03Z\n", 20261027, True, ["2026-10-27T21:33:03Z"]],
+    )
+    def test_a_malformed_updated_at_is_dropped_not_coerced(self, bad):
+        (row,) = oc.inventory([catalog_git(updatedAt=bad)])
+        assert "updatedAt" not in row
+
+    def test_an_entry_without_updated_at_publishes_no_field(self):
+        (row,) = oc.inventory([catalog_git()])
+        assert "updatedAt" not in row
+
     def test_a_builtin_entry_never_carries_a_star_count(self):
         """Stars are a git-repo fact; a builtin has no repository of its own,
         so even a document that claims one publishes no field."""
@@ -138,6 +173,25 @@ class TestInventory:
         monkeypatch.setattr(oc, "load_official_catalog", lambda: [catalog_git(stargazersCount=77)])
         (row,) = oc.list_catalog_rows()
         assert "stargazersCount" not in row
+
+    def test_list_catalog_rows_carries_a_valid_updated_at_for_git_entries_only(self, monkeypatch):
+        """The online storefront reads this projection; the date only orders a
+        sort, so unlike the star count it is safe to serve from the cache."""
+        builtin = catalog_git("builtin-app", updatedAt="2026-10-27T21:33:03Z")
+        builtin["source"] = {"type": "builtin"}
+        monkeypatch.setattr(
+            oc,
+            "load_official_catalog",
+            lambda: [
+                catalog_git(updatedAt="2026-10-27T21:33:03Z"),
+                catalog_git("bad-date", updatedAt="soon"),
+                builtin,
+            ],
+        )
+        rows = {r["name"]: r for r in oc.list_catalog_rows()}
+        assert rows["demo-app"]["updatedAt"] == "2026-10-27T21:33:03Z"
+        assert "updatedAt" not in rows["bad-date"]
+        assert "updatedAt" not in rows["builtin-app"]
 
     def test_annotate_never_overlays_the_star_count(self):
         """``annotate`` matches by NAME, and a same-name seed row can pin a
@@ -1518,7 +1572,7 @@ class TestRestorationIsScopedToSameRepositoryMoves:
         monkeypatch.setattr(reg, "_clone_origin_url", _async_return("https://other.example/x"))
 
         async def fake_clone(*a, **k):
-            class _P:
+            class _P(CommunicatedProc):
                 returncode = 0
 
                 async def communicate(self):

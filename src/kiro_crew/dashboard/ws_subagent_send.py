@@ -1,13 +1,18 @@
 """How the ``subscribe_subagents`` reconnect replay reaches one socket.
 
 ``ws.py`` builds the replay frames; this module filters them through the owner
-and per-slot scope gates, packages them, and sends the end-of-replay marker.
+and per-slot scope gates, packages them, and sends the end-of-replay marker and
+the per-slot note of what the durable fold's cap cut.
 ``ws.py`` re-exports every name here, so callers keep importing from it.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
+
+from kiro_crew.dashboard import redaction_audience
+from kiro_crew.dashboard.app_credential_cutoff import closed_for_lapsed_credential
 
 # Reconnect replay: more subagent frames than this collapse into ONE
 # subagent_snapshot_batch frame (scale plumbing — a per-agent burst at
@@ -61,12 +66,35 @@ async def _send_subagent_replay(ws: Any, state: Any, frames: list[dict]) -> None
             # broadcast. Routing it through the gate would reject it as an unknown
             # event and cost the app its whole replay, so keep this send and the
             # per-item filter together.
-            await ws.send_json({"type": "subagent_snapshot_batch", "data": {"items": frames}})
+            await _send_frame(
+                ws, state, {"type": "subagent_snapshot_batch", "data": {"items": frames}}
+            )
         else:
             for _frame in frames:
-                await ws.send_json(_frame)
+                # Judged per frame, as each send yields; the close ends the replay.
+                if await closed_for_lapsed_credential(ws):
+                    break
+                await _send_frame(ws, state, _frame)
     except Exception:
+        # A failed send ends this replay early; the caller still sends the end marker next.
         pass
+
+
+async def _send_frame(ws: Any, state: Any, frame: dict) -> None:
+    """Send one replay *frame*, through ``redaction_audience.for_socket`` to a socket
+    that is not the owner's.
+
+    A direct send, so not the hub's chokepoint, which sends a live frame the same way
+    whatever the setting reads: with it off such a socket gets the frame redacted in
+    full.
+    """
+    owners = getattr(state, "_owner_ws_clients", None) or ()
+    if redaction_audience.socket_reads_as_owner(ws, owners):
+        await ws.send_json(frame)
+        return
+    shown = redaction_audience.for_socket(ws, json.dumps(frame), owner=False)
+    if shown is not None:
+        await ws.send_str(shown)
 
 
 async def send_subagent_replay_done(ws: Any, ws_app: str | None) -> None:
@@ -85,4 +113,32 @@ async def send_subagent_replay_done(ws: Any, ws_app: str | None) -> None:
     try:
         await ws.send_json({"type": "subagent_replay_done", "data": {}})
     except Exception:
+        # A failed send of the end marker is dropped; nothing after it depends on it.
+        pass
+
+
+async def send_subagent_replay_truncated(
+    ws: Any, state: Any, cut: dict[str, dict], owners: dict[str, str]
+) -> None:
+    """Tell a dashboard socket, per slot, how many finished runs the fold's cap cut.
+
+    *cut* is what ``read_fold_subagent_records`` tallied and *owners* the slot owners
+    the cap was sized under. A slot that closed, or that another app owns now, is
+    left out: the count describes runs of an owner the slot does not have now.
+    """
+    slots = {}
+    for slot_key, entry in cut.items():
+        slot = state.get_slot(slot_key)
+        if slot is None or str(getattr(slot, "_app", "") or "") != owners.get(slot_key):
+            continue
+        if entry["n"] > 0 or entry["at_least"]:
+            slots[slot_key] = {"n": entry["n"], "at_least": entry["at_least"]}
+    if not slots:
+        return
+    try:
+        await _send_frame(
+            ws, state, {"type": "subagent_replay_truncated", "data": {"slots": slots}}
+        )
+    except Exception:
+        # A failed send loses only the note; the cards already went out.
         pass

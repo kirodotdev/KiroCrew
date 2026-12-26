@@ -11,11 +11,11 @@ name: Fast Gate
 #      (CI's median wall clock) when the gates it actually needs are green
 #      after one or two.
 #
-# Three jobs, not one per gate. The fourteen stdlib-only gates share one
+# Three jobs, not one per gate. The seventeen stdlib-only gates share one
 # `source-gates` job and run as consecutive steps: each costs seconds of real
 # work, and as separate jobs ~70% of their job-seconds went to runner
 # acquisition and checkout while every one of them held a runner slot of its
-# own. Fourteen slots per push on a repository that pushes ~1,400 times a day
+# own. Seventeen slots per push on a repository that pushes ~1,400 times a day
 # is most of this workflow's concurrency footprint, and the two pytest-backed
 # ratchet jobs below (uv install plus pytest) are the long pole of the run, so
 # running the stdlib gates in sequence adds no wall clock to the verdict the
@@ -23,11 +23,11 @@ name: Fast Gate
 # red gate does not hide the gates after it: the job fails, and every failing
 # gate is named in the same run.
 #
-# The pull_request filter matches ci.yml's, including `branches: [main]`: the
-# fork reviewers key on this workflow, so a wider filter here would newly review
-# fork PRs opened against a non-main base -- which today get no review at all,
-# because they wait on a CI run that ci.yml's own branch filter never starts.
-# Widening that is a separate decision from moving the gates.
+# The pull_request filter matches ci.yml's, `branches: [main, "release/**"]`:
+# a backport PR into a release branch needs the same gates and the same
+# barrier. The fork reviewers key on this workflow, so a fork PR into a release
+# branch now starts them too; pr-readiness.yml still holds such a PR for a
+# maintainer, because those lanes were only ever vetted on PRs to main.
 #
 # The gates run on every push to main as well, and do the work on every push
 # that is not queue-landed (MERGE_QUEUE_ENABLED 'true' and github.actor
@@ -42,9 +42,9 @@ name: Fast Gate
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
   # ci.yml's `await-fast-gate` waits on this workflow's run for the merge
   # group's commit, so the gates must run there.
   merge_group:
@@ -84,7 +84,7 @@ jobs:
     # a gate. The AWS webhook independently enforces actor admission; this
     # expression controls availability, not the security boundary.
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
-    # Fourteen gates of a few seconds each, plus one checkout and one Python
+    # Seventeen gates of a few seconds each, plus one checkout and one Python
     # setup. A green run is well under five minutes; the cap is a hang
     # backstop, not a budget.
     timeout-minutes: 15
@@ -175,6 +175,36 @@ jobs:
           python3 scripts/check_focus_cue.py --test
           python3 scripts/check_focus_cue.py
 
+      - name: Check that no emoji is added as a dashboard icon
+        if: ${{ !cancelled() }}
+        # Diff-scoped for the same reason as the focus-cue gate: the tree keeps
+        # code that matches gateway text such as a leading tool glyph, so a
+        # whole-tree gate would charge it to whoever pushed next. The whole-tree
+        # count is still printed as a non-failing report.
+        env:
+          EMOJI_ICON_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          EMOJI_ICON_BASE_REF="$(bash "$GITHUB_WORKSPACE/.github/scripts/resolve-i18n-base.sh" \
+            "$EMOJI_ICON_BASE_REF" 'the emoji-icon gate')" || exit 1
+          export EMOJI_ICON_BASE_REF
+          python3 scripts/check_emoji_icons.py --test
+          python3 scripts/check_emoji_icons.py
+
+      - name: Check that no dashboard text is added below 10px
+        if: ${{ !cancelled() }}
+        # Diff-scoped for the same reason as the focus-cue gate: main still
+        # carries a 9px badge, so a whole-tree gate would charge it to whoever
+        # pushed next. The whole-tree count is still printed as a non-failing
+        # report.
+        env:
+          MIN_TEXT_SIZE_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          MIN_TEXT_SIZE_BASE_REF="$(bash "$GITHUB_WORKSPACE/.github/scripts/resolve-i18n-base.sh" \
+            "$MIN_TEXT_SIZE_BASE_REF" 'the min-text-size gate')" || exit 1
+          export MIN_TEXT_SIZE_BASE_REF
+          python3 scripts/check_min_text_size.py --test
+          python3 scripts/check_min_text_size.py
+
       - name: Check the feature map covers the features this change adds
         if: ${{ !cancelled() }}
         # Structural, not line-scoped, and that is the whole design. A feature
@@ -245,6 +275,21 @@ jobs:
           # green and letting a rewrite through.
           python3 scripts/check_decisions_history.py --test
           python3 scripts/check_decisions_history.py
+
+      - name: Check no App Kit seam level file is removed or renamed
+        if: ${{ !cancelled() }}
+        # The level is the highest <N>.txt in src/kiro_crew/apps/sdk_levels/ and its
+        # copy website/src/app-sdk/levels/, so a file the base has must stay, under its
+        # name, in both, or the level goes down. Measured against
+        # the base only: a pull request may still rename a level file it added itself.
+        env:
+          APP_SDK_LEVEL_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          APP_SDK_LEVEL_BASE_REF="$(bash "$GITHUB_WORKSPACE/.github/scripts/resolve-i18n-base.sh" \
+            "$APP_SDK_LEVEL_BASE_REF" 'the App Kit seam level gate')" || exit 1
+          export APP_SDK_LEVEL_BASE_REF
+          python3 scripts/check_app_sdk_level_files.py --test
+          python3 scripts/check_app_sdk_level_files.py
 
       - name: Check for this repository's markers in shipped skill bodies
         if: ${{ !cancelled() }}

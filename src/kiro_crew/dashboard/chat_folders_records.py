@@ -13,6 +13,9 @@ import asyncio
 import logging
 import time
 import uuid
+from collections import Counter
+from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
@@ -23,11 +26,13 @@ from kiro_crew.dashboard.chat_folder_order import next_folder_order
 from kiro_crew.dashboard.chat_folders_icons import _is_single_emoji, _is_valid_folder_color
 from kiro_crew.dashboard.chat_folders_paths import (
     _folder_project_overlap_denied,
+    _resolve_project_dir,
     _validate_project_dir,
     _validate_steering_dirs,
 )
 from kiro_crew.dashboard.chat_tags import tags_write_lock, validate_folder_tag_ids
 from kiro_crew.dashboard.folder_ownership import _folder_owner_app, _is_descendant
+from kiro_crew.dashboard.handlers import agent_catalog
 from kiro_crew.dashboard.slot_ownership import slot_not_found
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.token_auth import (
@@ -36,10 +41,13 @@ from kiro_crew.dashboard.token_auth import (
     refuse_unattributable_caller,
     request_origin,
 )
+from kiro_crew.executors import discovery_executor
 from kiro_crew.instances.crew_ref import clean_crew_ref
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
+from kiro_crew.search_folder_scope import FolderScope
 from kiro_crew.sel import sel
+from kiro_crew.slack.features import folder_project_dir
 
 logger = logging.getLogger("kiro_crew.dashboard.chat_folders")
 
@@ -67,8 +75,18 @@ LAYOUT_ONLY_FIELDS = frozenset({"collapsed", "order"})
 #: whole folder list, so this bounds what each folder adds to every frame.
 MAX_FOLDER_DEFAULT_PROMPT_CHARS = 4000
 
+#: The longest Chat expiry time a folder takes, in hours: 3650 days, the most
+#: ``dashboard.idle_slot_sweep_days`` takes.
+MAX_FOLDER_CHAT_EXPIRY_HOURS = 3650 * 24
+
 #: The data-home file :func:`migrate_folder_member_labels` writes once it has run.
+#: Builds v0.12.1 and lts-v0.1.0 wrote it too, after rewriting each such label to
+#: the crewmate's key.
 FOLDER_MEMBER_LABELS_MARKER = "folder_member_labels_migrated"
+
+#: The data-home file :func:`migrate_folder_member_labels` writes once it has also
+#: checked, on a home that ran that rewrite, the folders it may have moved.
+FOLDER_MEMBER_KEYS_CHECKED_MARKER = "folder_member_keys_checked"
 
 
 def clean_folder_default_prompt(raw: object) -> str:
@@ -86,6 +104,31 @@ def clean_folder_default_prompt(raw: object) -> str:
             "default_prompt_invalid",
         )
     return raw if raw.strip() else ""
+
+
+def clean_folder_chat_expiry_hours(raw: object) -> int:
+    """A folder's ``chat_expiry_hours`` as stored; ``None`` or ``""`` is ``0``, not set.
+
+    ``0`` is refused rather than read as "never": a subfolder set to it would
+    still follow its parent's expiry.
+
+    Raises:
+        FolderCreateError: anything but a whole number of hours from 1 to
+            :data:`MAX_FOLDER_CHAT_EXPIRY_HOURS`.
+    """
+    if raw is None or raw == "":
+        return 0
+    if (
+        isinstance(raw, bool)
+        or not isinstance(raw, int)
+        or not 1 <= raw <= MAX_FOLDER_CHAT_EXPIRY_HOURS
+    ):
+        raise FolderCreateError(
+            "chat_expiry_hours must be a whole number of hours from 1 to"
+            f" {MAX_FOLDER_CHAT_EXPIRY_HOURS}",
+            "chat_expiry_hours_invalid",
+        )
+    return raw
 
 
 def _validate_folder_tags(state: DashboardState, raw: Any) -> tuple[list[str] | None, str | None]:
@@ -138,6 +181,24 @@ def _folder_history_counts(state: DashboardState) -> dict[str, int]:
     return counts
 
 
+def archived_folder_counts(state: DashboardState) -> tuple[dict[str, int], bool]:
+    """Archived sessions per folder id, and whether the session store was listed in full.
+
+    The folder deletes that keep a folder holding closed chats count them here:
+    the person's delete of a folder inside a Bot's home, the empty-folder
+    cleanup and an agent's ``if_empty`` delete. Both come from one listing, so a
+    zero is judged by the scan that made it: a scan that could not read the
+    store, or a transcript in it, leaves an unknown archive, not an empty one,
+    as for the cron store. Blocking (a scan of the store), so callers run it
+    off the loop.
+    """
+    log = state.conversation_log
+    if not log:
+        return {}, True
+    rows, complete = log.list_sessions_status()
+    return dict(Counter(row["folder_id"] for row in rows if row.get("folder_id"))), complete
+
+
 def _folders_with_history_counts(state: DashboardState) -> list[dict]:
     """Folders enriched with a computed, non-persisted `history_count` field."""
     counts = _folder_history_counts(state)
@@ -163,16 +224,42 @@ def chat_folder_subtree_ids(state: DashboardState, folder_id: str) -> frozenset[
 
 
 def live_slot_names_in_folders(state: DashboardState, folder_ids: frozenset[str]) -> set[str]:
-    """Names of the open chat slots filed in any of *folder_ids*.
+    """Names of the open chat slots filed in any of *folder_ids*, and their linked sessions.
+
+    A slot whose turns run on a linked session (a scheduled job's ``cron-<id>``
+    tab runs on ``cron:<id>``) saves under that key, so it is listed too.
 
     Reads the live slot table, so it runs on the event loop that mutates it.
     """
     slots = getattr(state, "_slots", None)
     if not folder_ids or not isinstance(slots, dict):
         return set()
-    return {
-        str(name) for name, slot in list(slots.items()) if _slot_home_folder_id(slot) in folder_ids
-    }
+    names: set[str] = set()
+    for name, slot in list(slots.items()):
+        if _slot_home_folder_id(slot) in folder_ids:
+            names.add(str(name))
+            if linked := getattr(slot, "linked_session_key", ""):
+                names.add(linked)
+    return names
+
+
+def folder_search_scope(
+    state: DashboardState, folder_id: str, names_of: Callable[[Any], Iterable[str]]
+) -> FolderScope:
+    """The scope of a session search asked for *folder_id*: it and every folder under it.
+
+    An open tab is judged by the folder it is filed in now, which reaches its
+    transcript only on the tab's next save; *names_of* gives every transcript key
+    and stem a tab could be reading. An unknown folder gives an empty scope, which
+    matches nothing. Reads the live slot table, so it runs on the event loop that
+    mutates it.
+    """
+    return FolderScope.with_open_tabs(
+        chat_folder_subtree_ids(state, folder_id),
+        list(state._slots.values()),
+        names_of,
+        _slot_home_folder_id,
+    )
 
 
 def archived_session_names_in_folders(
@@ -529,6 +616,7 @@ async def create_folder_record(
     default_agent: str = "",
     default_destination_crew: str = "",
     default_prompt: object = "",
+    chat_expiry_hours: object = None,
     color: str = "",
     icon: str = "",
     request_app: str = "",
@@ -536,6 +624,7 @@ async def create_folder_record(
     steering_dirs: list[str] | None = None,
     unique_project_dir: bool = False,
     require_resolved_project_dir: bool = False,
+    project_dir_resolved: bool = False,
     refuse_duplicate_name: bool = False,
     home_slot: Any = None,
     created_by_session: str = "",
@@ -570,6 +659,10 @@ async def create_folder_record(
     ``require_resolved_project_dir`` refuses a ``project_dir`` that resolves
     elsewhere than named (``folder_project_dir_moved``): for the scaffold, a moved
     resolution means a component was swapped (often for a symlink) after its scan.
+    It implies ``project_dir_resolved``, which marks a ``project_dir`` the gateway
+    resolved itself or stored earlier: it is checked again without the Windows
+    network-share refusal a typed or sent value gets (a mapped drive resolves to
+    its share).
 
     ``home_slot`` (see :func:`caller_home_slot`) lets a non-person principal nest
     under the folder its own session is filed in; its ``folder_id`` is read under
@@ -580,8 +673,8 @@ async def create_folder_record(
     Raises:
         FolderCreateError: if the folder was refused (unusable name, missing
             parent, unusable ``project_dir``, unknown color, non-emoji
-            ``icon``, an unusable ``default_prompt``, or a
-            ``unique_project_dir`` collision).
+            ``icon``, an unusable ``default_prompt`` or ``chat_expiry_hours``,
+            or a ``unique_project_dir`` collision).
         FolderOwnershipError: if an app tried to nest under a folder it does
             not own.
         FolderMateHomeLockedError: if the parent is a mate's home folder, or
@@ -602,7 +695,9 @@ async def create_folder_record(
     # Off-loop: realpath + isdir + the sensitive-path scan touch the filesystem,
     # and the scaffold calls this once per folder in a loop, so a slow or
     # network-mounted directory would otherwise stall every other request.
-    project_dir, err = await asyncio.to_thread(_validate_project_dir, requested_dir)
+    resolved = require_resolved_project_dir or project_dir_resolved
+    validate = _resolve_project_dir if resolved else _validate_project_dir
+    project_dir, err = await asyncio.to_thread(validate, requested_dir)
     if err:
         raise FolderCreateError(err)
     if require_resolved_project_dir and project_dir != requested_dir:
@@ -630,6 +725,7 @@ async def create_folder_record(
         # grapheme-exact emoji, whichever caller created the folder.
         raise FolderCreateError("icon must be a single emoji", "icon_invalid")
     default_prompt = clean_folder_default_prompt(default_prompt)
+    chat_expiry_hours = clean_folder_chat_expiry_hours(chat_expiry_hours)
     # Off-loop like project_dir: each entry's realpath + isdir + sensitive-path
     # scan touches the filesystem, and the scaffold calls this once per folder.
     resolved_steering: list[str] = []
@@ -661,6 +757,8 @@ async def create_folder_record(
         folder["icon"] = icon
     if default_prompt:
         folder["default_prompt"] = default_prompt
+    if chat_expiry_hours:
+        folder["chat_expiry_hours"] = chat_expiry_hours
     if resolved_steering:
         # Omitted when empty, like ``color``/``tags``: "absent means none" stays
         # the single on-disk representation.
@@ -761,6 +859,45 @@ async def create_folder_record(
     return folder
 
 
+async def _folders_moved_onto_a_crewmate(
+    state: DashboardState, cfg: KiroCrewConfig, shown_by: dict[str, list[str]]
+) -> list[str]:
+    """``name (label)`` of each folder the label rewrite may have moved off a custom agent.
+
+    Its Default agent is a crewmate's key whose label is that crewmate's alone and not
+    itself a key, which is exactly what the rewrite turned into that key, and the label
+    is a custom agent the folder picker offers in the folder's project (its own
+    ``project_dir`` or the nearest ancestor's), so the folder may have held that custom
+    agent before the rewrite.
+    """
+
+    def _candidates(folders: list[dict[str, Any]]) -> tuple[bool, list[tuple[str, str, str]]]:
+        found = []
+        for folder in folders:
+            key = str(folder.get("default_agent") or "")
+            agent = cfg.agents.get(key)
+            label = agent.display_name if agent else ""
+            if label and shown_by.get(label) == [key]:
+                project = folder_project_dir(folders, str(folder.get("id") or "")) or ""
+                found.append((str(folder.get("name") or ""), label, project))
+        return False, found
+
+    # Through the write path, which re-reads a store whose boot load failed or refuses,
+    # so an unread store never marks the check done.
+    candidates = await state.mutate_folders(_candidates)
+    if not candidates:
+        return []
+
+    def _offered() -> dict[str, set[str]]:
+        projects = {project for _, _, project in candidates}
+        return {
+            p: {a.name for a in agent_catalog._templates(Path(p) if p else None)} for p in projects
+        }
+
+    offered = await asyncio.get_running_loop().run_in_executor(discovery_executor(), _offered)
+    return [f"{name} ({label})" for name, label, project in candidates if label in offered[project]]
+
+
 async def migrate_folder_member_labels(state: DashboardState, cfg: KiroCrewConfig) -> None:
     """Name, in one notice, each folder whose Default agent holds a crewmate's label.
 
@@ -770,17 +907,27 @@ async def migrate_folder_member_labels(state: DashboardState, cfg: KiroCrewConfi
     label for a same-named custom agent's row, so the stored value cannot say which
     was meant: it is left as saved, and the notice asks the person to pick the
     crewmate where that was meant. A label that is itself a key, or that two
-    crewmates share, is not named. Runs once per data home
-    (:data:`FOLDER_MEMBER_LABELS_MARKER`). A config whose crewmates could not be
-    read, a notice call that raises, a notice whose write fails, or a failed marker
-    write leaves the marker unwritten, so the next start tries again. Never raises.
+    crewmates share, is not named.
+
+    A home that already holds :data:`FOLDER_MEMBER_LABELS_MARKER` may have run a
+    build that rewrote each such label to the crewmate's key, which moved a folder
+    set to a same-named custom agent onto the crewmate. There the notice instead
+    names each folder :func:`_folders_moved_onto_a_crewmate` finds and asks the
+    person to pick the custom agent again where that was meant. Nothing is rewritten.
+
+    Runs once per data home (:data:`FOLDER_MEMBER_KEYS_CHECKED_MARKER`). A config
+    whose crewmates could not be read, a notice call that raises, a notice whose
+    write fails, or a failed marker write leaves the marker unwritten, so the next
+    start tries again. Never raises.
     """
     marker = config_dir() / FOLDER_MEMBER_LABELS_MARKER
+    checked = config_dir() / FOLDER_MEMBER_KEYS_CHECKED_MARKER
     try:
         if {DEGRADED_WHOLE_CONFIG, "agents"} & cfg.degraded_sections:
             return
-        if await asyncio.to_thread(marker.exists):
+        if await asyncio.to_thread(checked.exists):
             return
+        rewritten = await asyncio.to_thread(marker.exists)
         shown_by: dict[str, list[str]] = {}
         for key, agent in cfg.agents.items():
             if agent.display_name and agent.display_name not in cfg.agents:
@@ -794,16 +941,34 @@ async def migrate_folder_member_labels(state: DashboardState, cfg: KiroCrewConfi
                     named.append(f"{folder.get('name') or ''} ({label})")
             return False, named
 
-        named = await state.mutate_folders(_named)
+        if rewritten:
+            named = await _folders_moved_onto_a_crewmate(state, cfg, shown_by)
+        else:
+            named = await state.mutate_folders(_named)
         if named:
             folders = ", ".join(named)
+            if rewritten:
+                note_id = "folder_agent_key"
+                body = (
+                    f"An earlier update may have moved these folders from a custom agent onto "
+                    f"the bot of the same name, so new chats there run on that bot: {folders}. "
+                    "If you meant the custom agent, pick it again as the Default agent in the "
+                    "folder's settings."
+                )
+            else:
+                note_id = "folder_agent_label"
+                body = (
+                    f"These folders' Default agent has a bot's name, but new chats there do not "
+                    f"run on that bot: {folders}. To use the bot, pick it as the Default agent in "
+                    "the folder's settings."
+                )
             state.notify(
                 "agent",
                 "Check a folder's Default agent",
-                f"These folders' Default agent has a bot's name, but new chats there do not "
-                f"run on that bot: {folders}. To use the bot, pick it as the Default agent in "
-                "the folder's settings.",
-                i18n={"id": "folder_agent_label", "params": {"folders": folders}},
+                body,
+                i18n={"id": note_id, "params": {"folders": folders}},
+                # Said once per install, and only the person knows which agent they meant.
+                waits_on_person=True,
             )
             # Read before any await: a later note replaces the state-wide future.
             persisted = state.last_notification_persist
@@ -812,7 +977,9 @@ async def migrate_folder_member_labels(state: DashboardState, cfg: KiroCrewConfi
                     "folder Default agent notice was not stored; it runs again next start"
                 )
                 return
-        await asyncio.to_thread(marker.touch, mode=OWNER_ONLY_FILE_MODE)
+        if not rewritten:
+            await asyncio.to_thread(marker.touch, mode=OWNER_ONLY_FILE_MODE)
+        await asyncio.to_thread(checked.touch, mode=OWNER_ONLY_FILE_MODE)
     except Exception:
         logger.warning(
             "folder Default agent migration failed; it runs again next start", exc_info=True
@@ -871,8 +1038,18 @@ def refuse_channel_reachable_agent(
     drive, or ``None``. The person's browser is never refused."""
     if not _agent_in_channel_reachable_session(request):
         return None
+    return channel_reachable_refusal(
+        request, operation, resources, caller=_audit_origin(request)[1]
+    )
+
+
+def channel_reachable_refusal(
+    request: web.Request, operation: str, resources: str = "", *, caller: str
+) -> web.Response:
+    """The ``channel_reachable_caller`` 403 and its ``channel_containment`` denial row,
+    named for *caller*, for an agent already found in a session a channel can drive."""
     sel().log_api_access(
-        caller=_audit_origin(request)[1],
+        caller=caller,
         operation=operation,
         outcome="denied",
         source="channel_containment",

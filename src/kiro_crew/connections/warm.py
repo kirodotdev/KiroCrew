@@ -325,6 +325,7 @@ def _disabled_provider_slugs() -> set[str]:
 def warm_spec_providers() -> list[Provider]:
     """The spec UNIVERSE: every provider the shared process ENUMERATES at spawn."""
     from kiro_crew.connections import crew_oauth
+    from kiro_crew.connections.oauth_clients import keeps_user_client
 
     disabled = _disabled_provider_slugs()
     # A Crew-owned sign-in (``dashboard.feature_previews.crew_oauth``) binds the provider's
@@ -333,7 +334,10 @@ def warm_spec_providers() -> list[Provider]:
     return [
         provider
         for provider in get_visible_providers()
-        if provider["slug"] not in disabled and _warm_mintable_entry(provider, None) is not None
+        if provider["slug"] not in disabled
+        # A client that never leaves the vault cannot be put in this process's spec.
+        and not keeps_user_client(str(provider["slug"]))
+        and _warm_mintable_entry(provider, None) is not None
     ]
 
 
@@ -1010,7 +1014,11 @@ class _WarmMintRuntime:
             # Attach before spawn so a cancelled/failed spawn still carries the only path its
             # cleanup may remove. The marker remains provisional until spawn returns a PID.
             setattr(runtime, _WARM_RUNTIME_DIR_ATTR, str(work_dir))
-            await asyncio.wait_for(runtime.spawn(), timeout=_WARM_SPAWN_TIMEOUT_SECONDS)
+            # Imported here so the warm facade binds no new name.
+            from kiro_crew.sandbox_delegation import connect_helper_spawn
+
+            with connect_helper_spawn(work_dir):
+                await asyncio.wait_for(runtime.spawn(), timeout=_WARM_SPAWN_TIMEOUT_SECONDS)
             await asyncio.to_thread(_bind_warm_generation, runtime, work_dir)
             # No await between the ownership marker landing and the handover: the runtime,
             # plan and reaper become visible as one event-loop-atomic state transition.
@@ -1046,11 +1054,7 @@ class _WarmMintRuntime:
         )
         return plan
 
-    async def _abandon_spawn_locked(
-        self,
-        runtime: Any,
-        work_dir: Path | None = None,
-    ) -> None:
+    async def _abandon_spawn_locked(self, runtime: Any, work_dir: Path | None = None) -> None:
         """Undo a spawn attempt that never became this object's process.
 
         Reached from a ``finally``, so it covers cancellation as well as failure. A process
@@ -1589,4 +1593,8 @@ def _credential_bearing_slugs(urls: dict[str, str]) -> set[str]:
     The warm surface stays slug-only by design -- a screened premint is not a terminal
     failure, and the logger is not a channel for URL-derived text.
     """
-    return {slug for slug, url in urls.items() if url and oauth_url_contains_credential(url)}
+    return {
+        slug
+        for slug, url in urls.items()
+        if url and oauth_url_contains_credential(url, mcp_server_alias(slug))
+    }

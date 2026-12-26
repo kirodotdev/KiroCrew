@@ -30,6 +30,7 @@ RELEASE_RECORD_PATH = (
     Path(__file__).resolve().parents[1] / ".github" / "scripts" / "release_record.py"
 )
 release_record = load_skill_script("release_record_under_test", RELEASE_RECORD_PATH)
+AGENT_SIGNOFF_PATH = RELEASE_RECORD_PATH.with_name("agent_signoff.py")
 
 
 class TestOverrideHandlerReRunsTheBoundForkLaneRun:
@@ -593,7 +594,7 @@ class TestHumanOverrideHandler:
 
         assert "::error::" not in script
         assert "::warning::" in script
-        assert 'if [ -n "$failed_lanes" ]; then' in script
+        assert 'if [ -n "$manual_lanes" ]; then' in script
         assert "post_notice" in script
         assert "could not be re-run automatically" in script
 
@@ -759,6 +760,7 @@ class TestHumanOverrideHandler:
                     "COMMENT_AUTHOR": "someone",
                     "COMMENT_ID": "42",
                     "RELEASE_RECORD": str(RELEASE_RECORD_PATH),
+                    "AGENT_SIGNOFF": str(AGENT_SIGNOFF_PATH),
                     "COMMENT_BODY": f"/ai-review override gpt {head} false-positive: a stated reason that is long enough",
                     "GITHUB_OUTPUT": str(out_file),
                 }
@@ -800,7 +802,7 @@ class TestLineReviewHumanOverrides:
         assert '.user.login == "github-actions[bot]"' in workflow
         assert "steps.human_override.outputs.active != 'true'" in workflow
         assert "✅ human override accepted" in workflow
-        assert "Human judgment by $OVERRIDE_ACTOR overrides Opus 5.5" in workflow
+        assert "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides Opus 5.5" in workflow
         assert "/ai-review override fable $HEAD false-positive:" in workflow
 
     @pytest.mark.parametrize(
@@ -843,10 +845,10 @@ class TestLineReviewHumanOverrides:
         assert "steps.human_override.outputs.active != 'true'" in workflow
         assert 'verdict="✅ no blocking findings"' in workflow
         assert (
-            "GPT 6.1 completed its review of \\`$HEAD\\` and found no blocking issues." in workflow
+            "GPT 6.2 completed its review of \\`$HEAD\\` and found no blocking issues." in workflow
         )
         assert "✅ human override accepted" in workflow
-        assert "Human judgment by $OVERRIDE_ACTOR overrides GPT 6.1" in workflow
+        assert "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides GPT 6.2" in workflow
         assert "/ai-review override gpt $HEAD false-positive:" in workflow
 
 
@@ -1340,6 +1342,7 @@ class TestOverrideHandlerRecordsAClass:
                     "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
                     "ISSUE_MODE": "json" if isinstance(issue, dict) else (issue or "none"),
                     "RELEASE_RECORD": str(RELEASE_RECORD_PATH),
+                    "AGENT_SIGNOFF": str(AGENT_SIGNOFF_PATH),
                     "RELEASE_RECORD_TODAY": today,
                     "GH_TOKEN": "stub",
                     "REPO": "o/r",
@@ -1594,7 +1597,8 @@ class TestOverrideHandlerRecordsAClass:
             _workflow("ai-review-human-override.yml"), "Load the release-record module"
         )
 
-        assert "contents/.github/scripts/release_record.py?ref=$WORKFLOW_SHA" in script
+        assert "for name in release_record.py agent_signoff.py; do" in script
+        assert "contents/.github/scripts/$name?ref=$WORKFLOW_SHA" in script
         assert "WORKFLOW_SHA: ${{ github.sha }}" in _workflow("ai-review-human-override.yml")
 
 
@@ -1752,3 +1756,23 @@ class TestTheHandlerScriptsReadTheSameOnEveryCheckout:
         path = _script_file(tmp_path, "echo a\r\necho b\r\n")
 
         assert b"\r" not in Path(path).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "name, prefix",
+    [
+        ("ai-review-human-override.yml", "ai-review-human-override"),
+        ("pr-size-override.yml", "pr-size-override"),
+    ],
+)
+def test_each_comment_gets_its_own_concurrency_group(name: str, prefix: str) -> None:
+    # GitHub keeps one pending run per group and cancels the older pending one
+    # when a newer run joins. A per-PR group therefore dropped the middle of
+    # three override comments posted within seconds, and any plain comment
+    # could evict a pending one. Keying on the comment id gives every comment
+    # its own run.
+    concurrency = load_workflow(WORKFLOWS / name)["concurrency"]
+    assert concurrency["group"] == (
+        f"{prefix}-${{{{ github.event.issue.number }}}}-${{{{ github.event.comment.id }}}}"
+    )
+    assert concurrency["cancel-in-progress"] is False

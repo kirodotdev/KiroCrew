@@ -28,7 +28,7 @@ from unittest.mock import patch
 import pytest
 from redaction_structured_cases import github_classic
 
-from kiro_crew import mcp_core
+from kiro_crew import mcp_core, platform_compat
 from kiro_crew.mcp_core import (
     _audit_governance_deny,
     _autonudge_binding_key,
@@ -159,6 +159,7 @@ class TestDenyChannelAgentDispatch:
             "workflow_rerun_subtree",
             "task_run",
             "register_hook",
+            "webhook_connection",
             "pod_up",
         ],
     )
@@ -529,7 +530,7 @@ class TestWaitTool:
         out, clock, rec, _ = self._run(
             {"seconds": 120, "reason": "waiting on CI"}, strict_key="", post=post
         )
-        assert out == "Waited 120s. Resuming: waiting on CI"
+        assert out == "Waited 120.0s of the requested 120s. Resuming: waiting on CI"
         # No wait_id is published without an authoritative identity, and no
         # retirement POST is sent because nothing was ever published.
         assert [body for _, body in posts] == [{}, {}]
@@ -552,7 +553,7 @@ class TestWaitTool:
         out, clock, _rec, _ = self._run(
             {"seconds": 60, "reason": "deploy"}, strict_key="dashboard:chat-1-9", post=post
         )
-        assert out == "Waited 60s. Resuming: deploy"
+        assert out == "Waited 60.0s of the requested 60s. Resuming: deploy"
         first = posts[0][1]
         assert first["seconds"] == 60
         assert first["remaining"] == 60
@@ -576,11 +577,33 @@ class TestWaitTool:
         out, clock, _rec, _ = self._run(
             {"seconds": 300, "reason": "review"}, strict_key="dashboard:chat-1-9", post=post
         )
-        assert out.startswith("Wait ended early by the user after 5s of 300s.")
+        assert out.startswith("Wait ended early by the user after 5.0s of the requested 300s.")
         assert out.endswith("Resuming: review")
         # One sleep happened between the ignored reply and the matching one.
         assert clock.slept == [5.0]
         assert seen[-1] == {"wait_id": seen[0]["wait_id"], "wait_done": True}
+
+    def _step_at(self, now: float, *, end_wait: bool) -> str | None:
+        """Step a 300s sleep once at ``now`` on the clock its deadline uses."""
+        from kiro_crew.mcp_tools.control import _WaitStep
+
+        clock = _FakeClock()
+        with patch.object(mcp_core, "time", clock):
+            step = _WaitStep(seconds=300, reason_safe="review", identified=True)
+            reply = {"end_wait": step.wait_id} if end_wait else {}
+            with patch.object(mcp_core, "_post", lambda *a, **k: reply):
+                clock.now = now
+                return step.step()
+
+    def test_an_early_end_reports_the_measured_time(self) -> None:
+        assert self._step_at(42.37, end_wait=True) == (
+            "Wait ended early by the user after 42.4s of the requested 300s. Resuming: review"
+        )
+
+    def test_a_late_step_reports_the_time_that_really_passed(self) -> None:
+        assert self._step_at(307.3, end_wait=False) == (
+            "Waited 307.3s of the requested 300s. Resuming: review"
+        )
 
     def test_an_unidentified_sleep_ignores_an_end_wait_reply(self) -> None:
         def post(path, body=None, **_kw):
@@ -588,7 +611,7 @@ class TestWaitTool:
             return {"end_wait": "whatever"}
 
         out, clock, _rec, _ = self._run({"seconds": 60, "reason": "x"}, strict_key="", post=post)
-        assert out == "Waited 60s. Resuming: x"
+        assert out == "Waited 60.0s of the requested 60s. Resuming: x"
         assert clock.slept == [60.0]
 
     def test_a_failing_keepalive_is_best_effort(self) -> None:
@@ -598,7 +621,7 @@ class TestWaitTool:
         out, clock, _rec, _ = self._run(
             {"seconds": 60, "reason": "x"}, strict_key="dashboard:chat-1-9", post=post
         )
-        assert out == "Waited 60s. Resuming: x"
+        assert out == "Waited 60.0s of the requested 60s. Resuming: x"
         assert clock.slept == [5.0] * 12
 
     def test_a_failing_retirement_post_does_not_break_the_result(self) -> None:
@@ -614,7 +637,7 @@ class TestWaitTool:
         out, _clock, _rec, _ = self._run(
             {"seconds": 60, "reason": "x"}, strict_key="dashboard:chat-1-9", post=post
         )
-        assert out == "Waited 60s. Resuming: x"
+        assert out == "Waited 60.0s of the requested 60s. Resuming: x"
         assert calls[-1]["wait_done"] is True
 
     def test_cancellation_retires_the_card_and_never_reports_success(self) -> None:
@@ -648,7 +671,7 @@ class TestWaitTool:
             post=lambda *a, **k: {},
         )
         assert _KEY not in out
-        assert out.startswith("Waited 60s. Resuming: ")
+        assert out.startswith("Waited 60.0s of the requested 60s. Resuming: ")
 
 
 # ── spawn_status / learn_* / task_run ───────────────────────────────────
@@ -1100,6 +1123,7 @@ class TestResourceStatusTool:
         lines: Any = None,
         spawn_avail: float = 16.0,
         pressure_held: bool = False,
+        remote: bool = False,
     ):
         from kiro_crew.resource_status import SpawnFloorReading
 
@@ -1110,10 +1134,21 @@ class TestResourceStatusTool:
         )
         # The gate's own figure, pinned so no case turns on the CI host's memory.
         spawn = SpawnFloorReading(floor_gb=2.0, available_gb=spawn_avail, min_start_gb=2.15)
-        with patch("kiro_crew.resource_status.spawn_floor_reading", return_value=spawn) as read:
-            out = self._run_with(rstatus, cap=cap, state=state)
+        with patch("kiro_crew.mcp_tools.spawn._caller_runs_remotely", return_value=remote):
+            with patch("kiro_crew.resource_status.spawn_floor_reading", return_value=spawn) as read:
+                out = self._run_with(rstatus, cap=cap, state=state)
         self.floor_reads = read.call_args_list
         return out
+
+    def _guidance(self, rstatus: Any, *, remote: bool) -> str:
+        """The tool's Guidance line for a real status snapshot at either placement."""
+        from kiro_crew.resource_status import SpawnFloorReading
+
+        spawn = SpawnFloorReading(floor_gb=2.0, available_gb=16.0, min_start_gb=2.15, remote=remote)
+        with patch("kiro_crew.mcp_tools.spawn._caller_runs_remotely", return_value=remote):
+            with patch("kiro_crew.resource_status.spawn_floor_reading", return_value=spawn):
+                out = self._run_with(rstatus, cap=0, state=None)
+        return next(line for line in out.splitlines() if line.startswith("Guidance:"))
 
     def _run_with(self, rstatus: Any, *, cap: Any, state: Any):
         cfg = SimpleNamespace(load=staticmethod(lambda: object()))
@@ -1208,7 +1243,7 @@ class TestResourceStatusTool:
         out = self._run("ample", spawn_avail=1.8)
         assert "Subagent spawn floor: 2 GB must stay free after a start" in out
         assert "BLOCKED: new top-level subagents wait in the queue" in out
-        assert "Guidance: new top-level subagents cannot start now — the gate reads 1.8 GB" in out
+        assert "Guidance: new top-level subagents cannot start now — the gate reads 1.80 GB" in out
         assert "at least 2.15 GB" in out
         assert "ample headroom" not in out
         # Said once, as the guidance, not again as a trailing line.
@@ -1230,13 +1265,67 @@ class TestResourceStatusTool:
 
     @pytest.mark.parametrize("remote", [True, False])
     def test_the_caller_placement_reaches_the_floor_reading(self, remote: bool) -> None:
-        with patch("kiro_crew.mcp_tools.spawn._caller_runs_remotely", return_value=remote):
-            self._run("ample")
+        self._run("ample", remote=remote)
         assert [c.kwargs for c in self.floor_reads] == [{"remote": remote}]
+
+    @pytest.mark.parametrize(
+        "posture,available_gb,pressure_level",
+        [
+            ("tight", 3.1, None),
+            ("critical", 1.4, None),
+            ("ample", 9.0, platform_compat.MEMORY_PRESSURE_WARN),
+        ],
+    )
+    def test_a_remote_workspace_session_gets_its_injected_lines_guidance(
+        self, posture: str, available_gb: float, pressure_level: Any
+    ) -> None:
+        """Builds and tests run on the remote workspace; this reading is the gateway's."""
+        from kiro_crew.resource_status import ResourceStatus
+
+        rstatus = ResourceStatus(
+            available_gb=available_gb,
+            cpu_count=8,
+            load_per_cpu=0.4,
+            posture=posture,
+            pressure_gb=4.0,
+            critical_gb=2.0,
+            memory_pressure_level=pressure_level,
+        )
+        guidance = self._guidance(rstatus, remote=True)
+        injected = rstatus.context_line(remote=True)
+        assert guidance == "Guidance: " + injected.removeprefix("[RESOURCES] ")
+        assert "do not narrow builds, tests or shells there" in guidance
+
+    @pytest.mark.parametrize(
+        "posture,available_gb,pressure_gb,slice_tasks",
+        [
+            # Memory ample and the slice near its task ceiling: the remote line
+            # speaks of tasks only, and that guidance is not this tool's change.
+            ("ample", 9.0, 4.0, 7700),
+            # The [RESOURCES] line switched off, so there is no line to agree with.
+            ("critical", 1.4, 0.0, -1),
+        ],
+    )
+    def test_a_remote_session_keeps_the_local_text_where_its_line_says_nothing_of_memory(
+        self, posture: str, available_gb: float, pressure_gb: float, slice_tasks: int
+    ) -> None:
+        from kiro_crew.resource_status import ResourceStatus
+
+        rstatus = ResourceStatus(
+            available_gb=available_gb,
+            cpu_count=8,
+            load_per_cpu=0.4,
+            posture=posture,
+            pressure_gb=pressure_gb,
+            critical_gb=2.0,
+            slice_tasks=slice_tasks,
+            slice_tasks_limit=8192,
+        )
+        assert self._guidance(rstatus, remote=True) == self._guidance(rstatus, remote=False)
 
     def test_a_met_floor_keeps_the_ample_guidance(self) -> None:
         out = self._run("ample", spawn_avail=16.0)
-        assert "the gate reads 16.0 GB, a top-level start needs at least 2.15 GB" in out
+        assert "the gate reads 16.00 GB, a top-level start needs at least 2.15 GB" in out
         assert "BLOCKED" not in out
         assert "ample headroom right now" in out
 
@@ -1344,29 +1433,68 @@ class TestSpawnCapHint:
     """
 
     @staticmethod
-    def _spawn_run_description(*, live: int, ceiling: int) -> str:
+    def _descriptions(*, live: int, ceiling: int | None) -> dict[str, str]:
+        """Each spawn tool's description; a *ceiling* of None is a config that
+        cannot be read."""
         from kiro_crew.mcp_tools import spawn
+
+        def _load() -> object:
+            if ceiling is None:
+                raise OSError("config unreadable")
+            return object()
 
         with (
             patch("kiro_crew.resource_status.adaptive_exec_cap", return_value=live),
             patch.object(spawn, "resolve_max_subagents", return_value=ceiling),
-            patch.object(spawn.KiroCrewConfig, "load", staticmethod(lambda: object())),
+            patch.object(spawn.KiroCrewConfig, "load", staticmethod(_load)),
         ):
-            return next(s for s in spawn.schemas() if s["name"] == "spawn_run")["description"]
+            return {s["name"]: s["description"] for s in spawn.schemas()}
+
+    @classmethod
+    def _spawn_run_description(cls, *, live: int, ceiling: int) -> str:
+        return cls._descriptions(live=live, ceiling=ceiling)["spawn_run"]
 
     def test_the_cap_in_force_is_advertised_when_this_process_owns_it(self) -> None:
         desc = self._spawn_run_description(live=8, ceiling=64)
         assert "up to 8 sub-agents concurrently right now" in desc
         assert "64" not in desc
-        # The queue-and-drain rule still rides the live figure.
-        assert "Overflow queues automatically" in desc
+        # The queue rule is the description's own, beside the live figure too.
+        assert "past the cap it queues" in desc
+
+    def test_each_spawn_tool_states_the_queue_rule_once(self) -> None:
+        descs = self._descriptions(live=8, ceiling=64)
+        for tool, rule in (
+            ("spawn_run", "past the cap it queues"),
+            ("spawn_sub_agents", "past the cap they queue"),
+        ):
+            assert descs[tool].count(rule) == 1, tool
+            assert "Overflow queues automatically" not in descs[tool], tool
+
+    def test_with_no_cap_to_print_the_queue_rule_still_rides(self) -> None:
+        """An unreadable config prints no cap and no cap note, and each tool still
+        says that work past the cap queues."""
+        descs = self._descriptions(live=0, ceiling=None)
+        assert "past the cap it queues" in descs["spawn_run"]
+        assert "past the cap they queue" in descs["spawn_sub_agents"]
+        for tool in ("spawn_run", "spawn_sub_agents"):
+            assert "sub-agent ceiling is" not in descs[tool], tool
+            assert "concurrently right now" not in descs[tool], tool
+
+    def test_the_live_cap_also_names_the_memory_wait(self) -> None:
+        """The cap in force bounds the count; free host memory still bounds each
+        start beneath it, so the live sentence carries the memory wait too."""
+        desc = self._spawn_run_description(live=8, ceiling=64)
+        assert (
+            "(the cap in force, at most your configured max); each start also waits "
+            "until host memory can hold it"
+        ) in desc
 
     def test_without_a_live_cap_the_ceiling_is_labelled_as_one(self) -> None:
         desc = self._spawn_run_description(live=0, ceiling=64)
         assert "configured sub-agent ceiling is 64" in desc
         assert "cap actually in force may be lower" in desc
         assert "You can run up to 64" not in desc
-        assert "Overflow queues automatically" in desc
+        assert "past the cap it queues" in desc
 
     def test_the_live_read_is_the_registry_and_never_a_request(self) -> None:
         """``schemas()`` runs on the gateway's own discovery cycle, where a loopback
