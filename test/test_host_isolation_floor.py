@@ -1035,6 +1035,9 @@ class TestTheSharedKiroPathRatchet:
         # consumers import them by value.
         ("kiro_crew/service/macos.py", "PLIST_DIR"): "covered by _isolate_launchd_paths",
         ("kiro_crew/service/macos.py", "LOG_DIR"): "covered by _isolate_launchd_paths",
+        ("kiro_crew/service/macos.py", "APP_ROOTS"): (
+            "_isolate_launchd_paths pins APP_BUNDLES, the lookup it feeds at import"
+        ),
         # The kiro-cli/amazon-q sqlite tuples here are not direct
         # ``Path.home()`` bindings; they are PROJECTIONS over the canonical table in
         # ``kiro_crew/identity_stores.py`` (``sqlite_dbs(...)`` resolves the home

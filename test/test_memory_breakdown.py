@@ -50,6 +50,11 @@ def _exe(pid: int) -> Optional[str]:
     return _EXES.get(pid)
 
 
+def _argv(pid: int) -> Optional[list[str]]:
+    exe = _EXES.get(pid)
+    return [exe] if exe else None
+
+
 def _name(pid: int) -> Optional[str]:
     exe = _EXES.get(pid)
     return exe.rsplit("/", 1)[-1] if exe else None
@@ -76,7 +81,9 @@ def _desktop() -> Callable[[str], bool]:
 
 
 def test_every_process_lands_in_exactly_one_category() -> None:
-    groups = mb.attribute(_roots(), _CHILDREN, gateway_pid=100, executable=_exe, desktop=_desktop())
+    groups = mb.attribute(
+        _roots(), _CHILDREN, gateway_pid=100, executable=_exe, desktop=_desktop(), argv=_argv
+    )
 
     assert groups == {
         "sessions": [200, 201],
@@ -95,11 +102,145 @@ def test_the_desktop_shell_never_claims_the_gateway_it_launched() -> None:
     """The shell is the gateway's parent here, so walking the shell first would
     attribute the whole gateway tree to the desktop app."""
     groups = mb.attribute(
-        mb.Roots(), _CHILDREN, gateway_pid=100, executable=_exe, desktop=_desktop()
+        mb.Roots(), _CHILDREN, gateway_pid=100, executable=_exe, desktop=_desktop(), argv=_argv
     )
 
     assert groups["gateway"] == [100]
     assert sorted(groups["gateway_helpers"]) == [200, 201, 300, 400, 401, 500]
+    assert groups["desktop"] == [900, 901]
+
+
+def test_the_app_run_as_node_to_launch_the_gateway_is_the_gateway_not_the_desktop() -> None:
+    children = {1: [90, 900], 90: [100], 100: [200, 500], 900: [901]}
+    exes = {**_EXES, 90: _EXES[900]}
+    argvs = {90: [_EXES[900], "-e", "shim", _PY], 900: [_EXES[900]]}
+
+    groups = mb.attribute(
+        _roots(),
+        children,
+        gateway_pid=100,
+        executable=exes.get,
+        desktop=_desktop(),
+        argv=argvs.get,
+    )
+
+    assert groups["gateway"] == [90, 100]
+    assert groups["gateway_helpers"] == [500]
+    assert groups["desktop"] == [900, 901]
+
+
+@pytest.mark.parametrize("desktop", [False, True])
+def test_a_node_parent_outside_the_desktop_bundle_is_not_the_gateway(desktop: bool) -> None:
+    children = {1: [90], 90: [100], 100: [200]}
+    exes = {**_EXES, 90: "/usr/local/bin/node"}
+
+    groups = mb.attribute(
+        _roots(),
+        children,
+        gateway_pid=100,
+        executable=exes.get,
+        desktop=_desktop() if desktop else None,
+        argv=lambda pid: ["/usr/local/bin/node", "-e", "shim"] if pid == 90 else None,
+    )
+
+    assert groups["gateway"] == [100]
+    assert groups["desktop"] == []
+
+
+def _installed_apps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, ...]:
+    bundles = (tmp_path / "system" / "Crew.app", tmp_path / "user" / "Crew.app")
+    monkeypatch.setattr(mb.service_macos, "APP_BUNDLES", bundles)
+    return bundles
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_the_installed_app_launching_a_toolbox_gateway_as_node_is_the_gateway(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, index: int
+) -> None:
+    app = str(_installed_apps(monkeypatch, tmp_path)[index] / "Contents" / "MacOS" / "Crew")
+    toolbox = "/Users/me/.toolbox/bin/kirocrew"
+    children = {1: [90], 90: [100], 100: [200, 500]}
+    exes = {**_EXES, 90: app, 100: toolbox}
+
+    groups = mb.attribute(
+        _roots(),
+        children,
+        gateway_pid=100,
+        executable=exes.get,
+        desktop=None,
+        argv=lambda pid: [app, "-e", "shim", toolbox] if pid == 90 else None,
+    )
+
+    assert groups["gateway"] == [90, 100]
+    assert groups["gateway_helpers"] == [500]
+    assert groups["desktop"] == []
+
+
+@pytest.mark.parametrize("inside", ["Contents/Frameworks/Crew Helper", "Contents/MacOSX/Crew"])
+def test_a_dash_e_parent_beside_the_installed_app_executables_is_not_the_gateway(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, inside: str
+) -> None:
+    app = str(_installed_apps(monkeypatch, tmp_path)[0] / inside)
+    children = {1: [90], 90: [100], 100: [200]}
+    exes = {**_EXES, 90: app}
+
+    groups = mb.attribute(
+        _roots(),
+        children,
+        gateway_pid=100,
+        executable=exes.get,
+        desktop=None,
+        argv=lambda pid: [app, "-e", "shim"] if pid == 90 else None,
+    )
+
+    assert groups["gateway"] == [100]
+
+
+def test_the_installed_app_without_dash_e_is_not_a_toolbox_gateway_launcher(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    app = str(_installed_apps(monkeypatch, tmp_path)[0] / "Contents" / "MacOS" / "Crew")
+    children = {1: [90], 90: [100], 100: [200]}
+    exes = {**_EXES, 90: app}
+
+    groups = mb.attribute(
+        _roots(),
+        children,
+        gateway_pid=100,
+        executable=exes.get,
+        desktop=None,
+        argv=lambda pid: [app] if pid == 90 else None,
+    )
+
+    assert groups["gateway"] == [100]
+    assert 90 not in {pid for pids in groups.values() for pid in pids}
+
+
+def test_a_dash_e_after_the_first_argument_leaves_the_parent_as_the_desktop() -> None:
+    groups = mb.attribute(
+        mb.Roots(),
+        _CHILDREN,
+        gateway_pid=100,
+        executable=_exe,
+        desktop=_desktop(),
+        argv=lambda pid: [_EXES[900], "--x", "-e"] if pid == 900 else None,
+    )
+
+    assert groups["gateway"] == [100]
+    assert groups["desktop"] == [900, 901]
+
+
+def test_an_unreadable_parent_command_line_leaves_the_parent_as_the_desktop() -> None:
+    groups = mb.attribute(
+        mb.Roots(),
+        _CHILDREN,
+        gateway_pid=100,
+        executable=_exe,
+        desktop=_desktop(),
+        argv=lambda pid: None,
+    )
+
+    assert groups["gateway"] == [100]
     assert groups["desktop"] == [900, 901]
 
 
@@ -193,6 +334,7 @@ def _build(roots: Optional[mb.Roots] = None, **kwargs: object) -> dict[str, obje
         "name": _name,
         "executable": _exe,
         "desktop": _desktop(),
+        "argv": _argv,
         "host_mb": 32768.0,
     }
     params.update(kwargs)

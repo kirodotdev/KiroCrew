@@ -98,6 +98,7 @@ from kiro_crew.service.macos import (
     loaded_restart_contract_current,
     render_live_program,
     restart_contract_current,
+    service_app_executable,
     write_live_program,
 )
 
@@ -650,6 +651,7 @@ class LaunchdBackend:
             str(kcbin),
             working_dir=str(worktree),
             path_prefix=cutover_path(worktree / ".venv" / "bin"),
+            app_executable=service_app_executable(),
         )
 
     def snapshot(self) -> str | None:
@@ -661,7 +663,7 @@ class LaunchdBackend:
 
     async def stage(self, worktree: Path, kcbin: Path) -> tuple[bool, str, str]:
         try:
-            content = self._render(worktree, kcbin)
+            content = await _off_loop(self._render, worktree, kcbin)
         except _UnsafeTargetValue as exc:
             return False, "unsafe_path", f"unsafe value in live target: {exc}"
         try:

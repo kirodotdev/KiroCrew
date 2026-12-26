@@ -29,6 +29,7 @@ from kiro_crew.hooks import FileTooLargeError
 from kiro_crew.service import linux as svc_linux
 from kiro_crew.service import macos as svc_macos
 from kiro_crew.service.common import Platform, RestartReport
+from kiro_crew.testing.wait import default_timeout
 from kiro_crew.usage_limit_dev_fakes import ENV_FAKE_USAGE_FILE
 
 # --------------------------------------------------------------------------
@@ -1023,11 +1024,15 @@ class TestGateway:
         async def _run_gateway(cfg, **kw):
             captured["cfg"] = cfg
             captured["kw"] = kw
+            await asyncio.wait_for(
+                asyncio.gather(*cli_server._APP_ADOPTION_TASKS), default_timeout()
+            )
 
         monkeypatch.setattr(cli_server, "run_gateway", _run_gateway)
         monkeypatch.setattr(cli_server, "activate_mise", lambda: [])
         monkeypatch.setattr(cli_server, "ensure_dev_dist_symlink", lambda: tmp_path / "dist")
         monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: False)
+        monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: False)
         cfg_file = tmp_path / "config.json"
         cfg_file.write_text("{}", encoding="utf-8")
         monkeypatch.setattr(cli_server, "config_path", lambda: cfg_file)
@@ -1164,15 +1169,113 @@ class TestGateway:
         assert any("live-gateway launcher" in r.message for r in caplog.records)
         assert "kw" in captured  # the gateway still started
 
-    def test_the_desktop_bundle_only_repoints_the_launchd_launcher(self, gw, monkeypatch) -> None:
-        calls: list[dict] = []
+    def test_the_desktop_bundle_restores_no_missing_launcher_but_adopts_the_app(
+        self, gw, monkeypatch
+    ) -> None:
+        calls: list[dict | str] = []
         monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
         monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: False)
         monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: calls.append(kw))
+        monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: calls.append("adopt") or False)
 
         asyncio.run(cli_server._gateway(no_dashboard=True))
 
-        assert calls == [{"restore_missing": False}]
+        assert calls == [{"restore_missing": False}, "adopt"]
+
+    @pytest.mark.parametrize("restore_allowed", [True, False])
+    @pytest.mark.parametrize("adopted", [True, False])
+    def test_a_launcher_moved_onto_the_app_restarts_nothing(
+        self, gw, monkeypatch, adopted, restore_allowed
+    ) -> None:
+        captured, _ = gw
+        calls: list[str] = []
+        monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+        monkeypatch.setattr(
+            cli_server, "_launchd_launcher_restore_allowed", lambda: restore_allowed
+        )
+        monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: calls.append("ensure"))
+        monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: calls.append("adopt") or adopted)
+        monkeypatch.setattr(svc_macos, "_runs_as_launchd_job", lambda **kw: True)
+        monkeypatch.setattr(platform_compat, "trusted_system_bin", lambda name: f"/bin/{name}")
+        monkeypatch.setattr(svc_macos, "restart", lambda **kw: calls.append("restart") or True)
+        asyncio.run(cli_server._gateway(no_dashboard=True))
+        assert calls == ["ensure", "adopt"]
+        assert "kw" in captured
+
+    def test_the_app_adoption_holds_the_make_live_lock(self, gw, monkeypatch) -> None:
+        import concurrent.futures
+
+        from kiro_crew.gateway_cutover import cutover
+        from kiro_crew.loop_lock import LoopBoundLock
+        from kiro_crew.testing.wait import default_timeout
+
+        monkeypatch.setattr(cutover, "_MAKE_LIVE_LOCK", LoopBoundLock())
+        adopted: concurrent.futures.Future[None] = concurrent.futures.Future()
+        seen: list[bool] = []
+
+        async def _run_gateway(cfg, **kw):
+            await asyncio.wait_for(asyncio.wrap_future(adopted), default_timeout())
+
+        def _adopt() -> bool:
+            seen.append(cutover._MAKE_LIVE_LOCK.locked())
+            adopted.set_result(None)
+            return False
+
+        monkeypatch.setattr(cli_server, "run_gateway", _run_gateway)
+        monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+        monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: None)
+        monkeypatch.setattr(svc_macos, "adopt_app_launch", _adopt)
+
+        asyncio.run(cli_server._gateway(no_dashboard=True))
+
+        assert seen == [True]
+
+    def test_the_gateway_starts_before_the_app_adoption_finishes(self, gw, monkeypatch) -> None:
+        import threading
+
+        from kiro_crew.testing.wait import default_timeout
+
+        captured, _ = gw
+        started = threading.Event()
+        seen: list[bool] = []
+
+        async def _run_gateway(cfg, **kw):
+            captured["kw"] = kw
+            started.set()
+            await asyncio.wait_for(
+                asyncio.gather(*cli_server._APP_ADOPTION_TASKS), default_timeout()
+            )
+
+        def _adopt() -> bool:
+            seen.append(started.wait(default_timeout()))
+            return False
+
+        monkeypatch.setattr(cli_server, "run_gateway", _run_gateway)
+        monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+        monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: None)
+        monkeypatch.setattr(svc_macos, "adopt_app_launch", _adopt)
+
+        asyncio.run(cli_server._gateway(no_dashboard=True))
+
+        assert seen == [True]
+
+    def test_a_failed_app_adoption_is_logged_and_the_gateway_still_starts(
+        self, gw, monkeypatch, caplog
+    ) -> None:
+        captured, _ = gw
+        monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+        monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: None)
+
+        def boom() -> bool:
+            raise OSError("read-only Application Support")
+
+        monkeypatch.setattr(svc_macos, "adopt_app_launch", boom)
+        with caplog.at_level("WARNING", logger="kiro_crew.cli_server"):
+            asyncio.run(cli_server._gateway(no_dashboard=True))
+        assert any(
+            "rewrite the launchd live-gateway launcher" in r.getMessage() for r in caplog.records
+        )
+        assert "kw" in captured
 
 
 # --------------------------------------------------------------------------

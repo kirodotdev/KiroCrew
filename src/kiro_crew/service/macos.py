@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
@@ -43,6 +44,43 @@ STDERR_LOG = LOG_DIR / "gateway.err"
 #: See :func:`kiro_crew.service.common.launchd_live_program` for why the agent
 #: runs a generated launcher rather than the resolved binary.
 LIVE_PROGRAM = Path(launchd_live_program())
+APP_ROOTS = (Path("/Applications"), Path.home() / "Applications")
+
+
+def family_app_bundles(roots: tuple[Path, ...] = APP_ROOTS) -> tuple[Path, ...]:
+    from kiro_crew import release_channel
+    from kiro_crew.edition import is_lts
+
+    if is_lts():
+        name = "KiroCrew LTS.app"  # brand-ok -- product name
+    elif release_channel.channel() == "nightly":
+        name = "KiroCrew Nightly.app"
+    else:
+        name = "KiroCrew.app"
+    return tuple(root / name for root in roots)
+
+
+APP_BUNDLES = family_app_bundles()
+APP_BUNDLE_ID_SUFFIX = ".kiro.crew"
+APP_GATEWAY_SHIM = (
+    'const { spawn } = require("child_process");'
+    " const env = { ...process.env };"
+    " delete env.ELECTRON_RUN_AS_NODE;"
+    " const [program, ...args] = process.argv.slice(1);"
+    ' const child = spawn(program, args, { stdio: "inherit", env });'
+    ' const forwarded = ["SIGTERM", "SIGINT", "SIGHUP"];'
+    " for (const sig of forwarded) process.on(sig, () => { child.kill(sig); });"
+    ' child.on("error", (err) => {'
+    " process.stderr.write(`kirocrew: could not start ${program}: ${err.message}\\n`);"
+    " process.exit(127); });"
+    ' child.on("exit", (code, signal) => {'
+    " if (signal) {"
+    " for (const sig of forwarded) process.removeAllListeners(sig);"
+    ' const signum = require("os").constants.signals[signal] || 0;'
+    " setTimeout(() => process.exit(128 + signum), 1000);"
+    " process.kill(process.pid, signal); return; }"
+    " process.exit(code === null ? 1 : code); });"
+)
 
 
 def _xml_escape(value: str) -> str:
@@ -202,8 +240,28 @@ def _sh_quote(raw: str) -> str:
     return "'" + raw.replace("'", "'\\''") + "'"
 
 
+def service_app_executable() -> str | None:
+    for bundle in APP_BUNDLES:
+        info = _plist_payload(bundle / "Contents" / "Info.plist")
+        if info is None:
+            continue
+        identifier = info.get("CFBundleIdentifier")
+        if not isinstance(identifier, str) or not identifier.endswith(APP_BUNDLE_ID_SUFFIX):
+            continue
+        if not (bundle / "Contents" / "Frameworks" / "Electron Framework.framework").is_dir():
+            continue
+        name = info.get("CFBundleExecutable")
+        if not isinstance(name, str) or not name or "/" in name:
+            continue
+        executable = bundle / "Contents" / "MacOS" / name
+        if _is_executable_file(executable):
+            return str(executable)
+    return None
+
+
 def render_live_program(target_bin: str, *, working_dir: str | None = None,
-                        path_prefix: "list[str] | None" = None) -> str:
+                        path_prefix: "list[str] | None" = None,
+                        app_executable: str | None = None) -> str:
     """Render the launcher the agent executes (see LIVE_PROGRAM).
 
     With no *working_dir* this is a pass-through to *target_bin* — what a plain
@@ -226,8 +284,127 @@ def render_live_program(target_bin: str, *, working_dir: str | None = None,
     if path_prefix:
         lines.append(f"PATH={_sh_quote(':'.join(path_prefix))}")
         lines.append("export PATH")
+    if app_executable:
+        lines += [
+            f"if [ -x {_sh_quote(app_executable)} ]; then",
+            "    ELECTRON_RUN_AS_NODE=1",
+            "    export ELECTRON_RUN_AS_NODE",
+            f"    exec {_sh_quote(app_executable)} -e {_sh_quote(APP_GATEWAY_SHIM)}"
+            f" {_sh_quote(target_bin)} \"$@\"",
+            "fi",
+        ]
     lines.append(f"exec {_sh_quote(target_bin)} \"$@\"")
     return "\n".join(lines) + "\n"
+
+
+def _app_hop(text: str) -> str | None:
+    import shlex
+
+    for line in text.splitlines():
+        if line.startswith("if [ -x "):
+            try:
+                words = shlex.split(line)
+            except ValueError:
+                return None
+            return words[3] if len(words) > 3 else None
+    return None
+
+
+class _Launcher(NamedTuple):
+    target_bin: str
+    working_dir: str | None
+    path_prefix: list[str] | None
+    app_executable: str | None
+
+
+def _parse_launcher(text: str) -> _Launcher | None:
+    import shlex
+
+    lines = text.splitlines()
+    exec_lines = [line for line in lines if line.startswith("exec ")]
+    if len(exec_lines) != 1:
+        return None
+    try:
+        argv = shlex.split(exec_lines[0])
+        cd = [shlex.split(line) for line in lines if line.startswith("cd ")]
+        path = [shlex.split(line) for line in lines if line.startswith("PATH=")]
+    except ValueError:
+        return None
+    if len(argv) != 3 or argv[2] != "$@" or len(cd) > 1 or len(path) > 1:
+        return None
+    working_dir = cd[0][1] if cd and len(cd[0]) > 1 else None
+    path_prefix = path[0][0][len("PATH="):].split(":") if path and path[0] else None
+    app = _app_hop(text)
+    for candidate in (None, app) if app else (None,):
+        parsed = _Launcher(argv[1], working_dir, path_prefix, candidate)
+        rendered = render_live_program(
+            parsed.target_bin,
+            working_dir=parsed.working_dir,
+            path_prefix=parsed.path_prefix,
+            app_executable=parsed.app_executable,
+        )
+        if rendered == text:
+            return parsed
+    return None
+
+
+def _plain_launcher(text: str) -> "tuple[str, str | None] | None":
+    parsed = _parse_launcher(text)
+    if parsed is None or parsed.working_dir or parsed.path_prefix:
+        return None
+    return parsed.target_bin, parsed.app_executable
+
+
+def adopt_app_launch() -> bool:
+    if LIVE_PROGRAM.is_symlink():
+        return False
+    try:
+        text = LIVE_PROGRAM.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    parsed = _parse_launcher(text)
+    if parsed is None:
+        return False
+    if not _runs_as_launchd_job(via_app=parsed.app_executable is not None):
+        return False
+    target = parsed.target_bin
+    app = service_app_executable()
+    if app == parsed.app_executable:
+        return False
+    current = parsed.app_executable
+    if app is None and current is not None and any(
+        Path(current).is_relative_to(bundle) for bundle in APP_BUNDLES
+    ):
+        return False
+    write_live_program(
+        render_live_program(
+            target,
+            working_dir=parsed.working_dir,
+            path_prefix=parsed.path_prefix,
+            app_executable=app,
+        )
+    )
+    if app is None:
+        log.warning(
+            "Pointed the launchd launcher at %s directly instead of through %s, which "
+            "is outside this install's release family: no usable app of this "
+            "install's family was found. Applies from the next start of %s.",
+            target, parsed.app_executable, LAUNCHD_LABEL,
+        )
+        return True
+    log.warning(
+        "Pointed the launchd launcher at %s through %s, so macOS folder access "
+        "granted to the app covers the gateway from the next start of %s.",
+        target, app, LAUNCHD_LABEL,
+    )
+    return True
+
+
+def _runs_as_launchd_job(*, via_app: bool) -> bool:
+    from kiro_crew.service import gateway_identity
+
+    pids = gateway_identity._launchd_pids()
+    return os.getpid() in pids or (via_app and os.getppid() in pids)
 
 
 def write_live_program(contents: str, path: Path | None = None) -> None:
@@ -416,39 +593,32 @@ def _repoint_versioned_launcher(*, only_dead: bool = False) -> bool:
     With ``only_dead`` the launcher is rewritten only when its program cannot be
     executed. A symlinked launcher and a relative target are never rewritten.
     """
-    import shlex
-
     if LIVE_PROGRAM.is_symlink():
         return False
     try:
         text = LIVE_PROGRAM.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return False
-    exec_lines = [line for line in text.splitlines() if line.startswith("exec ")]
-    if len(exec_lines) != 1:
+    parsed = _plain_launcher(text)
+    if parsed is None:
         return False
-    try:
-        argv = shlex.split(exec_lines[0])
-    except ValueError:
+    target, app = parsed
+    if not os.path.isabs(target):
         return False
-    if len(argv) != 3 or argv[2] != "$@" or render_live_program(argv[1]) != text:
-        return False
-    if not os.path.isabs(argv[1]):
-        return False
-    if only_dead and _is_executable_file(Path(argv[1])):
+    if only_dead and _is_executable_file(Path(target)):
         return False
     # Not service_exec_path: the version folder this launcher names is usually
     # already gone, which is the failure this heal exists for.
     if os.environ.get("KIROCREW_SERVICE_BIN", "").strip():
         return False
-    stable = toolbox_launcher_for(argv[1])
+    stable = toolbox_launcher_for(target)
     if stable is None:
         return False
-    write_live_program(render_live_program(stable))
+    write_live_program(render_live_program(stable, app_executable=app))
     log.warning(
         "Repointed the launchd launcher at %s from %s to %s: a Toolbox update "
         "removes old version dirs, which would leave the agent %s nothing to run.",
-        LIVE_PROGRAM, argv[1], stable, LAUNCHD_LABEL,
+        LIVE_PROGRAM, target, stable, LAUNCHD_LABEL,
     )
     return True
 
@@ -552,7 +722,7 @@ def install(*, headless: bool = False) -> None:
     # Write the launcher BEFORE loading: a loaded agent whose Program does not
     # exist fails to spawn and KeepAlive would retry it in a tight loop.
     target = service_exec_path(_legacy_through_link(kirocrew_bin()))
-    write_live_program(render_live_program(target))
+    write_live_program(render_live_program(target, app_executable=service_app_executable()))
     # Boot out whatever launchd still holds, plist or not: a job whose plist is
     # gone (an earlier uninstall launchd refused, or a hand-deleted file) is
     # still loaded, and bootstrapping over it fails with "5: Input/output error".
