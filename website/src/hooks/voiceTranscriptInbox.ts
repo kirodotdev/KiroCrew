@@ -17,7 +17,9 @@
  *
  * Deliberately NOT a mic owner and NOT a persistence layer: the microphone, the
  * MediaRecorder and the streaming socket still stop on unmount, so leaving Chat
- * never leaves a recording running without any UI to see or stop it. Only the
+ * never leaves a recording running without any UI to see or stop it. A stream
+ * whose capture had already stopped keeps only its socket until the final
+ * transcript arrives, and settles here like a batch request. Only the
  * pending request lives here, plus the audio of the latest failed one (see
  * `failed`), and only until the tab unloads.
  *
@@ -37,6 +39,17 @@
  * single-subscriber shape, which each host's own routing (ChatPage: append to
  * that slot's persisted draft; a pane: drop) then decides.
  */
+
+/**
+ * Live words a stream wrote into a composer: `shown` at offset `at` of the
+ * composer value `written`. A final replaces them only while the draft is still
+ * exactly `written`, so typed text that happens to read the same is never hit.
+ */
+export interface ShownSpan {
+  shown: string
+  written: string
+  at: number
+}
 
 /** A transcription request in flight. */
 export interface PendingTranscription {
@@ -71,6 +84,13 @@ export interface TranscriptResult {
   /** Already-localized failure message, surfaced as the hook's `error`. */
   error?: string
   sessionId: string | null
+  /**
+   * The live text a streaming dictation already left in its composer, which
+   * `text` replaces rather than follows. Set only for a stream handed over here
+   * because its composer unmounted before the final transcript arrived (null
+   * when that text could not be pinned down: the final is then appended).
+   */
+  replaces?: ShownSpan | null
   /**
    * The audio of a failed request. Settling a result that carries one makes it
    * the inbox's single held capture (see `failedCapture`).

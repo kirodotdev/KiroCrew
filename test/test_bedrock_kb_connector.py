@@ -361,6 +361,7 @@ def test_search_keeps_normal_result_strings_unchanged(monkeypatch):
             "score": 0.8,
             "match_type": "remote",
             "source_type": "bedrock_kb",
+            "source_id": "src1",
             "source_name": "Normal source",
             "source_uri": "https://example.test/normal",
             "kb_id": "KBTEST0001",
@@ -1322,6 +1323,8 @@ def test_search_remote_sources_merges_registered_sources(monkeypatch, store):
     results = search_remote_sources(store, "q", 5)
     assert [r["content"] for r in results] == ["b", "a"]
     assert [r["source_name"] for r in results] == ["Two", "One"]
+    assert [r["source_id"] for r in results] == ["s2", "s1"]
+    assert all("source" not in r for r in results)
 
 
 def test_search_remote_sources_queries_only_gateway_attested_rows(monkeypatch, store):

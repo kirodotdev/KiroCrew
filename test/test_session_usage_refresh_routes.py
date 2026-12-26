@@ -87,6 +87,8 @@ class TestPollNeverRefreshesInsideTheInterval:
         monkeypatch.setattr(
             sessions_mod, "_fetch_whoami", AsyncMock(return_value=dict(_IDENTITY_A))
         )
+        # The kiro-cli reading, on a Kiro CLI harness the vault does not own.
+        monkeypatch.setattr(sessions_mod, "_vault_owns_usage", AsyncMock(return_value=False))
         request = self._request()
         spawn = AsyncMock(return_value=_mock_proc(SAMPLE_USAGE.encode()))
         with (
@@ -151,8 +153,9 @@ class TestAccountSwitchDropsTheReading:
         assert first["usage"]["credits_plan"] == 50.0
         fetch.assert_not_called()
         switched, fetch = await self._get(request, "b" * 64)
-        assert switched["usage"] == {"available": False}
-        assert sessions_mod._usage_cache == {"available": False}
+        # Served as loading, not as "no reading": the new account's is on its way.
+        assert switched["usage"] == {}
+        assert sessions_mod._usage_cache == {}
         fetch.assert_called_once()
         assert switched["account"] and switched["account"] != first["account"]
 
@@ -183,7 +186,7 @@ class TestAccountSwitchDropsTheReading:
         assert body["usage"]["credits_plan"] == 50.0
         fetch.assert_not_called()
         body, fetch = await self._get(request, "b" * 64 + vault)
-        assert body["usage"] == {"available": False}
+        assert body["usage"] == {}
         fetch.assert_called_once()
 
     @pytest.mark.asyncio
@@ -216,7 +219,7 @@ class TestAccountSwitchDropsTheReading:
                 asyncio.gather(*request.app["state"]._background_tasks), what="usage refresh"
             )
         for resp in responses:
-            assert json.loads(resp.body)["usage"] == {"available": False}
+            assert json.loads(resp.body)["usage"] == {}
 
     @pytest.mark.asyncio
     async def test_a_manual_refresh_records_the_account_it_reads(self):
@@ -235,7 +238,7 @@ class TestAccountSwitchDropsTheReading:
             await sessions_mod.api_sessions_usage_refresh(request)
         assert sessions_mod._usage_account_fp == "b" * 64
         # A's reading is gone before the refresh runs, so no concurrent GET serves it.
-        assert sessions_mod._usage_cache == {"available": False}
+        assert sessions_mod._usage_cache == {}
 
     @pytest.mark.asyncio
     async def test_a_refresh_that_straddled_the_switch_is_dropped(self, monkeypatch):
@@ -250,7 +253,7 @@ class TestAccountSwitchDropsTheReading:
         alert = AsyncMock()
         monkeypatch.setattr(sessions_mod, "_alert_on_cached_reading", alert)
         await sessions_mod._fetch_usage_then_alert(SimpleNamespace(), vault_owned=False)
-        assert sessions_mod._usage_cache == {"available": False}
+        assert sessions_mod._usage_cache == {}
         assert sessions_mod._usage_cache_ts == 0.0
         alert.assert_not_called()
 
@@ -318,6 +321,9 @@ class TestUsageRefreshRoute:
             sessions_mod, "_fetch_whoami", AsyncMock(return_value=dict(_IDENTITY_A))
         )
         monkeypatch.setattr(sessions_mod, "reject_if_kiro_unverified", AsyncMock(return_value=None))
+        # The kiro-cli reading: a Kiro CLI harness, which Kiro Crew's vault does not
+        # own (on KAS the vault owns it and no scrape runs).
+        monkeypatch.setattr(sessions_mod, "_vault_owns_usage", AsyncMock(return_value=False))
         yield
         _reset_usage_globals()
 

@@ -50,6 +50,14 @@ def read_roots_with_children() -> "int | None":
     rather than a fabricated ``0``. A seeded, complete tree with no branched roots is a
     real ``0``.
 
+    A child counts while it holds a log of its own, or while a child with a log hangs
+    under it. The fold also places a slot with NO log under its creator, from the
+    creator's ``session/spawned``: a child whose first turn has not opened its log, or
+    one whose every unit was removed (a history delete), which that record outlives.
+    Such a node alone does not make its creator a branched root. Keeping a logless
+    node that a logged one cites is the whole rule, because the fold places a logless
+    node only under a creator that has a log.
+
     Folds the tree once per call (O(nodes), bounded by
     :data:`~kiro_crew.crew_log.session_tree.TREE_UNIT_CAP`). No lock of its own, no
     cache: the projection's own read lock is brief and this runs off the writer thread.
@@ -71,7 +79,16 @@ def read_roots_with_children() -> "int | None":
             # A reading missing edges makes a child look like a root; counting it would
             # over-report. Report nothing rather than a wrong number.
             return None
-        return count_roots_with_children(reading.nodes)
+        logged = {record.slot for record in reading.records if record.slot}
+        held = {
+            node.parent_slot
+            for slot, node in reading.nodes.items()
+            if slot in logged and node.parent_slot
+        }
+        nodes = {
+            slot: node for slot, node in reading.nodes.items() if slot in logged or slot in held
+        }
+        return count_roots_with_children(nodes)
     except Exception:  # pragma: no cover - telemetry must never raise into collect
         logger.debug("otel session-tree roots read failed; reporting no observation", exc_info=True)
         return None

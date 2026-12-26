@@ -13,6 +13,8 @@ import { DRAFT_SAVE_DEBOUNCE_MS } from '../utils/draftConstants'
 import { i18nT } from '../i18n/t'
 import { fmtTimeNumeric } from '../i18n/format'
 import { type AutoNudgeLoop, cycleText as loopCycleText, nextCycleText, judgeReading, judgeVerdictTime, loopFinished, isPullRequestWatchKind, AUTONUDGE_LOOPS_QUERY_KEY } from './autoNudgeLoop'
+import { apiTransport } from '../api/apiTransport'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 export type { AutoNudgeLoop } from './autoNudgeLoop'
 
 interface Props {
@@ -77,6 +79,7 @@ const PAUSED_STATUS_KEY: Record<string, string> = {
   structural_terminal: 'components.autoNudgePopover.paused_last_cycle_failed',
   session_start_failures: 'components.autoNudgePopover.paused_last_cycle_failed',
   interrupted_cycle: 'components.autoNudgePopover.paused_interrupted_cycle',
+  unverified_row: 'components.autoNudgePopover.paused_unverified_row',
   claim_unsaved: 'components.autoNudgePopover.paused_claim_unsaved',
   consecutive_failures: 'components.autoNudgePopover.paused_consecutive_failures',
   model_refused: 'components.autoNudgePopover.paused_model_refused',
@@ -104,6 +107,11 @@ class StaleGoalBaseline extends Error {}
  *  the notice is dismissed. */
 const startRefusals = new Map<string, { loopId: string, message: string }>()
 const startRefusalListeners = new Set<() => void>()
+/** Test seam: no refused first fire held, as at load. */
+function __resetStartRefusalsForTests(): void {
+  startRefusals.clear()
+}
+registerModuleStateReset(__resetStartRefusalsForTests)
 function holdStartRefusal(slotKey: string, loopId: string, message: string) {
   startRefusals.set(slotKey, { loopId, message })
   startRefusalListeners.forEach(listener => listener())
@@ -428,7 +436,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
    *  stale copy of a record a write just changed. */
   const loopWrite = useMutation({
     mutationFn: async ({ url, method, body }: { url: string, method: 'PATCH' | 'POST', body?: unknown }): Promise<AutoNudgeLoop> => {
-      const resp = await fetch(url, body === undefined
+      const resp = await apiTransport.request(url, body === undefined
         ? { method }
         : { method, headers: JSON_HEADERS, body: JSON.stringify(body) })
       const data = await resp.json().catch(() => ({}))
@@ -455,7 +463,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
     if (!loop) return
     setSaving(true)
     try {
-      const resp = await fetch(`/api/autonudge/${loop.id}?intent=clear`, { method: 'DELETE' })
+      const resp = await apiTransport.request(`/api/autonudge/${loop.id}?intent=clear`, { method: 'DELETE' })
       if (!resp.ok) {
         // A successful DELETE may return 204 No Content, so the body is read only here.
         const data = await resp.json().catch(() => ({}))

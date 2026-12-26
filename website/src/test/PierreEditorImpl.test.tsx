@@ -388,7 +388,7 @@ describe('PierreEditorImpl cacheKey contract', () => {
   // (to hold the editing session and caret) would leave a grown buffer reusing a
   // stale N-row highlight array — `processFileResult` then indexes past it and
   // throws "Line doesnt exist" on Return. The seam owns that contract so every
-  // caller (CodeEditor, PapyrusEditor, any future one) is correct at once.
+  // caller (CodeEditor, any future one) is correct at once.
   const seedFile = (contents: string): FileContents => ({
     name: 'main.tex',
     contents,

@@ -19,12 +19,11 @@ import AgentSpecNotRewrittenNotice, { agentSpecNotRewritten } from './AgentSpecN
 import { errMessage } from '../utils/thunkError'
 import { Btn } from './ui'
 import MarkdownRenderer from './MarkdownRenderer'
-import { DiscoverySearchBar, DiscoveryStates } from './DiscoverySearchBar'
+import { DiscoverySearchBar, DiscoveryStates, providerFailureLines } from './DiscoverySearchBar'
 import { safeHttpUrl } from '../lib/safeUrl'
 import type { DiscoveredMcpServer, McpDiscoverDetail, McpInstallPlan } from '../types'
 
 import { i18nT } from '../i18n/t'
-import { fmtNumber } from '../i18n/format'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { useScrollEdgesY } from '../hooks/useScrollEdges'
 import { MORE_BELOW_MASK } from './ModelEffortDropdown'
@@ -56,22 +55,18 @@ function installReadyFor(
 }
 
 function ProviderFailureNotice({
-  failed,
-  total,
+  lines,
   allFailed,
   busy,
   onRetry,
 }: {
-  failed: number
-  total: number
+  /** One line per provider that could not search (`providerFailureLines`). */
+  lines: string[]
   allFailed: boolean
   busy: boolean
   onRetry: () => void
 }) {
-  const message = i18nT('components.mcpBrowserModal.provider_results_incomplete', {
-    failed: fmtNumber(failed),
-    total: fmtNumber(total),
-  })
+  const message = lines.join(' ')
   return (
     <div className={allFailed
       ? 'py-6 px-4 flex flex-col items-start gap-3'
@@ -164,8 +159,10 @@ export default function McpBrowserModal({ open, onClose, askAgent = true }: Prop
   const results = useMemo(() => data?.results ?? [], [data])
   const providers = data?.providers ?? []
   const providerOutcomes = data?.provider_outcomes ?? []
-  const failedProviderCount = providerOutcomes.filter(outcome => outcome.status !== 'ok').length
-  const allProvidersFailed = providerOutcomes.length > 0 && failedProviderCount === providerOutcomes.length
+  // Each provider that could not search is named, with its reason when it gave
+  // one (a package manager that is not installed says what to install).
+  const failureLines = providerFailureLines(providerOutcomes)
+  const allProvidersFailed = providerOutcomes.length > 0 && failureLines.length === providerOutcomes.length
 
   // New results or an install note change the rows, not the column's own box,
   // so no observer on the column sees it.
@@ -305,18 +302,16 @@ export default function McpBrowserModal({ open, onClose, askAgent = true }: Prop
           </div>
         ) : allProvidersFailed ? (
           <ProviderFailureNotice
-            failed={failedProviderCount}
-            total={providerOutcomes.length}
+            lines={failureLines}
             allFailed
             busy={isFetching}
             onRetry={() => { void refetch() }}
           />
         ) : (
           <>
-            {failedProviderCount > 0 && (
+            {failureLines.length > 0 && (
               <ProviderFailureNotice
-                failed={failedProviderCount}
-                total={providerOutcomes.length}
+                lines={failureLines}
                 allFailed={false}
                 busy={isFetching}
                 onRetry={() => { void refetch() }}
@@ -369,7 +364,7 @@ export default function McpBrowserModal({ open, onClose, askAgent = true }: Prop
                             {server.display_provider}
                           </span>
                           {server.deprecated && (
-                            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-warn-subtle text-[var(--warn)] font-medium">
+                            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-warn-subtle text-warn-text font-medium">
                               {i18nT('components.mcpBrowserModal.deprecated')}
                             </span>
                           )}
@@ -480,7 +475,7 @@ function InstallStatus({
         {i18nT('components.mcpBrowserModal.installed')}
       </span>
     ) : (
-      <span className="flex items-center gap-1 text-xs text-warn" role="status">
+      <span className="flex items-center gap-1 text-xs text-warn-text" role="status">
         <Check size={iconSize} aria-hidden="true" />
         {i18nT('components.mcpBrowserModal.installed_disabled')}
       </span>
@@ -567,7 +562,7 @@ function ServerDetailPanel({
             {server.display_provider}
           </span>
           {server.deprecated && (
-            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-warn-subtle text-[var(--warn)] font-medium">
+            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-warn-subtle text-warn-text font-medium">
               {i18nT('components.mcpBrowserModal.deprecated')}
             </span>
           )}
@@ -597,7 +592,7 @@ function ServerDetailPanel({
 
       {phase?.step === 'done' && phase.specNotRewritten && <AgentSpecNotRewrittenNotice className="mb-3" askAgent={askAgent} />}
       {phase?.step === 'done' && !phase.enabled && (
-        <div className="mb-3 p-2 rounded bg-warn-subtle border border-warn/30 text-xs text-[var(--warn)]" data-testid="installed-disabled-note">
+        <div className="mb-3 p-2 rounded bg-warn-subtle border border-warn/30 text-xs text-warn-text" data-testid="installed-disabled-note">
           {i18nT('components.mcpBrowserModal.installed_disabled_review_the_entry_in_the_serve')}
           {phase.requiredEnv.length > 0 ? ', set its environment variables,' : ''} {i18nT('components.mcpBrowserModal.and_enable_it_there_to_start_using_it')}
         </div>
@@ -609,7 +604,7 @@ function ServerDetailPanel({
       {phase?.step === 'conflict' && (
         <ErrorNotice
           className="mb-3 text-xs"
-          message={i18nT('components.mcpBrowserModal.a_server_named_already_exists', { name: server.name })}
+          message={i18nT('components.mcpBrowserModal.a_server_named_already_exists', { name: server.name }).replace(/\s+/g, ' ')}
           askAgent
           testId="mcp-browser-detail-conflict"
         />
@@ -654,7 +649,7 @@ function ServerDetailPanel({
           {/* Env vars the user must fill in after install. */}
           {requiredEnv.length > 0 && (
             <div className="mb-3 p-2.5 rounded-md border border-warn/30 bg-warn-subtle" data-testid="required-env">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--warn)] mb-1">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-warn-text mb-1">
                 <KeyRound size={12} aria-hidden="true" />
                 {i18nT('components.mcpBrowserModal.requires_environment_variables')}
               </div>

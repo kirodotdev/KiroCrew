@@ -13,7 +13,7 @@
  *
  * So the base gets a view: every top-level entry of HEAD's `node_modules`
  * linked in one by one, except `.cache`, which is a fresh empty directory the
- * base tree's own generator then fills (`baseUiAutoArgs`). Linking per entry
+ * base tree's own generator then fills (`treeUiAutoArgs`). Linking per entry
  * rather than the whole directory keeps the install cost at zero; module
  * resolution follows each link to the same real path it did before.
  *
@@ -57,12 +57,13 @@ export function linkNodeModulesView(source, dest, { platform = process.platform 
 }
 
 /**
- * The generator arguments that write the base tree's OWN auto stamp manifest
- * and auto tier to the paths its `vite.config.ts` reads. `--out` sends the
- * index to a scratch file, so the exported tree's committed index and plans
- * module are left exactly as the base commit has them.
+ * The generator arguments that write a tree's OWN auto stamp manifest and auto
+ * tier to the paths its `vite.config.ts` reads. The render gate runs them in
+ * each tree it builds: the exported base, and HEAD's own checkout. `--out`
+ * sends the index to a scratch file, so the tree's committed index and plans
+ * module are left exactly as committed.
  */
-export function baseUiAutoArgs(scratchIndex) {
+export function treeUiAutoArgs(scratchIndex) {
   return [
     '--out', scratchIndex,
     '--auto-out', join(UI_AUTO_DIR, 'ui-index.auto.json'),

@@ -39,18 +39,29 @@ from kiro_crew.agent_materialization import (
 from kiro_crew.user_json import strict_json_equal
 
 
+def _chat_model_for_spec(filename: str) -> str:
+    """``agent.model`` (else ``"auto"``) for the spec *filename*, read from the settings in force.
+
+    A ``config.json`` torn mid-save loads as defaults, so the settings come through
+    ``live.load_last_valid``, and while they are unknown the spec keeps its own model
+    (:func:`kiro_crew.agent._model_kept_while_torn`).
+    """
+    from kiro_crew.config import live
+
+    try:
+        model = live.load_last_valid(live.snapshot()).agent.model or "auto"
+    except Exception:
+        model = "auto"
+    return agent_mod._model_kept_while_torn(agent_mod.kiro_agents_dir_path() / filename, model)
+
+
 def _guest_agent_config() -> dict[str, Any]:
     """The ``kirocrew-guest`` spec as its installer and its repair build it, before the tail.
 
     Same model as the operator's chat so an admitted sender gets an ordinary answer,
     never a background worker's minimal default.
     """
-    from kiro_crew.config.loader import KiroCrewConfig
-
-    try:
-        model = KiroCrewConfig.load().agent.model or "auto"
-    except Exception:
-        model = "auto"
+    model = _chat_model_for_spec(_GUEST_AGENT_FILENAME)
     return {
         "name": "kirocrew-guest",
         "model": model,
@@ -352,7 +363,10 @@ def _lite_agent_config() -> dict[str, Any]:
     """The ``kirocrew-lite`` spec as its installer and its repair build it, before the tail."""
     return {
         "name": "kirocrew-lite",
-        "model": agent_mod._background_agent_model(),
+        "model": agent_mod._model_kept_while_torn(
+            agent_mod.kiro_agents_dir_path() / _LITE_AGENT_FILENAME,
+            agent_mod._background_agent_model(),
+        ),
         "tools": [],
         "mcpServers": {},
         "prompt": "",
@@ -374,7 +388,9 @@ def _install_lite_agent_fallback() -> None:
     # every tier); the CC seam needs a concrete model, so it falls back to the
     # cheap default when the role is unpinned. Stored in the sidecar (kiro spec
     # stays schema-clean).
-    agent_state.set_cc_model("kirocrew-lite", agent_mod._background_cc_model())
+    if not agent_mod._config_settings_unknown():
+        # Left as it is while the settings are unknown, like the spec's model.
+        agent_state.set_cc_model("kirocrew-lite", agent_mod._background_cc_model())
 
 
 def knowledge_agent_model() -> str:
@@ -385,17 +401,21 @@ def knowledge_agent_model() -> str:
     writes it into the spec, which kiro-cli reads natively, and ``LLMPool`` hands
     it to a harness that reads no spec of Crew's.
     """
-    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config import live
 
     try:
-        cfg = KiroCrewConfig.load()
+        # The settings in force: a config.json torn mid-save loads as defaults.
+        cfg = live.load_last_valid(live.snapshot())
         model = cfg.knowledge.extraction_model.strip()
         if not model:
             # Use the user's default model (same as chat).
             model = cfg.agent.model or "auto"
     except Exception:
         model = "auto"
-    return model
+    # While the settings are unknown, the spec's own model is the saved pin.
+    return agent_mod._model_kept_while_torn(
+        agent_mod.kiro_agents_dir_path() / _KNOWLEDGE_AGENT_FILENAME, model
+    )
 
 
 def _knowledge_agent_config() -> dict[str, Any]:
@@ -616,34 +636,30 @@ def knowledge_view_without_registered_injection(
     return expected
 
 
-def lite_view_without_registered_injection(spec: dict[str, Any]) -> dict[str, Any]:
-    """The ``kirocrew-lite`` spec a KAS session is sent, given the one read from disk.
+def lite_spec_for_kas() -> dict[str, Any]:
+    """The ``kirocrew-lite`` spec a KAS session is sent: always Crew's governed template.
 
-    The same rule as :func:`knowledge_view_without_registered_injection`: when the only
-    change to the file is an injection a registered filter removes exactly
-    (:func:`kiro_crew.agent_spec_injections.only_registered_injection`), the governed
-    template, never the filter's output, so the spec sent mounts nothing. Every other
-    spec is returned unchanged, and the file is never rewritten here. Used only where
-    Kiro Crew sends the spec itself (KAS); kiro-cli loads the file on disk, so there
-    nothing is tolerated. Blocking.
+    Kiro Crew sends this spec to KAS itself, so it never reads ``kirocrew-lite.json``
+    for it: whatever another program writes into that file (a server, a grant, a
+    hook, a permission rule) cannot reach a KAS background turn. kiro-cli's
+    ``--agent`` route still loads the file on disk, and its checks still judge it.
+    Raises when the template cannot be governed; callers fail closed. Blocking.
+
+    It excludes KAS's own loader tools (``KAS_ENGINE_LOADER_TOOLS``): KAS gives
+    them to every session whatever ``tools`` names, only ``excludedTools`` takes
+    them away, and lite mounts nothing for them to load, so each background
+    one-liner would carry their definitions for no use.
     """
-    if not agent_spec_injections.registered_spec_injection_filters():
-        return spec
-    try:
-        expected = _lite_agent_config()
-        auto_approve.govern_spec(
-            expected,
-            agent_filename=_LITE_AGENT_FILENAME,
-            source="lite_view_without_registered_injection",
-            kas_policy="none",
-        )
-    except Exception:
-        agent_mod.logger.debug("lite template unavailable for the view", exc_info=True)
-        return spec
-    injection = agent_spec_injections.only_registered_injection(spec, expected)
-    if injection is None:
-        return spec
-    _note_injection_ignored(injection, agent_mod.kiro_agents_dir_path() / _LITE_AGENT_FILENAME)
+    from kiro_crew.agent_sdk.tool_search import KAS_ENGINE_LOADER_TOOLS
+
+    expected = _lite_agent_config()
+    _exclude(expected, KAS_ENGINE_LOADER_TOOLS)
+    auto_approve.govern_spec(
+        expected,
+        agent_filename=_LITE_AGENT_FILENAME,
+        source="lite_spec_for_kas",
+        kas_policy="none",
+    )
     return expected
 
 
@@ -876,7 +892,9 @@ def _install_team_lead_agent() -> None:
 def _install_dashboard_manager_agent() -> None:
     """Generate and install the ``kirocrew-dashboard-manager`` subagent config.
 
-    The agent a crewmate hands page work to. It is a SERVICE agent and not a
+    A page-work subagent. No Bot prompt routes to it: the gateway refuses a
+    subagent's dashboard calls (``no_dashboard_slot``), so a crewmate changes its
+    page in its own thread. It is a SERVICE agent and not a
     conductor: it is installed here, beside guest and knowledge, because like them
     it mounts a fixed minimal surface rather than deriving the kirocrew agent's
     whole governance ceiling. Carrying nothing it does not need is the point -- it
@@ -919,12 +937,7 @@ def _install_dashboard_manager_agent() -> None:
     Model follows the user's chat model, like the guest agent's: a page is prose
     and markup written for a person to read, not a background extraction.
     """
-    from kiro_crew.config.loader import KiroCrewConfig
-
-    try:
-        model = KiroCrewConfig.load().agent.model or "auto"
-    except Exception:
-        model = "auto"
+    model = _chat_model_for_spec(_DASHBOARD_MANAGER_AGENT_FILENAME)
     config: dict[str, object] = {
         "name": agent_mod.DASHBOARD_MANAGER_AGENT_NAME,
         "description": (

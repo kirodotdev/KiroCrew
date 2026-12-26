@@ -22,6 +22,9 @@ import type { Source, SourceFileInfo, SourceFilesResponse } from '../pages/knowl
 
 vi.mock('../pages/knowledge/api', () => ({ knowledgeApi: vi.fn() }))
 
+const held = vi.hoisted(() => ({ on: false }))
+vi.mock('../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: () => held.on }))
+
 type ListProps = ComponentProps<typeof SourcesList>
 type Handler = (path: string, opts?: RequestInit) => unknown
 
@@ -71,6 +74,7 @@ const callsTo = (path: string, method?: string) =>
     p === path && (!method || (opts as RequestInit | undefined)?.method === method))
 
 beforeEach(() => {
+  held.on = false
   handler = () => ({ ok: true })
   vi.mocked(api.knowledgeApi).mockReset()
   vi.mocked(api.knowledgeApi).mockImplementation(
@@ -553,9 +557,9 @@ describe('SourcesList — add-source dialog, file branch', () => {
 })
 
 describe('SourcesList — add-source dialog, folder branch', () => {
-  async function openFolderForm(opts: { folderPicker?: boolean; extra?: Handler } = {}) {
+  async function openFolderForm(opts: { folderPicker?: boolean; extra?: Handler; sources?: Source[] } = {}) {
     handler = (path: string, init?: RequestInit) => {
-      if (path === '/sources' && init?.method !== 'POST') return []
+      if (path === '/sources' && init?.method !== 'POST') return opts.sources ?? []
       if (path === '/config') return { enabled: true, supported_formats: [], folder_picker: opts.folderPicker ?? false }
       return opts.extra?.(path, init) ?? { ok: true }
     }
@@ -674,6 +678,22 @@ describe('SourcesList — add-source dialog, folder branch', () => {
     await waitFor(() => expect(callsTo('/sources/new-1/sync', 'POST')).toHaveLength(1))
     expect(screen.queryByLabelText('Folder path')).toBeNull()
   })
+
+  it('names the existing source and stays open when the folder is already one under another spelling', async () => {
+    await openFolderForm({
+      sources: [folder()],
+      extra: (path, init) => {
+        if (path === '/sources' && init?.method === 'POST') return { id: 'f1', status: 'exists', warning: 'This folder is already a source (/tmp/notes).' }
+        return { ok: true }
+      },
+    })
+    fireEvent.change(screen.getByLabelText('Folder path'), { target: { value: '/tmp/notes/' } })
+    fireEvent.click(screen.getByText('Add Folder'))
+
+    expect(await screen.findByTestId('sources-folder-exists')).toHaveTextContent('This folder is already in your sources as “Notes folder”.')
+    expect(screen.getByLabelText('Folder path')).toHaveProperty('value', '/tmp/notes/')
+    expect(callsTo('/sources/f1/sync', 'POST')).toHaveLength(0)
+  })
 })
 
 describe('SourcesList — pending folder confirmation', () => {
@@ -746,6 +766,37 @@ describe('SourcesList — pending folder confirmation', () => {
     // sweep would pick up anyway.
     fireEvent.click(screen.getByText('Cancel'))
     await waitFor(() => expect(callsTo('/sources/p1', 'DELETE')).toHaveLength(1))
-    expect(screen.queryByText('Start Scanning')).toBeNull()
+    await waitFor(() => expect(screen.queryByText('Start Scanning')).toBeNull())
+  })
+
+  it('sends one delete however often Cancel is pressed, and starts no scan meanwhile', async () => {
+    let release: (v: unknown) => void = () => {}
+    await addFolderExpectingConfirmation(150, (path, init) => (
+      path === '/sources/p1' && init?.method === 'DELETE' ? new Promise(res => { release = res }) : { ok: true }
+    ))
+    await screen.findByText('Start Scanning')
+    fireEvent.click(screen.getByText('Cancel'))
+    await waitFor(() => expect(screen.getByText('Cancel')).toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.click(screen.getByText('Cancel'))
+    fireEvent.click(screen.getByText('Start Scanning'))
+    release({ ok: true })
+    await waitFor(() => expect(screen.queryByText('Start Scanning')).toBeNull())
+    expect(callsTo('/sources/p1', 'DELETE')).toHaveLength(1)
+    expect(callsTo('/sources/p1/confirm', 'POST')).toHaveLength(0)
+  })
+})
+
+describe('SourcesList — a teammate removes only what was never scanned', () => {
+  it('offers Remove on an unconfirmed source that holds nothing, and on no other', async () => {
+    held.on = true
+    handler = path => (path === '/sources'
+      ? [src(), folder({ id: 'p1', name: 'Waiting folder', sync_status: 'pending_confirmation', item_count: 0 })]
+      : { ok: true })
+    renderList()
+    await screen.findByText('Waiting folder')
+    expect(screen.getByText('doc.md')).toBeTruthy()
+    fireEvent.click(screen.getByLabelText('Remove source'))
+    await confirmAction('Remove source')
+    await waitFor(() => expect(callsTo('/sources/p1', 'DELETE')).toHaveLength(1))
   })
 })

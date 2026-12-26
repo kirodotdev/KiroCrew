@@ -215,7 +215,7 @@ small files, or of files each just under the per-file cap, would be unbounded. T
 allowance is shared across the whole recursion, because a per-directory cap is not
 a cap on a tree, and it is spent only by a copy that landed.
 
-The same bound applies to the schema PROBE, which is reached by more inputs than
+The 4 MiB manifest bound below applies to the schema PROBE too, which is reached by more inputs than
 the manifest read is: it runs on a root `plugin.json` for every candidate,
 including a directory that turns out not to be a plugin.
 
@@ -290,7 +290,19 @@ this converter refuses still retains something for the operator to read -- a war
 or an unmapped record naming the server and the reason -- so a ceiling on the emitted
 dict bounds none of it: a manifest of nothing but refused servers leaves that dict
 empty forever and grows the report with the input. A duplicate skill directory name
-is skipped with a warning rather than overwriting its predecessor.
+is skipped with a warning rather than overwriting its predecessor. A skills root
+declared more than once is walked once and named in one warning. Two spellings
+name the same root when their path strings match, or when `st_dev`, a nonzero
+`st_ino` and the case-folded folder name all match; a bind mount under another
+name is a second root. Once the 200-skill cap is reached no later root is walked,
+and one warning says that later roots are not read, unless the walk of the root
+before had already met one skill too many.
+
+The search of one root (`_discover_skill_dirs`) names each ceiling it hits, once a
+root: 200 skills found with folders still to search, a folder at the 8-level limit
+that is not empty, a folder with more than `MAX_DIR_ENTRIES` entries, and
+`MAX_SKILL_TREE_DIRS` folders. A root of exactly 200 skills and nothing else writes
+no warning.
 
 **The skip-description allowance is spent ON APPEND, and it is shared across the
 whole tree.** `MAX_SKIP_DESCRIPTIONS` bounds what the copy walk retains to describe

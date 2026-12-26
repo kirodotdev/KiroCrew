@@ -5,18 +5,25 @@ import json
 import struct
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from conftest import make_dir_link, requires_symlinks
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, snapshot_build
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.scaffold import (
+    APP_KIT_DOCS_URL,
+    MANIFEST_REFERENCE_URL,
     _placeholder_icon_png,
     _resolve_for_write,
     _write_sites,
     scaffold_app,
 )
+
+
+def _no_os_login() -> str:
+    raise OSError("no login name")
 
 
 class TestPlaceholderIcon:
@@ -675,6 +682,20 @@ class TestScaffold:
         assert m.description == "A custom description"
         assert m.author == "testuser"
 
+    @pytest.mark.parametrize(
+        ("env", "expected"),
+        [({"USERNAME": "alice"}, "alice"), ({"USER": "bob", "USERNAME": "alice"}, "bob"), ({}, "developer")],
+        ids=["windows-shell", "user-wins", "nothing-resolves"],
+    )
+    def test_default_author_is_the_account_running_it(self, tmp_path, monkeypatch, env, expected):
+        for var in ("LOGNAME", "USER", "LNAME", "USERNAME"):
+            monkeypatch.delenv(var, raising=False)
+        for var, value in env.items():
+            monkeypatch.setenv(var, value)
+        monkeypatch.setattr(snapshot_build, "getpass", SimpleNamespace(getuser=_no_os_login))
+        app_dir = scaffold_app(tmp_path, "author-app")
+        assert AppManifest.from_json_file(app_dir / "app.json").author == expected
+
     def test_agent_is_valid_json(self, tmp_path):
         app_dir = scaffold_app(tmp_path, "json-check")
         agent = json.loads((app_dir / "agents" / "sample-agent.json").read_text(encoding="utf-8"))
@@ -692,6 +713,67 @@ class TestScaffold:
         readme = (app_dir / "README.md").read_text(encoding="utf-8")
         assert "readme-check" in readme
         assert "kirocrew app install" in readme
+
+    def test_readme_names_extension_points_and_links_app_kit(self, tmp_path):
+        """A developer starting from the scaffold learns where each
+        `contributes` key and permission is written down."""
+        readme = (scaffold_app(tmp_path, "docs-app") / "README.md").read_text(encoding="utf-8")
+        for key in (
+            "messageActions",
+            "composerActions",
+            "selectionActions",
+            "linkOpen",
+            "linkPreviews",
+            "sessionApproval",
+        ):
+            assert f"`{key}`" in readme
+        assert APP_KIT_DOCS_URL in readme
+        assert f"{MANIFEST_REFERENCE_URL}#declarative-contributions" in readme
+        assert f"{MANIFEST_REFERENCE_URL}#permissions" in readme
+
+    def test_every_member_the_readme_names_is_a_manifest_field(self, tmp_path):
+        """Each `contributes` key and permission the README lists is one the
+        manifest schema reads, so the scaffold never advertises a dead key."""
+        import dataclasses
+        import re
+
+        from kiro_crew.apps.manifest_contributes import Contributes
+        from kiro_crew.apps.manifest_sections import Permissions
+
+        readme = (scaffold_app(tmp_path, "fields-app") / "README.md").read_text(encoding="utf-8")
+        section = readme.split("## Extension points and permissions", 1)[1].split("\n## ", 1)[0]
+        for owner, cls in (("`contributes`", Contributes), ("`permissions`", Permissions)):
+            line = next(ln for ln in section.split("\n- ") if ln.startswith(owner))
+            named = re.findall(r"`(\w+)`", line.split(":", 1)[1])
+            assert named
+            fields = {f.name for f in dataclasses.fields(cls)}
+            assert set(named) <= fields, set(named) - fields
+
+    def test_linked_docs_exist_with_their_anchors(self):
+        repo = Path(__file__).resolve().parent.parent
+        prefix = "https://github.com/kirodotdev/KiroCrew/blob/main/"
+        for url in (APP_KIT_DOCS_URL, MANIFEST_REFERENCE_URL):
+            assert url.startswith(prefix)
+            assert (repo / url.removeprefix(prefix)).is_file()
+        reference_path = repo / MANIFEST_REFERENCE_URL.removeprefix(prefix)
+        reference = reference_path.read_text(encoding="utf-8")
+        assert "\n## Declarative contributions\n" in reference
+        assert "\n## Permissions\n" in reference
+
+    def test_init_help_links_app_kit(self, capsys):
+        import argparse
+
+        from kiro_crew.cli_parser_agent import register_app_parser
+
+        parser = argparse.ArgumentParser()
+        register_app_parser(parser.add_subparsers(dest="command"))
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(["app", "init", "--help"])
+        assert exc.value.code == 0
+        out = capsys.readouterr().out
+        assert MANIFEST_REFERENCE_URL in out
+        assert APP_KIT_DOCS_URL in out
+        assert "contributes" in out
 
     def test_scaffold_installable(self, tmp_path, monkeypatch):
         """Scaffolded app can be installed by the app manager."""
@@ -777,6 +859,16 @@ class TestScaffold:
         assert pkg["name"] == "ui-app-ui"
         assert "react" in pkg["dependencies"]
         assert "vite" in pkg["devDependencies"]
+
+        # The dashboard provides these at runtime and @kirocrew/app-sdk is not
+        # on npm. npm 7+ installs required peers, so each must be an optional
+        # peer or `npm install` fails on a fresh scaffold with a 404.
+        host_provided = ("@kirocrew/app-sdk", "lucide-react")
+        for spec in host_provided:
+            assert spec not in pkg["dependencies"]
+            assert spec not in pkg["devDependencies"]
+            if spec in pkg.get("peerDependencies", {}):
+                assert pkg["peerDependenciesMeta"][spec] == {"optional": True}
 
         # vite config should externalize shared modules
         vite_cfg = (app_dir / "ui" / "vite.config.ts").read_text(encoding="utf-8")

@@ -135,9 +135,7 @@ def _usage() -> dict[str, Any]:
     return crew_log.read_slot_projection(SLOT, "usage").value
 
 
-# --------------------------------------------------------------------------- #
 # The newest turn's one breakdown
-# --------------------------------------------------------------------------- #
 
 
 def _latest() -> dict[str, Any]:
@@ -220,6 +218,32 @@ def test_an_in_place_compaction_keeps_only_what_was_composed_after_it():
     assert latest["loop_chars"] > 0
 
 
+def test_an_in_place_compaction_moves_the_meter_to_its_after_reading():
+    """A chat at 85% of a 200K window compacted in place to 20%: until the next turn
+    closes, the panel shows the compaction's own reading, not the one taken before it,
+    and not the engine breakdown of the turn that closed before it."""
+    _open()
+    _turn(1, 4_000, _real_profile(user=4_000), used=170_000, window=200_000)
+    before = _latest()
+    assert (before["context_used"], before["engine"] is None) == (170_000, False)
+    crew_log_emit.on_compaction_applied(UNIT, pct_before=85.0, pct_after=20.0)
+    latest = _latest()
+    assert (latest["context_used"], latest["context_window"]) == (40_000, 200_000)
+    assert latest["engine"] is None
+    assert latest["ttft_ms"]["total_ms"] == 2_870
+    assert latest["loop_chars"] == int(40_000 * measured_mod.CHARS_PER_TOKEN)
+    _turn(2, 1_000, None, used=41_500, window=200_000)
+    assert _latest()["context_used"] == 41_500
+
+
+def test_an_in_place_compaction_of_a_reading_with_no_window_leaves_its_size_unknown():
+    _open()
+    _turn(1, 4_000, None, used=170_000, window=0)
+    crew_log_emit.on_compaction_applied(UNIT, pct_before=85.0, pct_after=20.0)
+    latest = _latest()
+    assert (latest["context_used"], latest["loop_chars"]) == (0, 0)
+
+
 def test_a_deferred_compaction_verdict_keeps_the_prompt_composed_before_it_arrived():
     """The verdict settles at the next reading, while that turn is still open, so the
     prompt composed after the compaction and before the verdict stays resident."""
@@ -276,9 +300,7 @@ def test_an_older_measurement_is_not_shown_for_a_newer_unmeasured_turn():
     assert latest["loop_estimated"] is True
 
 
-# --------------------------------------------------------------------------- #
 # The trend ring and the start row
-# --------------------------------------------------------------------------- #
 
 
 def test_a_past_turn_keeps_its_own_blocks_and_its_own_engine_breakdown():
@@ -567,9 +589,7 @@ def test_a_retried_turn_replaces_its_row_rather_than_adding_one():
     assert trace["turn_count"] == 1
 
 
-# --------------------------------------------------------------------------- #
 # Bounded, O(1) state
-# --------------------------------------------------------------------------- #
 
 
 def _entry(seq: int, entry_type: str, data: dict[str, Any]) -> Entry:
@@ -856,9 +876,7 @@ def test_a_measurement_with_no_open_turn_attaches_nowhere():
     )
 
 
-# --------------------------------------------------------------------------- #
 # Rewinds, any sequence
-# --------------------------------------------------------------------------- #
 
 from hypothesis import example, given, settings  # noqa: E402
 from hypothesis import strategies as st  # noqa: E402

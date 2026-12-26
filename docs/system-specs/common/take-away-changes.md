@@ -34,10 +34,12 @@ stricter validator): the rule above still applies to those. The shapes name
 today's seams (`extra_hidden_dirs`, `config.agents`); a PR that renames one
 updates the detector in the same commit.
 
-Check it locally before pushing:
+Check it locally before pushing. Read the diff with the flags PR Hygiene passes,
+plus `--no-color`: a plain `git diff` follows your own git config, and with
+`color.ui=always` or an external diff tool set the check finds no take-away shape.
 
 ```bash
-git diff "$(git merge-base origin/main HEAD)" HEAD > /tmp/pr.diff
+git diff --text --no-color --no-textconv --no-ext-diff "$(git merge-base origin/main HEAD)" HEAD > /tmp/pr.diff
 PR_BODY="$(cat pr-body.md)" python3 .github/scripts/take_away_check.py /tmp/pr.diff
 ```
 

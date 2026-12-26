@@ -34,13 +34,7 @@ SHORT_AP = "fsap-abcd1234"
 LONG_AP = "fsap-0123456789abcdef0"
 
 CONTAINER_SOURCE = (
-    pathlib.Path(td.__file__).resolve().parents[2]
-    / "apps"
-    / "builtins"
-    / "aws_control"
-    / "crew"
-    / "runtime"
-    / "Dockerfile"
+    pathlib.Path(td.__file__).resolve().parents[2] / "crew_image" / "runtime" / "Dockerfile"
 )
 
 

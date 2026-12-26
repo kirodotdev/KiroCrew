@@ -31,9 +31,7 @@ from session_pool_helpers import (  # noqa: F401 -- the autouse fixture register
 from kiro_crew import platform_compat
 from kiro_crew.testing.wait import async_wait_until, finished
 
-# ---------------------------------------------------------------------------
 # _pool_health_loop
-# ---------------------------------------------------------------------------
 
 
 class TestPoolHealthLoop:
@@ -210,9 +208,7 @@ class TestPoolHealthLoop:
         mgr._schedule_replenish.assert_called_once()
 
 
-# ---------------------------------------------------------------------------
 # _pool_pids
-# ---------------------------------------------------------------------------
 
 
 class TestPoolPids:
@@ -275,9 +271,7 @@ class TestPoolPids:
         assert {1111, 2222} <= pids
 
 
-# ---------------------------------------------------------------------------
 # Discard reaping — a discarded provider's OS process must actually die
-# ---------------------------------------------------------------------------
 
 
 class TestDiscardReaping:
@@ -359,17 +353,13 @@ class TestDiscardReaping:
         wedged.shutdown = _never_returns
         self._expired_entry(mgr, wedged)
 
-        # Give the hard-kill offload a PRIVATE executor. Production dispatches it
-        # to `subprocess_executor()`, a process-wide 8-worker singleton shared by
-        # every test in this xdist worker, and a started run_in_executor future
-        # cannot be cancelled — so a sibling test holding those threads (a wedged
-        # PTY close, a real `taskkill` on Windows) makes this offload queue behind
-        # them. That queue wait is unbounded and is NOT covered by
-        # `_POOL_DISCARD_TIMEOUT`, so it could consume the bounded wait below and
-        # fail naming the wedged shutdown — the one thing this
-        # test had already bounded, to 0.05s. A dedicated executor keeps the
-        # assertion about escalation ordering instead of about the shared pool's
-        # spare capacity.
+        # Give the hard-kill offload a PRIVATE executor. Production uses
+        # `subprocess_executor()`, an 8-worker singleton shared by every test in
+        # this xdist worker, and a started future cannot be cancelled. A sibling
+        # test holding those threads (a wedged PTY close, a Windows `taskkill`)
+        # would queue this offload for an unbounded time outside
+        # `_POOL_DISCARD_TIMEOUT`, and the wait below would fail on the wrong
+        # cause. The private executor keeps this about escalation order.
         with (
             ThreadPoolExecutor(max_workers=1) as private_executor,
             patch("kiro_crew.session._sync_kill_provider") as mock_kill,

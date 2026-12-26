@@ -14,6 +14,7 @@ document type, webapp metadata, the content token and dashboard-package bindings
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from kiro_crew.dashboard.handlers.artifacts import (
     api_artifacts_create,
     api_artifacts_list,
 )
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 # ── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -484,6 +486,50 @@ class TestCreate:
         assert (isolated_store.root / "hello" / "current.html").exists()
 
     @pytest.mark.asyncio
+    async def test_an_import_a_read_would_redact_is_refused_and_nothing_is_stored(
+        self, isolated_store, patch_restricted
+    ) -> None:
+        body = {
+            "name": "Notes",
+            "content": f"token: {github_classic()}",
+            "kind": "text",
+            "refuse_redacted": True,
+        }
+        resp = await api_artifacts_create(_request(body=body))
+        assert resp.status == 400
+        assert _json_body(resp)["code"] == "content_redacted"
+        assert _json_body(await api_artifacts_list(_request()))["artifacts"] == []
+        # The same text saved by a tool that did not ask for the check is kept.
+        body["refuse_redacted"] = False
+        assert (await api_artifacts_create(_request(body=body))).status == 201
+        clean = {"name": "Plain", "content": "hello", "kind": "text", "refuse_redacted": True}
+        assert (await api_artifacts_create(_request(body=clean))).status == 201
+
+    @pytest.mark.asyncio
+    async def test_an_import_of_a_file_is_judged_on_the_files_own_bytes(
+        self, isolated_store, patch_restricted, linkable_project
+    ) -> None:
+        """On the first save and on a save over the artifact that file already has."""
+        src = linkable_project / "notes.md"
+        src.write_text(f"token: {github_classic()}", encoding="utf-8")
+        body = {
+            "name": "notes",
+            "content": "nothing secret",
+            "kind": "markdown",
+            "source_path": str(src),
+            "refuse_redacted": True,
+        }
+        refused = await api_artifacts_create(_request(body=body))
+        assert (refused.status, _json_body(refused)["code"]) == (400, "content_redacted")
+        assert _json_body(await api_artifacts_list(_request()))["artifacts"] == []
+        src.write_text("# plain", encoding="utf-8")
+        saved = await api_artifacts_create(_request(body=body))
+        assert saved.status == 201
+        src.write_text(f"token: {github_classic()}", encoding="utf-8")
+        assert (await api_artifacts_create(_request(body=body))).status == 400
+        assert isolated_store.get(_json_body(saved)["slug"]).version == 1
+
+    @pytest.mark.asyncio
     async def test_validation_error_returns_400(self, isolated_store, patch_restricted) -> None:
         body = {"name": "", "content": "x"}
         resp = await api_artifacts_create(_request(body=body))
@@ -499,6 +545,20 @@ class TestCreate:
         resp = await api_artifacts_create(_request(body=body))
         assert resp.status == 400
         assert _json_body(resp)["error"].startswith("source must be str")
+        assert not (isolated_store.root / "kept-out").exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("folder", [None, "Pictures"], ids=["unfiled", "filed"])
+    async def test_a_text_image_returns_400_and_stores_nothing(
+        self, isolated_store, patch_restricted, folder
+    ) -> None:
+        body = {"name": "x", "content": "data:image/png;base64,iVBORw0KGgo=", "kind": "image"}
+        body |= {"slug": "kept-out", "folder": folder}
+        resp = await api_artifacts_create(_request(body=body))
+        assert resp.status == 400
+        error = _json_body(resp)["error"]
+        assert "cannot be saved from text" in error
+        assert "![alt](/absolute/path.png)" in error
         assert not (isolated_store.root / "kept-out").exists()
 
     @pytest.mark.asyncio
@@ -686,6 +746,25 @@ class TestCreate:
         assert result["slug"] == slug
         assert result["version"] == 2
         assert result["content"] == "# v2 from disk"
+
+    @pytest.mark.asyncio
+    async def test_resave_of_a_pictureless_image_is_refused_with_directions(
+        self, isolated_store, patch_restricted, linkable_project
+    ) -> None:
+        src = linkable_project / "pic.txt"
+        src.write_text("data:image/png;base64,iVBORw0KGgo=", encoding="utf-8")
+        body = {"name": "pic", "slug": "pic", "kind": "text", "source_path": str(src)}
+        first = await api_artifacts_create(_request(body=body))
+        assert first.status == 201
+        # A record an older release stored: text under the image kind.
+        meta = isolated_store.root / "pic" / "meta.json"
+        record = {**json.loads(meta.read_text(encoding="utf-8")), "kind": "image"}
+        meta.write_text(json.dumps(record), encoding="utf-8")
+        resp = await api_artifacts_create(_request(body={**body, "kind": "image"}))
+        assert resp.status == 400
+        assert "![alt](/absolute/path.png)" in _json_body(resp)["error"]
+        stored = isolated_store.get("pic")
+        assert (stored.kind, stored.version) == ("image", 1)
 
     @pytest.mark.asyncio
     async def test_promotion_ignores_client_content_and_reads_the_source(
@@ -970,6 +1049,63 @@ class TestPromoteVerdict:
         assert second.status == 200
         assert _json_body(second)["slug"] == _json_body(first)["slug"]
         assert len(isolated_store.list()) == 1
+
+    @pytest.mark.asyncio
+    async def test_re_promoting_an_edited_disposable_file_bumps_its_text(
+        self, isolated_store, patch_restricted, disposable_file
+    ) -> None:
+        """The file panel's Snapshot of a copy re-promotes the file.
+
+        A copy's own snapshot re-reads only its stored bytes, so the panel relies
+        on this dedup bump to carry the file's NEW text (read server-side, not the
+        client's body) into a new version of the same artifact.
+        """
+        first = await api_artifacts_create(
+            _request(body={"name": "scratch", "content": "x", "source_path": str(disposable_file)})
+        )
+        assert first.status == 201
+        disposable_file.write_text("# scratch v2", encoding="utf-8")
+        isolated_store.update(_json_body(first)["slug"], name="Renamed scratch")
+        # The panel sends no name on a re-promote, so the stored one is kept.
+        second = await api_artifacts_create(
+            _request(body={"content": "stale", "source_path": str(disposable_file)})
+        )
+        assert second.status == 200
+        bumped = _json_body(second)
+        assert bumped["slug"] == _json_body(first)["slug"]
+        assert bumped["version"] == _json_body(first)["version"] + 1
+        assert bumped["content"] == "# scratch v2"
+        assert bumped["name"] == "Renamed scratch"
+
+    @pytest.mark.asyncio
+    async def test_re_promotion_refuses_a_save_made_after_its_read(
+        self, isolated_store, patch_restricted, disposable_file
+    ) -> None:
+        """``expected_token`` fences the dedup bump like the update route.
+
+        The panel reads the artifact, versions any unversioned edits, then
+        re-promotes. A save landing after that read must be refused, not
+        overwritten with the file's text.
+        """
+        first = await api_artifacts_create(
+            _request(body={"name": "scratch", "content": "x", "source_path": str(disposable_file)})
+        )
+        slug = _json_body(first)["slug"]
+        read_token = isolated_store.get(slug, assign_token=True).content_token
+        isolated_store.update(slug, content="# saved on the artifact page")
+        disposable_file.write_text("# scratch v2", encoding="utf-8")
+        resp = await api_artifacts_create(
+            _request(
+                body={
+                    "name": "scratch",
+                    "content": "stale",
+                    "source_path": str(disposable_file),
+                    "expected_token": read_token,
+                }
+            )
+        )
+        assert resp.status == 409
+        assert isolated_store.get(slug).content == "# saved on the artifact page"
 
     @pytest.mark.asyncio
     async def test_the_source_path_lookup_runs_off_the_event_loop(

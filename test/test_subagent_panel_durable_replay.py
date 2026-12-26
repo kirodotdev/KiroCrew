@@ -228,7 +228,7 @@ class TestADismissalOutlivesTheManager:
 
         monkeypatch.setattr(subagent_module, "record_panel_dismissal_outcome", record)
         manager = SimpleNamespace(
-            _agents={"a1": SimpleNamespace(id="a1", _ending_claimed=False, done=True)},
+            _agents={"a1": SimpleNamespace(id="a1", _ending_claimed=False, done=True, batch_id="")},
             _tasks={},
             _report_owners={},
         )
@@ -281,7 +281,7 @@ class TestAFailedDismissalWriteIsNotPublished:
 
     def manager(self):
         return SimpleNamespace(
-            _agents={"a1": SimpleNamespace(id="a1", _ending_claimed=False, done=True)},
+            _agents={"a1": SimpleNamespace(id="a1", _ending_claimed=False, done=True, batch_id="")},
             _tasks={"a1": object()},
             _report_owners={},
         )
@@ -891,6 +891,9 @@ class _DeleteRequest:
         self.match_info = {"agent_id": agent_id}
         self.query: dict[str, str] = {}
         self._extra = {} if app is None else {"app": app}
+        if app == "":
+            # The owner's own dashboard session: the local owner, no owner set.
+            self._extra.update(user="local-app", is_dashboard_user=True)
 
     def __contains__(self, key: str) -> bool:
         return key in self._extra
@@ -1237,6 +1240,7 @@ class TestTheLiveManagerPathRecordsTheDismissalToo:
                     id="live1",
                     _ending_claimed=False,
                     done=True,
+                    batch_id="",
                     parent_session_key="dashboard:chat-1",
                 )
             },

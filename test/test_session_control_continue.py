@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
+from session_once_helpers import without_once_fields
 
 from kiro_crew.dashboard import chat_handlers as ch
 from kiro_crew.dashboard import session_control as sc
@@ -26,6 +27,7 @@ from kiro_crew.dashboard.chat_utils import (
     SYNTHETIC_RECOVERY_KIND,
     slot_history_key,
 )
+from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, note_turn_opener
 from kiro_crew.dashboard.handlers import session_control as handlers_sc
 from kiro_crew.mcp_dashboard import TABLE
 from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
@@ -121,6 +123,24 @@ def test_an_interrupted_turn_gets_the_pick_up_body(tmp_path, dispatched, audits)
     (entry,) = list(target._queue)
     assert entry["content"] == _MANUAL_RESUME_MSG
     assert audits[-1]["detail"] == {"body": "resumed"}
+
+
+@pytest.mark.parametrize("outside", [True, False], ids=["another_persons", "the_owners"])
+def test_a_callers_turn_with_no_mode_gives_the_continuation_none(
+    tmp_path, dispatched, audits, outside
+):
+    """A turn a card, an app or another person opened regains no mode through a peer."""
+    state = _make_state(tmp_path)
+    caller = state.get_or_create_slot("chat-1")
+    note_turn_opener(caller, "user", not outside, outside_text=outside)
+    target = state.get_or_create_slot("chat-2")
+    _finished(target)
+
+    caller.task = MagicMock(done=lambda: False)
+    _continue(state, caller)
+
+    (entry,) = list(target._queue)
+    assert entry["meta"][OUTSIDE_TEXT_META_KEY] is outside
 
 
 def test_the_agent_request_does_not_carry_the_human_flag(tmp_path, dispatched, audits):
@@ -356,7 +376,10 @@ def _call_tool(reply: dict):
 )
 def test_tool_carries_the_verified_key_and_reports_the_body(body, phrase):
     out, (post,) = _call_tool({"ok": True, "target": "chat-2", "body": body})
-    assert (post.path, post.body) == ("/api/session-control/continue", {"target": "chat-2"})
+    assert (post.path, without_once_fields(post.body)) == (
+        "/api/session-control/continue",
+        {"target": "chat-2"},
+    )
     assert post.session_key == _VERIFIED
     assert f"Continue sent to `chat-2` ({body})" in out
     assert phrase in out

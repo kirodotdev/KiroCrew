@@ -12,15 +12,21 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from real_data_home import refuse_real_home
+
 from kiro_crew.config import loader
 from kiro_crew.memory_provider import app_client, resolver
+from kiro_crew.testing.wait import default_timeout
 
 FIXTURE_APP = Path(__file__).parent / "fixtures" / "memory_provider_app"
 FIXTURE_ID = "app:memory-fixture/fixture"
@@ -102,6 +108,51 @@ def fixture_provider(monkeypatch: Any, data_path: Path) -> Iterator[SimpleNamesp
         resolver.reset_snapshot_cache()
 
 
+_CUT_APPEND_CHILD = """
+import importlib, json, resource, sys
+module, func, limit, args = json.loads(sys.argv[1])
+append = getattr(importlib.import_module(module), func)
+resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+try:
+    append(*args)
+except OSError as exc:
+    print(json.dumps(exc.errno))
+else:
+    print(json.dumps(None))
+"""
+
+
+def append_on_a_full_disk(
+    tmp_path: Path, path: Path, room: int, append: Callable[..., None], *args: Any
+) -> None:
+    """Run ``append(*args)`` in a child where *path* can grow by *room* bytes only.
+
+    The kernel takes the first *room* bytes and refuses the rest, the short write a
+    full disk makes, and the child's ``OSError`` is raised here. The limit holds for a
+    whole process, so only the child gets it. *path* is a file one directory below the
+    data home. Linux only: macOS measures an append against offset 0.
+    """
+    limit = path.stat().st_size + room
+    call = json.dumps([append.__module__, append.__name__, limit, args])
+    done = subprocess.run(
+        [sys.executable, "-c", _CUT_APPEND_CHILD, call],
+        cwd=str(tmp_path),
+        env={
+            **os.environ,
+            "KIROCREW_HOME": str(path.parent.parent),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    code = json.loads(done.stdout.strip().splitlines()[-1])
+    if code is not None:
+        raise OSError(code, os.strerror(code))
+
+
 def _stored(data_path: Path, store: str) -> list[dict]:
     if not data_path.is_file():
         return []
@@ -111,7 +162,9 @@ def _stored(data_path: Path, store: str) -> list[dict]:
 
 def set_provider(mode: str, provider_id: str = "", **extra: Any) -> None:
     """Write ``memory.provider`` into the isolated data home's config.json."""
+    refuse_real_home()
     path = loader.config_path()
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     memory = data.setdefault("memory", {})
     memory["provider"] = {"mode": mode, "id": provider_id, **extra}

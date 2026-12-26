@@ -13,6 +13,7 @@ import { i18nT } from '../../i18n/t'
 import { fmtNumber } from '../../i18n/format'
 import { OverlayPortal, useLocalCrewHidden } from '../overlayRoot'
 import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { overlayCaptionClearancePx } from '../../lib/electron'
 import { ReactReduxContext } from 'react-redux'
 import { setActiveId } from '../../store/instancesSlice'
@@ -615,18 +616,9 @@ export function Lightbox() {
       // without standing down it would close the whole viewer on the Escape the
       // user meant for the menu, and page the image behind the open menu on an
       // arrow. The other shortcuts (zoom, d, c) are not menu keys and still run.
+      // Escape is the stack layer's (below).
       const menuOpen = menuOpenRef.current
-      if (e.key === 'Escape') {
-        if (menuOpen) return
-        e.preventDefault()
-        // Consume the event so it reaches no bubble-phase host handler. A host
-        // that checks `defaultPrevented` (the Modal family) is already spared by
-        // preventDefault, but the artifact panel's Escape handler
-        // (ArtifactPanel/MarkdownPanel) does not — so without this the Escape
-        // that closes this viewer also closes the underlying artifact (#20630).
-        e.stopPropagation()
-        setState(null)
-      } else if (e.key === 'ArrowLeft') {
+      if (e.key === 'ArrowLeft') {
         if (menuOpen) return
         e.preventDefault()
         setState(s => (s && s.index > 0 ? { ...s, index: s.index - 1 } : s))
@@ -663,14 +655,21 @@ export function Lightbox() {
     // global shortcuts don't fire under them, and this viewer opens ABOVE
     // those dialogs (a README image inside SkillBrowserModal / McpBrowserModal
     // etc). With focus still inside the dialog panel, a bubble-phase listener
-    // here never sees the key — arrows/zoom go dead while Escape still works.
-    // Capture runs before any panel handler. It also fixes Escape ordering
-    // over a Modal: this handler's preventDefault now lands BEFORE Modal's
-    // bubble-phase window listener, so its defaultPrevented skip keeps the
-    // modal open and Escape closes only the viewer.
+    // here never sees the key — arrows/zoom go dead. Capture runs before any
+    // panel handler.
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [isOpen, crewHidden, zoomIn, zoomOut, setZoom, copyCurrentImage, downloadImage])
+  // Escape closes the viewer as an overlay layer on the Escape stack (issue
+  // #25202): the press is consumed ahead of every document listener, so the
+  // dialog or artifact panel that opened the viewer stays open (#20630) and
+  // closes on the next press. While the actions menu is open the press is
+  // Radix's, to close the menu, so the layer yields it.
+  useEscapeLayer(isOpen, () => {
+    if (menuOpenRef.current) return 'yield'
+    setState(null)
+    return 'take'
+  }, ESCAPE_PRIORITY.overlay)
   if (!state) return null
   const img = state.images[state.index]
   const zoomed = zoom > LIGHTBOX_ZOOM_MIN

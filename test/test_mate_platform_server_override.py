@@ -99,6 +99,19 @@ def test_a_crewmate_file_holding_the_bare_override_is_repaired_at_start(home):
     assert repair_partial_platform_servers() == []
 
 
+def test_a_device_named_bots_file_is_repaired_under_the_bots_id(home):
+    """``_Nul.json`` is Bot ``Nul``'s file (``mate_config.mate_config_path``): the repair
+    rewrites that file, not a file for a Bot called ``_Nul``."""
+    from kiro_crew.mate_config_migration import repair_partial_platform_servers
+
+    mates = home / "mates" / "agents"
+    path = mates / "_Nul.json"
+    path.write_text(json.dumps({**BRIAR, "name": "Nul"}), encoding="utf-8")
+    assert repair_partial_platform_servers() == ["Nul"]
+    assert _servers(path) == {"notes": NOTES}
+    assert sorted(p.name for p in mates.glob("*.json")) == ["_Nul.json"]
+
+
 def test_an_owner_edit_made_while_the_platform_repair_runs_is_kept(home, monkeypatch):
     from test_mate_policy_repair import owner_edit_lands_as_the_lock_is_taken
 

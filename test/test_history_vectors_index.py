@@ -11,6 +11,7 @@ while it still prunes a store that an earlier flag-on pass filled.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import time
@@ -18,11 +19,19 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import history, history_index_worker, history_vectors
+from kiro_crew import history, history_index_worker, history_listing_memo, history_vectors
 from kiro_crew import history_vectors_index as chunking
 from kiro_crew.history import ConversationLog
 
 _TOKENIZER = chunking.Tokenizer(lambda text: len(text.split()), "words-1")
+
+
+@pytest.fixture(autouse=True)
+def _no_listing_memo(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    # ``_write`` writes as another process would, which moves no write epoch, and a
+    # rewrite in place or a create inside the directory stamp's clock tick moves no
+    # stamp, so the whole-listing memo would answer the next pass from before it.
+    _floor_monkeypatch.setattr(history_listing_memo, "TTL_SECS", 0.0)
 
 
 def _write(base: Path, key: str, *texts: str, mode: str = "persistent", age: float = 3600) -> None:
@@ -50,7 +59,9 @@ def _pass(base: Path) -> dict[str, int]:
     log = ConversationLog(base_dir=base)
     store = chunking.vector_store_for(base)
     try:
-        return chunking.backfill_chunks(log, store, _TOKENIZER)
+        return chunking.backfill_chunks(
+            log, store, _TOKENIZER, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
     finally:
         store.close()
 
@@ -82,12 +93,38 @@ class TestChunkPass:
         self, tmp_path: Path
     ) -> None:
         _write(tmp_path, "s", "words once open")
+        listed = tmp_path.stat().st_mtime_ns
         _pass(tmp_path)
 
         _write(tmp_path, "s", "words once open", mode="temporary", age=0)
+        # The directory stamp stays where the first listing read it, as on a coarse clock.
+        os.utime(tmp_path, ns=(listed, listed))
         _pass(tmp_path)
 
         assert _keys(tmp_path) == set()
+
+    def test_a_session_turned_private_after_the_listing_loses_its_rows_under_its_lock(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The listing still reads the session as open; its own locked read withholds it."""
+        _write(tmp_path, "s", "words once open")
+        _pass(tmp_path)
+        _write(tmp_path, "s", "words once open", "more words")
+        real = chunking.chunk_session
+        turned: list[str] = []
+
+        def turned_private_first(log, store, key, tokenizer):
+            _write(tmp_path, key, "words once open", "more words", mode="incognito")
+            turned.append(key)
+            return real(log, store, key, tokenizer)
+
+        monkeypatch.setattr(chunking, "chunk_session", turned_private_first)
+        report = _pass(tmp_path)
+
+        assert turned == ["s"]
+        assert _keys(tmp_path) == set()
+        assert _rows(tmp_path, "SELECT count(*) FROM pending_text") == [(0,)]
+        assert report["indexed"] == 0
 
     def test_unreadable_privacy_drops_the_rows_and_retries(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -146,7 +183,9 @@ class TestChunkPass:
         log = ConversationLog(base_dir=tmp_path)
         store = chunking.vector_store_for(tmp_path)
         try:
-            report = chunking.backfill_chunks(log, store, None)
+            report = chunking.backfill_chunks(
+                log, store, None, budget_secs=math.inf  # flake-ok: no budget, not a wait
+            )
         finally:
             store.close()
 
@@ -190,14 +229,22 @@ class TestChunkPass:
         _write(tmp_path, "s", "some words")
         log = ConversationLog(base_dir=tmp_path)
         store = chunking.vector_store_for(tmp_path)
-        chunking.backfill_chunks(log, store, _TOKENIZER)
+        chunking.backfill_chunks(
+            log, store, _TOKENIZER, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
         _write(tmp_path, "s", "some words", mode="incognito")
         monkeypatch.setattr(history_vectors, "wal_truncated", lambda conn: False)
 
-        assert chunking.backfill_chunks(log, store, _TOKENIZER)["remaining"] == 1
+        report = chunking.backfill_chunks(
+            log, store, _TOKENIZER, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
+        assert report["remaining"] == 1
 
         monkeypatch.setattr(history_vectors, "wal_truncated", lambda conn: True)
-        assert chunking.backfill_chunks(log, store, _TOKENIZER)["remaining"] == 0
+        report = chunking.backfill_chunks(
+            log, store, _TOKENIZER, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
+        assert report["remaining"] == 0
         store.close()
 
     def test_a_session_still_being_written_is_deferred(self, tmp_path: Path) -> None:
@@ -244,7 +291,9 @@ class TestChunkPass:
         store = chunking.vector_store_for(tmp_path)
 
         other = chunking.Tokenizer(_TOKENIZER.count_tokens, "words-2")
-        report = chunking.backfill_chunks(log, store, other)
+        report = chunking.backfill_chunks(
+            log, store, other, budget_secs=math.inf  # flake-ok: no budget, not a wait
+        )
 
         assert report["indexed"] == 1
         store.close()

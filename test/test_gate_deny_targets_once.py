@@ -9,9 +9,10 @@ gate's largest cost. These tests pin the count and that the verdict is unchanged
 from __future__ import annotations
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 from kiro_crew import security
-from kiro_crew.hooks import TOOL_DENY, HookManager
+from kiro_crew.hooks import TOOL_DENY
 
 _LONG = (
     "git show origin/main:src/kiro_crew/hooks.py > /tmp/h.py; sed -n 518,560p /tmp/h.py; "
@@ -35,7 +36,7 @@ COMMANDS = [
 
 def _judge(cmd: str, *, title: str | None = None, cwd: str | None = "/tmp"):
     raw = {"command": cmd, **({"cwd": cwd} if cwd else {})}
-    return HookManager().on_tool_call(
+    return manager_with_builtins_on().on_tool_call(
         cmd if title is None else title,
         tool_kind="execute",
         raw_params=raw,

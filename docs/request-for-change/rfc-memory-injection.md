@@ -1,12 +1,12 @@
 ---
 title: Memory lifecycle for the session-start memory block
-status: draft
+status: partial
 author: iamwhatever
 created: 2026-11-09
-last-audited: 2026-11-19
-audited-at: fc89562d69
+last-audited: 2026-11-20
+audited-at: 0c5d8bd5f3
 doc-pr: null
-implementation-prs: []
+implementation-prs: [34260, 35194, 35211, 35222, 35231, 35460, 35461, 35789]
 tracking-issues: []
 supersedes: []
 superseded-by: []
@@ -14,7 +14,27 @@ superseded-by: []
 
 # RFC: Memory lifecycle for the session-start memory block
 
-- Status: draft
+- Status: partial. A maintainer has signed R1 only (Signed scope, below); R1's
+  authority order is on main from #35222. Shadow-first code for other stages is
+  also on main (#34260, #35194, #35211, #35231, #35460, #35461, #35789). On
+  2026-11-20 the owner made R1 (`memory.rule_authority_order`), R4
+  (`memory.lesson_fold`) and kind routing (`memory.kind_routing`, from
+  [rfc-memory-hygiene.md](rfc-memory-hygiene.md)) default `enforce` on early
+  shadow data, before the 14-day, 200-session bar in section 5.2; `off` is the
+  rollback. Once that landed, the owner removed `shadow` from those three flags
+  ahead of the 30-day retirement in P6: each takes `off` or `enforce`, a stored
+  `shadow` reads as `enforce`, and `kirocrew memory shadow report` no longer
+  lists them. On 2026-11-26 the owner did the same for R2
+  (`memory.relevance_rule`) in one step, also before the bar: default
+  `enforce`, `shadow` removed, a stored `shadow` reads as `enforce`, `off` stays
+  the rollback. On 2026-12-07 the owner did the same for R0a
+  (`memory.lesson_origin_gate`), after its shadow report passed the bar (20
+  days, 483 session starts, miss 0/30 against a control of 0/16). On
+  2026-12-15 the owner did the same for R0b (`memory.fact_origin_gate`) and R5
+  (`memory.member_lesson_dedup`), before the bar: R0b on 4 days and 101
+  session starts of shadow data (miss 0/424 against a control of 0/130), R5 on
+  an offline replay of one private store's lesson backup, since no store had
+  shadow folds to score. The other stages stay default off and are not decided. Checked at `0c5d8bd5f3`.
 - Author: iamwhatever
 - Created: 2026-11-09
 - Code is cited by symbol and file at `79bff1f741`; the docs lint keeps line
@@ -58,7 +78,7 @@ six shared primitives:
 Every change in this RFC is one primitive applied at one stage. Default and
 private stores run the same functions.
 
-**Rollout.** Seven flagged stages (R0a, R1 to R6), each default off and shadow
+**Rollout.** Nine flagged stages (R0a, R0b, R0c, R1 to R6), each default off and shadow
 first, after a flagless receipt stage (R0). Only R1 is signed so far. R0a
 records which session wrote each default-store lesson and keeps lessons from
 spans no person spoke in out of the rule tier; on the measured stores 63%
@@ -137,7 +157,7 @@ private consolidation ───> private store: memory_items ──────�
 | `learn_add` and dashboard | both | the caller's `applies`; source `user_explicit` | cosine > 0.85, same scope, authority-aware | `api_lessons_create` (`dashboard/handlers/cron_lessons.py`) -> `write_lesson` (`vector_memory_runtime/lesson_write.py`) |
 | Consolidation | default | model output; unstated stays untagged | same as above (`write_lesson`) | `_save_lessons` (`history_consolidation_memory.py`) |
 | Consolidation | private | model output; unstated stays untagged | exact key `_lesson_key(rule, scope)`; no vector at write time | `apply_consolidation` (`vector_memory_member.py`) |
-| Consolidation facts | both | kind routing, `off` by default | per key | `route_semantic_by_kind` (`memory_kind_routing.py`), `kind_routing` field (`config/memory_sections.py`) |
+| Consolidation facts | both | kind routing, `enforce` by default since 2026-11-20 | per key | `route_semantic_by_kind` (`memory_kind_routing.py`), `kind_routing` field (`config/memory_sections.py`) |
 
 Write-side facts that matter for later sections:
 
@@ -168,8 +188,12 @@ Write-side facts that matter for later sections:
 | Findings | same ranking | `_LESSON_EXPERIENCE_CAP` (5%) | any shared stemmed `\w+` word, no length floor | `any_lesson_overlap`, `_lesson_words` (`lessons.py`) |
 | Preferences | all `pref.*` rows | `_PREFS_STARTUP_CAP = 12_700` | none | `get_preferences_context` (`vector_memory_runtime/semantic.py`) |
 | Task facts, default (V1) | hybrid rank | `_SEMANTIC_MEMORY_CAP` (7.7%) | none | `get_semantic_context` (`semantic.py`) |
-| Task facts, private (V2) | candidates with evidence | same | `relevance_evidence`, cosine floors 0.62 / 0.57 | `semantic_candidates_v2` (`semantic.py`); `relevance_evidence`, `SHORT_COSINE_FLOOR`, `LONG_COSINE_FLOOR` (`memory_v2.py`) |
-| Episodic | vector search | `_EPISODIC_INJECT_CAP = 3_000` | cosine 0.55 (0.42 for long text) | `_EPISODIC_RELEVANCE_THRESHOLD` (`vector_memory_runtime/episodic_search.py`) |
+| Task facts, private (V2) | candidates with evidence | same | `relevance_evidence`, cosine floors 0.62 / 0.57 (0.55 / 0.57 for an instructed query) | `semantic_candidates_v2` (`semantic.py`); `relevance_evidence`, `SHORT_COSINE_FLOOR`, `LONG_COSINE_FLOOR`, `INSTRUCTED_SHORT_COSINE_FLOOR`, `INSTRUCTED_LONG_COSINE_FLOOR` (`memory_v2.py`) |
+| Episodic | vector search | `_EPISODIC_INJECT_CAP = 3_000` | cosine 0.55 (0.42 for long text); 0.515 (0.375) for an instructed query | `_EPISODIC_RELEVANCE_THRESHOLD`, `_EPISODIC_INSTRUCTED_RELEVANCE_THRESHOLD` (`vector_memory_runtime/episodic_search.py`) |
+
+An instructed query is one embedded with the model's query instruction, which
+the bundled Qwen3 model and `ollama:qwen3-embedding*` get
+(`embedding.query_is_instructed`); other models use the plain floors.
 
 Ranking inputs differ by store. The default store passes a query vector to the
 rule block only when the activity block already ranked against the first
@@ -287,7 +311,10 @@ folding and whitespace collapse, must be a substring of one turn whose role is
 the person's and that carries no relayed-message marker. A turn the person
 edited is matched in its final stored form. A quote shorter than three P4
 tokens does not count. A relayed agent message never counts, even if it quotes
-the person.
+the person. The quote must also back the rule: the cosine between the store
+embedder's vectors of the quote and the rule is at least 0.6, so a real but
+unrelated sentence ("help me fix this bug" for "always run the full test
+suite") does not count. With no vector, no quote counts.
 
 **P3 Item identity.** One function `same_item(a, b)` used everywhere:
 
@@ -309,7 +336,8 @@ and is never folded into another row.
   This is the shipped `split_cjk_word` rule, reused unchanged.
 - Admission needs at least one shared significant token.
 - For task facts, both stores use the V2 gate: a row must carry
-  `relevance_evidence` (lexical token or cosine above the 0.62 / 0.57 floors).
+  `relevance_evidence` (lexical token or cosine above the 0.62 / 0.57 floors,
+  0.55 / 0.57 for an instructed query).
 
 **P5 Budget model.** Each block is one row of one table (section 4.3, Select).
 A block declares its cap, its admission gate, its order, and the line it prints
@@ -331,7 +359,9 @@ standing rule applies whatever the topic.
   existing row, so no rollback needs a data migration.
 - A flag is retired when its `enforce` has been the default for 30 days with no
   rollback: one follow-up pull request deletes the flag, its `off` and `shadow`
-  code and its receipt fields.
+  code and its receipt fields. R0a, R0b, R1, R2, R4, R5 and kind routing are the exception the
+  Status line records: their `shadow` code went early, by the owner's decision,
+  and their `off` stays as the rollback.
 
 ### 4.3 The stages, as instances of the primitives
 
@@ -354,7 +384,7 @@ unchanged. Existing rows are unchanged.
 | Where | What runs | Effect |
 |---|---|---|
 | Private consolidation, in the write transaction | P3 steps 1-2 (normalized text) | a textual copy merges into the existing row |
-| Private consolidation, when backfill gives the new row its vector | P3 step 3, only for rows this consolidation wrote and that are not yet served | a match retires the new row with a revision and counts it; the leader is untouched |
+| Private consolidation, when backfill gives the new row its vector | P3 step 3, only for rows this consolidation wrote and that are not yet served | a match whose group leader comes first in P3's visit order (an L1 row, or one newer than the new row) retires the new row with a revision and counts it; a match with an older L3 leader keeps both, since the new row may correct it and R4 shows the newer in the rule block; the leader is untouched |
 | Render, rule block | P3 leader fold | duplicates take no room; the block prints "folded N near-duplicate rules; learn_list shows all" |
 | Maintain | P3 plus an uncertain band | proposals only (section 7) |
 
@@ -440,7 +470,7 @@ signals, per row the new policy would drop:
 
 | Miss signal | Meaning |
 |---|---|
-| a later `memory_recall` in the same session returns the dropped row | the row was needed |
+| a later `memory_recall` in the same session returns the dropped row among the first 2 of its block (lessons and facts ranked apart; rank is a proxy for use) | the row was needed |
 | a rule is re-taught at cosine > 0.85 to a dropped row | the user had to repeat it |
 | an L1 rule is absent from a block it was in before | a hard regression |
 
@@ -474,19 +504,22 @@ by the same revert path Maintain uses.
 Each stage is one pull request, independently shippable and abandonable.
 
 **Signed scope.** A maintainer has signed R1 only (authority order, flag
-`memory.rule_authority_order`, default off, shadow first). R3's quote check and
+`memory.rule_authority_order`, shadow first). On 2026-11-20 the owner made R1
+and R4 default `enforce` on early shadow data, before the bar in section 5.2, and
+R2 on 2026-11-26, R0a on 2026-12-07 once its shadow report passed, and R0b and
+R5 on 2026-12-15, before the bar. R3's quote check and
 tier policy wait for shadow counts of how many would-be demotions the user
-repeats. R0a, R2 and R4 to R6 are proposals; each needs its own sign-off.
+repeats. R6 is a proposal; it needs its own sign-off.
 
 | # | Stage | Flag (default `off`) | Shadow signal | Pass metric | Rollback |
 |---|---|---|---|---|---|
 | R0 | Receipt fields and caps | none (fields written only under a stage's `shadow`) | n/a | receipts stay under every cap in a test that writes past them; off-mode lines unchanged byte for byte | revert the PR |
-| R0a | Admit: provenance and origin gate | provenance: none (additive metadata, always on); gate: `memory.lesson_origin_gate` | per day: passes, passes with no person-sent turn, lessons read, rule-tier lessons, would-be demotions, for consolidation and `learn_add` apart; shadow also keeps the would-be demoted lesson keys | re-teach rate of demoted rows <= control; zero demotions in a span with a person-sent turn; zero L1 rows from a person's own turn demoted | provenance: revert the PR (old rows stay valid); gate: flag off, rows already written `on_topic` stay findings and stay retrievable |
-| R1 | Select: authority order | `memory.rule_authority_order` | ids that enter and leave the rule block | L1 coverage up; miss rate of dropped L3 rows <= control | flag off |
-| R2 | Select: shared matcher | `memory.relevance_rule` | rows admitted only under the old gate | miss rate <= control | flag off |
+| R0a | Admit: provenance and origin gate | provenance: none (additive metadata, always on); gate: `memory.lesson_origin_gate` (default `enforce` since 2026-12-07) | per day: passes, passes with no person-sent turn, lessons read, rule-tier lessons, would-be demotions, for consolidation and `learn_add` apart; shadow also keeps the would-be demoted lesson keys | re-teach rate of demoted rows <= control; zero demotions in a span with a person-sent turn; zero L1 rows from a person's own turn demoted | provenance: revert the PR (old rows stay valid); gate: flag off, rows already written `on_topic` stay findings and stay retrievable |
+| R1 | Select: authority order | `memory.rule_authority_order` (default `enforce` since 2026-11-20) | ids that enter and leave the rule block | L1 coverage up; miss rate of dropped L3 rows <= control | flag off |
+| R2 | Select: shared matcher | `memory.relevance_rule` (default `enforce` since 2026-11-26) | rows admitted only under the old gate | miss rate <= control | flag off |
 | R3 | Admit: tier policy | `memory.lesson_tier_policy` | new keys that would be stored `on_topic`; quote check pass and fail counts | re-teach rate of would-be `on_topic` rows <= control | flag off; rows already written keep their tier and stay retrievable through findings and recall |
-| R4 | Identify: render fold | `memory.lesson_fold` | (leader, folded) id pairs | no L1 folded; miss rate <= control | flag off |
-| R5 | Identify: private write and backfill | `memory.member_lesson_dedup` | would-be merges; default store 0.85-0.95 merge count | miss rate <= control; zero L1 merges | flag off; revert retired rows from revisions |
+| R4 | Identify: render fold | `memory.lesson_fold` (default `enforce` since 2026-11-20) | (leader, folded) id pairs | no L1 folded; miss rate <= control | flag off |
+| R5 | Identify: private write and backfill | `memory.member_lesson_dedup` (default `enforce` since 2026-12-15) | would-be merges; default store 0.85-0.95 merge count | miss rate <= control; zero L1 merges | flag off; revert retired rows from revisions |
 | R6 | Maintain: Dreaming | `memory.dream: off \| propose` | approval lists, refusals, wake-check results | section 7.9 | flag off; revert any run |
 
 R0a runs first because it is the cheapest cut at the pool's growth and its
@@ -530,10 +563,11 @@ shadow answers the C2 agent-text question with live counts. Its rules:
 - **Modes.** `off`: nothing is read; prompt and writes are byte-identical.
   `shadow`: writes as `off` and logs. `enforce`: applies the demotion. No mode
   changes the prompt or a stored row.
-- **Known gaps.** A mixed span keeps its tiers: tracing one lesson to one turn
-  is not deterministic today, and the L2 quote check (R3) is the precise fix.
-  A `learn_add` from a session with no live chat (a sub-agent, a channel
-  thread) is left as submitted. An auto-nudge counts as automatic even in a
+- **Per lesson.** A mixed span keeps its tiers under R0a: R0a does not trace
+  one lesson to one turn. The mixed-span gap is closed by R3 `enforce`, which
+  judges each standing lesson by the P2 quote check, not by R0a.
+- **Known gaps.** A `learn_add` from a session with no live chat (a sub-agent,
+  a channel thread) is left as submitted. An auto-nudge counts as automatic even in a
   loop the person armed. A transcript written before `meta.human` existed
   reads as automatic. A messaging-channel session (Discord, Telegram, Slack and
   the rest) is not gated at all: most channel transports write the person's
@@ -545,6 +579,64 @@ shadow answers the C2 agent-text question with live counts. Its rules:
   host without the agents cgroup reads as a terminal. The JSONL fallback store has no `source` field, so
   there the gate changes the tier only.
 
+R0b extends R0a's gate to the facts that describe the person, behind its own
+flag, default `enforce` since 2026-12-15. Its rules:
+
+| # | Stage | Flag (default `off`) | Shadow signal | Pass metric | Rollback |
+|---|---|---|---|---|---|
+| R0b | Admit: fact origin gate | `memory.fact_origin_gate` (default `enforce` since 2026-12-15) | per day and kind (`pref`, `user`, `preferences_file`): passes, passes with no person-sent turn, facts read, facts held back; the removed shadow mode also kept the held-back keys and a control sample of kept keys | miss rate of held-back keys (a later recall names one) <= control; zero held back in a span with a person-sent turn | flag off; nothing stored is changed, so nothing to restore |
+
+- **Why.** `pref.*` and `user.*` claim to describe the person. On the measured
+  stores 67% (default) and 78% (private) of `pref.*` rows came from spans no
+  person spoke in, and in a hand check of 30 `pref.*` / `user.*` rows 6 stated
+  the person's own preference.
+- **Scope.** Every semantic item whose key starts `pref.` or `user.`, a write
+  or a delete (the writers drop unseen deletes before taking their window, so
+  the gate reads the whole list), and the V1 `preferences_update`. The turn classes and the span are R0a's, read once on
+  the shared result before it branches; there is no second detector.
+- **Enforce.** In a span with no human turn those items, and
+  `preferences_update`, are dropped from the answer. They are not rewritten as
+  `project.*`: a same-named project key may exist. Every other item is written
+  as today.
+- **Not gated.** `project.*` facts and episodes (80% or more came from agent
+  spans; they carry worker findings and make no claim about the person; one-off
+  status is kind routing's job), and `projects_update`.
+- **Modes and gaps.** As R0a: `off` reads nothing, `shadow` writes as `off` and
+  logs, no mode changes the prompt; a mixed span keeps every item; a
+  messaging-channel session is not gated. An agent's own memory-tool write of a
+  `pref.*` key and the external provider path are not covered.
+
+R0c closes the gap R0b's shadow found: kind routing reads `project.*` only, so a
+work status the model files under `pref.*` or `user.*` is written as a fact
+about the person. It is behind its own flag, default `off`. Its rules:
+
+| # | Stage | Flag (default `off`) | Shadow signal | Pass metric | Rollback |
+|---|---|---|---|---|---|
+| R0c | Admit: preference kind routing | `memory.pref_kind_routing` | per day and kind (`pref`, `user`): items labelled, items labelled `state`; shadow also keeps the `state` keys and a control sample of kept keys | miss rate of `state` keys (a later recall names one) <= control | flag off; nothing stored is rewritten |
+
+- **Why.** From 2026-11-24 consolidation writes work progress as `pref.*`
+  (38 to 662 rows a day, while `project.*` fell to about zero), so it skips
+  kind routing. All 12 misses of R0b's shadow were such rows, not the person's
+  preferences.
+- **Scope.** The `pref.*` / `user.*` creates and updates of the delete-fenced
+  answer, first `_MAX_SEMANTIC_PER_CONSOLIDATION` only. Deletes, user-stated
+  writes (they never pass through consolidation) and `preferences_update` are
+  not routed.
+- **Label.** Kind routing's own label call and `state` rules; only its closing
+  "pref.* and user.* items are always facts" line is replaced by one that keeps
+  a stated preference or personal detail a fact. No second classifier.
+- **Modes.** `off` reads nothing. `shadow` keeps `off`'s prompt and writes and
+  labels in one call after the writes. `enforce` adds one prompt line
+  (`pref.*` and `user.*` hold only the owner's own preferences and identity;
+  work progress goes under `project.*`), labels before the writes beside kind
+  routing's call, and drops a `state` item, audited as `work_state`.
+- **Measured.** On a copy of the default store, the label call over the
+  2,435 `pref.*` / `user.*` keys consolidation created or updated in the 14 UTC
+  days to 2026-12-09 said `state` for 1,894 (78%), `fact` for 442 and `event`
+  for 99. It said `state` for 8 or 9 of R0b's 12 missed keys; the other 3 are
+  lasting design notes filed under `pref.*`, which only the `enforce` prompt line
+  can move to `project.*`.
+
 R3 ships behind its flag, default `off`, before its sign-off: its job is to
 produce the counts that sign-off waits for. Its rules:
 
@@ -553,18 +645,19 @@ produce the counts that sign-off waits for. Its rules:
   lesson keeps its tier only with a `user_quote` that passes the P2 check.
   `learn_add`, dashboard and CLI writes and every stored row are unchanged.
   A messaging-channel session is not gated, for R0a's reason.
-- **Prompt.** Only `enforce` asks for `user_quote`. Asking changes the tier the
-  model picks, so a shadow that asked would stop measuring today's writes.
-  `shadow` therefore counts every standing lesson as a would-be demotion (an
-  upper bound on `enforce`), and its quote counts cover only quotes the model
-  offers unasked; quote pass and fail rates come from `enforce`.
+- **Prompt.** Only R3 `enforce` asks for `user_quote`; R0a never does. Asking
+  changes the tier the model picks, so a shadow that asked would stop measuring
+  today's writes. `shadow` therefore asks in one separate bounded call after the
+  writes, shown only the `always` rules and the person's own unrelayed messages,
+  and runs its quotes through the same check; the pass, fail and support counts
+  come from that call. Its answer never reaches a write.
 - **Re-teach.** Under `shadow`, each `learn_add` with a vector is compared,
   before its write, with the stored vectors of the logged would-be demoted
   keys; a cosine above 0.85 counts as a re-teach. An agent's own
   `learn_add` counts only when the person sent the chat's latest turn. That count over the
   would-be demotions is the R3 pass metric.
 
-R4's rules, as built (`memory_lesson_fold.py`; R4 is not signed):
+R4's rules, as built (`memory_lesson_fold.py`; default `enforce` since 2026-11-20 by the owner's decision on early shadow data):
 
 - **Where.** The rule block of the session-start render and its post-compaction
   copy, on the default and private stores. Explicit recall and the JSONL stores
@@ -573,10 +666,10 @@ R4's rules, as built (`memory_lesson_fold.py`; R4 is not signed):
   P2 level, then newest first; each is compared only with kept leaders. An L1
   row is always a leader. A row with a NOT-clause its leader lacks stays a
   leader, so no clause leaves the prompt.
-- **Modes.** `shadow` renders today's block and records `(leader, folded)` id
-  pairs in the receipt field `lesson_fold`. `enforce` drops folded rows before
-  the 37,000 budget is fitted and prints the fold line; the omission line counts
-  only rows that did not fit.
+- **Modes.** `off` renders today's block. `enforce` records `(leader, folded)` id
+  pairs in the receipt field `lesson_fold`, drops folded rows before the 37,000
+  budget is fitted and prints the fold line; the omission line counts only rows
+  that did not fit. The `shadow` mode it shipped with is removed (Status line).
 - **Fixture.** The golden test embedder gives each topic-less row its own vector.
 
 R1 comes next because it fixes S2 on existing stores without rewriting a row.
@@ -584,7 +677,8 @@ R4 needs one test fix first: the golden fixture that gives every topic-less
 row the same vector must give distinct vectors, or it folds everything.
 
 R5's rules, as built (`memory_item_identity.py`, `memory_lesson_dedup.py`; R5 is
-not signed):
+default `enforce` since 2026-12-15 by the owner's decision, with no maintainer
+sign-off):
 
 - **One function.** `same_item` and `leader_fold` implement P3 for R4 and
   Dreaming to reuse. Tier means rule tier (`always` or untagged) versus findings
@@ -598,8 +692,14 @@ not signed):
   both steps admit only rows the rule block would serve (the renderer's own
   eligibility and render filters), so a row no prompt shows never leads;
   a match retires the new row under `enforce` with a revision, and the leader
-  is untouched. "Not yet served" means no dashboard turn's injection receipt
-  names it; an unreadable or oversized receipt set counts as served. Known gap:
+  is untouched, but only when the group's leader comes before the new row in
+  P3's visit order (an L1 row, or one newer than the new row). A match with an
+  older L3 leader keeps both rows and is counted (`kept_newer`): with the shipped
+  embedding model a reversed rule or a changed number scores 0.95 to 0.99, so
+  the new row may be a correction, and R4 already shows the newer in the rule
+  block (the findings tier and explicit recall list both).
+  "Not yet served" means no dashboard turn's injection receipt names it; an
+  unreadable or oversized receipt set counts as served. Known gap:
   only dashboard turns write receipts, and on a worker thread, so a row a CLI,
   task-runner or incognito session was given can still be retired; its leader
   stays served and the revision restores it.
@@ -685,8 +785,23 @@ the same revisions an edit writes.
   the last run, plus the existing rows they are compared with.
 - The first run over the existing backlog is capped per night and resumable: it
   keeps its own cursor and finishes over several nights.
-- Per run: at most 200 rows considered and 10 minutes of wall clock. The run
-  stops at the next batch boundary when any chat starts.
+- Row budget per run, split from the cost cap: at most 2,500 rows past the
+  cursor. On a store of about 17,000 rows that gains about 200 a day, this row
+  budget covers the backlog in about a week of runs. A caught-up store reads only the rows written
+  since. Scanning rows spends no model tokens; the model step keeps its own
+  20,000 input-token cap per run (7.5), and a pair that does not fit the tokens
+  left stops the run before its batch, so the next run reads it again.
+- Every run: at most 10 minutes of wall clock. The run stops at the next batch
+  boundary when any chat starts.
+- Each run first rechecks the open approval list and drops a proposal whose rows
+  are gone or changed, or that today's candidate rules no longer give. When the
+  list is still full (500 entries or the byte cap), the oldest proposals of
+  earlier runs roll off to make room, counted per kind in the run receipt and
+  the day's counters. A proposal is a report entry only, so rolling one off
+  changes no memory row, and a list nobody works through never stops the scan.
+  Only when this run's own proposals fill the list does the cursor stop before
+  the batch whose proposal did not fit, so the next run reads it again. A
+  proposal too large for an empty list is refused instead.
 - Rows that lack a vector are embedded on the bulk queue.
 
 ### 7.5 Candidates, found by code
@@ -891,7 +1006,7 @@ Dreaming's code gate simple: every proposal names a row that exists.
 **Open questions for reviewers.**
 
 1. Q1. Should the default store's `> 0.85` write merge move to P3's 0.95? R5
-   shadow data counts the merges in between.
+   counters, under `enforce`, count the merges in between.
 2. Q2. What zero-bad-merge record lets Dreaming apply exact L3 copies without
    approval?
 3. Q3. Are 20 new rows or 5 sessions the right Dreaming trigger for a light user?

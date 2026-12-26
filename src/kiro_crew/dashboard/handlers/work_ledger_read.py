@@ -40,6 +40,7 @@ from kiro_crew.dashboard.session_activity import (
     session_work_pending,
 )
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.tracing import work as trace_work
 from kiro_crew.validation import WORK_LEDGER_READ_SCHEMA, ValidationError, validate_tool_args
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
@@ -66,9 +67,11 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     ``events=<n>`` shortens each tail, ``item_id`` / ``state`` / ``since`` select
     rows (``accept_batch`` stays built from the WHOLE board, because its contract
     is the whole bar), and ``compact=true`` returns the status columns alone, the
-    derived flags among them, with no events, acceptance or batch. The route does
+    derived flags among them, with no events, acceptance or batch. A compact or
+    ``item_id`` read carries the goal's first line alone (:func:`_goal_line`). The route does
     not size the reply: the MCP tool that carries it to a model fits it to that
-    runtime's cut (``mcp_work._fit_ledger``), measured on the text it delivers.
+    runtime's cut (``mcp_work._fit_ledger``), measured on the text it delivers. For a
+    caller on KAS the answer carries ``read_budget``, a bound under that engine's cut.
     """
     key, refusal = await _caller_key(request, "work_ledger_read")
     if refusal is not None:
@@ -112,6 +115,18 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
             event_tails = await asyncio.to_thread(
                 lambda: {item.item_id: _tail_events(key, item.item_id, tail) for item in shown}
             )
+        # Only an item carrying an ``ask`` can wait on a person, so only those tails
+        # are read for ``awaits_person``, at the Board's own length, so the flag is
+        # the Board's on the same events.
+        ask_tails = await asyncio.to_thread(
+            lambda: {
+                item.item_id: [
+                    event.to_dict() for event in _tail_events(key, item.item_id, _MAX_EVENT_TAIL)
+                ]
+                for item in shown
+                if item.ask and not item.is_terminal
+            }
+        )
     assert record is not None
 
     state: DashboardState = request.app["state"]
@@ -122,7 +137,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     # worker in a thirty-minute build from being flagged. Derived for the compact
     # read too: a patrol that reads only the status columns must still see a dead
     # worker.
-    conductor_alive = _slot_open(state, key)
+    conductor_alive = _conductor_slot_open(state, key)
     # One read for the whole board: an open item whose conductor holds no active
     # work-ledger watch has nobody reading its reports, and the flag puts that in
     # front of the conductor's next turn.
@@ -132,6 +147,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     )
     remote_live = await asyncio.to_thread(work_ledger.remote_liveness_map, key, shown)
     rows: list[dict[str, Any]] = []
+    flagged: list[dict[str, Any]] = []
     for item in shown:
         row = _row_with_flags(
             state,
@@ -141,7 +157,9 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
             report_undelivered=undelivered.get(item.item_id),
             board=key,
             remote_live=remote_live.get(item.item_id),
+            ask_events=ask_tails.get(item.item_id),
         )
+        flagged.append(row)
         if item.worker_instance_id or item.retired_bindings:
             row.update(await asyncio.to_thread(_remote_row_fields, key, item))
         if compact:
@@ -180,11 +198,24 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
             f"read, so it is no longer one to return it to: {why}.",
         )
     _audit(key, "work_ledger_read", "ok", resources=f"{len(rows)} item(s)")
+    if _reads_open_board(options):
+        # The whole board, or its open part (the patrol's own read): its health goes
+        # on the turn reading it (patrol counts).
+        trace_work.note_board_health(getattr(state, "sessions", None), key, flagged)
+    # KAS saves a tool result of 30,000 characters or more to a file and shows the
+    # model only its first and last 500, so a caller on KAS is told that engine's
+    # smaller bound, and the MCP tool fits the reply to it.
+    from kiro_crew.skills_body_reads import kas_read_budget
+
+    budget = kas_read_budget(
+        getattr(state, "sessions", None), request.headers.get("X-Session-Key", "")
+    )
     if published_only:
         return web.json_response(
             _published_payload(
                 record, [(item, bool(row.get("stale"))) for item, row in zip(shown, rows)]
             )
+            | budget
         )
     # ``goal_items_used`` is derived, never stored: the goal's item count, read
     # off the header. The compact read carries it so a round report can state
@@ -198,7 +229,12 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         goal_items_used=record.goal_items_used,
         max_depth=depth_cap,
     )
-    payload: dict[str, Any] = {"conductor": conductor, "items": rows}
+    if compact or options.get("item_id") is not None:
+        # A patrol or one-item read re-runs every cycle and needs the goal only to
+        # recognise it; the whole goal stays on the plain read. ``goal_id`` and
+        # ``goal_version`` still say whether it changed since that read.
+        conductor["goal"] = _goal_line(record.goal)
+    payload: dict[str, Any] = {"conductor": conductor, "items": rows, **budget}
     if compact:
         payload["compact"] = True
     else:
@@ -263,21 +299,19 @@ async def api_work_ledger_accept_eval(request: web.Request) -> web.Response:
         if dirty is not None:
             return dirty
         items = await asyncio.to_thread(work_ledger.list_work_items, key)
-    from kiro_crew import mcp_work
+    from kiro_crew import mcp_work, work_verify
 
     batch = work_ledger.accept_batch(items)
-    # The gateway's working directory is not the channel's worktree, so a done
-    # item whose bar leans on one (a PR with no repo, a relative file path) is
-    # skipped with that reason rather than judged against the wrong directory.
-    placed = [entry for entry in batch["items"] if _bar_is_placed(entry.get("accept"))]
-    unplaced = [
-        entry["id"]
-        for entry in batch["items"]
-        if entry not in placed and entry.get("status") == "done"
-    ]
+    rows = [item.to_dict() for item in items]
+    # The gateway's working directory is not the channel's worktree, so an item the
+    # selection hands the evaluator whose bar leans on one (a PR with no repo, a
+    # relative file path) is skipped with that reason rather than judged against the
+    # wrong directory.
+    chosen, _ = work_verify.select_done({"items": rows, "accept_batch": batch}, item_id)
+    unplaced = [entry["id"] for entry in chosen if not _bar_is_placed(entry.get("accept"))]
     board = {
-        "items": [item.to_dict() for item in items if item.item_id not in unplaced],
-        "accept_batch": {"items": placed},
+        "items": [row for row in rows if row.get("item_id") not in unplaced],
+        "accept_batch": {"items": [e for e in batch["items"] if e["id"] not in unplaced]},
     }
     args = {} if item_id is None else {"item_id": item_id}
     if item_id is not None and item_id in unplaced:
@@ -323,6 +357,7 @@ def _row_with_flags(
     report_undelivered: dict[str, str] | None = None,
     board: str = "",
     remote_live: tuple[bool, bool] | None = None,
+    ask_events: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """One item as a read row, with the flags the store derives at read time.
 
@@ -354,28 +389,52 @@ def _row_with_flags(
 
     ``pending_overdue`` marks an item whose acceptance has read ``pending`` past the
     budget, so the conductor stops polling it and asks the user.
+
+    ``awaits_person`` is the Board's own test (``work_ledger_board.awaits_person``)
+    over *ask_events*, the item's event tail as the Board reads it: the conductor's
+    ``ask`` still stands and the worker's turn is not running. It is what tells an
+    ask passed to a person apart from a report nobody answered. With no
+    *ask_events* (an item with no ``ask``) it is ``False``.
     """
     row = item.to_dict()
     row["orphaned"] = work_ledger.is_orphaned(item, conductor_slot_exists=conductor_alive)
-    running, closed, looping, held = work_ledger.item_liveness(
-        board,
-        item,
-        running=lambda k: _slot_running(state, k),
-        closed=lambda k: _slot_closed(state, k),
-        looping=_slot_looping,
-        held=_slot_loop_held,
-        remote=remote_live if item.worker_instance_id else None,
-    )
-    pending = (
-        False if item.worker_instance_id else _slot_pending(state, item.worker_session_key or "")
-    )
-    row["stale"] = work_ledger.is_stale(
-        item,
-        worker_running=running or pending,
-        worker_closed=closed,
-        worker_looping=looping,
-        worker_loop_held=held,
-    )
+    # A terminal item is never stale (``is_stale``), so its worker's liveness is not
+    # read: the board keeps every closed item, and these reads run on the event loop.
+    row["stale"] = False
+    row["awaits_person"] = False
+    if not item.is_terminal:
+        running, closed, looping, held = work_ledger.item_liveness(
+            board,
+            item,
+            running=lambda k: _slot_running(state, k),
+            closed=lambda k: _slot_closed(state, k),
+            looping=_slot_looping,
+            held=_slot_loop_held,
+            remote=remote_live if item.worker_instance_id else None,
+        )
+        pending = (
+            False
+            if item.worker_instance_id
+            else _slot_pending(state, item.worker_session_key or "")
+        )
+        row["stale"] = work_ledger.is_stale(
+            item,
+            worker_running=running or pending,
+            worker_closed=closed,
+            worker_looping=looping,
+            worker_loop_held=held,
+        )
+        if ask_events is not None:
+            from kiro_crew.dashboard.handlers import work_ledger_board
+
+            worker_key = item.worker_session_key or ""
+            row["awaits_person"] = work_ledger_board.awaits_person(
+                item,
+                ask_events,
+                running=(
+                    running if item.worker_instance_id else _slot_turn_running(state, worker_key)
+                ),
+            )
     row["acceptance_concrete"] = work_ledger.is_acceptance_concrete(item.acceptance)
     row["unpatrolled"] = item.state == "open" and not patrolled
     row["pending_overdue"] = work_ledger.is_pending_overdue(item)
@@ -422,6 +481,20 @@ def _published_payload(
     }
 
 
+#: The most characters of the goal a compact or one-item read carries.
+_GOAL_LINE_MAX = 200
+
+
+def _goal_line(goal: str) -> str:
+    """*goal*'s first line, at most :data:`_GOAL_LINE_MAX` characters, ending in an
+    ellipsis when anything was left out (a later line or the rest of this one)."""
+    text = str(goal or "").strip()
+    line = (text.splitlines() or [""])[0].rstrip()
+    if len(line) > _GOAL_LINE_MAX:
+        return line[: _GOAL_LINE_MAX - 1].rstrip() + "\u2026"
+    return line + "\u2026" if line != text else line
+
+
 #: The fields a ``compact=true`` row carries: what a patrol cycle reads to decide
 #: who moves next, the derived flags included, and nothing that is a
 #: document in its own right (``acceptance``, ``artifacts``, the events).
@@ -440,6 +513,7 @@ _COMPACT_ROW_FIELDS: tuple[str, ...] = (
     "last_report_at",
     "orphaned",
     "stale",
+    "awaits_person",
     "acceptance_concrete",
     "unpatrolled",
     "pending_overdue",
@@ -504,6 +578,19 @@ def _read_options(
             )
         cleaned["since"] = moment
     return cleaned, None
+
+
+def _reads_open_board(options: dict[str, Any]) -> bool:
+    """Whether a read with *options* returns every open item of the board.
+
+    True for an unfiltered read and for ``state=open``, the read the patrol makes:
+    the board's health counts are over its open items, which such a read keeps.
+    """
+    return (
+        options.get("item_id") is None
+        and options.get("since") is None
+        and options.get("state") in (None, "open")
+    )
 
 
 def _passes_filters(item: work_ledger.WorkItem, options: dict[str, Any]) -> bool:
@@ -642,6 +729,27 @@ def _find_slot(state: DashboardState, key: str):
         if slot is not None:
             return slot
     return None
+
+
+def _conductor_slot_open(state: DashboardState, key: str) -> bool:
+    """Whether the conductor *key* (a ledger key) still has an open slot.
+
+    :func:`_slot_open` answers for a dashboard tab, whose slot key is the ledger key
+    (or its ``dashboard_`` spelling). An owner-DM channel conductor's tab is named by
+    its key's filename fold and linked to the channel key, which is the key its MCP
+    process presents and its board is filed under; ``caller_slot_key`` is the
+    resolver every session-control verb uses to find a caller's slot, and it finds
+    that tab. Anything unreadable answers False, as :func:`_slot_open` does.
+    """
+    if _slot_open(state, key):
+        return True
+    if not key:
+        return False
+    try:
+        return bool(session_control.caller_slot_key(state, key))
+    except Exception:  # pragma: no cover - a slot-table read must not fail a read
+        logger.debug("conductor slot lookup failed for %s", key, exc_info=True)
+        return False
 
 
 def _slot_open(state: DashboardState, key: str) -> bool:

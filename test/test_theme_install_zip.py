@@ -175,6 +175,19 @@ class TestExtractThemeZip:
         assert list(dest.iterdir()) == []
         assert sorted(p.name for p in tmp_path.iterdir()) == ["dest"]
 
+    @pytest.mark.parametrize(
+        "name",
+        ["theme.json.", "pack./x.json", "x.css ", "NUL", "pack/com1.txt", "aux /x.json"],
+    )
+    def test_a_name_windows_rewrites_is_refused_before_writing(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        entries = _pack_entries()
+        entries[name] = "x"
+        with pytest.raises(ValueError, match="Windows cannot keep"):
+            theme_zip.extract_theme_zip(_zip(entries), tmp_path)
+        assert list(tmp_path.iterdir()) == []
+
     @pytest.mark.parametrize("kind", ["file", "directory", "macos", "ds-store", "appledouble"])
     def test_over_deep_entries_are_refused_before_writing(self, tmp_path: Path, kind: str) -> None:
         parts = ["a"] * theme_zip._MAX_PATH_PARTS + ["x"]

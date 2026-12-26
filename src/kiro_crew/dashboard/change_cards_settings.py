@@ -35,6 +35,12 @@ def _config_value(path: str) -> Any:
     from kiro_crew.config.loader import KiroCrewConfig
 
     obj: Any = KiroCrewConfig.load()
+    if path == "memory.pinned_memory":
+        # The runtime's reading, so a half-read config reads off here too: the
+        # cards, find_setting and a PATCH's recorded before value all read it here.
+        from kiro_crew import pinned_memory
+
+        return pinned_memory.effective_mode(obj)
     for segment in path.split("."):
         if isinstance(obj, dict):
             obj = obj.get(segment)
@@ -130,6 +136,13 @@ def _refuse_locked(path: str) -> None:
 
 def _kirocrew_target(path: str, label: str, spec: dict[str, Any]) -> dict[str, Any]:
     _refuse_locked(path)
+    if spec.get("type") == "str_list":
+        # A card carries no config-list value (see ``_CANNOT_WIDEN_SETTINGS``).
+        raise catalog.CardCatalogError(
+            "no_write_path",
+            f"'{label}' is a list a card cannot change; offer the guide's settings.show "
+            "action so the user changes it on the Settings page",
+        )
     target: dict[str, Any] = {"store": catalog.STORE_KIROCREW, "key": path, "label": label}
     allowed = spec_allowed_values(spec)
     if allowed is not None:
@@ -144,8 +157,9 @@ def resolve_setting(params: dict[str, Any]) -> dict[str, Any]:
     A registry id resolves from data: a dashboard-config control the Settings page
     writes through ``PUT /api/dashboard/config``
     (``change_card_catalog.DASHBOARD_SETTINGS``), else its ``configKey`` when the
-    config route accepts that key. Anything else has no write path a card may
-    use. Raises :class:`kiro_crew.change_card_catalog.CardCatalogError`.
+    config route accepts that key, except a ``str_list`` key, which a card cannot
+    carry. Anything else has no write path a card may use. Raises
+    :class:`kiro_crew.change_card_catalog.CardCatalogError`.
     """
     editable = _editable_config()
     err = catalog.CardCatalogError
@@ -239,11 +253,16 @@ _FIND_STOPWORDS = frozenset(
 )
 
 
+# shortcut: two texts per registry row keeps 2,048 rows cached; raise the size
+# when the packaged registry outgrows that (test_find_setting_stem_cache.py's
+# packaged case then fails, as a full scan misses every cached text).
+@functools.lru_cache(maxsize=4096)
 def _stems(text: str) -> frozenset[str]:
     """The words of *text* and their stems, split on anything not a letter or digit
     (so ``_``, ``-`` and ``.`` in an id or config key break words too). The raw
     word stays in, so ``providers`` (stem ``provider``) still finds ``provider``
-    (stem ``provid``)."""
+    (stem ``provid``). Cached per text: :func:`find_settings` stems the same
+    packaged registry rows on every call."""
     return frozenset(t for w in re.findall(r"[a-z0-9]+", text.lower()) for t in (w, _stem(w)))
 
 
@@ -474,12 +493,16 @@ def non_default_settings() -> list[dict[str, Any]]:
     The defaults are the dataclass defaults (``KiroCrewConfig()``), the same ones
     ``config.json`` falls back to, compared with the loaded configuration.
     """
+    from kiro_crew import pinned_memory
     from kiro_crew.config.loader import KiroCrewConfig
 
+    cfg = KiroCrewConfig.load()
+    live = _jsonable(cfg.to_dict(live=True))
+    if isinstance(live.get("memory"), dict):
+        # The runtime's reading, so a half-read config is not listed as the default.
+        live["memory"]["pinned_memory"] = pinned_memory.effective_mode(cfg)
     pairs: dict[str, tuple[Any, Any]] = {}
-    _flatten_like(
-        _jsonable(KiroCrewConfig().to_dict()), _jsonable(KiroCrewConfig.load().to_dict()), "", pairs
-    )
+    _flatten_like(_jsonable(KiroCrewConfig().to_dict()), live, "", pairs)
     registry = _registry_by_config_key()
     rows = []
     for key, (default, current) in pairs.items():
@@ -511,12 +534,13 @@ def recent_dashboard_changes(limit: int = DIAGNOSE_RECENT_MAX) -> list[dict[str,
     Those are the lines :func:`kiro_crew.dashboard.handlers.change_cards._record_memory`
     writes for every owner mutation through a settings route, by hand or by card.
     """
-    from datetime import date, timedelta
+    from datetime import timedelta
 
     from kiro_crew.context import ContextBuilder
+    from kiro_crew.memory import memory_now
     from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
 
-    since = date.today() - timedelta(days=_DIAGNOSE_HISTORY_DAYS)
+    since = memory_now().date() - timedelta(days=_DIAGNOSE_HISTORY_DAYS)
     # The operator's own Global history, deliberately: that is where the
     # "Dashboard: ..." lines are written, whichever member is asking.
     memory = ContextBuilder.get_memory_for(memory_store=DEFAULT_MEMORY_STORE)
@@ -688,14 +712,11 @@ def check_setting_value(spec: dict[str, Any], value: Any) -> None:
         if pattern and not re.fullmatch(pattern, value):
             raise err("invalid_value", "value has an invalid format")
     elif kind == "str_list":
-        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
-            raise err("invalid_value", "value must be a list of strings")
-        if len(value) > spec["max_items"]:
-            raise err("invalid_value", f"value must be at most {spec['max_items']} items")
-        if any(len(item) > spec["max_item_len"] for item in value):
-            raise err(
-                "invalid_value", f"each item must be at most {spec['max_item_len']} characters"
-            )
+        from kiro_crew.dashboard.handlers.core import _str_list_problem
+
+        problem = _str_list_problem(value, spec)
+        if problem:
+            raise err("invalid_value", f"value: {problem}")
     elif kind == "dict":
         # Every key, optional ones too: a card writes and restores a WHOLE
         # record, which the route stores as sent (the update popup's skip list

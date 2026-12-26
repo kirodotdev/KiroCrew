@@ -26,6 +26,7 @@ from kiro_crew.mcp_gateway.pool import PoolKey
 
 LOGGER = "kiro_crew.mcp_gateway.backend"
 LOST_SESSION = {"code": -32602, "message": "Invalid request parameters", "data": ""}
+REFUSED = {"code": -32002, "message": "Not authorized"}
 INIT_PARAMS = {
     "protocolVersion": "2025-06-18",
     "capabilities": {},
@@ -87,7 +88,11 @@ def _line(obj: Any) -> bytes:
 
 
 def _fields(message: str) -> dict[str, str]:
-    return dict(re.findall(r"\b(event|reason|backend_generation_id|attempt_id)=(\S+)", message))
+    return dict(
+        re.findall(
+            r"\b(event|reason|backend_generation_id|attempt_id|pool|error_code)=(\S+)", message
+        )
+    )
 
 
 def _lines_with(caplog: pytest.LogCaptureFixture, event: str) -> list[dict[str, str]]:
@@ -129,6 +134,22 @@ def test_every_call_site_names_a_bounded_event_and_reason() -> None:
             assert not reason or reason in lifecycle_log.REASONS, (path.name, reason)
             seen.add(event)
     assert seen == lifecycle_log.EVENTS
+
+
+@pytest.mark.parametrize(
+    ("error", "field"),
+    [
+        (REFUSED, " error_code=-32002"),
+        ({"code": True, "message": "m"}, ""),
+        ({"code": "-32002"}, ""),
+        ({"message": "no code"}, ""),
+        ("not an object", ""),
+        (None, ""),
+    ],
+    ids=["integer", "boolean", "string", "missing", "not-an-object", "none"],
+)
+def test_only_an_integer_error_code_reaches_the_line(error: object, field: str) -> None:
+    assert lifecycle_log.error_code_field(error) == field
 
 
 @pytest.mark.parametrize(
@@ -220,8 +241,67 @@ async def test_initialize_deadline_is_logged_as_a_timeout(
 
     [timed_out] = _lines_with(caplog, "initialize_timed_out")
     assert timed_out["reason"] == "deadline"
+    assert timed_out["pool"] == "example-mcp"
+    assert "error_code" not in timed_out
     assert timed_out["backend_generation_id"] == backend.backend_generation_id
     assert timed_out["attempt_id"] == backend.attempt_id
+
+
+@pytest.mark.asyncio
+async def test_an_initialize_error_names_the_pool_and_the_backends_code(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    backend = _make_backend()
+    init_fid = await _send_initialize(backend)
+
+    await backend._route_backend_line(_line({"jsonrpc": "2.0", "id": init_fid, "error": REFUSED}))
+
+    [record] = [r for r in caplog.records if "initialize_failed" in r.getMessage()]
+    assert record.levelno == logging.ERROR
+    assert _fields(record.getMessage()) == {
+        "pool": "example-mcp",
+        "event": "initialize_failed",
+        "reason": "error_response",
+        "backend_generation_id": backend.backend_generation_id,
+        "attempt_id": backend.attempt_id,
+        "error_code": "-32002",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_initialize_result_still_names_the_pool(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    backend = _make_backend()
+    init_fid = await _send_initialize(backend)
+
+    await backend._route_backend_line(_line({"jsonrpc": "2.0", "id": init_fid, "result": []}))
+
+    [failed] = _lines_with(caplog, "initialize_failed")
+    assert failed["pool"] == "example-mcp"
+    assert failed["reason"] == "unknown"
+    assert "error_code" not in failed
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_initialize_reply_is_not_logged_as_the_servers_code(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    backend = _make_backend()
+    init_fid = await _send_initialize(backend)
+
+    # Not JSON, but its id is recoverable: the gateway fails it with its own error.
+    await backend._route_backend_line(
+        b'{"jsonrpc": "2.0", "id": "%s", "result": {' % init_fid.encode()
+    )
+
+    [failed] = _lines_with(caplog, "initialize_failed")
+    assert failed["pool"] == "example-mcp"
+    assert failed["reason"] == "unknown"
+    assert "error_code" not in failed
 
 
 @pytest.mark.asyncio
@@ -303,9 +383,41 @@ async def test_a_refused_resent_initialize_names_the_new_attempt(
     )
 
     [refused] = _lines_with(caplog, "initialize_failed")
-    assert refused["reason"] == "unknown"
+    assert refused["reason"] == "error_response"
+    assert refused["pool"] == "example-mcp"
+    assert refused["error_code"] == "-32602"
     assert refused["attempt_id"] == backend.attempt_id
     assert refused["backend_generation_id"] == backend.backend_generation_id
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_reply_to_a_resent_initialize_is_not_the_servers_code(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    backend = _make_backend()
+    init_fid = await _send_initialize(backend)
+    await backend._route_backend_line(
+        _line({"jsonrpc": "2.0", "id": init_fid, "result": {"capabilities": {}}})
+    )
+    await backend.forward_from_stub(
+        "s1",
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "t"}},
+    )
+    call_fid = _frames(backend)[-1]["id"]
+    await backend._route_backend_line(
+        _line({"jsonrpc": "2.0", "id": call_fid, "error": LOST_SESSION})
+    )
+    resent_init_fid = _frames(backend)[-3]["id"]
+
+    await backend._route_backend_line(
+        b'{"jsonrpc": "2.0", "id": "%s", "result": {' % resent_init_fid.encode()
+    )
+
+    [refused] = _lines_with(caplog, "initialize_failed")
+    assert refused["pool"] == "example-mcp"
+    assert refused["reason"] == "unknown"
+    assert "error_code" not in refused
 
 
 @pytest.mark.asyncio

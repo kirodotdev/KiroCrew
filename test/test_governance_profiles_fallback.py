@@ -2,7 +2,8 @@
 
 Covers: the top-level ``fallback`` key parsed into the ceiling, an unusable
 profile FILE resolved to that fallback instead of deny-all, deny-all kept when
-none is declared, and the fallback picked up once governance composes.
+none is declared, the fallback picked up once governance composes, and a
+substitute's refusal naming the unusable file rather than an allow-list miss.
 """
 
 from __future__ import annotations
@@ -197,3 +198,109 @@ def test_declared_fallback_applies_after_governance_composes(profiles_dir, monke
     assert resolve(
         None, prof2, "capabilities.spawn", "researcher"
     ).permitted, "declared fallback must apply once governance composes, without a file change"
+
+
+_CRON_BIND = {"name": "cron", "bind": {"type": "surface", "id": "cron"}}
+
+
+def test_a_declared_fallback_standing_in_is_recorded(profiles_dir, monkeypatch):
+    # The declared fallback is looser than deny-all, so standing in for a broken
+    # profile raises a governance-health incident and a governance_degraded SEL
+    # record, once per set of broken profiles. The fallback still applies, and
+    # deny-all records neither.
+    from unittest import mock
+
+    import kiro_crew.platform.governance_health as gh
+    from kiro_crew.platform.governance import parse_policy
+
+    incidents: list = []
+    monkeypatch.setattr(
+        gh, "mark_governance_incident", lambda k, detail="": incidents.append((k, detail))
+    )
+    _write(profiles_dir, "cron", {**_CRON_BIND, "tools": {"mode": "banana"}})
+    fake_sel = mock.MagicMock()
+    with mock.patch("kiro_crew.sel.sel", return_value=fake_sel):
+        _install_ceiling(monkeypatch, parse_policy({"version": 1, "boot": {"fail_closed": True}}))
+        gp.resolve_active_scope("cron:job-1:run-1")
+        assert incidents == [] and not fake_sel.log_governance_degraded.called
+
+        _install_ceiling(
+            monkeypatch,
+            parse_policy(
+                {
+                    "version": 1,
+                    "boot": {"fail_closed": True},
+                    "fallback": {"apps": {"mode": "allow", "allow": []}},
+                }
+            ),
+        )
+        prof = gp.resolve_active_scope("cron:job-1:run-1")
+        assert resolve(None, prof, "tools", "read").permitted
+        assert incidents == [("degraded", "fallback_profile:cron")]
+        fake_sel.log_governance_degraded.assert_called_once()
+        sel_kwargs = fake_sel.log_governance_degraded.call_args.kwargs
+        assert sel_kwargs["chokepoint"] == "fallback_profile"
+        assert sel_kwargs["scope"] == "cron"
+
+        # A later reload that substitutes the same profile records nothing new...
+        _write(
+            profiles_dir, "other", {"name": "other", "bind": {"type": "surface", "id": "heartbeat"}}
+        )
+        gp.resolve_active_scope("cron:job-1:run-1")
+        assert len(incidents) == 1 and fake_sel.log_governance_degraded.call_count == 1
+        # ...and once the file is fixed, breaking it again records again.
+        _write(profiles_dir, "cron", _CRON_BIND)
+        gp.resolve_active_scope("cron:job-1:run-1")
+        _write(profiles_dir, "cron", {**_CRON_BIND, "tools": {"mode": "banana"}})
+        gp.resolve_active_scope("cron:job-1:run-1")
+    assert incidents == [("degraded", "fallback_profile:cron")] * 2
+    assert fake_sel.log_governance_degraded.call_count == 2
+
+
+_DASHBOARD = {"type": "surface", "id": "dashboard"}
+
+
+@pytest.mark.parametrize(
+    "files, expected",
+    [
+        (
+            {"broken-chain": {"bind": _DASHBOARD, "extends": "does-not-exist"}},
+            ("'broken-chain' is unusable", "extends 'does-not-exist', which does not exist"),
+        ),
+        (
+            {"a": {}, "b": {"extends": "a"}, "c": {"bind": _DASHBOARD, "extends": "b"}},
+            ("'c' is unusable", "extends 'b', which extends a profile itself"),
+        ),
+        (
+            {"bad": {"bind": _DASHBOARD, "tools": {"mode": "banana"}}},
+            ("'bad' is unusable", "it is not a valid profile"),
+        ),
+    ],
+    ids=["missing-parent", "chained-parent", "invalid-file"],
+)
+def test_a_substituted_profile_refusal_names_the_broken_file(profiles_dir, files, expected):
+    """A substitute's empty allow-sets would refuse ``echo hi`` as an allow-list
+    miss, which tells the user to allow the command; the refusal must name the
+    unusable profile and why instead, and stay a refusal."""
+    from kiro_crew.platform.governance import gate_decision
+
+    for name, body in files.items():
+        _write(profiles_dir, name, {"name": name, **body})
+    _write(
+        profiles_dir,
+        "tight",
+        {
+            "name": "tight",
+            "bind": {"type": "surface", "id": "cron"},
+            "commands": {"mode": "allow", "allow": ["ls"]},
+        },
+    )
+    refused = gate_decision(None, gp.resolve_active_scope("dashboard:x"), "Running: echo hi")
+    assert not refused.permitted
+    for words in expected:
+        assert words in refused.reason, refused.reason
+    assert "allow-set" not in refused.reason, refused.reason
+    # An ordinary allow-list miss keeps the rule's own reason.
+    miss = gate_decision(None, gp.resolve_active_scope("cron:job-1:run-1"), "Running: echo hi")
+    assert not miss.permitted
+    assert "'echo hi' not in allow-set" in miss.reason, miss.reason

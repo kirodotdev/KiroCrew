@@ -19,6 +19,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -85,6 +86,7 @@ def _git(cwd: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         env=_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return done.stdout.strip()
 
@@ -179,6 +181,38 @@ def test_a_skip_with_a_code_covers_a_gate_that_cannot_run(repo, use_gates) -> No
 def test_the_base_sha_reaches_a_gate_that_asks_for_it(repo, use_gates) -> None:
     use_gates(BASE_GATE)
     assert gate.main(["pre_push_gate.py"]) == 0
+
+
+@pytest.mark.parametrize("base", ["origin/main", "refs/remotes/origin/main"])
+def test_a_remote_qualified_base_finds_the_same_merge_base(repo, use_gates, capsys, base) -> None:
+    # --base origin/main finds the merge base with origin/main, so a gate that
+    # needs the base sha gets one.
+    use_gates(BASE_GATE)
+    assert gate.main(["pre_push_gate.py", "--base", base]) == 0
+    assert "no merge base" not in capsys.readouterr().out
+
+
+def test_a_local_branch_named_like_the_remote_base_does_not_move_the_merge_base(repo) -> None:
+    """The merge base is taken with ``refs/remotes/origin/<base>``. A short
+    ``origin/main`` resolves a local branch of that name first, and one at HEAD
+    would make HEAD the merge base, so no diff-scoped gate would see the change."""
+    remote_base = _git(repo, "rev-parse", "refs/remotes/origin/main")
+    _git(repo, "branch", "origin/main", "HEAD")
+
+    assert gate._base_sha("main") == remote_base
+
+
+def test_the_default_base_is_the_remote_default_branch_beside_a_local_namesake(repo) -> None:
+    """With no --base, the base comes from the full target of
+    ``refs/remotes/origin/HEAD``. Beside a local branch named ``origin/trunk``,
+    git's ``--short`` record of it turns into ``remotes/origin/trunk``; read in
+    full, it still names ``trunk``."""
+    _git(repo, "update-ref", "refs/remotes/origin/trunk", "refs/remotes/origin/main")
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    _git(repo, "branch", "origin/trunk", "HEAD")
+
+    assert gate._base_sha("") == _git(repo, "rev-parse", "refs/remotes/origin/trunk")
 
 
 def test_a_gate_whose_paths_match_no_changed_file_does_not_run(repo, use_gates) -> None:
@@ -820,14 +854,19 @@ def _selected_ids(base: str) -> list[str]:
 
 @pytest.mark.parametrize("key", [*HOSTILE_GIT_CONFIG, "core.excludesFile"])
 def test_one_hostile_config_key_changes_nothing_from_a_subdirectory(
-    branch_repo, branch_base, branch_expected_gates, tmp_path, monkeypatch, key
+    branch_repo, branch_base, tmp_path, monkeypatch, key
 ) -> None:
-    base, expected_gates = branch_base, branch_expected_gates
+    """Each key alone, from the root and from a subdirectory two levels down.
+
+    Every runner call but ``toplevel()`` runs ``git -C <toplevel>``, so a shallower
+    subdirectory is no new case. The gates are a pure function of ``_changed``; the
+    selection under hostile config is pinned by the all-keys test below.
+    """
+    base = branch_base
     _hostile(branch_repo, tmp_path, only=key)
-    for where in (branch_repo, branch_repo / "website", branch_repo / "src" / "kiro_crew"):
+    for where in (branch_repo, branch_repo / "src" / "kiro_crew"):
         monkeypatch.chdir(where)
         assert gate._changed(base) == EXPECTED_CHANGED, (key, where)
-        assert _selected_ids(base) == expected_gates, (key, where)
         assert gate._worktree_state()[2] == [], (key, where)
         assert Path(gate.toplevel()) == branch_repo
 

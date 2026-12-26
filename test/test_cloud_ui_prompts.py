@@ -12,16 +12,19 @@ Ctrl-C re-raise. This file pins the rest of :mod:`kiro_crew.cloud.ui`:
 * the cursor picker enters cbreak mode, redraws in place, and restores the terminal
   attributes however it exits; past nine items it reads a whole typed number;
 * ``_read_key`` reads a whole arrow-key escape sequence;
-* ``Steps``, the one-line helpers and ``Spinner`` in both modes.
+* ``Steps``, the one-line helpers and ``Spinner`` in both modes;
+* off a terminal on Windows every printed symbol has an ASCII stand-in.
 
-Colors are blanked for every test, so assertions do not depend on whether the
-developer's stdout is a TTY. ``input``, stdin and ``termios``/``tty`` are faked.
+Colors are blanked and the symbols kept for every test, so assertions do not
+depend on whether the developer's stdout is a TTY or which OS runs them.
+``input``, stdin and ``termios``/``tty`` are faked.
 """
 
 from __future__ import annotations
 
 import io
 import os
+import threading
 from collections.abc import Iterable
 
 import pytest
@@ -36,6 +39,7 @@ def _plain_text(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     for name in _COLORS:
         _floor_monkeypatch.setattr(ui, name, "")
     _floor_monkeypatch.setattr(ui, "_ENABLE_COLOR", False)
+    _floor_monkeypatch.setattr(ui, "_ASCII_ONLY", False, raising=False)
 
 
 def _answers(monkeypatch: pytest.MonkeyPatch, replies: Iterable[str | type[BaseException]]):
@@ -282,12 +286,85 @@ class TestOutput:
         assert capsys.readouterr().out == "  → i\n  OK o\n  Warning: w\n  Error: f\n    d\n  n\n"
 
 
+class _Stdout(io.StringIO):
+    def __init__(self, tty: bool) -> None:
+        super().__init__()
+        self._tty = tty
+
+    def isatty(self) -> bool:
+        return self._tty
+
+
+class TestAsciiFallback:
+    """A Windows capture (PowerShell decodes with the OEM code page) gets ASCII, never mojibake."""
+
+    @pytest.mark.parametrize(
+        ("platform", "tty", "ascii_only"),
+        [
+            ("win32", False, True),  # captured by PowerShell, redirected to a file
+            ("win32", True, False),  # an interactive console
+            ("linux", False, False),  # a CI log or a pipe reads UTF-8
+            ("darwin", False, False),
+        ],
+    )
+    def test_only_a_windows_stream_off_a_terminal_drops_the_symbols(
+        self, platform: str, tty: bool, ascii_only: bool
+    ) -> None:
+        assert ui._ascii_only(_Stdout(tty), platform) is ascii_only
+
+    def test_every_printed_line_is_ascii(self, monkeypatch, capsys) -> None:
+        monkeypatch.setattr(ui, "_ASCII_ONLY", True, raising=False)
+        monkeypatch.setattr(ui, "_supports_cursor_menu", lambda: False)
+        asked = _answers(monkeypatch, ["", ""])
+        ui.Steps(1).step("Deploy")
+        ui.info("Checking AWS access…")
+        ui.ok("account 123 · us-east-1 · reachable")
+        ui.warn("w — x")
+        ui.detail("d")
+        assert ui.choose("Size", [("Light", "4 vCPU · 16 GB")]) == 0
+        assert ui.prompt("Region — any", "us-east-1") == "us-east-1"
+        out = capsys.readouterr().out
+        assert out == (
+            "\n  [1/1] Deploy\n"
+            f"  {'-' * 52}\n"
+            "  -> Checking AWS access...\n"
+            "  OK account 123 - us-east-1 - reachable\n"
+            "  Warning: w - x\n"
+            "    d\n"
+            "  Size\n    (*) Light (recommended)\n       4 vCPU - 16 GB\n"
+        )
+        assert asked == ["  ? Choose 1-1 [1]: ", "  ? Region - any [us-east-1]: "]
+
+
 class TestSpinner:
     def test_off_a_tty_it_prints_each_message_as_a_line(self, capsys) -> None:
         with ui.Spinner("Deploying") as s:
             s.update("Waiting for the stack")
         assert s._thread is None
         assert capsys.readouterr().out == "  → Deploying\n  → Waiting for the stack\n"
+
+    def test_off_a_tty_a_status_line_prints_at_most_once_a_minute(
+        self, monkeypatch, capsys
+    ) -> None:
+        clock = iter([0.0, 30.0, 60.0, 90.0, 125.0])
+        monkeypatch.setattr(ui, "_now", lambda: next(clock))
+        with ui.Spinner("Waiting") as s:
+            for left in ("4:00", "3:30", "3:00", "2:30", "1:55"):
+                s.status(f"{left} left")
+        assert s.msg == "1:55 left"
+        assert capsys.readouterr().out == "  → Waiting\n  → 3:00 left\n  → 1:55 left\n"
+
+    def test_on_a_tty_a_status_line_only_replaces_the_spinning_text(
+        self, monkeypatch, capsys
+    ) -> None:
+        monkeypatch.setattr(ui, "_ENABLE_COLOR", True)
+        monkeypatch.setenv("COLUMNS", "80")
+        s = ui.Spinner("Waiting")
+        assert s._line(45.0) == "Waiting 0:45 elapsed"
+        s.status("2:00 left")
+        assert s.msg == "2:00 left"
+        assert s._line(45.0) == "2:00 left"  # a countdown carries its own clock
+        assert capsys.readouterr().out == ""
 
     def test_on_a_tty_it_spins_on_a_thread_that_stops_on_exit(self, monkeypatch, capsys) -> None:
         monkeypatch.setattr(ui, "_ENABLE_COLOR", True)
@@ -302,4 +379,67 @@ class TestSpinner:
         out = buf.getvalue()
         assert "→" not in out  # never falls back to the plain-text line
         # The last write clears the spinner line.
-        assert out.endswith("\r" + " " * (len("Waiting") + 6) + "\r")
+        assert out.endswith("\033[2K\r")
+
+    @pytest.mark.parametrize(
+        ("columns", "line"),
+        [("80", "Deleting the stack 1:15 elapsed"), ("37", "Deleting the stack")],
+        ids=["fits", "too-narrow"],
+    )
+    def test_on_a_tty_a_wait_past_thirty_seconds_shows_the_elapsed_time_when_it_fits(
+        self, monkeypatch, columns: str, line: str
+    ) -> None:
+        monkeypatch.setattr(ui, "_ENABLE_COLOR", True)
+        monkeypatch.setenv("COLUMNS", columns)
+        clock = iter([0.0])  # the spinner's start, then 75 s later for every redraw
+        monkeypatch.setattr(ui, "_now", lambda: next(clock, 75.0))
+        drawn = threading.Event()
+
+        class _Terminal(io.StringIO):
+            def write(self, s: str) -> int:
+                if "Deleting the stack" in s:
+                    drawn.set()
+                return super().write(s)
+
+        buf = _Terminal()
+        monkeypatch.setattr(ui.sys, "stdout", buf)
+        with ui.Spinner("Deleting the stack") as spinner:
+            assert drawn.wait(timeout=10)
+        assert spinner._thread is not None
+        spinner._thread.join(timeout=10)
+        assert not spinner._thread.is_alive()
+        out = buf.getvalue()
+        assert f"  ⠋ {line}" in out.split("\033[2K\r")
+        assert out.endswith("\033[2K\r")
+
+    def test_on_a_tty_a_redraw_that_drops_the_clock_erases_the_longer_line_it_replaces(
+        self, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(ui, "_ENABLE_COLOR", True)
+        # At 38 columns the 9:59 line passes the fit check and the 10:00 line does not.
+        monkeypatch.setenv("COLUMNS", "38")
+        clock = iter([0.0, 599.0])  # the start, the first redraw, then 600 s for every later one
+        monkeypatch.setattr(ui, "_now", lambda: next(clock, 600.0))
+        shorter = threading.Event()
+        writes: list[str] = []
+
+        class _Terminal(io.StringIO):
+            def write(self, s: str) -> int:
+                writes.append(s)
+                if "Deleting the stack" in s and "elapsed" not in s:
+                    shorter.set()
+                return super().write(s)
+
+        monkeypatch.setattr(ui.sys, "stdout", _Terminal())
+        with ui.Spinner("Deleting the stack") as spinner:
+            assert shorter.wait(timeout=10)
+        assert spinner._thread is not None
+        spinner._thread.join(timeout=10)
+        assert not spinner._thread.is_alive()
+        # Each redraw first erases the whole row, so no "9:59 elapsed" tail survives it.
+        assert writes[:2] == [
+            "\033[2K\r  ⠋ Deleting the stack 9:59 elapsed",
+            "\033[2K\r  ⠙ Deleting the stack",
+        ]
+        # The final clear erases the whole row, not just the width of the last line.
+        assert writes[-1] == "\033[2K\r"

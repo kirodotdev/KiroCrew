@@ -1,0 +1,7 @@
+name = "leancase"
+version = "0.1.0"
+defaultTargets = ["LeanCase"]
+
+[[lean_lib]]
+name = "LeanCase"
+globs = ["LeanCase.+"]

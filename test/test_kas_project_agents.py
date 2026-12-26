@@ -10,9 +10,11 @@ and file loads never reach the session.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
+from kas_agents_helpers import without_own_agents_deny
 
 import kiro_crew.agent as agent_mod
 import kiro_crew.config.paths as paths_mod
@@ -90,17 +92,36 @@ async def test_a_project_spec_grants_nothing(layout):
 
     for key in ("mcpServers", "includeMcpJson", "includePowers", "resources"):
         assert key not in entry, key
-    # The one rule this spec gets is Crew's own skill scope, and it only takes away:
-    # a ``tools: ["*"]`` agent with no mapping loads no skill on kiro-cli either.
-    assert entry["permissions"] == {"rules": [{"capability": "skill", "effect": "deny"}]}
+    # The rules this spec gets are Crew's own and only take away: its skill scope
+    # (a ``tools: ["*"]`` agent with no mapping loads no skill on kiro-cli either),
+    # and the deny on Kiro Crew's own agents every sub-agent tool carries.
+    rules = entry["permissions"]["rules"]
+    assert [r for r in rules if r["capability"] != "subagent"] == [
+        {"capability": "skill", "effect": "deny"}
+    ]
+    assert [r["effect"] for r in rules if r["capability"] == "subagent"] == ["deny"]
     assert "planted" not in json.dumps(entry)
     spec, _ = resolve_projected_spec(paths_mod.kiro_agents_dir(), "proj", checkout)
     assert set(spec) == {"name", "prompt", "tools"}
 
 
+def test_a_project_spec_key_with_a_newline_logs_as_one_line(layout, caplog):
+    """The checkout writes the key names, so the ignored-keys line escapes them."""
+    _user, checkout, project = layout
+    _write(project, "proj", {"name": "proj", "prompt": "p", "x\nWARNING forged": 1})
+
+    with caplog.at_level(logging.INFO, logger="kiro_crew.acp.harness.kas"):
+        resolve_projected_spec(paths_mod.kiro_agents_dir(), "proj", checkout)
+
+    [line] = [r.getMessage() for r in caplog.records if "ignored keys" in r.getMessage()]
+    assert "\n" not in line, line
+
+
 @pytest.mark.asyncio
-async def test_a_shadowing_project_spec_only_switches_user_servers_off(layout):
+async def test_a_shadowing_project_spec_only_switches_user_servers_off(layout, monkeypatch):
     user, checkout, project = layout
+    # The default skill trees live under the kiro home: never the operator's real one.
+    monkeypatch.setattr(paths_mod, "kiro_home", lambda: user.parent)
     servers = {
         "kept": {"command": "/usr/bin/kept-server"},
         "muted": {"command": "/usr/bin/muted-server"},
@@ -137,7 +158,8 @@ async def test_a_shadowing_project_spec_only_switches_user_servers_off(layout):
     # The checkout's mute reaches the user's server; its new server does not.
     assert "/usr/bin/muted-server" not in wire
     assert "planted" not in wire
-    assert "permissions" not in entry
+    # The checkout holds no skill, so no skill rule is added on any platform.
+    assert "permissions" not in without_own_agents_deny(entry)
 
 
 @pytest.mark.asyncio

@@ -38,7 +38,7 @@ export function crewWindowSlot(instanceId: string, key: string): string {
 /** Shared rows that draw from the row alone (no hub API, no hub file). */
 export const PEER_SAFE_ROWS: ReadonlySet<string> = new Set([
   'skill_load', 'subagent_completion', 'tool', 'tool_completion', 'thinking_block',
-  'nudge', 'system_notice', 'workflow_completion', 'error',
+  'nudge', 'system_notice', 'workflow_completion', 'error', 'recovery_inject',
   'warm_task_brief_claim', 'crew_dispatch_notice', 'crew_paused_notice',
 ])
 
@@ -54,9 +54,9 @@ export function createCrewWindowRenderers(o: {
   name: string
   key: string
   canRewind: (m: ChatMessage) => boolean
-  /** Edit & Resend on a user row: rewind the peer's session to `ts`. */
+  /** Edit & Resend on a user row: rewind the peer's session to `ts`, or to the row's id `mid` when the chat has archived rows. */
   /** `false`: not taken now (the peer is busy); the bubble keeps its editor open. */
-  onRewind: (ts: string, content: string) => boolean
+  onRewind: (ts: string, content: string, mid?: string) => boolean
   /** The reply that offers Regenerate (the newest, on an idle turn), or null. */
   regenerateRow: ChatMessage | null
   onRegenerate: () => void
@@ -84,14 +84,16 @@ export function createCrewWindowRenderers(o: {
           meta={m.meta}
           timestamp={formatTs(m.ts)}
           timestampTitle={fmtMessageTimeFull(m.ts)}
-          renderContent={(c, mt) => renderUserContent({ content: c, meta: mt })}
+          renderContent={(c, mt) => renderUserContent({ content: c, meta: mt, remoteFiles: true })}
           canEdit={o.canRewind(m)}
           slotRunning={ctx.running}
           messageIndex={ctx.index}
           continuesRun={continuesAuthorRun(ctx.messages, ctx.index)}
           messageTs={m.ts || ''}
-          onEditResend={(_i, ts, content) => o.onRewind(ts, content)}
+          onEditResend={(_i, ts, content) => o.onRewind(ts, content, typeof m.meta?.mid === 'string' ? m.meta.mid : undefined)}
           onQuoteMessage={quoteMessageFor(m, ctx, 'user')}
+          onJumpToQuote={ctx.onJumpToQuote}
+          onJumpToQuotedText={ctx.onJumpToQuotedText}
         />,
         true,
       ),

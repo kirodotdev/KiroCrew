@@ -46,28 +46,6 @@ _CI = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
 _FAST_GATE = _REPO_ROOT / ".github" / "workflows" / "fast-gate.yml"
 _BUILD = _REPO_ROOT / ".github" / "workflows" / "build.yml"
 
-# The stdlib-only gates, each one step of the `source-gates` job, named by the
-# script the step runs. Named explicitly rather than derived from the file, so
-# a gate silently DROPPED during a future edit fails here. scrub-lint is gone:
-# its replacement is the internal-content-scan check, which runs in its own
-# workflow because it needs OIDC and a private ruleset, not a repo script.
-_SOURCE_GATE_SCRIPTS = (
-    "scripts/verify_vendor_manifest.py",
-    "scripts/check_brand_name.py",
-    "scripts/check_comment_history.py",
-    "scripts/check_focus_cue.py",
-    "scripts/check_emoji_icons.py",
-    "scripts/check_feature_map.py",
-    "scripts/check_changelog_history.py",
-    "scripts/check_decisions_history.py",
-    "scripts/check_builtin_skill_scope.py",
-    "scripts/check_loop_bound_locks.py",
-    "scripts/check_testpaths_coverage.py",
-    "scripts/check_cwd_relative_repo_reads.py",
-    "scripts/check_harness_parity.py",
-    "scripts/check_memory_store_seam.py",
-    "scripts/docs-lint.sh",
-)
 #: The one job that runs every stdlib-only gate as consecutive steps.
 _SOURCE_GATES_JOB = "source-gates"
 #: Run steps of that job which are not themselves a gate: the docs linter's
@@ -75,11 +53,11 @@ _SOURCE_GATES_JOB = "source-gates"
 #: so needs a step of its own. Every other gate self-tests inside its own step.
 _SOURCE_GATE_SELF_TEST_STEPS = 1
 # Every job in fast-gate.yml, in file order: the stdlib gates share one job so
-# a push holds one runner slot for all fifteen instead of fifteen; the two
+# a push holds one runner slot for all seventeen instead of seventeen; the two
 # pytest-backed ratchets keep their own because each installs the package.
-# Explicit for the same reason as _SOURCE_GATE_SCRIPTS -- a job added without
-# the push/variable clause would be the one job left running on a queue-landed
-# push, and a file-derived list would admit it silently.
+# Explicit, not derived: a job added without the push/variable clause would be
+# the one job left running on a queue-landed push, and a file-derived list
+# would admit it silently.
 _FAST_GATE_JOBS = (
     _SOURCE_GATES_JOB,
     "static-ratchets",
@@ -114,9 +92,6 @@ _LINT_GATE = "lint-gate"
 _BARRIER_PASSED = "needs.await-fast-gate.result == 'success'"
 #: The two jobs the lint gate aggregates.
 _LINT_JOBS = ("backend-lint", "frontend-lint")
-#: The opt-in AI review hold. It runs after the lint jobs and the gate reads its
-#: `hold` output, so it feeds the gate and cannot wait for it.
-_AI_HOLD = "ai-block-hold"
 #: Cheap jobs that deliberately do NOT wait for lint: lint-first saves the minutes
 #: of heavy jobs, and holding a 10-minute check behind an 8-minute lint adds
 #: latency to its own verdict for no saving.
@@ -124,6 +99,9 @@ _NOT_BEHIND_LINT: dict[str, str] = {
     "lockfile-engines-floor": "10-minute lockfile check; cheaper than the wait",
     "cfn-lint": "10-minute template lint; gives its own early verdict",
     "metrics-schema-history": "stdlib manifest diff against the base; seconds, no install",
+    # Runs only when `lint-gate` is skipped on purpose: a docs-only pull
+    # request has no code to lint, and this job is its whole test verdict.
+    "docs-contract-tests": "docs-only pull requests skip lint-gate; this is their test lane",
     # These two hold the baselined ratchets. They are OFF the gate path
     # deliberately, and the trade is real: a ratchet failure does not SAVE the
     # matrix, it reds the pull request alongside it. What is bought is the
@@ -141,6 +119,25 @@ _RATCHET_SIBLINGS: dict[str, str] = {
     "backend-ratchets": "backend-lint",
     "frontend-ratchets": "frontend-lint",
 }
+
+#: A lint job that needs no job decides its surface in its first step, so its
+#: sibling's `if:` is held to the condition that step mirrors.
+#: backend_lint_scope.py says `lint=false` on exactly these two outputs' diffs;
+#: test_backend_lint_scope.py holds it to `changes`' filters.
+_IN_STEP_SURFACE: dict[str, str] = {
+    "backend-lint": (
+        "needs.changes.outputs.only_frontend != 'true' "
+        "&& needs.changes.outputs.docs_only != 'true'"
+    ),
+}
+
+
+def _source_surface_if(ci: dict, source: str) -> str:
+    if source in _IN_STEP_SURFACE:
+        assert "needs" not in ci["jobs"][source], source
+        return _IN_STEP_SURFACE[source]
+    return ci["jobs"][source]["if"]
+
 
 _STATUS_FUNCTION = re.compile(r"\b(?:always|cancelled|failure|success)\(\)")
 
@@ -408,6 +405,8 @@ def _assert_push_to_main_reaches_exactly_the_macos_boot_leg(ci: dict) -> None:
     assert skipped_on_push == {
         "changes",
         "await-fast-gate",
+        # Needs no job, so it carries the skip itself (test_backend_lint_scope.py).
+        "backend-lint",
         "coverage-gate",
         "frontend-coverage-merge",
     }
@@ -505,21 +504,22 @@ class TestTheGatesLiveInTheGateWorkflow:
     def test_all_gates_are_in_fast_gate_and_none_left_in_ci(
         self, ci: dict, fast_gate: dict
     ) -> None:
-        runs = "\n".join(str(step["run"]) for step in self._gate_steps(fast_gate))
-        missing = [script for script in _SOURCE_GATE_SCRIPTS if script not in runs]
-        assert not missing, f"gate(s) absent from fast-gate.yml's {_SOURCE_GATES_JOB}: {missing}"
-        # The other direction matters just as much: a gate re-added to ci.yml would
-        # run beside the matrix again, which is the arrangement this split removed.
+        # The gate set is read from the job itself; a gate dropped from it fails
+        # the docs step-table parity in test_docs_gate_table_matches_fast_gate.py.
+        gates = fast_gate_source_gate_scripts()
+        assert gates, f"no gate script found in fast-gate.yml's {_SOURCE_GATES_JOB}"
+        # A gate re-added to ci.yml would run beside the matrix again, which is
+        # the arrangement this split removed.
         ci_runs = "\n".join(
             str(step.get("run", ""))
             for spec in ci["jobs"].values()
             for step in spec.get("steps") or []
         )
-        strays = [script for script in _SOURCE_GATE_SCRIPTS if script in ci_runs]
+        strays = sorted(script for script in gates if script in ci_runs)
         assert not strays, f"gate(s) back in ci.yml, racing the matrix again: {strays}"
 
     def test_every_gate_step_runs_unless_the_run_was_cancelled(self, fast_gate: dict) -> None:
-        # One job, fifteen gates: without the condition the first red gate ends
+        # One job, seventeen gates: without the condition the first red gate ends
         # the job and the author learns about the others one push at a time.
         # Exactly `!cancelled()`, not `always()`: a cancelled run (a superseding
         # push) must not keep spending its runner on gates nobody will read.
@@ -545,23 +545,17 @@ class TestTheGatesLiveInTheGateWorkflow:
             "only the pytest-backed ratchets may hold a job of their own; "
             f"pytest jobs: {pytest_jobs}"
         )
-        # The list this counts against is the job's own, so the count cannot be
-        # cleared by extending the list: a name added here that the job does not
-        # invoke fails the equality first.
-        assert set(_SOURCE_GATE_SCRIPTS) == fast_gate_source_gate_scripts(), (
-            "pinned gate list is not what source-gates enforces: pinned-only="
-            f"{sorted(set(_SOURCE_GATE_SCRIPTS) - fast_gate_source_gate_scripts())} "
-            f"job-only={sorted(fast_gate_source_gate_scripts() - set(_SOURCE_GATE_SCRIPTS))}"
-        )
         # Exact, never a floor: a `>=` admits a gate smuggled in as one more
         # step of this job, which is the one way a gate can now arrive without
         # a job of its own to notice it.
+        gates = fast_gate_source_gate_scripts()
+        assert gates, f"no gate script found in fast-gate.yml's {_SOURCE_GATES_JOB}"
         steps = len(self._gate_steps(fast_gate))
-        expected = len(_SOURCE_GATE_SCRIPTS) + _SOURCE_GATE_SELF_TEST_STEPS
+        expected = len(gates) + _SOURCE_GATE_SELF_TEST_STEPS
         assert steps == expected, (
             f"{_SOURCE_GATES_JOB} runs one step per gate plus "
             f"{_SOURCE_GATE_SELF_TEST_STEPS} self-test step; expected {expected} run "
-            f"steps for {len(_SOURCE_GATE_SCRIPTS)} gates, found {steps}"
+            f"steps for {len(gates)} gates, found {steps}"
         )
 
     @pytest.mark.parametrize("job", tuple(_workflow(_FAST_GATE)["jobs"]))
@@ -829,14 +823,16 @@ class TestTheBarrierFailsClosed:
         # has to outlast the poll budget, or the step is killed before it can report
         # its own fail-closed verdict and the job reports a timeout instead.
         total = int(script.split("TOTAL_BUDGET:-", 1)[1].split("}", 1)[0].strip())
-        # A superseded push spends up to CANCEL_WAIT more after the poll, waiting
-        # for cancel-superseded-run to cancel the run.
+        # A cancelled gate that never started is re-listed for up to SUPERSEDE_SLACK,
+        # and a superseded push then spends up to CANCEL_WAIT more, waiting for
+        # cancel-superseded-run to cancel the run.
+        slack = int(script.split("\nSUPERSEDE_SLACK=", 1)[1].split("\n", 1)[0].strip())
         wait = int(script.split("\nCANCEL_WAIT=", 1)[1].split("\n", 1)[0].strip())
         cap_seconds = int(ci["jobs"]["await-fast-gate"]["timeout-minutes"]) * 60
-        assert cap_seconds > total + wait, (
+        assert cap_seconds > total + slack + wait, (
             f"timeout-minutes ({cap_seconds}s) must exceed TOTAL_BUDGET ({total}s) plus "
-            f"CANCEL_WAIT ({wait}s) so the step reports the verdict rather than "
-            "being killed mid-poll"
+            f"SUPERSEDE_SLACK ({slack}s) plus CANCEL_WAIT ({wait}s) so the step reports "
+            "the verdict rather than being killed mid-poll"
         )
 
     def test_reading_another_workflows_runs_is_granted_explicitly(self, ci: dict) -> None:
@@ -844,8 +840,9 @@ class TestTheBarrierFailsClosed:
         # restated here or the API read 404s and the barrier fails closed on every run.
         # Read and nothing more: the barrier runs on pull requests and merge groups, and
         # the one write a superseded push needs lives in the cancel job.
+        # checks:read reads the commit's check-runs when the listing answers none.
         perms = ci["jobs"]["await-fast-gate"]["permissions"]
-        assert perms == {"actions": "read", "contents": "read"}
+        assert perms == {"actions": "read", "checks": "read", "contents": "read"}
 
     def test_the_barrier_script_makes_no_write(self, barrier_script: str) -> None:
         # `gh api` with -f fields defaults to POST, so every call names its method,
@@ -890,8 +887,15 @@ class TestOnlyThePushOnlyCancelJobCanWrite:
         }
         assert writers == {_CANCEL_JOB}, writers
 
-    def test_the_cancel_job_holds_exactly_actions_write_and_contents_read(self, ci: dict) -> None:
-        assert ci["jobs"][_CANCEL_JOB]["permissions"] == {"actions": "write", "contents": "read"}
+    def test_the_cancel_job_holds_exactly_actions_write_checks_and_contents_read(
+        self, ci: dict
+    ) -> None:
+        # checks:read lets the probe make the barrier's own check-runs read.
+        assert ci["jobs"][_CANCEL_JOB]["permissions"] == {
+            "actions": "write",
+            "checks": "read",
+            "contents": "read",
+        }
 
     def test_the_cancel_job_runs_only_on_a_push_to_main(self, ci: dict) -> None:
         guard = ci["jobs"][_CANCEL_JOB]["if"]
@@ -955,9 +959,10 @@ class TestOnlyThePushOnlyCancelJobCanWrite:
         self, ci: dict, barrier_script: str, cancel_script: str
     ) -> None:
         total = int(barrier_script.split("TOTAL_BUDGET:-", 1)[1].split("}", 1)[0].strip())
+        slack = int(barrier_script.split("\nSUPERSEDE_SLACK=", 1)[1].split("\n", 1)[0].strip())
         land = int(cancel_script.split("\nLAND_BUDGET=", 1)[1].split("\n", 1)[0].strip())
         cap_seconds = int(ci["jobs"][_CANCEL_JOB]["timeout-minutes"]) * 60
-        assert cap_seconds > total + land, (cap_seconds, total, land)
+        assert cap_seconds > total + slack + land, (cap_seconds, total, slack, land)
 
 
 class TestTheEdgeReachesEveryExpensiveJob:
@@ -1289,7 +1294,6 @@ class TestLintRunsBeforeTheHeavyJobs:
             "changes",
             "await-fast-gate",
             *_LINT_JOBS,
-            _AI_HOLD,
         }
         for lint in _LINT_JOBS:
             assert _LINT_GATE not in self._needs(ci, lint), "a lint job cannot wait on its gate"
@@ -1304,9 +1308,12 @@ class TestLintRunsBeforeTheHeavyJobs:
                 f"""contains(fromJSON('["success","skipped"]'), needs.{lint}.result)""" in guard
             ), (lint, guard)
         # A failed or cancelled lint job SKIPS the gate (one red: the lint job),
-        # it never turns the gate itself red.
+        # it never turns the gate itself red. The gate's one `exit 1` is the AI
+        # review hold's, in the last step, keyed on the hold it read.
         assert "failure" not in guard
-        assert "exit 1" not in json.dumps(ci["jobs"][_LINT_GATE]["steps"])
+        steps = ci["jobs"][_LINT_GATE]["steps"]
+        assert "exit 1" not in json.dumps(steps[:-1])
+        assert steps[-1]["env"] == {"HOLD": "${{ steps.read.outputs.hold }}"}
 
     def test_every_heavy_job_waits_for_the_gate(self, ci: dict) -> None:
         # Jobs that must NOT wait: the barrier and surface detection feed the gate,
@@ -1317,7 +1324,6 @@ class TestLintRunsBeforeTheHeavyJobs:
             "await-fast-gate",
             "cancel-superseded-run",
             *_LINT_JOBS,
-            _AI_HOLD,
             *_NOT_BEHIND_LINT,
         }
         # Reporters that consume the shards reach the gate through them.
@@ -1360,7 +1366,7 @@ class TestLintRunsBeforeTheHeavyJobs:
             "transitively and moving its gates bought nothing"
         )
         assert sibling not in self._needs(ci, _LINT_GATE)
-        assert ci["jobs"][sibling]["if"] == ci["jobs"][source]["if"], (
+        assert ci["jobs"][sibling]["if"] == _source_surface_if(ci, source), (
             f"{sibling} no longer carries {source}'s surface condition; its gates "
             "would run on a diff they cannot apply to, or stop running on the "
             "diff they exist for"
@@ -1426,7 +1432,6 @@ class TestLintRunsBeforeTheHeavyJobs:
                     "frontend-ratchets",
                 },
                 {
-                    "backend-lint",
                     "backend-ratchets",
                     "coverage-combine",
                     "real-adapter-contract",
@@ -1456,6 +1461,9 @@ class TestLintRunsBeforeTheHeavyJobs:
         results = _simulate_pull_request(ci, surface)
         shared = {
             _LINT_GATE,
+            # Runs on every surface: on a frontend-only diff its scope step ends it
+            # green with no lint step run (test_backend_lint_scope.py).
+            "backend-lint",
             "backend-test-windows",
             "backend-test-ipv6",
             "e2e",
@@ -1500,3 +1508,59 @@ class TestLintRunsBeforeTheHeavyJobs:
         assert lint_at < body.index("frontend-test=$FE -- failing closed")
         assert lint_at < body.index("backend-test=$BE -- failing closed")
         assert "Backend Lint & Type Check" in body and "Frontend Lint & Type Check" in body
+
+
+_DOCS_CONTRACT_FIRST_SHARD = "matrix.shard == 1"
+
+
+def test_docs_contract_tests_always_runs_the_whole_electron_suite(ci: dict) -> None:
+    # Electron specs read docs by computed paths the reader selector cannot
+    # see, and `electron-test` skips on a docs-only pull request. The job is a
+    # backend file-shard matrix; the Electron suite runs on exactly one leg,
+    # whatever the selector picked.
+    job = ci["jobs"]["docs-contract-tests"]
+    assert 1 in job["strategy"]["matrix"]["shard"]
+    steps = job["steps"]
+    electron = [
+        step
+        for step in steps
+        if step.get("working-directory") == "website/electron" and "npm test" in step.get("run", "")
+    ]
+    assert electron
+    for step in electron:
+        assert step.get("if") == _DOCS_CONTRACT_FIRST_SHARD
+        assert step["env"]["ELECTRON_SKIP_BINARY_DOWNLOAD"] == "1"
+    node = [step for step in steps if str(step.get("uses", "")).startswith("actions/setup-node@")]
+    assert node
+    for step in node:
+        assert step.get("if") == _DOCS_CONTRACT_FIRST_SHARD
+        assert "website/electron/package-lock.json" in step["with"]["cache-dependency-path"]
+    seed = [step for step in steps if step.get("uses") == "./.github/actions/seed-node-tool-cache"]
+    assert seed
+    for step in seed:
+        assert step.get("if") == _DOCS_CONTRACT_FIRST_SHARD
+    vitest = [step for step in steps if "npx vitest run" in step.get("run", "")]
+    assert vitest
+    for step in vitest:
+        assert step["if"].startswith(_DOCS_CONTRACT_FIRST_SHARD + " && ")
+
+
+def test_docs_contract_tests_shards_the_backend_list_without_argv(ci: dict) -> None:
+    # Positional test files bypass collect_ignore and make pytest walk a
+    # file's directory once per argument (scripts/ci_file_shards.py), so the
+    # selected list reaches pytest only through --file-shard-targets.
+    job = ci["jobs"]["docs-contract-tests"]
+    assert job["strategy"]["fail-fast"] is False
+    shards = job["strategy"]["matrix"]["shard"]
+    assert shards == list(range(1, len(shards) + 1))
+    assert str(job["env"]["SHARD_COUNT"]) == str(len(shards))
+    pytest_steps = [step for step in job["steps"] if "pytest" in step.get("run", "")]
+    assert pytest_steps
+    for step in pytest_steps:
+        body = step["run"]
+        assert "-p scripts.ci_file_shards" in body
+        assert '--file-shard-targets="$BACKEND_FILE"' in body
+        assert '--file-shards "$SHARD_COUNT" --file-shard ${{ matrix.shard }}' in body
+        assert "-p scripts.ci_main_red_skip" in body
+        assert step["env"]["CI_MAIN_RED_SKIP"] == "${{ needs.changes.outputs.main_red_skip }}"
+        assert "mapfile" not in body and "targets[@]" not in body

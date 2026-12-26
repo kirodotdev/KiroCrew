@@ -765,7 +765,7 @@ async def test_a_registered_run_carries_its_claims_attempt_into_its_tombstone(qu
     info._taskq_generation = claim + 1  # what a wait wake publishes on resume
     info.user_stopped = True
     info.done = True
-    mgr._write_tombstone(info, "user_stop")
+    await mgr._tombstone_landed(info, mgr._write_tombstone(info, "user_stop"))
     mark_delivered(a.id)
     assert (read_tombstone(a.id) or {}).get("taskq_attempt") == claim
     # The stop's cancel is lost and the start given back: the stranded shape.

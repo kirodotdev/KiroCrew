@@ -2,7 +2,7 @@
 
 **Local page, not a mirror.** This file is Kiro Crew's own documentation and has no upstream source, so a re-fetch of the `kiro-cli/` mirror must leave it alone. It is marked as a named exception in [the Reference index](README.md).
 
-This page traces one work item from the moment a conductor mints it to the moment it is closed, end to end. It extends the shorter "Binding lifecycle" diagram in [the work-ledger RFC](../request-for-change/rfc-conductor-work-ledger.md) past the first report, through acceptance promotion, evaluation, and the terminal write. Every action name and every status value below is taken from the tool surface in `src/kiro_crew/mcp_work.py` and the routes in `src/kiro_crew/dashboard/handlers/work_ledger.py` and its `work_ledger_<role>.py` owners.
+This page traces one work item from the moment a conductor mints it to the moment it is closed, end to end. It extends the shorter "Binding lifecycle" diagram in [the work-ledger RFC](../request-for-change/rfc-conductor-work-ledger.md) past the first report, through acceptance promotion, evaluation, and the terminal write. Every action name and every status value below is taken from the tool surface in `src/kiro_crew/mcp_work_tool_list.py` (the catalogue the server lists; its handlers are in `src/kiro_crew/mcp_work.py`) and the routes in `src/kiro_crew/dashboard/handlers/work_ledger.py` and its `work_ledger_<role>.py` owners.
 
 The two halves of the surface never overlap. A conductor writes with `work_ledger_record`, reads with `work_ledger_read`, and rebuilds a damaged ledger from the crew log with `work_ledger_rebuild`; a worker reads with `work_brief` and writes with `work_report`. Which half answers a call is resolved from the caller's own session identity, so a worker has no parameter naming its item, its conductor, or itself.
 
@@ -30,7 +30,7 @@ sequenceDiagram
     L-->>W: title, acceptance, round, decision, own last status
 
     W->>L: work_report status=progress (summary)
-    Note over W,L: progress is informational — it wakes nobody
+    Note over W,L: progress is informational — it wakes nobody unless it names deliverables
 
     opt the conductor's own decision is needed
         W->>L: work_report status=question (summary)
@@ -78,7 +78,7 @@ sequenceDiagram
 
 **`work_ask_record` records what an item needs from the person.** When the conductor relays an item's question to the person, it loads and calls this deferred tool in the same turn to record what it needs, why only they can do it, each option with what it leads to, and its pick with the reason. The store stamps `written_at`; `decide` and `close` clear the record. The event kind is `ask`, never `decision`, so recording why a question waits never reads as its answer. The warm welcome shows the record as written.
 
-`work_report` takes exactly one `status`, and the four are `progress`, `blocked`, `question`, and `done`; with `work_ledger.remote_dispatch` on, a fifth, `reply`, answers a follow-up the conductor sent and claims nothing finished. `blocked` and `question` differ by who must act: `blocked` names an external dependency, `question` needs the conductor's own decision.
+`work_report` takes exactly one `status`, and the four are `progress`, `blocked`, `question`, and `done`; with `work_ledger.remote_dispatch` on, a fifth, `reply`, answers a follow-up the conductor sent and claims nothing finished. `blocked` and `question` differ by who must act: `blocked` names an external dependency, `question` needs the conductor's own decision. A report of any status may also name `deliverables`, up to 10 absolute paths or http(s) URLs of files the person asked for; a report that names any wakes the conductor, `progress` included, and the rows stay on the item for `work_ledger_read`.
 
 **`done` is a claim.** A worker calling `work_report status=done` says it believes the acceptance condition is met and puts its evidence in `artifacts` and `pr`. It has no parameter that writes a verdict, a state, or an acceptance condition.
 

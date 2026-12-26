@@ -15,6 +15,7 @@ from aiohttp.test_utils import make_mocked_request
 from member_memory_helpers import document_store
 from member_memory_helpers import env as _member_env
 from member_memory_helpers import request, seed_body
+from taskrunner_switch_helpers import turn_task_runner_on
 
 from kiro_crew import hooks, mcp_core, memory_schema, memory_stores
 from kiro_crew.config import loader
@@ -174,6 +175,7 @@ def test_spawn_parent_claim_drops_only_a_sessionless_empty_parent(header, parent
 async def test_private_taskrunner_start_forwards_protected_origin(env):
     from kiro_crew.execution_context import read_session_execution
 
+    turn_task_runner_on()  # after ``env`` wrote its config: a new install starts it off
     runner = SimpleNamespace(
         _work_dir=env.home / "tasks",
         _ctx=env.state.context_builder,
@@ -214,7 +216,9 @@ async def test_taskrunner_status_uses_ordinary_internal_transport(env):
         _work_dir=env.home / "tasks",
     )
     env.state.task_runner = runner
-    response = await taskrunner.api_taskrunner_status(request(env, internal=True))
+    # A host caller: a sandboxed one sees only its own runs (test_sandboxed_caller_own_target).
+    with mock.patch("kiro_crew.dashboard.token_auth_sessionless._caller_on_host", lambda r: True):
+        response = await taskrunner.api_taskrunner_status(request(env, internal=True))
     assert response.status == 200
     assert [row["task_id"] for row in json.loads(response.text)["runs"]] == [
         "alice-run",
@@ -708,6 +712,17 @@ async def test_invalid_source_or_destination_never_writes(env, source, target):
 
 
 @pytest.mark.asyncio
+async def test_a_repeated_selection_is_refused_before_any_copy(env):
+    env.tiers[""].set_semantic("project.database", "PostgreSQL", 1.0, "user_explicit")
+    item = {"kind": "fact", "id": "project.database"}
+    response = await memory_member.api_memory_seed(
+        request(env, body=seed_body(item, item), owner=True)
+    )
+    assert response.status == 400
+    assert env.tiers["member-alice"].get_all_semantic() == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "last",
     [
@@ -832,6 +847,51 @@ async def test_caller_cannot_choose_another_members_recall(env, query, owner, in
         request(env, query=query, owner=owner, internal=internal)
     )
     assert response.status == 403
+
+
+def _seed_bot_and_global_facts(env) -> None:
+    env.tiers[""].set_semantic("project.database", "PostgreSQL GLOBALFACT", 1.0, "user_explicit")
+    env.tiers["member-bob"].set_semantic(
+        "project.database", "PostgreSQL BOBFACT", 1.0, "user_explicit"
+    )
+
+
+@pytest.mark.asyncio
+async def test_owner_recall_from_a_bot_thread_searches_the_bots_store(env):
+    """A session control in a Bot thread recalls with the owner's cookie.
+
+    It sends the thread's own ``X-Session-Key`` and no ``store``, so the store comes
+    from the binding that session recorded when the Bot's thread was created, not
+    from the owner's identity: a voice call to the Bot answers from the Bot's memory.
+    """
+    _seed_bot_and_global_facts(env)
+    env.state._slots["bob-thread"] = SimpleNamespace(
+        key="bob-thread", is_restricted=False, blocks_reads=False
+    )
+    await env.bind_session_async("dashboard:bob-thread", "member-bob")
+    response = await memory_member.api_memory_recall(
+        request(env, query={"q": "PostgreSQL database"}, owner=True, session="dashboard:bob-thread")
+    )
+    assert response.status == 200, response.text
+    result = json.loads(response.text)
+    assert result["store"] == "member-bob"
+    assert "BOBFACT" in response.text
+    assert "GLOBALFACT" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_owner_recall_from_a_main_agent_session_stays_global(env):
+    """The control's other side: a session with no recorded Bot binding reads Global."""
+    _seed_bot_and_global_facts(env)
+    env.state._slots["main"] = SimpleNamespace(key="main", is_restricted=False, blocks_reads=False)
+    response = await memory_member.api_memory_recall(
+        request(env, query={"q": "PostgreSQL database"}, owner=True, session="dashboard:main")
+    )
+    assert response.status == 200, response.text
+    result = json.loads(response.text)
+    assert result["store"] == ""
+    assert "GLOBALFACT" in response.text
+    assert "BOBFACT" not in response.text
 
 
 @pytest.mark.asyncio

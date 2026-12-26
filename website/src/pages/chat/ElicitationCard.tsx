@@ -1,4 +1,4 @@
-import { Fragment, memo, useContext, useId, useState, type ReactNode } from 'react'
+import { Fragment, memo, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ReactReduxContext } from 'react-redux'
 import { Ban, Check, CheckCircle, Clock, ExternalLink, Loader2, MessageSquareMore, X } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -8,8 +8,10 @@ import { apiTransport } from '../../api/apiTransport'
 import { ApiError } from '../../api/apiError'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
+import { useImeGuard } from '../../hooks/useImeGuard'
 import type { ChatMessage } from '../../types'
 import { resolveElicitationRow } from '../../store/chatSlice'
+import { clearElicitationDraft, elicitationDraftKey, readElicitationDraft, useElicitationDraft, writeElicitationDraft } from './elicitationDrafts'
 
 /**
  * One field of an elicitation form, as the gateway normalised it
@@ -170,16 +172,19 @@ function FieldLabel({ field, descriptionId }: { field: ElicitationField; descrip
 
 const inputClass = 'w-full rounded-md border border-border bg-bg/60 px-2 py-1 text-[12px] text-text font-body focus:outline-none focus:border-border-strong'
 
-function FieldControl({ field, value, onChange, disabled }: {
+function FieldControl({ field, value, onChange, onEnter, disabled }: {
   field: ElicitationField
   value: ElicitationValue
   onChange: (v: ElicitationValue) => void
+  /** Enter in a text field: the card's Submit. */
+  onEnter: () => void
   disabled: boolean
 }) {
   // Per instance, not per field name: two cards on one page (a session grid)
   // may carry a field of the same name, and a shared id would send the second
   // label's click, and the typing after it, into the other session's form.
   const id = useId()
+  const ime = useImeGuard()
   const descriptionId = field.description ? `${id}-description` : undefined
   if (field.kind === 'boolean') {
     return (
@@ -262,6 +267,20 @@ function FieldControl({ field, value, onChange, disabled }: {
         max={field.maximum}
         step={field.kind === 'integer' ? 1 : undefined}
         placeholder={field.format === 'date-time' ? i18nT('pages.chat.elicitationCard.date_time_format') : undefined}
+        {...ime.bindComposition<HTMLInputElement>({})}
+        onKeyDown={e => {
+          // A plain Enter answers the card, as Submit does. A modified Enter is
+          // left alone: the field is one line, so Shift+Enter has no newline to
+          // insert, and a modifier shortcut keeps whatever it means elsewhere.
+          if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return
+          // The key belongs to this card either way, never to the composer or
+          // a page shortcut behind it.
+          e.stopPropagation()
+          // An Enter that commits an IME candidate is the composition's, and a
+          // held key's repeats are not a second answer.
+          if (!ime.claimEnter(e) || e.repeat) return
+          onEnter()
+        }}
         // Not the native `maxLength`: it counts UTF-16 units, so one emoji is two
         // against a `maxLength: 1` the gateway (code points, like the schema)
         // accepts. Cut by code points instead, as the native attribute would on
@@ -330,8 +349,17 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
   const meta = elicitationMetaOf(message)
   const fields = meta.fields ?? []
   const isForm = meta.mode !== 'url'
-  const [draft, setDraft] = useState<ElicitationDraft>(() => initialDraft(fields))
+  const requestId = meta.approval_id
+  const requestMid = typeof meta.mid === 'string' ? meta.mid : ''
+  // The draft outlives this mount (see elicitationDrafts): a session switch or
+  // a regrouped row remounts the card while the ask still waits. A card that
+  // cannot name its ask keeps a draft of its own, as every card used to.
+  const localKey = `local:${useId()}`
+  const draftKey = elicitationDraftKey(slot, requestMid) ?? localKey
+  const [seed] = useState<ElicitationDraft>(() => initialDraft(fields))
+  const draft = useElicitationDraft(draftKey) ?? seed
   const [busy, setBusy] = useState<ElicitationAction | null>(null)
+  const inFlight = useRef(false)
   // Two different things a person reads under the form: a client-side hint
   // that a required field is still empty (plain text beside the field it
   // names), and a request that failed (the shared ErrorNotice surface). They
@@ -342,17 +370,32 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
   const summary = resolved === 'accept' ? answerSummary(fields, meta.answer) : null
   const asker = askerOf(meta)
   const host = linkHost(meta.url)
-  const requestId = meta.approval_id
-  const requestMid = typeof meta.mid === 'string' ? meta.mid : ''
   // Optional: an embed that draws this card without the dashboard store has no
   // row to stamp, and the gateway's frame is then its only resolution.
   const store = useContext(ReactReduxContext)?.store
+  const setDraft = (update: (d: ElicitationDraft) => ElicitationDraft) => {
+    writeElicitationDraft(draftKey, update(readElicitationDraft(draftKey) ?? seed))
+  }
+  // An ask answered anywhere (this card, another tab, the window running out)
+  // has nothing left to draft.
+  useEffect(() => {
+    if (resolved) clearElicitationDraft(draftKey)
+  }, [resolved, draftKey])
+  // A card-local draft has no ask to outlive: it goes with the mount.
+  useEffect(() => () => {
+    if (draftKey === localKey) clearElicitationDraft(localKey)
+  }, [draftKey, localKey])
 
   const answer = async (action: ElicitationAction) => {
     if (!slot || !requestId || !requestMid) return
+    // One answer at a time: two Enters, or an Enter and a click, can both land
+    // before React draws the card busy.
+    if (inFlight.current) return
     let content: Record<string, unknown> | undefined
     if (action === 'accept' && isForm) {
-      const shaped = draftToContent(fields, draft)
+      // The store, not this render's copy: the keystroke just before an Enter
+      // may not have redrawn the card yet.
+      const shaped = draftToContent(fields, readElicitationDraft(draftKey) ?? seed)
       if (shaped.missing) {
         setHint(i18nT('pages.chat.elicitationCard.required_missing', { field: shaped.missing }))
         return
@@ -367,6 +410,7 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
       }
       content = shaped.content
     }
+    inFlight.current = true
     setBusy(action)
     setHint(null)
     setRequestError(null)
@@ -387,9 +431,14 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
       // post would miss it, and a later refresh (whose bounded page leaves an
       // answered ask out) would then retire the card as "Not answered".
       store?.dispatch(resolveElicitationRow({ id: requestId, slot, decision: action, mid: requestMid, ...(content ? { answer: content } : {}) }))
+      // Dropped only once the gateway took the answer: a refused or failed
+      // post leaves the draft for the retry, even if the card has since
+      // unmounted.
+      clearElicitationDraft(draftKey)
     } catch (err) {
       setRequestError(answerErrorText(err))
     } finally {
+      inFlight.current = false
       setBusy(null)
     }
   }
@@ -424,6 +473,7 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
                 value={draft[f.name]}
                 disabled={busy !== null}
                 onChange={v => setDraft(d => Object.assign(fieldDict<ElicitationValue>(), d, { [f.name]: v }))}
+                onEnter={() => void answer('accept')}
               />
             ))}
           </div>
@@ -449,8 +499,8 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
         {hint && <div className="pl-6 text-[12px] text-muted" role="status">{hint}</div>}
         {requestError && (
           <div className="pl-6">
-            {/* No hand-off: the form draft above is unsaved local state the
-                hand-off's navigation would discard. */}
+            {/* No hand-off: the retry belongs on this card, which keeps the
+                typed answer for it, not in the other chat a hand-off opens. */}
             <ErrorNotice variant="inline" message={requestError} onDismiss={() => setRequestError(null)} testId="elicitation-answer-error" />
           </div>
         )}

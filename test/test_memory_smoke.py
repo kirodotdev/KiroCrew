@@ -314,7 +314,8 @@ class TestMemoryInjectionAllAgents:
         hooks_cfg = HooksConfig(transforms=[TransformHook(pattern="deploy", prefix="[DEPLOY]")])
         builder = _builder(tmp_path, hooks=HookManager(hooks_cfg), opened=opened)
         msg, _ = builder.build_message("deploy app", is_new_session=False, agent="custom")
-        assert msg.startswith("[DEPLOY]")
+        # The user's text, transformed, is the turn's last part.
+        assert msg.endswith("[DEPLOY]\ndeploy app")
 
 
 # ── Episodic memory injection for all agents ──

@@ -1,12 +1,12 @@
 ---
 title: Host Credential Vending for Masked Credentials
-status: draft
+status: partial
 author: zejiangg
 created: 2026-09-23
 last-audited: 2026-11-19
 audited-at: fc89562d69
 doc-pr: 12971
-implementation-prs: []
+implementation-prs: [44032]
 tracking-issues: []
 supersedes: []
 superseded-by: []
@@ -202,7 +202,8 @@ carelessly:
   as the operator set them" on purpose, and this design keeps that: an
   operator-set value wins, and the helper is the default beneath it.
   `AWS_PROFILE` is neither scrubbed (the only `AWS_` prefixes in
-  `_SPAWN_SCRUB_ENV_PREFIXES` are `AWS_SECRET` and `AWS_SESSION`) nor a pointer
+  `_SPAWN_SCRUB_ENV_PREFIXES` are the key variables: `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET`, `AWS_SESSION` and `AWS_SECURITY_TOKEN`) nor a pointer
   variable, so an operator-exported
   `AWS_PROFILE=work` reaches the child and selects a section the generated
   config would not have. The wiring therefore writes the `credential_process`
@@ -269,6 +270,51 @@ masked child ─┬─ AWS SDK ─> helper (read-only dir) ──bearer──> A
                               (grant leaf = one per session; one per runtime on codex;
                                masked from every other grant)      every vend recorded
 ```
+
+## As built: the AWS half
+
+The AWS route of this document is built, together with the owner's confirm
+step, by PR 2 of
+[rfc-aws-owner-granted-access.md](rfc-aws-owner-granted-access.md) (its §6.2
+"As built" list and §8). The SSH half is not built, and nothing below changes
+it. The code is the `aws_vend/` package; the current description is
+`docs/system-specs/modules/security.md`, "AWS hand-out after a person's
+confirm". Where the build differs from the text above:
+
+- **There is no grant predicate for AWS.** Every local spawn gets the AWS
+  wiring, whatever its mask (`aws_vend.wiring`). This differs from "How it
+  works" above, which grants a session only when Kiro Crew's own mask hides a
+  store. A sandbox outside Kiro Crew can hide the AWS files too, Kiro Crew
+  cannot see into it, and any test for it can answer a wrong "no" that leaves
+  a chat with no route. Wiring is one variable and one small file and changes
+  nothing a chat reads today. A governed host, a host whose sandbox floor
+  raises the tier, and Windows are not served.
+- **Nothing is handed out with no operator step.** The route answers only for an
+  identity a person confirmed in that session (Decisions needed 1).
+- **A credential with no end time is refused** (Decisions needed 2), with one
+  line that names the owner's step.
+- **No leaf per grant.** The config is one file in the session's own scratch
+  folder, which the launcher already opens to that session alone. It is written
+  once at spawn and holds no secret. The helper is in its own pre-created
+  read-only directory, `aws-handout`, as described above.
+- **No pointer variable is set at spawn.** The session is given the config path
+  to put in front of a command, so an AWS setup the session already has is
+  never displaced.
+- **The bearer names a process, and is not enough alone.** The listener also
+  requires the asking process to be inside that process's own tree, and hands
+  out nothing on a process that several chats share or that was handed from
+  one chat to another. A person's yes for an identity covers every chat until
+  the gateway stops (the 2026-11-29 entry under `docs/decisions/`); these two
+  rules stay from the per-chat build. So on a host where one
+  process serves several chats (`codex`), no chat is served: the grant is not
+  per runtime, as "The bearer" above says, but absent.
+- **The request carries a profile name or nothing** (Open questions 1), and a
+  refusal is one line on the helper's stderr with a non-zero exit. **The record**
+  (Open questions 2) is one security event log row per request, operation
+  `aws_handout`: the session, the account, the role or user, the partition,
+  the profile and the session the person's yes was given in.
+- **Governance** (Decisions needed 4) is not ruled. Until it is, a governed host
+  is not served at all.
 
 ## What the child can and cannot do
 

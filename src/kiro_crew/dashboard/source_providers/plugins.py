@@ -74,6 +74,7 @@ _BUILTIN_PROVIDER_IDS = frozenset(
         "gitlab",
         "jira",
         "linear",
+        "servicenow",
         contract.BITBUCKET_SERVER_PROVIDER,
         contract.GERRIT_PROVIDER,
     }
@@ -260,8 +261,9 @@ def source_ref_label(ref: SourceRef) -> str:
 
     Every provider names its objects differently -- GitHub writes ``#123``,
     GitLab writes ``!123`` for a merge request but ``#123`` for an issue, and
-    Jira has no bare number at all: ``PROJ-123`` is the whole identifier, the
-    number alone is meaningless outside its project.
+    Jira and Linear have no bare number at all: ``PROJ-123`` and ``ENG-3`` are
+    the whole identifier, the number alone is meaningless outside its project or
+    team.
 
     This belongs on the side that parsed the URL. The alternative -- shipping
     the components and letting the renderer reassemble them -- means the
@@ -294,7 +296,7 @@ def source_ref_label(ref: SourceRef) -> str:
                 # the neutral fallback instead of emitting a broken chip.
                 if isinstance(label, str) and label and len(label) <= _MAX_CHIP_LABEL_LENGTH:
                     return label
-    if ref.provider == "jira":
+    if ref.provider in ("jira", "linear"):
         return f"{ref.repo}-{ref.number}"
     if ref.provider == "gitlab" and ref.kind == "change":
         return f"!{ref.number}"

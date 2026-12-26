@@ -1,14 +1,15 @@
-"""nvm under the XDG layout, at the two call sites outside ``env``'s Node scan.
+"""nvm under the XDG layout, at the two lookups beside ``env``'s own Node scan.
 
 nvm's installer puts its root at ``$XDG_CONFIG_HOME/nvm`` (default
 ``~/.config/nvm``) when that variable is set. ``kiro_crew.env`` finds that root
-for its own Node scan. Two more places look for nvm, and both read nvm's roots
+for its own Node scan. Two more lookups find nvm, and both read nvm's roots
 from the same ``env._NVM_ROOTS`` list:
 
 - ``kiro_crew.apps.backend._resolve_nvm_path`` sources ``<root>/nvm.sh`` to find
   the node an app backend runs on, through :func:`kiro_crew.env.nvm_dirs`;
-- the Design Tweak backend's ``_node_bin_dirs`` puts nvm's version dirs ahead of
-  its own list, through :func:`kiro_crew.env.nvm_version_bin_dirs`.
+- :func:`kiro_crew.env.nvm_version_bin_dirs` lists nvm's version dirs for an app
+  that keeps its own Node search list, the scan an app backend reads as
+  ``backend_sdk.nvm_version_bin_dirs``.
 
 Each test builds its layout under ``tmp_path``. The backend tests run the real
 ``bash`` against a fake ``nvm.sh`` whose ``nvm`` function prints a node beside
@@ -27,7 +28,6 @@ import pytest
 import kiro_crew.apps.backend as bmod
 from kiro_crew import env as env_mod
 from kiro_crew import platform_compat
-from kiro_crew.apps.builtins.design_tweak.backend import server as dt_server
 
 needs_bash = pytest.mark.skipif(
     platform_compat.IS_WINDOWS or shutil.which("bash") is None,
@@ -275,67 +275,48 @@ def test_backend_windows_still_returns_before_any_nvm_probe(
     assert bmod._resolve_nvm_path("node") is None
 
 
-# --- Design Tweak backend: _node_bin_dirs ---
+# --- nvm_version_bin_dirs: the version dirs an app's own Node search reads ---
 
 
-@pytest.fixture
-def dt_home(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """``home`` with the app's own non-nvm list emptied, so only nvm shows."""
-    monkeypatch.setattr(dt_server, "_NODE_BIN_DIRS", ())
-    return home
+def _nvm_bins() -> list[Path]:
+    return [Path(path) for path in env_mod.nvm_version_bin_dirs()]
 
 
-def test_design_tweak_finds_an_xdg_default_nvm_root(dt_home: Path) -> None:
-    d = _version_bin(dt_home / ".config" / "nvm", "v26.3.1")
-    assert dt_server._node_bin_dirs() == [d]
+def test_version_dirs_find_an_xdg_default_nvm_root(home: Path) -> None:
+    d = _version_bin(home / ".config" / "nvm", "v26.3.1")
+    assert _nvm_bins() == [d]
 
 
-def test_design_tweak_follows_xdg_config_home_over_the_default(
-    dt_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_version_dirs_follow_xdg_config_home_over_the_default(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     chosen = _version_bin(tmp_path / "xdg" / "nvm", "v22.9.0")
-    _version_bin(dt_home / ".config" / "nvm", "v24.0.0")
+    _version_bin(home / ".config" / "nvm", "v24.0.0")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    assert dt_server._node_bin_dirs() == [chosen]
+    assert _nvm_bins() == [chosen]
 
 
-def test_design_tweak_ignores_a_relative_xdg_config_home(
-    dt_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_version_dirs_ignore_a_relative_xdg_config_home(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _version_bin(tmp_path / "relative-config" / "nvm", "v22.0.0")  # under the cwd
-    default = _version_bin(dt_home / ".config" / "nvm", "v20.0.0")
+    default = _version_bin(home / ".config" / "nvm", "v20.0.0")
     monkeypatch.setenv("XDG_CONFIG_HOME", "relative-config")
-    assert dt_server._node_bin_dirs() == [default]
+    assert _nvm_bins() == [default]
 
 
-def test_design_tweak_treats_an_empty_xdg_config_home_as_unset(
-    dt_home: Path, monkeypatch: pytest.MonkeyPatch
+def test_version_dirs_treat_an_empty_xdg_config_home_as_unset(
+    home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    default = _version_bin(dt_home / ".config" / "nvm", "v20.0.0")
+    default = _version_bin(home / ".config" / "nvm", "v20.0.0")
     monkeypatch.setenv("XDG_CONFIG_HOME", "")
-    assert dt_server._node_bin_dirs() == [default]
+    assert _nvm_bins() == [default]
 
 
-def test_design_tweak_keeps_legacy_nvm_first_and_newest_first(dt_home: Path) -> None:
+def test_version_dirs_keep_legacy_nvm_first_and_newest_first(home: Path) -> None:
     """``~/.nvm`` before the XDG root, newest numeric version first in each:
     ``v20`` outranks ``v9``, which a plain string sort gets backwards."""
-    legacy_old = _version_bin(dt_home / ".nvm", "v9.11.2")
-    legacy_new = _version_bin(dt_home / ".nvm", "v20.1.0")
-    xdg = _version_bin(dt_home / ".config" / "nvm", "v26.3.1")
-    assert dt_server._node_bin_dirs() == [legacy_new, legacy_old, xdg]
-
-
-def test_design_tweak_puts_nvm_ahead_of_its_own_list(
-    dt_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    own = tmp_path / "own-bin"
-    own.mkdir()
-    monkeypatch.setattr(dt_server, "_NODE_BIN_DIRS", (str(own),))
-    nvm = _version_bin(dt_home / ".config" / "nvm", "v26.3.1")
-    assert dt_server._node_bin_dirs() == [nvm, own]
-
-
-def test_design_tweak_reads_nvm_through_the_shared_core_helper() -> None:
-    """No local nvm glob to drift from ``env``: the app's seam is the core scan."""
-    assert dt_server._nvm_version_bin_dirs is env_mod.nvm_version_bin_dirs
-    assert not hasattr(dt_server, "_NVM_GLOB")
+    legacy_old = _version_bin(home / ".nvm", "v9.11.2")
+    legacy_new = _version_bin(home / ".nvm", "v20.1.0")
+    xdg = _version_bin(home / ".config" / "nvm", "v26.3.1")
+    assert _nvm_bins() == [legacy_new, legacy_old, xdg]

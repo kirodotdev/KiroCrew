@@ -18,7 +18,7 @@ import { i18next } from '../i18n/all'
 const A = 'pages.settings.aboutPanel.'
 const R = 'pages.settings.remoteCrewPanel.'
 const SRC = path.resolve(__dirname, '..')
-const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'ko', 'zh-CN', 'hi', 'bn']
+const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'tr', 'ko', 'zh-CN', 'hi', 'bn']
 const t = (lng: string, key: string, opts?: Record<string, unknown>) =>
   i18next.getFixedT(lng)(key, opts) as string
 
@@ -66,12 +66,19 @@ describe('settings whole-message joins', () => {
     for (const lng of LANGS) expect(t(lng, R + 'sign_in_unconfirmed_restart')).not.toBe(R + 'sign_in_unconfirmed_restart')
   })
 
+  it('words the About panel update line with no version to name as one message (#31490)', () => {
+    expect(t('en', A + 'a_new_version_is_available')).toBe('A new version is available.')
+    for (const lng of ['ja', 'zh-CN']) expect(t(lng, A + 'a_new_version_is_available')).not.toContain(' ')
+    for (const lng of LANGS) expect(t(lng, A + 'a_new_version_is_available')).not.toBe(A + 'a_new_version_is_available')
+  })
+
   it.each([
     ['pages/settings/AboutPanel.tsx', "aboutPanel.couldn_t_check_for_updates')}: "],
     ['pages/settings/AboutPanel.tsx', "aboutPanel.download_failed')}: "],
     ['pages/settings/AboutPanel.tsx', "aboutPanel.install_failed')}: "],
     ['pages/settings/AboutPanel.tsx', "aboutPanel.download_failed')}: ${updateErrorText"],
     ['pages/settings/RemoteCrewPanelLaunch.tsx', "sign_in_unconfirmed')} ${i18nT("],
+    ['pages/settings/AboutPanelGatewayUpdate.tsx', "aboutPanel.a_new_version')} {i18nT("],
   ])('%s no longer glues translated parts (%s)', (file, literal) => {
     expect(fs.readFileSync(path.join(SRC, file), 'utf8')).not.toContain(literal)
   })
@@ -91,7 +98,7 @@ describe('settings sentences joined to a chip or link (#36389)', () => {
     ['remoteControlCard.off_saved_locked', 'managed by this build', 'Remote Control is off. It stays off until you turn it back on. Remote Control is managed by this build and cannot be turned on here.'],
     ['remoteControlCard.off_saved_turn_on_hint', '<command/>', 'Remote Control is off. It stays off until you turn it back on. To turn it on again, run <command/> in a terminal on the machine running Kiro Crew, then restart Kiro Crew.'],
     ['remoteCrewPanel.billing_pricing_calculator', '<link/>', 'This runs in your AWS account and is billed to you — one EC2 instance, its disk, and a small S3 bucket used during setup. Charges depend on your region, size, and any discounts. <link/>'],
-    ['securityPanel.tailnet_pin_caveat_tracking_link', '<link/>', 'The per-device session pin cannot bind behind tailscale serve: every request reaches Kiro Crew from 127.0.0.1, so a dashboard link works from any device on your tailnet, not only the one it was opened on. Treat the link as a password. <link/>'],
+    ['securityPanel.tailnet_pin_caveat_tracking_link', '<link/>', 'The per-device session pin cannot bind behind tailscale serve, so a dashboard link works from any device on your tailnet. Treat the link as a password. <link/>'],
     ['weixinPanel.group_chats_not_supported_setup_guide', '<link/>', 'Group chats are not supported: iLink bot identities do not receive ordinary WeChat group events. <link/>'],
     ['whatsAppPanel.group_participation_setup_guide', '<link/>', 'Group participation is opt-in per group: mention mode replies only when tagged; rules mode can also help unprompted, with a cooldown. Uses the unofficial WhatsApp Web protocol; keep usage personal-scale. <link/>'],
   ]

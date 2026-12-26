@@ -200,6 +200,10 @@ async def test_a_key_with_whitespace_is_refused_unsent(monkeypatch, tmp_path) ->
         ((200, {"errors": [{"extensions": {"code": "RATELIMITED"}}]}), "rate limit"),
         ((200, {"errors": [{"extensions": {"code": "FORBIDDEN"}}]}), "not allowed"),
         ((400, {"errors": [{"message": "Field 'x' is not defined"}]}), "raw IssueFilter"),
+        ((429, {"errors": [{"extensions": {"code": "RATELIMITED"}}]}), "rate limit"),
+        ((503, {"errors": [{"extensions": {"code": "RATELIMITED"}}]}), "rate limit"),
+        ((503, {"errors": [{"extensions": {"code": "AUTHENTICATION_ERROR"}}]}), "rejected"),
+        ((502, {"errors": [{"extensions": {"code": "FORBIDDEN"}}]}), "not allowed"),
         ((502, b"<html>bad gateway</html>"), "HTTP 502"),
         ((200, {"data": None}), "HTTP 200"),
         (aiohttp.ClientConnectionError("down"), "Could not reach Linear"),
@@ -224,6 +228,63 @@ async def test_an_unknown_issue_says_so(monkeypatch, stored_key) -> None:
     assert status == 503
     assert "ENG-77 was not found" in payload["error"]
     assert "Entity" not in payload["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [500, 502, 503])
+@pytest.mark.parametrize(
+    ("answer", "ending"),
+    [
+        (
+            {"data": None, "errors": [{"message": "oops", "extensions": {"code": "INTERNAL"}}]},
+            "for this request.",
+        ),
+        ({"data": None}, "for this request."),
+        (b"null", "for this request."),
+        (b"<html>bad gateway</html>", "with no readable answer."),
+        (b"", "with no readable answer."),
+    ],
+    ids=["graphql-errors", "data-null", "json-not-an-object", "html", "empty"],
+)
+async def test_a_server_error_says_linear_failed(
+    monkeypatch, stored_key, status, answer, ending
+) -> None:
+    # Linear's docs do not say what a 5xx body holds, so every shape names the status.
+    fake = _Linear(
+        KiroCrewLinearIssue=(status, answer),
+        KiroCrewLinearIssues=(status, answer),
+        KiroCrewLinearIssuePage=(status, answer),
+    )
+    monkeypatch.setattr(linear, "_post", fake)
+    answers = [
+        await _post("/api/source/issue", {"url": _URL}),
+        await _search(assignee="me"),
+        await _search(cursor="2"),  # fails in the earlier boundaries' walk
+    ]
+    assert len(fake.calls) == len(answers)
+    for code, payload in answers:
+        assert (code, payload["code"]) == (503, "provider_error")
+        assert payload["error"] == f"Linear returned HTTP {status} {ending}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 400])
+async def test_a_refusal_below_500_keeps_its_text(monkeypatch, stored_key, status) -> None:
+    refused = (status, {"data": None, "errors": [{"message": "Entity not found: Issue"}]})
+    fake = _Linear(KiroCrewLinearIssue=refused, KiroCrewLinearIssues=refused)
+    monkeypatch.setattr(linear, "_post", fake)
+    issue_code, issue = await _post("/api/source/issue", {"url": _URL})
+    search_code, search = await _search()
+    assert (issue_code, issue["code"], search_code, search["code"]) == (
+        503,
+        "provider_error",
+        503,
+        "provider_error",
+    )
+    assert issue["error"] == (
+        "Linear issue ENG-77 was not found, or the stored API key cannot read it."
+    )
+    assert search["error"] == "Linear refused this search. Check the raw IssueFilter field names."
 
 
 # ── One issue ───────────────────────────────────────────────────────────────

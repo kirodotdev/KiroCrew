@@ -1,11 +1,11 @@
-"""What one warm session pass costs in file opens and data-home resolutions.
+"""What one warm session or slot pass costs in file opens and data-home resolutions.
 
 A warm ``fold_session_warm`` pass is paid by every eager wake and every panel read, so
 its fixed cost is pinned exactly. The opens left on the idle path each serve a check
 the fold needs: the tail scan and header read of ``CrewLog.open``, the header re-read
 after the pass that catches a log recreated onto a recycled inode, and the extent
-check. The kind root is still checked on every call; only the data home's own
-resolution is shared across the pass.
+check. The data home is resolved once per pass, as are the kind root's and the unit
+directory's checks. A slot pass is pinned on data-home resolutions only.
 """
 
 from __future__ import annotations
@@ -47,6 +47,7 @@ def _isolated_home(tmp_path, _floor_monkeypatch):
     yield
     _counting["on"] = False
     eager.stop_for_tests()
+    crew_log.forget_slot_folds()
     crew_log.forget_session_folds()
     bus.reset_for_tests()
     emit.reset_caches()
@@ -99,6 +100,49 @@ def test_a_warm_pass_with_nothing_new_opens_the_log_four_times_and_resolves_home
 def test_a_warm_pass_over_new_entries_resolves_home_once(monkeypatch):
     handle = _warm_unit()
     assert _measured(monkeypatch, before=lambda: _turn(handle, 9)) == (9, 1)
+
+
+SLOT = "chat-warm-pass-reads"
+
+
+def _home_resolves_in_one_slot_pass(monkeypatch, before=None) -> int:
+    """How often one ``fold_slot_warm`` pass of the ledger resolves the data home."""
+    home = data_home()
+    resolves = [0]
+    real_resolve = Path.resolve
+
+    def counted(self, *args, **kwargs):
+        if self == home:
+            resolves[0] += 1
+        return real_resolve(self, *args, **kwargs)
+
+    if before is not None:
+        before()
+    monkeypatch.setattr(Path, "resolve", counted)
+    try:
+        crew_log.fold_slot_warm("ledger", (SESSION,), slot=SLOT)
+    finally:
+        monkeypatch.setattr(Path, "resolve", real_resolve)
+    return resolves[0]
+
+
+def _warm_slot() -> CrewLog:
+    handle = CrewLog.create(lg.KIND_SESSION, SESSION, owner="raymond", agent="kirocrew", slot=SLOT)
+    for turn in range(3):
+        _turn(handle, turn)
+    crew_log.fold_slot_warm("ledger", (SESSION,), slot=SLOT)
+    crew_log.fold_slot_warm("ledger", (SESSION,), slot=SLOT)
+    return handle
+
+
+def test_a_warm_slot_pass_resolves_home_once(monkeypatch):
+    _warm_slot()
+    assert _home_resolves_in_one_slot_pass(monkeypatch) == 1
+
+
+def test_a_warm_slot_pass_over_new_entries_resolves_home_once(monkeypatch):
+    handle = _warm_slot()
+    assert _home_resolves_in_one_slot_pass(monkeypatch, before=lambda: _turn(handle, 9)) == 1
 
 
 def test_the_warm_pass_still_folds_the_new_entries():

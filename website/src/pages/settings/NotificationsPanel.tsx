@@ -4,28 +4,37 @@ import { Lock, Check, RadioTower, Bell, Volume2, ListMusic, Music } from 'lucide
 import { SettingsSection, SettingsCard, SettingsToggle, SettingsSelect } from '../../components/settings'
 import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav'
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '../../components/ui/select'
+import SimpleSelect from '../../components/SimpleSelect'
 import { Toggle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import { api } from '../../api/client'
 import type { NotificationChannel } from '../../types'
 import {
-  SOUND_PRESETS, SOUND_CATEGORIES, type SoundPreset, type SoundChoice, type SoundCategory, type SoundSettings, type ToneStep,
+  SMART_SOUND, SOUND_PRESETS, SOUND_CATEGORIES, type SoundPreset, type SoundChoice, type SoundCategory, type SoundSettings, type ToneStep,
   type CustomTones, type CustomFiles, type CustomFileMeta, type StoredFileMeta, validateCustomTone, validateCustomFile, allCustomSounds,
-  loadSoundSettings, saveSoundSettings, playPreset, presetForKind, customSoundId, fileSoundId, userSoundName, isSoundMuted,
+  loadSoundSettings, saveSoundSettings, playPreset, presetForKind, customSoundId, fileSoundId, userSoundName, isTimedMuteRunning,
+  type SoundHours, MINUTES_PER_DAY,
 } from '../../hooks/useNotificationSound'
 import { putSoundFile, getSoundFile, deleteSoundFile, newSoundFileKey } from '../../hooks/customSoundFiles'
 import { CustomSoundsSection, type UndoResult } from './CustomSoundsSection'
 import { PushSection } from './NotificationsPushSection'
 import { AppSessionMuteSection } from './AppSessionMuteSection'
 import { DeliverToControl, type BridgePatch } from './NotificationsBridgeRoute'
+import { BatteryLevelSelect } from './NotificationsBatteryLevel'
+import { CREW_API_CHANNEL } from '../../components/notifications/crewApiNote'
 import { saveChatCompleteMinSeconds, saveChatCompleteNotify, useChatCompleteMinSeconds, useChatCompleteNotify } from '../../hooks/chatCompleteNotify'
+import { saveQuietWorkerChats, useQuietWorkerChats } from '../../hooks/quietWorkerChats'
 import { loadBannerEnabled, saveBannerEnabled } from '../../hooks/notificationBanner'
 import { loadUnreadOnAttention, saveUnreadOnAttention } from '../../hooks/unreadOnAttention'
 import { useNotificationPermission } from '../../hooks/useNotificationPermission'
 
 import { i18nT } from '../../i18n/t'
-import { compareText, fmtTime, fmtUnit } from '../../i18n/format'
+import { compareText, fmtTime, fmtUnit, fmtWeekday } from '../../i18n/format'
+import { MUTE_CHOICES, MUTED_NOW, muteEnd, muteLabel, type MuteChoice } from './muteChoices'
+import { DoNotDisturbRow } from './NotificationsDndRow'
+import { SmartNotificationSetting } from './SmartNotificationSetting'
+import { useSmartNotificationKept } from '../../utils/smartNotification'
 const PRESET_OPTIONS: SoundPreset[] = ['none', ...SOUND_PRESETS]
 
 /** localStorage key the sound settings persist under. Mirrors the private
@@ -93,10 +102,13 @@ const presetLabels = (s: SoundSettings): string[] => [
   ...customOptions(s).map(id => i18nT('pages.settings.notificationsPanel.custom_sound_option', { name: userSoundName(id) ?? id })),
 ]
 
-/** …plus the leading "inherit the default sound" row the per-category selects
- *  carry, aligned with `OVERRIDE_OPTIONS`. */
-const overrideLabels = (s: SoundSettings): string[] => [
-  i18nT('pages.settings.notificationsPanel.use_default'),
+/** …plus the leading "no sound of its own" row the per-category selects carry,
+ *  aligned with `OVERRIDE_OPTIONS`. With Smart notification on that can be its
+ *  sound, which is not the one the Default row shows, so the row says which. */
+const overrideLabels = (s: SoundSettings, inherited: SoundChoice): string[] => [
+  inherited === SMART_SOUND
+    ? i18nT('pages.settings.notificationsPanel.smart_sound')
+    : i18nT('pages.settings.notificationsPanel.use_default'),
   ...presetLabels(s),
 ]
 
@@ -163,29 +175,26 @@ function priorityLabel(priority: string): string {
   return Object.hasOwn(PRIORITY_LABEL_KEYS, priority) ? i18nT(PRIORITY_LABEL_KEYS[priority]) : priority
 }
 
-/** Timed-mute choices; while one runs the select also shows `MUTED_NOW`. */
-const MUTE_CHOICES = ['off', '1h', '2h', 'morning'] as const
-type MuteChoice = typeof MUTE_CHOICES[number]
-const MUTED_NOW = 'muted'
-const MORNING_HOUR = 8
+/** Hours a day gets when it is turned on, and what a schedule starts with:
+ *  8:00 to 18:00 on weekdays, no sound at the weekend. */
+const DEFAULT_SOUND_HOURS: SoundHours = { from: 8 * 60, to: 18 * 60 }
+const DEFAULT_SOUND_DAYS: Array<SoundHours | null> = [...Array<SoundHours>(5).fill(DEFAULT_SOUND_HOURS), null, null]
+const HOUR_STEP = 30
 
-/** When a mute chosen at `now` ends: one or two hours later, or the next 8:00. */
-function muteEnd(choice: Exclude<MuteChoice, 'off'>, now: number): number {
-  if (choice !== 'morning') return now + (choice === '1h' ? 1 : 2) * 3_600_000
-  const at = new Date(now)
-  at.setHours(MORNING_HOUR, 0, 0, 0)
-  if (at.getTime() <= now) at.setDate(at.getDate() + 1)
-  return at.getTime()
+/** Times every half hour from `min` to `max` minutes after midnight, plus a
+ *  saved `keep` off that grid, so the select never hides what is saved. */
+function hourChoices(min: number, max: number, keep: number): number[] {
+  const out: number[] = []
+  for (let m = min; m <= max; m += HOUR_STEP) out.push(m)
+  if (!out.includes(keep)) out.push(keep)
+  return out.sort((a, b) => a - b)
 }
 
-const muteLabel = (choice: MuteChoice, now: number): string => {
-  switch (choice) {
-    case 'off': return i18nT('pages.settings.notificationsPanel.mute_off')
-    case '1h': return i18nT('pages.settings.notificationsPanel.mute_for_1h')
-    case '2h': return i18nT('pages.settings.notificationsPanel.mute_for_2h')
-    case 'morning': return i18nT('pages.settings.notificationsPanel.mute_until', { time: fmtTime(muteEnd('morning', now)) })
-  }
-}
+/** A time of day in the app's locale. The end of the day is named, so a whole
+ *  day does not read as 12:00 AM to 12:00 AM. */
+const hourLabel = (minutes: number): string => minutes === MINUTES_PER_DAY
+  ? i18nT('pages.settings.notificationsPanel.sound_hours_midnight')
+  : fmtTime(new Date(2024, 0, 1, 0, minutes))
 
 /** Shortest-turn choices for the toast, in seconds; `0` means every turn. A
  *  stored value outside this list is still offered, so the select never hides
@@ -213,6 +222,9 @@ const CHANNEL_LABELS: Record<string, () => string> = {
   // opposite of what muting it does, which is silence only the gateway's
   // "a newer version is published" notes.
   'system.apps': () => i18nT('pages.settings.notificationsPanel.channel_apps'),
+  // The bare id "update" reads as a button; this channel carries the product's
+  // own update notices, from the gateway and from an agent asking to update.
+  'system.update': () => i18nT('pages.settings.notificationsPanel.channel_update'),
   // The bare id is "turn", which reads as the "turn" sound category (conversation
   // handoffs) and is jargon besides -- this channel carries the bell entry a chat
   // raises when it STOPS with an error, so it is labelled in task language.
@@ -223,6 +235,12 @@ const CHANNEL_LABELS: Record<string, () => string> = {
   // The bare id is "relay", which names the transport; this channel carries only
   // the note that a team Crew can now be opened, so it is named for that list.
   'system.relay': () => i18nT('components.relayCrews.group_team_crews'),
+  // The bare id is "battery", which reads as the phone's own battery; this
+  // channel carries only the note that the computer running the gateway is low.
+  'system.battery': () => i18nT('pages.settings.notificationsPanel.channel_battery'),
+  // The bare id is "crew_api", the API's name; this channel carries the notes apps
+  // connected through it send, so it is named for those apps.
+  'system.crew_api': () => i18nT('pages.settings.notificationsPanel.channel_crew_api'),
 }
 
 /** Catalog KEY for each system channel's "when does this fire?" tip, one entry
@@ -246,9 +264,12 @@ const CHANNEL_TIP_KEY: Record<string, string> = {
   'system.terminal': 'pages.settings.notificationsPanel.channel_tip_terminal',
   'system.member': 'pages.settings.notificationsPanel.channel_tip_member',
   'system.apps': 'pages.settings.notificationsPanel.channel_tip_apps',
+  'system.update': 'pages.settings.notificationsPanel.channel_tip_update',
   'system.turn': 'pages.settings.notificationsPanel.channel_tip_turn',
   'system.memory': 'pages.settings.notificationsPanel.channel_tip_memory',
   'system.relay': 'pages.settings.notificationsPanel.channel_tip_relay',
+  'system.battery': 'pages.settings.notificationsPanel.channel_tip_battery',
+  'system.crew_api': 'pages.settings.notificationsPanel.channel_tip_crew_api',
 }
 
 /** Human label for a channel within its group (drop the source prefix apps
@@ -362,6 +383,7 @@ function ChannelsSection({ patch }: { patch: (channel: string, settings: Channel
                   <span className="text-[11px] text-muted italic shrink-0">{i18nT('pages.settings.notificationsPanel.protected')}</span>
                 ) : (
                   <>
+                    {c.channel === 'system.battery' && <BatteryLevelSelect />}
                     <div className="shrink-0 w-full sm:w-48">
                       <Select
                         value={override ?? PRIORITY_SENTINEL}
@@ -390,15 +412,18 @@ function ChannelsSection({ patch }: { patch: (channel: string, settings: Channel
                     </div>
                   </>
                 )}
-                <DeliverToControl
-                  channel={c.channel}
-                  name={channelLabel(c)}
-                  deliverTo={c.settings.deliver_to}
-                  floor={c.settings.deliver_min_priority}
-                  deliverable={bridgeTransports}
-                  saving={routeSaving.has(c.channel)}
-                  patch={patch}
-                />
+                {/* Bell only (backend BELL_ONLY_CHANNELS): the bridge posts none of its notes. */}
+                {c.channel !== CREW_API_CHANNEL && (
+                  <DeliverToControl
+                    channel={c.channel}
+                    name={channelLabel(c)}
+                    deliverTo={c.settings.deliver_to}
+                    floor={c.settings.deliver_min_priority}
+                    deliverable={bridgeTransports}
+                    saving={routeSaving.has(c.channel)}
+                    patch={patch}
+                  />
+                )}
               </div>
             )
           })}
@@ -425,21 +450,89 @@ function SystemNotificationsRow() {
   return (
     <div data-setting-label={label} data-testid="system-notifications-row" className="flex items-center justify-between gap-4 py-1.5">
       <div className="flex-1 min-w-0">
-        <div className="text-[13px] font-semibold text-text">{label}</div>
-        <div className="text-[12px] text-muted mt-0.5">
-          {permission === 'denied'
-            ? i18nT('pages.settings.notificationsPanel.system_notifications_blocked')
-            : i18nT('pages.settings.notificationsPanel.system_notifications_description')}
+        <div className="flex items-center gap-1.5">
+          <div className="text-[13px] font-semibold text-text">{label}</div>
+          <InfoTip text={i18nT('pages.settings.notificationsPanel.system_notifications_description')} placement="top" />
         </div>
+        {permission === 'denied' && (
+          <div className="text-[12px] text-muted mt-0.5">{i18nT('pages.settings.notificationsPanel.system_notifications_blocked')}</div>
+        )}
       </div>
       {permission === 'granted' && (
         <span className="flex items-center gap-1 text-[12px] text-muted shrink-0"><Check className="lucide-inline text-ok" /> {i18nT('pages.settings.notificationsPanel.system_notifications_allowed')}</span>
       )}
       {permission === 'default' && (
-        <button type="button" className={TEST_BTN_CLASS} onClick={() => { void request() }}>
+        <button type="button" className={`${TEST_BTN_CLASS} whitespace-nowrap`} onClick={() => { void request() }}>
           {i18nT('pages.settings.notificationsPanel.allow_system_notifications')}
         </button>
       )}
+    </div>
+  )
+}
+
+/** One of a day's two times. */
+function HourSelect({ value, choices, label, disabled, onChange }: {
+  value: number; choices: number[]; label: string; disabled: boolean; onChange: (minutes: number) => void
+}) {
+  return (
+    <div className="shrink-0 w-28">
+      <SimpleSelect
+        options={choices.map(String)}
+        optionLabels={choices.map(hourLabel)}
+        value={String(value)}
+        onChange={v => onChange(Number(v))}
+        disabled={disabled}
+        aria-label={label}
+        triggerFallback={hourLabel(value)}
+      />
+    </div>
+  )
+}
+
+/** The weekly sound hours, Monday first: a switch per day and, while it is on,
+ *  the times sound may play from and until. A later start pushes the end past
+ *  it, so a day's hours are never empty. */
+function SoundHoursRows({ days, disabled, onChange }: {
+  days: Array<SoundHours | null>; disabled: boolean; onChange: (day: number, hours: SoundHours | null) => void
+}) {
+  return (
+    <div className={`flex flex-col py-1.5 ${disabled ? 'opacity-40' : ''}`}>
+      {days.map((hours, i) => {
+        const day = fmtWeekday(i + 1, 'long')
+        return (
+          <div key={day} className="flex flex-wrap items-center gap-2.5 py-1">
+            <span className="w-28 shrink-0 text-[13px] text-text">{day}</span>
+            <Toggle
+              checked={hours !== null}
+              onChange={on => onChange(i, on ? DEFAULT_SOUND_HOURS : null)}
+              disabled={disabled}
+              label={i18nT('pages.settings.notificationsPanel.sound_hours_day', { day })}
+            />
+            {hours === null ? (
+              <span className="text-[12px] text-muted">{i18nT('pages.settings.notificationsPanel.sound_hours_no_sound')}</span>
+            ) : (
+              // One unit, so a narrow screen wraps the whole range together.
+              <div className="flex items-center gap-2.5">
+                <HourSelect
+                  value={hours.from}
+                  choices={hourChoices(0, MINUTES_PER_DAY - HOUR_STEP, hours.from)}
+                  label={i18nT('pages.settings.notificationsPanel.sound_hours_from', { day })}
+                  disabled={disabled}
+                  onChange={from => onChange(i, { from, to: Math.min(MINUTES_PER_DAY, Math.max(hours.to, from + HOUR_STEP)) })}
+                />
+                <span aria-hidden="true" className="text-muted">–</span>
+                <HourSelect
+                  value={hours.to}
+                  choices={hourChoices((Math.floor(hours.from / HOUR_STEP) + 1) * HOUR_STEP, MINUTES_PER_DAY, hours.to)}
+                  label={i18nT('pages.settings.notificationsPanel.sound_hours_to', { day })}
+                  disabled={disabled}
+                  onChange={to => onChange(i, { from: hours.from, to })}
+                />
+              </div>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -448,6 +541,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
   const [settings, setSettings] = useState(() => loadSoundSettings())
   const notifyChatComplete = useChatCompleteNotify()
   const minTurnSeconds = useChatCompleteMinSeconds()
+  const quietWorkerChats = useQuietWorkerChats()
   const minTurnChoices = [...new Set<number>([...MIN_TURN_CHOICES, minTurnSeconds])].sort((a, b) => a - b)
   const [bannerEnabled, setBannerEnabled] = useState(() => loadBannerEnabled())
   const [unreadOnAttention, setUnreadOnAttention] = useState(() => loadUnreadOnAttention())
@@ -695,8 +789,11 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
   }
 
   const fallback = settings.perCategory.all ?? 'chime'
+  const smartOn = useSmartNotificationKept()
+  // What a notification with no sound of its own plays: `fallback`, or Smart notification's.
+  const usual = presetForKind(undefined, settings)
   const now = Date.now()
-  const muted = isSoundMuted(settings, now)
+  const muted = isTimedMuteRunning(settings, now)
 
   // The channel save lives here, not in ChannelsSection: the rail unmounts the
   // Sources pane on switch, so an in-pane failure notice would vanish silently
@@ -843,6 +940,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
         case 'sources':
           return (
             <>
+              <SmartNotificationSetting />
               <ChannelsSection patch={patchChannel} />
               <AppSessionMuteSection />
             </>
@@ -853,6 +951,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
       <>
       <SettingsSection title={i18nT('pages.settings.notificationsPanel.desktop_alerts')}>
         <SettingsCard>
+          <DoNotDisturbRow />
           <SystemNotificationsRow />
           {/* Adopted into local state only when the write lands, so the switch
               never shows a value that vanishes on reload. */}
@@ -880,6 +979,13 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
             optionLabels={minTurnChoices.map(minTurnLabel)}
             onChange={v => saveChatCompleteMinSeconds(Number(v))}
             disabled={!notifyChatComplete}
+          />
+          <SettingsToggle
+            /* no-config-key: browser-local preference */
+            label={i18nT('pages.settings.notificationsPanel.quiet_worker_chats')}
+            description={i18nT('pages.settings.notificationsPanel.quiet_worker_chats_description')}
+            checked={quietWorkerChats}
+            onChange={saveQuietWorkerChats}
           />
           <SettingsToggle
             label={i18nT('pages.settings.notificationsPanel.unread_only_when_done_or_waiting')}
@@ -917,6 +1023,23 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
             }}
             disabled={!settings.enabled}
           />
+          <SettingsToggle
+            label={i18nT('pages.settings.notificationsPanel.sound_hours')}
+            hint={i18nT('pages.settings.notificationsPanel.sound_hours_description')}
+            checked={settings.schedule?.on ?? false}
+            onChange={on => applySetting(current => ({ ...current, schedule: { on, days: current.schedule?.days ?? DEFAULT_SOUND_DAYS } }))}
+            disabled={!settings.enabled}
+          />
+          {settings.schedule?.on && (
+            <SoundHoursRows
+              days={settings.schedule.days}
+              disabled={!settings.enabled}
+              onChange={(day, hours) => applySetting(current => ({
+                ...current,
+                schedule: { on: true, days: (current.schedule?.days ?? DEFAULT_SOUND_DAYS).map((d, j) => (j === day ? hours : d)) },
+              }))}
+            />
+          )}
           <div className="flex flex-col gap-1.5 py-1.5" data-setting-label={i18nT('pages.settings.notificationsPanel.volume')}>
             {/* Slider is correctly associated via htmlFor+id (a range input can't be nested); label-has-for's nesting requirement is a false positive here. */}
             <label htmlFor="mc-volume-slider" className="text-[13px] font-semibold text-text">{i18nT('pages.settings.notificationsPanel.volume')}</label>
@@ -931,8 +1054,8 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
               className="w-full accent-[var(--accent)]"
             />
           </div>
-          {/* Plays the fallback ('all') preset at the current volume — the same
-              sample a real notification with no category override would play —
+          {/* Plays, at the current volume, the same sample a real notification
+              with no category override would play (`usual`),
               so the user can dial in volume without triggering a real event.
               Labelled "Test sound", not "Test notification": no notification is
               created or delivered, and a user debugging missing notifications
@@ -948,8 +1071,8 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
           <div className="py-1.5">
             <button
               type="button"
-              onClick={() => playPreset(fallback, settings.volume)}
-              disabled={!settings.enabled || fallback === 'none' || settings.volume === 0}
+              onClick={() => playPreset(usual, settings.volume)}
+              disabled={!settings.enabled || usual === 'none' || settings.volume === 0}
               className={TEST_BTN_CLASS}
             >
               {i18nT('pages.settings.notificationsPanel.test_sound')}
@@ -973,13 +1096,15 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
             const effective: SoundChoice = cat === 'all'
               ? fallback
               : presetForKind(cat, settings)
+            // What the row plays with no sound of its own.
+            const inherited = presetForKind(cat, { ...settings, perCategory: { ...settings.perCategory, [cat]: undefined } })
             const selectValue: string = cat === 'all'
               ? fallback
               : (hasOverride ? (settings.perCategory[cat] as SoundChoice) : DEFAULT_SENTINEL)
             const opts = [...(cat === 'all' ? PRESET_OPTIONS : OVERRIDE_OPTIONS), ...customOptions(settings)]
-            const optLabels = cat === 'all' ? presetLabels(settings) : overrideLabels(settings)
+            const optLabels = cat === 'all' ? presetLabels(settings) : overrideLabels(settings, inherited)
             return (
-              <div key={cat} className="flex items-end gap-2">
+              <div key={cat} className="flex flex-wrap items-end gap-x-2">
                 <div className="flex-1 min-w-0">
                   <SettingsSelect
                     label={i18nT(CATEGORY_LABEL_KEY[cat])}
@@ -989,7 +1114,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
                     optionLabels={optLabels}
                     onChange={v => {
                       if (v === DEFAULT_SENTINEL) {
-                        if (clearCategoryOverride(cat) && fallback !== 'none') playPreset(fallback, settings.volume)
+                        if (clearCategoryOverride(cat) && inherited !== 'none') playPreset(inherited, settings.volume)
                       } else if (setCategoryPreset(cat, v as SoundChoice) && v !== 'none') {
                         playPreset(v as SoundChoice, settings.volume)
                       }
@@ -1005,6 +1130,9 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
                 >
                   {i18nT('pages.settings.notificationsPanel.test')}
                 </button>
+                {cat === 'all' && smartOn && (
+                  <p className="basis-full text-[12px] text-muted pb-2">{i18nT('pages.settings.notificationsPanel.category_all_smart_note')}</p>
+                )}
               </div>
             )
           })}

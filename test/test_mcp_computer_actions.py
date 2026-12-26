@@ -15,8 +15,10 @@ from mcp_computer_helpers import fake_backend_fixture  # noqa: F401
 from mcp_computer_helpers import home_fixture  # noqa: F401
 from mcp_computer_helpers import keystone_fixture  # noqa: F401
 from mcp_computer_helpers import _SESSION, _dispatch, _enable, _get_state
+from skill_script_helpers import skill_text
 
-from kiro_crew import mcp_computer
+from kiro_crew import mcp_computer, platform_compat
+from kiro_crew.computer_use import effect
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import policy as cu_policy
 from kiro_crew.computer_use import service as cu_service
@@ -27,14 +29,19 @@ from kiro_crew.computer_use.types import (
     CLICK_METHODS,
     ERROR_PREFIX,
     POINTER_MOVING_METHODS,
+    READBACK_MATCHED,
     TOOL_CLICK,
     TOOL_DRAG,
     TOOL_GET_STATE,
+    TOOL_LAUNCH_APP,
+    TOOL_LIST_APPS,
+    TOOL_PERFORM_ACTION,
     TOOL_PRESS_KEY,
     TOOL_SCROLL,
     TOOL_SET_VALUE,
     TOOL_TYPE_TEXT,
     AppRef,
+    EffectFact,
 )
 from kiro_crew.testing.fake_computer_use import (
     FAKE_CREDENTIAL_FIXTURE,
@@ -43,9 +50,7 @@ from kiro_crew.testing.fake_computer_use import (
 )
 from kiro_crew.validation import ValidationError
 
-# ──────────────────────────────────────────────────────────────────────────
 # Coordinate clicking + drag: the one-of rule, the enums, and `auto`
-# ──────────────────────────────────────────────────────────────────────────
 
 
 def _pressable_index() -> int:
@@ -303,14 +308,14 @@ class TestCursorMotionIsWiredToThePointerPath:
 
     @pytest.fixture
     def motions(self, monkeypatch) -> list:
-        """Record ``show_pointer_motion`` calls instead of drawing anything."""
+        """Record ``show_pointer_motion`` calls, with the target window, instead of drawing."""
         from kiro_crew.computer_use import overlay as overlay_mod
 
         seen: list = []
         monkeypatch.setattr(
             overlay_mod,
             "show_pointer_motion",
-            lambda x, y, count=1: seen.append((x, y, count)),
+            lambda x, y, count=1, *, window_id: seen.append((x, y, count, window_id)),
         )
         return seen
 
@@ -323,7 +328,8 @@ class TestCursorMotionIsWiredToThePointerPath:
             TOOL_CLICK, app=FAKE_FILES_APP.name, x=42, y=99, click_method="global", click_count=2
         )
         assert not result.startswith(ERROR_PREFIX), result
-        assert motions == [(42, 99, 2)]
+        # Drawn above the window the click addresses, never above every window.
+        assert motions == [(42, 99, 2, FAKE_FILES_APP.window_id)]
 
     def test_an_app_scoped_click_animates_NOTHING(
         self, keystone: Path, fake_backend: FakeComputerUseBackend, motions
@@ -367,7 +373,7 @@ class TestCursorMotionIsWiredToThePointerPath:
             click_method="global",
         )
         assert not result.startswith(ERROR_PREFIX), result
-        assert motions == [(10, 20, 1)]
+        assert motions == [(10, 20, 1, FAKE_FILES_APP.window_id)]
 
     def test_an_unrecognized_keystone_key_does_not_imply_the_primary_enable(
         self, keystone: Path, fake_backend: FakeComputerUseBackend
@@ -531,6 +537,129 @@ class TestDragTool:
         assert "Refreshed state:" in result
 
 
+def _index_titled(title: str) -> int:
+    """The fake Files tree's index for the node titled *title*, from the cached walk."""
+    snap = cu_index.get_shared_index().get(FAKE_FILES_APP.window_key, session_key=_SESSION)
+    assert snap is not None, "call _get_state() first"
+    return next(rec.index for rec in snap.elements if rec.title == title)
+
+
+def _effect_rows(text: str) -> list[str]:
+    return [row for row in text.split("\n") if row.startswith(effect.EFFECT_PREFIX)]
+
+
+#: One ok call of every mutating verb on the fake Files window, keyed for the test id.
+_MUTATIONS = {
+    "click-element": (TOOL_CLICK, lambda: {"element_index": _index_titled("Save")}),
+    "click-point": (TOOL_CLICK, lambda: {"x": 10, "y": 20}),
+    "drag": (TOOL_DRAG, lambda: {"from_x": 1, "from_y": 2, "to_x": 3, "to_y": 4}),
+    "type-text": (TOOL_TYPE_TEXT, lambda: {"element_index": _index_titled("Search"), "text": "q"}),
+    "press-key": (TOOL_PRESS_KEY, lambda: {"element_index": _index_titled("Search"), "key": "a"}),
+    "set-value": (
+        TOOL_SET_VALUE,
+        lambda: {"element_index": _index_titled("Search"), "value": "annual"},
+    ),
+    "scroll": (TOOL_SCROLL, lambda: {"element_index": _index_titled("Search"), "direction": "up"}),
+    "perform-action": (
+        TOOL_PERFORM_ACTION,
+        lambda: {"element_index": _index_titled("Save"), "action": "AXShowMenu"},
+    ),
+}
+
+
+class TestEveryMutationCarriesOneEffectLine:
+    """One Effect line per ok mutation, between the action's line and ``Refreshed state:``.
+
+    Only ``service._act`` adds it, so a second writer anywhere on the path shows up here
+    as a doubled line. A launch, an observation and every refusal carry none.
+    """
+
+    @pytest.mark.parametrize("name", sorted(_MUTATIONS))
+    def test_it_sits_right_before_the_refreshed_state(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend, name: str
+    ):
+        _enable(keystone)
+        _get_state()
+        tool, args = _MUTATIONS[name]
+        out = _dispatch(tool, app=FAKE_FILES_APP.name, **args())
+        assert not out.startswith(ERROR_PREFIX), out
+        header, marker, _ = out.partition("\n\nRefreshed state:\n")
+        assert marker, out
+        detail, _, last = header.rpartition("\n")
+        assert detail, "the action's own line comes first"
+        assert last.startswith(effect.EFFECT_PREFIX), header
+        assert _effect_rows(out) == [last], "exactly one Effect line"
+
+    @pytest.mark.parametrize("name", sorted(set(_MUTATIONS) - {"set-value"}))
+    def test_a_verb_that_reads_nothing_back_says_so(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend, name: str
+    ):
+        _enable(keystone)
+        _get_state()
+        tool, args = _MUTATIONS[name]
+        out = _dispatch(tool, app=FAKE_FILES_APP.name, **args())
+        assert _effect_rows(out) == [effect.line(None)]
+
+    def test_the_fake_set_value_reads_its_own_element_back(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend
+    ):
+        """The shipped fake confirms from its model, so the confirmed path runs end to end."""
+        _enable(keystone)
+        _get_state()
+        tool, args = _MUTATIONS["set-value"]
+        out = _dispatch(tool, app=FAKE_FILES_APP.name, **args())
+        confirmed = effect.line(EffectFact(readback=READBACK_MATCHED, same_handle=True))
+        assert _effect_rows(out) == [confirmed]
+        assert "annual" not in out.partition("\n\nRefreshed state:\n")[0], "no value quoted"
+
+    def test_a_refusal_carries_none(self, keystone: Path, fake_backend: FakeComputerUseBackend):
+        _enable(keystone)
+        _get_state()
+        fake_backend.force_error = "the driver refused it"
+        tool, args = _MUTATIONS["set-value"]
+        out = _dispatch(tool, app=FAKE_FILES_APP.name, **args())
+        assert out.startswith(ERROR_PREFIX)
+        assert not _effect_rows(out)
+
+    def test_a_drift_refusal_carries_none(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend
+    ):
+        _enable(keystone)
+        _get_state()
+        save = _index_titled("Save")
+        fake_backend.restage_title(FAKE_FILES_APP.key, save, "Delete")
+        out = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=save)
+        assert out.startswith(ERROR_PREFIX)
+        assert not _effect_rows(out)
+
+    def test_a_launch_and_an_observation_carry_none(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend
+    ):
+        """The launch header is the action header, and still carries no Effect line."""
+        _enable(keystone)
+        launched = _dispatch(TOOL_LAUNCH_APP, app="Fake Draw")
+        assert not launched.startswith(ERROR_PREFIX), launched
+        assert "Refreshed state:" in launched
+        assert not _effect_rows(launched)
+        assert not _effect_rows(_get_state())
+        assert not _effect_rows(_dispatch(TOOL_LIST_APPS))
+
+    def test_a_launch_with_no_window_yet_carries_none(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend
+    ):
+        _enable(keystone)
+        fake_backend.launched_with_window = False
+        launched = _dispatch(TOOL_LAUNCH_APP, app="Fake Draw")
+        assert not launched.startswith(ERROR_PREFIX), launched
+        assert not _effect_rows(launched)
+
+    def test_the_redacted_header_keeps_it(self, keystone: Path, fake_backend):
+        """The header is redacted as one piece, Effect line included, and loses nothing."""
+        out = TestTheActionHeaderIsRedacted()._dispatch_click(keystone, fake_backend)
+        assert FAKE_CREDENTIAL_FIXTURE not in out
+        assert _effect_rows(out) == [effect.line(None)]
+
+
 class TestTheActionHeaderIsRedacted:
     """The action header of ``"<detail>\\n\\nRefreshed state:\\n<tree>"`` is redacted too.
 
@@ -614,7 +743,7 @@ class TestTheSkillContractMatchesTheRuntime:
         assert "invocation-owned partial frame" in text
 
     def test_the_skill_does_not_advertise_an_optional_element_index(self):
-        text = self._SKILL.read_text(encoding="utf-8")
+        text = skill_text(self._SKILL)
         assert "element_index?" not in text
         # And it says WHY, so a reader does not "helpfully" make it optional again.
         assert "required" in text.lower()
@@ -657,7 +786,7 @@ class TestTheSkillContractMatchesTheRuntime:
 
         An example call without ``element_index`` is refused, so a model copying it fails.
         """
-        text = self._SKILL.read_text(encoding="utf-8")
+        text = skill_text(self._SKILL)
         offenders: list[str] = []
         for line in text.splitlines():
             stripped = line.strip()
@@ -679,12 +808,47 @@ class TestTheSkillContractMatchesTheRuntime:
         """
         from kiro_crew.computer_use.types import TRUNCATED_WINDOW_NOTE
 
-        text = self._SKILL.read_text(encoding="utf-8")
+        text = skill_text(self._SKILL)
         # The distinctive opening clause, not the whole sentence: the table wraps it.
         head = TRUNCATED_WINDOW_NOTE.split(",")[0]
         assert head in text, f"SKILL.md does not document the {head!r} response"
         # And the remedy the model can actually act on.
         assert "max_tree_nodes" in TRUNCATED_WINDOW_NOTE
+
+
+def _pin_platform(monkeypatch: pytest.MonkeyPatch, *, windows: bool) -> None:
+    monkeypatch.setattr(platform_compat, "IS_MACOS", not windows)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    monkeypatch.setattr(platform_compat, "IS_LINUX", False)
+
+
+def test_the_app_examples_name_forms_the_hosts_resolver_accepts(monkeypatch):
+    """Windows has no bundle id, so a macOS example there is refused.
+
+    ``apps_windows.resolve_app`` matches an app name, an image name, the exe stem or a
+    title fragment. The macOS text stays as it was.
+    """
+    _pin_platform(monkeypatch, windows=True)
+    tools = {t["name"]: t for t in mcp_computer._tool_definitions()}
+    shared = [
+        t["inputSchema"]["properties"]["app"]["description"]
+        for name, t in tools.items()
+        if "app" in t["inputSchema"]["properties"] and name != TOOL_LAUNCH_APP
+    ]
+    assert shared
+    for text in shared:
+        assert "'notepad.exe'" in text
+        assert "com.apple" not in text and "bundle id" not in text
+    assert "bundle id" not in tools[TOOL_LIST_APPS]["description"]
+    assert '"notepad.exe"' in skill_text(TestTheSkillContractMatchesTheRuntime._SKILL)
+
+    _pin_platform(monkeypatch, windows=False)
+    macos = {t["name"]: t for t in mcp_computer._tool_definitions()}
+    assert macos[TOOL_GET_STATE]["inputSchema"]["properties"]["app"]["description"] == (
+        "Application to target: a display name ('Finder', 'Preview') or a bundle id "
+        "('com.apple.finder'). Call computer_list_apps to see what is on screen."
+    )
+    assert "with their bundle id and window title" in macos[TOOL_LIST_APPS]["description"]
 
 
 class TestTheDriftWalkHonoursTheSnapshotBudget:

@@ -13,16 +13,17 @@ comment) carries an emoji or a pictograph glyph (``✅ ⚠ ★ ● ▸ ✕ ✓``
 * Comments — prose about a glyph is not a glyph on screen.
 * Test files — a fixture asserting how emoji are handled is data.
 * The rule's own exceptions, where the emoji IS the data: the folder icon
-  picker (``FolderConfigModal.tsx``), its renderer (``FolderGlyph.tsx``), the
-  scene components (``src/pages/scenes/``), ``hooks/useTheme.tsx`` and
-  ``themeEditor.tsx`` (theme display names).
+  picker (``FolderConfigModal.tsx``), its renderer (``FolderGlyph.tsx``),
+  ``hooks/useTheme.tsx`` and ``themeEditor.tsx`` (theme display names).
 * Generated files (``*.gen.ts``) — judged at their source.
 * Arrows (``→``), the middle dot, the bullet ``•`` and keyboard glyphs
   (``⌘ ⌥ ⇧``): typography in copy and shortcut hints, not icons. A ``•`` drawn
   as a status mark is therefore caught only by review.
 * A line carrying an ``emoji-ok: <reason>`` comment: code that MATCHES text
   someone else wrote — a gateway notice prefix such as ``🔧`` or ``⚠``, a
-  terminal prompt — rather than drawing a glyph. Say whose text it is.
+  terminal prompt — rather than drawing a glyph. Say whose text it is. The
+  marker also covers a declared data set whose emoji are user content, such as
+  the Bot messaging reactions: the one declaration line carries it.
 
 ## Why diff-scoped and not whole-tree
 
@@ -69,10 +70,7 @@ GLYPH = re.compile(
     "]"
 )
 
-EXEMPT_PATHS = (
-    "website/src/pages/scenes/",
-    "website/src/hooks/useTheme.tsx",
-)
+EXEMPT_PATHS = ("website/src/hooks/useTheme.tsx",)
 EXEMPT_NAMES = frozenset({"FolderConfigModal.tsx", "FolderGlyph.tsx", "themeEditor.tsx"})
 TEST_PATH = re.compile(r"(?:\.(?:test|spec)\.tsx?$|/__tests__/|^website/src/test/)")
 
@@ -229,13 +227,13 @@ def _scope():
 
 
 def report_tree() -> int:
+    # Bytes, decoded here: text mode turns a CR inside a name into a newline.
     tracked = subprocess.run(
         ["git", "ls-files", "-z", "--", SCAN_ROOT],
         cwd=REPO_ROOT,
         capture_output=True,
         check=True,
-        encoding="utf-8",
-    ).stdout.split("\0")
+    ).stdout.decode("utf-8").split("\0")
     total = 0
     for path in sorted(p for p in tracked if p and in_scope(p)):
         raw = read_text(path)
@@ -303,7 +301,6 @@ def self_test() -> int:
     for path, want in (
         ("website/src/pages/ChannelPage.tsx", True),
         ("website/src/App.tsx", True),
-        ("website/src/pages/scenes/OfficeScene.tsx", False),
         ("website/src/hooks/useTheme.tsx", False),
         ("website/src/components/themeEditor.tsx", False),
         ("website/src/pages/chat-sidebar/FolderGlyph.tsx", False),

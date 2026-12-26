@@ -19,10 +19,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
+import ipaddress
 import logging
 import os
 import platform
+import posixpath
 import re
+import sys
 import threading
 import time
 from concurrent.futures import TimeoutError as FuturesTimeoutError
@@ -31,6 +35,9 @@ from typing import TYPE_CHECKING, TypeVar
 
 from kiro_crew.executors import path_resolve_executor
 from kiro_crew.subprocess_pool import (
+    OP_LONG_NAME_SPELLINGS,
+    OP_NON_FOLDERS,
+    OP_REALPATH_FILE_IN_FOLDER,
     OP_REALPATH_MANY,
     OP_REALPATH_SPELLINGS,
     SubprocessPoolTimeout,
@@ -311,19 +318,18 @@ def _pool_down_to_last_child() -> bool:
 def _child_request(op: int, payload: bytes) -> bytes | None:
     """One round trip to the resolver child, on THIS thread, inside the shared deadline.
 
-    Only ever called under an armed deadline (callers check
-    :func:`_outside_bounded_call` first and resolve in-process otherwise), so the
-    pool never holds a child for a request with no bound.  ``None`` means the child
-    could not be STARTED at all (``Popen`` raised), or that children have faulted
-    ``_CHILD_FAULT_WARN_STREAK`` times in a row: the caller resolves in-process
-    instead, today's behaviour, after one warning.  Below that streak every
-    other fault propagates: :class:`SubprocessPoolUnavailable` (the child died,
-    faulted or answered out of frame) and :class:`SubprocessPoolTimeout` (it took
-    the request and missed the deadline) are the caller's to classify, and neither
-    may ever read as an empty answer.  A run of ``_CHILD_FAULT_WARN_STREAK``
-    consecutive transport faults is logged once at warning level and, from then until
-    a child answers again, resolved in-process, because a gate that refuses everything
-    on a host whose children keep dying is an outage, not a defence.
+    Only ever called under an armed deadline (callers check :func:`_outside_bounded_call`
+    first and resolve in-process otherwise), so the pool never holds a child for a request
+    with no bound.  ``None`` means the child could not be STARTED at all (``Popen`` raised),
+    or that children have faulted ``_CHILD_FAULT_WARN_STREAK`` times in a row: the caller
+    resolves in-process instead, today's behaviour, after one warning.  Below that streak
+    every other fault propagates: :class:`SubprocessPoolUnavailable` (the child died,
+    faulted or answered out of frame) and :class:`SubprocessPoolTimeout` (it took the
+    request and missed the deadline) are the caller's to classify, and neither may ever
+    read as an empty answer.  A run of ``_CHILD_FAULT_WARN_STREAK`` consecutive transport
+    faults is logged once at warning level and, from then until a child answers again,
+    resolved in-process, because a gate that refuses everything on a host whose children
+    keep dying is an outage, not a defence.
     """
     global _child_fallback_warned, _child_fault_streak, _child_fault_warned
     deadline = getattr(_child_budget, "deadline", None)
@@ -333,6 +339,8 @@ def _child_request(op: int, payload: bytes) -> bytes | None:
     try:
         answer = path_resolve_executor().call_op(op, payload, timeout)
     except SubprocessPoolUnavailable as exc:
+        if exc.held:
+            raise  # a refusal, not a fault: if counted, the streak would resolve in-process
         with _path_resolve_lock:
             _child_fault_streak += 1
             streak = _child_fault_streak
@@ -349,15 +357,14 @@ def _child_request(op: int, payload: bytes) -> bytes | None:
                 exc,
             )
         if degraded:
-            # A sustained run of faults is a host where children start and keep dying
-            # (antivirus, an OOM killer, a pool with every slot held by killed children
-            # that will not exit).  Refusing every gate for as long as that lasts would
-            # take file reads, edits and shell calls down with the child on a host that
-            # worked with the thread pool, so the run degrades to the same bounded
-            # in-process fallback the cannot-spawn arm uses: still on the deadline,
-            # still fail-closed when it misses, and never an empty answer.  A single
-            # fault stays a refusal -- one fault is a killed-and-respawned child, and an
-            # answer computed in this interpreter for it would be the load-shaped
+            # A sustained run of faults is a host where children start and keep dying (antivirus,
+            # an OOM killer, a pool with every slot held by killed children that will not exit).
+            # Refusing every gate for as long as that lasts would take file reads, edits and
+            # shell calls down with the child on a host that worked with the thread pool, so the
+            # run degrades to the same bounded in-process fallback the cannot-spawn arm uses:
+            # still on the deadline, still fail-closed when it misses, and never an empty
+            # answer.  A single fault stays a refusal -- one fault is a killed-and-respawned
+            # child, and an answer computed in this interpreter for it would be the load-shaped
             # refusal the pool exists to remove, taken for no reason.
             return None
         raise
@@ -414,14 +421,16 @@ def _inline_bounded(path: str, fn: Callable[[], _ResolvedT]) -> _ResolvedT:
         return future.result(timeout=max(0.0, deadline - time.monotonic()))
     except FuturesTimeoutError:
         logger.debug("in-process fallback resolution missed the budget; prefix not charged")
-        raise PathResolutionStalled(path, _stall_prefix(path)) from None
+        raise PathResolutionStalled(
+            path, _stall_prefix(path), cause=StallCause.INLINE_TIMEOUT
+        ) from None
 
 
-def _resolved_spellings_inline(expanded: str) -> set[str]:
+def _resolved_spellings_inline(expanded: str, *, long_names: bool = False) -> set[str]:
     """Symlink-resolved spellings of *expanded*, computed in THIS interpreter.
 
-    What the child mirrors (``_child_realpath.realpath_spellings``), and the
-    fallback when no child can be started.
+    What the child mirrors (``_child_realpath.realpath_spellings``), and the fallback when no
+    child can be started. With *long_names* on WSL it mirrors ``long_name_spellings``.
     """
     out: set[str] = set()
     try:
@@ -438,10 +447,48 @@ def _resolved_spellings_inline(expanded: str) -> set[str]:
         out.add(str(Path(expanded).resolve()))  # lgtm[py/path-injection]
     except (OSError, ValueError, RuntimeError):
         pass
+    if out and long_names and _short_names_open():
+        # Imported here: a name bound at module level would be one more the facade serves.
+        from ._child_realpath import long_name_spelling
+
+        for value in {*out, os.path.abspath(expanded)}:  # abspath: the child's normalized input
+            if (spelled := long_name_spelling(value)) != value:
+                out.add(spelled)
     return out
 
 
-def _resolved_spellings(expanded: str) -> set[str]:
+def _short_names_open() -> bool:
+    """True on WSL, where DrvFs opens a Windows 8.3 short name its folder does not list.
+
+    There a caller that passes ``long_names`` (the deny-side checks) also gets each resolved
+    spelling and the path normalized with their short names spelled as their folders list them
+    (``_child_realpath.long_name_spelling``), so a deny matches ``AWS~1`` as the ``.aws`` it
+    opens, as Windows' own ``realpath`` does.
+    """
+    # Call-time: sandbox_probe load-imports the sandbox tier lists, which import this package.
+    from kiro_crew.sandbox_probe import is_wsl
+
+    return is_wsl()
+
+
+def _keeps_short_name(path: str) -> bool:
+    """True on WSL when a name in *path* is shaped like a Windows 8.3 short name.
+
+    Such a path can be a ``realpath`` output and still not be the spelling the folder
+    lists, so ``paths_targets._candidate_forms`` resolves a caller's own canonical spelling
+    of it again, with ``long_names``: a ``caller_canonicalised`` one by the bounded gate, as
+    if it were not marked, and a pre-resolved one inline on the calling thread, unless the
+    caller follows no link.
+    """
+    if not _short_names_open():
+        return False
+    # Imported here: a name bound at module level would be one more the facade serves.
+    from ._child_realpath import has_short_name
+
+    return has_short_name(path)
+
+
+def _resolved_spellings(expanded: str, *, long_names: bool = False) -> set[str]:
     """Symlink-resolved spellings of *expanded*, resolved in the child.
 
     Absolutized here, against THIS process's working directory, before it is sent:
@@ -451,18 +498,92 @@ def _resolved_spellings(expanded: str) -> set[str]:
     no other spelling" and would leave a workspace symlink into a credential store
     matched on its lexical spelling alone.  No cooldown is charged for it: the disk
     did not stall.  Outside a bounded call the resolution runs in this interpreter
-    (see the note on ``_child_budget``).
+    (see the note on ``_child_budget``).  *long_names* on WSL asks for each spelling's, and the
+    normalized path's, short names spelled as listed, too (:func:`_short_names_open`).
     """
     if _outside_bounded_call():
-        return _resolved_spellings_inline(expanded)
+        return _resolved_spellings_inline(expanded, long_names=long_names)
     try:
-        payload = _child_request(OP_REALPATH_SPELLINGS, os.fsencode(_absolutized(expanded)))
+        long_op = long_names and _short_names_open()
+        op = OP_LONG_NAME_SPELLINGS if long_op else OP_REALPATH_SPELLINGS
+        payload = _child_request(op, os.fsencode(_absolutized(expanded)))
     except SubprocessPoolUnavailable as exc:
         logger.debug("resolver child faulted on a candidate: %s", exc)
-        raise PathResolutionStalled(expanded, _stall_prefix(expanded)) from None
+        raise PathResolutionStalled(
+            expanded, _stall_prefix(expanded), cause=StallCause.CHILD_FAULT
+        ) from None
     if payload is None:
-        return _inline_bounded(expanded, lambda: _resolved_spellings_inline(expanded))
+        return _inline_bounded(
+            expanded, lambda: _resolved_spellings_inline(expanded, long_names=long_names)
+        )
     return {os.fsdecode(value) for value in unpack_strings(payload)}
+
+
+class StallCause:
+    """Which branch refused a resolution: the closed id :class:`PathResolutionStalled`
+    carries as ``cause``, so a refusal's audit row can say why a path went unverified.
+
+    :data:`FILESYSTEM_STALL` and :data:`LOAD_BUDGET_SPENT` charge the prefix;
+    :data:`COOLDOWN_OPEN` and :data:`REPROBE_DEFERRED` refuse under a charge already
+    made, and every other id refuses one resolution and charges nothing.
+    """
+
+    #: A raise that names no branch.
+    UNCLASSIFIED = "unclassified"
+    #: The off-loop judgment's shared resolver budget was spent before this request.
+    JUDGMENT_BUDGET_SPENT = "judgment-budget-spent"
+    #: The calling event-loop thread's cumulative wait allowance was spent.
+    WAIT_ALLOWANCE_SPENT = "wait-allowance-spent"
+    #: The prefix is inside the cooldown an earlier charged miss opened.
+    COOLDOWN_OPEN = "cooldown-open"
+    #: A re-probe of a stalled prefix was held back: the pool was down to its last child.
+    REPROBE_DEFERRED = "reprobe-deferred"
+    #: No child took the request within the budget.
+    POOL_SATURATED = "pool-saturated"
+    #: The wait was clamped by the allowance or the judgment budget, so it proves nothing.
+    GRACE_CLAMPED = "grace-clamped"
+    #: A child missed the deadline in no stat or readlink syscall (on CPU, in a futex or in
+    #: another syscall), so not in the filesystem.
+    UNDER_LOAD = "under-load"
+    #: A child missed the deadline after the prefix's misses under load used up their
+    #: allowance (``_load_arm_budget_spent``), so this one charges although the child was
+    #: not in the filesystem.
+    LOAD_BUDGET_SPENT = "load-budget-spent"
+    #: A child missed the deadline blocked in the filesystem, or with no readable sample of
+    #: what it was doing (none on this host, an unmapped architecture, the child already
+    #: gone), which charges the same (``_child_blocked_in_filesystem``).
+    FILESYSTEM_STALL = "filesystem-stall"
+    #: The pool could not serve the request (``SubprocessPoolUnavailable``): the child died,
+    #: faulted or answered out of frame, or no live child was left to lease or kept back.
+    CHILD_FAULT = "child-fault"
+    #: The child answered a different number of anchors than it was sent.
+    ANSWER_MISMATCH = "answer-mismatch"
+    #: The in-process fallback (no child could be started, or children kept faulting)
+    #: missed the deadline.
+    INLINE_TIMEOUT = "inline-timeout"
+    #: The pool refused or faulted in a way the worker did not classify.
+    RESOLUTION_FAILED = "resolution-failed"
+    #: ``KIROCREW_HOME`` changed between an app-row listing's submission and its start.
+    HOME_CHANGED = "home-changed"
+    #: An app-row listing missed its deadline.
+    LISTING_TIMEOUT = "listing-timeout"
+    #: An earlier app-row listing that missed its deadline is still running.
+    LISTING_IN_FLIGHT = "listing-in-flight"
+    #: Two app-row listings in a row were overtaken by an install, update or uninstall.
+    LISTING_OVERTAKEN = "listing-overtaken"
+
+
+class StallStage:
+    """What was being resolved when :class:`PathResolutionStalled` was raised (``stage``)."""
+
+    #: The agent-supplied path (:func:`_resolved_forms_bounded`).
+    CANDIDATE = "candidate"
+    #: ``$HOME`` and the override roots (``paths_targets._resolved_root_key``).
+    ROOTS = "roots"
+    #: The home-directory target set (``paths_targets._rebuild_targets_bounded``).
+    TARGETS = "targets"
+    #: The installed apps' declared rows (``paths_targets._listed_rows``).
+    APP_ROWS = "app-rows"
 
 
 class PathResolutionStalled(RuntimeError):
@@ -474,14 +595,27 @@ class PathResolutionStalled(RuntimeError):
     form cannot be established is refused, never matched on its lexical
     spelling alone -- a lexical-only match would let a workspace symlink into a
     credential store pass while the mount it does not even live on is wedged.
+
+    ``cause`` names the branch that raised it (:class:`StallCause`) and ``stage`` what
+    was being resolved (:class:`StallStage`). An anchor stall is raised again by the
+    anchor set's own resolver, which keeps the inner ``cause`` and names its ``stage``.
     """
 
-    def __init__(self, path: str, prefix: str) -> None:
+    def __init__(
+        self,
+        path: str,
+        prefix: str,
+        *,
+        cause: str = StallCause.UNCLASSIFIED,
+        stage: str = StallStage.CANDIDATE,
+    ) -> None:
         super().__init__(
             f"symlink resolution of {path!r} is unavailable (stalled mount under {prefix!r})"
         )
         self.path = path
         self.prefix = prefix
+        self.cause = cause
+        self.stage = stage
 
 
 # Tracebacks and logs name the class at the import path callers use.
@@ -661,18 +795,23 @@ def _extend_cooldown(prefix: str) -> None:
         _path_resolve_degraded[prefix] = (now + cooldown, stalls)
 
 
-def _mark_stalled(prefix: str, budget: float) -> None:
-    """Record an OBSERVED stall under *prefix*: back off exponentially on repeats.
+def _mark_stalled(prefix: str, budget: float, *, cause: str = StallCause.FILESYSTEM_STALL) -> None:
+    """Record a charged miss under *prefix*: back off exponentially on repeats.
 
-    Only a resolution that actually RAN in a child and timed out blocked in the
-    filesystem is recorded.  A refusal issued because no child took the request,
-    or because the child was on the CPU rather than in a syscall when the budget
-    ran out, says nothing about the filesystem and must not charge the refused
-    prefix -- often the local workspace -- a backoff it never earned, or a
-    transient dual-mount outage would keep refusing healthy paths for the accrued
-    window after the mounts recover.  The log line deliberately omits
-    the path: the token is agent-supplied and is what the gates exist to keep
-    out of clear-text logs.
+    Two misses are recorded, and *cause* names which one this is.  One is a
+    resolution that actually RAN in a child and timed out blocked in the
+    filesystem (:data:`StallCause.FILESYSTEM_STALL`).  The other is a miss with
+    the child off the filesystem after the prefix's uncharged load-arm probes are
+    used up (:data:`StallCause.LOAD_BUDGET_SPENT`): it says nothing about the
+    mount, and is charged only to bound the event-loop time repeated probes can
+    spend (:func:`_load_arm_budget_spent`).  A refusal issued because no child
+    took the request, or because the child was on the CPU rather than in a
+    syscall while those probes last, says nothing about the filesystem and must
+    not charge the refused prefix -- often the local workspace -- a backoff it
+    never earned, or a transient dual-mount outage would keep refusing healthy
+    paths for the accrued window after the mounts recover.  The log line
+    deliberately omits the path: the token is agent-supplied and is what the
+    gates exist to keep out of clear-text logs.
     """
     now = _path_resolve_clock()
     with _path_resolve_lock:
@@ -686,16 +825,20 @@ def _mark_stalled(prefix: str, budget: float) -> None:
         )
         _path_resolve_degraded[prefix] = (now + cooldown, stalls)
     logger.warning(
-        "sensitive-path symlink resolution did not complete in %.1fs (stalled "
-        "mount?); refusing paths under the stalled prefix for the next %.0fs "
-        "(stall #%d)",
+        "sensitive-path symlink resolution did not complete in %.1fs (%s); refusing "
+        "paths under the stalled prefix for the next %.0fs (stall #%d)",
         budget,
+        (
+            "under load, uncharged probes used up"
+            if cause == StallCause.LOAD_BUDGET_SPENT
+            else "stalled mount?"
+        ),
         cooldown,
         stalls,
     )
 
 
-_UNC_PREFIX_RE = re.compile(r"^[\\/]{2}[^\\/]")
+_UNC_PREFIX_RE = re.compile(r"^[\\/]{2,}[^\\/]")
 
 
 _ON_WINDOWS = os.name == "nt"
@@ -706,13 +849,263 @@ _ON_WINDOWS = os.name == "nt"
 _WIN_LOCAL_NS_RE = re.compile(r"^(?:[\\/]{2}[?.]|\\\?\?)[\\/](?=[A-Za-z]:(?:[\\/]|$))")
 
 
+#: A namespace prefix whose remainder is neither a drive nor ``UNC``: a volume GUID,
+#: ``GLOBALROOT`` or another device root, as ``hook_runtime.windows_paths.is_unc_shape`` reads it.
+_WIN_DEVICE_NS_RE = re.compile(
+    r"^(?:[\\/]{2}[?.]|\\\?\?)[\\/](?![A-Za-z]:(?:[\\/]|$)|UNC(?:[\\/]|$))", re.IGNORECASE
+)
+
+
+def _is_device_namespace(path: str) -> bool:
+    r"""Whether Windows reads *path* through a device root the floors cannot fold to a drive.
+
+    Such a spelling can name a protected local file, and resolving it would open a handle
+    on agent-chosen text, so the floors refuse it as written. A drive spelling whose ``..``
+    climbs past the drive counts too: Windows folds it up to the device prefix
+    (``\\.\C:\..\GLOBALROOT\...``). ``False`` off Windows.
+    """
+    return _ON_WINDOWS and any(
+        _WIN_DEVICE_NS_RE.match(p) or _climbs_past_drive(p) for p in _expanded_spellings(path)
+    )
+
+
+def _climbs_past_drive(path: str) -> bool:
+    """Whether a namespace-prefixed drive *path* has a ``..`` that climbs above its drive."""
+    prefix = _WIN_LOCAL_NS_RE.match(path)
+    if not prefix:
+        return False
+    depth = 0
+    for part in re.split(r"[\\/]", path[prefix.end() + 2 :]):  # the names after ``C:``
+        if part == "..":
+            depth -= 1
+            if depth < 0:
+                return True
+        elif part not in ("", "."):
+            depth += 1
+    return False
+
+
 _WIN_DEFAULT_STREAM_RE = re.compile(
     r"(?:::\$DATA|::\$INDEX_ALLOCATION|:\$I30:\$INDEX_ALLOCATION)$", re.IGNORECASE
 )
 
 
-def _fold_windows_alias(path: str) -> str:
-    """Lexically fold a Windows alias of a local path to its plain spelling; identity off Windows."""
+# kiro-cli's expansion: ``$VAR``/``${VAR}`` only, whatever OS this host runs.
+_tool_expandvars = posixpath.expandvars
+
+
+def _expanded_spellings(path_str: str) -> list[str]:
+    """*path_str* with ``~`` and variables expanded as the tool does, then as this host does.
+
+    kiro-cli keeps a ``%VAR%`` literal; Windows ``expandvars`` expands it. Gates judge both.
+    """
+    tool = os.path.expanduser(_tool_expandvars(path_str))
+    host = os.path.expanduser(os.path.expandvars(path_str))
+    return [tool] if host == tool else [tool, host]
+
+
+def gate_expands_spelling(path_str: str) -> bool:
+    """Whether the path gates judge *path_str* by an expansion of it (``~`` or a variable).
+
+    Such a spelling names a different path from the one written, so a caller's own
+    ``realpath`` of the written path does not stand in for the gate's resolution of it.
+    """
+    return _expanded_spellings(path_str) != [path_str]
+
+
+#: A drive's administrative share: the ``\\``, ``\\?\UNC\``, ``\\.\UNC\`` or ``\??\UNC\``
+#: prefix, the SMB redirector's provider name (``;LanmanRedirector\``) and the one
+#: ``;`` name it skips after it (``;Z:<logon id>\``) if present, the server (group 1) and
+#: the drive (group 2). On THIS machine (:func:`_local_admin_share`) it opens the local
+#: drive for a member of the local Administrators group. A share on any other host stays
+#: lexical and is never probed.
+#: shortcut: a hosts-file alias or another DNS name of this machine, an address it gains
+#: after the set is read (gateway boot or the first check), are not folded, nor the
+#: spellings Windows does not open as this machine (``127.1``, ``0x7f000001``,
+#: ``::ffff:127.0.0.1``, ``::1%1``, a padded own address, another provider's name).
+_SHARE_PREFIX = (
+    r"^(?:[\\/]{2}(?:[?.][\\/]UNC[\\/])?|\\\?\?[\\/]UNC[\\/])"
+    r"(?:;LanmanRedirector[\\/](?:;[^\\/]*[\\/])?)?"
+)
+_ADMIN_SHARE_RE = re.compile(
+    _SHARE_PREFIX + r"([^\\/]+)[\\/]([A-Za-z])\$(?=[\\/]|$)", re.ASCII | re.IGNORECASE
+)
+#: The ``ADMIN$`` share, which opens ``%SystemRoot%`` (group 2 is ``ADMIN``), with the
+#: same prefixes and server as a drive's share.
+_SYSTEM_ROOT_SHARE_RE = re.compile(
+    _SHARE_PREFIX + r"([^\\/]+)[\\/](ADMIN)\$(?=[\\/]|$)", re.ASCII | re.IGNORECASE
+)
+#: A ``%SystemRoot%`` this fold reads ``ADMIN$`` as: a drive and at least one name.
+_SYSTEM_ROOT_RE = re.compile(r"[A-Za-z]:\\(?:[^\\/]+\\)*[^\\/]+\\?", re.ASCII)
+#: The loopback IPv4 spellings this fold has always matched as text, zero-padded ones
+#: (``127.000.000.001``) too.
+_LOOPBACK_V4_TEXT_RE = re.compile(r"127(?:\.\d{1,3}){3}", re.ASCII)
+
+
+#: Lower case for ASCII letters only, as the own-name match has always compared.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _share_host_key(host: str) -> str | ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """The host a UNC server name *host* names: an IPv6 address, bare, in brackets or as an
+    ``ipv6-literal.net`` name (``s`` for its zone's ``%``), as that address (``[::1]``,
+    ``0:0:0:0:0:0:0:1``, ``--1.ipv6-literal.net`` and ``::1`` are one, an IPv4-mapped one
+    is not) with its zone, a decimal one read as a number, 0 as none, an IPv4 address in
+    plain dotted decimal as that address, anything else as its name, its ASCII letters in
+    lower case; one trailing dot is dropped unless the name holds a ``:``."""
+    name = (host[:-1] if host[-1:] == "." and ":" not in host else host).translate(_ASCII_LOWER)
+    if name.endswith(".ipv6-literal.net"):
+        text = name[: -len(".ipv6-literal.net")].replace("-", ":").replace("s", "%")
+    else:
+        text = name[1:-1] if name[:1] == "[" and name[-1:] == "]" else name
+    if ":" in text:
+        addr, _, zone = text.partition("%")
+        with contextlib.suppress(ValueError):
+            if zone.isascii() and zone.isdigit():
+                text = f"{addr}%{int(zone)}".removesuffix("%0")
+            ip = ipaddress.IPv6Address(text)
+            return name if ip.ipv4_mapped else ip
+    elif text == name:
+        with contextlib.suppress(ValueError):
+            return ipaddress.IPv4Address(name)
+    return name
+
+
+@functools.cache
+def _own_share_hosts() -> frozenset[str]:
+    """This machine's own names and addresses, read once per process; empty off Windows.
+
+    The names ``GetComputerNameExW`` reports (NetBIOS, DNS host, DNS fully qualified),
+    the ``gethostname`` forms and interface addresses the ssh-to-self floor seeds from
+    (``argv_floor_hosts._own_host_seed``), and the adapter table's addresses, a link-local
+    one with its zone (``host_addresses._windows_interface_addresses``). All are read
+    locally: no DNS lookup, no file read. The gateway fills it at boot in the own-host
+    warm worker (``warm_own_host_names``), so a check on the event loop reads the cached set.
+    """
+    if sys.platform != "win32":
+        return frozenset()
+    from kiro_crew.security.argv_floor_hosts import _own_host_seed
+    from kiro_crew.security.host_addresses import (
+        _windows_computer_names,
+        _windows_interface_addresses,
+    )
+
+    hosts = set(_own_host_seed()) | _windows_computer_names() | _windows_interface_addresses()
+    return frozenset(host for host in hosts if host)
+
+
+def _system_root() -> str:
+    """The folder ``ADMIN$`` serves, or ``""`` off Windows and when it cannot be read.
+
+    The one reader of it, ``launch_windows._system_windows_folder``
+    (``GetSystemWindowsDirectoryW``), so a ``SystemRoot`` variable this process inherited
+    cannot move it.
+    """
+    if not _ON_WINDOWS:
+        return ""
+    from kiro_crew.computer_use.launch_windows import _system_windows_folder
+
+    return _system_windows_folder()
+
+
+def _local_admin_share(path: str) -> re.Match[str] | None:
+    """The admin-share prefix of *path* when its host is this machine, else ``None``.
+
+    ``ADMIN$`` counts only while the folder it serves (:func:`_system_root`) reads as a folder
+    on a drive.
+    """
+    m = _ADMIN_SHARE_RE.match(path) or _SYSTEM_ROOT_SHARE_RE.match(path)
+    if m is None or (len(m[2]) > 1 and not _SYSTEM_ROOT_RE.fullmatch(_system_root())):
+        return None
+    host: str | ipaddress.IPv4Address | ipaddress.IPv6Address | None = _share_host_key(m[1])
+    if isinstance(host, ipaddress.IPv6Address) and host.scope_id and not host.is_link_local:
+        # With a zone Windows opens this machine's own address, but not the loopback one. A
+        # link-local one keeps its zone: it is this machine's only on the link it names.
+        host = None if host.is_loopback else ipaddress.IPv6Address(int(host))
+    elif host == "localhost" or getattr(host, "is_loopback", False):
+        return m
+    elif _LOOPBACK_V4_TEXT_RE.fullmatch(m[1]):
+        return m
+    return m if host in set(map(_share_host_key, _own_share_hosts())) else None
+
+
+_DOT_DOT_SEGMENT_RE = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
+#: The device-UNC prefixes the admin-share regex accepts (``\\?\UNC\``, ``\\.\UNC\``,
+#: ``\??\UNC\``), read from the path itself, never from its host.
+_UNC_DEVICE_PREFIX_RE = re.compile(
+    r"(?:[\\/]{2}[?.]|\\\?\?)[\\/]UNC[\\/]", re.ASCII | re.IGNORECASE
+)
+
+
+def _fold_loopback_admin_share(path: str, *, apply_dots: bool = True) -> str:
+    """Fold an admin-share prefix on this machine to its drive (``\\\\localhost\\C$\\x`` -> ``C:\\x``).
+
+    With ``apply_dots`` a device form or a ``\\\\;LanmanRedirector`` form holding ``..`` is
+    normalized first, and also loses its ``.`` and empty names and a name's trailing dot;
+    the recursion turns it off for a form already normalized. Identity off Windows.
+    """
+    if not _ON_WINDOWS:
+        return path
+    # Win32 normalizes a device path other than an exact ``\\?\`` one (``\\.\``, ``//?/``)
+    # below its four-character prefix: it drops ``.`` and empty names and a name's single
+    # trailing dot, and applies each ``..``, which can bring the path onto a loopback share
+    # (``\\.\UNC\localhost\C$\..\C$\x`` and ``\\.\C:\..\UNC\localhost.\C$\x`` open ``C:\x``)
+    # or take it to another host.
+    dev = re.match(r"[\\/]{2}[.?][\\/]", path) and not path.startswith("\\\\?\\")
+    # It roots ``\\;LanmanRedirector\host\C$\..\D$\x`` at its first two names, so there
+    # too a ``..`` after the drive can climb onto another drive of that host.
+    prov = None if dev else re.match(r"(?ai)[\\/]{2};LanmanRedirector[\\/]+[^\\/]+(?=[\\/])", path)
+    if apply_dots and (dev or prov) and re.search(r"[\\/][\\/]|\.(?:[\\/]|$)", path[3:]):
+        names: list[str] = []
+        for name in re.split(r"[\\/]+", path[prov.end() if prov else 4 :]):
+            if name == "..":
+                del names[-1:]
+            elif name not in ("", "."):
+                names.append(name[:-1] if name[-1:] == "." and name[-2:] != ".." else name)
+        top = "\\\\" + re.sub(r"[\\/]+", r"\\", prov[0][2:]) + "\\" if prov else "\\\\.\\"
+        normal = top + "\\".join(names)
+        looped = _local_admin_share(normal)
+        return _fold_loopback_admin_share(normal, apply_dots=False) if looped else path
+    m = _local_admin_share(path)
+    if m is None:
+        return path
+    rest = path[m.end() :]
+    # Win32 hands a verbatim form (``\\?\UNC\``, ``\??\UNC\``) to the redirector as
+    # written and applies none of its ``..``. One that climbs past the share root does not
+    # name a file below ``C:\``, where ``C:\..`` would stay on the drive: leave it. A ``..``
+    # that only removes a name inside the share is applied here, so
+    # ``\\?\UNC\localhost\C$\x\..\y`` is judged as ``C:\y``.
+    if _UNC_DEVICE_PREFIX_RE.match(path) and _DOT_DOT_SEGMENT_RE.search(rest):
+        kept: list[str] = []
+        for name in re.split(r"[\\/]", rest):
+            if name == "..":
+                if not kept:
+                    return path
+                kept.pop()
+            elif name not in ("", "."):
+                kept.append(name)
+        rest = "\\" + "\\".join(kept)
+    if len(m[2]) > 1:
+        # Win32 stops a ``..`` at the share root, and ``%SystemRoot%`` is that root here:
+        # apply each one now, so a later ``normpath`` cannot climb above it.
+        under: list[str] = []
+        for name in re.split(r"[\\/]", rest):
+            if name == "..":
+                del under[-1:]
+            elif name not in ("", "."):
+                under.append(name)
+        tail = "".join("\\" + name for name in under)
+        return _system_root().rstrip("\\") + (tail or "\\" * bool(rest))
+    return m[2].upper() + ":" + (rest or "\\")
+
+
+def _fold_windows_namespace(path: str) -> str:
+    """``_fold_windows_alias`` without the loopback-share fold; identity off Windows.
+
+    The item governance also matches a rule against as written, so a rule that names
+    a share in a spelling the loopback fold cannot rewrite (``\\\\*\\C$\\x``) keeps
+    meeting what it met before that fold existed.
+    """
     if not _ON_WINDOWS:
         return path
     folded = _WIN_LOCAL_NS_RE.sub("", path, count=1)
@@ -720,8 +1113,69 @@ def _fold_windows_alias(path: str) -> str:
     return _WIN_DEFAULT_STREAM_RE.sub("", folded)
 
 
+def _fold_windows_alias(path: str) -> str:
+    """Lexically fold a Windows alias of a local path to its plain spelling; identity off Windows."""
+    return _fold_windows_namespace(_fold_loopback_admin_share(path))
+
+
+def _fold_same_file_alias(path: str, *, loopback: bool = True) -> str:
+    """:func:`_fold_windows_alias` of *path* when Win32 opens that plain spelling as the
+    same file, else *path* as written (a verbatim-only name, a ``.``/``..``, a volume).
+
+    ``loopback=False`` folds with :func:`_fold_windows_namespace`, for a reader that
+    grants: a loopback admin share then stays as written and meets no drive entry."""
+    from kiro_crew.platform_compat_links import names_a_verbatim_only_file
+
+    folded = (_fold_windows_alias if loopback else _fold_windows_namespace)(path)
+    plain = os.path.normcase(folded)
+    if folded != path and (
+        os.path.normcase(os.path.abspath(folded)) != plain
+        or (path.startswith(("\\\\?\\", "\\??")) and "/" in path)  # verbatim "/", or rooted \??/
+        or plain.endswith(":\\")  # the volume, not the folder
+        or names_a_verbatim_only_file("\\\\?\\" + folded)
+    ):
+        return path
+    return folded
+
+
+def _trim_windows_name_ends(path: str, *, loopback: bool = True) -> str:
+    """Drop each name's trailing dots and spaces (more than Win32 does), then fold; else as is.
+
+    ``loopback=False`` folds as :func:`_fold_windows_namespace` does."""
+    if not _ON_WINDOWS:
+        return path
+    names = path.replace("/", "\\").split("\\")
+    trimmed = [name if name in (".", "..") else name.rstrip(". ") for name in names]
+    if trimmed == names:
+        return path
+    return (_fold_windows_alias if loopback else _fold_windows_namespace)("\\".join(trimmed))
+
+
+def _spelling_joins(raw: str, base_dir: str | None) -> tuple[str, str]:
+    """``(folded, unfolded)``: *raw* by :func:`_fold_windows_alias` and by
+    :func:`_fold_windows_namespace`, a relative one joined under *base_dir*.
+
+    ``unfolded`` keeps *base_dir* as written and folds only the local namespace, so a deny
+    reader that adds ``folded`` keeps every candidate the namespace fold gives (a home
+    spelled as a loopback share is matched as written). The two differ only for a *raw*
+    on a loopback share or a relative *raw* under a *base_dir* that a fold changes.
+    ``folded`` joins the folded *base_dir*: Win32 ``abspath`` reads a leading ``\\??\\``
+    as root-relative."""
+    folded, unfolded = _fold_windows_alias(raw), _fold_windows_namespace(raw)
+    if base_dir and not os.path.isabs(folded):
+        joined = os.path.join(base_dir, folded)
+        if _SYSTEM_ROOT_SHARE_RE.match(base_dir) and _fold_windows_alias(joined) != joined:
+            # Joined first: the fold stops a ``..`` at the ``ADMIN$`` root, as Win32 does.
+            folded = os.path.abspath(_fold_windows_alias(joined))
+        else:
+            folded = os.path.join(os.path.abspath(_fold_windows_alias(base_dir)), folded)
+    if base_dir and not os.path.isabs(unfolded):
+        unfolded = os.path.join(os.path.abspath(base_dir), unfolded)
+    return folded, unfolded
+
+
 def _is_unc_path(expanded: str) -> bool:
-    """``\\\\server\\share\\...`` in either separator spelling.
+    """``\\\\server\\share\\...``: two or more leading separators, either style (as ``is_unc_shape``).
 
     On Windows ``os.path.realpath`` on a UNC path opens it
     (``GetFinalPathNameByHandle``), which is a network round-trip to the named
@@ -733,6 +1187,51 @@ def _is_unc_path(expanded: str) -> bool:
     takes for a foreign drive letter.
     """
     return bool(_UNC_PREFIX_RE.match(expanded))
+
+
+def _on_drive_of(path: str, *homes: str) -> bool:
+    r"""Whether *path* is on the drive or share of one of *homes* (spellings of one home).
+
+    ``\\?\C:\x`` reads as ``C:\x`` and a share's namespace spellings (``\\?\UNC\host\share``,
+    ``\\.\UNC\host\share``) as ``\\host\share`` (:func:`_fold_unc_namespace`); a ``..`` that
+    climbs past the drive (``\\.\C:\..\GLOBALROOT``) leaves it. Lexical: it never touches a
+    volume.
+    """
+
+    def drive(spelling: str) -> str:
+        folded = spelling if _climbs_past_drive(spelling) else _fold_windows_namespace(spelling)
+        return os.path.normcase(os.path.splitdrive(_fold_unc_namespace(folded))[0])
+
+    return any(drive(path) == drive(home) for home in homes)
+
+
+def _fold_unc_namespace(path: str) -> str:
+    r"""A share named through a namespace prefix in its plain spelling (``\\?\UNC\h\s\x`` and
+    ``\\.\UNC\h\s\x`` -> ``\\h\s\x``), else *path* as written; identity off Windows.
+
+    A verbatim prefix (exactly ``\\?\`` or ``\??\``) gets none of its ``..`` applied by Win32:
+    one inside the share is applied here, and one that would remove the share, or a ``/``,
+    leaves *path* as written. Below a device prefix (``\\.\``, ``//?/``) Win32 normalizes, so
+    a ``..`` there can move the path to another share. Lexical: it never asks a share anything,
+    and another name for the same host (another DNS name, an address) stays a different spelling.
+    """
+    if not _ON_WINDOWS or path[4:7].upper() != "UNC" or path[7:8] not in ("\\", "/"):
+        return path
+    verbatim = path[:4] in ("\\\\?\\", "\\??\\")
+    if verbatim and "/" in path:
+        return path
+    if not verbatim and path[:4].replace("/", "\\") not in ("\\\\?\\", "\\\\.\\"):
+        return path
+    names: list[str] = []
+    for name in (path[8:] if verbatim else path[8:].replace("/", "\\")).split("\\"):
+        if name == "..":
+            if len(names) <= (2 if verbatim else 0):
+                return path
+            names.pop()
+        elif name not in ("", "."):
+            trailing_dot = not verbatim and name[-1:] == "." and name[-2:] != ".."
+            names.append(name[:-1] if trailing_dot else name)
+    return "\\\\" + "\\".join(names) if len(names) >= 2 else path
 
 
 _ResolvedT = TypeVar("_ResolvedT")
@@ -837,11 +1336,11 @@ def _run_resolution_bounded(
             "sensitive-path symlink resolution refused without probing: the "
             "judgment's shared resolver budget is spent; prefix not charged"
         )
-        raise PathResolutionStalled(expanded, prefix)
+        raise PathResolutionStalled(expanded, prefix, cause=StallCause.JUDGMENT_BUDGET_SPENT)
     with _path_resolve_lock:
         history = _path_resolve_degraded.get(prefix)
     if history is not None and now < history[0]:
-        raise PathResolutionStalled(expanded, prefix)
+        raise PathResolutionStalled(expanded, prefix, cause=StallCause.COOLDOWN_OPEN)
     if history is not None and _pool_down_to_last_child():
         # A re-probe of a prefix that has already stalled, with one live child left:
         # the probe is expected to wedge, and a wedged child is killed and replaced
@@ -855,7 +1354,7 @@ def _run_resolution_bounded(
             "down to its last child; prefix cooldown extended"
         )
         _extend_cooldown(prefix)
-        raise PathResolutionStalled(expanded, prefix)
+        raise PathResolutionStalled(expanded, prefix, cause=StallCause.REPROBE_DEFERRED)
     caller_tid = threading.get_ident()
     seconds_spent = 0.0
     if on_loop:
@@ -886,7 +1385,13 @@ def _run_resolution_bounded(
                 else "the judgment's shared resolver budget is spent"
             ),
         )
-        raise PathResolutionStalled(expanded, prefix)
+        raise PathResolutionStalled(
+            expanded,
+            prefix,
+            cause=(
+                StallCause.WAIT_ALLOWANCE_SPENT if on_loop else StallCause.JUDGMENT_BUDGET_SPENT
+            ),
+        )
     # Budget plus grace, as ONE deadline (see the note above _PATH_RESOLVE_GRACE_FACTOR).
     entitled = budget + min(budget * _PATH_RESOLVE_GRACE_FACTOR, _PATH_RESOLVE_GRACE_MAX_SECS)
     granted = min(entitled, remaining)
@@ -902,7 +1407,7 @@ def _run_resolution_bounded(
                 "sensitive-path symlink resolution refused: the resolver pool was "
                 "saturated and the resolution never started; prefix not charged"
             )
-            raise PathResolutionStalled(expanded, prefix) from None
+            raise PathResolutionStalled(expanded, prefix, cause=StallCause.POOL_SATURATED) from None
         if granted < entitled:
             # The deadline was clamped by the calling thread's allowance or its
             # judgment's budget, not by
@@ -914,17 +1419,26 @@ def _run_resolution_bounded(
                 "by the calling thread's wait allowance or judgment budget; prefix not "
                 "charged"
             )
-            raise PathResolutionStalled(expanded, prefix) from None
-        if not _child_blocked_in_filesystem(sampled) and not _load_arm_budget_spent(prefix):
+            raise PathResolutionStalled(expanded, prefix, cause=StallCause.GRACE_CLAMPED) from None
+        blocked = _child_blocked_in_filesystem(sampled)
+        if not blocked and not _load_arm_budget_spent(prefix):
             # The child RAN but was not in the filesystem when the budget ran out: the
             # same conclusion as the saturated-pool arm, reached one step later.  Refuse THIS
             # resolution instead of opening a cooldown across every path under the
             # prefix.
             logger.debug("sensitive-path resolution timed out under load; prefix not charged")
-            raise PathResolutionStalled(expanded, prefix) from None
-        logger.debug("sensitive-path resolution timed out blocked in the filesystem")
-        _mark_stalled(prefix, budget)
-        raise PathResolutionStalled(expanded, prefix) from None
+            raise PathResolutionStalled(expanded, prefix, cause=StallCause.UNDER_LOAD) from None
+        cause = StallCause.FILESYSTEM_STALL if blocked else StallCause.LOAD_BUDGET_SPENT
+        if blocked:
+            logger.debug("sensitive-path resolution timed out blocked in the filesystem")
+        else:
+            logger.debug(
+                "sensitive-path resolution timed out under load with the prefix's uncharged "
+                "probes used up; prefix charged"
+            )
+        _mark_stalled(prefix, budget, cause=cause)
+        getattr(path_resolve_executor(), "note_filesystem_stall", lambda: None)()  # hold evidence
+        raise PathResolutionStalled(expanded, prefix, cause=cause) from None
     except PathResolutionStalled:
         # The worker itself refused (a transport fault to the child): fail-closed,
         # exactly like a stall, and never the lexical forms.
@@ -956,7 +1470,7 @@ def _run_resolution_bounded(
     return value
 
 
-def _resolved_forms_bounded(expanded: str) -> set[str]:
+def _resolved_forms_bounded(expanded: str, *, long_names: bool = False) -> set[str]:
     """Return the symlink-resolved spellings of *expanded*, or an empty set.
 
     Empty means resolution FAILED (see :func:`_run_resolution_bounded`) or was
@@ -965,11 +1479,16 @@ def _resolved_forms_bounded(expanded: str) -> set[str]:
     the bound existed.  A resolution that does not COMPLETE raises
     :class:`PathResolutionStalled` through here, and every gate turns that into
     a refusal.  Tests swap :func:`_resolved_spellings` at module level for a
-    blocking stub and advance ``_path_resolve_clock``.
+    blocking stub and advance ``_path_resolve_clock``.  *long_names* is for the deny-side
+    checks: on WSL each spelling and *expanded* normalized also come with their short names
+    spelled as listed (:func:`_short_names_open`); an allow-side check keeps ``realpath``'s.
     """
     if _ON_WINDOWS and _is_unc_path(expanded):
         return set()
-    forms = _run_resolution_bounded(expanded, _resolved_spellings, candidate=True)
+    worker: Callable[[str], set[str]] = _resolved_spellings
+    if long_names and _short_names_open():
+        worker = functools.partial(_resolved_spellings, long_names=True)
+    forms = _run_resolution_bounded(expanded, worker, candidate=True)
     return set() if forms is None else forms
 
 
@@ -983,27 +1502,56 @@ def _realpaths_or_none(paths: list[str]) -> list[str | None]:
     review found open), and no cooldown is charged, because a child fault is not a
     stalled mount.
     """
-    if not paths:
-        return []
     # The child's own batch walk, run here when a batch resolves in this interpreter, so
     # the two places a batch can resolve share one reading of it. Imported here: a name
     # bound at module level would be one more the ``paths`` facade has to serve.
     from ._child_realpath import realpaths_sharing_folders
 
+    return _child_batch(OP_REALPATH_MANY, paths, realpaths_sharing_folders)
+
+
+def _realpaths_of_files_in_folders(paths: list[str]) -> list[str | None]:
+    """:func:`_realpaths_or_none` for files a loader opens as written: ``None`` also where
+    the folder that spelling walks to is missing, or the path names a folder
+    (``_child_realpath.realpaths_of_files_in_folders``). Absolutized first, since that
+    walk reads each path's folder off its text."""
+    from ._child_realpath import realpaths_of_files_in_folders
+
+    absolute = [_absolutized(path) for path in paths]
+    return _child_batch(OP_REALPATH_FILE_IN_FOLDER, absolute, realpaths_of_files_in_folders)
+
+
+def _non_folders(paths: list[str]) -> list[str | None]:
+    """Each path whose name exists and leads to no folder, ``None`` otherwise, in one
+    child round trip (``_child_realpath.non_folders``)."""
+    from ._child_realpath import non_folders
+
+    return _child_batch(OP_NON_FOLDERS, paths, non_folders)
+
+
+def _child_batch(
+    op: int, paths: list[str], inline: Callable[[list[str]], list[str | None]]
+) -> list[str | None]:
+    """*op*'s answer for every path in one child round trip, or *inline*'s, run here
+    outside a bounded call or when no child can start; ``None`` per empty answer."""
+    if not paths:
+        return []
     if _outside_bounded_call():
-        return realpaths_sharing_folders(paths)
+        return inline(paths)
     try:
-        payload = _child_request(
-            OP_REALPATH_MANY, pack_strings(os.fsencode(_absolutized(p)) for p in paths)
-        )
+        payload = _child_request(op, pack_strings(os.fsencode(_absolutized(p)) for p in paths))
     except SubprocessPoolUnavailable as exc:
         logger.debug("resolver child faulted on the anchors: %s", exc)
-        raise PathResolutionStalled(paths[0], _stall_prefix(paths[0])) from None
+        raise PathResolutionStalled(
+            paths[0], _stall_prefix(paths[0]), cause=StallCause.CHILD_FAULT
+        ) from None
     if payload is None:
-        return _inline_bounded(paths[0], lambda: realpaths_sharing_folders(paths))
+        return _inline_bounded(paths[0], lambda: inline(paths))
     answers = unpack_strings(payload)
     if len(answers) != len(paths):
-        raise PathResolutionStalled(paths[0], _stall_prefix(paths[0]))
+        raise PathResolutionStalled(
+            paths[0], _stall_prefix(paths[0]), cause=StallCause.ANSWER_MISMATCH
+        )
     return [os.fsdecode(value) if value else None for value in answers]
 
 
@@ -1018,3 +1566,71 @@ def _realpath_inline(path: str) -> str | None:
 def _realpath_or_none(path: str) -> str | None:
     """``os.path.realpath`` for one target anchor; see :func:`_realpaths_or_none`."""
     return _realpaths_or_none([path])[0]
+
+
+def _resolved_env_root(name: str) -> str | None:
+    """Resolve an environment home override, or ``None`` when it is unset.
+
+    Falls back to the unresolved absolute form on OSError/ValueError the same way
+    the builder does. No validity check: an unsafe override falls back to its
+    default inside the owning helper, and that default is already covered by the
+    ``$HOME``-rooted entry, so an extra target under a bogus value is harmless
+    and fail-safe.
+
+    The value is read VERBATIM -- deliberately not stripped. Whitespace is a legal
+    POSIX path character, and the owning resolvers take the variable raw
+    (``_valid_override_home`` does ``Path(os.environ.get("KIROCREW_HOME"))``, and
+    ``config_dir`` then ``mkdir``s whatever that names). Stripping here would
+    anchor the target set on ``<root>`` while the process actually runs out of
+    ``"<root> "``, leaving the real ``.env``, signing keys and governance files
+    outside the floor this set defines. Emptiness is the only test, so an unset
+    or empty override still resolves to ``None``.
+    """
+    expanded = _expanded_env_root(name)
+    if expanded is None:
+        return None
+    # One child round trip; the gate itself batches every root through
+    # _resolve_root_anchors instead, so go through _resolved_root_key from the
+    # event loop.  A failure keeps the lexical form, exactly as the OSError arm
+    # did.  ``Path.resolve()`` is ``os.path.realpath`` underneath, so the
+    # resolved spelling is unchanged.
+    return _realpath_or_none(expanded) or _lexical_root(expanded)
+
+
+def _expanded_env_root(name: str) -> str | None:
+    """The ``~``-expanded value of an environment home override, or ``None``."""
+    raw = os.environ.get(name, "")
+    if not raw:
+        return None
+    return os.path.expanduser(raw)
+
+
+def _qualified_env_root(name: str) -> str | None:
+    """A store row's root as staging reads it (``identity_stores.configured_store_root``: no ``~``
+    or variable expanded), fully qualified (``provider_check_settings.qualify_path``: a relative,
+    drive-relative or drive-less value names the folder this process opens), then normalized as
+    :func:`_lexical_root` does. Lexical: it asks no volume anything."""
+    from kiro_crew.identity_stores import configured_store_root  # kept off the floor's imports
+    from kiro_crew.provider_check_settings import qualify_path
+
+    value = configured_store_root(name, os.environ)
+    return None if value is None else os.path.normpath(qualify_path(value))
+
+
+def _held_off_drive(root: str | None, logical_home: str) -> bool:
+    """Whether *root*, a qualified root only profile-folder rows name, is off *logical_home*'s
+    drive: it is never probed, so those rows are held in that spelling alone. Lexical."""
+    return root is not None and not _on_drive_of(root, logical_home)
+
+
+def _lexical_root(expanded: str) -> str:
+    """Absolute, normalized spelling of *expanded* WITHOUT touching the filesystem.
+
+    Deliberately not ``os.path.abspath``: on Windows that calls
+    ``GetFullPathName``, which strips a trailing space or dot -- and the
+    verbatim contract above says the anchor must keep it, because the owning
+    resolvers run out of exactly the spelling the variable carries.
+    """
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(os.getcwd(), expanded)
+    return os.path.normpath(expanded)

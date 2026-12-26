@@ -122,16 +122,13 @@ async function main() {
     await page.route(/127\.0\.0\.1:78\d\d/, route =>
       route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>pane</title>' }),
     )
-    await stubDashboardApi(page, { theme: 'dark', slots: SLOTS, extra })
-    // Seed AFTER the stub (its init script clears localStorage first); the pin
-    // and stable-order stores both read once at module import.
-    await page.addInitScript(
-      ([pinKey, pinVal, stableKey, stableVal]) => {
-        localStorage.setItem(pinKey, pinVal)
-        if (stableVal) localStorage.setItem(stableKey, stableVal)
-      },
-      [PINNED_KEY, JSON.stringify(PINS), STABLE_KEY, stable ? '1' : ''],
-    )
+    // The pin and stable-order stores both read once at module import.
+    await stubDashboardApi(page, {
+      theme: 'dark',
+      slots: SLOTS,
+      extra,
+      localStorageEntries: { [PINNED_KEY]: JSON.stringify(PINS), ...(stable ? { [STABLE_KEY]: '1' } : {}) },
+    })
     await page.goto(`${base}/`, { waitUntil: 'domcontentloaded' })
     await page.waitForSelector(TRIGGER, { timeout: 20000 })
     await page.waitForSelector(CHIP_ROW, { timeout: 10000 })

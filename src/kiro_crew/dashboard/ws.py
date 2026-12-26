@@ -4,26 +4,31 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import heapq
 import json
 import logging
 import sys
 import time
 from collections.abc import Collection
 from contextvars import copy_context
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 from aiohttp import WSCloseCode, WSMsgType, web
 
 from kiro_crew import __version__ as _local_version
 from kiro_crew import shutdown_event
 from kiro_crew.constants import crew_log_enabled
+from kiro_crew.dashboard import guide_tab as _guide_tab
 from kiro_crew.dashboard import redaction_audience as _redaction_audience
 from kiro_crew.dashboard import websocket_hub as _ws_hub
 from kiro_crew.dashboard import ws_chunk_scope as _ws_chunk_scope
 from kiro_crew.dashboard import ws_slot_diff as _ws_slot_diff
+from kiro_crew.dashboard.app_credential_cutoff import (
+    closed_for_lapsed_credential,
+    remember_socket_credential,
+)
 from kiro_crew.dashboard.chat_utils import effective_session_key, subagent_event_slot
-from kiro_crew.dashboard.origin import check_origin
+from kiro_crew.dashboard.computer_use_live_runs import driving_fields
+from kiro_crew.dashboard.origin import check_ws_origin as _check_ws_origin
 from kiro_crew.dashboard.skill_read_ahead import read_ahead as read_skills_ahead
 from kiro_crew.dashboard.slot_list_pass import shared_slot_pass
 from kiro_crew.dashboard.slot_read_state import read_state_of, valid_read_ts
@@ -46,6 +51,7 @@ from kiro_crew.dashboard.subagent_replay_scope import (
 )
 from kiro_crew.dashboard.warm_task_brief import handle_focus_frame, note_view_closed
 from kiro_crew.dashboard.websocket_hub import SLOT_PATCH_CAPABILITY, SLOT_PATCH_WS_FLAG
+from kiro_crew.dashboard.ws_close_log import close_from_server, log_close, log_open, note_exception
 from kiro_crew.dashboard.ws_event_scope import (
     DASHBOARD_USER_AUDITEE,
     _audit_allow,
@@ -80,26 +86,26 @@ from kiro_crew.dashboard.ws_snapshot_hold import (
     hold_frames,
     release_held,
 )
+from kiro_crew.dashboard.ws_subagent_fold import (  # noqa: F401 (re-exported)
+    fold_subagent_outcome,
+    read_fold_subagent_records,
+)
 from kiro_crew.dashboard.ws_subagent_send import (  # noqa: F401 (re-exported)
     SUBAGENT_REPLAY_BATCH_THRESHOLD,
     _send_subagent_replay,
     _subagent_replay_has_owner,
     send_subagent_replay_done,
+    send_subagent_replay_truncated,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.shared_crew import presence as shared_presence
-from kiro_crew.shared_crew.collab import FRAME_ACTIVITY
+from kiro_crew.shared_crew.collab import FRAME_ACTIVITY, FRAME_KEPT_DRAFT
 from kiro_crew.shared_crew.decisions import request_principal
 from kiro_crew.subagent_persistence import read_panel_records
 
 logger = logging.getLogger(__name__)
 
 _WS_STATUS_INTERVAL = 5  # seconds between dashboard status pushes
-
-#: What a card says about a child whose closer recorded no usable ending. The same
-#: wording the run-folder reader gives an orphan, because it is the same fact: the
-#: writer went away without recording how the run ended.
-_ORPHANED_UNKNOWN = "Orphaned (unknown cause)"
 
 
 async def _send_browser_live_snapshot(ws: web.WebSocketResponse, *, owner_reader: bool) -> None:
@@ -154,7 +160,9 @@ async def _status_frame(state: DashboardState, *, dashboard_user: bool) -> dict[
     from the shared reader, and publishes an unknown count as ``null`` — a
     loading skeleton — instead of ``status_snapshot``'s inline on-loop fallback
     ever running here. The ``version``/``platform`` fields the periodic frame
-    carries are appended on top.
+    carries are appended on top, with ``server_now``: the gateway's epoch second
+    as the frame was built, from which the chat's live clocks take the offset
+    between the gateway's clock and the browser's.
 
     The client replaces its stored status with each frame, so the dashboard
     user's frame also carries the live auto-approve grant ``/api/status``
@@ -165,6 +173,7 @@ async def _status_frame(state: DashboardState, *, dashboard_user: bool) -> dict[
         **await cached_status_snapshot(state),
         "version": _local_version,
         "platform": sys.platform,
+        "server_now": round(time.time(), 3),
     }
     if dashboard_user:
         frame.update(yolo_grant_fields())
@@ -223,35 +232,6 @@ def build_persisted_subagent_frame(record: dict, *, redact: Callable[[str], str]
     if model:
         data["model"] = model
     return {"type": "subagent_done", "data": data}
-
-
-def fold_subagent_outcome(outcome: str, reason: str) -> tuple[str, str, bool]:
-    """One fold row's ending as the ``(outcome, error, stopped)`` a card draws.
-
-    The fold keeps the subagent runtime's OWN outcome string, deliberately: that
-    enum is open, so enforcing a set at the fold would turn "the upstream
-    vocabulary grew" into a lost record. A card cannot draw an open set, and the
-    client's terminal classification falls through to ``done`` for a value it does
-    not recognise -- so a child whose ending the log recorded as ``unknown`` would
-    be drawn as a success. That is the one mapping this does: a value outside the
-    three the client reads becomes ``failed``, which is what the persisted reader
-    this replaced answered for an ending it could not classify either.
-
-    The error text follows the same rule. The closer's own ``reason`` is used when
-    it wrote one; crash-repair writes none, and its row gets the wording the
-    folder reader gave an orphan, because that is the same fact -- the writer went
-    away without recording an ending.
-
-    A stop is not an error, so it carries no text: the consumers drop it for a
-    stop anyway, and a stop drawn with error text reads as a failure.
-    """
-    if outcome == "stopped":
-        return "stopped", "", True
-    if outcome == "completed":
-        return "completed", "", False
-    if outcome == "failed":
-        return "failed", reason, False
-    return "failed", reason or _ORPHANED_UNKNOWN, False
 
 
 def _replay_record_slot(record: dict) -> str:
@@ -365,173 +345,6 @@ def backfill_legacy_panel_dismissals(units: Collection[tuple[str, str]]) -> froz
     return frozenset(corrected)
 
 
-def read_fold_subagent_records(
-    units: list[tuple[str, str]],
-    *,
-    keep: int,
-    max_age_secs: float,
-    exclude_ids: Collection[str],
-    admit: Callable[[dict], bool],
-    now: float | None = None,
-) -> tuple[list[dict], int]:
-    """Bounded, newest-first panel records folded out of the CREW LOG.
-
-    The durable half of the Subagents panel, and the crew log is where it comes
-    from: the log is the record, so every count, outcome, duration and cost a card
-    draws is a fold of it rather than a second store kept in step by hand. What
-    this reads is the ``subagents`` fold's rows plus the ``class`` fold's ``app``,
-    both folded in ONE pass per unit.
-
-    *units* is ``(slot_key, unit_id)`` per crew-log UNIT, resolved on the event
-    loop by the caller. A unit id is the ACP session id the log was opened under,
-    which is NOT the slot's session key: a slot owns one id at a time, so its
-    history is spread over a unit per id it ran under and a finished child can sit
-    in any of them (``session_ledger.crew_log_units``). The slot is carried
-    alongside because it is what a frame is routed by and what the ownership gate
-    asks about, and deriving it back from a unit id is not possible.
-
-    ``app`` comes from the ``class`` fold, which keeps the FIRST owner the session
-    ever had and never moves off it. That is what the cross-app guard needs: a
-    slot key is caller-supplied and not namespaced, so the key a run was recorded
-    under can later be minted by a different app, and comparing the live slot's
-    owner against the log's own recorded owner is what refuses the old run to the
-    new one.
-
-    A dismissed run never reaches here: the user's dismissal is an entry in this
-    same log, so the ``subagents`` fold stops offering the row and this read has
-    no dismissal store to consult. The log is where it has to be recorded, because
-    a store beside the log is reclaimed on its own schedule: a registry keyed on
-    the run's folder at both ends drops its record when that folder is pruned,
-    while this read still finds the child the log kept.
-
-    Only a CLOSED child is returned. A row with no outcome is a child still in
-    flight, and this process is not the one tracking it: a card drawn from it
-    would wear a running pill nothing will ever advance. The fold's own ``running``
-    count is what states those, and the panel section draws it.
-
-    Ordered newest-first on each row's ``started_ms``, which is why the fold keeps
-    it: ``seq_spawned`` orders rows inside one log and says nothing across two.
-    What ``keep`` cut is COUNTED and returned, never silently dropped.
-
-    Blocking. A caller on the event loop runs it on
-    :func:`~kiro_crew.dashboard.subagent_replay_scope.replay_executor`.
-    """
-    from kiro_crew.dashboard.subagent_replay_scope import UNIT_ROWS
-
-    if keep <= 0:
-        return [], 0
-    stamp = time.time() if now is None else now
-    cutoff = (stamp - max_age_secs) * 1000.0 if max_age_secs > 0 else float("-inf")
-    skip = set(exclude_ids)
-    # A bounded min-heap on the dispatch stamp, so the working set is capped
-    # whatever the folds hold.
-    #
-    # The two keys after the stamp are what make the order TOTAL, and a heap
-    # needs that: on any tie the tuple comparison falls through to the next key,
-    # and a dict as the next key raises ``TypeError``. Neither earlier key is
-    # enough on its own. ``started_ms`` is a millisecond clock, so a host whose
-    # granularity is coarser gives every child of one burst the same stamp.
-    # ``seq`` then orders them -- but only within ONE unit, since seqs are per
-    # log and a row the fold could not date reads 0, so two units tie on both.
-    # ``order`` is the position this row was pushed in, unique by construction,
-    # so the fall-through always stops before the record. It says nothing about
-    # time; it is there to be an arbitrary order that is at least the SAME one
-    # on every read of the same logs.
-    newest: list[tuple[float, int, int, dict]] = []
-    order = 0
-    overflow = 0
-    for slot_key, unit_id in units:
-        if not slot_key or not unit_id:
-            # No slot is no card to route to, and no unit is no log to fold.
-            continue
-        try:
-            # The OWNER comes from ``crew_log.read.recorded_class``, not from this
-            # unit's class projection directly, because an absent answer and an
-            # unowned session are different facts that the projection's own ``app``
-            # cannot tell apart: both read as "". A unit whose class history has a
-            # hole in it, or whose front was trimmed by retention, or that never
-            # recorded a class at all, would then be published as owned by nobody --
-            # which compares EQUAL to a slot with no owning app, so the cross-app
-            # guard admits the records and the old app's runs, task text included,
-            # reach the slot's new holder. That function owns all three refusals and
-            # answers None for each, so an untrustworthy history skips the unit
-            # instead of lowering the guard. Both folds are cached by the unit's
-            # bytes (``UNIT_ROWS``), so an unchanged log is not folded again.
-            recorded_app, rows = UNIT_ROWS.rows(unit_id)
-            if recorded_app is None:
-                logger.debug(
-                    "crew log: %s's class history is not readable, so its subagent "
-                    "rows are skipped rather than published as owned by nobody",
-                    unit_id,
-                )
-                continue
-            app = recorded_app
-        except Exception:
-            logger.debug("crew log: folding %s for the subagent panel failed", unit_id)
-            continue
-        for agent_id, row in rows.items():
-            if not isinstance(row, dict):
-                continue
-            agent_id = str(agent_id)
-            outcome = row.get("outcome")
-            if not outcome or not isinstance(outcome, str):
-                continue
-            if agent_id in skip:
-                continue
-            started_ms = row.get("started_ms")
-            started_ms = float(started_ms) if isinstance(started_ms, (int, float)) else 0.0
-            if started_ms < cutoff:
-                continue
-            ending, error, stopped = fold_subagent_outcome(outcome, str(row.get("reason") or ""))
-            ms = row.get("ms")
-            credits = row.get("credits")
-            record = {
-                "id": agent_id,
-                "task": str(row.get("task") or ""),
-                "agent": str(row.get("agent") or ""),
-                "model": str(row.get("model") or ""),
-                "app": app,
-                "slot": slot_key,
-                "unit": unit_id,
-                "started": started_ms / 1000.0,
-                "elapsed": ms / 1000.0 if isinstance(ms, int) and not isinstance(ms, bool) else 0.0,
-                "outcome": ending,
-                "error": error,
-                "stopped": stopped,
-            }
-            # Absent, not zero: ``usage`` owns the session's credit aggregate and a
-            # row carries only what THIS child reported, so a child that was never
-            # billed must not be published as one that cost nothing.
-            if isinstance(credits, (int, float)) and not isinstance(credits, bool):
-                record["credits"] = float(credits)
-            # The caller's own visibility and ownership bounds, BEFORE the cap.
-            # Filtering afterwards lets a record the caller may not see occupy a
-            # slot its own runs need, and makes the cut count describe a
-            # population that is not the caller's.
-            if not admit(record):
-                continue
-            seq = row.get("seq_spawned")
-            seq = seq if isinstance(seq, int) and not isinstance(seq, bool) else 0
-            order += 1
-            if len(newest) < keep:
-                heapq.heappush(newest, (started_ms, seq, order, record))
-                continue
-            overflow += 1
-            # Displaced on the SAME total order the sort below reports, so what the
-            # cap keeps is the prefix of the order it publishes. Comparing the stamp
-            # alone refuses to displace on a tie, so a burst of children sharing one
-            # millisecond keeps whichever arrived FIRST and then reports them
-            # newest-first -- a list that is ordered but is not the newest runs.
-            if newest[0][:3] < (started_ms, seq, order):
-                heapq.heappushpop(newest, (started_ms, seq, order, record))
-    # Newest first on the SAME total order the heap used, so a tie resolves the
-    # same way here as it did there. Sorting on the stamp alone leaves tied rows
-    # in whatever order the heap happened to hold them, which is a different
-    # order on a different platform for identical logs.
-    ordered = sorted(newest, key=lambda item: item[:3], reverse=True)
-    return [item[3] for item in ordered], overflow
-
-
 def build_subagent_snapshot(a: Any, *, now: float | None = None) -> dict:
     """Build the ``subagent_snapshot`` replay frame's ``data`` for one agent.
 
@@ -547,8 +360,9 @@ def build_subagent_snapshot(a: Any, *, now: float | None = None) -> dict:
 
     It is computed at replay time rather than replaying the original transition
     value: by reconnect the agent has usually been idle longer than it was when
-    flagged, and ``last_activity`` is already the field the reaper itself
-    measures. Clamped at 0 so a clock adjustment cannot produce a negative span.
+    flagged. It reads the reaper's own clock (``idle_since_activity``), so a
+    host sleep is not replayed as silence and the span matches the live event.
+    Clamped at 0 so a clock adjustment cannot produce a negative span.
 
     The key is OMITTED entirely when the agent is not stalled, so a client
     cannot attach an idle span to a healthy row — the reducer pairs the span
@@ -582,6 +396,8 @@ def build_subagent_snapshot(a: Any, *, now: float | None = None) -> dict:
         "last_tool_call_id": _r(getattr(a, "last_tool_call_id", "") or ""),
         "tool_count": a.tool_count,
         "stalled": a.stalled,
+        # The run drives a window: a page that joins late still shows its live view.
+        **driving_fields(a),
     }
     # The wave this agent belongs to, when it is part of one. Mirrors the live
     # ``_subagent_event`` stamp so a reconnect replay keeps the panel's batch
@@ -590,7 +406,9 @@ def build_subagent_snapshot(a: Any, *, now: float | None = None) -> dict:
     if isinstance(_bid, str) and _bid:
         data["batch_id"] = _bid
     if a.stalled:
-        data["idle_secs"] = max(0, int(ts - a.last_activity))
+        from kiro_crew.subagent import idle_since_activity
+
+        data["idle_secs"] = max(0, int(idle_since_activity(a, ts, time.monotonic())))
     data["started"] = a.started
     return data
 
@@ -706,21 +524,35 @@ def _handle_slot_focused(
     speculative ``session/load`` (resume prefetch), overlapping the
     multi-second transcript replay with the user reading that history in the
     UI. ``prev_task`` is the prefetch THIS socket's previous focus armed;
-    it is cancelled on every focus change so rapid tab flipping settles into
-    at most one pending prefetch per connection (a repeat frame for the slot
-    whose prefetch is still pending keeps it) — only the task this path
+    it is cancelled on every focus change unless its runtime start has begun,
+    so rapid tab flipping leaves at most one prefetch per connection that is
+    still debouncing or waiting for a start permit (a repeat frame for the
+    slot whose prefetch is still pending keeps it) — only the task this path
     created is touched, never one armed by the slot-create/project-set
     intent signals, and a reload's respawn (a resume start that reports its
-    end) is kept as it is. ``slot_key`` of ``None``/empty means blur (tab
-    hidden, no focused slot): cancel and do nothing else.
+    end) is kept as it is. A prefetch whose runtime start has begun is never
+    cancelled here: it finishes and the unclaimed-prefetch TTL and
+    population cap own the session, a focus prefetch or FOREGROUND start that
+    needs its room takes it back once it ends and no window has its slot
+    focused, and a later focus of its slot keeps it.
+    Starts that were kept can hold every start permit; the focused slot's
+    prefetch then waits for one instead of being skipped.
+    ``slot_key`` of ``None``/empty means blur (tab hidden, no focused slot):
+    cancel and do nothing else.
 
     Returns the task now pending for this socket, if any.
     """
     # circular import: ws -> chat_runner -> handlers/__init__ -> handlers/side -> ws
-    from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
+    from kiro_crew.dashboard.chat_runner import (
+        eager_spawn_is_starting,
+        hold_eager_spawn,
+        release_eager_spawn,
+        schedule_eager_spawn,
+    )
 
     # deferred: keeps the embedding runtime out of this module's import
     from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
+    from kiro_crew.messaging.dispatch import is_guest_session_key
 
     if not owner:
         return prev_task
@@ -738,7 +570,10 @@ def _handle_slot_focused(
         # keep that load rather than restart it from the debounce.
         return prev_task
     if prev_task is not None and not prev_task.done():
-        prev_task.cancel()
+        if eager_spawn_is_starting(prev_task):
+            release_eager_spawn(prev_task)
+        else:
+            prev_task.cancel()
     if not isinstance(slot_key, str) or not slot_key:
         return None  # blur
     if slot is None or slot.running:
@@ -747,6 +582,11 @@ def _handle_slot_focused(
     if sessions is None:
         return None
     session_key = effective_session_key(slot)
+    if is_guest_session_key(session_key):
+        # A look at the tab does not start a channel guest's session: on a tab that names
+        # another agent the start would bind the key to that agent, and the channel then
+        # refuses the guest.
+        return None
     if sessions.has_session(session_key):
         return None  # already live (in-memory check) — nothing to prefetch
     # Loop-safe resumability HINT (in-memory membership, no disk, no pruning —
@@ -763,33 +603,38 @@ def _handle_slot_focused(
     # same load, and re-arming would cancel it and start over at the debounce,
     # dropping its priority and the row its reload posts. It is not this
     # socket's to cancel. Another window's focus prefetch is re-armed instead,
-    # so the window now focused tracks it and the other's blur cannot cancel it.
+    # unless its runtime start has begun, so the window now focused tracks it
+    # and the other's blur cannot cancel it.
     pending = getattr(slot, "_eager_spawn_task", None)
     reported = getattr(slot, "_eager_spawn_reported_resume", False)
     if pending is not None and not pending.done() and reported:
         return None
+    if pending is not None and not pending.done() and eager_spawn_is_starting(pending):
+        hold_eager_spawn(pending)
+        return pending
     # The owner came back to this chat (``owner`` was checked above): the load
     # stays BACKGROUND in the start queues and is done as one a person is about
     # to wait on (rule: ``acp.mcp_start_wait.person_waits``).
-    return schedule_eager_spawn(state, slot, allow_resume=True, focus_resume=True)
-
-
-def _check_ws_origin(request: web.Request) -> None:
-    """Reject cross-origin WebSocket upgrades.
-
-    Browsers always send an Origin header on WebSocket handshakes.
-    We allow only the dashboard's own origins and reject everything else,
-    including missing Origin (non-browser clients are not expected).
-    """
-    if not check_origin(request, require=True):
-        raise web.HTTPForbidden(text="WebSocket origin not allowed")
+    task = schedule_eager_spawn(state, slot, allow_resume=True, focus_resume=True)
+    if task is not None:
+        hold_eager_spawn(task)
+    return task
 
 
 async def _serve_ws(
     request: web.Request, registered: list[web.WebSocketResponse]
-) -> web.WebSocketResponse:
+) -> web.StreamResponse:
     """GET /api/ws — single multiplexed WebSocket for all real-time events."""
     _check_ws_origin(request)
+
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    # The stream carries every chat's live events and the connect snapshot, which
+    # go out by direct send as well as through the hub, so a dashboard session
+    # that is neither the owner nor a teammate is refused before the upgrade.
+    owner_denied = await require_owner_for_dashboard_caller(request, "ws.connect")
+    if owner_denied is not None:
+        return owner_denied
 
     from kiro_crew.dashboard.handlers import _log_ring
 
@@ -799,8 +644,8 @@ async def _serve_ws(
         CHECK_STATUS_TTL_SECS,
         ensure_gitlab_hosts_loaded,
         gitlab_hosts_generation,
-        is_host_owner_dashboard_request,
         is_owner_dashboard_request,
+        owner_view_for_request,
         schedule_visibility_refresh,
     )
     from kiro_crew.dashboard.source_providers.chip_refresh import schedule_tiered_check_refresh
@@ -812,11 +657,15 @@ async def _serve_ws(
     owner_request = is_owner_dashboard_request(request)
     # A Shared Crew teammate's socket gets every owner frame, but reads redacted while
     # the owner's switch is off: the owner's OFF covers what the owner alone sees.
-    owner_reader = is_host_owner_dashboard_request(request)
+    # The redaction reader: the machine owner, and not a socket the pane relay
+    # opened for a capability holder (relayed_by_pane).
+    owner_reader = owner_view_for_request(request)
     ws = LagTolerantWebSocketResponse(heartbeat=30)
     await ws.prepare(request)
     from kiro_crew.shared_crew.teammate_access import TEAMMATE_WS_FLAG
 
+    # Every later frame reads it too (redaction_audience.socket_reads_as_owner), so a
+    # relayed socket is flagged like a teammate's: it gets the owner's frames, redacted.
     ws[TEAMMATE_WS_FLAG] = owner_request and not owner_reader
 
     # Warm the self-managed GitLab allowlist BEFORE the first serialization.
@@ -874,6 +723,13 @@ async def _serve_ws(
     # reads as soon as the handshake is answered, so a change after one of them must
     # reach this socket. The hub holds those frames until the connect snapshot is out
     # (``ws_snapshot_hold``), so the snapshot stays the first frame.
+    #
+    # A stop that began during the awaits above has already closed the sockets it
+    # found registered, so this one is closed here instead. No await between
+    # this check and ``register_ws``: the stop's sweep cannot run in between.
+    if shutdown_event.is_set():
+        await close_from_server(ws, WSCloseCode.GOING_AWAY, b"")
+        return ws
     hold_frames(ws)
     state.register_ws(ws, owner=owner_request)
     registered.append(ws)
@@ -885,12 +741,20 @@ async def _serve_ws(
     # ``api_ws`` without passing through that middleware, the flag defaults to
     # False and ``_send_ws_all`` keeps its deny-by-default behaviour.
     ws["_app"] = ws_app
+    # Never re-authenticated: judged against the app's token cutoff from here on.
+    remember_socket_credential(ws, request, ws_app)
+    log_open(ws, state.ws_client_count())
     ws["_is_dashboard_user"] = request.get("is_dashboard_user", False)
     # Shared Crew: the socket's trusted actor is the upgrade request's, as the
     # auth middleware published it. Frames never name a principal.
     from kiro_crew.shared_crew.identity import actor_of
 
     ws["_shared_crew_actor"] = actor_of(request)
+    # The tab this socket belongs to, so a guide link opens only in the
+    # presser's own tab (``guide_link._tab_is_callers_own``).
+    ws[_guide_tab.WS_GUIDE_TAB_KEY] = _guide_tab.clean_socket_tab(
+        (getattr(request, "query", None) or {}).get("tab")
+    )
     ws["_allowed_events"] = allowed_events
     # Presence is bound to the actor the auth middleware verified for this
     # upgrade request; an activity frame never names who sent it.
@@ -1023,6 +887,8 @@ async def _serve_ws(
                 snapshot_frame["slotsHeldKeys"] = list(slot_pass.held_keys)
             if slot_pass.hold_channels:
                 snapshot_frame["slotsHoldChannels"] = True
+            if slot_pass.restoring is not None:
+                snapshot_frame["slotsRestoring"] = slot_pass.restoring
         # Same offender diagnostic as the slots broadcast.
         # ``send_json`` is ``send_str(dumps(data))``, so dumping here is
         # byte-identical on the healthy path. This whole connect block sits
@@ -1159,6 +1025,9 @@ async def _serve_ws(
                     # tokens and keeps the full snapshot; the SSE stream strips
                     # the same fields for its app readers with this helper.
                     strip_owner_only_status(data)
+                # Judged after the frame's await: a lapsed credential gets no Tier 0 either.
+                if await closed_for_lapsed_credential(ws):
+                    break
                 # Tier 0 admits every socket unconditionally, but the decision
                 # is still a grant per ``AUTOSDE.yaml`` -- this frame is sent
                 # directly rather than through the broadcast chokepoint, so
@@ -1351,6 +1220,9 @@ async def _serve_ws(
     _replay_queue: SubagentReplayQueue | None = None
     try:
         async for msg in ws:
+            # Every reply below goes to this socket without the broadcast chokepoint.
+            if await closed_for_lapsed_credential(ws):
+                break
             if msg.type == WSMsgType.TEXT:
                 try:
                     data = json.loads(msg.data)
@@ -1372,14 +1244,15 @@ async def _serve_ws(
                         # the buffered history. Mirrors the per-send re-check in
                         # handlers/updates_streams._safe_ws_send.
                         _live = effective_allowed_events(ws_app, allowed_events)
-                        if not ws.get("_is_dashboard_user", False) and not (
-                            "log" in _live or "log:all" in _live
-                        ):
+                        # A dashboard session passes the owner gate, as on GET /api/logs.
+                        _dash = ws.get("_is_dashboard_user", False)
+                        _scoped = "log" in _live or "log:all" in _live
+                        if not (owner_request if _dash else _scoped):
                             try:
                                 _audit_deny(
-                                    ws_app or "<unknown>",
+                                    _grant_auditee(ws, ws_app) or "<unknown>",
                                     "subscribe_logs",
-                                    "log_scope_not_declared",
+                                    "owner_only" if _dash else "log_scope_not_declared",
                                 )
                             except Exception:
                                 logger.debug(
@@ -1398,6 +1271,9 @@ async def _serve_ws(
                         state.subscribe_logs(ws)
                         # Replay log ring buffer
                         for entry in list(_log_ring):
+                            # Judged per entry, as each send yields; the close ends the loop.
+                            if await closed_for_lapsed_credential(ws):
+                                break
                             try:
                                 parsed = json.loads(entry)
                                 await ws.send_json({"type": "log", "data": parsed})
@@ -1463,6 +1339,7 @@ async def _serve_ws(
                                                 "task": _r(str(native["task"])),
                                                 "agent": _r(str(native["agent"])),
                                                 "result": _r(str(native["result"])),
+                                                **cast(dict, native.get("frame_extras", {})),
                                             },
                                         }
                                     )
@@ -1478,6 +1355,7 @@ async def _serve_ws(
                                                 "streaming": _r(str(native["streaming"])),
                                                 "last_tool": _r(str(native["last_tool"])),
                                                 "started": native["started"],
+                                                **cast(dict, native.get("frame_extras", {})),
                                             },
                                         }
                                     )
@@ -1522,6 +1400,7 @@ async def _serve_ws(
                                                 or f"subagent:{a.id}",
                                                 "elapsed": a.elapsed,
                                                 "credits": a.credits,
+                                                "cost_usd": a.cost_usd,
                                                 "error": _r(a.error) if a.error else None,
                                                 "stopped": a.user_stopped,
                                                 "outcome": a.outcome,
@@ -1553,6 +1432,8 @@ async def _serve_ws(
                             heartbeat and only one runs per socket at a time.
                             """
                             _replay: list[dict] = []
+                            # Per slot, what the fold's cap cut: ``read_fold_subagent_records``.
+                            _cut: dict[str, dict] = {}
                             # Ids live state holds NOW, not only at subscribe: a run
                             # that finished since then is already drawn from memory,
                             # and a folded frame must not replace it.
@@ -1665,6 +1546,7 @@ async def _serve_ws(
                                             max_age_secs=PERSISTED_SUBAGENT_REPLAY_MAX_AGE_SECS,
                                             exclude_ids=_live_ids | _already,
                                             admit=_admit_folded,
+                                            cut=_cut,
                                         )
 
                                     _folded, _overflow = await _loop.run_in_executor(
@@ -1703,20 +1585,19 @@ async def _serve_ws(
                             except Exception:
                                 logger.debug("Folded subagent replay failed", exc_info=True)
                                 _folded, _overflow, _saturated = [], 0, False
+                                _cut.clear()
                                 # A failed read is not a replay done: a later focus
                                 # or request may try these slots again.
                                 if _replay_queue is not None:
                                     _replay_queue.forget(_requested)
                             if _overflow or _saturated:
-                                # Said out loud once per rebuild, to the operator
-                                # rather than the client: a cut tail otherwise reads
-                                # as a population that never held those runs. The
-                                # WARNING carries the count and is the whole report:
-                                # a truncation refuses nobody, so it is not a
-                                # permission decision and stays out of the SEL deny
-                                # stream, where an operator has to be able to see the
-                                # ownership refusals. No client reads a count it
-                                # cannot act on, so it stays off the wire too.
+                                # Said out loud once per rebuild, to the operator: a
+                                # cut tail otherwise reads as a population that never
+                                # held those runs. A truncation refuses nobody, so it
+                                # is not a permission decision and stays out of the
+                                # SEL deny stream, where an operator has to be able to
+                                # see the ownership refusals. The fold's per-slot count
+                                # also reaches a dashboard socket below, for its chip.
                                 # A saturated window reports even at a count of zero,
                                 # because that is the case where the count itself
                                 # cannot see what was left out.
@@ -1778,6 +1659,10 @@ async def _serve_ws(
                             # its cards and asked for no more.
                             if _replay_queue is None or _replay_queue.active:
                                 await _send_subagent_replay(ws, state, _replay)
+                                if _cut and ws.get("_is_dashboard_user", False):
+                                    await send_subagent_replay_truncated(
+                                        ws, state, _cut, _owner_now
+                                    )
 
                         if not ws.get("_is_dashboard_user", False):
                             # Subagent visibility, which an app can hold without
@@ -1862,6 +1747,33 @@ async def _serve_ws(
                             data,
                             dashboard_user=bool(ws.get("_is_dashboard_user", False)),
                         )
+                    elif msg_type == FRAME_KEPT_DRAFT:
+                        _kept_admitted = bool(ws.get("_is_dashboard_user", False))
+                        if not _kept_admitted:
+                            # SEL: only a dashboard user's socket may hold app sends.
+                            try:
+                                _audit_deny(
+                                    ws_app or "<unknown>", "kept_draft", "not_dashboard_user"
+                                )
+                            except Exception:
+                                logger.debug(
+                                    "ws: SEL audit for kept_draft deny failed", exc_info=True
+                                )
+                        _kept_refused = shared_presence.kept_draft_refused_frame(
+                            data,
+                            shared_presence.handle_kept_draft_frame(
+                                state,
+                                presence_conn_id,
+                                presence_principal,
+                                data,
+                                dashboard_user=_kept_admitted,
+                            ),
+                        )
+                        if _kept_refused is not None:
+                            state._spawn_ws_send(
+                                ws,
+                                json.dumps({"type": _kept_refused["type"], "data": _kept_refused}),
+                            )
                     elif msg_type == "fold_watch":  # replaces the set; no-op unless capable
                         state.set_fold_watch(ws, data.get("slots"))
                     elif msg_type == "slots_resync":  # a diff missed its base
@@ -1951,8 +1863,8 @@ async def _serve_ws(
                     pass
             elif msg.type in (WSMsgType.ERROR, WSMsgType.CLOSE):
                 break
-    except (asyncio.CancelledError, Exception):
-        pass
+    except (asyncio.CancelledError, Exception) as exc:
+        note_exception(ws, exc)
     finally:
         status_task.cancel()
         if check_task is not None:
@@ -1960,8 +1872,7 @@ async def _serve_ws(
         if health_task is not None:
             health_task.cancel()
         # A prefetch still debouncing for a closed dashboard serves nobody.
-        if _focus_task is not None and not _focus_task.done():
-            _focus_task.cancel()
+        _focus_task = _handle_slot_focused(state, None, _focus_task, owner=True)
         if _replay_queue is not None:
             _replay_queue.cancel()
         note_view_closed(state, id(ws))
@@ -1975,8 +1886,8 @@ async def _serve_ws(
     return ws
 
 
-async def api_ws(request: web.Request) -> web.WebSocketResponse:
-    """GET /api/ws: serve the socket, and unregister it on every exit.
+async def api_ws(request: web.Request) -> web.StreamResponse:
+    """GET /api/ws: serve the socket, and unregister it and log its close on every exit.
 
     ``_serve_ws`` registers the socket before it sends the connect-time frames and
     hands it back through *registered*. Those frames are awaited before the
@@ -1984,12 +1895,26 @@ async def api_ws(request: web.Request) -> web.WebSocketResponse:
     handler: it runs on a clean close, on an exception, on the ``CancelledError`` a
     cancelled handler raises at any of its awaits, and on the ``GeneratorExit``
     that closes a suspended one.
+
+    Once a stop has begun no socket opens: the stop closes every socket first,
+    and a page that reconnected would read "online" from a gateway whose
+    listener is about to close. The browser reads the refused upgrade as an
+    outage and keeps retrying with its backoff.
     """
+    if shutdown_event.is_set():
+        return web.json_response(
+            {"error": "gateway is stopping", "code": "gateway_stopping"}, status=503
+        )
     registered: list[web.WebSocketResponse] = []
     try:
         return await _serve_ws(request, registered)
+    except BaseException as exc:
+        for ws in registered:
+            note_exception(ws, exc)
+        raise
     finally:
         if registered:
             state: DashboardState = request.app["state"]
             for ws in registered:
                 state.unregister_ws(ws)
+                log_close(ws, state.ws_client_count(), shutting_down=shutdown_event.is_set())

@@ -31,7 +31,8 @@ security-path spelling. This file is a standing boundary.
   (`handlers_system.api_sso_ttl`) answers the identity seam's status, which is
   unavailable in the public build, and no public frontend calls it.
 - **Other providers.** Kiro Crew is KiroACP-only: `agent.provider` is fixed to `acp`
-  (`enum=["acp"]`) and kiro-cli is REQUIRED. A second harness is selected at
+  (`enum=["acp"]`) and KAS, Kiro Crew's own engine, is the default and the
+  floor; kiro-cli is not needed. A second harness is selected at
   `agent.acp_backend` and adapted, never added as a second `agent.provider` value,
   because a second provider would route around every harness-parity invariant.
   Amending this rule is what
@@ -49,7 +50,7 @@ and do not delete them.
 |---|---|
 | `sso_status.py` | No-op stubs so the dashboard and the Slack handlers keep the same symbols. Reports `available: False`. |
 | `dashboard/handlers/sso_login.py` | Keeps the `api_sso_login_ws` symbol that `dashboard/routes/connections.py` routes at `/api/sso-login` when `DashboardContributor.sso_login_handler()` returns `None`; accepts the WebSocket, reports unavailable, closes. Spawns no subprocess. |
-| `tunnel/manager.py` | A thin wrapper that delegates lifecycle **unconditionally** to `current_context().tunnel`. The public core ships `DefaultTunnelProvider`, a no-op, so there is deliberately no edition branch in the manager itself. The one public provider is the Kiro relay client (`RelayTunnelProvider`), which `platform/bootstrap.py` composes in its place only when `edition_locks.relay_selected` says `tunnel.relay_enabled` is on. Unset (the default) is on only for a team Crew or a host with a workload identity; a personal sign-in stays off until `kirocrew remote-control on`; an LTS build ignores the switch. `DefaultTunnelProvider` itself stays a no-op. |
+| `tunnel/manager.py` | A thin wrapper that delegates lifecycle **unconditionally** to `current_context().tunnel`. The public core ships `DefaultTunnelProvider`, a no-op, so there is deliberately no edition branch in the manager itself. The one public provider is the Kiro relay client (`RelayTunnelProvider`), which `platform/bootstrap.py` composes in its place, behind `LazyRelayTunnelProvider` so the client is imported only on its first start or status read, only when `edition_locks.relay_selected` says `tunnel.relay_enabled` is on. Unset (the default) is on for a personal sign-in, a team Crew and a host with a workload identity; a stored `false` (`kirocrew remote-control off`) stays off; an LTS build ignores the switch. `DefaultTunnelProvider` itself stays a no-op. |
 | `website/src/rum.ts` | An inert no-op stub. Keep it inert; never add `aws-rum-web`. |
 
 ## OSS-flipped defaults
@@ -141,6 +142,14 @@ ruleset stays the authority for the diff gate.
 files whose job is to DETECT internal hosts, each with a reason and the exact
 digests that file may contain; any other denied host in the same file still
 fails the build.
+
+### The local home-folder check is not the gate either
+
+`scripts/check_home_folder_names.py` runs in the kirocrew-prepare-pr floor, never in
+CI. On a change's added lines it refuses one shape, a home folder named after a
+person, so a contributor hears about that shape before pushing. It reads nothing of
+the private ruleset, and its pass says nothing about the gate's verdict. It matches a
+shape rather than words, so the rule above against wordlists in `scripts/` holds.
 
 ### Three ways a scan passes without scanning
 

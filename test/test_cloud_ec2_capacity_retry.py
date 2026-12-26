@@ -8,6 +8,8 @@ No real AWS call: ``aws.run_aws`` and the discovery reads are faked.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import kiro_crew.cloud.source as source_mod
@@ -34,7 +36,10 @@ def _capacity_reason(instance_type: str, zone: str) -> str:
 
 class _FakeAws:
     """Each ``cloudformation deploy`` fails in the next zone of ``zones`` until it
-    runs out, then succeeds. Records every deploy's subnet and every delete."""
+    runs out, then succeeds. Records every deploy's subnet and every delete.
+
+    A ``create_only`` launch runs ``create-stack``, answered with ``stack_id(n)`` unless
+    ``create_answer`` is set, then a wait that fails or succeeds as the deploy would."""
 
     def __init__(self, monkeypatch, tier, zones, subnets):
         self.tier = tier
@@ -45,6 +50,13 @@ class _FakeAws:
         self.skip_seen: list[frozenset] = []
         self.notes: list[str] = []
         self.cleaned = 0
+        self.create_answer = None
+        self.wait_answer = None
+        self.failing = ""
+        self.waited: list[str] = []
+        self.tokens: list[str] = []
+        self.sinks: dict = {}
+        self.on_wait = lambda: None
         monkeypatch.setattr(ec2, "find_stack", lambda *a, **k: None)
         monkeypatch.setattr(source_mod, "ensure_instance_boundary", lambda *a, **k: _BOUNDARY_ARN)
         monkeypatch.setattr(source_mod, "upload_source", lambda *a, **k: ("b", "kc/k.tar.gz"))
@@ -76,9 +88,32 @@ class _FakeAws:
         self.deleted += 1
         return {"destroyed": True}
 
+    def stack_id(self, n):
+        return (
+            "arn:aws:cloudformation:us-east-1:123456789012:stack/kirocrew-kc-22d3b9/"
+            f"0000000{n}-aaaa-bbbb-cccc-0123456789ab"
+        )
+
     def _run(self, argv, profile="", region="", **k):
+        if argv[1] in ("create-stack", "wait"):
+            self.sinks[argv[1]] = k.get("proc_sink")
+        if argv[1] == "create-stack":
+            sent = json.loads(argv[argv.index("--parameters") + 1])
+            self.deployed.append(
+                next(p["ParameterValue"] for p in sent if p["ParameterKey"] == "SubnetId")
+            )
+            self.tokens.append(argv[argv.index("--client-request-token") + 1])
+            created = json.dumps({"StackId": self.stack_id(len(self.deployed))})
+            return self.create_answer or (0, created, "")
+        if argv[1] == "wait":
+            self.waited.append(argv[argv.index("--stack-name") + 1])
+            self.on_wait()
+            return self.wait_answer or self._settle()
         subnet = next(a.split("=", 1)[1] for a in argv if a.startswith("SubnetId="))
         self.deployed.append(subnet)
+        return self._settle()
+
+    def _settle(self):
         if self.zones:
             self.failing = self.zones.pop(0)
             return 1, "", _GENERIC_DEPLOY_ERR
@@ -245,3 +280,43 @@ def test_discovery_leaves_out_the_skipped_zones(monkeypatch):
     assert picked[1] == "subnet-0a"
     with pytest.raises(aws.AWSError):
         ec2.discover_network("dev", "us-east-1", skip_zones=frozenset({"us-east-1c", "us-east-1a"}))
+
+
+def test_a_cancel_stops_the_retry_and_launches_nothing_new(monkeypatch):
+    tier = sizes.TIERS_BY_KEY["power"]
+    fake = _FakeAws(
+        monkeypatch,
+        tier,
+        zones=["us-east-1c"],
+        subnets={"us-east-1c": "subnet-0c", "us-east-1a": "subnet-0a"},
+    )
+
+    with pytest.raises(aws.AWSError):
+        _deploy(fake, cancelled=lambda: True)
+
+    assert fake.deployed == ["subnet-0c"]  # no second stack after the cancel
+    assert fake.deleted == 0  # the launch job's cancel path removes the refused stack
+    assert fake.notes == []
+
+
+def test_a_cancel_during_the_delete_launches_nothing_new(monkeypatch):
+    tier = sizes.TIERS_BY_KEY["power"]
+    fake = _FakeAws(
+        monkeypatch,
+        tier,
+        zones=["us-east-1c"],
+        subnets={"us-east-1c": "subnet-0c", "us-east-1a": "subnet-0a"},
+    )
+    asked: list[bool] = []
+
+    def cancelled() -> bool:
+        # Not yet cancelled when the refusal is read; cancelled once the delete ran.
+        asked.append(fake.deleted > 0)
+        return fake.deleted > 0
+
+    with pytest.raises(aws.AWSError):
+        _deploy(fake, cancelled=cancelled)
+
+    assert asked == [False, True]
+    assert fake.deployed == ["subnet-0c"]
+    assert fake.deleted == 1

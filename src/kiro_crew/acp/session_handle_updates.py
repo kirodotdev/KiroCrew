@@ -7,11 +7,11 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_input_wait_emitted``,
+Instance fields written: ``_counted_tool_call_ids``, ``_input_wait_emitted``,
 ``_native_child_tool_call_ids``, ``_prompt_or_tool_seen``, ``_stale_eligible``,
 ``_status_rejected``, ``_tool_dispatched``, ``_tool_output_seen``, ``last_infra_error``.
 
-Instance fields read: ``_parked_total``, ``_runtime``, ``_session_id``,
+Instance fields read: ``_kas_subagent_roster``, ``_parked_total``, ``_runtime``, ``_session_id``,
 ``_tool_call_cache_overflow``, ``_tool_call_diff_path``,
 ``_tool_call_harness_tool_name``, ``_tool_call_identity_unreadable``,
 ``_tool_call_input_redacted``, ``_tool_call_inputs``, ``_tool_call_is_shell``,
@@ -25,7 +25,8 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp import batch_guard
+from kiro_crew import platform_compat
+from kiro_crew.acp import batch_guard, kas_approve_for_me
 from kiro_crew.acp._dispatch import (
     MAX_ACTIVE_TOOL_CALLS,
     liveness_key,
@@ -36,6 +37,7 @@ from kiro_crew.acp._dispatch import (
     scoped_tool_cache_key,
 )
 from kiro_crew.acp.codex_subagent_wire import SUBAGENT_LIFECYCLE_UPDATES
+from kiro_crew.acp.kas_child_finished import mark_child_call_finished
 from kiro_crew.acp.liveness import (
     INTERACTIVE_NONE,
     ToolCallState,
@@ -43,9 +45,12 @@ from kiro_crew.acp.liveness import (
     classify_interactive_command,
     steady_now,
 )
+from kiro_crew.acp.native_child_stamp import parent_tool_use
+from kiro_crew.acp.session_handle_native_children import closed_child_sid
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
+    ACP_BACKENDS_APPROVE_FOR_ME,
     ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL,
     ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR,
     EVENT_STRUCTURED_STATUS,
@@ -113,8 +118,23 @@ def _no_tool_in_flight(self: AcpSessionHandle) -> bool:
     (``tool_stall_suspect_secs`` under the hard cap) before the non-lethal
     tool-stall recovery, the same window any opaque in-flight tool gets.
     The stale clock gives up nothing it could prove.
+
+    A native KAS sub-agent still running is a call in flight too. Its spawn
+    frame (``kind: agent-subtask``) and a pipeline frame feed the roster
+    (``_handle_kas_subagent``) and never reach the tracker, so the tracker
+    alone would read a turn whose sub-agent runs a quiet call as a model wait.
+    A roster row whose card the dashboard still shows as running
+    (:func:`closed_child_sid` reads it, ``pending`` and ``in_progress``
+    included) keeps the turn on the tool branch, judged like any opaque call.
+
+    shortcut: a spawn the roster refuses to admit (past
+    ``NATIVE_CHILD_ROSTER_CAP`` in one turn, an over-long id or the parent's
+    own) has no row, so its turn stays on the stale clock as before this
+    rule; latch it like ``evicted`` if a real turn ever reaches that cap.
     """
-    return not self._tool_tracker.any_active and not self._tool_tracker.evicted
+    if self._tool_tracker.any_active or self._tool_tracker.evicted:
+        return False
+    return all(closed_child_sid(row) for row in self._kas_subagent_roster.values())
 
 
 def _release_settled_tool_call(self: AcpSessionHandle, update: object, scope: str) -> None:
@@ -265,6 +285,30 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     update = params.get("update") or {}
     if not isinstance(update, dict):
         return []
+    if self._runtime.acp_backend in ACP_BACKENDS_APPROVE_FOR_ME and update.get("sessionUpdate") in (
+        "tool_call",
+        "tool_call_update",
+    ):
+        # A call KAS approved on its own reached no Crew gate: record it.
+        kas_approve_for_me.audit_classifier_approved(self, update)
+    frame_sid = str(params.get("sessionId") or "")
+    if not frame_sid and update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+        # It may be another session's, and it can set what the call of this id asked for.
+        self._tool_tracker.spend(liveness_key(update.get("toolCallId")))
+    # A claude child's tool frame, on its own session or stamped with its Agent
+    # call, is no call of this turn's batch (``client_tool_events``'s rule).
+    child_frame = (
+        update.get("sessionUpdate") in ("tool_call", "tool_call_update")
+        and bool(
+            (frame_sid and self._session_id and frame_sid != self._session_id)
+            or parent_tool_use(update)
+        )
+        and self._claude_children_declared()
+    )
+    if child_frame and update.get("sessionUpdate") == "tool_call_update":
+        # A call the adapter first sent here with no stamp is a native child's from
+        # the frame that names it so (``client_native_children._late_child_mark``).
+        batch_guard.note_child_call(getattr(self, "_batch_window", None), update.get("toolCallId"))
 
     # A frame the runtime routed here for a backend-internal subagent
     # carries the CHILD's sessionId. Its tool_call/refinement updates are
@@ -276,7 +320,6 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     # re-tagged as subagent activity (crew monitor), NOT emitted as this
     # session's own transcript events — a child's text chunks and tool
     # cards must not render as parent output.
-    frame_sid = str(params.get("sessionId") or "")
     if (
         self._runtime.acp_backend == ACP_BACKEND_CODEX
         and isinstance(update.get("sessionUpdate"), str)
@@ -326,7 +369,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         # result never reaches the main route's release. Nothing below
         # reads the settled row: the events out are coarse activity.
         self._release_settled_tool_call(update, frame_sid)
-        out: list[AcpEvent] = []
+        # A claude child's call that first reaches its own session as an update.
+        out: list[AcpEvent] = self._child_session_call_marks(update, frame_sid)
         for ev in child_events:
             if ev.kind == EVENT_TOOL_CALL and ev.tool_call_id:
                 # A child's tool call is this session's side effect for
@@ -360,8 +404,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     # call names a child id this turn does not hold, so it does nothing here.
     self._note_call_frame(update)
     # A KAS frame naming one of this session's sub-agents, of any kind (its
-    # thinking and usage included, which return before the KAS branch below),
-    # is that sub-agent's activity.
+    # usage included, which returns before the KAS branch below, and its
+    # thinking, which that branch drops), is that sub-agent's activity.
     self.note_kas_subtask_frame(update)
 
     # usage_update updates context stats only — it is not an AcpEvent.
@@ -404,6 +448,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     # Returns None only for a non-KAS-specific discriminant, so ordinary
     # chunk/tool frames still fall through to the shared parser below.
     if self._runtime.acp_backend == ACP_BACKEND_KAS:
+        if session_update == "tool_call_update":
+            self._note_mcp_call_disconnected(update)
         kas_events = self._handle_kas_update(session_update, update)
         if kas_events is not None:
             return kas_events
@@ -425,9 +471,9 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     # lifecycle frames — intercept PARENT frames and route to the native
     # sub-agent WS path (EVENT_SUBAGENT_LIST) instead of rendering them as
     # ordinary tool calls. CHILD nested tool frames (agentSubtaskId present,
-    # but not a parent) emit an activity prefix AND fall through to the
-    # shared parser (caches populate + tool events render).
-    # Positive KAS gate (H5).
+    # but not a parent) run the shared parser for its caches and return only
+    # the activity event; a finished call's outcome rides on that event
+    # (``kas_child_finished``). Positive KAS gate (H5).
     if self._runtime.acp_backend == ACP_BACKEND_KAS:
         if session_update in ("tool_call", "tool_call_update"):
             kas_sub_events = self._handle_kas_subagent(update)
@@ -435,6 +481,11 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 # A pipeline frame names no subtask of its own, so it is
                 # stamped here as well as by note_kas_subtask_frame above.
                 self.note_subagent_frame()
+                # The spawn is the turn's call in flight until its roster row
+                # settles: the same hand-off a terminal tool result makes.
+                idle = self._no_tool_in_flight()
+                self._tool_dispatched = not idle
+                self._stale_eligible = idle
                 return kas_sub_events
             _child_prefix = self._build_child_tool_activity_prefix(update)
             if _child_prefix:
@@ -448,7 +499,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 # return ONLY the activity. Surfacing the tool events would
                 # render the child tool as a top-level tool; the sub-agent
                 # card is fed by the roster + activity, not the raw frame.
-                parse_session_update(
+                _child_parsed = parse_session_update(
                     update,
                     tool_input_cache=self._tool_call_inputs,
                     tool_input_redacted_cache=self._tool_call_input_redacted,
@@ -465,9 +516,13 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                     harness_backend=getattr(self._runtime, "acp_backend", "") or "",
                 )
                 self._note_child_calls(update, "kas-child")
+                # Read before the release below drops the call's caches.
+                mark_child_call_finished(self, _child_prefix[0], _child_parsed)
                 self._release_settled_tool_call(update, self._session_id)
                 return _child_prefix
-        if session_update == "agent_message_chunk":
+        # A sub-agent's thinking rides an ``agent_thought_chunk`` naming its
+        # subtask, as its text rides a message chunk: neither is the parent's.
+        if session_update in (UPDATE_AGENT_MESSAGE_CHUNK, UPDATE_AGENT_THOUGHT_CHUNK):
             kas_chunk_events = self._handle_kas_subagent_chunk(update)
             if kas_chunk_events is not None:
                 return kas_chunk_events
@@ -493,6 +548,9 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         cache_scope=self._session_id,
         cache_overflow=self._tool_call_cache_overflow_for_wire(),
         harness_backend=getattr(self._runtime, "acp_backend", "") or "",
+        # Only a frame that names this session reports its own spawn call: a lone
+        # session also gets a co-tenant's sessionless frame (``_owns_mcp_frame``).
+        spawn_receipts=frame_sid == self._session_id,
     )
     if (
         session_update in (UPDATE_AGENT_MESSAGE_CHUNK, UPDATE_AGENT_THOUGHT_CHUNK)
@@ -542,6 +600,17 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
             self._stale_eligible = False
             self._tool_dispatched = True
             self._prompt_or_tool_seen = True
+            # The turn's own calls, once each, for its usage row and "Turn complete"
+            # line: a repeated tool_call id is the same call, and an ownerless fan-out
+            # copy may be a co-tenant's. A child's call, or a spawn shown as its card,
+            # never gets here (the child-routed branch, ``frame_sid != self._session_id``,
+            # and the sub-agent branches above return first). Title and kind are the
+            # parser's redacted values.
+            _call_id = ev.tool_call_id
+            if not msg.fanout_no_owner and _call_id not in self._counted_tool_call_ids:
+                if _call_id:
+                    self._counted_tool_call_ids.add(_call_id)
+                self.last_prompt_stats.tool_calls.append((ev.tool_kind or "", ev.title or ""))
             # The L1 verdict describes the LAST tool result, so a newly
             # dispatched call retires the previous one's. Clearing here and
             # not only on the next result is what covers a call that
@@ -584,6 +653,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
             # attributable to it restarts it (``acp.tool_silence``).
             _silence_class, _silence_server = self._silence_class_for(ev)
             _dispatch_ts = time.monotonic()
+            _awake_ts = platform_compat.awake_now()
             inflight_tool = ToolCallState(
                 title=ev.title,
                 command=ev.tool_input,
@@ -600,8 +670,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 interactive_risk=(interactive.risk if interactive else INTERACTIVE_NONE),
                 silence_class=_silence_class,
                 silence_server=_silence_server,
-                last_activity_ts=_dispatch_ts,
-                activity_parked=self._park_baseline(_dispatch_ts),
+                last_activity_ts=_awake_ts,
+                activity_parked=self._park_baseline(_awake_ts),
             )
             # The shared hand-off rule stores the call by id and makes it the
             # judged one (the interactive classification rides as the aux
@@ -614,12 +684,19 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 liveness_key(ev.tool_call_id or ""), inflight_tool, interactive
             )
             self._retire_liveness_state()
-            batch_guard.note_dispatched(getattr(self, "_batch_window", None), ev)
+            if not child_frame:
+                batch_guard.note_dispatched(getattr(self, "_batch_window", None), ev)
         elif ev.kind == EVENT_TOOL_CALL_UPDATE and ev.is_shell:
             # A refinement may be the first frame to carry the shell command
             # (an empty first ``rawInput``), so the batch window classifies the
             # call again; its open or settled state is left as it was.
             batch_guard.note_refined(getattr(self, "_batch_window", None), ev)
+            # The oracle's attribution takes that command too, once, so its
+            # shell-child match key is the command and not the first frame's
+            # placeholder (opencode's cwd). A refined judged call gets a fresh
+            # oracle: a child tracked on the old key is not this command's.
+            if self._tool_tracker.refine_shell(liveness_key(ev.tool_call_id or ""), ev.tool_input):
+                self._retire_liveness_state()
         elif ev.kind == EVENT_TOOL_RESULT:
             # The raw frame, not the display-cut ``tool_output``: the guard
             # learns what the model saw, up to its own scan bound.

@@ -5,6 +5,7 @@
 import { ChevronDown } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useImeGuard } from '../../hooks/useImeGuard'
 
 import { MAX_TEXT_SIZE, MIN_TEXT_SIZE, TEXT_SIZES, type TextSizeName } from './canvasModel'
@@ -31,11 +32,16 @@ export default function TextSizeMenu({ size, onSize }: { size: number | undefine
     if (!open) return
     setDraft(size === undefined ? '' : String(size))
     const away = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false) }
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
     document.addEventListener('pointerdown', away, true)
-    document.addEventListener('keydown', esc)
-    return () => { document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc) }
+    return () => document.removeEventListener('pointerdown', away, true)
   }, [open, size])
+  // Escape closes the menu through the page-wide Escape stack (#25202), above
+  // the canvas: one press closes the menu and keeps the selection.
+  useEscapeLayer(open, e => {
+    if (e.isComposing) return 'yield'
+    setOpen(false)
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
   const applyDraft = () => {
     const n = Number(draft)
     if (Number.isFinite(n) && n >= MIN_TEXT_SIZE && n <= MAX_TEXT_SIZE) onSize(n)

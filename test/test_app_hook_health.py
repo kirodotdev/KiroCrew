@@ -62,14 +62,79 @@ def _arm_startup(
     monkeypatch.setattr("kiro_crew.apps.execution.third_party_execution_allowed", lambda: True)
 
 
+class TestStartupAsksTheHostsPolicy:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("excluded_by", ["apps scope", "admission", "", "broken evaluator"])
+    async def test_an_excluded_app_is_not_loaded_and_keeps_its_jobs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, excluded_by: str
+    ) -> None:
+        """A broken evaluator loads nothing either: the reconciler asks again."""
+        from kiro_crew.apps.backend_runtime import restart
+        from kiro_crew.platform import governance_profiles
+
+        app_dir = tmp_path / "apps" / "some-app"
+        _write_app(app_dir, "backend.routes", "def register(ctx):\n    return []\n")
+        info = _app_info("some-app", "backend.routes:register")
+        _arm_startup(monkeypatch, tmp_path, app_dir, info)
+        monkeypatch.setattr(restart, "_read_installed", lambda _name: None)
+        monkeypatch.setattr(restart, "get_app_manifest", lambda _name: None)
+        monkeypatch.setattr(
+            restart,
+            "app_admission_denied",
+            lambda *_a, **_k: "app is banned" if excluded_by == "admission" else None,
+        )
+
+        def permits(*_args, **_kwargs):
+            if excluded_by == "broken evaluator":
+                raise RuntimeError("evaluator")
+            return SimpleNamespace(permitted=excluded_by != "apps scope", reason="not listed")
+
+        monkeypatch.setattr(governance_profiles, "governance_permits", permits)
+        rows: list[dict] = []
+        audit = SimpleNamespace(
+            log_api_access=lambda **row: rows.append(row),
+            log_governance_decision=lambda **_row: None,
+        )
+        monkeypatch.setattr(hooks_mod, "sel", lambda: audit)
+        registered: list[str] = []
+
+        async def crons(name, _service, *_args):
+            registered.append(name)
+            return []
+
+        async def disarm(*_args):
+            raise AssertionError("an excluded app keeps its jobs")
+
+        monkeypatch.setattr(hooks_mod, "register_app_crons_with_service", crons)
+        monkeypatch.setattr(hooks_mod, "disarm_app_crons_for_execution", disarm)
+        try:
+            await hooks_mod.on_gateway_startup(cron_service=object())
+            loaded = [] if excluded_by else ["some-app"]
+            assert registered == loaded
+            audited = [row for row in rows if row["operation"] == "app_hooks_boot"]
+            assert [row["outcome"] for row in audited] == ([] if loaded else ["denied"])
+            assert loaded or (audited[0]["resources"] == "app=some-app" and audited[0]["error"])
+            assert (hooks_mod.loaded_hook_signature("some-app") is not None) is bool(loaded)
+        finally:
+            hooks_mod._loaded_hook_signatures.clear()
+            hooks_mod._loaded_hook_manifests.clear()
+
+
 class TestStartupPublishesHookHealth:
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param("raise RuntimeError('kaboom')\n", id="raises"),
+            pytest.param("import sys\nsys.exit('kaboom')\n", id="exits"),
+        ],
+    )
     async def test_failed_route_hook_reason_survives_startup(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
     ) -> None:
-        """A route hook that cannot be imported leaves a readable reason behind."""
+        """A route hook that cannot be imported, or exits, leaves a readable reason behind."""
         app_dir = tmp_path / "apps" / "broken-app"
-        _write_app(app_dir, "backend.routes", "raise RuntimeError('kaboom')\n")
+        _write_app(app_dir, "backend.routes", body)
         _arm_startup(
             monkeypatch,
             tmp_path,
@@ -77,7 +142,10 @@ class TestStartupPublishesHookHealth:
             _app_info("broken-app", "backend.routes:register"),
         )
 
-        await hooks_mod.on_gateway_startup()
+        try:
+            await hooks_mod.on_gateway_startup()
+        except SystemExit as exc:
+            pytest.fail(f"one app's route module ended gateway startup: {exc!r}")
 
         health = hooks_mod.get_all_hook_health().get("broken-app")
         assert health is not None, (

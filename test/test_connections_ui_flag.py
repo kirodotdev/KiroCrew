@@ -18,11 +18,15 @@ genuinely unknown key must still never reach the browser.
 
 from __future__ import annotations
 
+import argparse
 import json
+from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew import cli_config
 from kiro_crew.config import loader as L
+from kiro_crew.config import migration as M
 from kiro_crew.config.loader import KiroCrewConfig
 
 # The one spelling the frontend, the docs and existing user configs all use.
@@ -77,10 +81,10 @@ def test_flag_absent_defaults_the_gallery_on(tmp_path, monkeypatch):
 
 
 def test_flag_set_false_leaves_the_gallery_off(tmp_path, monkeypatch):
-    """The deliberate opt-out. Post-launch, a bare stored ``false`` is
-    indistinguishable from pre-launch materialized noise, so the honoured
-    opt-out is ``false`` WITH the migration marker present — the state every
-    install reaches after its first post-launch boot."""
+    """The deliberate opt-out: ``false`` with the migration marker present, the
+    state every install reaches after its first post-launch boot. Before the
+    marker exists a ``false`` is honoured too unless a pre-launch build wrote it
+    (pinned with the launch migration below)."""
     _point_loader_at(tmp_path, monkeypatch, {FLAG: False})
     (tmp_path / L.CONNECTIONS_UI_MIGRATION_MARKER).write_text("{}", encoding="utf-8")
     masked = _masked(KiroCrewConfig.load())
@@ -214,25 +218,38 @@ async def test_the_wire_response_carries_the_flag(tmp_path, monkeypatch):
         assert _frontend_says_enabled(await resp.json())
 
 
-# ---------------------------------------------------------------------------
-# The launch migration: pre-launch builds materialized ``connections_ui: false``
-# into every config they saved (the key was the opt-in gate then, so a stored
-# false was the default's noise, never a choice). Post-launch that same byte
-# pattern is the deliberate opt-out. The migration strips exactly the noise,
-# once: on the first load that finds no marker file, a stored ``false`` is
-# removed (the launch default then applies) and the marker is recorded; every
-# later load honours ``false`` as the opt-out it now is. ``true`` — the only
-# deliberate pre-launch act — is never touched.
-# ---------------------------------------------------------------------------
+# The launch migration: pre-launch builds (0.6.x) materialized ``connections_ui:
+# false`` into every config they saved (the key was the opt-in gate then, so a
+# stored false was the default's noise, never a choice). Post-launch that same
+# byte pattern is the deliberate opt-out. The migration strips exactly the noise,
+# once: on the first load that finds no marker file, a stored ``false`` whose
+# writer stamp (``meta.lastTouchedVersion``) names 0.6.x or older is removed (the
+# launch default then applies) and the marker is recorded; every later load
+# honours ``false`` as the opt-out it now is. ``true`` — the only deliberate
+# pre-launch act — is never touched, and neither is a ``false`` that a later
+# build or a person wrote before the first load (a fresh home).
+
+#: The writer stamp of a config.json a pre-launch build saved.
+_PRE_LAUNCH_META = {
+    "meta": {"lastTouchedVersion": "0.6.0", "lastTouchedAt": "2026-09-01T00:00:00+00:00"}
+}
 
 
 def _marker_path(tmp_path):
     return tmp_path / L.CONNECTIONS_UI_MIGRATION_MARKER
 
 
+def _on_disk(tmp_path) -> dict:
+    return json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+
+
+def _stripped_stale_false(tmp_path) -> bool:
+    return json.loads(_marker_path(tmp_path).read_text(encoding="utf-8"))["stripped_stale_false"]
+
+
 def test_materialized_false_is_stripped_once_and_the_gallery_turns_on(tmp_path, monkeypatch):
     """The upgrade trap: pre-launch noise must not read as an opt-out."""
-    _point_loader_at(tmp_path, monkeypatch, {FLAG: False, "auto_update": True})
+    _point_loader_at(tmp_path, monkeypatch, {**_PRE_LAUNCH_META, FLAG: False, "auto_update": True})
     cfg = KiroCrewConfig.load()
 
     assert cfg.connections_ui is True, "stale materialized false still wins the load"
@@ -279,7 +296,7 @@ def test_absent_key_records_the_marker_without_touching_the_flag(tmp_path, monke
 
 def test_second_load_after_migration_is_a_no_op(tmp_path, monkeypatch):
     """Idempotency: the marker makes the migration one-shot."""
-    _point_loader_at(tmp_path, monkeypatch, {FLAG: False})
+    _point_loader_at(tmp_path, monkeypatch, {**_PRE_LAUNCH_META, FLAG: False})
     KiroCrewConfig.load()
     migrated = (tmp_path / "config.json").read_text(encoding="utf-8")
     marker_stat = _marker_path(tmp_path).stat().st_mtime_ns
@@ -296,7 +313,7 @@ def test_a_deferred_strip_defers_the_marker_too(tmp_path, monkeypatch):
     defer with it: marker-without-strip freezes the stale ``false`` as a
     deliberate opt-out forever (the next load sees marker present and honours
     it). Pins that the marker write is gated on the persist outcome."""
-    _point_loader_at(tmp_path, monkeypatch, {FLAG: False})
+    _point_loader_at(tmp_path, monkeypatch, {**_PRE_LAUNCH_META, FLAG: False})
     calls: list[frozenset] = []
 
     def contended(path, pending, **kwargs):
@@ -314,3 +331,271 @@ def test_a_deferred_strip_defers_the_marker_too(tmp_path, monkeypatch):
     assert on_disk.get(FLAG) is False
     assert not _marker_path(tmp_path).exists()
     assert any(L.MIGRATE_CONNECTIONS_UI in p for p in calls)
+
+
+# ``config.local.json`` is user-owned and never migrated: the noise only ever
+# landed in ``config.json``, so the strip is owed only for a ``false`` the base
+# file itself stores, and a ``false`` the overlay pins is the operator's choice,
+# served on every load, before the marker exists as after it.
+
+#: A current base (a crew and a template pin), so no other migration is due.
+_CURRENT_BASE = {
+    "agents": {"a": {"kiro_agent": "kirocrew", "workspace": "default"}},
+    "default_agent": "a",
+    "agent": {"default_agent": "kirocrew"},
+}
+
+
+def _with_overlay(tmp_path, monkeypatch, base: dict, overlay: dict, persist=None) -> list:
+    """Write both files, aim the loader at them, and record each write-back's pending set.
+
+    *persist* stands in for the write-back; the real one runs when it is ``None``.
+    """
+    _point_loader_at(tmp_path, monkeypatch, base)
+    (tmp_path / "config.local.json").write_text(json.dumps(overlay), encoding="utf-8")
+    write = persist or L._persist_config_migration
+    attempts: list[frozenset] = []
+
+    def recording(path, pending, **kwargs):
+        attempts.append(frozenset(pending))
+        return write(path, pending, **kwargs)
+
+    monkeypatch.setattr(L, "_persist_config_migration", recording)
+    return attempts
+
+
+def test_a_false_pinned_in_the_overlay_hides_the_gallery_and_settles(tmp_path, monkeypatch):
+    attempts = _with_overlay(tmp_path, monkeypatch, _CURRENT_BASE, {FLAG: False})
+
+    served = [KiroCrewConfig.load().connections_ui for _ in range(3)]
+
+    assert served == [False, False, False], "the overlay's false must hide the gallery"
+    assert attempts == [], "config.json stores no connections_ui, so no strip is owed"
+    on_disk = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert on_disk == _CURRENT_BASE
+    assert _marker_path(tmp_path).exists(), "the one-shot boundary must be recorded"
+
+
+def test_an_overlay_false_wins_while_the_base_noise_is_stripped(tmp_path, monkeypatch):
+    base = {**_CURRENT_BASE, **_PRE_LAUNCH_META, FLAG: False}
+    attempts = _with_overlay(tmp_path, monkeypatch, base, {FLAG: False})
+
+    served = [KiroCrewConfig.load().connections_ui for _ in range(3)]
+
+    assert served == [False, False, False], "the overlay's false wins on every load"
+    assert [L.MIGRATE_CONNECTIONS_UI in p for p in attempts] == [True]
+    on_disk = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert FLAG not in on_disk, "the base's materialized false is still stripped once"
+    assert _marker_path(tmp_path).exists()
+
+
+def test_a_cached_load_before_the_marker_still_serves_the_overlay_false(tmp_path, monkeypatch):
+    """A deferred write-back records no marker, so the next loads are cache hits before
+    the marker, and they decide from the overlay keys the first load's read recorded."""
+    attempts = _with_overlay(
+        tmp_path,
+        monkeypatch,
+        {"auto_update": True},  # no crew yet, so a write-back is due on every load
+        {FLAG: False},
+        persist=lambda path, pending, **kwargs: False,  # a contended lock
+    )
+    real_read = L.read_config_document
+    disk_reads: list[bool] = []
+
+    def recording_read():
+        doc = real_read()
+        disk_reads.append(doc.disk_read)
+        return doc
+
+    monkeypatch.setattr(L, "read_config_document", recording_read)
+
+    served = [KiroCrewConfig.load().connections_ui for _ in range(3)]
+
+    assert disk_reads == [True, False, False], "loads 2 and 3 must be cache hits"
+    assert served == [False, False, False]
+    assert len(attempts) == 3
+    assert not any(L.MIGRATE_CONNECTIONS_UI in p for p in attempts)
+    assert not _marker_path(tmp_path).exists()
+
+
+def test_an_overlay_written_after_the_read_leaves_the_base_noise_to_strip(tmp_path, monkeypatch):
+    """The overlay's keys and the base copy come from the same read, so an overlay that
+    appears after it does not stop this load from stripping config.json's pre-launch
+    false before the marker lands."""
+    _point_loader_at(tmp_path, monkeypatch, {**_CURRENT_BASE, **_PRE_LAUNCH_META, FLAG: False})
+    real_read = L.read_config_document
+
+    def read_then_pin():
+        doc = real_read()
+        overlay = tmp_path / "config.local.json"
+        overlay.write_text(json.dumps({FLAG: False}), encoding="utf-8")
+        return doc
+
+    monkeypatch.setattr(L, "read_config_document", read_then_pin)
+
+    KiroCrewConfig.load()
+
+    on_disk = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert FLAG not in on_disk, "the pre-launch false must not outlive the marker"
+    assert _marker_path(tmp_path).exists()
+    assert KiroCrewConfig.load().connections_ui is False, "then the overlay's pin is served"
+
+
+# The boundary is the writer stamp, not the marker alone: before the marker exists, a
+# ``false`` is stripped only where a pre-launch build wrote it.
+
+
+def _config_set(tmp_path, monkeypatch, key: str, value: str) -> None:
+    """``kirocrew config set KEY VALUE`` on the data home *tmp_path* (and nothing else)."""
+    monkeypatch.setattr(L, "config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(L, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(L, "config_local_path", lambda: tmp_path / "config.local.json")
+    monkeypatch.setattr(cli_config, "config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(cli_config, "config_local_path", lambda: tmp_path / "config.local.json")
+    monkeypatch.setattr(cli_config, "sel", MagicMock())
+    args = argparse.Namespace(config_action="set", key=key, value=value, file=None, local=False)
+    cli_config._config_cmd(args)
+
+
+def test_a_false_set_on_a_fresh_home_survives_every_load(tmp_path, monkeypatch):
+    """The documented opt-out, run before the first load: the person's ``false`` stays."""
+    _config_set(tmp_path, monkeypatch, FLAG, "false")
+    assert _on_disk(tmp_path)[FLAG] is False
+
+    served = []
+    for _ in range(2):
+        L._invalidate_config_cache()
+        served.append(KiroCrewConfig.load().connections_ui)
+
+    assert served == [False, False]
+    assert _on_disk(tmp_path)[FLAG] is False, "config.json must keep the person's false"
+    assert _stripped_stale_false(tmp_path) is False
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {},
+        {"meta": {"lastTouchedVersion": "0.7.0-insider.1"}},
+        {"meta": {"lastTouchedVersion": "0.17.0"}},
+        {"meta": {"lastTouchedVersion": "banana"}},
+        {"meta": {"lastTouchedVersion": 6}},
+        {"meta": "0.6.0"},
+    ],
+    ids=["unstamped", "0.7.0-insider.1", "0.17.0", "unparsable", "not-a-string", "not-an-object"],
+)
+def test_a_false_no_pre_launch_build_wrote_is_kept(tmp_path, monkeypatch, meta):
+    """A hand-written file, and one a launch build wrote, were never pre-launch noise."""
+    _point_loader_at(tmp_path, monkeypatch, {**_CURRENT_BASE, **meta, FLAG: False})
+
+    assert KiroCrewConfig.load().connections_ui is False
+    assert _on_disk(tmp_path)[FLAG] is False
+    assert _stripped_stale_false(tmp_path) is False
+    L._invalidate_config_cache()
+    assert KiroCrewConfig.load().connections_ui is False
+
+
+@pytest.mark.parametrize("stamp", ["0.5.0", "0.6.0", "0.6.0-insider.3", "0.6.0rc1"])
+def test_every_pre_launch_stamp_still_strips_its_false(tmp_path, monkeypatch, stamp):
+    _point_loader_at(
+        tmp_path, monkeypatch, {**_CURRENT_BASE, "meta": {"lastTouchedVersion": stamp}, FLAG: False}
+    )
+
+    assert KiroCrewConfig.load().connections_ui is True
+    assert FLAG not in _on_disk(tmp_path)
+    assert _stripped_stale_false(tmp_path) is True
+
+
+def test_a_false_written_between_the_read_and_the_write_back_is_kept(tmp_path, monkeypatch):
+    """The strip a load decided is re-checked inside the write lock, where the fresh
+    stamp of a write since the read (``config set``) shows the false is a choice."""
+    _point_loader_at(tmp_path, monkeypatch, {**_CURRENT_BASE, **_PRE_LAUNCH_META, FLAG: False})
+    real_read = L.read_config_document
+    written = {**_CURRENT_BASE, "meta": {"lastTouchedVersion": L.__version__}, FLAG: False}
+
+    def read_then_write():
+        doc = real_read()
+        (tmp_path / "config.json").write_text(json.dumps(written), encoding="utf-8")
+        return doc
+
+    monkeypatch.setattr(L, "read_config_document", read_then_write)
+    KiroCrewConfig.load()
+    monkeypatch.setattr(L, "read_config_document", real_read)
+
+    assert _on_disk(tmp_path) == written
+    assert KiroCrewConfig.load().connections_ui is False
+
+
+@pytest.mark.parametrize("first_load", ["degraded", "contended"])
+def test_the_gateway_restamp_keeps_the_proof_until_a_clean_load(tmp_path, monkeypatch, first_load):
+    """A first load that wrote nothing leaves the strip due, and its proof is the stamp:
+    ``refresh_config_meta_stamp`` (once per gateway start) must not replace it."""
+    _point_loader_at(tmp_path, monkeypatch, {**_CURRENT_BASE, **_PRE_LAUNCH_META, FLAG: False})
+    real_persist = L._persist_config_migration
+    contended = [first_load == "contended"]
+
+    def persist(path, pending, **kwargs):
+        return False if contended[0] else real_persist(path, pending, **kwargs)
+
+    monkeypatch.setattr(L, "_persist_config_migration", persist)
+    if first_load == "degraded":
+        (tmp_path / "config.local.json").write_text("{not json", encoding="utf-8")
+    L._invalidate_config_cache()
+
+    assert KiroCrewConfig.load().connections_ui is True
+    assert not _marker_path(tmp_path).exists()
+    assert L.refresh_config_meta_stamp() is False, "the old stamp is the pending strip's proof"
+    assert _on_disk(tmp_path)["meta"]["lastTouchedVersion"] == "0.6.0"
+    assert _on_disk(tmp_path)[FLAG] is False
+
+    (tmp_path / "config.local.json").unlink(missing_ok=True)
+    contended[0] = False
+    L.reset_degraded_observations()  # what the restart does
+    L._invalidate_config_cache()
+    assert KiroCrewConfig.load().connections_ui is True
+    assert FLAG not in _on_disk(tmp_path)
+    assert _stripped_stale_false(tmp_path) is True
+
+
+@pytest.mark.parametrize(
+    ("document", "marked"),
+    [
+        ({**_PRE_LAUNCH_META, FLAG: False}, True),
+        ({**_PRE_LAUNCH_META, FLAG: True}, False),
+        ({**_PRE_LAUNCH_META}, False),
+        ({"meta": {"lastTouchedVersion": "0.7.0-insider.1"}, FLAG: False}, False),
+        ({FLAG: False}, False),
+    ],
+    ids=["marked", "true", "absent", "launch-stamp", "unstamped"],
+)
+def test_the_gateway_restamp_runs_outside_the_pre_launch_cohort(
+    tmp_path, monkeypatch, document, marked
+):
+    _point_loader_at(tmp_path, monkeypatch, {**_CURRENT_BASE, **document})
+    if marked:
+        _marker_path(tmp_path).write_text("{}", encoding="utf-8")
+
+    assert L.refresh_config_meta_stamp() is True
+    assert _on_disk(tmp_path)["meta"]["lastTouchedVersion"] == L.__version__
+
+
+@pytest.mark.parametrize(
+    ("meta", "stripped"),
+    [({"lastTouchedVersion": "0.6.0"}, True), ({"lastTouchedVersion": L.__version__}, False)],
+    ids=["pre-launch-stamp", "this-build"],
+)
+def test_the_strip_re_checks_the_stamp_inside_the_lock(meta, stripped):
+    """``config set`` and a settings save since the load's read re-stamp the file, so a
+    ``false`` they wrote is the person's and the pending strip leaves it."""
+    doc = {"meta": meta, FLAG: False}
+
+    changed = M.apply_document_migrations(
+        doc,
+        frozenset({M.MIGRATE_CONNECTIONS_UI}),
+        overlay_kiro_agent=None,
+        default_kiro_agent="kirocrew",
+        record_adoptions=lambda record: None,
+    )
+
+    assert changed is stripped
+    assert (FLAG in doc) is not stripped

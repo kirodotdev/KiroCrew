@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
+from kiro_crew.atomic_write import _write_all, text_bytes
 from kiro_crew.sel_chain_lock import _on_event_loop
 
 if TYPE_CHECKING:
@@ -113,6 +114,22 @@ def _live_log_moved_on(previous: tuple[int, int, int], current: tuple[int, int, 
     return prev_size != cur_size
 
 
+def _live_log_replaced(previous: tuple[int, int, int], current: tuple[int, int, int]) -> bool:
+    """Whether a move :func:`_live_log_moved_on` reports was a replacement, not an append.
+
+    It only picks a log line. Every process sharing the data home appends to this
+    log, so a foreign append is the routine case and is not logged. A replaced file
+    (a new inode, or a smaller size: the log is append-only) is what a rotation
+    leaves, and is logged. shortcut: where the filesystem reports inode 0, a
+    replacement that already grew past ``previous`` reads as an append.
+    """
+    prev_dev, prev_ino, prev_size = previous
+    cur_dev, cur_ino, cur_size = current
+    if prev_ino and cur_ino and (prev_ino, prev_dev) != (cur_ino, cur_dev):
+        return True
+    return cur_size < prev_size
+
+
 def _identity_changed(expect: tuple[int, int, int], actual: os.stat_result) -> bool:
     """Whether an opened fd has diverged from the file+position *expect* describes.
 
@@ -172,12 +189,17 @@ def _append_chained_locked(self: SecurityEventLog, events: list[SecurityEvent]) 
             # re-anchor UNCONDITIONALLY -- the question the predicate would ask
             # has already been answered by the collision itself.
             self._last_hash = prev_last_hash
-            logger.info(
-                "SEL live log moved on mid-append; re-chaining this batch (attempt %d of %d)",
-                attempt + 1,
-                _APPEND_RETRIES + 1,
-            )
+            seen = self._live_seen
             self._reanchor_now()
+            current = self._live_seen
+            # A sibling's append between our chaining and our open is routine;
+            # only a replaced file earns the line (see _live_log_replaced).
+            if seen is None or current is None or _live_log_replaced(seen, current):
+                logger.info(
+                    "SEL live log moved on mid-append; re-chaining this batch (attempt %d of %d)",
+                    attempt + 1,
+                    _APPEND_RETRIES + 1,
+                )
         except OSError:
             self._last_hash = prev_last_hash  # nothing persisted — roll back
             raise
@@ -231,7 +253,8 @@ def _append_lines_locked(
     # from reading the security audit log.
     fd = os.open(
         self._path,
-        os.O_CREAT | os.O_APPEND | os.O_WRONLY,
+        # O_BINARY: the bytes below already carry os.linesep (text_bytes).
+        os.O_CREAT | os.O_APPEND | os.O_WRONLY | getattr(os, "O_BINARY", 0),
         0o600,
     )
     # Owner-only before any byte is written, re-asserted on every append so a log
@@ -257,8 +280,8 @@ def _append_lines_locked(
             logger.warning(
                 "SECURITY: Failed to make SEL audit log %s owner-only", self._path, exc_info=True
             )
-    with os.fdopen(fd, "a", encoding="utf-8") as f:
-        actual = os.fstat(f.fileno())
+    try:
+        actual = os.fstat(fd)
         if expect is not None and _identity_changed(expect, actual):
             raise _LiveLogReplaced("live log was replaced between chaining and appending")
         # If a crash mid-append left a truncated tail line WITHOUT a
@@ -273,15 +296,38 @@ def _append_lines_locked(
         # truncate the corrupt fragment: the SEL log is append-only
         # forensic evidence, and the fragment is preserved as its
         # own (skipped) line.
+        text = "".join(lines)
         if self._ends_without_newline():
-            f.write("\n")
-        f.write("".join(lines))
-        f.flush()
+            text = "\n" + text
+        # A full disk keeps the bytes a failed write already accepted, and the
+        # caller reports the batch as failed (critical deny / best-effort drop).
+        # Left in place, that fragment is an unparseable line that makes every
+        # later ``security verify`` answer COMPROMISED for a cause that is not
+        # tampering. So take back exactly the bytes THIS call wrote: ``size`` is
+        # read after the fd is open, so a fragment a crash left before this
+        # append is kept. The truncate is safe because the caller holds the
+        # cross-process chain lock, so no sibling appended after ``size``. The
+        # bytes are the ones the text-mode open this replaced wrote (UTF-8,
+        # ``\n`` as ``os.linesep``); raw ``os.write`` avoids a buffered wrapper
+        # whose close retries a failed flush after we would have truncated.
+        size = actual.st_size
+        try:
+            _write_all(fd, text_bytes(text), self._path)
+        except BaseException:
+            try:
+                os.ftruncate(fd, size)
+            except OSError:
+                logger.warning(
+                    "SEL could not take back a failed append to %s", self._path, exc_info=True
+                )
+            raise
         # Record what we wrote to from the FD, not the path: if a rotation
         # renames the path immediately after this write, the file we actually
         # appended to is the one we must remember, so the NEXT append's guard
         # can see that it has moved on.
-        written = os.fstat(f.fileno())
+        written = os.fstat(fd)
+    finally:
+        os.close(fd)
     self._live_seen = (written.st_dev, written.st_ino, written.st_size)
 
 
@@ -341,10 +387,11 @@ def _reanchor_if_replaced(self: SecurityEventLog) -> int:
     identity = self._live_identity()
     previous = self._live_seen
     if previous is not None and _live_log_moved_on(previous, identity):
-        logger.info(
-            "SEL live log moved on since our last write (another process "
-            "rotated or appended); re-reading the chain tip before appending"
-        )
+        if _live_log_replaced(previous, identity):
+            logger.info(
+                "SEL live log moved on since our last write (the file was "
+                "replaced, as a rotation does); re-reading the chain tip before appending"
+            )
         # Bounded on the event-loop thread for the same reason as
         # _reanchor_now: only an already-corrupt multi-kilobyte tail needs
         # more than one tail chunk, and scanning it under a loop-side

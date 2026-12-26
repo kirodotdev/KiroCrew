@@ -1,0 +1,11 @@
+#incident-checkout, Tuesday 2026-02-17 (times are UTC)
+
+14:16 Mia: checkout is throwing errors, started around 14:15 I think
+14:18 Raj: api v3.18.1 went out at 14:05, smells like that
+14:22 Mia: worker queue looks big too but that is probably a symptom
+14:31 Raj: shipping v3.18.2 with a revert of the cart change
+14:38 Mia: still failing after v3.18.2
+14:44 Raj: worker deploy this afternoon? checking
+14:49 Mia: rolling worker back to v2.8.4
+14:58 Raj: errors gone since about 14:40
+15:10 Mia: queue drained, closing the incident, postmortem to follow

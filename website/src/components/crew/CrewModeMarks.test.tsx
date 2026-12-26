@@ -4,6 +4,7 @@ import type { ReactElement } from 'react'
 import { ConductorModeTitleMark, CrewGhostBadge, CrewModeComposerChip, CrewStatusDot, CrewWorkerStack } from './CrewModeMarks'
 import { OPEN_DELAY_MS } from '../InstantTip'
 import { ContextMenuContent, ContextMenuItem, ContextMenuStableTrigger } from '../ui/context-menu'
+import { pressMouse } from '../../test/mousePress'
 
 const reducedMotion = vi.hoisted(() => ({ value: false }))
 vi.mock('../../hooks/useReducedMotion', () => ({ useReducedMotion: () => reducedMotion.value }))
@@ -106,13 +107,13 @@ describe('CrewModeMarks', () => {
     expect(label).not.toMatch(/\b(turn|click|tap|press|switch|is on|off)\b/i)
   })
 
-  it('the session title bolt sits out of the title line box, with a real 24px box', () => {
+  it('the session row bolt fits the 12px first line, in flow (#38200)', () => {
     render(<ConductorModeTitleMark />)
     const mark = screen.getByTestId('conductor-mode-title-mark')
-    // Out of flow, at its static position: the row's title reserves `indent-6`
-    // (24px) for it, so the 20px title line never grows to hold the box.
-    expect(mark).toHaveClass('absolute', 'h-6', 'w-6', '-mt-0.5')
-    expect(mark.className).not.toMatch(/\binline-(grid|flex|block)\b|\b-ml-/)
+    // It takes the agent-name slot, so its box is the first line's 12px and in flow.
+    expect(mark).toHaveClass('inline-grid', 'h-3', 'w-3')
+    expect(mark.className).not.toMatch(/\babsolute\b/)
+    expect(mark.querySelector('.lucide-zap')).toHaveAttribute('width', '12')
     expect(mark).toHaveAttribute('data-read-only-bolt')
   })
 
@@ -132,7 +133,7 @@ describe('CrewModeMarks', () => {
     // Empty, so the title's own native tooltip cannot stack on the bubble.
     expect(mark).toHaveAttribute('title', '')
     expect(mark.className).toContain('cursor-default')
-    expect(mark).toHaveClass('h-6', 'w-6')
+    expect(mark).toHaveClass('h-3', 'w-3')
     expect(mark).not.toHaveClass('mc-touch-hit')
     expect(mark.textContent).toBe('')
     expect(mark.querySelectorAll('.lucide-zap')).toHaveLength(1)
@@ -225,7 +226,7 @@ describe('CrewModeMarks', () => {
       fireEvent.pointerDown(mark, { pointerType: 'touch' })
       fireEvent.pointerUp(mark, { pointerType: 'touch' })
       expect(screen.getByRole('tooltip')).toHaveTextContent('This chat runs in conductor mode')
-      fireEvent.mouseDown(mark)
+      pressMouse(mark)
       fireEvent.click(mark)
       expect(heard).toEqual(['pointerdown', 'mousedown', 'click'])
       // The press is inside the anchor, so it does not close its own tip.
@@ -253,7 +254,7 @@ describe('CrewModeMarks', () => {
       const heard = documentHears('pointerdown')
       const mark = renderInParent(<ConductorModeTitleMark />, 'conductor-mode-title-mark')
       pressEverything(mark)
-      fireEvent.mouseDown(mark, { button: 1 })
+      pressMouse(mark, { button: 1 })
       fireEvent.click(mark, { detail: 2 })
       expect(parent.onMouseDown).not.toHaveBeenCalled()
       expect(parent.onTouchStart).not.toHaveBeenCalled()
@@ -261,7 +262,7 @@ describe('CrewModeMarks', () => {
       expect(parent.onAuxClick).not.toHaveBeenCalled()
       expect(parent.onPointerDown).toHaveBeenCalledTimes(1)
       expect(parent.onPointerUp).toHaveBeenCalledTimes(1)
-      expect(parent.onMouseUp).toHaveBeenCalledTimes(1)
+      expect(parent.onMouseUp).toHaveBeenCalledTimes(2)
       expect(parent.onDoubleClick).toHaveBeenCalledTimes(1)
       expect(heard).toEqual(['pointerdown'])
       // The row itself still hears a press on its own area.

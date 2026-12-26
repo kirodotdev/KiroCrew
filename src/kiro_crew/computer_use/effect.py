@@ -1,0 +1,198 @@
+"""The Effect line: what one mutating computer-use action did, said from evidence.
+
+Every ok mutating result carries exactly one line, after the driver's detail and its
+pointer, focus and came-to-the-front notes, right before ``Refreshed state:``
+(``service._act`` puts it there). It says one of three things:
+
+* ``confirmed``: a readback through the element the driver wrote, on a surface whose
+  readback is the control's own state, shows the state the action wrote;
+* ``no change seen``: the same kind of readback shows the state from before the
+  action. Advisory, never ``Error:``;
+* ``could not confirm (<reason>)``: everything else, with one reason from a closed set.
+
+This module is the one owner of those words and of the rule that picks them. A driver
+never writes an Effect word: it reports an :class:`~kiro_crew.computer_use.types.EffectFact`
+(what it read back, through which handle, on which surface), or ``None`` when it read
+nothing back, and a source scan pins that no driver module phrases the line.
+
+**A producer may only lower certainty, never raise it.** ``confirmed`` needs a readback
+bound to the written handle on a native surface, and anything less resolves lower:
+:func:`resolve` reads the weakest part of a fact first, so no field can lift what
+another field took away. A web area echoes a write whether or not the page took it, and
+an accessibility write into a document window leaves the edit unregistered, so neither
+ever confirms.
+
+An action that got no answer before its timeout carries the ``timed_out`` reason: the
+app may have done it, so the line says so and asks for the refreshed state before a
+repeat, which would do it twice. It outranks every other field, since nothing at all
+was read back.
+
+A write that a trusted readback proves did not apply is not an Effect: it is the refusal
+:data:`ERR_WRITE_NOT_APPLIED`, which names the next route and, like every refusal,
+carries no Effect line. The line never quotes a value.
+
+Platform-free and stdlib-only. :func:`reread` sleeps on this module's own ``time``
+binding, so a test drives it with a manual clock.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Callable, TypeVar
+
+from kiro_crew.computer_use.types import (
+    READBACK_MATCHED,
+    READBACK_TIMED_OUT,
+    READBACK_UNCHANGED,
+    SURFACE_DOCUMENT,
+    SURFACE_NATIVE,
+    SURFACE_WEB,
+    EffectFact,
+)
+
+_T = TypeVar("_T")
+
+# ── The closed vocabulary, most certain first ──
+CONFIRMED = "confirmed"
+NO_CHANGE_SEEN = "no change seen"
+COULD_NOT_CONFIRM = "could not confirm"
+VALUES: tuple[str, ...] = (CONFIRMED, NO_CHANGE_SEEN, COULD_NOT_CONFIRM)
+
+# ── The closed reasons a "could not confirm" carries ──
+REASON_NO_READBACK = "no readback for this action"
+REASON_WEB_ECHO = "web content echoes writes"
+REASON_DOCUMENT_EDIT = "the document edit is not registered"
+REASON_UNREADABLE = "the value cannot be read back"
+REASON_TIMED_OUT = "the app did not answer in time; the action may have landed"
+REASONS: tuple[str, ...] = (
+    REASON_NO_READBACK,
+    REASON_WEB_ECHO,
+    REASON_DOCUMENT_EDIT,
+    REASON_UNREADABLE,
+    REASON_TIMED_OUT,
+)
+
+#: The fact an action reports when it got no answer before its timeout: nothing was read
+#: back, and the app may still have done it. One fact for every driver that times out.
+TIMED_OUT = EffectFact(readback=READBACK_TIMED_OUT, same_handle=False)
+
+EFFECT_PREFIX = "Effect: "
+_LINE_CONFIRMED = EFFECT_PREFIX + CONFIRMED + " (read back from the element)."
+_LINE_NO_CHANGE_SEEN = EFFECT_PREFIX + NO_CHANGE_SEEN + " (the element reads back as before)."
+_LINE_COULD_NOT_CONFIRM = EFFECT_PREFIX + COULD_NOT_CONFIRM + " ({reason}); {next}."
+#: Where each reason sends the model. Every one points at the refreshed state in the
+#: same result, except the web echo, which that tree repeats, so it points at a
+#: screenshot instead. None asks for another ``computer_get_state`` call by name.
+_NEXT: dict[str, str] = {
+    REASON_NO_READBACK: "check the refreshed state below",
+    REASON_UNREADABLE: "check the refreshed state below",
+    REASON_DOCUMENT_EDIT: "the refreshed state below can show a change the app does not save",
+    REASON_TIMED_OUT: "check the refreshed state below before you repeat it",
+    REASON_WEB_ECHO: (
+        "the page can show a value it did not take, so look for its response in a screenshot"
+    ),
+}
+
+#: A set_value that a trusted readback still shows at its old value after the rereads.
+#: A refusal, so SEL records it failed. It names the element, never the value, and its
+#: next route is the one that goes through the app's own text input.
+ERR_WRITE_NOT_APPLIED = (
+    "the value set on element {index} did not apply: the element still reads back its "
+    "old value, so nothing changed. Click the field with computer_click, then enter the "
+    "text with computer_type_text"
+)
+
+#: The bounded reread after a write: up to this many more reads, this far apart, for an
+#: app that applies a write a moment after it answers the call.
+REREAD_COUNT = 3
+REREAD_INTERVAL_SECS = 0.1
+
+
+def resolve(fact: "EffectFact | None") -> "tuple[str, str]":
+    """The value *fact*'s evidence allows, and its reason (``""`` unless could not confirm).
+
+    The weakest evidence is read first: no fact, an action that timed out (no answer
+    at all), a web surface (its readback is an echo, whatever it says), a read through
+    another handle, an inconclusive read, a document window, a surface this module
+    does not know. Only a fact that passes all of them reaches ``confirmed`` or
+    ``no change seen``.
+    """
+    if fact is None:
+        return COULD_NOT_CONFIRM, REASON_NO_READBACK
+    if fact.readback == READBACK_TIMED_OUT:
+        return COULD_NOT_CONFIRM, REASON_TIMED_OUT
+    if fact.surface == SURFACE_WEB:
+        return COULD_NOT_CONFIRM, REASON_WEB_ECHO
+    if not fact.same_handle:
+        return COULD_NOT_CONFIRM, REASON_NO_READBACK
+    conclusive = fact.readback in (READBACK_MATCHED, READBACK_UNCHANGED)
+    if conclusive and fact.surface == SURFACE_DOCUMENT:
+        return COULD_NOT_CONFIRM, REASON_DOCUMENT_EDIT
+    if not conclusive or fact.surface != SURFACE_NATIVE:
+        return COULD_NOT_CONFIRM, REASON_UNREADABLE
+    return (CONFIRMED if fact.readback == READBACK_MATCHED else NO_CHANGE_SEEN), ""
+
+
+def line(fact: "EffectFact | None") -> str:
+    """The one Effect line for an ok mutation that reported *fact*."""
+    value, reason = resolve(fact)
+    if value == CONFIRMED:
+        return _LINE_CONFIRMED
+    if value == NO_CHANGE_SEEN:
+        return _LINE_NO_CHANGE_SEEN
+    return _LINE_COULD_NOT_CONFIRM.format(reason=reason, next=_NEXT[reason])
+
+
+def write_not_applied(fact: "EffectFact | None") -> bool:
+    """True when *fact* proves a write did not apply, so the call must refuse.
+
+    That takes a readback through the written handle that still shows the old state
+    after :func:`reread`, on a surface whose readback is the control's own state. A
+    document window's is (only the save is in doubt there); a web area's is an echo,
+    so its old value proves nothing either way and the result stays could not confirm.
+    """
+    return (
+        fact is not None
+        and fact.same_handle
+        and fact.readback == READBACK_UNCHANGED
+        and fact.surface in (SURFACE_NATIVE, SURFACE_DOCUMENT)
+    )
+
+
+def reread(read: Callable[[], _T], settled: Callable[[_T], bool]) -> _T:
+    """Return *read*'s answer once *settled*, rereading up to :data:`REREAD_COUNT` times.
+
+    The first read is immediate; each reread follows a :data:`REREAD_INTERVAL_SECS`
+    pause. It stops at the first answer *settled* accepts, which is where a caller
+    stops on an unreadable answer too, so a hung app costs one read and not four.
+    """
+    answer = read()
+    for _ in range(REREAD_COUNT):
+        if settled(answer):
+            break
+        time.sleep(REREAD_INTERVAL_SECS)
+        answer = read()
+    return answer
+
+
+__all__ = [
+    "CONFIRMED",
+    "COULD_NOT_CONFIRM",
+    "EFFECT_PREFIX",
+    "ERR_WRITE_NOT_APPLIED",
+    "NO_CHANGE_SEEN",
+    "REASONS",
+    "REASON_DOCUMENT_EDIT",
+    "REASON_NO_READBACK",
+    "REASON_TIMED_OUT",
+    "REASON_UNREADABLE",
+    "REASON_WEB_ECHO",
+    "REREAD_COUNT",
+    "REREAD_INTERVAL_SECS",
+    "TIMED_OUT",
+    "VALUES",
+    "line",
+    "resolve",
+    "reread",
+    "write_not_applied",
+]

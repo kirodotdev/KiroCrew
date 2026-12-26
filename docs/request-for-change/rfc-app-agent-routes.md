@@ -231,12 +231,11 @@ header.
   chose to open, and only while that app is enabled.
 - **Who writes the declaration.** `agentRoutes` is only as trustworthy as the
   `app.json` it comes from. A registry app's checkout under `app-sources` is on
-  the write-protected path list, so agent file tools cannot edit it. That
-  protection covers file tools only: `app-sources` has no disposition in the OS
-  sandbox, so a shell-capable agent can still edit an app's `app.json`. That
-  differs from `config.json`, which the OS sandbox mounts read-only
-  (`_CREW_READONLY_LEAVES` in `sandbox.py`). No signature check stops it in
-  Phase 1 (Design §1). This is
+  the write-protected path list, so agent file tools cannot edit it, and the
+  OS sandbox mounts `app-sources` read-only (`_CREW_READONLY_LEAVES` in
+  `sandbox_leaves.py`), so a shell inside Kiro Crew's sandbox cannot edit an
+  app's `app.json` either. A shell that runs outside that sandbox still can, and
+  no signature check stops it in Phase 1 (Design §1). This is
   the threat Phase 1 leaves open: such an agent can add routes to an app's
   declaration and gain that app's own routes after the next app reload, never a
   core route. The same agent can also edit the app's handler code in that

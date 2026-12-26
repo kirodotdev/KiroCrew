@@ -48,17 +48,25 @@ vi.mock('../pages/developer/KiroAccountStatusLine', () => ({
 
 // Same sentinel treatment for the engine card under it: its behaviour is pinned in
 // KasBundleCard.test.tsx, and the real card would need the kas-bundle API.
-vi.mock('../pages/developer/KasBundleCard', () => ({
+vi.mock('../pages/developer/KasBundleCard', async importOriginal => ({
+  ...(await importOriginal<typeof import('../pages/developer/KasBundleCard')>()),
   KasBundleCard: () => <div data-testid="kas-bundle-card" />,
 }))
 
 // Same for the Strands provider card: its behaviour is pinned in
 // StrandsSetupCard.test.tsx, and the real card would need the secrets API.
-vi.mock('../pages/developer/StrandsSetupCard', () => ({
+vi.mock('../pages/developer/StrandsSetupCard', async importOriginal => ({
+  ...(await importOriginal<typeof import('../pages/developer/StrandsSetupCard')>()),
   StrandsSetupCard: () => <div data-testid="strands-setup-card" />,
+}))
+// And for the DeepSeek key card, pinned in DeepSeekKeyCard.test.tsx.
+vi.mock('../pages/developer/DeepSeekKeyCard', () => ({
+  DeepSeekKeyCard: () => <div data-testid="deepseek-key-card" />,
 }))
 
 import { AgentBackendTab } from '../pages/developer/AgentBackendTab'
+import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
+import { AGENT_SANDBOX_PATH } from '../pages/overview/agentSandboxLink'
 import {
   schemaWith,
   card,
@@ -535,7 +543,7 @@ describe('AgentBackendTab detail card', () => {
     acpBackendsMock.mockResolvedValue({ backends: [probeRow('kiro', card())] })
     schemaMock.mockReturnValue(schemaWith(['kiro']))
     wrap()
-    const note = await screen.findByText(/decided when the gateway starts/)
+    const note = await screen.findByText(/This list is set when .* starts/)
     const fold = screen.getByTestId('agent-harness-missing-agent') as HTMLDetailsElement
     expect(note.closest('details')).toBe(fold)
     expect(fold.open).toBe(false)
@@ -593,6 +601,29 @@ describe('AgentBackendTab detail card', () => {
       expect(screen.getByText('Kiro CLI supports 1 of 2 features')).toBeInTheDocument(),
     )
     expect(screen.queryByRole('radio', { name: 'Claude Code' })).toBeNull()
+  })
+
+  it.each([
+    ['setting', true],
+    ['host', false],
+    ['platform', false],
+  ] as const)('a %s sandbox refusal links to the Sandbox control: %s', async (cause, linked) => {
+    // Only the setting has a control to open; the host and Windows causes have none.
+    acpBackendsMock.mockResolvedValue({
+      backends: [probeRow('kiro'), { ...probeRow('claude'), sandbox_refusal: cause }],
+    })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/settings/agent']}><AgentBackendTab /></MemoryRouter>
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
+    highlight('Claude Code')
+    await waitFor(() => expect(useButton('Claude Code')).toBeDisabled())
+    const link = panel().queryByRole('link', { name: 'Change Process Sandbox' })
+    if (linked) expect(link).toHaveAttribute('href', AGENT_SANDBOX_PATH)
+    else expect(link).toBeNull()
   })
 })
 
@@ -857,10 +888,10 @@ describe('AgentBackendTab standing caveats', () => {
     expect(screen.queryByText(/\.claude\/settings\.json/)).toBeNull()
   })
 
-  it("renders the server's sign-in remedy verbatim when the harness signs in separately", async () => {
-    // Untranslated on purpose: a per-harness sentence through i18n is a per-harness
-    // edit to thirteen locale files, so the harness that needs it most -- one this
-    // frontend has never heard of -- is the one that would get no sentence at all.
+  it("renders a sign-in remedy the catalog does not hold as sent when the harness signs in separately", async () => {
+    // As sent on purpose: a per-harness sentence through i18n is a per-harness edit
+    // to thirteen locale files, so the harness that needs it most -- one this
+    // frontend has never heard of -- would otherwise get no sentence at all.
     acpBackendsMock.mockResolvedValue({
       backends: [
         probeRow('kiro', card()),
@@ -875,6 +906,22 @@ describe('AgentBackendTab standing caveats', () => {
     await waitFor(() => expect(row('OpenAI Codex')).toBeInTheDocument())
     highlight('OpenAI Codex')
     await waitFor(() => expect(screen.getByText('Run: codex login')).toBeInTheDocument())
+  })
+
+  it.each(['missing', 'installed'])('says which account Codex uses above its state, when %s', async installed => {
+    // Outside the closed About fold, so it is read before Codex is installed or picked.
+    acpBackendsMock.mockResolvedValue({
+      backends: [probeRow('kiro', card()), probeRow('codex', { installed, ...card() })],
+    })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'codex']))
+    wrap()
+    await waitFor(() => expect(row('OpenAI Codex')).toBeInTheDocument())
+    highlight('OpenAI Codex')
+    const line = await screen.findByTestId('agent-harness-description')
+    expect(line).toHaveTextContent(
+      'Codex uses your OpenAI sign-in or its own model provider, not your Kiro account.',
+    )
+    expect(line.closest('details')).toBeNull()
   })
 
   it('says nothing when the harness does not sign in separately', async () => {
@@ -945,13 +992,32 @@ describe('AgentBackendTab kiro sign-in', () => {
     expect(screen.queryByTestId('kiro-account-status-line')).toBeNull()
   })
 
-  it('keeps the KAS engine card off the harness row; it lives in Feature Previews', async () => {
-    // The route is in shadow testing, so its switch is not in plain view of every
-    // KAS user: the KAS detail shows the account line and no engine card.
+  it('opens the KAS detail when a link asks for the engine choice', async () => {
+    // Settings search and the all-settings link land on `?highlight=agent.engine`
+    // or `key:agent.kas_bundle`; the choice lives in KAS's detail, so it must open.
+    for (const highlight of ['agent.engine', 'key:agent.kas_bundle']) {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const { unmount } = render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={[`/settings/agent?highlight=${highlight}`]}>
+            <AgentBackendTab />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      expect(await screen.findByTestId('kas-bundle-card')).toBeInTheDocument()
+      unmount()
+    }
+  })
+
+  it("shows the KAS engine choice on KAS's own row, and on no other", async () => {
+    // A packaged build prefers the built-in engine, so the choice sits with KAS
+    // where every KAS user can see and change it.
     wrap()
     await waitFor(() => expect(row('Kiro Agent')).toBeInTheDocument())
     highlight('Kiro Agent')
     expect(screen.getByTestId('kiro-account-status-line')).toBeInTheDocument()
+    expect(detail().contains(screen.getByTestId('kas-bundle-card'))).toBe(true)
+    highlight('Claude Code')
     expect(screen.queryByTestId('kas-bundle-card')).toBeNull()
   })
 
@@ -1101,5 +1167,39 @@ describe('AgentBackendTab Strands setup', () => {
     expect(detail().contains(screen.getByTestId('strands-setup-card'))).toBe(true)
     highlight('Claude Code')
     expect(screen.queryByTestId('strands-setup-card')).toBeNull()
+  })
+
+  it('opens the Strands detail when a link asks for its provider or model', async () => {
+    // Settings search links a field by its config key, All settings by its search
+    // id; both fields live in the Strands detail, so it must open while Kiro CLI
+    // is the saved harness.
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'kas', 'strands', 'claude']))
+    const fields = SETTINGS_REGISTRY.filter(e => e.configKey?.startsWith('agent.strands_'))
+    expect(fields.map(e => e.configKey).sort()).toEqual(['agent.strands_model', 'agent.strands_provider'])
+    for (const target of fields.flatMap(e => [e.id, `key:${e.configKey}`])) {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const { unmount } = render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={[`/settings/agent?highlight=${encodeURIComponent(target)}`]}>
+            <AgentBackendTab />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+      expect(await screen.findByTestId('strands-setup-card')).toBeInTheDocument()
+      unmount()
+    }
+  })
+})
+
+describe('AgentBackendTab DeepSeek key', () => {
+  it('renders the provider key card inside the DeepSeek Harness detail only', async () => {
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'kas', 'strands', 'deepseek']))
+    wrap()
+    await waitFor(() => expect(row('DeepSeek Harness')).toBeInTheDocument())
+    expect(screen.queryByTestId('deepseek-key-card')).toBeNull()
+    highlight('DeepSeek Harness')
+    expect(detail().contains(screen.getByTestId('deepseek-key-card'))).toBe(true)
+    highlight('Strands')
+    expect(screen.queryByTestId('deepseek-key-card')).toBeNull()
   })
 })

@@ -65,9 +65,7 @@ _WORK_FILLER_TYPE = "turn/started"
 RESUME_FOLD = "ledger"
 
 
-# --------------------------------------------------------------------------- #
 # Isolation
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture(autouse=True)
@@ -109,9 +107,7 @@ def _release_write_leases() -> None:
             lease.release(key)
 
 
-# --------------------------------------------------------------------------- #
 # The meter
-# --------------------------------------------------------------------------- #
 
 
 class ScanMeter:
@@ -230,9 +226,7 @@ def meter(monkeypatch) -> ScanMeter:
     return ScanMeter(monkeypatch)
 
 
-# --------------------------------------------------------------------------- #
 # Synthetic store
-# --------------------------------------------------------------------------- #
 
 
 def _unit(unit_id: str, slot: str, *, filler: int, work_items: int = 0) -> CrewLog:
@@ -313,9 +307,7 @@ def _subscribe_baseline(fold: str = "work") -> "list[Any]":
     return seen
 
 
-# --------------------------------------------------------------------------- #
 # bus.subscribe(baseline=True)
-# --------------------------------------------------------------------------- #
 
 
 def test_a_warm_header_indexed_baseline_reads_only_the_entries_appended_since(meter):
@@ -488,9 +480,7 @@ def test_a_worktree_read_after_restart_resumes_from_the_savepoint(meter):
     assert [row["board"] for row in value["boards"]] == [BOARD]
 
 
-# --------------------------------------------------------------------------- #
 # Eager advance (the crew-log-eager-fold thread)
-# --------------------------------------------------------------------------- #
 
 
 def _eager_advance(handle: CrewLog, tag: str) -> None:
@@ -547,9 +537,7 @@ def test_an_eager_advance_on_a_log_without_a_cut_counter_reads_only_the_new_entr
     assert meter.entries + meter.hashed <= ENTRY_SLACK + 1, meter
 
 
-# --------------------------------------------------------------------------- #
 # Session tree (dispatch_view / slot_chain)
-# --------------------------------------------------------------------------- #
 
 
 def test_a_dispatch_view_for_one_unit_reads_a_fixed_number_of_units(meter, monkeypatch):
@@ -572,9 +560,7 @@ def test_a_dispatch_view_for_one_unit_reads_a_fixed_number_of_units(meter, monke
     assert meter.root_listings == 0, meter
 
 
-# --------------------------------------------------------------------------- #
 # WS connect and reconnect (Subagents panel replay)
-# --------------------------------------------------------------------------- #
 
 
 async def _ws_connect_and_replay(app: Any, client: Any, done: asyncio.Event) -> None:
@@ -658,9 +644,7 @@ def test_a_ws_reconnect_with_nothing_new_reads_a_fixed_number_of_entries(meter, 
     assert meter.entries + meter.hashed <= ENTRY_SLACK, meter
 
 
-# --------------------------------------------------------------------------- #
 # Transcript history page (history_projection_reads._row_index)
-# --------------------------------------------------------------------------- #
 
 
 def test_a_first_history_page_in_a_new_process_reads_the_page_not_the_file(tmp_path, monkeypatch):
@@ -697,9 +681,7 @@ def test_a_first_history_page_in_a_new_process_reads_the_page_not_the_file(tmp_p
     assert framed["n"] <= 50 + _TRANSCRIPT_PAGE_INDEX_STRIDE + ENTRY_SLACK, framed
 
 
-# --------------------------------------------------------------------------- #
 # GET /api/memory/graph (unbounded get_all_semantic)
-# --------------------------------------------------------------------------- #
 
 
 def test_the_memory_graph_reads_a_bounded_number_of_semantic_rows(tmp_path):

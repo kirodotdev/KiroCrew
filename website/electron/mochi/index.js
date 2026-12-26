@@ -17,7 +17,8 @@ const Store = require("electron-store");
 const { seedRenamedStore } = require("../store-rename");
 const { STORE_FILE_MODE, tightenStoreFileMode } = require("../store-file-mode");
 const { openLocalImage } = require("../app-local-files");
-const { sessionCookieHeader } = require("../mochi-session-token");
+const { sessionCookieHeader, sessionPortShared } = require("../mochi-session-token");
+const { linkTokenIsStale } = require("../link-token-age");
 const {
   MOCHI_APP,
   parseMochiEnabled,
@@ -102,6 +103,10 @@ function probeLog(outcome) {
     outcome === "mochi enabled — opening pet" || outcome.startsWith("mochi not among ");
   const stateChanged = knownState && outcome !== lastMochiProbeState;
   if (knownState) lastMochiProbeState = outcome;
+  // A known state that has not changed was already logged when it became
+  // current; suppress it indefinitely so a steady state cannot re-log once the
+  // repeat window lapses. The TTL re-log is for error outcomes only.
+  if (knownState && !stateChanged) return;
   if (!stateChanged && recentMochiProbes.has(outcome)) return;
   recentMochiProbes.set(outcome, now);
   glog("Mochi pet probe: " + outcome);
@@ -115,11 +120,25 @@ function probeLog(outcome) {
 // `value` is the credential fetchGatewayAuth() found (empty when it found
 // none), and `viaCookie` says HOW it must be delivered — see
 // withGatewayAuth().
+//
+// A minted link token is also re-resolved before the gateway's 300 s window
+// would refuse it (../link-token-age.js): that refusal is a `denied` security
+// event, and its 403 would snap the probe back to its base cadence.
 let cachedGatewayAuth = { value: "" };
+let cachedGatewayAuthAt = 0;
 
 async function gatewayToken() {
-  if (cachedGatewayAuth.value) return cachedGatewayAuth;
+  // A shared `localhost` port sends no credential of any kind, cached or new.
+  if (sessionPortShared(BACKEND_URL)) return { value: "" };
+  if (cachedGatewayAuth.value && !linkTokenIsStale(cachedGatewayAuth, cachedGatewayAuthAt, Date.now())) {
+    return cachedGatewayAuth;
+  }
+  // Stamped before the mint, so the measured age never undercounts it.
+  const resolvedAt = Date.now();
   cachedGatewayAuth = (await fetchGatewayAuth()) || { value: "" };
+  cachedGatewayAuthAt = resolvedAt;
+  // Asked again: the port can become shared while the mint is in flight.
+  if (sessionPortShared(BACKEND_URL)) return { value: "" };
   return cachedGatewayAuth;
 }
 
@@ -130,7 +149,7 @@ async function gatewayToken() {
  * A local-secret or SSH-fetched credential is a freshly minted LINK token
  * (local-token.js / remote-token.js): the gateway checks its 5-minute `exp`
  * claim when it arrives as `?token=`, which is fine because gatewayToken()
- * re-resolves on every cache miss (roughly every 5 minutes in steady state).
+ * re-resolves a link token before that window closes (../link-token-age.js).
  * A BORROWED session credential (mochi-session-token.js) is the opposite: it
  * is the value already sitting in the main window's `mc_token_<port>`
  * cookie, whose `exp` claim froze at the moment that window's session was
@@ -937,6 +956,9 @@ async function reconcileMochi() {
   // built-in pet may stay on screen beside it, whatever instance it shows.
   if (state === "hosted" || (state === "disabled" && hostDisabledMeansTeardown(shownInstanceId, shownStillUsable))) {
     closePetWindow();
+    // The crop window loads from the shown crew and holds a capture grant for
+    // its origin; it must not outlive the pet it was opened for.
+    require("./snipWindow").closeSnipWindow();
     // Nothing is shown now, so say so. Leaving the remote's id here would let a
     // later non-answer read as "keep the remote pet" and open one for a host
     // that has Mochi switched off.
@@ -988,6 +1010,9 @@ async function reconcileMochi() {
     if (switched) {
       glog(`mochi instance: target changed — rebuilding Mochi's windows at ${target.baseUrl}`);
       closePetWindow();
+      // A crop window opened for the old crew still loads its page and holds a
+      // capture grant for its origin. Close it with the pet.
+      require("./snipWindow").closeSnipWindow();
       // Destroy, don't hide: a hidden panel is still a live window that the next
       // open would simply show() — still rendering the OLD instance's chat slot.
       // This variant remembers it was open, so it comes back on the new instance.
@@ -1493,4 +1518,9 @@ function shutdownMochi() {
   try { require("./shortcuts").unregisterMochiShortcuts(); } catch { /* never registered */ }
 }
 
-module.exports = { initMochi, shutdownMochi };
+/** The desktop app's pet content-protection setting (pet-content-protection.js). */
+function setMochiContentProtection(on) {
+  require("./petOverlays").setOverlayContentProtection(on);
+}
+
+module.exports = { initMochi, shutdownMochi, setMochiContentProtection };

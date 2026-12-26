@@ -325,6 +325,17 @@ def test_a_select_that_never_comes_ends_the_wait_at_its_bound(monkeypatch) -> No
     assert handle._kas_served_ids == []
 
 
+def test_a_callers_bound_replaces_the_start_paths_wait(monkeypatch) -> None:
+    """The cold model probe waits on its own, longer bound for a late select."""
+    from kiro_crew.acp import session_handle_model_selection as selection
+
+    monkeypatch.setattr(selection, "_KAS_SELECT_WAIT_SECS", 0.0)  # flake-ok: bound under test
+    handle = _late_engine_handle()
+    handle._queue.put_nowait(_late_select(["auto", "claude-sonnet-4.5"], "auto"))
+    asyncio.run(handle.settle_kas_model_select(wait_secs=0.2))
+    assert handle._kas_served_ids == ["auto", "claude-sonnet-4.5"]
+
+
 def test_settle_reads_nothing_once_the_answer_carried_the_select() -> None:
     handle = _stored(_make_handle(), _kas_session_new(["auto"], "auto"))
     queued = _late_select(["claude-sonnet-4.5"], "auto")

@@ -19,6 +19,7 @@ import { noteStaleOwnerResponse } from '../api/staleOwnerSignal'
 import { noteSessionExpiredResponse } from '../api/sessionExpirySignal'
 import { AcceptedBodyUnreadable, ApiError } from '../api/apiError'
 import { AppApiPermissionError } from './apiError'
+import { ComposerSpotCallerContext, callsComposerSpots, spotWriteAllowed } from './composerSpots'
 import { useAppIdentity } from './identity'
 import type { SlotPush } from './slotPush'
 
@@ -97,9 +98,12 @@ export interface AppInfo {
    *  does not say (treat as on). The SDK's `BrowserView` stops once it is false. */
   enabled?: boolean
   /** Whether the app's host surface is currently visible. A routed page is
-   *  always the visible surface (`true`); a body-owning side-panel tab stays
-   *  mounted while hidden and reads this to pause polling or release global
-   *  keys. Absent on hosts that predate the flag — treat `undefined` as `true`. */
+   *  visible (`true`) unless the shell keeps it running after the person left
+   *  (`useKeepAlive`); that page and a body-owning side-panel tab stay mounted
+   *  while hidden and read this to pause polling or release global keys. While
+   *  it is false the SDK's own paths to shared dashboard state wait: `navigate`,
+   *  `openChat` and `ChatPanel`'s session switch. Absent on hosts that predate the
+   *  flag — treat `undefined` as `true`. */
   active?: boolean
   /**
    * Update state for this app, when the host has an answer.
@@ -121,6 +125,16 @@ export interface AppInfo {
   session?: AppSession
 }
 
+/** A hidden host surface (a kept app page the person left, a side-panel tab out of
+ *  view) does not move the dashboard the person is using. True when *active* is
+ *  false, after saying so on the console, the only signal an app has. */
+export function navigationHeldWhileHidden(active: boolean, app: string, path: string): boolean {
+  if (active) return false
+  // eslint-disable-next-line no-console -- the app asked to navigate and nothing happened; say why
+  console.warn(`[app-sdk] ${app}: navigation to ${path} ignored while the app's page is hidden`)
+  return true
+}
+
 /** The session key a routed `ui.pages` page sends (InstalledAppSurface); not a chat. */
 const ROUTED_PAGE_SESSION_KEY = 'dashboard:ui'
 
@@ -133,7 +147,10 @@ export interface AppSdkContextValue {
   api: AppApi
   info: AppInfo
   subscribe: (event: string, cb: (data: unknown) => void) => () => void
+  /** Moves the dashboard; does nothing while the host surface is hidden. */
   navigate: (path: string) => void
+  /** Whether the host surface is on screen right now; absent on hosts that do not say. */
+  isActive?: () => boolean
   notify: (message: string, opts?: { type?: 'info' | 'success' | 'error' }) => void
   /** The host's per-slot change signal; absent when the host has none (see slotPush.ts). */
   slotPush?: SlotPush
@@ -149,6 +166,7 @@ export interface ChatLaunchCreate {
   title?: string
   folderId?: string
   memoryMode?: string
+  resume?: string
 }
 
 export const AppSdkContext = createContext<AppSdkContextValue | null>(null)
@@ -165,16 +183,27 @@ export function useCtx(): AppSdkContextValue {
 const EXACT_API_ENTRY_MARK = '='
 
 /** Whether a NORMALIZED pathname matches one of the declared API patterns.
- *  Mirrors token_auth._api_pattern_matches: only declared trailing wildcards
- *  are interpreted, an entry marked exact matches only itself, and there are
+ *  Mirrors token_auth._api_pattern_matches: trailing wildcards are interpreted,
+ *  a `*` part before the last one stands for exactly one non-empty segment
+ *  (seam level 23), an entry marked exact matches only itself, and there are
  *  no implicit feature grants. */
 function matchesDeclared(allowedPaths: readonly string[], normalized: string): boolean {
   return allowedPaths.some(entry => {
-    const pattern = entry.trim()
+    let pattern = entry.trim()
     if (!pattern) return false
     if (pattern.startsWith(EXACT_API_ENTRY_MARK)) {
       const exact = pattern.slice(EXACT_API_ENTRY_MARK.length)
       return exact !== '' && normalized === exact
+    }
+    const parts = pattern.split('/')
+    if (parts.slice(0, -1).includes('*')) {
+      const segments = normalized.split('/')
+      for (let i = 0; i < parts.length - 1; i++) {
+        if (parts[i] !== '*') continue
+        if (!segments[i]) return false
+        parts[i] = segments[i]
+      }
+      pattern = parts.join('/')
     }
     if (pattern.endsWith('/*')) {
       const base = pattern.slice(0, -2)
@@ -204,6 +233,15 @@ export function permissionDenied(appName: string, path: string, allowedPaths: re
   return new AppApiPermissionError(`[app-sdk] App "${appName}" not permitted to access ${path}. Declared: [${allowedPaths.join(', ')}]`, appLabel)
 }
 
+/** Throws for a startup component that calls `useComposerSpots`: its box beside send is
+ *  display-only, so it never sends for the person (#27715) and writes only to its own
+ *  app routes (`spotWriteAllowed`). */
+export function refuseSendBesideSend(caller: string | undefined, appLabel: string): void {
+  if (caller && callsComposerSpots(caller)) {
+    throw new AppApiPermissionError(`[app-sdk] App "${appLabel}" draws beside send, so it may not send for the person or write outside its own app routes`, appLabel)
+  }
+}
+
 /** The one wire under the scoped client and the chat launcher: send a request
  *  whose path is already scoped (the client's declared paths, or the launcher's
  *  create the gateway holds to `chatLaunch`), and throw a scoped non-2xx. */
@@ -224,7 +262,9 @@ async function sendScoped(path: string, init: RequestInit): Promise<Response> {
   return res
 }
 
-function createScopedApi(allowedPaths: string[], appName: string, sessionKey: string | undefined, appLabel: string): AppApi {
+function createScopedApi(
+  allowedPaths: string[], appName: string, sessionKey: string | undefined, appLabel: string, spotCaller: string | undefined,
+): AppApi {
   const check = (path: string): string => {
     // Reject absolute and protocol-relative URLs to prevent SSRF. Backslashes
     // are rejected too: the URL parser treats `\` like `/`, so `/\evil.com` or
@@ -245,6 +285,7 @@ function createScopedApi(allowedPaths: string[], appName: string, sessionKey: st
 
   const rawFetch = async (path: string, init?: RequestInit): Promise<Response> => {
     const safePath = check(path)
+    if (!spotWriteAllowed(init?.method ?? 'GET', safePath.split('?', 1)[0], appName)) refuseSendBesideSend(spotCaller, appLabel)
     // Restricted-session checks read this header. Only the host may select it:
     // accepting an app's override could attribute a restricted write to another
     // session. A host without a binding cannot validate a caller-selected key.
@@ -326,8 +367,11 @@ function createScopedApi(allowedPaths: string[], appName: string, sessionKey: st
  * the declared key prefix, agents, folder and memory modes, nothing else, never a
  * slot another app or the person owns (`dashboard/app_chat_launch.py`).
  */
-function createChatLauncher(appName: string, sessionKey: string | undefined): (opts: ChatLaunchCreate) => Promise<string> {
+function createChatLauncher(
+  appName: string, sessionKey: string | undefined, appLabel: string, spotCaller: string | undefined,
+): (opts: ChatLaunchCreate) => Promise<string> {
   return async opts => {
+    refuseSendBesideSend(spotCaller, appLabel)
     // The host's binding, as the scoped client sends it, so a restricted-session
     // check sees the surface the launch came from.
     const headers = new Headers({ 'Content-Type': 'application/json' })
@@ -341,6 +385,7 @@ function createChatLauncher(appName: string, sessionKey: string | undefined): (o
         memory_mode: opts.memoryMode ?? 'persistent',
         ...(opts.title ? { title: opts.title } : {}),
         ...(opts.folderId ? { folder_id: opts.folderId } : {}),
+        ...(opts.resume ? { resume: opts.resume } : {}),
         app_launch: appName,
         embed_app: appName,
       }),
@@ -440,6 +485,7 @@ export function AppScopedApiProvider({
   children: ReactNode
 }) {
   const identity = useAppIdentity()
+  const spotCaller = useContext(ComposerSpotCallerContext)?.name
   const resolvedName = appName ?? identity?.appId
   if (!resolvedName) {
     // Loud rather than an empty name: `info.name` labels every permission
@@ -456,8 +502,15 @@ export function AppScopedApiProvider({
   // the context — and with it the scoped API client — on every render.
   const updateKey = JSON.stringify(appUpdate ?? null)
   const browserKey = JSON.stringify(approvedBrowserVerbs ?? null)
+  // Read at call time, so a navigate an app kept from an earlier render is fenced too.
+  const activeRef = React.useRef(active)
+  activeRef.current = active
+  const navigate = React.useCallback((path: string) => {
+    if (navigationHeldWhileHidden(activeRef.current, resolvedName, path)) return
+    navigateFn(path)
+  }, [navigateFn, resolvedName])
   const value = React.useMemo<AppSdkContextValue>(() => ({
-    api: createScopedApi(allowedApiPaths, resolvedName, sessionKey, appDisplayName || resolvedName),
+    api: createScopedApi(allowedApiPaths, resolvedName, sessionKey, appDisplayName || resolvedName, spotCaller),
     info: {
       name: resolvedName,
       version: appVersion,
@@ -476,12 +529,13 @@ export function AppScopedApiProvider({
       ...(sessionKey && sessionKey !== ROUTED_PAGE_SESSION_KEY ? { session: { sessionKey } } : {}),
     },
     subscribe: subscribeFn,
-    navigate: navigateFn,
+    navigate,
+    isActive: () => activeRef.current,
     notify: notifyFn,
     slotPush,
-    launchChat: createChatLauncher(resolvedName, sessionKey),
+    launchChat: createChatLauncher(resolvedName, sessionKey, appDisplayName || resolvedName, spotCaller),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [resolvedName, appDisplayName, appVersion, updateKey, apiKey, eventsKey, browserKey, appEnabled, sessionKey, active, subscribeFn, navigateFn, notifyFn, slotPush])
+  }), [resolvedName, appDisplayName, appVersion, updateKey, apiKey, eventsKey, browserKey, appEnabled, sessionKey, spotCaller, active, subscribeFn, navigate, notifyFn, slotPush])
 
   return React.createElement(AppSdkContext.Provider, { value }, children)
 }

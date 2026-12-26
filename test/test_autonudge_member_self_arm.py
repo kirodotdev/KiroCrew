@@ -624,6 +624,7 @@ class TestFireTimeModeRecheck:
         slot = MagicMock()
         slot.key = "member-conductor"
         slot.running = False
+        slot._queue = []
         slot._closing = False
         slot.is_closing = False
         slot.mode = mode

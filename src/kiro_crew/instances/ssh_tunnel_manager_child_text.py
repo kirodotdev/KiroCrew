@@ -55,6 +55,11 @@ _SSH_TRANSPORT_DROP_SIGNALS = (
     "bad packet length",
     "connection corrupted",
 )
+# A ProxyCommand that found its machine stopped says so on stderr and exits;
+# ssh then adds its own "Connection closed by ...", which alone reads as a
+# network drop. Matched on the proxy's own words, and only this one shape: for
+# any other status "start it" would be a guess, so it is classified as before.
+_SSH_MACHINE_STOPPED_SIGNALS = ("is not running (status: stopped)",)
 _SSH_CANNOT_LISTEN = "cannot listen to port"
 _SSH_BIND_SIGNALS = ("address already in use", _SSH_CANNOT_LISTEN)
 # Appended to a transport drop ONLY when the child died before the forward ever
@@ -224,7 +229,9 @@ _ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _BANNER_DETAIL_MAX_CHARS = 200
 
 
-def _sanitize_banner(text: str, *, anchor: str | None = None) -> str:
+def _sanitize_banner(
+    text: str, *, anchor: str | None = None, limit: int = _BANNER_DETAIL_MAX_CHARS
+) -> str:
     """ANSI-strip + credential/exfil-redact untrusted ssh stderr before it is
     surfaced in status/logs, capped at ``_BANNER_DETAIL_MAX_CHARS``. The banner
     is external, proxy-controlled text, so it is a redacted secondary detail
@@ -247,15 +254,15 @@ def _sanitize_banner(text: str, *, anchor: str | None = None) -> str:
     # run ahead of it can shorten a `?token=<long>` query below that threshold
     # and leave the destination and payload parameters on the wire.
     cleaned = redact(cleaned)
-    if len(cleaned) <= _BANNER_DETAIL_MAX_CHARS:
+    if len(cleaned) <= limit:
         return cleaned
     if anchor:
         hit = cleaned.lower().find(anchor)
         if hit >= 0:
-            start = hit + len(anchor) // 2 - _BANNER_DETAIL_MAX_CHARS // 2
-            start = max(0, min(start, len(cleaned) - _BANNER_DETAIL_MAX_CHARS))
-            return cleaned[start : start + _BANNER_DETAIL_MAX_CHARS]
-    return cleaned[:_BANNER_DETAIL_MAX_CHARS]
+            start = hit + len(anchor) // 2 - limit // 2
+            start = max(0, min(start, len(cleaned) - limit))
+            return cleaned[start : start + limit]
+    return cleaned[:limit]
 
 
 def _build_ssh_tunnel_argv(

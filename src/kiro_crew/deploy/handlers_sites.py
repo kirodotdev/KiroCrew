@@ -22,6 +22,7 @@ import logging
 import os
 import shutil
 import tempfile
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,7 @@ from kiro_crew.deploy.handlers_guards import (
     _safe_err,
 )
 from kiro_crew.deploy.scan import Finding, is_credential_finding, summarize
+from kiro_crew.hooks import is_unc_shape
 from kiro_crew.publish_governance import deploy_target_denied_reason
 from kiro_crew.validation import ValidationError, validate_field
 
@@ -272,10 +274,8 @@ async def _do_deploy(
         else:
             # A webapp root is resolved SERVER-side from the artifact's own
             # metadata and already confined to an allow-listed root, so it skips
-            # _LOCAL_DIR_SPEC's charset: that pattern is there to sanitize
-            # caller-supplied text, and applying it to a resolved project path
-            # would refuse a legitimate directory name containing '+' or
-            # non-ASCII characters. Every filesystem check below — normalization,
+            # _LOCAL_DIR_SPEC's charset, which is there for caller-supplied text.
+            # Every filesystem check below — normalization,
             # absoluteness, containment, the sensitive-path walk, the staging
             # snapshot and the scan — still runs on it unchanged.
             if webapp_root is not None:
@@ -287,6 +287,24 @@ async def _do_deploy(
                     local_dir = validate_field(local_dir, _LOCAL_DIR_SPEC)
                 except ValidationError as e:
                     return 400, {"error": f"invalid local_dir: {e}"}
+                # local_dir is validated byte-for-byte (``item_no_sanitize``), so a
+                # format character (category ``Cf``: a bidi override, a zero-width
+                # joiner, the BOM) reaches here instead of being stripped. Refuse
+                # it: stripping would silently change which folder the path names,
+                # and a hidden character has no place in a real deploy path. The
+                # charset already refused control characters (category ``Cc``) and
+                # Unicode surrogates (category ``Cs``).
+                hidden = next((c for c in local_dir if unicodedata.category(c) == "Cf"), None)
+                if hidden is not None:
+                    return 400, {
+                        "error": f"invalid local_dir: hidden format character U+{ord(hidden):04X}"
+                    }
+                # A UNC-shaped path (``\\host\share``, ``//host/share``) is
+                # refused on the string before any Path, since resolving it would
+                # reach a remote host (SMB) before the containment check. A local
+                # drive path (``C:\...``) is not UNC and still passes.
+                if is_unc_shape(local_dir):
+                    return 400, {"error": "invalid local_dir: network paths are not deployable"}
             # CodeQL path expression: string-level normalization barrier
             # BEFORE any Path construction — reject relative paths explicitly.
             local_dir_norm = os.path.normpath(os.path.expanduser(local_dir))
@@ -462,7 +480,6 @@ async def _do_deploy(
                 findings, byte_size = await asyncio.to_thread(_scan_tree, staged_src)
                 src_dir = str(staged_src)
             except Exception:
-                # Cleanup staging on error
                 await asyncio.to_thread(shutil.rmtree, str(staged_path), True)
                 raise
 
@@ -569,6 +586,7 @@ async def _do_deploy(
         # Resolve the SHARED base-stack bucket (same as deploy.sh / reaper)
         # BEFORE deploying — if ttl_hours > 0 the reaper MUST exist.
         manifest_bucket = ""
+        base_domain = ""
         try:
             base_rc, base_out, _ = await asyncio.to_thread(
                 engine.run_aws,
@@ -590,6 +608,7 @@ async def _do_deploy(
             if base_rc == 0 and base_out:
                 base_outputs = {o["OutputKey"]: o["OutputValue"] for o in json.loads(base_out)}
                 manifest_bucket = base_outputs.get("BucketName", "")
+                base_domain = base_outputs.get("DistributionDomainName", "")
         except Exception:  # noqa: BLE001
             pass
 
@@ -664,6 +683,18 @@ async def _do_deploy(
 
         result = await asyncio.to_thread(engine.deploy, site_id, src_dir, profile, region)
         _audit("deploy", site_id, "ok")
+        # The host AWS returned for this deploy, artifact or local_dir alike: the
+        # only proof a webapp card may frame it (deployed_hosts). Best-effort.
+        # Imported here: a module-level name in a facade owner changes what
+        # kiro_crew.deploy.handlers serves (code-style.md).
+        from kiro_crew.deploy import deployed_hosts
+
+        # The shared base-stack distribution is this owner's too (deploy.sh and
+        # deploy-app.sh publish through it).
+        await asyncio.to_thread(
+            deployed_hosts.record_deployed_urls,
+            [str(result.get("url", "")), f"https://{base_domain}/" if base_domain else ""],
+        )
 
         # Write the .kirocrew-deploy.json manifest (same shape that deploy.sh
         # writes) so the reaper knows the TTL. Dashboard deploys persist
@@ -674,10 +705,16 @@ async def _do_deploy(
             expires_iso = ""
         else:
             expires_iso = (now_utc + timedelta(hours=ttl_hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # Imported here: a module-level name in a facade owner changes what
+        # kiro_crew.deploy.handlers serves (code-style.md).
+        from kiro_crew.snapshot import _caller_name
+
+        # Off the loop: with no account variable set, the name comes from a passwd lookup.
+        owner = await asyncio.to_thread(_caller_name, "")
         manifest_data = json.dumps(
             {
                 "slug": site_id,
-                "owner": os.environ.get("USER", ""),
+                "owner": owner,
                 "created_at": now_iso,
                 "expires_at": expires_iso,
                 "persistent": ttl_hours == 0,
@@ -922,6 +959,43 @@ async def _do_destroy(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return 502, {"error": _safe_err(e), "missing_statement": e.missing_statement}
 
 
+async def _record_base_stack_host(profile: str, region: str) -> None:
+    """Record the shared base-stack distribution of ``profile`` as deployed.
+
+    ``deploy.sh`` / ``deploy-app.sh`` publish through it, and ``engine.list_sites``
+    skips it (it carries no site tag), so the listing backfill would miss it.
+    Best-effort: a failed lookup records nothing and never fails the listing.
+    """
+    from kiro_crew.deploy import deployed_hosts
+
+    try:
+        rc, out, _ = await asyncio.to_thread(
+            engine.run_aws,
+            [
+                "cloudformation",
+                "describe-stacks",
+                "--stack-name",
+                "kirocrew-deploy-base",
+                "--query",
+                "Stacks[0].Outputs",
+                "--output",
+                "json",
+                "--region",
+                region,
+            ],
+            profile,
+            15,
+        )
+        if rc != 0 or not out:
+            return
+        outputs = {o["OutputKey"]: o["OutputValue"] for o in json.loads(out)}
+    except Exception:  # noqa: BLE001 -- best-effort backfill
+        return
+    domain = str(outputs.get("DistributionDomainName", ""))
+    if domain:
+        await asyncio.to_thread(deployed_hosts.record_deployed_urls, [f"https://{domain}/"])
+
+
 async def _do_list() -> tuple[int, dict[str, Any]]:
     """List sites across ALL registered profiles, tagging each with its profile.
 
@@ -950,6 +1024,9 @@ async def _do_list() -> tuple[int, dict[str, Any]]:
 
     async def _fetch_one(entry: dict[str, Any]) -> tuple[list[dict[str, Any]], str | None]:
         async with _SEM:
+            # First and on its own: a profile that cannot list tags may still read
+            # its base stack (best-effort; it never raises).
+            await _record_base_stack_host(entry["name"], entry["region"] or DEFAULT_REGION)
             try:
                 sites = await asyncio.to_thread(
                     engine.list_sites, entry["name"], entry["region"] or DEFAULT_REGION
@@ -977,7 +1054,24 @@ async def _do_list() -> tuple[int, dict[str, Any]]:
                 continue
             seen.add(key)
             merged.append(s)
+    # Sites read live under the owner's own profiles are this install's to frame:
+    # this backfills hosts deployed before the record existed (deployed_hosts).
+    from kiro_crew.deploy import deployed_hosts
+
+    await asyncio.to_thread(
+        # Every successful profile's rows, not only the deduped ones shown: a
+        # profile that could not read a distribution lists it with no URL.
+        deployed_hosts.record_deployed_urls,
+        [str(s.get("url", "")) for sites, err in results if not err for s in sites],
+    )
     payload: dict[str, Any] = {"sites": merged, "configured": True}
     if errors:
-        payload["profile_errors"] = errors[:10]
+        # The listing names at most ten failing profiles; past that it says
+        # how many more it left out, so a dropped profile is never silent.
+        named = errors[:10]
+        more = len(errors) - len(named)
+        if more > 0:
+            noun = "profile is" if more == 1 else "profiles are"
+            named.append(f"{more} more failing {noun} not listed")
+        payload["profile_errors"] = named
     return 200, payload

@@ -1,3 +1,4 @@
+const { readFileSync: readSource } = require("./source-with-owners");
 "use strict";
 
 // The menu-bar verdict the shell sends with every fullscreen change. A notched
@@ -73,8 +74,7 @@ describe("menuBarCanOverlap", () => {
 });
 
 describe("window-lifecycle sends the verdict with every fullscreen change", () => {
-  const SOURCE = fs
-    .readFileSync(path.join(__dirname, "..", "window-lifecycle.js"), "utf8")
+  const SOURCE = readSource(path.join(__dirname, "..", "window-lifecycle.js"), "utf8")
     .replace(/\r\n/g, "\n");
 
   it("attaches menuBarOverlap from the helper to the fullscreen-changed send", () => {
@@ -82,7 +82,7 @@ describe("window-lifecycle sends the verdict with every fullscreen change", () =
     assert.ok(fn, "could not locate sendFullScreen");
     assert.match(
       fn[1],
-      /send\("fullscreen-changed", win\.isFullScreen\(\), \{\s*menuBarOverlap: menuBarCanOverlap\(win, screen\),\s*\}\)/,
+      /send\("fullscreen-changed", win\.isFullScreen\(\), \{\s*menuBarOverlap: menuBarCanOverlap\(win, screen\),\s*pageRaised: win\._mcHtmlFullScreen\?\.raisedWindow\(\) === true,\s*\}\)/,
     );
   });
 
@@ -99,7 +99,7 @@ describe("window-lifecycle sends the verdict with every fullscreen change", () =
   });
 
   it("ships the helper in the packaged app", () => {
-    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
+    const pkg = JSON.parse(readSource(path.join(__dirname, "..", "package.json"), "utf8"));
     assert.ok(pkg.build.files.includes("fullscreen-top-reserve.js"));
   });
 });
@@ -154,5 +154,16 @@ describe("preload forwards the verdict", () => {
       [true, true],
       [false, false],
     ]);
+  });
+
+  it("marks a fullscreen page-raised only on an explicit pageRaised: true", () => {
+    const { api, emit } = loadPreload();
+    const heard = [];
+    api.onFullScreenChanged((_fs, _overlap, pageRaised) => heard.push(pageRaised));
+    emit(true, { pageRaised: true });
+    emit(true, { pageRaised: 1 });
+    emit(true, {});
+    emit(true);
+    assert.deepEqual(heard, [true, false, false, false]);
   });
 });

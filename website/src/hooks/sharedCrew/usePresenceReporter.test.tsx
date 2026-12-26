@@ -41,7 +41,33 @@ describe('usePresenceReporter', () => {
   it('never sends text or a principal', () => {
     const { result } = renderHook(() => usePresenceReporter('s1', true))
     act(() => { vi.advanceTimersByTime(MIN_SPACING_MS); result.current.noteTyping() })
-    for (const f of sent) expect(Object.keys(f).sort()).toEqual(['activity', 'session_key', 'type'])
+    for (const f of sent) {
+      const { draft, ...rest } = f
+      expect(Object.keys(rest).sort()).toEqual(['activity', 'session_key', 'type'])
+      expect([undefined, 'open', 'empty']).toContain(draft)
+    }
+  })
+
+  it('keeps an open draft reported open on every frame until it is sent', () => {
+    const { result } = renderHook(() => usePresenceReporter('s1', true))
+    act(() => { vi.advanceTimersByTime(MIN_SPACING_MS); result.current.noteTyping() })
+    act(() => { vi.advanceTimersByTime(TYPING_HOLD_MS + KEEPALIVE_MS) })
+    expect(sent.slice(1).map(f => [f.activity, f.draft])).toEqual([
+      ['typing', 'open'], ['viewing', 'open'], ['viewing', 'open'],
+    ])
+    act(() => { result.current.noteSent('s1') })
+    act(() => { vi.advanceTimersByTime(KEEPALIVE_MS) })
+    expect(sent.slice(-2).map(f => f.draft)).toEqual(['empty', undefined])
+  })
+
+  it('does not report another session open for a draft typed in the last one', () => {
+    const { result, rerender } = renderHook(({ key }) => usePresenceReporter(key, true), { initialProps: { key: 's1' } })
+    act(() => { vi.advanceTimersByTime(MIN_SPACING_MS); result.current.noteTyping() })
+    rerender({ key: 's2' })
+    act(() => { vi.advanceTimersByTime(KEEPALIVE_MS) })
+    const s2 = sent.filter(f => f.session_key === 's2')
+    expect(s2.length).toBeGreaterThan(0)
+    expect(s2.every(f => f.draft === undefined)).toBe(true)
   })
 
   it('reports nothing when presence is unavailable', () => {

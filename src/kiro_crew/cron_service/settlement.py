@@ -16,7 +16,11 @@ from __future__ import annotations
 import copy
 from typing import TYPE_CHECKING
 
-from kiro_crew.cron_service.execution import apply_run_record, auto_pause_failed_one_shot
+from kiro_crew.cron_service.execution import (
+    apply_run_record,
+    auto_pause_failed_one_shot,
+    pause_at_current_limit,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.cron_service.claims import _RunClaim
@@ -51,7 +55,7 @@ def freeze_terminal_record(
     ``_execute_with_timeout``'s finally, so a dispatched run first applies that
     finally's failed one-shot auto-pause to ``ran``, the object the finally
     pauses, and the record carries it (audited once: the finally then finds the
-    run paused). Whether the run was denied or never started is
+    run paused). Whether the run was denied or never started, or counted a failure itself, is
     read off ``ran``, the object the run executed on: those flags are
     runtime-only, and a store reload during the run makes ``job`` a disk copy
     that has lost them.
@@ -74,6 +78,13 @@ def freeze_terminal_record(
             and not origin.auto_paused_at_start
         )
     record = copy.copy(job)
+    if ran is not None and ran is not job and ran.failure_recorded:
+        # After a reload, the failure the run counted is the record's, bar a pause or resume.
+        if ran.user_pause_generation == job.user_pause_generation:
+            record.failure_recorded, record.failure_auth_expiry = True, ran.failure_auth_expiry
+            record.consecutive_failures = ran.consecutive_failures
+            record.auto_paused = ran.auto_paused
+            count_failure = False
     if paused_here:
         # ``job`` is the store's copy: the record carries the run's pause, and the
         # settlement's own rules decide whether it lands on ``job``.
@@ -81,6 +92,7 @@ def freeze_terminal_record(
     record.run_generation = run_generation
     record.last_status = last_status
     record.last_error = last_error
+    record.last_error_kind = ""
     record.last_run_ts = last_run_ts
     record.auto_paused_at_start = auto_paused_at_start
     if park_one_shot and record.schedule.kind == "at":
@@ -101,11 +113,15 @@ def pause_at_stored_limit(target: CronJob, record: CronJob) -> None:
 
     ``target`` carries the limit as stored, so a limit saved during the run decides
     in both directions: 0 or a raised limit keeps the job running, a lowered one
-    pauses it. A record that counted no failure never pauses a job. The caller
-    derives ``enabled``; the audit row waits for the save (:func:`audit_landed_pause`).
+    pauses it. The caller derives ``enabled``; the save audits the pause the record's own
+    count causes (:func:`audit_landed_pause`), and ``pause_at_current_limit`` re-decides and
+    audits the pause a run that started unpaused decided for a failure it counted itself.
     """
-    if record.settlement_failure_counted and target.failure_limit_reached():
-        target.auto_paused = True
+    if record.settlement_failure_counted:
+        if target.failure_limit_reached():
+            target.auto_paused = True
+    elif record.failure_recorded and record.auto_paused_at_start is False:
+        pause_at_current_limit(target, record)
 
 
 def audit_landed_pause(saved: CronJob, record: CronJob) -> None:
@@ -174,7 +190,7 @@ def apply_settlement_record(
     False). ``user_paused`` stays as persisted until
     a save lands the park: only the held save's copy passes ``land_park``, so
     nothing reports a park the store did not take. The record never re-enables
-    a job.
+    a job, save that the stored limit decides the pause the run decided itself, and may lift it.
 
     ``newer_run`` (:func:`newer_run_owns`) says a run claimed after the record
     executes on ``target``. That run owns the pause state and the failure count,
@@ -192,6 +208,11 @@ def apply_settlement_record(
         return
     started = record.auto_paused_at_start
     owns = not newer_run and (started is None or auto_paused == started)
+    if not newer_run and started is False and auto_paused:
+        # ``target`` holds the run's own pause: its limit decides it, and a lift re-enables.
+        pause_at_stored_limit(target, record)
+        if not target.auto_paused:
+            enabled = not target.user_paused
     if target.schedule != record.schedule:
         # The park belonged to the old schedule, so it does not land. The failure
         # the record counted still does, and the stored limit decides its pause.

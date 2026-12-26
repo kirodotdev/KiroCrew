@@ -35,10 +35,10 @@
  *   - `loadURL`'s promise resolves before the navigation commits, so a
  *     call-site prune can run against the OLD history state; the event fires
  *     only after the document actually loaded.
- *   - the token-prompt → dashboard handoff happens in the RENDERER
- *     (`window.location.href = …` in token-prompt.html), so there is no
- *     main-process `loadURL` to hook for it — but `did-finish-load` still
- *     fires in the main process.
+ *   - the token-prompt → dashboard handoff starts in the RENDERER
+ *     (`window.location.href = …` in token-prompt.html) and is turned into a
+ *     main-process load elsewhere (window-lifecycle.js), so no one call site
+ *     covers every handoff — but `did-finish-load` fires for all of them.
  * In-app SPA route changes (pushState) do not emit `did-finish-load`, so a
  * pure-dashboard history is never touched (see transientEntryIndexes).
  */
@@ -110,8 +110,7 @@ function transientEntryIndexes({ currentUrl, entries, activeIndex }) {
  * Arm the prune-on-handoff listener on a window's webContents. Call ONCE per
  * window (from setupWindowContents) — the listener is persistent and covers
  * every splash/prompt → dashboard handoff for the window's lifetime: boot,
- * the gateway reconnect/recovery re-paints, and the renderer-driven
- * token-prompt submit.
+ * the gateway reconnect/recovery re-paints, and the token-prompt submit.
  *
  * `isAlive` mirrors the surrounding main.js convention: every touch of a
  * webContents is bracketed by destroyed-checks/try-catch because the window

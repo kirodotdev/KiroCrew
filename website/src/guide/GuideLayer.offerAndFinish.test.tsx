@@ -11,9 +11,9 @@
  * import cannot be reassigned, src/i18n/dynamicKeys.test.ts allows L's
  * assembled key only in a .test. file.
  */
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -27,12 +27,14 @@ import { setActiveSlot } from '../store/chatSlice'
 import { TAB_ID } from '../api/tabId'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
 import { applyGuideUpdate, GUIDE_PENDING_QUERY_KEY, type Guide } from '../api/guide'
+import { MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
 import { _resetViewedThreadForTests, clearViewedThreadSlot, setViewedThreadSlot } from '../lib/viewedThread'
 import { i18nT } from '../i18n/t'
 import { endedBySlot, GuideProvider, reconcilePending } from './GuideContext'
 import { useGuideOpenedSurface } from './useGuideOpenedSurface'
 import GuideLayer, { GUIDE_FINISHED_DISMISS_MS, guideReturnFor, memberSlugOfSlot } from './GuideLayer'
 import GuideOfferCard from './GuideOfferCard'
+import { loadGuideEngine } from './guideEngineLoader'
 import { GUIDE_ANCHORS, resolveGuideAction } from './guideActions'
 import McpCustomServerModal from '../components/McpCustomServerModal'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
@@ -95,6 +97,11 @@ function renderGuide(path: string, extra?: ReactNode, chatSlot: string | null = 
     </Provider>,
   )
 }
+
+// No guide is drawn until the lazily imported guide engine lands, and only
+// the first test to render one pays that import. Load it once up front, so an
+// offer's findBy waits on the pending read alone however slow the import is.
+beforeAll(async () => { await loadGuideEngine() })
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -253,6 +260,25 @@ describe('MCP: navigate to the native add form, never install', () => {
       expect(text).not.toMatch(/guide\/GuideContext|useGuide|X-Guide|draft=/)
     }
   })
+
+  it('no control writes a guide anchor attribute without registering it', () => {
+    // The guide finds an anchor through the registry only (`findGuideAnchor`):
+    // a bare `data-guide-anchor` prop is never found, so the step waits forever.
+    const root = path.join(__dirname, '..')
+    const raw: string[] = []
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name)
+        if (e.isDirectory()) { if (e.name !== 'test') walk(p); continue }
+        if (!/\.tsx$/.test(e.name) || /\.test\.tsx$/.test(e.name)) continue
+        readFileSync(p, 'utf-8').split('\n').forEach((line, i) => {
+          if (/data-guide-anchor=/.test(line) && !/guideAnchor\(/.test(line)) raw.push(`${path.relative(root, p)}:${i + 1}`)
+        })
+      }
+    }
+    walk(root)
+    expect(raw).toEqual([])
+  })
 })
 
 describe('in-chat offer card', () => {
@@ -286,6 +312,14 @@ describe('in-chat offer card', () => {
     await waitFor(() => expect(writes('/api/guide/claim')).toHaveLength(1))
     expect(writes('/api/guide/claim')[0].body).toEqual({ guide_id: 'g1', tab_id: TAB_ID, revision: 1 })
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toContain('/members'))
+  })
+
+  it('draws Dismiss as the shared secondary button beside Start, not muted, as on a change card', async () => {
+    pending = [guide()]
+    renderGuide('/chat/slot-A')
+    const classes = (await screen.findByTestId('guide-dismiss')).className.split(/\s+/)
+    expect(classes).not.toContain('text-muted')
+    expect(classes).toEqual(expect.arrayContaining(['text-text', 'border-border']))
   })
 
   it('Dismiss cancels and the card is REPLACED by one result line', async () => {
@@ -615,6 +649,20 @@ describe('the way back once a guide ends', () => {
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/chat?slot=slot-A'))
   })
 
+  it.each([['complete', 'finished_completed'], ['cancel', 'finished_cancelled']] as const)(
+    '%s of a link guide: the result shows with no way back, since no chat opened it',
+    async (how, finishedKey) => {
+      await endOwnedGuide('guide-link:tab-1', how)
+      await waitFor(() => expect(screen.getByTestId('guide-pill').textContent).toContain(L(finishedKey)))
+      expect(screen.queryByTestId('guide-back')).toBeNull()
+    },
+  )
+
+  it('names no way back for a link guide slot, whatever the roster says', () => {
+    expect(guideReturnFor('guide-link:tab-1', undefined, true)).toBeNull()
+    expect(guideReturnFor('guide-link:tab-1', [{ ...pilotRow, slot_key: 'guide-link:tab-1' }], false)).toBeNull()
+  })
+
   it('shows no way back while the user is already on that mate\'s chat', async () => {
     setViewedThreadSlot('slot-pilot')
     await endOwnedGuide('slot-pilot', 'complete', '/members?member=pilot')
@@ -671,6 +719,28 @@ describe('the way back once a guide ends', () => {
     expect(back.textContent).toBe(i18nT('components.meetCrewmatesFlow.back_to_chat'))
     fireEvent.click(back)
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe(to))
+  })
+
+  // A failed roster with nothing cached re-reads every 30 s, and the re-read
+  // clears `error` while it runs: the way back and its target hold through it.
+  it('keeps the way back, and where it leads, while the failed roster re-reads', async () => {
+    let hang = false
+    let reads = 0
+    server.use(http.get('/v1/crew/owner/bots', async () => {
+      reads += 1
+      if (hang) await new Promise<never>(() => {})
+      return HttpResponse.json({ error: 'boom' }, { status: 500 })
+    }))
+    await endOwnedGuide('member-radar', 'complete')
+    const back = await screen.findByTestId('guide-back')
+    hang = true
+    const before = reads
+    void qc.refetchQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
+    await waitFor(() => expect(reads).toBe(before + 1))
+    expect(qc.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
+    expect(screen.queryByTestId('guide-back')).toBe(back)
+    fireEvent.click(back)
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/members?member=radar'))
   })
 
   it('announces the end in a status region that was there before it', async () => {

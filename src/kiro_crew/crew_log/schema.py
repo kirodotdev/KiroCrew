@@ -32,9 +32,9 @@ domain needs no change here.
 **Namespacing** (rule 2) answers *may this emitter write this*, and it is a rule
 about ``src`` rather than about the spelling of the type. Each kind accepts its
 own emitters (:data:`KIND_FIXED_SOURCES`, :data:`KIND_SOURCE_PREFIXES`): a
-session's log takes ``gateway`` and ``acp``, a crew's log takes ``gateway``,
-``dashboard``, ``patrol`` and the two guest forms ``crew:<name>`` and
-``app:<name>``. A ``crew:<name>`` guest writes the crew kind's own built-in
+session's log takes ``gateway``, ``acp`` and the ``app:<name>`` guest, a crew's
+log takes ``gateway``, ``dashboard``, ``patrol`` and the two guest forms
+``crew:<name>`` and ``app:<name>``. A ``crew:<name>`` guest writes the crew kind's own built-in
 domains, and its name in ``src`` is the signature -- a type carries the fact,
 never the identity of who wrote it, so one ``crew/report`` type serves every
 child. An ``app:<name>`` guest writes only under its own ``app:<name>/`` type
@@ -144,11 +144,6 @@ TYPE_OWNERSHIP: dict[str, frozenset[str]] = {
             # observation is made for it and lands in its own history; the producer
             # that made it is named on the entry, never inferred from prose.
             "object",
-            # The Issue Radar crew ledger. ``issue_radar_crew_record`` appends one
-            # ``radar/recorded`` entry per call into the crew's own session log and
-            # every reader folds those entries, which is what makes that ledger a
-            # projection of the crew log rather than a store of its own.
-            "radar",
             "write",
             # The conductor work board. Every work-ledger mutation appends one
             # ``work/recorded`` entry to the acting session's log and every board
@@ -222,11 +217,17 @@ KIND_FIXED_SOURCES: dict[str, frozenset[str]] = {
 }
 
 #: The guest emitter prefixes each kind accepts. A guest names an instance, so
-#: it is spelled ``<prefix>:<name>`` and only a crew's log takes one: a session's
-#: log is one session's own turn history, which no other unit writes into.
+#: it is spelled ``<prefix>:<name>``.
 KIND_SOURCE_PREFIXES: dict[str, tuple[str, ...]] = {
     KIND_CREW: (CREW_SOURCE_PREFIX, APP_SOURCE_PREFIX),
-    KIND_SESSION: (),
+    # A session's log takes app guests and NOT crew guests. A session's log is one
+    # session's own turn history, which no sibling crew writes into; an app writes
+    # into it only through the chat-slot crew-log seam
+    # (``apps/chat_slot_crew_log.py``), and only into the session of a chat slot the
+    # app owns, so its facts sit beside the turns they are about. The app's name in
+    # ``src`` and in the type confines it to its own namespace, as on the other kinds,
+    # and the session readers know that namespace (:class:`GuestAwareTypes`).
+    KIND_SESSION: (APP_SOURCE_PREFIX,),
     # A member's log takes app guests and NOT crew guests. An installed app is
     # the whole point of the contribution protocol, so it must be able to append
     # its own facts about a member. A sibling crew has no business in one
@@ -345,6 +346,62 @@ def is_guest_type_domain(domain: str) -> bool:
     return domain.startswith(GUEST_TYPE_PREFIX)
 
 
+def is_guest_type(entry_type: object) -> bool:
+    """Whether *entry_type* is a well-formed guest type, ``app:<name>/<action>``.
+
+    Never raises: it answers about a type read off a file, and a malformed one is
+    simply not a guest type.
+    """
+    if not isinstance(entry_type, str) or not entry_type.startswith(GUEST_TYPE_PREFIX):
+        return False
+    try:
+        domain, _action = split_type(entry_type)
+    except CrewLogError:
+        return False
+    return is_guest_type_domain(domain)
+
+
+def app_guest_type_and_src(app_name: str, action: str) -> tuple[str, str]:
+    """``(type, src)`` for app *app_name*'s own *action*: ``app:<name>/<action>``, ``app:<name>``.
+
+    Both halves come from the one name, so an entry built here is always written by
+    the guest whose namespace it carries (rule 2). Raises ``bad_src`` for a name that
+    is not a plain name and ``bad_type`` for an action that is not one.
+    """
+    if not isinstance(app_name, str) or not _SEGMENT_RE.match(app_name):
+        raise CrewLogError(
+            f"an app guest needs a plain app name: {app_name!r}", code=CODE_BAD_SRC, field="src"
+        )
+    src = APP_SOURCE_PREFIX + app_name
+    if not isinstance(action, str) or not _SEGMENT_RE.match(action):
+        raise CrewLogError(
+            f"an app guest's action must be a plain name: {action!r}",
+            code=CODE_BAD_TYPE,
+            field="type",
+        )
+    return f"{src}/{action}", src
+
+
+class GuestAwareTypes(frozenset[str]):
+    """A reader's declared entry types, holding every well-formed guest type as well.
+
+    The vocabulary a folding reader hands ``iter_from(known=...)``, and the ``affects``
+    of a fold every entry moves. An ``app:<name>/<action>`` entry is, by rule 2, a fact
+    of the app that wrote it and never one a built-in fold interprets, so no entry after
+    it can change meaning for a reader that passes it by: the reader knows what it means
+    to it, which is nothing. Holding it as KNOWN is what keeps it from being skipped,
+    and a skip is a seq gap the ``class`` fold reads as damage.
+
+    Membership is the one thing that differs. Iterating, ``len`` and set algebra see
+    the declared types alone, so a set derived from this one is a plain ``frozenset``.
+    """
+
+    __slots__ = ()
+
+    def __contains__(self, entry_type: object) -> bool:
+        return frozenset.__contains__(self, entry_type) or is_guest_type(entry_type)
+
+
 def guest_source_prefix_of(src: str, kind: str) -> str | None:
     """The guest prefix *src* carries for *kind*, or ``None``.
 
@@ -396,9 +453,8 @@ def check_ownership(kind: str, entry_type: str, src: str) -> None:
     Whether a kind takes guest types at all is read off
     :data:`KIND_SOURCE_PREFIXES` rather than compared against one named kind: a
     kind accepts a guest's TYPE exactly when it accepts that guest's ``src``, so
-    the two answers cannot drift apart. A session's log still refuses them,
-    because it declares no guest prefix -- one session's own turn history is
-    written by nobody else.
+    the two answers cannot drift apart. Every kind takes the ``app:`` guest; only a
+    crew's log takes the ``crew:`` one.
     """
     require_kind(kind)
     domain, _action = split_type(entry_type)
@@ -457,7 +513,7 @@ class Ref:
     to_seq: int | None = None
 
     def __post_init__(self) -> None:
-        if self.unit not in KINDS:
+        if not isinstance(self.unit, str) or self.unit not in KINDS:
             raise CrewLogError(
                 f"ref unit must be one of {sorted(KINDS)}: {self.unit!r}",
                 code=CODE_BAD_REF,

@@ -17,6 +17,11 @@
  *    claiming would suppress an implicit form submit where one is wanted.
  *  - picker input carrying arrows (ProjectPicker): only the Enter path is
  *    gated; arrow navigation keeps working with the latch armed.
+ *
+ * Sites pinned beside their own fixtures instead of here: the All settings
+ * text field (single-line, `isComposing`; blur still saves) in
+ * AllSettingsList.test.tsx, and the Browser panel's annotation note
+ * (`claimEnter`; Escape still cancels) in WebPreviewPanel.nativeSurface.test.tsx.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
@@ -48,8 +53,6 @@ vi.mock('../api/client', async (importOriginal) => {
 import { api } from '../api/client'
 import TagManagerList from '../components/TagManagerList'
 import ProjectPicker from '../components/ProjectPicker'
-import SearchBar from '../components/SearchBar'
-import { BlockEditor } from '../apps/md-notebook/BlockEditor'
 
 /** Arm the hook's post-composition latch: the WebKit commit-Enter window. */
 function armLatch(el: Element) {
@@ -256,121 +259,5 @@ describe('ProjectPicker path input — rule 2: gate the Enter path only', () => 
     const { input, onOpenChange } = await openBrowseWithSpy()
     fireEvent.keyDown(input, { key: 'Tab' })
     expect(onOpenChange).not.toHaveBeenCalled()
-  })
-})
-
-describe('SearchBar find input — rule 2 mixed handler: claim the Enter branch only', () => {
-  // Representative of the sweep's claim-in-mixed-handler sites: Enter steps the
-  // find while arrows/Home/End navigate, so only the Enter branch is claimed.
-  const renderBar = () => {
-    const next = vi.fn()
-    const prev = vi.fn()
-    render(
-      <SearchBar
-        term="查询" setTerm={vi.fn()} matches={[]} currentIdx={0}
-        next={next} prev={prev} close={vi.fn()}
-        caseSensitive={false} toggleCaseSensitive={vi.fn()}
-      />,
-    )
-    const input = screen.getByLabelText(/./, { selector: 'input' }) as HTMLInputElement
-    return { input, next, prev }
-  }
-
-  it('does NOT step the find on the committing Enter, and consumes it', () => {
-    const { input, next } = renderBar()
-    armLatch(input)
-    const defaultNotPrevented = fireEvent.keyDown(input, { key: 'Enter' })
-    expect(next).not.toHaveBeenCalled()
-    // claimEnter consumed the declined key (both native signals clear).
-    expect(defaultNotPrevented).toBe(false)
-  })
-
-  it('keeps arrow-key navigation working while the latch is armed', () => {
-    const { input, next } = renderBar()
-    armLatch(input)
-    fireEvent.keyDown(input, { key: 'ArrowDown' })
-    expect(next).toHaveBeenCalledTimes(1)
-  })
-
-  it('steps the find on a plain Enter (positive control)', () => {
-    const { input, next, prev } = renderBar()
-    fireEvent.keyDown(input, { key: 'Enter' })
-    expect(next).toHaveBeenCalledTimes(1)
-    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
-    expect(prev).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe('md-notebook BlockEditor — rule 3 textarea: claim before the Enter→blur commit', () => {
-  // The sweep's review caught this site declining WITHOUT claiming: inside the
-  // post-composition window the unclaimed Cmd/Ctrl+Enter neither committed nor
-  // stayed inert — the browser answered it with a literal newline into the
-  // note draft. The textarea rule of the source ratchet now pins the shape;
-  // this pins the behaviour.
-  function renderEditor() {
-    const onCommit = vi.fn()
-    render(<BlockEditor initial="草稿" onCommit={onCommit} onCancel={vi.fn()} />)
-    const ta = screen.getByRole('textbox') as HTMLTextAreaElement
-    return { ta, onCommit }
-  }
-
-  it('declines the committing Ctrl+Enter in the post-composition window AND consumes it', () => {
-    const { ta, onCommit } = renderEditor()
-    armLatch(ta)
-    const defaultNotPrevented = fireEvent.keyDown(ta, { key: 'Enter', ctrlKey: true })
-    expect(onCommit).not.toHaveBeenCalled()
-    // Consumption is the half the pre-fix decline dropped: unclaimed, the
-    // browser inserts a newline into the draft the user is still composing.
-    expect(defaultNotPrevented).toBe(false)
-  })
-
-  it('leaves a mid-composition Ctrl+Enter to the IME (native flag set)', () => {
-    const { ta, onCommit } = renderEditor()
-    fireEvent.compositionStart(ta)
-    const defaultNotPrevented = fireEvent.keyDown(ta, { key: 'Enter', ctrlKey: true, isComposing: true })
-    expect(onCommit).not.toHaveBeenCalled()
-    expect(defaultNotPrevented).toBe(true)
-  })
-
-  it('commits on a plain Ctrl+Enter via the blur it triggers (positive control)', () => {
-    const { ta, onCommit } = renderEditor()
-    fireEvent.keyDown(ta, { key: 'Enter', ctrlKey: true })
-    expect(onCommit).toHaveBeenCalledWith('草稿')
-  })
-
-  // The Tab branch of the same textarea, and the OTHER half of the
-  // boundary-Tab shape: it re-indents the list item by rewriting the whole
-  // value, so an IME cycling its candidate list with Tab replaced the text
-  // still being composed. No focus move to anchor on, which is why the source
-  // ratchet needed a second, act-anchored rule to see it.
-  function renderListEditor() {
-    const onCommit = vi.fn()
-    render(<BlockEditor initial="- item" onCommit={onCommit} onCancel={vi.fn()} />)
-    const ta = screen.getByRole('textbox') as HTMLTextAreaElement
-    return { ta, onCommit }
-  }
-
-  it('does NOT re-indent the list item on the committing Tab in the post-composition window', () => {
-    const { ta } = renderListEditor()
-    armLatch(ta)
-    const defaultNotPrevented = fireEvent.keyDown(ta, { key: 'Tab' })
-    expect(ta.value).toBe('- item')
-    // The decline consumes the key: in this window the browser would otherwise
-    // move focus out of the editor, abandoning the composition.
-    expect(defaultNotPrevented).toBe(false)
-  })
-
-  it('leaves a mid-composition Tab to the IME (native flag set)', () => {
-    const { ta } = renderListEditor()
-    fireEvent.compositionStart(ta)
-    const defaultNotPrevented = fireEvent.keyDown(ta, { key: 'Tab', isComposing: true })
-    expect(ta.value).toBe('- item')
-    expect(defaultNotPrevented).toBe(true)
-  })
-
-  it('re-indents the list item on a plain Tab (positive control)', () => {
-    const { ta } = renderListEditor()
-    fireEvent.keyDown(ta, { key: 'Tab' })
-    expect(ta.value).toBe('\t- item')
   })
 })

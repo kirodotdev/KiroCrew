@@ -36,9 +36,9 @@ describe('PortabilityTab memory-only export', () => {
 
     fireEvent.click(screen.getByRole('checkbox', { name: /export memory only/i }))
     // The card says what the button will do once memory only is ticked.
-    expect(screen.queryByText(/Download all settings/)).toBeNull()
+    expect(screen.queryByText(/Credentials and session secrets are left out/)).toBeNull()
     expect(screen.getByText('Export memory', { selector: 'h3' })).toBeTruthy()
-    expect(screen.getByText(/Download only memory as a zip file/)).toBeTruthy()
+    expect(screen.getByText(/other files and chats are left out/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Download memory export (.zip)' }))
 
     const dialog = await screen.findByRole('dialog')
@@ -81,8 +81,9 @@ describe('PortabilityTab memory-only export', () => {
     // A memory export never carries chats: the box stays, off and locked, and says why.
     expect(chats().checked).toBe(false)
     expect(chats().disabled).toBe(true)
-    expect(screen.getByText(/Chat transcripts never go in a memory export/)).toBeTruthy()
-    expect(screen.queryByText(/Adds every chat/)).toBeNull()
+    const chatTip = chats().closest('div')?.querySelector('button[aria-label="More information"]')
+    expect(chatTip).toHaveAttribute('title', "A memory export holds the agent's summaries of chats, not the chats.")
+    expect(screen.queryByText(/keep this archive private/)).toBeNull()
     fireEvent.click(screen.getByRole('checkbox', { name: /export memory only/i }))
     // It does not come back ticked on its own.
     expect(chats().checked).toBe(false)
@@ -147,13 +148,14 @@ describe('PortabilityTab memory-only import', () => {
     render(<PortabilityTab />)
     const importButton = await chooseArchive()
 
-    expect(await screen.findByText('This archive holds memory only, so it imports with Merge.')).toBeTruthy()
-    const box = screen.getByRole('checkbox', { name: /import memory only/i }) as HTMLInputElement
+    const box = await screen.findByRole('checkbox', { name: /import memory only/i }) as HTMLInputElement
+    await waitFor(() => expect(box.closest('div')?.querySelector('button[aria-label="More information"]'))
+      .toHaveAttribute('title', 'This archive holds memory only, so it imports with Merge.'))
     expect(box.checked).toBe(true)
     expect(box.disabled).toBe(true)
     expect(screen.getByText('Import memory', { selector: 'h3' })).toBeTruthy()
-    expect(screen.getByText(/Adds the memory in the file to this instance/)).toBeTruthy()
-    expect(screen.queryByText(/Chats in the archive are added/)).toBeNull()
+    expect(screen.getByText(/Adds the file's memory/)).toBeTruthy()
+    expect(screen.queryByText(/existing chats are never replaced/)).toBeNull()
     // The option is read before the button that commits the import.
     expect(box.compareDocumentPosition(importButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(importButton)

@@ -2,7 +2,7 @@ import { useLocation } from 'react-router-dom'
 import { AppWindow, ExternalLink } from 'lucide-react'
 import { useLabelTip } from '../../components/InstantTip'
 import { useAppPopouts } from '../../hooks/useAppPopouts'
-import { hasPopoutPage } from '../../pages/corePopoutPages'
+import { usePopoutPageCheck } from '../../pages/corePopoutPages'
 import { appRouteOf } from '../../utils/appPopoutRoute'
 import { i18nT } from '../../i18n/t'
 
@@ -49,12 +49,13 @@ export function AppRowPopoutAction({ route, label, active }: {
 }) {
   const { pathname, search } = useLocation()
   const { isPoppedOut, open, focus } = useAppPopouts()
+  const hasPage = usePopoutPageCheck()
   const poppedOut = isPoppedOut(route)
   const name = poppedOut
     ? i18nT('shell.nav.appRowPopoutAction.label_is_open_in_its_own_window_focus_it', { label })
     : i18nT('shell.nav.appRowPopoutAction.pop_out_label_to_its_own_window', { label })
   const tip = useLabelTip(name)
-  if (appRouteOf(route, hasPopoutPage) !== route) return null
+  if (appRouteOf(route, hasPage) !== route) return null
 
   return (
     <button

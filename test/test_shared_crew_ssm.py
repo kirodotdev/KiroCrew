@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -197,7 +198,7 @@ def test_the_start_session_command_is_an_argument_list_naming_the_fixed_port_doc
         "us-east-1",
     ]
     assert " --region" not in ssm.start_session_command(ssm.Target(INSTANCE), 5477)
-    assert ssm.invite_url(5477, "abc.def") == "http://localhost:5477/?ssm_invite=abc.def"
+    assert ssm.invite_url(5477, "abc.def") == "http://127.0.0.1:5477/?ssm_invite=abc.def"
 
 
 GUIDE = Path(__file__).resolve().parent.parent / "docs" / "guides" / "remote-and-mobile.md"
@@ -241,7 +242,8 @@ def test_an_invite_verifies_until_it_is_revoked_and_stores_only_a_hash() -> None
     assert json.loads(stored)["invites"][invite_id]["secret_sha256"]
     assert ssm_invites.verify(f"{invite_id}.wrong") is None
     assert ssm_invites.verify(f"nope.{secret}") is None
-    for odd in ("", ".", invite_id, f"{invite_id}.", None, 7):
+    surrogates = (f"{invite_id}.c\udcffd", "nope.c\udcffd", "\udcff.cd")
+    for odd in ("", ".", invite_id, f"{invite_id}.", None, 7, *surrogates):
         assert ssm_invites.verify(odd) is None
     assert ssm_invites.revoke(invite_id) is True
     assert ssm_invites.verify(credential) is None
@@ -264,6 +266,38 @@ def test_warm_reads_the_store_so_a_request_does_not(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(ssm_invites, "_read", lambda: pytest.fail("a request read the disk"))
     assert ssm_invites.verify(credential) is not None
     assert ssm_invites.has_invites() is True
+
+
+def test_a_store_unreadable_at_warm_admits_no_one_and_is_never_rewritten_empty(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    credentials = [ssm_invites.create(alias)[1] for alias in ("a", "b", "c")]
+    path = ssm_invites.root() / ssm_invites.STATE_FILE
+    on_disk = path.read_bytes()
+    ssm_invites._reset_for_tests()
+    read_text = Path.read_text
+
+    def refused(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == path:
+            raise PermissionError(13, "Permission denied", str(self))
+        return read_text(self, *args, **kwargs)
+
+    # Another process holds the file without read sharing while the listener starts.
+    with monkeypatch.context() as held, caplog.at_level(logging.WARNING, ssm_invites.__name__):
+        held.setattr(Path, "read_text", refused)
+        ssm_invites.warm()
+        with monkeypatch.context() as no_disk:
+            no_disk.setattr(ssm_invites, "_read", lambda: pytest.fail("a request read the disk"))
+            assert ssm_invites.verify(credentials[0]) is None
+        with pytest.raises(ssm_invites.InvitesUnreadableError):
+            ssm_invites.create("while held")
+    [warning] = [r for r in caplog.records if r.name == ssm_invites.__name__]
+    assert str(path) in warning.getMessage()
+    assert path.read_bytes() == on_disk
+    # Once the file is released, the next invite keeps every earlier one.
+    ssm_invites.create("after")
+    assert len(json.loads(path.read_text())["invites"]) == 4
+    assert all(ssm_invites.verify(c) is not None for c in credentials)
 
 
 def test_the_store_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -513,6 +547,35 @@ async def test_an_offered_credential_of_the_wrong_shape_is_refused_and_never_set
         status, _body, resp = await _get(servers.ssm, "/", params={"ssm_invite": offered})
         assert status == 403, offered
         assert not any(name.startswith(ssm_gate.COOKIE_PREFIX) for name in resp.cookies)
+
+
+@pytest.mark.asyncio
+async def test_a_cookie_of_the_wrong_shape_is_refused_and_audited_never_a_500(
+    servers: Servers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.dashboard import token_auth
+
+    logged: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        token_auth, "_log_auth", lambda _req, _user, outcome, why: logged.append((outcome, why))
+    )
+    invite_id, _credential = ssm_invites.create("Dana")
+    # Raw bytes over a socket: an HTTP client refuses to send a byte that is not UTF-8.
+    for value in (b"ab.c\xffd", invite_id.encode() + b".c\xffd", b"\xff.cd", b"ab.cd"):
+        reader, writer = await asyncio.open_connection("127.0.0.1", servers.ssm)
+        try:
+            writer.write(
+                b"GET /api/whoami HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n"
+                b"Cookie: mc_ssm_%d=%s\r\n\r\n" % (servers.ssm, servers.ssm, value)
+            )
+            await writer.drain()
+            answer = await finished(reader.read(), "the gate's answer")
+        finally:
+            writer.close()
+        assert answer.startswith(b"HTTP/1.1 403 "), value
+        assert b'"reason": "not_invited"' in answer, value
+        assert logged == [("denied", "ssm: no valid invite")], value
+        logged.clear()
 
 
 @pytest.mark.asyncio
@@ -845,7 +908,7 @@ async def test_the_owner_makes_and_revokes_invites(servers: Servers) -> None:
             status = await resp.json()
         assert status["state"] == "active" and status["invites"] == []
         assert status["command"].startswith("aws ssm start-session --target " + INSTANCE)
-        assert status["local_url"] == f"http://localhost:{servers.ssm}/"
+        assert status["local_url"] == f"http://127.0.0.1:{servers.ssm}/"
         access_set.acknowledge_first_share("owner")
         async with client.post(
             f"{base}/api/shared-crew/ssm/invites", params={"token": token}, json={"alias": "Dana"}
@@ -924,6 +987,25 @@ async def test_no_invite_is_made_while_the_listener_is_not_active(servers: Serve
             assert resp.status == 409
             assert (await resp.json())["code"] == "ssm_not_active"
     assert ssm_invites.public_rows() == []
+
+
+@pytest.mark.asyncio
+async def test_no_invite_is_made_while_the_store_cannot_be_read(servers: Servers) -> None:
+    ssm_invites.create("Dana")
+    path = ssm_invites.root() / ssm_invites.STATE_FILE
+    path.write_text(path.read_text()[:-2], encoding="utf-8")
+    on_disk = path.read_bytes()
+    ssm_invites._reset_for_tests()
+    access_set.acknowledge_first_share("owner")
+    async with _jar() as client:
+        async with client.post(
+            f"http://127.0.0.1:{servers.main}/api/shared-crew/ssm/invites",
+            params={"token": _owner_token()},
+            json={"alias": "Lee"},
+        ) as resp:
+            assert resp.status == 503
+            assert (await resp.json())["code"] == "ssm_invites_unreadable"
+    assert path.read_bytes() == on_disk
 
 
 @pytest.mark.asyncio

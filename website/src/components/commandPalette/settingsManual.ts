@@ -15,6 +15,13 @@ function isGoogleRegistrySlug(slug: string): boolean {
   return slug === 'gmail' || slug.startsWith('google-')
 }
 
+/** Rows whose label changed and whose id did not: the id the new label would give, to the
+ *  one links, the user guide and the UI index already hold. */
+export const KEPT_SETTING_IDS: ReadonlyMap<string, string> = new Map([
+  ['developer.who-decides-whether-to-wake', 'developer.which-judge-answers'],
+  ['developer.model-at-your-model-provider', 'developer.model-for-the-small-model-judge'],
+])
+
 /**
  * Hand-curated settings-registry entries (Search Everywhere — Settings
  * provider) for settings the regex extractor cannot see.
@@ -96,6 +103,18 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     occurrence: 1,
   },
   {
+    // `settingId` is what finds the row, whichever judge is set.
+    id: 'developer.also-send-what-a-watching-loop-has-found',
+    labelKey: 'pages.developer.featurePreviewsTab.decisions_nudge_evidence',
+    // Its own sentence, true for every judge: the row's description follows the judge.
+    descriptionKey: 'pages.developer.featurePreviewsTab.decisions_nudge_evidence_search',
+    tab: 'developer',
+    params: { sub: 'feature-previews' },
+    type: 'toggle',
+    occurrence: 1,
+    settingId: 'developer.also-send-what-a-watching-loop-has-found',
+  },
+  {
     // Override of the one primitive the extractor DOES see in SecurityPanel:
     // without `section=apps` the deep link lands on the security rail with the
     // toggle's section unmounted, so the highlight silently no-ops.
@@ -143,7 +162,7 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     configKey: 'mcp.protect_kiro_permission_rules',
   },
   {
-    id: 'security.ask-me-before-running-tools-an-mcp-server-pre-approves',
+    id: 'security.ask-me-before-running-tools-set-to-auto-approve-in-a-tool-server-s-settings',
     labelKey: 'pages.settings.securityPanel.safetySwitches.ask_label',
     descriptionKey: 'pages.settings.securityPanel.safetySwitches.ask_desc',
     tab: 'security',
@@ -151,6 +170,18 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     occurrence: 1,
     params: { section: 'safety' },
     configKey: 'mcp.honour_auto_approve',
+  },
+  // The local-network switch (SecurityPanelBrowser.tsx) lives in the `browser`
+  // rail section; without `section=browser` the deep link mounts nothing.
+  {
+    id: 'security.let-the-agent-s-browser-reach-your-local-network',
+    labelKey: 'pages.settings.securityPanel.browserSection.local_network_label',
+    descriptionKey: 'pages.settings.securityPanel.browserSection.local_network_desc',
+    tab: 'security',
+    type: 'toggle',
+    occurrence: 1,
+    params: { section: 'browser' },
+    configKey: 'browser.local_network_access',
   },
   // The review cards for settings files edited outside the dashboard
   // (SecurityPanelConfigPending.tsx). They render in the Security sub-nav's banner,
@@ -376,10 +407,21 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   {
     // Color-dot swatch row — circular color buttons don't fit
     // SettingsButtonGroup's text-button pattern (comment at the render site).
-    id: 'display.default-for-new-sessions',
-    params: { sub: 'sidebar' },
+    id: 'chat.default-for-new-sessions',
+    params: { sub: 'sessions' },
     labelKey: 'pages.settings.displayPanel.default_for_new_sessions',
     descriptionKey: 'pages.settings.displayPanel.none_auto_cycle_or_pick_a_fixed_color',
+    tab: 'chat',
+    type: 'buttonGroup',
+    occurrence: 1,
+  },
+  {
+    // The color theme chips on Display > Appearance -- a grid of radio chips,
+    // the same picker as the first-run look step, so no Settings primitive fits.
+    id: 'display.theme',
+    params: { sub: 'appearance' },
+    labelKey: 'pages.settings.displayPanel.theme',
+    descriptionKey: 'pages.settings.displayPanel.select_a_theme_for_the_dashboard',
     tab: 'display',
     type: 'buttonGroup',
     occurrence: 1,
@@ -393,6 +435,16 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     type: 'toggle',
     occurrence: 1,
     configKey: 'instances.enabled',
+  },
+  {
+    // RemoteControlCard draws its on/off state from raw markup (no Settings
+    // primitive), so the extractor never sees it.
+    id: 'instances.remote-control',
+    labelKey: 'pages.settings.remoteControlCard.title',
+    tab: 'instances',
+    type: 'toggle',
+    occurrence: 1,
+    settingId: 'instances.remote-control',
   },
   // BotChannelPanel's SecretFields take their labels from each channel's spec, so the
   // extractor never sees them; each spec passes a literal catalog key, indexed here.
@@ -487,6 +539,38 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     occurrence: 1,
     settingId: 'kiro-sign-in',
   },
+  // Settings → Memory's Pinned memory switch sits on the Memory page's inner
+  // Settings tab, built from a bare Toggle the extractor never sees. `focus`
+  // opens that tab (MEMORY_FOCUS_SETTINGS in pages/overview/MemoryTab.tsx), and
+  // the row's `data-setting-key` is the highlight's anchor.
+  {
+    id: 'memory.pinned-memory',
+    labelKey: 'pages.overview.memoryTab.pinned_memory',
+    descriptionKey: 'pages.overview.memoryTab.pinned_memory_help',
+    tab: 'memory',
+    params: { focus: 'settings' },
+    type: 'toggle',
+    occurrence: 1,
+    configKey: 'memory.pinned_memory',
+  },
+  // Settings → General's two import sections (ImportPanel.tsx): the agent import
+  // button and the Back up & restore configuration card PortabilityTab draws.
+  // Buttons, no setting, so the extractor never sees them. ImportPanel carries
+  // both `data-setting-label` anchors.
+  {
+    id: 'general.import-from-another-agent',
+    labelKey: 'pages.settings.importPanel.import_from_another_agent',
+    tab: 'general',
+    type: 'buttonGroup',
+    occurrence: 1,
+  },
+  {
+    id: 'general.back-up-restore-configuration',
+    labelKey: 'pages.settings.importPanel.back_up_restore_configuration',
+    tab: 'general',
+    type: 'buttonGroup',
+    occurrence: 1,
+  },
   // Settings → Connections opens one OAuth app part per PRE-REGISTERED registry
   // provider, so the parts are data, not JSX the extractor can see. Derive an
   // entry per provider from the registry itself. A hit opens that card's part
@@ -516,5 +600,49 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     type: 'input',
     occurrence: 1,
     settingId: 'connections-oauth-client-google',
+  },
+  // Settings → Agent's Subagent Settings and Pre-started Sessions cards
+  // (AgentRunSettings in pages/overview/KiroCrewCfgTab.tsx). They are drawn from
+  // raw inputs and the tab's own CfgNumber and CfgSelect rows, not the Settings*
+  // primitives the extractor reads. The cards mount after a lazy import and the
+  // config read, so `settingId` makes the highlight wait for each row's anchor.
+  {
+    id: 'agent.max-concurrent-subagents',
+    labelKey: 'pages.overview.kiroCrewCfgTab.max_concurrent_subagents',
+    tab: 'agent',
+    type: 'input',
+    occurrence: 1,
+    configKey: 'agent.max_subagents',
+    settingId: 'agent.max-concurrent-subagents',
+  },
+  {
+    id: 'agent.kept-ready',
+    labelKey: 'pages.overview.kiroCrewCfgTab.pool_size',
+    descriptionKey: 'pages.overview.kiroCrewCfgTab.number_of_pre_spawned_processes_0_disables',
+    tab: 'agent',
+    type: 'input',
+    occurrence: 1,
+    configKey: 'session.pool_size',
+    settingId: 'agent.kept-ready',
+  },
+  {
+    id: 'agent.uses-bot',
+    labelKey: 'pages.overview.kiroCrewCfgTab.pool_agent',
+    descriptionKey: 'pages.overview.kiroCrewCfgTab.agent_for_pool_processes_empty_uses_default_agent',
+    tab: 'agent',
+    type: 'select',
+    occurrence: 1,
+    configKey: 'session.pool_agent',
+    settingId: 'agent.uses-bot',
+  },
+  {
+    id: 'agent.retire-after',
+    labelKey: 'pages.overview.kiroCrewCfgTab.pool_ttl',
+    descriptionKey: 'pages.overview.kiroCrewCfgTab.max_age_for_pooled_processes_0_disables_expiry',
+    tab: 'agent',
+    type: 'input',
+    occurrence: 1,
+    configKey: 'session.pool_ttl_secs',
+    settingId: 'agent.retire-after',
   },
 ]

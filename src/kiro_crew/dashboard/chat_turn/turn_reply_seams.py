@@ -7,12 +7,17 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import quote
 
-from kiro_crew.constants import reflow_and_label_glued_option_marker
+from kiro_crew.constants import reflow_and_label_glued_option_marker, strip_control_comments
 from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND, chunk_generation, slot_history_key
+from kiro_crew.dashboard.live_thinking import flush_live_thinking, note_live_thinking
+from kiro_crew.dashboard.slot_persistence.message_entries import text_as_written
 from kiro_crew.dashboard.state import row_mid
+from kiro_crew.dashboard.turn_dispatch import turn_limit_fired
+from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
 from kiro_crew.security import redact
 from kiro_crew.security.text_redaction import ends_plain_sentence as _ends_plain_sentence
@@ -32,12 +37,12 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.file_changes import _note_reply_row
     from kiro_crew.dashboard.chat_turn.segment_flush import (
-        _cleared_segment_text,
         _flush_segment,
         _give_back_run,
         _hold_segment_tail,
         _open_segment_with,
         _redact_segment,
+        _reset_segment_text,
         _segment_row_meta,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
@@ -45,8 +50,10 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_stats import (
         _broadcast_turn_stats,
         _last_reply_row,
+        _note_turn_billed,
         _persist_abnormal_turn_usage,
         _session_selected_auto,
+        _turn_effort,
         turn_stats_meta,
     )
 
@@ -111,7 +118,9 @@ async def _persist_partial_reply(turn, reason: str = "") -> None:
     #
     # A run the live stream held at the turn's last display boundary is
     # settled first: back on its row, or into this text when it is part of it.
-    rows_changed = _drop_wire_tail(turn)
+    rows_changed = _drop_wire_tail(
+        turn, keep_for_stream=bool(turn.assistant_text) and not turn._reply_flushed
+    )
     if turn.assistant_text and not turn._reply_flushed:
         slot.purge_chunks()
         # Same glued-marker repair and whole-text redaction as
@@ -224,6 +233,8 @@ async def _record_abnormal_turn_usage(
     if billing is None or turn._turn_usage_persisted:
         return
     _usage, _elapsed_ms = billing
+    # Before the write, which can fail or be cancelled.
+    _note_turn_billed(turn, _usage)
     if await _persist_abnormal_turn_usage(
         slot,
         turn.client,
@@ -233,6 +244,7 @@ async def _record_abnormal_turn_usage(
         since=turn._turn_stats0,
         usage=_usage,
         delivered=turn._saw_text_chunk,
+        reasoning_effort=_turn_effort(turn),
     ):
         turn._turn_usage_persisted = True
 
@@ -271,6 +283,8 @@ def _stamp_abnormal_turn_footer(turn) -> tuple[bool, tuple[TurnUsage, int] | Non
             turn._turn_elapsed_ms,
             model=turn._turn_model,
             ttft_ms=_ttft_visible.ms,
+            first_event_ms=turn._first_event.ms,
+            first_visible_ms=_ttft_visible.visible_ms,
             cache_rewrite=turn._turn_cache_rewrite,
             cache_likely=turn._turn_cache_likely,
         )
@@ -303,6 +317,8 @@ def _attach_abnormal_turn_stats(
     *,
     model: str | None = None,
     ttft_ms: int = 0,
+    first_event_ms: int = 0,
+    first_visible_ms: int = 0,
     cache_rewrite: bool = False,
     cache_likely: bool = False,
 ) -> bool:
@@ -321,7 +337,8 @@ def _attach_abnormal_turn_stats(
     ``ttft_ms`` and ``cache_rewrite`` are the served model, the first-output
     latency and the prompt-cache rewrite flag EVENT_COMPLETE already read, when
     it did: a cut after the completion keeps the footer the completion would
-    have written, all three included. A turn the seam bills itself reads the
+    have written, all three included, with ``first_event_ms`` and
+    ``first_visible_ms`` beside ``ttft_ms``. A turn the seam bills itself reads the
     model here and, as before, records no ``ttft_ms``; it was never judged
     against the previous turn's cache, so it carries no rewrite flag either.
     ``cache_likely``, the estimated flag, is carried the same way as ``cache_rewrite``.
@@ -351,13 +368,26 @@ def _attach_abnormal_turn_stats(
             or "",
             cache_rewrite=cache_rewrite,
             cache_likely=cache_likely,
+            model_source=turn.client,
+            # None until _on_complete captures it: a cut after completion keeps
+            # the captured level even when the seam reads the model itself.
+            reasoning_effort=getattr(turn, "_turn_reasoning_effort", None),
         )
         row = _last_reply_row(slot, turn._turn_msg_boundary, turn._turn_start_mid)
         if stats is None or row is None:
             return False
         if ttft_ms > 0:
             stats["ttft_ms"] = int(ttft_ms)
+        if first_event_ms > 0:
+            stats["first_event_ms"] = int(first_event_ms)
+        if first_visible_ms > 0:
+            stats["first_visible_ms"] = int(first_visible_ms)
         row.setdefault("meta", {})["turn_stats"] = stats
+        # Imported here: this body runs on the chat runner module's globals.
+        from kiro_crew.dashboard.engine_subagent_record import attach_engine_record
+
+        # The turn's engine sub-agents, recorded on the row its footer went on.
+        attach_engine_record(slot, row)
         slot._dirty = True
     except Exception:
         logger.debug(
@@ -394,6 +424,10 @@ def _emit_wire(turn, wire: str) -> None:
     row = slot.append("chunk", wire, "chunk")
     row["seq"] = turn.chunk_seq
     row["gen"] = chunk_generation()
+    # Imported here: this function runs on chat_runner's globals.
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+    _live_stream.note_text(state, slot.key, wire)
     state.broadcast_ws(
         "chat_chunk",
         {"slot": slot.key, "content": wire, "seq": turn.chunk_seq, "gen": chunk_generation()},
@@ -454,7 +488,14 @@ def _settle_held(turn, wire: str, *, continued: bool) -> str:
         _give_back_run(state, slot, row, wire, variant_idx)
         _log_given_back(turn, wire, step)
         return ""
-    turn.assistant_text = _open_segment_with(slot, turn.assistant_text, run)
+    pending = turn.assistant_text
+    turn.assistant_text = _open_segment_with(slot, pending, run)
+    if turn._deferred_cut_text:
+        # The run stands in front of the pending text, so it stands in front of
+        # the deferred segment's record too: a compaction terminal keeps the
+        # pending text only while it starts with that record.
+        head = turn.assistant_text[: len(turn.assistant_text) - len(pending)]
+        turn._deferred_cut_text = head + turn._deferred_cut_text
     return wire
 
 
@@ -511,21 +552,32 @@ def _cut_segment(turn, *, broadcast: bool = True) -> None:
     else:
         row = _flush_segment(state, slot, kept, broadcast=broadcast)
         turn._held_runs.append((row, own, row.get("variant_idx"), turn._crew_log_step))
-    turn.assistant_text = _cleared_segment_text(slot)
+    # This cut saved the segment an earlier cut was deferred over, so the
+    # deferral ends here: a compaction terminal finalizes the pending text only
+    # when it starts with the deferred segment (_on_compaction_status).
+    _reset_segment_text(turn)
 
 
-def _drop_wire_tail(turn) -> bool:
-    """Discard what _wsred withholds without streaming it, settling a run it
+def _drop_wire_tail(turn, *, keep_for_stream: bool = False) -> bool:
+    """Discard what _wsred withholds without broadcasting it, settling a run it
     holds for a boundary first. Call it BEFORE the segment it drops is
     cleared, so a run that belongs to that segment is dropped with it.
+
+    ``keep_for_stream`` gives the redacted remainder only to the Crew API stream
+    when the segment is kept. Settling already feeds any run given back to its row.
 
     True when it settled such a run: back on its row, which changes a row
     already in the window, or into the current segment's text."""
     _wsred = turn._wsred
     settled = bool(turn._held_runs)
-    if settled:
+    if settled or keep_for_stream:
         continued = _held_continued(turn)
-        _settle_held(turn, _wsred.flush(), continued=continued)
+        wire = _settle_held(turn, _wsred.flush(), continued=continued)
+        if keep_for_stream:
+            # Imported here: this function runs on chat_runner's globals.
+            from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+            _live_stream.note_text(turn.state, turn.slot.key, wire)
     _wsred.reset()
     return settled
 
@@ -541,6 +593,8 @@ def _flush_thinking_stream(turn) -> None:
     if wire:
         _ttft_visible.mark(wire)
         state.broadcast_ws("chat_thinking", {"slot": slot.key, "content": wire})
+        note_live_thinking(slot, wire)
+    flush_live_thinking(slot)
 
 
 def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
@@ -569,7 +623,13 @@ def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
 
     Sync on purpose — the handler and this turn share the event loop, so
     the flush cannot interleave with chunk processing.
+
+    Does nothing once the end-of-turn flush saved the reply (``_reply_flushed``):
+    the handle outlives that flush while the turn is saved and its Stop hooks
+    run, and ``assistant_text`` keeps the saved text for them.
     """
+    if turn._reply_flushed:
+        return
     slot = turn.slot
     state = turn.state
     # Drop the wire redactor's withheld tail instead of emitting it: a
@@ -577,9 +637,10 @@ def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
     # streaming message at the steer boundary, opening a phantom streaming
     # bubble below the steer card. No text is lost — assistant_text
     # accumulates the full segment independently of the wire buffer, and
-    # _flush_segment persists (and re-redacts) that full text. A run held at
+    # _flush_segment persists (and re-redacts) the full text. A run held at
     # an earlier tool call is settled into its row or into this segment.
-    _drop_wire_tail(turn)
+    # The Crew API stream has no turn-end refresh, so it alone gets the tail.
+    _drop_wire_tail(turn, keep_for_stream=True)
     if turn.assistant_text.strip():
         # The persisted row may hold text the redactor never broadcast (a
         # fully withheld first chunk). It is published quietly, so it is
@@ -610,8 +671,31 @@ def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
         # the empty-response branch and requeue the ORIGINAL prompt —
         # re-running its side effects.
         turn._produced_visible_output = True
-    # The flush consumes the raw copy; a blank segment does not.
-    turn.assistant_text = _cleared_segment_text(slot)
+    # The flush consumes the raw copy; a blank segment does not. This cut saved
+    # the segment an earlier cut was deferred over, so the deferral ends here too.
+    _reset_segment_text(turn)
+
+
+def _notice_segment_cut(turn) -> None:
+    """Finalize the accumulated text as a segment before a notice row lands
+    while the reply goes on (``session_events._cut_streamed_segment``).
+
+    A display boundary inside the reply, like a tool call: the run the wire
+    redactor still withholds waits for the text after the notice
+    (_cut_segment), so a value split across the notice is redacted whole.
+    A reply the end-of-turn flush saved is left alone, as at the steer cut.
+    """
+    if turn._reply_flushed:
+        return
+    if turn.assistant_text:
+        _cut_segment(turn)
+        _turn_flushed_visible_text = True
+        turn._turn_flushed_visible_text = _turn_flushed_visible_text
+        # Visible output, as at the steer cut: a reply that ends right after the
+        # notice with no more text answered already and is not an empty response.
+        turn._produced_visible_output = True
+    else:
+        turn.state.broadcast_ws("chat_segment", {"slot": turn.slot.key})
 
 
 def _emit_stale(
@@ -696,29 +780,82 @@ def _turn_full_reply_text(turn: "_ChatTurn") -> tuple[str, str]:
     single segment has not been flushed into the window.
     """
     trailing = turn.assistant_text
-    non_empty = _turn_reply_segments(turn)
-    if not non_empty:
+    segments = _turn_reply_segments(turn)
+    if not segments:
         return trailing, trailing
-    return "\n\n".join(non_empty), non_empty[-1]
+    return "\n\n".join(s for s in segments if s), segments[-1]
 
 
 def _turn_reply_segments(turn: "_ChatTurn") -> list[str]:
-    """THIS turn's non-empty reply rows, in window order; ``[]`` when none is named.
+    """THIS turn's reply rows that had text, in window order; ``[]`` when none is named.
+
+    Each row is read through :func:`_mirror_row_text`, so a row that held only a
+    tag is an empty segment. It stays in the list: it is still the turn's newest
+    row, and an earlier row's ``[OPTIONS:]`` ask must not become the final segment.
 
     The row ids and why they come from the snapshot: :func:`_turn_full_reply_text`.
     """
+    return [_mirror_row_text(p) for _, p in _turn_reply_rows(turn) if p]
+
+
+def _turn_reply_rows(turn: "_ChatTurn") -> list[tuple[str | None, str]]:
+    """``(row id, text as written)`` for each of THIS turn's reply rows, in window order."""
     slot = turn.slot
     snapshot = turn._reply_mids_snapshot
     mids = snapshot if isinstance(snapshot, list) else getattr(slot, "_turn_reply_mids", None)
     if not isinstance(mids, list) or not mids:
         return []
     wanted = set(mids)
-    parts = [
-        row.get("content", "")
+    # A saved row names the session's stored copy of each picture. The mirror may
+    # send a picture only from where the agent works, so it reads the paths the
+    # agent wrote; its gates then judge those.
+    return [
+        (row_mid(row), text_as_written(row_mid(row), row.get("content", "")))
         for row in slot.messages
         if row_mid(row) in wanted and row.get("role") == "assistant"
     ]
-    return [p for p in parts if p]
+
+
+def _turn_transcript_entries(turn: "_ChatTurn") -> list[dict]:
+    """THIS turn's reply text and its own tool calls, in order and as written.
+
+    What a Stop hook reads as ``turn_transcript`` before its redaction. The rows
+    between two calls are one ``text`` entry, joined as :func:`_turn_full_reply_text`
+    joins them; a call comes after the last reply row saved when it finished
+    (``turn._stop_hook_calls``), and an ``omitted`` entry after the kept calls
+    counts the calls past the list's bound. A turn that names no row has
+    ``turn.assistant_text`` as its text, as there.
+    """
+    rows = _turn_reply_rows(turn)
+    ids = [mid for mid, _ in rows]
+    entries: list[dict] = []
+
+    def add_text(texts: list[str]) -> None:
+        joined = "\n\n".join(t for t in (_mirror_row_text(p) for p in texts if p) if t)
+        if joined:
+            entries.append({"type": "text", "text": joined})
+
+    start = 0
+    for before, call in turn._stop_hook_calls:
+        end = max(start, ids.index(before) + 1 if before in ids else 0)
+        add_text([p for _, p in rows[start:end]])
+        start = end
+        entries.append(dict(call))
+    if turn._stop_hook_calls_left_out:
+        entries.append({"type": "omitted", "tool_calls": turn._stop_hook_calls_left_out})
+    add_text([p for _, p in rows[start:]] if rows else [turn.assistant_text])
+    return entries
+
+
+def _mirror_row_text(text: str) -> str:
+    """*text* without kiro-cli's steering acks, then without the control tags ending it.
+
+    The strip is tail-anchored, so it runs on each row before the rows are joined:
+    after the join a mid-turn row's ``<!-- keep-visible -->`` sits mid-body. The ack
+    goes first because kiro-cli writes it after the text it follows, so a tag the
+    ack trails ends the row only once the ack is gone.
+    """
+    return strip_control_comments(strip_steering_acks(text))
 
 
 #: Channel for the bell entry a dying turn raises (notifications/bus.py).
@@ -742,6 +879,8 @@ _TurnDiedNote = Literal[
     "chat_stopped_busy",
     "chat_stopped_refused",
     "chat_stopped_stalled",
+    "chat_stopped_time_limit",
+    "chat_stopped_step_limit",
 ]
 #: Each one's English body, kept on the note for every reader with no catalog.
 _TURN_DIED_BODIES: dict[_TurnDiedNote, str] = {
@@ -767,19 +906,71 @@ _TURN_DIED_BODIES: dict[_TurnDiedNote, str] = {
     "chat_stopped_stalled": (
         "The chat stalled and could not recover. Open the chat to start a new one."
     ),
+    "chat_stopped_time_limit": "Time limit hit. Open for details.",
+    # Read whether or not a queued message then carries the chat on: the turn did
+    # stop at the cap, and the chat shows where.
+    "chat_stopped_step_limit": (
+        "The agent hit its step limit. Open the chat to see where it stopped."
+    ),
 }
+
+
+def _notify_turn_limit(state, slot, turn_exit) -> None:
+    """Ring the bell for a turn its time limit stopped, from the turn's tail.
+
+    No arm sets ``died_notice`` for it: the limit cancels a turn as a Stop does. Silent when the
+    turn rang or a person stopped it (``bell_settled``), or a close took the chat away."""
+    if not turn_limit_fired(turn_exit.runner) or turn_exit.bell_settled:
+        return
+    if state._slots.get(slot.key) is slot:
+        ended = SimpleNamespace(state=state, slot=slot, session_key=turn_exit.session_key)
+        _notify_turn_died(ended, "chat_stopped_time_limit")
+
+
+def _turn_chat_is_private(turn) -> bool:
+    """Whether the dying turn's chat is Incognito or Temporary, judged from its tab.
+
+    The tab object still answers once a close has taken it out of the registry: its
+    own mode (a stricter one still pending included). So do the session the turn ran
+    under and the one the tab is linked to, such as a channel tab's thread: the mode
+    a channel command set under either key counts (a legacy tab's bare Slack
+    timestamp under its ``slack:`` key). A channel tab that is not linked yet does
+    not say which channel session it belongs to, so it counts as private.
+    """
+    from kiro_crew.dashboard.handlers._shared import is_restricted_session_key
+    from kiro_crew.dashboard.slot_persistence.metadata_line import pending_slot_memory_mode
+    from kiro_crew.messaging import privacy_mode
+    from kiro_crew.messaging.link import canonical_key
+
+    slot = turn.slot
+    # Its own mode, and a stricter one a background save committed for the tab
+    # that the loop has not copied onto it yet.
+    if getattr(slot, "is_restricted", False) is True:
+        return True
+    if pending_slot_memory_mode(slot) not in (None, "persistent"):
+        return True
+    linked = getattr(slot, "linked_session_key", "")
+    linked = linked if isinstance(linked, str) else ""
+    keys = {key for key in (turn.session_key, linked) if isinstance(key, str) and key}
+    for key in keys | {canonical_key(key) for key in keys}:
+        # privacy_mode holds a mode a channel command set under any key, a tab's
+        # own ``dashboard:`` key included; the dashboard predicate reads it only for
+        # channel keys.
+        if privacy_mode.is_restricted(key) or is_restricted_session_key(turn.state, key):
+            return True
+    return not linked and getattr(slot, "channel_origin", False) is True
 
 
 def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
     """Raise a notification-bell entry for a turn that DIED and needs the user.
 
     *note* names why, as a key of :data:`_TURN_DIED_BODIES`. When a turn ends in
-    an error the user must act on -- a provider 5xx / throttle, a content-filter refusal, or a
-    terminal transport death -- the transcript shows the inline error card with
-    its Resume/Continue control, but nothing reaches the bell, so an operator
-    working in another session learns work has stopped only by opening it. This
-    reuses the one notification-bus publish path (``state.notify`` ->
-    ``payload_from_legacy`` -> ``NotificationBus.push``, the same path
+    an error the user must act on -- a provider 5xx / throttle, a content-filter refusal, a
+    terminal transport death, or the engine's per-turn request cap -- the transcript
+    shows the inline error card with its Resume/Continue control, but nothing reaches
+    the bell, so an operator working in another session learns work has stopped only
+    by opening it. This reuses the one notification-bus publish path (``state.notify``
+    -> ``payload_from_legacy`` -> ``NotificationBus.push``, the same path
     ``send_notification`` uses) rather than adding a new surface.
 
     Called ONLY from the TERMINAL arms (never a ``will_retry`` recovery, which
@@ -790,11 +981,15 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
     itself; a user who wants it louder (or muted) raises (or mutes) the channel
     in Settings -> Notifications.
 
-    Two scopings keep it from firing where it is not wanted:
+    Three scopings keep it from firing where it is not wanted:
 
     * An APP-owned chat (``slot._app``) is skipped -- an app owns its chat's
       continuation, so a dead turn there is the app's to handle, not an
       operator's to be alerted to.
+    * A throwaway API slot (``slot._dashboard_card_exempt``: the session of one
+      ``/v1/responses`` or ``/v1/chat/completions`` request, of a Bot wake or of
+      a scheduled run) is skipped -- nobody follows it, and it is removed when
+      its request returns, so the note's link would open a chat that is gone.
     * ``group_key`` is one entry per session, so a session that dies, is
       resumed, and dies again stacks into a single bell row instead of a pile;
       ``publisher_session`` attributes the note to the session so THAT session's
@@ -811,6 +1006,10 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
     # An app owns its chat's continuation; a human-created session has _app "".
     if getattr(slot, "_app", ""):
         return
+    # One request's or one wake's session, removed when it returns: nobody
+    # follows it, and the note's link would open a chat that is gone.
+    if getattr(slot, "_dashboard_card_exempt", False) is True:
+        return
     session_key = turn.session_key
     try:
         # A dashboard-internal path (NotificationBus validates: leading "/",
@@ -818,6 +1017,26 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
         # shape the SPA reads (chat_backfill.session_deep_link); quoted because
         # a channel/cron session key is not guaranteed URL-safe.
         url = f"/chat?sid={quote(slot.key, safe='')}" if slot.key else None
+        meta: dict[str, str] = {}
+        if slot.key:
+            # Name the dying slot so the banner gate scopes to it: a banner is
+            # suppressed only while the operator is viewing THAT slot
+            # (targetsCurrentView's n.slot === activeSlot branch), not whenever
+            # they are on any /chat page -- which is the whole "in another
+            # session" case this exists for. Same key member_message_notes uses.
+            meta["slot"] = slot.key
+            # The transcript Resume chat reopens once the tab is archived: the
+            # slot name alone names none.
+            meta["history_key"] = slot_history_key(slot)
+        # A Bot's own DM thread is not a chat-page surface, so `/chat?sid=`
+        # would open the chat page on some other session. Its note links the
+        # Members page thread, as the Bot's other notes do.
+        from kiro_crew.dashboard.mate_thread_wakes import is_crewmate_thread
+
+        if is_crewmate_thread(slot):
+            from kiro_crew.dashboard.member_message_notes import thread_url
+
+            url = thread_url(slot.agent)
         # Build the payload and set group_key on it, the way every other legacy
         # producer stacks a note (member_message_notes._publish,
         # terminal_lifecycle, member_goals): group_key is a schema field the bus
@@ -827,12 +1046,7 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
             _TURN_DIED_KIND,
             "⚠️ A chat stopped",
             _TURN_DIED_BODIES[note],
-            # Name the dying slot so the banner gate scopes to it: a banner is
-            # suppressed only while the operator is viewing THAT slot
-            # (targetsCurrentView's n.slot === activeSlot branch), not whenever
-            # they are on any /chat page -- which is the whole "in another
-            # session" case this exists for. Same key member_message_notes uses.
-            {"slot": slot.key} if slot.key else None,
+            meta or None,
             url=url,
             channel=_TURN_DIED_CHANNEL,
             # The session's own mute applies to its dead-turn alert. Keyed on
@@ -843,7 +1057,17 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
             # member_message_notes publishes under.
             publisher_session=slot.key or None,
             i18n={"id": note},
+            dnd_exempt=True,
         )
+        # Judged here, from the tab this turn holds: by delivery a close can have
+        # taken the tab out of the registry and resettled its restricted key, and
+        # the note names the chat only by the tab.
+        try:
+            payload.restricted = _turn_chat_is_private(turn)
+        except Exception:
+            # Unread, the note still rings, and an export leaves it out.
+            logger.debug("Dead-turn note privacy unread for slot %s", slot.key, exc_info=True)
+            payload.restricted = True
         # One stacked bell row per session, not one per death.
         if session_key:
             payload.group_key = f"turn-died:{session_key}"

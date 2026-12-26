@@ -21,8 +21,10 @@ from __future__ import annotations
 import importlib
 import json
 import sqlite3
+import sys
 from pathlib import Path
 from types import ModuleType
+from urllib.error import URLError
 
 import pytest
 from onboarding_import_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -146,27 +148,21 @@ class TestSourceDetection:
             "workspaces": 1,
         }
 
-    def test_openclaw_profile_is_normalized_for_state_discovery(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "profile, state_dir",
+        [
+            pytest.param("Review", ".openclaw-review", id="profile_is_normalized"),
+            pytest.param("default", ".openclaw", id="default_profile_uses_unprofiled_state"),
+        ],
+    )
+    def test_openclaw_profile_picks_its_state(
+        self, tmp_path: Path, profile: str, state_dir: str
+    ) -> None:
         home = tmp_path / "home"
-        state = home / ".openclaw-review"
+        state = home / state_dir
         state.mkdir(parents=True)
 
-        result = _api().detect_sources(
-            home=home,
-            env={"OPENCLAW_PROFILE": "Review"},
-        )
-
-        assert _source(result, "openclaw")["root"] == str(state)
-
-    def test_openclaw_default_profile_uses_unprofiled_state(self, tmp_path: Path) -> None:
-        home = tmp_path / "home"
-        state = home / ".openclaw"
-        state.mkdir(parents=True)
-
-        result = _api().detect_sources(
-            home=home,
-            env={"OPENCLAW_PROFILE": "default"},
-        )
+        result = _api().detect_sources(home=home, env={"OPENCLAW_PROFILE": profile})
 
         assert _source(result, "openclaw")["root"] == str(state)
 
@@ -445,7 +441,10 @@ class TestGeminiSource:
         """
         unstattable = tmp_path / ("z" * 300) / "settings.json"
 
-        if not IS_WINDOWS:
+        if sys.version_info >= (3, 14):
+            # ``Path.exists`` answers False for every OSError from CPython 3.14.
+            assert unstattable.exists() is False
+        elif not IS_WINDOWS:
             with pytest.raises(OSError):
                 unstattable.exists()
 
@@ -555,15 +554,30 @@ class TestGeminiSource:
             for item in result["skipped"]
         )
 
-    def test_unc_project_uri_is_refused_without_probing(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("decoder", ["real", "refuses", "drops-the-host"])
+    def test_unc_project_uri_is_refused_without_probing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decoder: str
+    ) -> None:
         """A ``file:////server/share`` folderUri must never become a workspace.
 
         The decoded UNC path IS absolute on Windows, so it would pass the
         not-absolute refusal and reach the workspace/config probes — and
         merely probing a UNC path makes Windows open an SMB connection (and
         authenticate) to a host named by a foreign config file. It must be
-        refused at decode time, before any candidate path is built.
+        refused at decode time, before any candidate path is built. From
+        Python 3.14 the POSIX ``url2pathname`` refuses that path itself, or
+        drops the host when it is this machine's name; the answer stays.
         """
+        if decoder != "real":
+            if IS_WINDOWS:
+                pytest.skip("what the POSIX decoder does")
+
+            def _decode(encoded: str) -> str:
+                if decoder == "refuses":
+                    raise URLError("file:// scheme is supported only on localhost")
+                return "/" + encoded.removeprefix("//").partition("/")[2]
+
+            monkeypatch.setattr(gemini_source, "url2pathname", _decode)
         home = tmp_path / "home"
         root = home / ".gemini"
         (root / "config" / "projects").mkdir(parents=True)

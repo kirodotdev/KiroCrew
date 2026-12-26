@@ -45,6 +45,8 @@ def _unmeasurable_slice(monkeypatch: pytest.MonkeyPatch) -> None:
     # A pressured probe also asks whether the agent slice binds; a host whose
     # slice is near its ceiling would otherwise reword every pressured line.
     monkeypatch.setattr(rs, "_read_agent_ceiling", lambda: None, raising=False)
+    # A synthetic host reading in this file must not inherit the runner's cgroup view.
+    monkeypatch.setattr(rs, "_memory_limit_out_of_view", lambda: False, raising=False)
     # The pull tool also reads the spawn gate's own figure; pin it clear of any
     # floor so a tool case never turns on the CI host's free memory.
     monkeypatch.setattr(rs, "_read_spawn_floor_figure", lambda _min_gb: (32.0, ""))
@@ -56,6 +58,8 @@ def _unmeasurable_slice(monkeypatch: pytest.MonkeyPatch) -> None:
 _REAL_SLICE_PROBE = rs._read_agent_slice_tasks
 #: The genuine cost-log reader, bound the same way.
 _REAL_LEARNED_SETTLED = rs._read_learned_settled
+#: The genuine spawn-floor figure reader, bound the same way.
+_REAL_SPAWN_FLOOR_FIGURE = rs._read_spawn_floor_figure
 
 
 # ── _classify ────────────────────────────────────────────────────────────────
@@ -391,6 +395,63 @@ def test_temp_headroom_reads_statvfs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
     reading = rs.temp_headroom("/somewhere")
     assert reading == rs.TempHeadroom("/somewhere", 5.0, 10.0, 200)
+
+
+def test_temp_headroom_counts_macos_purgeable_space(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = SimpleNamespace(
+        f_blocks=1000, f_bavail=30, f_frsize=4096, f_files=200_000, f_favail=100_000
+    )
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(platform_compat, "macos_volume_available_bytes", lambda root: 270 * 4096)
+    reading = rs.temp_headroom("/tmp")
+    assert reading == rs.TempHeadroom("/tmp", 27.0, 50.0, 100_000)
+    assert not reading.low
+
+
+@pytest.mark.parametrize("volume_free", [None, 0, 10 * 4096])
+def test_temp_headroom_keeps_statvfs_without_a_larger_volume_reading(
+    monkeypatch: pytest.MonkeyPatch, volume_free: int | None
+) -> None:
+    fake = SimpleNamespace(f_blocks=1000, f_bavail=30, f_frsize=4096, f_files=2000, f_favail=200)
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(platform_compat, "macos_volume_available_bytes", lambda root: volume_free)
+    reading = rs.temp_headroom("/tmp")
+    assert reading == rs.TempHeadroom("/tmp", 3.0, 10.0, 200)
+
+
+def test_temp_headroom_caps_the_volume_reading_at_the_volume_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = SimpleNamespace(f_blocks=1000, f_bavail=30, f_frsize=4096, f_files=0, f_favail=0)
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(platform_compat, "macos_volume_available_bytes", lambda root: 5000 * 4096)
+    reading = rs.temp_headroom("/tmp")
+    assert reading is not None and reading.free_space_pct == 100.0
+
+
+def test_temp_headroom_reads_the_volume_of_its_own_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+    fake = SimpleNamespace(f_blocks=1000, f_bavail=30, f_frsize=4096, f_files=2000, f_favail=200)
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(
+        platform_compat, "macos_volume_available_bytes", lambda root: asked.append(root)
+    )
+    rs.temp_headroom("/Volumes/scratch/tmp")
+    assert asked == ["/Volumes/scratch/tmp"]
+
+
+@pytest.mark.parametrize(
+    "geometry,free_space_pct",
+    [({"f_blocks": 1000, "f_frsize": 0}, 3.0), ({"f_blocks": 0, "f_frsize": 4096}, 100.0)],
+)
+def test_temp_headroom_ignores_the_volume_reading_on_zero_geometry(
+    monkeypatch: pytest.MonkeyPatch, geometry: dict[str, int], free_space_pct: float
+) -> None:
+    fake = SimpleNamespace(f_bavail=30, f_files=2000, f_favail=200, **geometry)
+    monkeypatch.setattr(rs.os, "statvfs", lambda root: fake, raising=False)
+    monkeypatch.setattr(platform_compat, "macos_volume_available_bytes", lambda root: 500 * 4096)
+    reading = rs.temp_headroom("/tmp")
+    assert reading is not None and reading.free_space_pct == free_space_pct
 
 
 def test_temp_headroom_without_inode_accounting_is_not_low(
@@ -1410,6 +1471,30 @@ def test_an_unblocked_line_never_shows_a_gate_figure_below_the_bar(monkeypatch) 
         m = re.search(r"gate reads ([0-9.]+) GB.*?at least ([0-9.]+) GB", text)
         assert m, text
         assert float(m.group(1)) >= float(m.group(2)), text
+
+
+@pytest.mark.parametrize("settled_gb, reading_gb", [(0.82, 2.46875), (0.823, 2.474)])
+def test_the_verdict_its_figure_and_the_floor_line_agree_near_the_bar(
+    monkeypatch, tmp_path, settled_gb: float, reading_gb: float
+) -> None:
+    """A host reading within 0.005 GB of the bar (2.47 GB, then 2.473 GB): the
+    verdict the gate's inline path takes, the comparison of the returned figure
+    its off-loop path makes and the floor line all give the same answer."""
+    import kiro_crew.subagent as sa
+
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemAvailable: {round(reading_gb * 1024 * 1024)} kB\n", encoding="utf-8")
+    real = sa.check_memory_available
+    monkeypatch.setattr(
+        sa, "check_memory_available", lambda min_gb: real(min_gb=min_gb, path=str(meminfo))
+    )
+    monkeypatch.setattr(rs, "_read_spawn_floor_figure", _REAL_SPAWN_FLOOR_FIGURE)
+    monkeypatch.setattr(rs, "_read_learned_settled", lambda: {"kirocrew": settled_gb})
+    reading = rs.spawn_floor_reading(_spawn_cfg(2.0))
+    ok, figure = real(min_gb=reading.min_start_gb, path=str(meminfo))
+    assert reading.available_gb == figure
+    assert ok == (figure >= reading.min_start_gb)  # what the off-loop gate path compares
+    assert reading.blocked == (not ok)
 
 
 def test_a_remote_caller_takes_no_reading_and_is_never_blocked(monkeypatch) -> None:

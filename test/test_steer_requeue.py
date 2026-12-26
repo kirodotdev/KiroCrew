@@ -434,7 +434,6 @@ class TestSteerRegisteredBeforeAwait:
         slot = _running_slot(state)
 
         async def _steer(message):
-            # Simulate _requeue_unconsumed_steers running mid-await.
             from kiro_crew.dashboard.chat_runner import _requeue_unconsumed_steers
 
             _requeue_unconsumed_steers(state, slot)
@@ -535,7 +534,7 @@ class TestProductionWiring:
 
         src = Path(cd.__file__).read_text(encoding="utf-8")
         register_at = src.index("slot._pending_steers.append(message)")
-        await_at = src.index("await client.steer(wire_message)")
+        await_at = src.index("await client.steer(wire_message")
         assert register_at < await_at, (
             "pending registration must precede the steer RPC await so a turn "
             "dying mid-write still requeues the steer"
@@ -640,6 +639,10 @@ class TestSteerRequeueOnTurnDeath:
             client=MagicMock(),
             _native_card_output={},
             _native_tracker={},
+            # A top-level turn that landed; the release also ends its retry cycle.
+            _prompt_depth=0,
+            _recovering_promise=False,
+            _noticed_leak=False,
         )
 
         await _turn_release_handles(turn)
@@ -1927,3 +1930,50 @@ class TestClientCannotStampSteerLifecycle:
         assert "steer" not in meta
         assert "steerState" not in meta
         assert "requeued_steer_row_mid" not in meta
+
+
+class TestConsumedCronSteerIsNotAPersonSteer:
+    """A consumed cron steer does not mark the turn as one a person steered."""
+
+    @staticmethod
+    def _turn(slot):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            slot=slot,
+            state=None,
+            _person_steered_turn=False,
+            _refusal_notices=[],
+            _refusal_notices_settled=0,
+            _user_authority_text="",
+            _wake_cycle=None,
+            _echo_held=[],
+            _held_after_terminal=[],
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cron", [True, False])
+    async def test_only_a_persons_consumed_steer_marks_the_turn(self, tmp_path, cron):
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard.chat_turn import steer_queue
+        from kiro_crew.dashboard.chat_utils_injected_rows import WIRE_AUTOMATION_META_KEY
+
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("chat-1-consumed")
+        text = '[Cron notification from "nightly"]\nstill red\n[End of cron notification]'
+        slot._pending_steers = [text]
+        if cron:
+            slot._steer_attachment_meta[text] = {WIRE_AUTOMATION_META_KEY: True}
+        else:
+            slot._steer_user_origin[text] = True
+        turn = self._turn(slot)
+
+        def _settle(slot_, _text, _state):
+            slot_._pending_steers.clear()
+
+        with patch.object(steer_queue, "_settle_consumed_steers", _settle):
+            await steer_queue._on_steer_consumed(turn, SimpleNamespace(text=text))
+
+        # A cron's steer must not veto a stall or compaction replay of the user's prompt.
+        assert turn._person_steered_turn is (not cron)

@@ -14,6 +14,8 @@ knows.
 
 from __future__ import annotations
 
+from kiro_crew.imessage.plaintext import _grapheme_boundary
+
 _MAX_GOAL_CHARS = 60
 
 # Per language: the line with counts, the line without any, the joiner, and
@@ -54,6 +56,12 @@ _TEXT = {
         ", ",
         (("PR на GitHub: {n}",) * 2, ("задачи: {n}",) * 2, ("чаты: {n}",) * 2),
     ),
+    "uk": (
+        "Перевіряю: {parts} — щодо «{goal}».",
+        "Підсумовую стан справ щодо «{goal}».",
+        ", ",
+        (("PR на GitHub: {n}",) * 2, ("завдання: {n}",) * 2, ("чати: {n}",) * 2),
+    ),
     "hi": (
         "{parts} जाँचे जा रहे हैं, “{goal}” के लिए।",
         "“{goal}” का हाल तैयार हो रहा है।",
@@ -67,17 +75,39 @@ _TEXT = {
         (("GitHub-এ {n}টি PR",) * 2, ("{n}টি কাজ",) * 2, ("{n}টি চ্যাট",) * 2),
     ),
 }
+# The same two lines for a thread with no goal to name: with counts, and without.
+_NO_GOAL = {
+    "en": ("Checking {parts}.", "Catching you up."),
+    "zh": ("正在查看{parts}。", "正在整理进展。"),
+    "ja": ("{parts}を確認しています。", "進み具合をまとめています。"),
+    "ko": ("{parts} 확인 중이에요.", "진행 상황을 정리하고 있어요."),
+    "ru": ("Проверяю: {parts}.", "Подвожу итоги."),
+    "uk": ("Перевіряю: {parts}.", "Підсумовую стан справ."),
+    "hi": ("{parts} जाँचे जा रहे हैं।", "आपके लिए हाल तैयार हो रहा है।"),
+    "bn": ("{parts} দেখা হচ্ছে।", "খবর গোছানো হচ্ছে।"),
+}
+
+
+def _goal_cut(short: str) -> int:
+    """Where *short* is cut to leave room for the ellipsis: at most
+    ``_MAX_GOAL_CHARS - 1`` code points, pulled back so the cut never splits one
+    visible character (a vowel sign from its consonant, a conjunct, a flag, a
+    ZWJ emoji). A first character longer than the room is left out whole."""
+    return _grapheme_boundary(short, _MAX_GOAL_CHARS - 1)
 
 
 def checking_text(language: str, goal: str, prs: int, tasks: int, chats: int) -> str:
     """The indicator caption in *language* (English when unknown).
 
-    Zero counts are left out; with none left the line names only the goal.
+    Zero counts are left out; with none left the line names only the goal. An
+    empty *goal* is left out of the line, never drawn as empty quotes.
     """
     with_parts, goal_only, joiner, forms = _TEXT.get(language, _TEXT["en"])
+    if not goal.strip():
+        with_parts, goal_only = _NO_GOAL.get(language, _NO_GOAL["en"])
     short = " ".join(goal.split())
     if len(short) > _MAX_GOAL_CHARS:
-        short = short[: _MAX_GOAL_CHARS - 1].rstrip() + "…"
+        short = short[: _goal_cut(short)].rstrip() + "…"
     parts = [
         pair[n != 1].format(n=n)
         for pair, n in zip(forms, (prs, tasks, chats), strict=True)

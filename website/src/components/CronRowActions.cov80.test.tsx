@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import CronRowActions from './CronRowActions'
 import type { CronJob } from '../types'
 import type { CronFolder } from '../utils/cronFolders'
@@ -29,6 +29,8 @@ function setup(over: Partial<CronJob> = {}, handlers: Record<string, unknown> = 
     onToggleStrict: vi.fn(),
     onMove: vi.fn(),
     onNewFolder: vi.fn(),
+    onDelete: vi.fn(),
+    deleting: false,
     ...handlers,
   }
   render(
@@ -192,11 +194,29 @@ describe('CronRowActions', () => {
         onToggleStrict={vi.fn()}
         onMove={vi.fn()}
         onNewFolder={vi.fn()}
+        deleting={false}
+        onDelete={vi.fn()}
       />,
     )
     fireEvent.keyDown(screen.getByLabelText('Actions'), { key: 'Enter' })
     await openMoveSubmenu()
     expect(document.querySelectorAll('[role="menuitem"] span.truncate')).toHaveLength(0)
     expect(screen.getByText('New folder')).toBeInTheDocument()
+  })
+
+  it('ends with Delete, after a separator, in the danger colour, and asks the caller', async () => {
+    const spies = setup()
+    const del = await screen.findByRole('menuitem', { name: 'Delete' })
+    const items = screen.getAllByRole('menuitem')
+    expect(items[items.length - 1]).toBe(del)
+    expect(del.previousElementSibling).toHaveAttribute('role', 'separator')
+    expect(within(del).getByText('Delete')).toHaveClass('text-danger')
+    fireEvent.click(del)
+    await waitFor(() => expect(spies.onDelete).toHaveBeenCalledTimes(1))
+  })
+
+  it('disables Delete while that job is deleting', async () => {
+    setup({}, { deleting: true })
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).toHaveAttribute('data-disabled')
   })
 })

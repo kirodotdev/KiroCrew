@@ -29,8 +29,10 @@ from typing import Optional
 
 from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.cloud import ssm
+from kiro_crew.cloud.ssm_forward_stdout import port_opened
 from kiro_crew.instances.validation import split_ecs_target
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
+from kiro_crew.platform_compat import browser_open_with_user_lookup
 
 logger = logging.getLogger(__name__)
 
@@ -38,10 +40,6 @@ DEFAULT_REMOTE_DASHBOARD_PORT = 5476
 # Local port the launcher forwards to by default (kept distinct from a local
 # gateway's own 5476 so both can coexist).
 DEFAULT_LOCAL_PORT = 5599
-
-# `kirocrew token` prints a URL like http://localhost:5476/?token=<jwt>;
-# only the token itself is parsed out (the URL is rebuilt for the local port).
-_TOKEN_RE = re.compile(r"[?&]token=([^\s&]+)")
 
 # A failed forward's child has already exited, so its stdout pipe reaches EOF and
 # the drain thread returns almost at once; this bound only guards the pathological
@@ -72,34 +70,32 @@ class Connection:
 def mint_token(instance_id: str, profile: str = "", region: str = "", *, ttl: str = "6h") -> str:
     """Mint a dashboard token on the instance via SSM; return the bare token.
 
-    Runs ``kirocrew token --ttl <ttl>`` on the box and parses the token out of
-    the printed loopback URL. Returns "" if it could not be obtained.
-
-    Accepted trade-off: the token transits SSM ``send-command`` output, which is
-    retained in the account's SSM command-invocation history for the retention
-    window. Mitigations: it is short-lived (TTL-bounded, default 6h); it is only
-    usable against a dashboard bound to the instance's loopback, so *using* it
-    still requires an SSM tunnel (``ssm:StartSession``) — a superset of the
-    access needed to read the history; the generated launcher policy grants
-    ``ssm:GetCommandInvocation`` but NOT ``ssm:ListCommandInvocations`` (so a
-    holder can't enumerate command ids to find the token blindly); and the agent
-    chokepoint denies ``ssm:GetCommandInvocation`` from an agent session. We
-    accept this rather than minting over the not-yet-established tunnel (a
-    chicken-and-egg: the token is needed to build the authenticated URL the
-    tunnel serves).
+    Runs ``kirocrew token --ttl <ttl>`` on the box through the SSM hand-over
+    (:mod:`kiro_crew.cloud.ssm_handout`): the token comes back over a short SSM port
+    forward, and the Run Command, whose parameters and output the account's command
+    history keeps, holds only the command and the digest of a one-time secret. Returns
+    "" if it could not be obtained; raises ``ssm_handout.NoPython`` when the box has no
+    Python for the hand-over, in which case the token command did not run.
     """
-    res = ssm.run_command(
+    from kiro_crew.cloud import ssm_handout
+
+    got = ssm_handout.mint(
         instance_id,
-        # Grep for the token marker itself, not a hostname — the printed host
-        # (localhost vs 127.0.0.1) is presentation and may change.
-        f"kirocrew token --ttl {_safe_ttl(ttl)} 2>/dev/null | grep -m1 'token=' || true",
+        # The hand-over finds the token by its `token=` marker, not a hostname (the
+        # printed host is presentation), and sees the command's own exit status.
+        f"kirocrew token --ttl {_safe_ttl(ttl)} 2>/dev/null",
         profile,
         region,
         total_wait=90,
     )
-    text = (res.stdout or "").strip()
-    m = _TOKEN_RE.search(text)
-    return m.group(1) if m else ""
+    return got.token
+
+
+def _no_python() -> type[BaseException]:
+    """``ssm_handout.NoPython``, imported when a mint needs it."""
+    from kiro_crew.cloud.ssm_handout import NoPython
+
+    return NoPython
 
 
 def build_url(local_port: int, token: str) -> str:
@@ -130,9 +126,9 @@ def connect(
     :meth:`Connection.close`.
     """
     ssm.require_session_manager_plugin()
-    # Refuse if the local port is already taken: otherwise the SSM child fails
-    # to bind, wait_for_local_port succeeds against the *foreign* listener, and
-    # we would open the dashboard token against a process that isn't our tunnel.
+    # Refuse if the local port is already taken: the SSM child cannot bind it, so
+    # the tunnel could never become ready, and the foreign listener there is not
+    # one the dashboard token may ever reach.
     if not ssm.port_is_free(local_port):
         return Connection(
             instance_id=instance_id,
@@ -144,22 +140,20 @@ def connect(
                 f"using it, or pass --local-port <n>, then retry."
             ),
         )
-    # Open the tunnel and prove it's ready BEFORE minting the token. mint_token
-    # transits the dashboard JWT through SSM `send-command` output (retained in
-    # command-invocation history for its TTL), so minting on a tunnel that then
-    # fails would leave a live token in SSM history for nothing. Deferring the
-    # mint until readiness is confirmed means a failed connect mints no token.
+    # Open the tunnel and prove it's ready BEFORE minting the token, so a failed
+    # connect mints no token at all.
     proc: Optional[subprocess.Popen] = ssm.open_port_forward(
         instance_id, remote_port, local_port, profile, region, capture_stdout=True
     )
-    # Pass proc so the wait bails if the SSM child dies (rather than latching
-    # onto some unrelated listener that later appears on the same port).
-    ready = ssm.wait_for_local_port(local_port, proc=proc)
-    # Final ownership recheck to close the residual free-check->bind race: only
-    # one process can bind local_port, so if a foreign process won the bind our
-    # SSM child fails to bind and exits. A listener answering while proc has
-    # exited is therefore NOT our tunnel — refuse rather than send the token to
-    # a stranger. (If proc is still alive it owns the port: safe.)
+    # Ready only once the forward's own plugin printed that it opened local_port
+    # AND the port answers. The plugin binds after its session handshake, so
+    # before that line a listener answering the port can be any process's, even
+    # while proc runs. Passing proc also bails the wait if the SSM child dies.
+    ready = ssm.wait_for_local_port(local_port, proc=proc, opened=port_opened(proc))
+    # Final recheck: only one process can bind local_port, so if a foreign process
+    # won the bind our SSM child fails to bind and exits. A listener answering
+    # while proc has exited is therefore NOT our tunnel — refuse rather than send
+    # the token to a stranger.
     if ready and proc is not None and proc.poll() is not None:
         logger.warning(
             "local port %d answered but the SSM child exited — a foreign listener "
@@ -186,6 +180,16 @@ def connect(
         # gets the uniform "not ready + error" contract, never an orphan.
         try:
             token = mint_token(instance_id, profile, region, ttl=ttl)
+        except _no_python() as exc:
+            _terminate(proc)
+            return Connection(
+                instance_id=instance_id,
+                local_port=local_port,
+                remote_port=remote_port,
+                ready=False,
+                error=str(exc),
+                process=proc,
+            )
         except Exception as exc:  # noqa: BLE001 - any mint failure must tear down
             # Log message avoids secret-adjacent words ("token"/"credential")
             # next to the interpolated value: Semgrep's logger-credential-leak
@@ -520,7 +524,7 @@ def _open_browser(url: str) -> bool:
     if not _browser_open_supported():
         return False
     try:
-        return bool(webbrowser.open(url, new=2))
+        return browser_open_with_user_lookup(webbrowser.open, url, new=2)
     except Exception:  # pragma: no cover - headless
         # Log without the live token — the full URL is shown on the terminal
         # by the caller; the persisted log ring must not carry the JWT.

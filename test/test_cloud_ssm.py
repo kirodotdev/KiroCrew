@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,32 @@ _DESCENDANT_KILL_SECS = 5.0
 
 #: The ownership fix ``_plugin_ownership_remedy`` offers for AWS's own tree.
 _PKG_TREE_REMEDY = "sudo chown -R root:wheel /usr/local/sessionmanagerplugin"
+
+
+#: The gateway's uid in :func:`_owned_by_another_account`, and the other account's.
+_GATEWAY_UID = 1000
+_OTHER_UID = 1501
+
+
+def _owned_by_another_account(monkeypatch, *trees: Path) -> None:
+    """The gateway runs as :data:`_GATEWAY_UID` and owns every file and folder, except
+    each of *trees* and all in it, which :data:`_OTHER_UID` owns (``os.stat`` says so)."""
+    real_stat = os.stat
+    roots = [os.path.realpath(tree) for tree in trees]
+
+    def _stat(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        if isinstance(path, int) or kwargs.get("dir_fd") is not None:
+            return st
+        text = os.fspath(path)
+        seen = os.path.realpath(text) if kwargs.get("follow_symlinks", True) else text
+        inside = any(os.path.commonpath([root, os.path.abspath(seen)]) == root for root in roots)
+        fields = list(st)
+        fields[4] = _OTHER_UID if inside else _GATEWAY_UID
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "stat", _stat)
+    monkeypatch.setattr(os, "geteuid", lambda: _GATEWAY_UID)
 
 
 def _pkg_tree_refusal() -> ssm.PluginRefusal:
@@ -156,7 +183,9 @@ class TestOpenPortForward:
     def test_capture_buffer_is_capped(self, monkeypatch):
         import io
 
-        big = b"x" * (ssm._MAX_FORWARD_STDOUT * 3)
+        from kiro_crew.cloud.ssm_forward_stdout import MAX_FORWARD_STDOUT
+
+        big = b"x" * (MAX_FORWARD_STDOUT * 3)
 
         class _Proc:
             def __init__(self):
@@ -167,7 +196,7 @@ class TestOpenPortForward:
         proc = ssm.open_port_forward("i-0abc", 5476, 5599, "dev", "us-east-1", capture_stdout=True)
         proc.stdout_drain.join(timeout=5)
         assert not proc.stdout_drain.is_alive()
-        assert len(proc.stdout_buf[0]) == ssm._MAX_FORWARD_STDOUT
+        assert len(proc.stdout_buf[0]) == MAX_FORWARD_STDOUT
 
     def test_child_env_can_find_the_session_manager_plugin(self, monkeypatch, tmp_path):
         """The child needs its OWN widened PATH, not just a resolved argv head.
@@ -425,6 +454,31 @@ class TestSessionManagerPluginProbe:
         assert refusal.path in result.message
         assert refusal.remedy_command in result.message
 
+    def test_a_world_writable_plugin_in_aws_install_tree_is_not_reinstalled_over(
+        self, monkeypatch, tmp_path
+    ):
+        """Its step is to uninstall it first, and a reinstall over it may leave it as it is."""
+        prefix = tmp_path / "sessionmanagerplugin"
+        monkeypatch.setattr(ssm, "_AWS_PKG_PLUGIN_PREFIX", str(prefix))
+        refusal = ssm.PluginRefusal(
+            path=str(prefix / "bin" / "session-manager-plugin"),
+            reason="executable is world-writable",
+            remedy_command="",
+            code="world_writable",
+        )
+        monkeypatch.setattr(ssm, "session_manager_plugin_installed", lambda: False)
+        monkeypatch.setattr(ssm, "session_manager_plugin_refusal", lambda: refusal)
+
+        def _no_install(*_a, **_k):
+            raise AssertionError("a world-writable plugin in AWS's tree must not be installed over")
+
+        monkeypatch.setattr(ssm, "_session_manager_plugin_install_plan", _no_install)
+
+        assert ssm.reinstall_cannot_clear_refusal() is True
+        result = ssm.install_session_manager_plugin()
+        assert result.ok is False
+        assert "Uninstall it, have an administrator remove" in result.message
+
     def test_the_next_step_for_a_refusal_in_aws_install_tree_is_its_fix(self, monkeypatch):
         """An install that leaves AWS's tree refused must not end by offering a reinstall."""
         monkeypatch.setattr(ssm, "session_manager_plugin_refusal", _pkg_tree_refusal)
@@ -434,11 +488,18 @@ class TestSessionManagerPluginProbe:
             f"  {_PKG_TREE_REMEDY}",
         ]
 
-    def test_a_refusal_with_no_known_fix_still_installs(self, monkeypatch):
+    def test_a_refusal_with_no_known_fix_still_installs(self, monkeypatch, tmp_path):
         """A refused copy outside AWS's tree (a second account's Homebrew) can be
         shadowed by a fresh AWS install, so the installer still runs."""
+        # Both paths are the test's own: the rule resolves them and stats AWS's tree,
+        # and a macOS runner's real /opt/homebrew link leads into an AWS tree another
+        # account owns, which is the "no install" case.
+        brew_bin = tmp_path / "opt-homebrew-bin"
+        brew_bin.mkdir()
+        (brew_bin / "session-manager-plugin").write_text("")
+        monkeypatch.setattr(ssm, "_AWS_PKG_PLUGIN_PREFIX", str(tmp_path / "sessionmanagerplugin"))
         refusal = ssm.PluginRefusal(
-            path="/opt/homebrew/bin/session-manager-plugin",
+            path=str(brew_bin / "session-manager-plugin"),
             reason="executable is owned by another user (uid 1501)",
             remedy_command="",
         )
@@ -522,9 +583,8 @@ class TestSessionManagerPluginProbe:
         link = link_dir / "session-manager-plugin"
         link.symlink_to(binary)
         monkeypatch.setattr(ssm, "_AWS_PKG_PLUGIN_PREFIX", str(prefix))
-        # The files belong to the test user; a gateway running as a different
-        # uid sees them as owned by a third account.
-        monkeypatch.setattr(os, "geteuid", lambda: binary.stat().st_uid + 1)
+        # Only the tree belongs to a third account: the command alone clears that.
+        _owned_by_another_account(monkeypatch, prefix)
         monkeypatch.setattr(ssm.platform, "system", lambda: "Darwin")
 
         reason = "executable parent is owned by another user (uid 1501)"
@@ -558,6 +618,46 @@ class TestSessionManagerPluginProbe:
 
         assert ssm._plugin_ownership_remedy(str(binary), reason) == ""
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
+    @pytest.mark.parametrize("aws_link", [True, False], ids=["aws-link", "cask-link"])
+    def test_no_chown_when_the_folder_holding_the_link_is_refused_too(
+        self, monkeypatch, tmp_path, aws_link
+    ):
+        """The command makes only AWS's tree root-owned. With the folder that holds the
+        link owned by the other account too, it would leave the plugin refused, so the
+        step for another account's file is given instead. No install is offered over
+        that tree: not for AWS's own link, nor for a Homebrew cask's link into it."""
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        prefix, binary = self._aws_package_install(monkeypatch, tmp_path)
+        link_dir = tmp_path / "usr-local-bin"
+        link_dir.mkdir()
+        link = link_dir / "session-manager-plugin"
+        link.symlink_to(binary)
+        if aws_link:
+            monkeypatch.setattr(ssm, "_AWS_PKG_PLUGIN_LINK", str(link))
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        _owned_by_another_account(monkeypatch, prefix, link_dir)
+
+        def _no_install(*_a, **_k):
+            raise AssertionError("an install puts the same refused tree back")
+
+        monkeypatch.setattr(ssm, "_session_manager_plugin_install_plan", _no_install)
+
+        refusal = ssm.session_manager_plugin_refusal()
+        assert refusal is not None
+        assert refusal.remedy_command == ""
+        message = ssm.session_manager_plugin_unavailable_message()
+        assert "sudo chown" not in message
+        owned = f"executable parent is owned by another user (uid {_OTHER_UID})"
+        assert f"{os.path.realpath(link_dir)}: {owned}" in message
+        assert message.endswith(ssm.REFUSAL_NEXT_STEP["other_owner"])
+        assert ssm.reinstall_cannot_clear_refusal() is True
+        assert ssm.install_session_manager_plugin().ok is False
+
     @staticmethod
     def _aws_package_install(monkeypatch, tmp_path) -> tuple[Path, Path]:
         """AWS's package layout with the plugin dir as the resolver's install dir."""
@@ -585,10 +685,10 @@ class TestSessionManagerPluginProbe:
         remedy's category match cannot drift apart."""
         from kiro_crew import github_runner
 
-        prefix, binary = self._aws_package_install(monkeypatch, tmp_path)
+        prefix, _binary = self._aws_package_install(monkeypatch, tmp_path)
         monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
         monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
-        monkeypatch.setattr(os, "geteuid", lambda: binary.stat().st_uid + 1)
+        _owned_by_another_account(monkeypatch, prefix)
 
         refusal = ssm.session_manager_plugin_refusal()
         assert refusal is not None
@@ -672,6 +772,25 @@ class TestSessionManagerPluginProbe:
         assert refusal.code == "strict_policy"
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
+    def test_the_strict_policy_step_names_the_folder_and_the_link_rule(self, monkeypatch, tmp_path):
+        """The strict check reads a copy only in the gateway's own folders and refuses a
+        path through a link, so its step says both and who sets it up."""
+        from kiro_crew import github_runner
+
+        _prefix, binary = self._aws_package_install(monkeypatch, tmp_path)
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: True)
+        monkeypatch.setattr(os, "geteuid", lambda: binary.stat().st_uid + 1)
+
+        message = ssm.session_manager_plugin_unavailable_message()
+        assert (
+            "a program in /usr/local/bin is used only if its path there goes through no "
+            "symbolic link, and only root can change it and every folder above it" in message
+        )
+        assert message.endswith(
+            "An administrator of the computer that runs the gateway has to set that up; then rerun."
+        )
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
     def test_the_real_check_world_writable_refusal_carries_its_code(self, monkeypatch, tmp_path):
         from kiro_crew import github_runner
 
@@ -684,6 +803,152 @@ class TestSessionManagerPluginProbe:
         assert refusal is not None
         assert refusal.reason == "executable is world-writable"
         assert refusal.code == "world_writable"
+        # Any account could have changed it: the step never makes it pass as it is.
+        message = ssm.session_manager_plugin_unavailable_message()
+        assert "and rerun. Do not make it pass by changing its permissions" in message
+        assert ssm.REFUSAL_NEXT_STEP[""] not in message
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
+    def test_the_message_names_every_file_and_folder_the_check_refuses(self, monkeypatch, tmp_path):
+        """The check stops at the first refused component. The message names the
+        others too, the bin folder holding the link included, so clearing the first
+        does not lead to the next one on the next try."""
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        prefix, binary = self._aws_package_install(monkeypatch, tmp_path)
+        link_dir = tmp_path / "usr-local-bin"
+        link_dir.mkdir()
+        (link_dir / "session-manager-plugin").symlink_to(binary)
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # Every file and folder this test made belongs to "another user" now.
+        uid = binary.stat().st_uid
+        monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+
+        message = ssm.session_manager_plugin_unavailable_message()
+
+        owned = f"is owned by another user (uid {uid})"
+        assert (
+            f"but was refused: executable {owned}. The ownership check refuses each of these: "
+            in message
+        )
+        assert f"{os.path.realpath(binary)}: executable {owned}" in message
+        for folder in (link_dir, prefix, prefix / "bin"):
+            assert f"{os.path.realpath(folder)}: executable parent {owned}" in message
+        # The command makes only that tree root-owned, which leaves the others refused.
+        assert "sudo chown" not in message
+        assert message.endswith(ssm.REFUSAL_NEXT_STEP["other_owner"])
+        # Only a lone refused file shown at its own path is left out: shown as the
+        # link, the message names neither the file nor its path.
+        refusal = ssm.session_manager_plugin_refusal()
+        lone = ((os.path.realpath(binary), refusal.reason),)
+        as_link = dataclasses.replace(
+            refusal, path=str(link_dir / "session-manager-plugin"), refused_components=lone
+        )
+        assert ssm.refused_components_to_name(as_link) == lone
+        assert ssm.refused_components_to_name(dataclasses.replace(as_link, path=lone[0][0])) == ()
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
+    def test_a_refused_folder_is_named_with_its_path(self, monkeypatch, tmp_path):
+        """A folder's reason carries no path, so the folder is named beside it,
+        here with the file itself accepted."""
+        import shutil
+
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        # Looked up before the layout below empties PATH.
+        target = os.path.realpath(shutil.which("true") or "/bin/true")
+        if os.stat(target).st_uid != 0:
+            pytest.skip("needs a root-owned `true` on this host")
+        self._aws_package_install(monkeypatch, tmp_path)
+        link_dir = tmp_path / "usr-local-bin"
+        link_dir.mkdir()
+        (link_dir / "session-manager-plugin").symlink_to(target)
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # The folders this test made belong to "another user" now; the file is root's.
+        uid = link_dir.stat().st_uid
+        monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+
+        message = ssm.session_manager_plugin_unavailable_message()
+
+        owned = f"executable parent is owned by another user (uid {uid})"
+        assert f"but was refused: {owned}. The ownership check refuses each of these: " in message
+        assert f"{os.path.realpath(link_dir)}: {owned}" in message
+        assert f"{target}:" not in message
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
+    def test_a_refused_folder_name_is_printed_on_one_line(self, monkeypatch, tmp_path):
+        """A folder the link passes through is named with its newline shown as an
+        escape and its terminal codes left out."""
+        import shutil
+
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        # Looked up before the layout below empties PATH.
+        target = os.path.realpath(shutil.which("true") or "/bin/true")
+        if os.stat(target).st_uid != 0:
+            pytest.skip("needs a root-owned `true` on this host")
+        self._aws_package_install(monkeypatch, tmp_path)
+        # Off the bin dir, so only the walk reads this folder's name.
+        odd = tmp_path / "odd\nRefused: x\x1b[31m"
+        odd.mkdir()
+        (odd / "session-manager-plugin").symlink_to(target)
+        link_dir = tmp_path / "usr-local-bin"
+        link_dir.mkdir()
+        (link_dir / "session-manager-plugin").symlink_to(odd / "session-manager-plugin")
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # The folders this test made belong to "another user" now; the file is root's.
+        uid = link_dir.stat().st_uid
+        monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+
+        message = ssm.session_manager_plugin_unavailable_message()
+
+        owned = f"executable parent is owned by another user (uid {uid})"
+        shown = os.path.join(os.path.realpath(tmp_path), "odd\\x0aRefused: x")
+        assert f"{shown}: {owned}" in message
+        assert "\x1b" not in message
+        assert "\n" not in message
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
+    def test_a_world_writable_refusal_keeps_the_one_reason_message(self, monkeypatch, tmp_path):
+        """Only an ownership refusal lists the others; a world-writable one says what it did."""
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        _prefix, binary = self._aws_package_install(monkeypatch, tmp_path)
+        link_dir = tmp_path / "usr-local-bin"
+        link_dir.mkdir()
+        (link_dir / "session-manager-plugin").symlink_to(binary)
+        link_dir.chmod(0o777)
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # The check walks down from the root, and in a user namespace that maps only
+        # the caller a root-owned folder stats as another account: it would be
+        # refused before the world-writable folder is read. A folder above tmp_path
+        # is checked as its own owner's; what the test made keeps the real check.
+        above = {*tmp_path.parents, *tmp_path.resolve().parents}
+        real_check = github_runner.check_provider_path_component
+
+        def check(path, *, label, uid, strict):
+            if path in above:
+                uid = path.stat().st_uid
+            real_check(path, label=label, uid=uid, strict=strict)
+
+        monkeypatch.setattr(github_runner, "check_provider_path_component", check)
+
+        message = ssm.session_manager_plugin_unavailable_message()
+
+        assert "but was refused: executable parent is world-writable." in message
+        assert "refuses each of these" not in message
 
     @pytest.mark.parametrize(
         ("reason", "expected"),
@@ -739,7 +1004,7 @@ class TestSessionManagerPluginProbe:
         monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
         monkeypatch.setattr(engine, "_REFUSED_AWS_BIN_DIRS", set())
         monkeypatch.setattr(ssm, "_AWS_PKG_PLUGIN_PREFIX", str(prefix))
-        monkeypatch.setattr(os, "geteuid", lambda: binary.stat().st_uid + 1)
+        _owned_by_another_account(monkeypatch, prefix)
         monkeypatch.setattr(ssm.platform, "system", lambda: "Darwin")
 
         def _refuse(candidate):
@@ -782,7 +1047,7 @@ class TestSessionManagerPluginProbe:
         monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(brew_dir), str(link_dir)))
         monkeypatch.setattr(engine, "_REFUSED_AWS_BIN_DIRS", set())
         monkeypatch.setattr(ssm, "_AWS_PKG_PLUGIN_PREFIX", str(prefix))
-        monkeypatch.setattr(os, "geteuid", lambda: binary.stat().st_uid + 1)
+        _owned_by_another_account(monkeypatch, prefix)
         monkeypatch.setattr(ssm.platform, "system", lambda: "Darwin")
 
         def _refuse(candidate):

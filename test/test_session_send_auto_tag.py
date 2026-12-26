@@ -44,7 +44,7 @@ def test_send_that_starts_a_turn_tags_the_session_with_its_project(tmp_path, mon
     target = state.get_or_create_slot("chat-2")
     target.project = str(tmp_path / "workspace-vinod")
 
-    async def _fake_run_chat(_state, _slot, _prompt):
+    async def _fake_run_chat(_state, _slot, _prompt, **_kwargs):
         return None
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)

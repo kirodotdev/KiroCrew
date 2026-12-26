@@ -1,5 +1,7 @@
 import type { Notification } from '../../types'
+import { i18nT } from '../../i18n/t'
 import { noteMember } from './CrewmateNoteFace'
+import { CREW_API_CHANNEL, crewApiAppOf } from './crewApiNote'
 import { KIND_META, DEFAULT_META, notePriority } from './notifMeta'
 
 /** Day clears preserve approval notes: reading one does not resolve it.
@@ -40,12 +42,18 @@ export function stackKeyOf(n: Notification): string | null {
 
 /**
  * The name an expanded stack's header row shows, like the app name macOS puts
- * above a stack: the crewmate who sent it, else the app that sent it, else the
- * kind of note ("Cron Job", "Agent"). The cards under it carry the specifics.
+ * above a stack: the crewmate who sent it (its exact name, until the feed has
+ * its roster display label), else the app that sent it, else the kind of note
+ * ("Cron Job", "Agent"). The cards under it carry the specifics.
  */
 export function stackLabelOf(n: Notification): string {
   const member = noteMember(n)
   if (member) return member.name
+  // A Crew API note's source is `crew-api:<grant id>`, which names no one: show
+  // the app the owner consented to, or the channel's name for the owner's own.
+  if (n.channel === CREW_API_CHANNEL && typeof n.source === 'string' && n.source.startsWith('crew-api:')) {
+    return crewApiAppOf(n) || i18nT('pages.settings.notificationsPanel.channel_crew_api')
+  }
   if (typeof n.source === 'string' && n.source && n.source !== 'system') return n.source
   return (KIND_META[n.kind] || DEFAULT_META).label
 }

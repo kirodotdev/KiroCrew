@@ -12,7 +12,7 @@ export const SIDES: Side[] = ['top', 'right', 'bottom', 'left']
 const NORMAL: Record<Side, Pt> = { top: { x: 0, y: -1 }, right: { x: 1, y: 0 }, bottom: { x: 0, y: 1 }, left: { x: -1, y: 0 } }
 
 /** A box: a shape, or a bare point while a connector end is being dragged. */
-type Box = Pick<Shape, 'x' | 'y' | 'w' | 'h'>
+export type Box = Pick<Shape, 'x' | 'y' | 'w' | 'h'>
 
 /** The midpoint of one side; for ellipses and diamonds it is on the outline too. */
 export function sideAnchor(s: Box, side: Side): Pt {
@@ -72,12 +72,35 @@ const RADIUS = 16
 const add = (p: Pt, n: Pt, k: number): Pt => ({ x: p.x + n.x * k, y: p.y + n.y * k })
 const horizontal = (side: Side) => side === 'left' || side === 'right'
 
-/** The elbow's corners from *a* (leaving along *na*) to *b* (entered against *nb*). */
-function elbowPoints(a: Pt, sa: Side, b: Pt, sb: Side): Pt[] {
+/** Whether the axis-aligned segment *p*-*q* passes through the inside of *s*. */
+function crosses(s: Box, p: Pt, q: Pt): boolean {
+  const e = 0.01
+  return Math.max(p.x, q.x) > s.x + e && Math.min(p.x, q.x) < s.x + s.w - e
+    && Math.max(p.y, q.y) > s.y + e && Math.min(p.y, q.y) < s.y + s.h - e
+}
+
+/** Limit each stub to half the clearance only when the other box lies ahead on its outward ray. */
+function stubLength(a: Pt, side: Side, other: Box): number {
+  const h = horizontal(side)
+  const across = h ? a.y : a.x
+  const lo = h ? other.y : other.x
+  const extent = h ? other.h : other.w
+  if (across <= lo || across >= lo + extent) return STUB
+  const n = h ? NORMAL[side].x : NORMAL[side].y
+  const near = h ? other.x + (n < 0 ? other.w : 0) : other.y + (n < 0 ? other.h : 0)
+  const clearance = (near - (h ? a.x : a.y)) * n
+  return clearance >= 0 ? Math.min(STUB, clearance / 2) : STUB
+}
+
+/** The elbow's corners from *a* on *from* (leaving along *na*) to *b* on *to* (entered against *nb*). */
+function elbowPoints(a: Pt, sa: Side, b: Pt, sb: Side, from: Box, to: Box): Pt[] {
   const na = NORMAL[sa]
   const nb = NORMAL[sb]
-  const p1 = add(a, na, STUB)
-  const p2 = add(b, nb, STUB)
+  const gap = (b.x - a.x) * na.x + (b.y - a.y) * na.y
+  // Facing ends share the gap even when their outward rays miss the other box.
+  const facingStub = horizontal(sa) === horizontal(sb) && sa !== sb && gap >= 0 ? Math.min(STUB, gap / 2) : STUB
+  const p1 = add(a, na, Math.min(facingStub, stubLength(a, sa, to)))
+  const p2 = add(b, nb, Math.min(facingStub, stubLength(b, sb, from)))
   let middle: Pt[]
   if (horizontal(sa) === horizontal(sb)) {
     const h = horizontal(sa)
@@ -98,6 +121,16 @@ function elbowPoints(a: Pt, sa: Side, b: Pt, sb: Side): Pt[] {
       const v = (across(p1) + across(p2)) / 2
       middle = [pt(along(p1), v), pt(along(p2), v)]
     }
+    // Aligned shapes whose sides do not face: that route runs through one of
+    // them, so detour round both, over or under (left or right), the shorter way.
+    const legs = [p1, ...middle, p2]
+    if (legs.some((p, i) => i > 0 && (crosses(from, legs[i - 1], p) || crosses(to, legs[i - 1], p)))) {
+      const lo = (h ? Math.min(from.y, to.y) : Math.min(from.x, to.x)) - STUB
+      const hi = (h ? Math.max(from.y + from.h, to.y + to.h) : Math.max(from.x + from.w, to.x + to.w)) + STUB
+      const v = (across(p1) + across(p2)) / 2
+      const side = v - lo <= hi - v ? lo : hi
+      middle = [pt(along(p1), side), pt(along(p2), side)]
+    }
   } else {
     // One horizontal end, one vertical: a single corner where they meet, if the
     // last leg then enters the target the right way; otherwise one more turn.
@@ -109,7 +142,11 @@ function elbowPoints(a: Pt, sa: Side, b: Pt, sb: Side): Pt[] {
   return simplify([a, p1, ...middle, p2, b])
 }
 
-/** Drops repeated and collinear points, so each corner is a real turn. */
+/**
+ * Drops repeated points, and collinear ones that carry straight on, so each
+ * corner is a real turn. A point where the line doubles back is kept: dropping
+ * it would join the legs into one that runs through a shape.
+ */
 function simplify(pts: Pt[]): Pt[] {
   const out: Pt[] = []
   for (const p of pts) {
@@ -118,15 +155,28 @@ function simplify(pts: Pt[]): Pt[] {
     if (out.length >= 2) {
       const q = out[out.length - 2]
       const cross = (last.x - q.x) * (p.y - q.y) - (last.y - q.y) * (p.x - q.x)
-      if (Math.abs(cross) < 0.01) { out[out.length - 1] = p; continue }
+      const onward = (last.x - q.x) * (p.x - last.x) + (last.y - q.y) * (p.y - last.y)
+      if (Math.abs(cross) < 0.01 && onward >= 0) { out[out.length - 1] = p; continue }
     }
     out.push(p)
   }
   return out
 }
 
-/** A polyline with each corner rounded off, never by more than half a leg. */
-function roundedPath(pts: Pt[]): string {
+/** A point of the quadratic bend from *s* round *p* to *e*, at *t*. */
+const onBend = (s: Pt, p: Pt, e: Pt, t: number): Pt => {
+  const u = 1 - t
+  return { x: u * u * s.x + 2 * u * t * p.x + t * t * e.x, y: u * u * s.y + 2 * u * t * p.y + t * t * e.y }
+}
+
+/**
+ * A polyline with each corner rounded off, never by more than half a leg. A
+ * corner whose bend would cut into one of the *avoid* boxes (a leg that runs
+ * along a shape's edge) is eased, down to a square corner if need be. A corner
+ * already inside a box (shapes that overlap) keeps its rounding: easing it
+ * would not take the line out of the shape.
+ */
+function roundedPath(pts: Pt[], avoid: Box[]): string {
   let d = `M${pts[0].x},${pts[0].y}`
   for (let i = 1; i < pts.length - 1; i++) {
     const p = pts[i]
@@ -134,9 +184,21 @@ function roundedPath(pts: Pt[]): string {
     const next = pts[i + 1]
     const lin = Math.hypot(p.x - prev.x, p.y - prev.y)
     const lout = Math.hypot(next.x - p.x, next.y - p.y)
-    const r = Math.min(RADIUS, lin / 2, lout / 2)
-    const s = add(p, { x: (prev.x - p.x) / lin, y: (prev.y - p.y) / lin }, r)
-    const e = add(p, { x: (next.x - p.x) / lout, y: (next.y - p.y) / lout }, r)
+    const bend = (r: number): [Pt, Pt] => [
+      add(p, { x: (prev.x - p.x) / lin, y: (prev.y - p.y) / lin }, r),
+      add(p, { x: (next.x - p.x) / lout, y: (next.y - p.y) / lout }, r),
+    ]
+    const outside = avoid.filter(box => !crosses(box, p, p))
+    const cuts = (r: number) => {
+      const [s, e] = bend(r)
+      return [0.25, 0.5, 0.75].some(t => {
+        const m = onBend(s, p, e, t)
+        return outside.some(box => crosses(box, m, m))
+      })
+    }
+    let r = Math.min(RADIUS, lin / 2, lout / 2)
+    while (r > 0 && cuts(r)) r = r > 1 ? r / 2 : 0
+    const [s, e] = bend(r)
     d += ` L${s.x},${s.y} Q${p.x},${p.y} ${e.x},${e.y}`
   }
   const last = pts[pts.length - 1]
@@ -230,13 +292,17 @@ function trimmed(pts: Pt[], startGap: number, endGap: number): Pt[] {
   return out
 }
 
+/** A box with no size: a free end's point, or an end following the pointer. */
+const bare = (b: Box) => b.w === 0 && b.h === 0
+
 function routeOn(from: Box, to: Box, sa: Side, sb: Side, c: Pick<Connector, 'line' | 'route' | 'arrows'>): Route {
   const a = sideAnchor(from, sa)
   const b = sideAnchor(to, sb)
   const line = c.line ?? 'elbow'
   const arrows = c.arrows ?? 'end'
-  const endGap = EDGE_GAP + (arrows === 'none' ? 0 : ARROW_GAP)
-  const startGap = EDGE_GAP + (arrows === 'both' ? ARROW_GAP : 0)
+  // A free end has no edge to stand clear of: the line, or its arrow's tip, ends on the point.
+  const endGap = bare(to) ? 0 : EDGE_GAP + (arrows === 'none' ? 0 : ARROW_GAP)
+  const startGap = bare(from) ? 0 : EDGE_GAP + (arrows === 'both' ? ARROW_GAP : 0)
   if (line === 'straight') {
     const [s, e] = trimmed([a, b], startGap, endGap)
     return { d: `M${s.x},${s.y} L${e.x},${e.y}`, a, b, points: [a, b] }
@@ -250,8 +316,8 @@ function routeOn(from: Box, to: Box, sa: Side, sb: Side, c: Pick<Connector, 'lin
     const e = add(b, NORMAL[sb], endGap)
     return { d: `M${s.x},${s.y} C${c1.x},${c1.y} ${c2.x},${c2.y} ${e.x},${e.y}`, a, b, points: [a, c1, c2, b] }
   }
-  const points = c.route?.length ? shapedPoints(a, sa, b, sb, c.route) : elbowPoints(a, sa, b, sb)
-  return { d: roundedPath(trimmed(points, startGap, endGap)), a, b, points }
+  const points = c.route?.length ? shapedPoints(a, sa, b, sb, c.route) : elbowPoints(a, sa, b, sb, from, to)
+  return { d: roundedPath(trimmed(points, startGap, endGap), [from, to]), a, b, points }
 }
 
 /** A bare point as a box, for a connector end that follows the pointer. */

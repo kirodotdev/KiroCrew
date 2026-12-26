@@ -1,31 +1,27 @@
 import type { ReactNode } from 'react'
-import { MoreHorizontal, PenLine, Sparkles } from 'lucide-react'
+import { MoreHorizontal, Sparkles } from 'lucide-react'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../ui/dropdown-menu'
-import { DROPDOWN_ROW, PromptStashMenuItems } from '../PromptStashBadge'
+import { PromptStashMenuItems } from '../PromptStashBadge'
 import type { PromptStashState } from '../../hooks/usePromptStash'
 import type { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import { i18nT } from '../../i18n/t'
 
-/** The composer's ⋯ overflow: Sketch and the collapse on the collapsible touch
- *  host, mid-turn Optimize, and the prompt-stash rows wherever "+" cannot hold
- *  them. The caller decides whether it mounts. */
+/** The composer's ⋯ overflow, on a host with no "+": the collapse, Optimize
+ *  and the prompt-stash rows. The caller decides whether it mounts. */
 export function ComposerMoreMenu({
-  directFilePicker, stashInOverflow, hasUpload, uploading, moreMenuLayer, setSketchOpen,
-  collapseMenuRow, busyOptimizeOffered, optimizeBlocked, optimizeUnlessLocked, optimizeRowLabel,
+  stashInOverflow, moreMenuLayer,
+  collapseMenuRow, optimizeOffered, optimizeBlocked, optimizeUnlessLocked, optimizeRowLabel, optimizeRowTitle,
   promptStash, promptStashChord, touch, appActionItems,
 }: {
-  directFilePicker: boolean
   stashInOverflow: boolean
-  /** The host passed `onUploadFiles`: Sketch attaches through it. */
-  hasUpload: boolean
-  uploading: boolean
   moreMenuLayer: ReturnType<typeof useMenuOpensDialog>
-  setSketchOpen: (open: boolean) => void
   collapseMenuRow?: ReactNode
-  busyOptimizeOffered: boolean
+  /** Optimize lives here, not in "+" (the caller's `optimizeInOverflow`). */
+  optimizeOffered: boolean
   optimizeBlocked: boolean
   optimizeUnlessLocked: () => void
   optimizeRowLabel: ReactNode
+  optimizeRowTitle?: string
   promptStash: PromptStashState
   promptStashChord: string
   touch: boolean
@@ -40,10 +36,8 @@ export function ComposerMoreMenu({
          "everything past the second control". This wrapper provides the
          top-side anchoring, viewport collision and outside-click natively.
 
-         The TRIGGER stays enabled while an upload is in flight: it hosts
-         the collapse as well as Sketch, and the collapse must stay
-         reachable mid-upload. The upload guard sits on the item that
-         needs it, just below. */
+         The TRIGGER stays enabled while an upload is in flight: the
+         collapse must stay reachable mid-upload. */
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
@@ -62,46 +56,16 @@ export function ComposerMoreMenu({
               content's own `p-1` and border, the menu is 260px wide with the
               same 8px inset as before. */}
           <div className="w-[250px] p-1">
-          {/* Only where "+" is a bare picker: elsewhere Sketch is a row in "+". */}
-          {hasUpload && directFilePicker && (
-            /* `disabled={uploading}`: Sketch attaches through the same
-               `onUploadFiles` handler, and the in-flight flag is a single
-               shared boolean rather than a counter -- so a sketch attached
-               while another upload is still running would let whichever
-               request finishes first clear the in-flight state for both.
-               Disabling the item while uploading prevents that. */
-            <DropdownMenuItem
-              asChild
-              disabled={uploading}
-              /* `openLayer` defers the open one macrotask and skips the
-                 menu's trigger restore; the ordering is documented on
-                 `useMenuOpensDialog`. Opened inline, the dialog mounts
-                 while the menu is STILL trapping focus, and in happy-dom
-                 that fight shows up as an unbounded blur/focus recursion. */
-              onSelect={() => moreMenuLayer.openLayer(() => setSketchOpen(true))}
-            >
-              <button
-                type="button"
-                className={DROPDOWN_ROW}
-              >
-                <PenLine size={14} className="w-4 shrink-0 text-muted lucide-inline group-data-[disabled]:opacity-40" />
-                <div className="min-w-0">
-                  <div className="text-[12px] font-medium text-text group-data-[disabled]:opacity-40">{i18nT('components.chatInput.sketch')}</div>
-                  <div className="text-[11px] text-muted leading-snug">{i18nT('components.chatInput.sketch_desc')}</div>
-                </div>
-              </button>
-            </DropdownMenuItem>
-          )}
           {collapseMenuRow && (
             <DropdownMenuItem asChild>
               {collapseMenuRow}
             </DropdownMenuItem>
           )}
           {appActionItems}
-          {/* Mid-turn Optimize, as in the "+" menu (`busyOptimizeRow`). */}
-          {busyOptimizeOffered && (
+          {/* Optimize, as in the "+" menu (`plusOptimizeRow`). */}
+          {optimizeOffered && (
             <DropdownMenuItem asChild disabled={optimizeBlocked} onSelect={() => optimizeUnlessLocked()}>
-              <div data-testid="composer-more-optimize" className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg cursor-pointer text-left data-[disabled]:opacity-40 data-[disabled]:cursor-not-allowed">
+              <div data-testid="composer-more-optimize" title={optimizeRowTitle} className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg cursor-pointer text-left data-[disabled]:opacity-40 data-[disabled]:cursor-not-allowed">
                 <Sparkles size={14} className="w-4 shrink-0 text-muted lucide-inline" />
                 <div className="min-w-0 text-[12px] font-medium text-text">{optimizeRowLabel}</div>
               </div>
@@ -114,7 +78,7 @@ export function ComposerMoreMenu({
             <PromptStashMenuItems
               host="dropdown"
               touch={touch}
-              divider={(hasUpload && directFilePicker) || !!collapseMenuRow}
+              divider={!!collapseMenuRow || optimizeOffered}
               stash={promptStash}
               chordLabel={promptStashChord}
               onPicked={() => {}}

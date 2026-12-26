@@ -14,7 +14,8 @@
  *   installs the version it lists instead of re-copying the folder.
  * - per-app pending state (`updatePending`) around the in-place call.
  * - Update All: SEQUENTIAL loop with `{done,total}` progress, failure
- *   aggregation into one `failed_to_update` message, and a per-success
+ *   aggregation into one message (a `failed_to_update` line per app, with the
+ *   gateway's reason), and a per-success
  *   `announceAppsChanged` once per settled batch (and per single update).
  * - notice routing: with `setNotice` given, Update All's consent lines reach
  *   it, and failures, refused updates and refused backends stay on `setError`;
@@ -306,6 +307,19 @@ describe('useAppUpdates — recorded-source routing (runUpdate)', () => {
     expect(setSuccess).not.toHaveBeenCalled()
     expect(announce).not.toHaveBeenCalled()
   })
+
+  it('names the app and the way forward when its new version fails validation', async () => {
+    apiUpdateApp.mockRejectedValueOnce(Object.assign(new Error('contributes.x: bad'), {
+      code: 'app_update_invalid',
+    }))
+    const { result, setError } = setup({ updatables: [] })
+
+    await act(async () => { await result.current.runUpdate('notes') })
+
+    expect(setError).toHaveBeenLastCalledWith(
+      'pages.appsPage.update_invalid_version {"name":"Notes"}\ncontributes.x: bad',
+    )
+  })
 })
 
 describe('useAppUpdates — Update All', () => {
@@ -389,6 +403,32 @@ describe('useAppUpdates — Update All', () => {
     expect(announce).toHaveBeenCalledTimes(1)
   })
 
+  it('shows the gateway reason for each failed app, as a single update does', async () => {
+    apiUpdateApp
+      .mockRejectedValueOnce(new Error('clone failed'))
+      .mockResolvedValueOnce(undefined)
+    const { result, setError, announce } = setup()
+
+    await act(async () => { await result.current.updateAll() })
+
+    expect(setError).toHaveBeenLastCalledWith('pages.appsPage.failed_to_update {"names":"Notes"}\nclone failed')
+    expect(announce).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives each failed app its own line, and a bare line to an error with no message', async () => {
+    apiUpdateApp
+      .mockRejectedValueOnce(new Error('clone failed'))
+      .mockRejectedValueOnce({})
+    const { result, setError } = setup()
+
+    await act(async () => { await result.current.updateAll() })
+
+    expect(setError).toHaveBeenLastCalledWith(
+      'pages.appsPage.failed_to_update {"names":"Notes"}\nclone failed\n'
+      + 'pages.appsPage.failed_to_update {"names":"Docs"}',
+    )
+  })
+
   it('names an app that needs trust with its reason instead of a bare failure', async () => {
     // Shape per TrustAppModal's errorCode reader: top-level string `code`.
     const trustError = Object.assign(new Error('app execution denied'), {
@@ -410,6 +450,19 @@ describe('useAppUpdates — Update All', () => {
     // The app that updated cleanly still announced.
     expect(announce).toHaveBeenCalledTimes(1)
     expect(setSuccess).not.toHaveBeenCalled()
+  })
+
+  it('names an app whose new version fails validation instead of a bare failure', async () => {
+    apiUpdateApp
+      .mockRejectedValueOnce(Object.assign(new Error('contributes.x: bad'), { code: 'app_update_invalid' }))
+      .mockResolvedValueOnce(undefined)
+    const { result, setError } = setup()
+
+    await act(async () => { await result.current.updateAll() })
+
+    const notice = setError.mock.lastCall?.[0] as string
+    expect(notice).toContain('pages.appsPage.update_invalid_version {"name":"Notes"}\ncontributes.x: bad')
+    expect(notice).not.toContain('pages.appsPage.failed_to_update')
   })
 
   it('separates a trust block from a real failure in the same batch', async () => {
@@ -441,7 +494,7 @@ describe('useAppUpdates — Update All', () => {
 
     const notice = setError.mock.lastCall?.[0] as string
     expect(notice).toBe(
-      'pages.appsPage.failed_to_update {"names":"Notes"}\n'
+      'pages.appsPage.failed_to_update {"names":"Notes"}\nnope\n'
       + 'pages.appsPage.updated_needs_session_approval_consent {"name":"Docs"}',
     )
     expect(updateAppNav).not.toHaveBeenCalled()
@@ -525,7 +578,7 @@ describe('useAppUpdates — Update All', () => {
     // The red error notice carries the failure and nothing else; the consent
     // request reports an update that landed, so it goes to the other notice.
     expect(setError.mock.calls.filter(([m]) => m)).toEqual([
-      ['pages.appsPage.failed_to_update {"names":"Notes"}'],
+      ['pages.appsPage.failed_to_update {"names":"Notes"}\ndisk full'],
     ])
     expect(setNotice.mock.calls.filter(([m]) => m)).toEqual([
       ['pages.appsPage.updated_needs_session_approval_consent {"name":"Docs"}'],

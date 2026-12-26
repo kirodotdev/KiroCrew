@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+import asyncio
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -59,11 +60,15 @@ class TestPromptDashboardDeliver:
         prompt = call_args.args[0]
         assert "Fix these comments" in prompt
         # run_chat coro and state are passed through in the documented positional order;
-        # the turn runs as the gateway's synthetic payload, under the heartbeat kind.
+        # the turn runs as the gateway's synthetic payload, under the heartbeat kind,
+        # its text sent as injected context.
         assert call_args.args[1].func is _run_chat
-        assert call_args.args[1].keywords == {"_synthetic_payload": True}
+        assert call_args.args[1].keywords == {"_synthetic_payload": True, "_text_injected": True}
         assert call_args.args[2] is state
-        assert call_args.kwargs == {"gateway_prompt_kind": "heartbeat_prompt"}
+        assert call_args.kwargs == {
+            "gateway_prompt_kind": "heartbeat_prompt",
+            "behind_waiting": True,
+        }
 
     @pytest.mark.asyncio()
     async def test_prompt_warns_on_missing_slot(
@@ -121,7 +126,11 @@ class TestPromptDashboardDeliver:
         assert state.push_slots_update.call_count == int(ran)
         if ran:
             state.notify.assert_called_once_with(
-                "heartbeat", "Heartbeat", "CR check\n\nFix these", meta={"slot": "chat-1"}
+                "heartbeat",
+                "Heartbeat",
+                "CR check\n\nFix these",
+                meta={"slot": "chat-1"},
+                i18n={"id": "heartbeat_result"},
             )
         else:
             state.notify.assert_not_called()
@@ -229,6 +238,53 @@ class TestPromptDashboardDeliver:
         assert any("Background task failed" in r.message for r in caplog.records)
 
 
+class TestPromptDashboardOrder:
+    """The heartbeat prompt on a real slot: idle runs at once, busy queues."""
+
+    @pytest.mark.asyncio()
+    @pytest.mark.parametrize("busy", [False, True])
+    async def test_a_heartbeat_prompt_runs_on_an_idle_slot_and_queues_on_a_busy_one(
+        self, tmp_path, busy
+    ):
+        from chat_test_helpers import _make_state
+
+        from kiro_crew.dashboard import chat_runner
+        from kiro_crew.slack.gateway import GatewayOrchestrator
+        from kiro_crew.testing.wait import await_until
+
+        state = _make_state(tmp_path)
+        slot = state.get_or_create_slot("chat-7")
+        if busy:
+            slot.task = asyncio.get_running_loop().create_future()
+        orchestrator = GatewayOrchestrator.__new__(GatewayOrchestrator)
+        orchestrator.dashboard_state = state
+        orchestrator.slack = None
+        orchestrator._owner_id = None
+        started: list[str] = []
+
+        async def _record_turn(_state, _slot, prompt, **_kwargs):
+            started.append(prompt)
+
+        try:
+            with (
+                patch.object(chat_runner, "_run_chat", new=_record_turn),
+                patch("kiro_crew.dashboard.chat._run_chat", new=_record_turn),
+            ):
+                await orchestrator._deliver_result(
+                    "Heartbeat", "CR check", "the findings", "prompt:dashboard:chat-7"
+                )
+                if not busy:
+                    await await_until(slot.task, what="the heartbeat prompt's turn")
+        finally:
+            if busy:
+                slot.task.cancel()
+
+        assert started == ([] if busy else ["Heartbeat\n\nthe findings"])
+        assert [entry["content"] for entry in slot._queue] == (
+            ["Heartbeat\n\nthe findings"] if busy else []
+        )
+
+
 class TestDashboardSlotInjectDeliver:
     """dashboard:<slot> inject path (non-prompt)."""
 
@@ -246,7 +302,11 @@ class TestDashboardSlotInjectDeliver:
             ("assistant", "Heartbeat\n\nresult", "msg msg-a")
         ]
         state.notify.assert_called_once_with(
-            "heartbeat", "Heartbeat", "test\n\nresult", meta={"slot": "chat-1-1776476208"}
+            "heartbeat",
+            "Heartbeat",
+            "test\n\nresult",
+            meta={"slot": "chat-1-1776476208"},
+            i18n={"id": "heartbeat_result"},
         )
 
     @pytest.mark.asyncio()
@@ -588,9 +648,19 @@ class TestEnqueueOrRunPrompt:
         Mutation guard: drop the ``start_queue_persist`` call and no write starts.
         """
         import asyncio
+        from concurrent.futures import ThreadPoolExecutor
         from unittest.mock import AsyncMock, MagicMock
 
         from kiro_crew.dashboard.state import _ChatSlot
+        from kiro_crew.testing.wait import await_until
+
+        # The write is started, not awaited, and runs on the loop's default
+        # executor. One worker runs jobs in order, so a no-op job submitted after
+        # the enqueue returns only once the write has run.
+        # ``_join_test_loop_executor`` joins the loop's current default executor
+        # at teardown.
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
 
         slot = _ChatSlot(key="chat-1")
         # A turn still in flight, so the prompt queues.
@@ -599,11 +669,10 @@ class TestEnqueueOrRunPrompt:
         state._background_tasks = set()
 
         ran = slot.enqueue_or_run_prompt("hold this durably", AsyncMock(), state)
-        # The write is started, not awaited, and runs in an executor.
-        for _ in range(20):
-            await asyncio.sleep(0)
-            if state.flush_slot_now.call_args_list:
-                break
+        await await_until(
+            loop.run_in_executor(None, lambda: None),
+            what="the executor running the queue's durable write",
+        )
 
         assert ran is False
         assert state.flush_slot_now.call_args_list == [

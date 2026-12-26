@@ -12,15 +12,19 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
+from image_destination_helpers import md_image_dest
 
 # A real SEL under tmp_path, so the legs' audit writes stay out of the user's log.
 from test_cross_surface_mirror import audit  # noqa: F401
 
+from kiro_crew.browser_snapshots import snapshot_dir
+from kiro_crew.dashboard.chat_persistence import _build_message_entry_uncached
 from kiro_crew.dashboard.chat_runner import (
     _deliver_cross_surface_reply,
     _mirror_echo_text,
     _name_local_attachments,
 )
+from kiro_crew.dashboard.chat_turn.turn_reply_seams import _turn_reply_segments
 from kiro_crew.discord.transport import DiscordTransport
 from kiro_crew.feishu.transport import FeishuTransport
 from kiro_crew.messaging import upload_gate
@@ -37,7 +41,7 @@ _FILE = OutboundFile(path="/work/chart.png", data=_PNG, alt="", mime="image/png"
 
 
 def _transport(*, limits: ExtractLimits | None = ExtractLimits(max_files=10)) -> SimpleNamespace:
-    return SimpleNamespace(
+    transport = SimpleNamespace(
         channel_type="feishu",
         capabilities=SimpleNamespace(
             supports_proactive_send=True,
@@ -50,6 +54,9 @@ def _transport(*, limits: ExtractLimits | None = ExtractLimits(max_files=10)) ->
         send_outbound_image=AsyncMock(return_value=True),
         may_send_to=lambda conversation_id, thread_id=None, principal="": True,
     )
+    # The base transport's ``send_markdown`` is the plain send.
+    transport.send_markdown = transport.send_message
+    return transport
 
 
 def _state(tmp_path, monkeypatch, transport, *, restricted: bool = False):
@@ -80,10 +87,12 @@ async def test_a_reply_image_under_the_cwd_is_uploaded_not_printed(tmp_path, mon
     state, work = _state(tmp_path, monkeypatch, tp)
     path = work / "chart.png"
 
-    await _deliver_cross_surface_reply(state, "dashboard:c1", f"Here it is\n\n![chart]({path})")
+    await _deliver_cross_surface_reply(
+        state, "dashboard:c1", f"Here it is\n\n![chart]({md_image_dest(path)})"
+    )
 
     (sent,) = _sent(tp)
-    assert str(path) not in sent and "Here it is" in sent
+    assert md_image_dest(path, angle_wrapped=True) not in sent and "Here it is" in sent
     (_, image), kwargs = tp.send_outbound_image.await_args
     assert image.data == _PNG and kwargs == {"thread_id": None}
 
@@ -94,11 +103,33 @@ async def test_a_channel_with_no_picture_send_names_the_picture(tmp_path, monkey
     tp = _transport(limits=None)
     state, work = _state(tmp_path, monkeypatch, tp)
 
-    await _deliver_cross_surface_reply(state, "dashboard:c1", f"see ![c]({work / 'chart.png'})")
+    await _deliver_cross_surface_reply(
+        state, "dashboard:c1", f"see ![c]({md_image_dest(work / 'chart.png')})"
+    )
 
     tp.send_outbound_image.assert_not_awaited()
     (sent,) = _sent(tp)
-    assert str(work) not in sent and "Image: chart.png" in sent
+    assert md_image_dest(work, angle_wrapped=True) not in sent and "Image: chart.png" in sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("audit")
+async def test_a_picture_inside_another_ones_title_is_named_once_and_the_text_kept(
+    tmp_path, monkeypatch
+):
+    # The scan reports the inner reference as well as the outer one, and
+    # labelling the inner one first moves the text under the outer span.
+    tp = _transport(limits=None)
+    state, work = _state(tmp_path, monkeypatch, tp)
+    chart, other = md_image_dest(work / "chart.png"), md_image_dest(work / "other.png")
+
+    await _deliver_cross_surface_reply(
+        state, "dashboard:c1", f'see ![c]({chart} "next to ![o]({other}) here") and pick one'
+    )
+
+    (sent,) = _sent(tp)
+    assert "see Image: chart.png and pick one" in sent
+    assert "other.png" not in sent
 
 
 @pytest.mark.asyncio
@@ -107,11 +138,13 @@ async def test_a_restricted_session_sends_no_file_and_names_the_picture(tmp_path
     tp = _transport()
     state, work = _state(tmp_path, monkeypatch, tp, restricted=True)
 
-    await _deliver_cross_surface_reply(state, "dashboard:c1", f"![chart]({work / 'chart.png'})")
+    await _deliver_cross_surface_reply(
+        state, "dashboard:c1", f"![chart]({md_image_dest(work / 'chart.png')})"
+    )
 
     tp.send_outbound_image.assert_not_awaited()
     (sent,) = _sent(tp)
-    assert str(work) not in sent and "Image: chart.png" in sent
+    assert md_image_dest(work, angle_wrapped=True) not in sent and "Image: chart.png" in sent
 
 
 @pytest.mark.asyncio
@@ -122,7 +155,7 @@ async def test_a_refused_reference_is_named_with_its_reason(tmp_path, monkeypatc
     outside = tmp_path / "elsewhere.png"
     outside.write_bytes(_PNG)
 
-    await _deliver_cross_surface_reply(state, "dashboard:c1", f"see ![x]({outside})")
+    await _deliver_cross_surface_reply(state, "dashboard:c1", f"see ![x]({md_image_dest(outside)})")
 
     tp.send_outbound_image.assert_not_awaited()
     answer, note = _sent(tp)
@@ -132,12 +165,77 @@ async def test_a_refused_reference_is_named_with_its_reason(tmp_path, monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("audit")
+async def test_a_saved_reply_sends_the_pictures_from_where_the_agent_wrote_them(
+    tmp_path, monkeypatch
+):
+    """The save points each picture at the session's copy; the gates judge the path written."""
+    tp = _transport()
+    state, work = _state(tmp_path, monkeypatch, tp)
+    shot = snapshot_dir() / "shot-1.png"
+    shot.parent.mkdir(parents=True, exist_ok=True)
+    shot.write_bytes(_PNG + b"\x02")
+    # Same name and bytes as the working-folder picture, so the two share one stored copy.
+    twin = tmp_path / "elsewhere" / "chart.png"
+    twin.parent.mkdir()
+    twin.write_bytes(_PNG)
+    row = {
+        "role": "assistant",
+        "content": f"![a]({md_image_dest(work / 'chart.png')}) ![b]({md_image_dest(shot)}) ![c]({md_image_dest(twin)})",
+        "meta": {"mid": "m-reply"},
+    }
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    for _ in range(2):  # every later flush of the window saves the row again
+        _build_message_entry_uncached(row, attachments=(sessions, "dashboard_c1"))
+    saved = row["content"]
+    assert (
+        saved.count(".attachments/") == 3 and md_image_dest(work, angle_wrapped=True) not in saved
+    )
+
+    written = _read_by_the_mirror(row)
+    await _deliver_cross_surface_reply(state, "dashboard:c1", written)
+
+    sent = [call.args[1].data for call in tp.send_outbound_image.await_args_list]
+    assert sent == [_PNG, _PNG + b"\x02"]
+    answer, note = _sent(tp)
+    assert (
+        md_image_dest(tmp_path, angle_wrapped=True) not in answer + note
+        and "Image: chart.png" in answer
+    )
+    assert note == "Warning: chart.png not sent: outside the approved workspace"
+    # Text added after the save stays; a row changed elsewhere, and any other row,
+    # is read as it stands.
+    assert _read_by_the_mirror({**row, "content": saved + " more"}) == written + " more"
+    assert _read_by_the_mirror({**row, "content": "x" + saved}) == "x" + saved
+    assert _read_by_the_mirror({**row, "meta": {"mid": "m-other"}}) == saved
+    # A row too long to keep is read as it stands too.
+    long_row = {
+        "role": "assistant",
+        "content": f"![a]({md_image_dest(work / 'chart.png')}) " + "x" * 70_000,
+        "meta": {"mid": "m-long"},
+    }
+    _build_message_entry_uncached(long_row, attachments=(sessions, "dashboard_c1"))
+    assert ".attachments/" in long_row["content"]
+    assert _read_by_the_mirror(long_row) == long_row["content"]
+
+
+def _read_by_the_mirror(row: dict) -> str:
+    """*row*'s text as the reply mirror reads it back at the end of the row's turn."""
+    slot = SimpleNamespace(messages=[row], _turn_reply_mids=[row["meta"]["mid"]])
+    (text,) = _turn_reply_segments(SimpleNamespace(slot=slot, _reply_mids_snapshot=None))
+    return text
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("audit")
 async def test_a_failed_upload_is_named_not_pathed(tmp_path, monkeypatch):
     tp = _transport()
     tp.send_outbound_image = AsyncMock(side_effect=RuntimeError("down"))
     state, work = _state(tmp_path, monkeypatch, tp)
 
-    await _deliver_cross_surface_reply(state, "dashboard:c1", f"![c]({work / 'chart.png'})")
+    await _deliver_cross_surface_reply(
+        state, "dashboard:c1", f"![c]({md_image_dest(work / 'chart.png')})"
+    )
 
     (note,) = _sent(tp)
     assert note == "Warning: Couldn't upload: chart.png"

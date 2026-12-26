@@ -26,8 +26,8 @@ from kiro_crew.work_ledger_records import (
     MAX_RECORD_BYTES,
     TERMINAL_ITEM_STATES,
     WorkLedgerError,
-    _parse_iso,
     logger,
+    parse_stamp,
 )
 from kiro_crew.work_ledger_store import (
     _CONDUCTOR_FILE,
@@ -148,7 +148,7 @@ def census_items(directory: Path) -> ItemCensus:
                     newest_write = written
         if not name.endswith(".json"):
             continue
-        if not _ITEM_ID_RE.match(name[: -len(".json")]):
+        if not _ITEM_ID_RE.fullmatch(name[: -len(".json")]):
             # Item-shaped, but its stem is not an id the store ever minted: a
             # renamed or hand-moved record. Skipping it would let a plain purge
             # delete it with the rest of the contents; for a delete decision it
@@ -176,11 +176,10 @@ def census_items(directory: Path) -> ItemCensus:
         elif state in TERMINAL_ITEM_STATES:
             closed += 1
             closed_at = raw.get("closed_at")
-            parsed = _parse_iso(closed_at) if isinstance(closed_at, str) else None
-            if parsed is not None and parsed.tzinfo is None:
-                # A naive stamp beside an offset-bearing one would make the ``>``
-                # below raise TypeError out of a function that must not.
-                parsed = parsed.astimezone()
+            # Aware whatever the stamp: a naive one beside an offset-bearing one would
+            # make the ``>`` below raise, and a naive calendar-edge sentinel would
+            # raise out of ``astimezone`` (``parse_stamp`` reads it as UTC).
+            parsed = parse_stamp(closed_at) if isinstance(closed_at, str) else None
             if (
                 isinstance(closed_at, str)
                 and parsed is not None
@@ -209,9 +208,9 @@ def _newest_activity(directory: Path, census: ItemCensus) -> datetime | None:
     lock against the window the caller passes.
     """
     candidates: list[datetime] = []
-    parsed = _parse_iso(census.newest_closed_at) if census.newest_closed_at else None
+    parsed = parse_stamp(census.newest_closed_at) if census.newest_closed_at else None
     if parsed is not None:
-        candidates.append(parsed.astimezone() if parsed.tzinfo is None else parsed)
+        candidates.append(parsed)
     # The newest write under ``items/`` by mtime, readable or not: the one
     # reading that sees a crash-torn item the census could not stamp. See
     # ``ItemCensus.newest_write_at``.
@@ -257,7 +256,7 @@ def _hold_every_item_lock(directory: Path) -> Iterator[None]:
                 for entry in scan
                 if entry.is_file()
                 and entry.name.endswith(".json")
-                and _ITEM_ID_RE.match(entry.name[: -len(".json")])
+                and _ITEM_ID_RE.fullmatch(entry.name[: -len(".json")])
             )
     except OSError:
         # Absent: a conductor with no items has no locks to take. Unreadable:
@@ -313,8 +312,10 @@ def purge_conductor(slot_key: str, *, allow_unreadable: bool, idle_for: timedelt
     REMOVAL IS ORDERED, AND THE IDENTITY FILES GO LAST. Content goes first, every
     failure counted; only then ``conductor.json`` and then the ``slot_key``
     breadcrumb, so a failed header unlink leaves a store that still NAMES itself and
-    can be purged again. On any failure the store reads as ``unreadable`` to the
-    next sweep. Returns whether the directory is gone.
+    can be purged again. The item records go last of the content
+    (:func:`_remove_contents_locked`), so a failure in that content pass keeps the
+    item records and the next sweep lists the store again. Returns whether the
+    directory is gone.
 
     THE LOCK INODES. On POSIX every lock file is unlinked INSIDE the holds
     (``unlink_lock_in_hold``), so a queued writer acquires a detached inode and
@@ -517,6 +518,13 @@ def _remove_contents_locked(directory: Path) -> int:
     ignored (``rmtree(ignore_errors=True)`` would hide them): the caller removes the
     header only on an honest zero.
 
+    THE ITEM RECORDS GO LAST, and only once everything else went. A header whose
+    ``items/<id>.json`` records are all gone is the shape the census reads as a
+    conductor that never created an item, which the sweep keeps at any age and
+    never lists again. So every other entry (event logs, temps, markers) goes
+    first, and any failure there leaves every record standing: the next sweep
+    still reads a closed item and lists the store again.
+
     Lock files (the conductor's and every ``items/<stem>.lock``) are left standing
     and not counted. The caller unlinks them inside the holds on POSIX and, on
     Windows, where a handle from ``os.open`` lacks ``FILE_SHARE_DELETE``, after
@@ -530,17 +538,28 @@ def _remove_contents_locked(directory: Path) -> int:
         nonlocal failures
         failures += 1
 
+    def _remove(entry: Path) -> None:
+        nonlocal failures
+        # A linked entry is unlinked as a NAME, never followed: ``is_dir`` is
+        # true through a link to a directory, and walking it would delete the
+        # target's files.
+        if entry.is_dir() and not is_link(entry):
+            shutil.rmtree(entry, onerror=_count)
+        else:
+            try:
+                entry.unlink()
+            except OSError:
+                failures += 1
+
     try:
         children = list(directory.iterdir())
     except OSError:
         return 1
+    records: list[Path] = []
     for child in children:
         if child.name == _LOCK_FILE or child.name in _IDENTITY_FILES:
             continue
-        # A linked entry is unlinked as a NAME, never followed: ``is_dir`` is
-        # true through a link to a directory, and walking it would delete the
-        # target's files. The caller refuses a linked ``items/`` before it gets
-        # here; this is the same rule for every other entry.
+        # The caller refuses a linked ``items/`` before it gets here.
         if child.name == _ITEMS_DIR and child.is_dir() and not is_link(child):
             try:
                 entries = list(child.iterdir())
@@ -550,21 +569,20 @@ def _remove_contents_locked(directory: Path) -> int:
             for entry in entries:
                 if entry.name.endswith(".lock"):
                     continue
-                if entry.is_dir() and not is_link(entry):
-                    shutil.rmtree(entry, onerror=_count)
-                else:
-                    try:
-                        entry.unlink()
-                    except OSError:
-                        failures += 1
+                if (
+                    entry.name.endswith(".json")
+                    and _ITEM_ID_RE.fullmatch(entry.name[: -len(".json")])
+                    and not entry.is_dir()
+                ):
+                    records.append(entry)
+                    continue
+                _remove(entry)
             continue
-        if child.is_dir() and not is_link(child):
-            shutil.rmtree(child, onerror=_count)
-        else:
-            try:
-                child.unlink()
-            except OSError:
-                failures += 1
+        _remove(child)
+    if failures:
+        return failures
+    for record in records:
+        _remove(record)
     return failures
 
 

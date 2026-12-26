@@ -550,8 +550,6 @@ class TestCredentialVerifier:
 
     @pytest.mark.asyncio
     async def test_credential_probe_uses_the_configured_proxy(self, monkeypatch) -> None:
-        from urllib import request as urllib_request
-
         from aiohttp import web as aioweb
         from aiohttp.test_utils import TestServer
 
@@ -567,9 +565,12 @@ class TestCredentialVerifier:
         async with TestServer(app) as proxy:
             monkeypatch.setattr(teams_client, "_TOKEN_URL_TMPL", issuer)
             monkeypatch.setattr(
-                urllib_request, "getproxies", lambda: {"http": str(proxy.make_url("/"))}
+                "kiro_crew.http_proxy._system_proxies",
+                lambda: {"http": str(proxy.make_url("/"))},
             )
-            monkeypatch.setattr(urllib_request, "proxy_bypass", lambda _host: False)
+            monkeypatch.setattr(
+                "kiro_crew.http_proxy.urllib.request.proxy_bypass", lambda _host: False
+            )
 
             result = await mod._validate_teams_app_credentials("app-1", "secret", "tenant-1")
 

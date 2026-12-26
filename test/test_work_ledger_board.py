@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew import work_ledger as wl
+from kiro_crew.crew_log.errors import CrewLogError
 from kiro_crew.dashboard.handlers import work_ledger as wlh
 from kiro_crew.dashboard.handlers import work_ledger_board as board
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
@@ -450,6 +452,67 @@ async def test_an_unbound_item_is_closed_not_running():
     assert body["items"][0]["alive"] == "closed"
 
 
+def _accept(item_id: str) -> None:
+    wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item_id, verdict="pass")
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="accepted", decision="ok")
+
+
+@pytest.mark.asyncio
+async def test_a_busy_worker_runs_only_the_item_it_is_bound_to_now():
+    """One chat bound to v1, then v2, then v3: its turn is for v3 alone.
+
+    v1 and v2 are accepted and still name the chat, but its one binding names v3.
+    """
+    ids = []
+    for title in ("v1", "v2", "v3"):
+        ids.append(_item(title=title))
+        _bind(ids[-1])
+        if title != "v3":
+            _accept(ids[-1])
+    body, _ = await _call(_state({WORKER: _slot(running=True)}), CONDUCTOR)
+    alive = {row["title"]: row["alive"] for row in body["items"]}
+    assert alive == {"v1": "idle", "v2": "idle", "v3": "running"}
+
+
+@pytest.mark.asyncio
+async def test_an_accepted_item_whose_worker_works_on_it_again_is_running():
+    """An accepted item its worker is still bound to runs when the worker does."""
+    item_id = _item(title="done once")
+    _bind(item_id)
+    _accept(item_id)
+    body, _ = await _call(_state({WORKER: _slot(running=True)}), CONDUCTOR)
+    assert body["items"][0]["alive"] == "running"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closed", [3, 12])
+async def test_a_closed_item_with_an_idle_worker_costs_no_binding_read(monkeypatch, closed):
+    """Only a running worker's binding decides a row, so an idle one's is never read.
+
+    The board is polled while it is on screen and a ledger keeps every closed item,
+    so a read per closed item would grow with every item the conductor finished.
+    """
+    slots = {}
+    for index in range(closed):
+        worker = f"chat-9-old{index}"
+        item_id = _item(title=f"old {index}")
+        _bind(item_id, worker)
+        _accept(item_id)
+        slots[worker] = _slot()
+    reads: list[str] = []
+    real = wl.read_binding
+
+    def counted(worker_slot_key, **kwargs):
+        reads.append(worker_slot_key)
+        return real(worker_slot_key, **kwargs)
+
+    monkeypatch.setattr(wl, "read_binding", counted)
+    body, _ = await _call(_state(slots), CONDUCTOR)
+
+    assert {row["alive"] for row in body["items"]} == {"idle"}
+    assert reads == [], f"{len(reads)} binding reads for {closed} closed items with idle workers"
+
+
 # ── terminal and orphaned ─────────────────────────────────────────────────
 
 
@@ -870,6 +933,37 @@ async def test_a_key_that_cannot_name_a_directory_is_refused_400():
     body, response = await _call(_state(), "chat-1/../etc")
     assert response.status == 400
     assert body["code"] == "invalid_conductor"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fault", "status", "code"),
+    [
+        (OSError(5, "Input/output error"), 503, "ledger_unreadable"),
+        (CrewLogError("the fold was refused", code="unit_unknown"), 409, "crew_log_unreadable"),
+        (wl.WorkLedgerError("closed", code=wl.CODE_ITEM_CLOSED), 409, wl.CODE_ITEM_CLOSED),
+        (RuntimeError("a defect in the build"), 500, "read_failed"),
+    ],
+)
+async def test_a_failed_read_answers_with_a_code_and_logs_it_with_the_key(
+    monkeypatch, caplog, fault, status, code
+):
+    """A fault in the board's read is a coded answer, never aiohttp's bare 500, and its
+    traceback is logged with the conductor key."""
+    _item()
+
+    def failing(*_args, **_kwargs):
+        raise fault
+
+    monkeypatch.setattr(wl, "read_events", failing)
+    with caplog.at_level(logging.WARNING, logger=board.logger.name):
+        try:
+            body, response = await _call(_state(), CONDUCTOR)
+        except type(fault):
+            pytest.fail(f"the read raised {fault!r} instead of answering {status} {code}")
+    assert (response.status, body["code"]) == (status, code)
+    logged = [r for r in caplog.records if r.exc_info and r.exc_info[1] is fault]
+    assert logged and CONDUCTOR in logged[0].getMessage()
 
 
 @pytest.mark.asyncio

@@ -342,6 +342,21 @@ def test_the_grant_leaks_to_no_other_caller_tool_or_page(call: ToolCall, app: st
 
 
 @pytest.mark.usefixtures("granted")
+@pytest.mark.parametrize(
+    ("op", "args"),
+    [
+        ("upload", {"ref": "e3", "path": "/home/u/report.pdf"}),
+        ("cdp", {"method": "Storage.getCookies"}),
+        ("js", {"expression": "1", "target_id": "F-other"}),
+    ],
+)
+def test_a_card_only_call_always_asks_even_on_the_apps_own_pages(op: str, args: dict) -> None:
+    verdict = _judge(_browser_call(op, **args))
+    assert verdict.tier != "app-browser-sites"
+    assert verdict.action != TOOL_AUTO_APPROVE
+
+
+@pytest.mark.usefixtures("granted")
 @pytest.mark.parametrize("session_key", ["subagent:abc123", "cron:job-1", "slack:1700.1", ""])
 def test_a_session_the_op_route_cannot_confine_keeps_its_card(session_key: str) -> None:
     """A subagent or channel session carries the app but no dashboard slot the route finds."""
@@ -395,7 +410,9 @@ def _fresh_hub(_floor_monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 def _op_request(body: dict[str, Any], slot_app: str) -> Any:
     app = web.Application()
-    app["state"] = SimpleNamespace(_slots={"app-tunes-1": SimpleNamespace(_app=slot_app)})
+    app["state"] = SimpleNamespace(
+        _slots={"app-tunes-1": SimpleNamespace(_app=slot_app)}, get_slot=lambda _name: None
+    )
     req = make_mocked_request("POST", "/api/browser/op", app=app)
     req["internal_auth"] = True
     req._read_bytes = json.dumps(body).encode()
@@ -496,6 +513,7 @@ def _media_app(identity: str, slot_app: str = "tunes") -> web.Application:
     app["state"] = SimpleNamespace(
         owner_id="",
         _slots={"app-tunes-1": SimpleNamespace(_app=slot_app)},
+        get_slot=lambda _name: None,
         deliver_ws_owners=lambda *_a, **_k: None,
         deliver_ws_owners_bytes=lambda *_a, **_k: None,
     )
@@ -575,6 +593,8 @@ class _MediaTab:
         self.helpers.append(name)
         if name == "current_tab":
             return {"targetId": "T1", "url": self.url}
+        if name == "landing_url":
+            return [self.url]
         if name == "click":
             self.clicked += 1
             return {}

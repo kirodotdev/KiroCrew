@@ -113,7 +113,7 @@ class TestAFailedIndexRebuildKeepsTheLegacyIndex:
         # A fresh library still declares the legacy term representation.
         assert kstore.db.execute("PRAGMA user_version").fetchone()[0] == 0
 
-        def refuse(rowid, title, content, tags) -> None:
+        def refuse(rowid, title, content, tags, **kwargs) -> None:
             raise RuntimeError("index write refused")
 
         monkeypatch.setattr(kstore, "_fts_index", refuse)

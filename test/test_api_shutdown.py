@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -75,3 +76,68 @@ async def test_shutdown_success_sets_event(app, shutdown_event):
             # The event is set after a 250ms delay via call_later.
             await asyncio.sleep(0.35)
             assert shutdown_event.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "restart"),
+    [
+        ({"restart": True}, True),
+        ({"restart": True, "user_stop": True}, False),
+        ({"restart": "yes"}, False),
+        (None, False),
+    ],
+)
+async def test_only_a_relaunch_stop_is_recorded_as_a_planned_restart(
+    app, shutdown_event, body, restart
+):
+    from types import SimpleNamespace
+
+    state = SimpleNamespace(_shutdown_is_restart=False)
+    app["state"] = state
+    with patch("kiro_crew.dashboard.handlers.core._sel") as mock_sel, \
+         patch("kiro_crew.kept_grants.mark_user_stop", return_value=True), \
+         patch("kiro_crew.shutdown_event", shutdown_event):
+        mock_sel.return_value = MagicMock()
+        async with TestClient(TestServer(app)) as c:
+            resp = await c.post(
+                "/api/shutdown",
+                headers={"X-Local-Secret": "test-secret-abc123"},
+                json=body,
+            )
+            assert resp.status == 200
+    assert state._shutdown_is_restart is restart
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "fields"),
+    [
+        ({"restart": True}, "restart=True user_stop=False"),
+        ({"user_stop": True}, "restart=False user_stop=True"),
+        (None, "restart=False user_stop=False"),
+    ],
+)
+async def test_the_stop_line_says_whether_it_is_a_restart_or_a_user_stop(
+    app, shutdown_event, caplog, body, fields
+):
+    # The gateway log's default gate: ``kiro_crew`` at WARNING drops a plain INFO line.
+    caplog.set_level(logging.WARNING, logger="kiro_crew")
+    caplog.set_level(logging.INFO)
+    with (
+        patch("kiro_crew.dashboard.handlers.core._sel") as mock_sel,
+        patch("kiro_crew.kept_grants.mark_user_stop", return_value=True),
+        patch("kiro_crew.shutdown_event", shutdown_event),
+    ):
+        mock_sel.return_value = MagicMock()
+        async with TestClient(TestServer(app)) as c:
+            resp = await c.post(
+                "/api/shutdown",
+                headers={"X-Local-Secret": "test-secret-abc123"},
+                json=body,
+            )
+            assert resp.status == 200
+    lines = [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("shutdown requested")
+    ]
+    assert lines == [f"shutdown requested via /api/shutdown — triggering graceful stop: {fields}"]

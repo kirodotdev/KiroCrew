@@ -29,14 +29,16 @@ import subprocess
 import sys as _sys
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 from aiohttp import web
 
 from kiro_crew import _facade_mirror, platform_compat
-from kiro_crew.dashboard import terminal_commands, ws_heartbeat
+from kiro_crew.dashboard import terminal_commands, terminal_run_wake, ws_heartbeat
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.files import _PathProbeBusy, _run_path_probe
+from kiro_crew.dashboard.handlers.terminal_bash_prompt import _bash_ready_env, _give_back_held
 from kiro_crew.dashboard.handlers.terminal_complete import (
     _COMPLETE_MAX_ENTRIES,
     _COMPLETE_TOKEN_MAX,
@@ -69,6 +71,7 @@ from kiro_crew.dashboard.handlers.terminal_placement import (
 from kiro_crew.dashboard.handlers.terminal_session import (
     _MAX_SESSION_ID_LEN,
     _MAX_SESSIONS,
+    _TERMINAL_MAX_SESSIONS,
     _completion_cfg,
     _completion_disabled,
     _get_config,
@@ -79,10 +82,13 @@ from kiro_crew.dashboard.handlers.terminal_session import (
     _TerminalSession,
 )
 from kiro_crew.dashboard.handlers.terminal_shell import (
+    _cmd_cwd,
     _is_bash_shell,
+    _is_windows_powershell,
     _pty_child_env,
     _resolve_cwd,
     _resolve_shell,
+    _windows_shell_argv,
 )
 from kiro_crew.dashboard.handlers.terminal_transport import (
     _TAKEOVER_READY_TIMEOUT_S,
@@ -366,115 +372,6 @@ def _resolve_shell_with_fence_shells(cfg: dict) -> tuple[str, str | None, dict[s
     return shell, rejected, _resolve_fence_shells(shell)
 
 
-# Names the readiness hook reads. When the hook runs, both are consumed and unset
-# at the first prompt, so nothing the user runs afterwards sees them. A profile
-# that ASSIGNS PROMPT_COMMAND prevents the hook from running at all, and both
-# then stay exported for that session -- inert, since the only thing that reads
-# them is the hook that was replaced.
-_READY_TOKEN_VAR = "KIROCREW_TERMINAL_READY_TOKEN"
-_READY_HOOK_VAR = "KIROCREW_TERMINAL_READY_HOOK"
-# Carries an inherited PROMPT_COMMAND across the hook's lifetime so the
-# withdrawal can restore it instead of unsetting the variable. Absent when the
-# gateway's own environment exported no PROMPT_COMMAND, which is the norm.
-_READY_PREV_VAR = "KIROCREW_TERMINAL_READY_PREV"
-
-
-def _bash_ready_env(token: str) -> dict[str, str]:
-    """Environment that makes a real login Bash report readiness at its prompt.
-
-    Bash reads an ``--init-file`` only when it is *not* a login shell, so the
-    marker cannot ride an injected rc file without giving up ``-l`` — and giving
-    up ``-l`` breaks the profile chain: ``shopt -q login_shell`` is then false, so
-    every profile stanza guarded on login-ness silently no-ops and the user's
-    environment never loads. Sourcing the same files from an rc file cannot
-    substitute, because that option is read-only and stays off.
-
-    A login shell does honour a ``PROMPT_COMMAND`` inherited from its
-    environment, and runs it after the profile chain returns and before the first
-    prompt — exactly where the readiness marker has to fire.
-
-    The snippet is single-shot and self-removing: it emits only while the token
-    variable is still set, unsets that token so neither a later prompt nor a
-    child shell repeats the sequence, and withdraws itself from
-    ``PROMPT_COMMAND`` only while element zero is still exactly the value that
-    was exported. A profile that APPENDED to the scalar
-    (``PROMPT_COMMAND="$PROMPT_COMMAND; history -a"``) does not match it, so the
-    hook stays. A profile that appended as an ARRAY
-    (``PROMPT_COMMAND+=("history -a")``, Bash 5.1+) leaves the exported text as
-    element zero. systemd's ``/etc/profile.d`` OSC-context script does this on
-    every login shell of a systemd host, so it is the common case there, not a
-    corner. Unsetting the variable there would take the profile's own elements
-    with it, so the hook drops ONLY element zero: replaced by the inherited
-    command when there is one, else removed with the rest shifted down, which
-    is the array the profile would have built with no hook in front.
-    ``${PROMPT_COMMAND[1]+x}`` tells the two shapes apart without Bash 5.1
-    syntax the ``/bin/bash`` on macOS (3.2) cannot parse.
-
-    A profile that ASSIGNS ``PROMPT_COMMAND`` outright drops the hook, and with
-    it the marker: that session's barrier never opens, and the client's own
-    bounded timeout reports the failure without writing. That is the same
-    fail-closed outcome the barrier already has for a profile that never returns,
-    and it is deliberate — releasing on inferred progress instead risks handing a
-    queued command to a profile that is still reading input, which corrupts it.
-
-    One case is NOT fail-closed and is worth naming: a profile that installs its
-    own hook only when the variable looks unset — ``[ -z "$PROMPT_COMMAND" ] &&
-    PROMPT_COMMAND=…``, which is how the RHEL-family ``/etc/bashrc`` installs its
-    terminal-title updater — sees the exported hook, skips its own install, and
-    then this snippet withdraws itself, so that session ends with no prompt
-    command at all. It cannot be fixed by choosing a better moment or a cleverer
-    guard: every carrier a login shell inherits is visible to the profile chain,
-    and the carriers that are invisible to it (``BASH_ENV``, non-interactive only;
-    ``ENV``, POSIX mode only; ``INPUTRC``, cannot run commands) do not run at the
-    post-profile point a readiness marker needs.
-    An operator who EXPORTED ``PROMPT_COMMAND`` into the gateway's own
-    environment keeps it: the exported value is the readiness hook followed by
-    the inherited command, and the withdrawal restores the inherited command
-    rather than unsetting the variable. Replacing it outright would be data loss,
-    not just a lost nicety — ``PROMPT_COMMAND='history -a'`` is the standard way
-    to make concurrent shells append to ``HISTFILE``, and without it a shell
-    exiting OVERWRITES that file with its own in-memory list, dropping the
-    commands every sibling shell had appended.
-    """
-    hook = (
-        f'if [[ -n "${{{_READY_TOKEN_VAR}-}}" ]]; then '
-        f"builtin printf '\\033]697;KiroCrewReady;%s\\007' "
-        f'"${{{_READY_TOKEN_VAR}}}"; '
-        f"builtin unset {_READY_TOKEN_VAR}; "
-        f'if [[ "${{PROMPT_COMMAND-}}" == "${{{_READY_HOOK_VAR}-}}" ]]; then '
-        f'if [[ -n "${{{_READY_PREV_VAR}+x}}" ]]; then '
-        f'PROMPT_COMMAND="${{{_READY_PREV_VAR}}}"; '
-        f'elif [[ -z "${{PROMPT_COMMAND[1]+x}}" ]]; then builtin unset PROMPT_COMMAND; '
-        f'else PROMPT_COMMAND=("${{PROMPT_COMMAND[@]:1}}"); fi; fi; '
-        f"builtin unset {_READY_HOOK_VAR} {_READY_PREV_VAR}; fi"
-    )
-    inherited = os.environ.get("PROMPT_COMMAND") or ""
-    # Blankness is tested on a stripped copy, but the value CARRIED is the raw
-    # one: trailing whitespace can be escaped (`printf x\ `), and stripping that
-    # turns the escape into a line continuation, which changes what the command
-    # does rather than merely tidying it.
-    has_inherited = bool(inherited.strip())
-    # The exported value is executed as shell code, so the inherited command is
-    # carried verbatim rather than quoted into an argument. It runs AFTER the
-    # marker, which is the order the readiness signal needs: the marker must be
-    # the first thing this prompt writes.
-    exported = f"{hook}; {inherited}" if has_inherited else hook
-    # _READY_HOOK_VAR mirrors the exported value (the WHOLE value, hook plus any
-    # inherited tail) so the hook can tell "still mine" from "a profile has taken
-    # this over" without pattern-matching its own text. Whenever the hook RUNS it
-    # unsets the mirror on both branches, withdrawing or not; the third path is a
-    # profile that replaced PROMPT_COMMAND, where the hook never runs and these
-    # names stay exported for that session (see the docstring).
-    env = {
-        _READY_TOKEN_VAR: token,
-        _READY_HOOK_VAR: exported,
-        "PROMPT_COMMAND": exported,
-    }
-    if has_inherited:
-        env[_READY_PREV_VAR] = inherited
-    return env
-
-
 async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.Response:
     """WebSocket PTY for the built-in CLI panel.
 
@@ -484,6 +381,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
         - Client→Server: {"type":"resize","cols":N,"rows":N}
         - Client→Server: {"type":"ping"}
         - Server→Client: {"type":"pong"}
+        - Server→Client: {"type":"size","cols":N,"rows":N} -- before a
+          reconnect's replay: the PTY's size, which the replayed output was
+          drawn for.
         - Server→Client: {"type":"exit","status":N|null} -- the shell exited on
           its own; the socket closes with 4001 and the session is reaped, so
           the client closes the tab instead of redialing. ``status`` is null
@@ -652,7 +552,14 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
     # At the cap, the longest-detached shell gives up its slot in the same step;
     # it ends only once this open goes ahead, and returns to its slot otherwise.
     evicted = None if existing else _take_shell_to_evict(registry, max_sessions, time.monotonic())
-    if not existing and len(registry) >= max_sessions:
+    at_cap = not existing and len(registry) >= max_sessions
+
+    # Reserve a placeholder so concurrent requests see the slot as taken
+    placeholder = not existing and not at_cap
+    if placeholder:
+        registry[session_id] = None
+
+    if at_cap:
         _sel().log_api_access(
             caller=caller,
             operation="terminal.ws.open",
@@ -660,12 +567,17 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             source="dashboard",
             resources=f"max_sessions={max_sessions}",
         )
-        return web.Response(status=409, text=f"Max {max_sessions} terminal sessions")
-
-    # Reserve a placeholder so concurrent requests see the slot as taken
-    placeholder = not existing
-    if placeholder:
-        registry[session_id] = None
+        # A browser cannot read a refused handshake's body, so the dashboard
+        # would redial and end on a bare "disconnected". Accept and send the
+        # coded refusal instead; no slot was reserved.
+        refusal_ws = web.WebSocketResponse(heartbeat=30, timeout=300)
+        await refusal_ws.prepare(request)
+        await _close_terminal_ws_bounded(
+            refusal_ws,
+            error_message=f"Max {max_sessions} terminal sessions",
+            error_code=_TERMINAL_MAX_SESSIONS,
+        )
+        return refusal_ws
 
     try:
         ws = ws_heartbeat.LagTolerantWebSocketResponse(heartbeat=30, timeout=300)
@@ -721,7 +633,6 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             await _end_evicted_shell(request.app, ending, max_sessions)
 
         if existing:
-            # Reconnect to existing PTY.
             replaced = await _replace_terminal_ws(existing, ws)
             if not replaced:
                 _sel().log_api_access(
@@ -774,7 +685,10 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             if not request.query.get("cwd") and not os.path.isdir(cwd):
                 cwd = os.path.expanduser("~")
             env = _pty_child_env({"KIROCREW_TERMINAL": "1"})
-            argv = [shell, "-NoLogo"] if "powershell" in shell.lower() else [shell]
+            if _is_windows_powershell(shell):
+                env = platform_compat.windows_powershell_env(env)
+            cwd = await _cmd_cwd(shell, cwd)
+            argv = _windows_shell_argv(shell, cwd)
             if remote_argv is not None:
                 argv, cwd = remote_argv, os.path.expanduser("~")
                 env = _remote_pty_env({"KIROCREW_TERMINAL": "1"})
@@ -829,7 +743,11 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 remote=remote_argv is not None,
                 chat_slot=local_chat_slot,
             )
+            chat = request.app["state"].get_slot(local_chat_slot) if local_chat_slot else None
+            if chat is not None:
+                sess.run = terminal_run_wake.open_run(request.app["state"], chat)
             ready_marker: bytes | None = None
+            token = ""
             close_cancelled: asyncio.CancelledError | None = None
             spawn_error: BaseException | None = None
             try:
@@ -912,6 +830,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                     # descriptor: cancellation at that await must reap it too.
                     sess.proc = proc
                     sess.ready_marker = ready_marker
+                    sess.end_mark_token = token
                 except asyncio.CancelledError as cancellation:
                     close_cancelled = cancellation
                     raise
@@ -1042,6 +961,10 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
 
     async def read_pty():
         reader_ended = False
+        # The shell's own thread, never the default executor: an idle shell parks
+        # this read for as long as it lives, so enough open tabs would hold every
+        # default worker and stop each to_thread caller in the gateway.
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mc-pty-reader")
         try:
             loop = asyncio.get_running_loop()
             if sess.winpty is not None:
@@ -1049,16 +972,25 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             else:
                 reader = lambda: os.read(sess.master_fd, 4096)  # noqa: E731  # wokeignore:rule=master
             while True:
-                data = await loop.run_in_executor(None, reader)
+                data = await loop.run_in_executor(pool, reader)
                 if not data:
                     reader_ended = True
                     break
-                await _record_and_forward_terminal_output(sess, data)
+                sess.output_busy = True
+                try:
+                    await _record_and_forward_terminal_output(sess, data)
+                finally:
+                    sess.output_busy, sess.output_done_at = False, loop.time()
         except OSError:
             # EIO: the child exited, or a teardown closed the fd under us.
             # _handle_pty_reader_end tells those apart.
             reader_ended = True
+        finally:
+            # A read still parked frees its thread when the shell ends.
+            pool.shutdown(wait=False)
         if reader_ended:
+            if held := _give_back_held(sess):
+                await _record_and_forward_terminal_output(sess, held)
             await _handle_pty_reader_end(registry, sess, bus=notification_bus)
 
     if sess.reader_task is None or sess.reader_task.done():
@@ -1539,6 +1471,7 @@ async def poll_terminal_titles(app: web.Application) -> None:
 _OWNERS = (
     "kiro_crew.dashboard.handlers.terminal_session",
     "kiro_crew.dashboard.handlers.terminal_shell",
+    "kiro_crew.dashboard.handlers.terminal_bash_prompt",
     "kiro_crew.dashboard.handlers.terminal_transport",
     "kiro_crew.dashboard.handlers.terminal_lifecycle",
     "kiro_crew.dashboard.handlers.terminal_placement",
@@ -1555,6 +1488,22 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.dashboard.handlers.terminal_bash_prompt import (  # noqa: F401
+        _CHAINED,
+        _END_MARK_MAX,
+        _HAND_ON,
+        _LEAVES_WORK,
+        _PROMPT_CODE_VAR,
+        _PROMPT_LINE,
+        _PROMPT_SETUP,
+        _STOPPED,
+        _hold_back,
+        _note_end_mark,
+        _settle_run_end,
+        _take_end_marks,
+        lines_to_mark,
+        run_marked_end,
+    )
     from kiro_crew.dashboard.handlers.terminal_complete import (  # noqa: F401
         _COMPLETE_MAX_SCAN,
         _UNSAFE_NAME_RE,
@@ -1577,10 +1526,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _format_idle,
         _notify_shell_failed,
         _orphan_timeout_s,
+        _push_reap_note,
         _record_orphan_reap,
         _shell_failure_note,
         _shell_to_evict,
         _sweep_terminals,
+        _timed_out_note_body,
         end_shells_if_policy_refuses,
         reap_orphaned_terminals,
     )
@@ -1593,10 +1544,21 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_terminal_list,
     )
     from kiro_crew.dashboard.handlers.terminal_session import (  # noqa: F401
+        PASTE_OFF,
+        PASTE_ON,
         _ConptyBackend,
         _enabled_cache,
         _policy_refuses_terminal,
         _read_terminal_config,
+        line_editor_reading,
+        run_editor_open,
+        run_part_done,
+        shell_in_front,
+    )
+    from kiro_crew.dashboard.handlers.terminal_shell import (  # noqa: F401
+        _CMD_UNC_NOTICE,
+        _is_cmd_shell,
+        _is_unc,
     )
     from kiro_crew.dashboard.handlers.terminal_transport import (  # noqa: F401
         _CSI_QUERIES,
@@ -1606,10 +1568,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _STALE_OWNER_ERROR_MESSAGE,
         _TAKEOVER_CATCH_UP_ROUNDS,
         _TAKEOVER_REPLAY_SEND_TIMEOUT_S,
+        _TERMINAL_REPLY_PART,
         _TERMINAL_WS_CLEANUP_TIMEOUT_S,
         _consume_ready_marker,
         _csi_query_end,
         _is_colour_query,
+        _is_terminal_reply,
+        _note_line_editor,
         _string_end,
         _strip_terminal_queries,
         _write_all,

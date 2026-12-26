@@ -1214,6 +1214,30 @@ class TestAcpSessionProviderRuntimeDeadTranslation:
         with pytest.raises(AcpAuthRequired):
             await provider.ensure_ready()
 
+    @pytest.mark.asyncio
+    async def test_a_kas_sign_in_prompt_names_this_runtimes_route(self, monkeypatch):
+        """The prompt names the route THIS runtime was spawned on, even
+        when another chat's spawn has since moved the process-wide one."""
+        from kiro_crew.acp import kas_route
+        from kiro_crew.acp.client import AcpAuthRequired
+        from kiro_crew.agent_sdk import host_auth
+
+        # Every route is Crew's own engine; this runtime's was started on a stored
+        # sign-in a KIRO_API_KEY waits behind, the later spawn's was not.
+        own = kas_route.KasRoute(key_waits=True)
+        monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", kas_route.OWN_ENGINE)
+        handle = _make_handle()
+        handle.approve_tool = AsyncMock(side_effect=AcpRuntimeDead("dead"))
+        runtime = _make_runtime(acp_backend="kas")
+        runtime.saw_not_logged_in = lambda: True
+        runtime.kas_spawn_route = own
+        provider = AcpSessionProvider(handle, runtime)
+        with pytest.raises(AcpAuthRequired) as caught:
+            await provider.approve_tool("req-1")
+        assert str(caught.value) == host_auth.signed_out_message("kas", route=own)
+        assert str(caught.value) != host_auth.signed_out_message("kas", route=kas_route.OWN_ENGINE)
+        assert "kiro-cli login" not in str(caught.value)
+
 
 class TestAcpSessionProviderContractParity:
     """Contract-parity deep-dive fixes: base-AcpRuntimeError translation, steer
@@ -1334,6 +1358,34 @@ class TestNewConversation:
         # Handle swapped to the fresh session → next prompt starts clean.
         assert provider._handle is new_handle
         assert provider.session_id == "fresh-session-2"
+
+    @pytest.mark.asyncio
+    async def test_on_kas_the_old_sessions_delete_goes_to_the_sweep(self):
+        """KAS's delete reads the engine's whole session store before it answers, on
+        the process this provider's next turn runs on, so the old session is closed
+        and its delete is left to ``released_sessions`` (``_release_ending``)."""
+        old = _make_handle(session_id="old-session-1")
+        seen: list[object] = []
+        old.destroy = AsyncMock(side_effect=lambda: seen.append(old.defer_record_delete))
+        runtime, _new_handle = self._runtime_with_new_session()
+        runtime.acp_backend = "kas"
+        provider = AcpSessionProvider(old, runtime)
+
+        await provider.new_conversation()
+
+        assert seen == [True]
+
+    @pytest.mark.asyncio
+    async def test_on_kiro_the_old_session_is_torn_down_as_before(self):
+        old = _make_handle(session_id="old-session-1")
+        old.defer_record_delete = False
+        runtime, _new_handle = self._runtime_with_new_session()
+        provider = AcpSessionProvider(old, runtime)
+
+        await provider.new_conversation()
+
+        old.destroy.assert_awaited_once()
+        assert old.defer_record_delete is False
 
     @pytest.mark.asyncio
     async def test_a_joiner_on_a_shared_process_keeps_its_own_agent(self):

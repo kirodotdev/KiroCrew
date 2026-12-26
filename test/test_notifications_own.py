@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp import web
@@ -26,13 +26,27 @@ class _FakeState:
             {"ts": "t4", "source": "app:ledger", "title": "d", "priority": "default"},
         ]
         self.rewrites = 0
+        self.writable = True
         self.broadcasts: list[tuple[str, dict]] = []
+        self._background_tasks: set = set()
+        self._coordinator = NotificationCoordinator(
+            logger_provider=MagicMock(),
+            payload_from_legacy=MagicMock(),
+            validation_error=ValueError,
+            redact_value=lambda value: value,
+            sweep_expired=lambda notes: 0,
+            persist_one=lambda note: True,
+            rewrite_all=self._rewrite_all,
+            executor_provider=lambda: None,
+            max_persisted=200,
+        )
 
-    async def _rewrite_notifications_async(self) -> None:
+    def _rewrite_all(self, rows: list[dict]) -> bool:
         self.rewrites += 1
+        return self.writable
 
     async def ack_notification(self, ts: str) -> bool:
-        return await NotificationCoordinator.set_acknowledged(self, ts, acknowledged=True)
+        return await self._coordinator.set_acknowledged(self, ts, acknowledged=True)
 
     def broadcast_ws(self, event: str, data: dict) -> None:
         self.broadcasts.append((event, data))
@@ -82,6 +96,18 @@ async def test_an_app_token_reads_and_acks_only_its_own_notes():
         ("notification_ack", {"ts": "t1"}),
         ("notification_ack", {"ts": "t4"}),
     ]
+
+
+@pytest.mark.asyncio
+async def test_an_ack_that_could_not_be_saved_says_so_and_leaves_the_note_unread():
+    state = _FakeState()
+    state.writable = False
+    async with TestClient(TestServer(_app(state, app="ledger"))) as client:
+        resp = await client.post("/api/notifications/own/ack", json={"ts": "t1"})
+        assert resp.status == 500
+        assert (await resp.json())["code"] == "persist_failed"
+    assert state.acked()["t1"] is False
+    assert state.broadcasts == []
 
 
 @pytest.mark.asyncio

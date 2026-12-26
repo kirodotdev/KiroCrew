@@ -31,6 +31,7 @@ from channel_turns_helpers import published_fixture  # noqa: F401
 from channel_turns_helpers import spooled_fixture  # noqa: F401
 from channel_turns_helpers import _ROOM, CONV, KEY, ROUTE, _bound_as_room
 
+from kiro_crew.acp.types import STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
 from kiro_crew.messaging.dispatch import (
     TOOLLESS_TURN_AGENT,
@@ -73,6 +74,7 @@ def test_exchange_writer_writes_answers_off_loop_and_drops_failures() -> None:
 def _channel_turn(renderer: Any, **kw: Any) -> ChannelTurn:
     kw.setdefault("session_key", KEY)
     kw.setdefault("approval_mode", "auto")
+    kw.setdefault("owner", "")
     return ChannelTurn(
         channel_type="weixin",
         conversation_id=CONV,
@@ -116,6 +118,49 @@ class TestDriveTurn:
         names = sessions.names()
         assert names.index("bind_provider") < names.index("build_message")
         assert sessions.count("record_success") == 1
+
+    def test_prepare_runs_once_the_session_is_held_and_its_prompt_is_sent(self) -> None:
+        provider = ScriptedProvider(answer())
+        sessions = FakeSessions(provider)
+        seen: list[tuple[Any, str]] = []
+
+        async def _prepare(p: Any, prompt: str) -> str:
+            seen.append((p, prompt))
+            sessions.ledger.append(("prepare", ""))
+            return f"{prompt} [file]"
+
+        turn = _channel_turn(RecordingRenderer(), prepare=_prepare)
+        asyncio.run(drive_turn(turn, sessions=sessions, ctx_builder=RecordingCtxBuilder()))
+
+        assert seen == [(provider, "hi")]
+        names = sessions.names()
+        assert names.index("get_or_create") < names.index("prepare")
+        assert provider.prompts == ["hi [file]"]
+
+    @pytest.mark.parametrize("minimal_context", [True, False])
+    def test_a_stop_during_prepare_sends_no_prompt(self, minimal_context: bool) -> None:
+        provider = ScriptedProvider(answer("must not run"))
+        sessions = FakeSessions(provider)
+        renderer = RecordingRenderer()
+        persisted: list[Any] = []
+
+        async def _prepare(_p: Any, prompt: str) -> str:
+            # A Stop recorded while the attachment downloads.
+            sessions.stop_gen += 1
+            return f"{prompt} [file]"
+
+        turn = _channel_turn(
+            renderer,
+            prepare=_prepare,
+            minimal_context=minimal_context,
+            persist=lambda u, r, n: persisted.append((u, r, n)),
+        )
+        asyncio.run(drive_turn(turn, sessions=sessions, ctx_builder=RecordingCtxBuilder()))
+
+        assert provider.prompts == []
+        assert [e.stop_reason for e in renderer.done] == [STOP_REASON_CANCELLED]
+        assert persisted == [] and sessions.count("record_success") == 0
+        assert sessions.count("release") == 1
 
     def test_an_unprompted_refusal_ends_silently(self) -> None:
         renderer = RecordingRenderer()

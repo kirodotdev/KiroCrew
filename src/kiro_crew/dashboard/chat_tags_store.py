@@ -44,10 +44,9 @@ def validate_folder_tag_ids(raw: Any, state: DashboardState) -> list[str]:
 
     The definition of "a folder tag id a new chat may inherit" for the
     folder/inheritance paths, shared by the dashboard slot-create path
-    (chat_handlers), the folder create/PATCH validation (chat_folders), the
-    channel first-filing path, and the channel restore read (channel_slots)
-    so an inheritance-rule change cannot land on one path and miss the
-    others. It reads the vocabulary through
+    (chat_handlers), the folder create/PATCH validation (chat_folders) and the
+    channel first-filing path, so an inheritance-rule change cannot land on
+    one path and miss the others. It reads the vocabulary through
     :mod:`kiro_crew.dashboard.tag_vocabulary_read`, the one reader the slot
     metadata restore and the sidebar-column boot prune use too, so the
     UNKNOWN / KNOWN-EMPTY / KNOWN rule is decided in one place.
@@ -205,7 +204,7 @@ async def persist_tags_snapshot_unlocked(state: DashboardState) -> None:
 
 
 def _valid_color(value: str) -> str:
-    return value if _COLOR_RE.match(value) else _DEFAULT_COLOR
+    return value if _COLOR_RE.fullmatch(value) else _DEFAULT_COLOR
 
 
 def _tag_by_id(state: DashboardState, tag_id: str) -> dict | None:

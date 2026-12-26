@@ -52,7 +52,7 @@ function MainHost({ shell = true, id = 'main', onScope }: {
     externalScrollerRef: scrollerRef, initialPlacement: 'top', followOutput: false,
   })
   if (!shell) return <div data-welcome />
-  return <TranscriptScrollShell scrollerRef={scrollerRef} onScrollerElement={bindScroller} virt={virt} onScroll={() => {}} loadingOlder={false}>
+  return <TranscriptScrollShell scrollerRef={scrollerRef} onScrollerElement={bindScroller} virt={virt} onScroll={() => {}}>
     {virt.virtualItems.filter(row => row.mounted).map(row =>
       <div key={row.key} ref={virt.measureRef(row.index)} data-display-index={row.index} />)}
   </TranscriptScrollShell>
@@ -62,7 +62,13 @@ class Observer {
   static all: Observer[] = []
   targets = new Set<Element>()
   constructor(readonly callback: ResizeObserverCallback) { Observer.all.push(this) }
-  observe(el: Element) { this.targets.add(el) }
+  observe(el: Element) {
+    this.targets.add(el)
+    // A browser delivers once for each new target after its next layout; the
+    // width observers take their first width from that delivery. Only the
+    // scroller gets it here, so the rows keep the explicit samples below.
+    if (el.classList.contains('chat-container')) this.fire([el])
+  }
   unobserve(el: Element) { this.targets.delete(el) }
   disconnect() { this.targets.clear() }
   fire(targets = [...this.targets]) {

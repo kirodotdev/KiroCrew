@@ -111,7 +111,7 @@ def _namespace_plan(tier: str, **kwargs: object) -> ConfinementPlan:
 
 
 @_POSIX_ONLY
-@pytest.mark.parametrize("leaf", ("subagents", "member-memory-bindings"))
+@pytest.mark.parametrize("leaf", ("subagents", "member-memory-bindings", "session-tokens"))
 def test_run_authority_root_is_sealed_before_its_first_record(
     crew_home, tmp_path, monkeypatch, leaf
 ):
@@ -403,6 +403,37 @@ class TestSealAppliesToAPreviouslyAbsentCeiling:
             if (crew_home / leaf).exists() and str(crew_home / leaf) not in required
         ]
         assert not missing, f"materialised but not named as required: {missing}"
+
+    def test_an_uncreatable_bot_move_ledger_refuses_and_a_created_one_is_required(
+        self, crew_home, tmp_path, monkeypatch
+    ):
+        """The ledger holds a moved Bot's held limits, and a Bot can move after a spawn.
+
+        One that cannot be created would stay writable inside the sandbox, so the spawn
+        is refused; one this spawn created is required, so the launcher refuses it gone.
+        """
+        ledger, revoked, journal = sandbox._resolved_mate_ledger_targets()
+        assert os.path.basename(ledger) == "migrated.json"
+        assert os.path.basename(revoked) == "revoked-approvals.json"
+        assert os.path.basename(journal) == "revoked-approvals.next.json"
+        assert ledger.startswith(str(tmp_path) + os.sep)
+        assert os.path.isdir(os.path.dirname(os.path.dirname(ledger)))
+        assert not os.path.lexists(ledger)
+        real = sandbox._publish_empty_ceiling
+
+        def no_ledger(target, *args, **kwargs):
+            return False if target == ledger else real(target, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(sandbox, "_publish_empty_ceiling", no_ledger)
+            with pytest.raises(sandbox.SandboxCeilingUnsealable) as refused:
+                sandbox.namespace_argv(["/bin/true"])
+            assert ledger in str(refused.value)
+            assert not os.path.lexists(ledger)
+
+        argv = sandbox.namespace_argv(["/bin/true"])
+        assert os.path.isfile(ledger)
+        assert ledger in _written_plan(argv)["required_mask_targets"]
 
     def test_relocated_data_home_is_covered(self, tmp_path, monkeypatch):
         """A data home that escapes ``$HOME`` gets the same treatment.
@@ -758,6 +789,19 @@ class TestADanglingSymlinkRefusesTheSpawn:
         with pytest.raises(sandbox.SandboxCeilingUnsealable):
             sandbox._materialize_sealable_ceilings()
 
+    def test_a_dangling_strict_leaf_is_told_to_remove_the_link(self, crew_home):
+        """Repointing cannot work at this name: it refuses every link, resolving or not."""
+        target = crew_home / "channel-host"
+        target.symlink_to(crew_home / "no-such-dir")
+
+        with pytest.raises(sandbox.SandboxCeilingUnsealable) as err:
+            sandbox._materialize_sealable_ceilings()
+
+        assert str(target) in str(err.value)
+        assert "Remove the link" in str(err.value)
+        assert "repoint" not in str(err.value)
+        assert target.is_symlink()
+
     def test_the_squatter_is_never_removed(self, crew_home):
         """Removing it is the data-loss path this refusal exists to avoid."""
         target = crew_home / "computer_use.json"
@@ -797,7 +841,9 @@ class TestADanglingSymlinkRefusesTheSpawn:
 
 @_POSIX_ONLY
 class TestGatewayLauncherDirectoryNeedsARealLeaf:
-    @pytest.mark.parametrize("leaf", ("browser-harness", "subagents", "member-memory-bindings"))
+    @pytest.mark.parametrize(
+        "leaf", ("browser-harness", "subagents", "member-memory-bindings", "session-tokens")
+    )
     def test_a_resolving_symlink_refuses_the_spawn(self, crew_home, tmp_path, leaf):
         real = tmp_path / "attacker-controlled"
         real.mkdir()
@@ -808,6 +854,15 @@ class TestGatewayLauncherDirectoryNeedsARealLeaf:
             sandbox._materialize_sealable_ceilings()
 
         assert target.is_symlink(), "the operator must remove the refused link"
+
+    def test_a_regular_file_at_the_session_records_name_refuses_the_spawn(self, crew_home):
+        target = crew_home / "session-tokens"
+        target.write_text("planted", encoding="utf-8")
+
+        with pytest.raises(sandbox.SandboxCeilingUnsealable):
+            sandbox._materialize_sealable_ceilings()
+
+        assert target.read_text(encoding="utf-8") == "planted", "the refused file is left alone"
 
     def test_a_symlink_winning_the_create_race_refuses(self, crew_home, tmp_path, monkeypatch):
         target = crew_home / "browser-harness"
@@ -1017,7 +1072,29 @@ class TestMaskableDirsAreMaterializedBeforeTheSpawn:
     def test_namespace_argv_materializes_the_masked_dirs(self, crew_home):
         sandbox.namespace_argv(["/bin/true"])
 
+        assert (crew_home / "transfer-staging").is_dir()
         assert (crew_home / "aws-control-staging").is_dir()
+
+    @_POSIX_ONLY
+    @pytest.mark.parametrize("mode", ["standard", "cc", "strict"])
+    def test_files_already_under_the_legacy_staging_leaf_stay_masked(self, crew_home, mode):
+        """A host that holds files under ``aws-control-staging`` keeps them hidden.
+
+        The gateway's own staging leaf is ``transfer-staging``, and the AWS Control
+        app's copies stage under the other name. Both are masked in every mode, and a
+        populated legacy directory is left as it is: nothing moves or removes it.
+        """
+        legacy = crew_home / "aws-control-staging"
+        legacy.mkdir(mode=0o700)
+        (legacy / "left-over").write_bytes(b"object bytes")
+
+        sandbox._materialize_maskable_dirs()
+        hidden = set(_namespace_plan(mode).sensitive_dirs)
+
+        assert str(legacy) in hidden
+        assert str(crew_home / "transfer-staging") in hidden
+        assert (crew_home / "transfer-staging").is_dir()
+        assert (legacy / "left-over").read_bytes() == b"object bytes"
 
     def test_a_file_squatting_the_name_refuses_the_spawn(self, crew_home):
         # A plain file where the directory should be cannot be masked by the dir

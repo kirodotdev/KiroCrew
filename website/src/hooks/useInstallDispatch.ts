@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import type { UpdateState } from './useUpdateSubscription'
+import { useAppRelaunch } from './useAppRelaunch'
 
 /**
  * The desktop "Install update & restart" action, shared by every surface that
@@ -35,15 +36,7 @@ export function useInstallDispatch(update: UpdateState | null | undefined) {
   const installMutation = useMutation({ mutationFn: () => window.updateAPI!.install() })
   const [installFor, setInstallFor] = useState<string | undefined>(undefined)
   // Restart now: a plain quit and relaunch. Absent on a shell that predates it.
-  const relaunchMutation = useMutation({
-    mutationFn: async () => {
-      const relaunch = window.updateAPI?.relaunch
-      if (typeof relaunch !== 'function') throw new Error('relaunch is unavailable')
-      const result = await relaunch()
-      if (result && result.ok === false) throw new Error(result.error || 'relaunch refused')
-      return result
-    },
-  })
+  const relaunchMutation = useAppRelaunch()
   const state = update?.state
   const stateVersion = update?.version
   const armed = state === 'downloaded' && update?.armed === true

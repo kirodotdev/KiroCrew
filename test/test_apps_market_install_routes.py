@@ -75,9 +75,7 @@ async def _prepare(http: TestClient, **body: Any) -> dict[str, Any]:
     return await resp.json()
 
 
-# ---------------------------------------------------------------------------
 # Prepare
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -200,9 +198,7 @@ async def test_factory_error_is_surfaced_as_its_code(app_home: Path) -> None:
         assert (await resp.json())["code"] == "market_not_signed_in"
 
 
-# ---------------------------------------------------------------------------
 # Owner-only
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -248,9 +244,7 @@ async def test_non_owner_cannot_confirm_or_discard_an_owner_staging(app_home: Pa
     assert get_app("ticket-digest") is None
 
 
-# ---------------------------------------------------------------------------
 # Staging id validation
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -338,9 +332,7 @@ async def test_confirm_rejects_missing_or_non_boolean_confirmed(app_home: Path) 
         assert resp.status == 200
 
 
-# ---------------------------------------------------------------------------
 # Confirm
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -556,9 +548,7 @@ async def test_install_failure_still_removes_staging(
     assert _staged() == []
 
 
-# ---------------------------------------------------------------------------
 # Discard and timeout
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -634,9 +624,7 @@ async def test_pending_staging_is_bounded(app_home: Path, monkeypatch: pytest.Mo
         assert len(_staged()) == 2
 
 
-# ---------------------------------------------------------------------------
 # Route table: the new first segment is reserved
-# ---------------------------------------------------------------------------
 
 
 def test_market_is_a_reserved_first_segment_everywhere() -> None:

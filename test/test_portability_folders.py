@@ -17,6 +17,7 @@ from kiro_crew.dashboard.folder_portability import (
     live_folder_merge,
     read_archive_folders,
 )
+from kiro_crew.mcp_dashboard import _chat_folder_siblings
 from kiro_crew.portability import apply_import_zip, create_export_zip
 
 
@@ -244,3 +245,135 @@ def test_unreadable_archive_folders_are_refused_by_name(homes, tmp_path, monkeyp
 
     assert "folders" in summary["refused_merges"]
     assert not (target / "folders.json").exists()
+
+
+def _sidebar(rows: list[dict], parent: str = "") -> list[str]:
+    """The names under *parent* in the order the sidebar's Custom sort draws them."""
+    return [row["name"] for row in _chat_folder_siblings(rows, parent)]
+
+
+#: As a drag leaves them: Gamma dragged to the top and Sub-2 above Sub-1. A drag
+#: writes only ``order``, so the file keeps the order the folders were created in.
+_ARRANGED = [
+    {"id": "fa", "name": "Alpha", "parent_id": "", "order": 1},
+    {"id": "fb", "name": "Beta", "parent_id": "", "order": 2},
+    {"id": "fc", "name": "Gamma", "parent_id": "", "order": 0},
+    {"id": "s1", "name": "Sub-1", "parent_id": "fa", "order": 4},
+    {"id": "s2", "name": "Sub-2", "parent_id": "fa", "order": 3},
+]
+
+
+@pytest.mark.parametrize("mode", ["merge", "replace"])
+def test_imported_folders_keep_the_order_the_old_sidebar_drew(tmp_path, monkeypatch, mode):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "folders.json").write_text(json.dumps(_ARRANGED))
+    monkeypatch.setenv("KIROCREW_HOME", str(source))
+    monkeypatch.delenv("KIROCREW_WORKSPACE", raising=False)
+    zip_path = _export(tmp_path)
+    mine = {"id": "mine", "name": "Mine", "parent_id": "", "order": 0}
+    target = _target(tmp_path / "new", monkeypatch, existing=[mine])
+
+    summary = apply_import_zip(zip_path, mode=mode)
+
+    rows = json.loads((target / "folders.json").read_text())
+    assert "folders (merged: 5 added, 0 already here)" in summary["items"]
+    # This install's own folder stays as it was, first; the archive's follow it.
+    assert rows[0] == mine
+    assert _sidebar(_ARRANGED) == ["Gamma", "Alpha", "Beta"]
+    assert _sidebar(rows) == ["Mine", "Gamma", "Alpha", "Beta"]
+    assert _sidebar(rows, "fa") == ["Sub-2", "Sub-1"]
+
+
+def test_folders_from_before_order_and_tied_orders_keep_their_name_order(tmp_path):
+    rows = [
+        {"id": "fz", "name": "zed", "parent_id": ""},
+        {"id": "fy", "name": "Yak", "parent_id": "", "order": None},
+        {"id": "fx", "name": "Xin", "parent_id": "", "order": "bad"},
+        {"id": "fw", "name": "Wok", "parent_id": "", "order": -1},
+        {"id": "k2", "name": "b", "parent_id": "fz", "order": 5},
+        {"id": "k1", "name": "A", "parent_id": "fz", "order": 5},
+    ]
+    (tmp_path / "folders.json").write_text(json.dumps(rows))
+    current: list[dict] = []
+
+    add_missing_folders(current, _rows(tmp_path))
+
+    # Rows saved before folders had an ``order`` (or with one the sidebar reads as 0)
+    # are drawn by name, and so are siblings whose ``order`` ties.
+    assert _sidebar(rows) == _sidebar(current) == ["Wok", "Xin", "Yak", "zed"]
+    assert _sidebar(rows, "fz") == _sidebar(current, "fz") == ["A", "b"]
+
+
+def test_a_parent_loop_and_the_archive_cap_still_read_in_file_order(tmp_path):
+    from kiro_crew.dashboard.chat_folders_records import MAX_CHAT_FOLDERS
+
+    # Sorted before the cut, "b" would be met first and moved to the top level instead.
+    loop = [{**_row("a", "A", "b"), "order": 1}, {**_row("b", "B", "a"), "order": 0}]
+    (tmp_path / "folders.json").write_text(json.dumps(loop))
+    assert {row["id"]: row["parent_id"] for row in _rows(tmp_path)} == {"a": "", "b": "a"}
+
+    # The row past the cap is the last in the file, though the sidebar drew it first.
+    many = [_row(f"f{i}", f"F{i}") for i in range(MAX_CHAT_FOLDERS)]
+    (tmp_path / "folders.json").write_text(json.dumps([*many, {**_row("x", "X"), "order": -1}]))
+    read = read_archive_folders(tmp_path)
+    assert read is not None and read[1] == 1
+    assert "x" not in {row["id"] for row in read[0]}
+
+
+def test_the_local_cap_leaves_out_the_folders_the_old_sidebar_drew_last(tmp_path):
+    from kiro_crew.dashboard.chat_folders_records import MAX_CHAT_FOLDERS
+
+    rows = [{**_row(i, i.upper()), "order": n} for i, n in (("x", 2), ("y", 0), ("z", 1))]
+    (tmp_path / "folders.json").write_text(json.dumps(rows))
+    current = [_row(f"l{i}", f"L{i}") for i in range(MAX_CHAT_FOLDERS - 2)]
+
+    _changed, result = add_missing_folders(current, _rows(tmp_path))
+
+    assert result.added == {"y", "z"} and result.skipped == 1
+
+
+def test_the_local_cap_never_keeps_a_subfolder_without_its_folder(tmp_path):
+    from kiro_crew.dashboard.chat_folders_records import MAX_CHAT_FOLDERS
+
+    # Work and its subfolders came first; A, B and C were made later and dragged above it.
+    rows = [
+        {**_row("w", "Work"), "order": 3},
+        {**_row("k1", "Kid1", "w"), "order": 0},
+        {**_row("k2", "Kid2", "w"), "order": 1},
+        *({**_row(i, i.upper()), "order": n} for i, n in (("a", 0), ("b", 1), ("c", 2))),
+    ]
+    (tmp_path / "folders.json").write_text(json.dumps(rows))
+    current = [_row(f"l{i}", f"L{i}") for i in range(MAX_CHAT_FOLDERS - 4)]
+
+    _changed, result = add_missing_folders(current, _rows(tmp_path))
+
+    # The old sidebar drew A, B, C, Work, then Work's two subfolders: those two are left out.
+    assert result.added == {"a", "b", "c", "w"} and result.skipped == 2
+
+
+def test_live_merge_keeps_the_old_sidebar_order_under_a_folder_already_here(tmp_path):
+    class _State:
+        def __init__(self) -> None:
+            self.folders = [
+                {"id": "fa", "name": "Mine", "parent_id": "", "order": 0},
+                {"id": "kid", "name": "Kid", "parent_id": "fa", "order": 1},
+            ]
+
+        async def mutate_folders(self, mutate):
+            _changed, result = mutate(self.folders)
+            return result
+
+    (tmp_path / "folders.json").write_text(json.dumps(_ARRANGED))
+    state = _State()
+
+    async def run():
+        merge = live_folder_merge(state, asyncio.get_running_loop())
+        return await asyncio.wait_for(asyncio.to_thread(merge, _rows(tmp_path)), 30)
+
+    result = asyncio.run(run())
+
+    assert result.already_here == 1 and state.folders[0]["name"] == "Mine"
+    assert _sidebar(state.folders) == ["Mine", "Gamma", "Beta"]
+    # The archive's children of a folder this install has come after its own.
+    assert _sidebar(state.folders, "fa") == ["Kid", "Sub-2", "Sub-1"]

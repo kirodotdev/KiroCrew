@@ -22,11 +22,10 @@
 
 import { useState } from 'react'
 import { api } from '../../api/client'
-import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isMarketSourced, isRegistrySourced } from '../../components/appstore/types'
-import { isTrustDeniedError, localOnlyTrustRepository } from '../../components/appstore/TrustAppModal'
-import { backendRefusedNotice } from '../../components/appstore/backendRefused'
+import { isInvalidUpdateError, isTrustDeniedError, localOnlyTrustRepository } from '../../components/appstore/TrustAppModal'
+import { appActionNotice } from '../../components/appstore/backendRefused'
 import type { AppsData } from './useAppsData'
 
 type AppUpdatesInput = Pick<AppsData, 'apps' | 'updatables' | 'announceAppsChanged'> & {
@@ -89,6 +88,12 @@ export function useAppUpdates({
    */
   const [trustHandoff, setTrustHandoff] = useState<TrustHandoff[]>([])
   const label = (name: string) => apps.find(a => a.name === name)?.displayName || name
+  /** The notice for an update whose new version fails validation: which app,
+   *  what to do, then the validator's own words for the app's maker. */
+  const invalidUpdateNotice = (name: string, e: unknown) => [
+    i18nT('pages.appsPage.update_invalid_version', { name: label(name) }),
+    (e as Error)?.message,
+  ].filter(Boolean).join('\n')
   /** Clear both notices before a new update reports, so no earlier line outlives it. */
   const clearNotices = () => {
     setError('')
@@ -151,7 +156,7 @@ export function useAppUpdates({
       updateApp(name)
       return
     }
-    const refused = backendRefusedNotice(label(name), updateResult)
+    const refused = appActionNotice(label(name), updateResult, 'update')
     if (refused) setError(refused)
     else setSuccess(i18nT('pages.appsPage.updated_app', { count: 1 }))
   }
@@ -185,9 +190,10 @@ export function useAppUpdates({
       // version, so the card re-renders byte-identical and the dev cannot tell
       // whether new bytes landed. Reflect it the way `disable` already does.
       // A registry update's row leaves the worklist on refresh, so it gets the
-      // batch path's own success wording instead. A backend the host refused
-      // is a warning, not a success: the update landed but nothing runs.
-      const refused = backendRefusedNotice(target.displayName || name, updateResult)
+      // batch path's own success wording instead. A backend the host refused,
+      // or a gateway warning (a cron entry it did not schedule), is a warning,
+      // not a success: the update landed but not everything runs.
+      const refused = appActionNotice(target.displayName || name, updateResult, 'update')
       if (refused) setError(refused)
       else setSuccess(fromRegistry
         ? i18nT('pages.appsPage.updated_app', { count: 1 })
@@ -203,6 +209,7 @@ export function useAppUpdates({
       // not an error — hand it to the surface's trust modal when one is
       // wired, mirroring how the enable path branches on the same code.
       else if (onTrustDenied && isTrustDeniedError(e)) onTrustDenied(name, retryUpdate)
+      else if (isInvalidUpdateError(e)) setError(invalidUpdateNotice(name, e))
       else setError((e as Error)?.message || i18nT('pages.appsPage.failed_to_update', { names: name }))
     } finally {
       setUpdatePending(null)
@@ -217,12 +224,13 @@ export function useAppUpdates({
     setUpdatingAll({ done: 0, total: targets.length })
     clearNotices()
     setTrustHandoff([])
-    const failed: string[] = []
+    const failed: { name: string; reason?: string }[] = []
     const needsTrust: string[] = []
     let succeeded = 0
     const consentNeeded: string[] = []
     const trustNeeded: string[] = []
     const refusedNotices: string[] = []
+    const invalidNotices: string[] = []
     for (let i = 0; i < targets.length; i++) {
       try {
         const updateResult = await callUpdate(targets[i])
@@ -230,7 +238,7 @@ export function useAppUpdates({
         if (updateResult?.notice === 'session_approval_reconsent') {
           consentNeeded.push(targets[i])
         }
-        const refused = backendRefusedNotice(label(targets[i]), updateResult)
+        const refused = appActionNotice(label(targets[i]), updateResult, 'update')
         if (refused) refusedNotices.push(refused)
       } catch (e) {
         // A grant that covers only the app's local folder is a refusal with a
@@ -243,7 +251,8 @@ export function useAppUpdates({
         // as needing trust (the per-row Update opens the dialog), mirroring the
         // branch `runUpdate` already takes. Anything else is a real failure.
         else if (isTrustDeniedError(e)) needsTrust.push(targets[i])
-        else failed.push(targets[i])
+        else if (isInvalidUpdateError(e)) invalidNotices.push(invalidUpdateNotice(targets[i], e))
+        else failed.push({ name: targets[i], reason: (e as Error)?.message })
       }
       setUpdatingAll({ done: i + 1, total: targets.length })
     }
@@ -257,19 +266,24 @@ export function useAppUpdates({
     if (succeeded > 0) announceAppsChanged()
     // Two notices for the whole batch, and the user hears about every app in
     // them, not just the first. A refused update (the app needs permission, or
-    // needs its repository trusted) and a refused backend are errors by where
-    // they come from (`errors-use-error-notice`), so they join the failures.
+    // needs its repository trusted), a refused backend and a gateway warning
+    // are errors by where they come from (`errors-use-error-notice`), so they
+    // join the failures.
     // An update that newly asks for chat control landed but left the app
     // DISABLED pending consent: nothing failed, so that line is not an error.
     const errors: string[] = []
-    if (failed.length) errors.push(i18nT('pages.appsPage.failed_to_update', { names: fmtList(failed.map(label), { style: 'narrow' }) }))
+    // One line per failed app, then the gateway's own reason, the text
+    // `runUpdate` shows for that app alone.
+    for (const { name, reason } of failed) {
+      errors.push([i18nT('pages.appsPage.failed_to_update', { names: label(name) }), reason].filter(Boolean).join('\n'))
+    }
     for (const name of needsTrust) {
       errors.push(i18nT('pages.appsPage.update_needs_trust', { name: label(name) }))
     }
     for (const name of trustNeeded) {
       errors.push(i18nT('pages.appsPage.update_needs_repository_trust', { name: label(name) }))
     }
-    errors.push(...refusedNotices)
+    errors.push(...invalidNotices, ...refusedNotices)
     const consent = consentNeeded.map(name =>
       i18nT('pages.appsPage.updated_needs_session_approval_consent', { name: label(name) }))
     // One line per fact: both notice surfaces are whitespace-pre-wrap, so a

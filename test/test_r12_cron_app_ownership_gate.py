@@ -211,7 +211,11 @@ async def test_owner_still_manages_an_app_job(svc, sel_calls, route) -> None:
 
 async def _rest_create(svc: CronService, app_claim: str) -> str:
     status, payload = await _request(
-        svc, app_claim, "POST", "/api/crons", {"name": "poller", "message": "go", "every": 3600}
+        svc,
+        app_claim,
+        "POST",
+        "/api/crons",
+        {"name": "poller", "message": "go", "every": 3600, "agent": "app-agent"},
     )
     assert status == 200, (status, payload)
     return payload["id"]
@@ -309,6 +313,7 @@ async def _ack_with_ts(svc: CronService, job_id: str, ts: str, log: list[dict]):
     app = _server(svc, APP_A)
     app["state"]._notification_log = log
     app["state"].ack_notification = AsyncMock(return_value=True)
+    app["state"]._rewrite_notifications_async = AsyncMock(return_value=True)
     async with TestClient(TestServer(app)) as client:
         resp = await client.post(f"/api/crons/{job_id}/ack", json={"summary": "planted", "ts": ts})
         try:

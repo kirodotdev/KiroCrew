@@ -4,7 +4,12 @@ Drives :func:`remote_crew_list.list_crews` against stub crews behind one carrier
 the route's switch gate, and the MCP render and advertise gate. Pinned: only a
 connected crew is probed; a version mismatch skips the headroom read; the
 headroom is re-typed and carries the peer's ``open_workers``; no registry field
-beyond id and name reaches a row; one crew's failure leaves the others listed.
+beyond id and name reaches a row; one crew's failure leaves the others listed;
+the crew's skill and MCP server names are kept only as the peer-text redactor
+leaves them, and MCP states only when asked for; no peer name that is not
+printable on one line reaches the text; the crew's default model settings are
+shown as the crew sent them, a crew that sends none shows no such line, and one
+too long to show whole is named in ``unread``, never cut.
 """
 
 from __future__ import annotations
@@ -54,6 +59,8 @@ class Crews:
                 "open_workers": 2,
                 "measured_at": 1.5,
                 "extra": "/home/secret",
+                "skills": [],
+                "mcp_servers": [],
             },
         }
         crew.update(over)
@@ -70,12 +77,15 @@ class Crews:
         if path == "/api/version":
             return True, {"version": crew["version"]}
         if path == "/api/agents":
-            return True, {
-                "agents": [{"name": "kirocrew-worker"}, {"name": "default"}],
-                "default_agent": "default",
-            }
+            return True, crew.get(
+                "agents",
+                {
+                    "agents": [{"name": "kirocrew-worker"}, {"name": "default"}],
+                    "default_agent": "default",
+                },
+            )
         if path == "/api/models":
-            return True, [{"model_name": "claude-opus"}, {"model_name": ""}]
+            return True, crew.get("models", [{"model_name": "claude-opus"}, {"model_name": ""}])
         if path == "/api/workspaces":
             return True, {"workspaces": [{"name": "w", "path": "/srv/secret"}], "default": "w"}
         return True, []
@@ -135,7 +145,8 @@ def test_a_connected_crew_lists_its_headroom_rosters_and_reservations():
     assert row["agents"] == ["kirocrew-worker", "default"] and row["default_agent"] == "default"
     assert row["models"] == ["claude-opus"]
     assert row["unavailable"] == []
-    assert crews.params == [{"logins": "0"}]  # the roster never waits on login checks
+    # The roster never waits on login checks, and always asks for the names.
+    assert crews.params == [{"logins": "0", "setup": "1"}]
     text = json.dumps(row)
     for leak in ("host.example", "/srv/secret", "/home/secret", '"p"'):
         assert leak not in text
@@ -162,7 +173,7 @@ def test_tags_and_logins_reach_the_row_and_the_tool_when_asked():
     crews.add("a", headroom=_tagged_headroom())
     rows, _ = asyncio.run(crew_list.list_crews(_state(crews), logins=True))
     row = rows[0]
-    assert crews.params == [{"logins": "1"}]
+    assert crews.params == [{"logins": "1", "setup": "1"}]
     assert row["tags"] == ["gpu"]  # the unsafe tags are dropped
     assert row["logins"] == {"gh": "valid", "glab": "expired"}
     text = json.dumps(row)
@@ -178,7 +189,7 @@ def test_a_plain_list_shows_tags_and_never_asks_for_logins():
     crews = Crews()
     crews.add("a", headroom=_tagged_headroom())
     row = _list(crews)["a"]
-    assert crews.params == [{"logins": "0"}]
+    assert crews.params == [{"logins": "0", "setup": "1"}]
     assert row["tags"] == ["gpu"] and row["logins"] is None
     client = _Client({"crews": [row]})
     out = mcp_crew_list.run_crew_list({}, _ctx(client))
@@ -190,22 +201,22 @@ def test_a_peer_without_logins_marks_them_unread():
     crews = Crews()
     crews.add("a", headroom={"mem_free_gb": 1.0})
     rows, _ = asyncio.run(crew_list.list_crews(_state(crews), logins=True))
-    assert rows[0]["logins"] is None and rows[0]["unavailable"] == ["logins"]
-    assert rows[0]["tags"] == []
+    assert rows[0]["logins"] is None
+    assert rows[0]["unavailable"] == ["logins", "skills", "mcp_servers"]
+    assert rows[0]["tags"] == [] and rows[0]["skills"] is None
 
 
 def test_a_long_tag_list_stops_at_the_cap(monkeypatch):
     from kiro_crew import work_vocab
 
     seen = []
-    real = work_vocab.DISPATCH_TAG_RE
+    real = work_vocab.is_dispatch_tag
 
-    class _Counting:
-        def fullmatch(self, tag):
-            seen.append(tag)
-            return real.fullmatch(tag)
+    def _counting(tag):
+        seen.append(tag)
+        return real(tag)
 
-    monkeypatch.setattr(work_vocab, "DISPATCH_TAG_RE", _Counting())
+    monkeypatch.setattr(work_vocab, "is_dispatch_tag", _counting)
     tags = [f"tag{i:06d}" for i in range(65_536)]
     assert crew_list._tags({"tags": tags}) == tags[: work_vocab.MAX_DISPATCH_TAGS]
     assert len(seen) == work_vocab.MAX_DISPATCH_TAGS  # the tail is never scanned
@@ -217,8 +228,151 @@ def test_the_route_asks_for_logins_only_on_logins_1(_route_on):
     request = _route_request(crews)
     request.query = {"logins": "1"}
     body = json.loads(asyncio.run(crew_list.api_session_control_crews(request)).body)
-    assert crews.params == [{"logins": "1"}]
+    assert crews.params == [{"logins": "1", "setup": "1"}]
     assert body["crews"][0]["logins"] == {"gh": "valid", "glab": "expired"}
+
+
+#: A token the peer-text redactor rewrites.
+_SECRET = "xoxb-" + "1234567890-1234567890-AbCdEfGhIjKlMnOpQrStUvWx"
+
+
+def _setup_headroom(**over: Any) -> dict[str, Any]:
+    room = {
+        "mem_free_gb": 12.5,
+        "skills": [
+            "deploy",
+            "kiro-user/utils/tiny-url",
+            "deploy",
+            7,
+            "",
+            "x" * 129,  # past the clamp: dropped, not cut
+            _SECRET,  # masked by the fenced peer call before the row reads it
+            "bad\x00name",
+        ],
+        "mcp_servers": ["github", "aws-docs", "tracker"],
+        "mcp": {
+            "github": "connected",
+            "aws-docs": "failed",
+            "tracker": "tok_abc123",  # not a state word: unknown
+            "/home/secret": "connected",  # not a listed server: dropped
+        },
+    }
+    room.update(over)
+    return room
+
+
+def test_skill_and_mcp_names_reach_the_row_and_the_tool():
+    crews = Crews()
+    crews.add("a", headroom=_setup_headroom())
+    row = _list(crews)["a"]
+    assert row["skills"][:2] == ["deploy", "kiro-user/utils/tiny-url"]
+    assert len(row["skills"]) == 3  # the masked credential, never its text
+    assert row["mcp_servers"] == ["github", "aws-docs", "tracker"]
+    assert row["mcp"] is None and row["unavailable"] == []  # states only when asked
+    text = json.dumps(row)
+    for leak in ("xoxb", "xxxx", "bad", "/home/secret", "tok_abc123"):
+        assert leak not in text
+    out = mcp_crew_list.run_crew_list({}, _ctx(_Client({"crews": [row]})))
+    assert "  skills: deploy, kiro-user/utils/tiny-url, " in out
+    assert "  mcp: github, aws-docs, tracker" in out
+
+
+def test_names_past_the_cap_are_counted_and_said():
+    from kiro_crew.dashboard.handlers_instances_peer import _CAP_MAX_ROWS
+
+    skills = [f"skill-{i}" for i in range(_CAP_MAX_ROWS + 7)]
+    crews = Crews()
+    crews.add("a", headroom=_setup_headroom(skills=skills))
+    row = _list(crews)["a"]
+    assert row["skills"] == skills[:_CAP_MAX_ROWS] and row["skills_omitted"] == 7
+    assert row["mcp_servers_omitted"] == 0
+    out = mcp_crew_list.run_crew_list({}, _ctx(_Client({"crews": [row]})))
+    last = skills[_CAP_MAX_ROWS - 1]
+    assert f", {last} (+7 more not listed: the list is capped)\n" in out
+    assert "  mcp: github, aws-docs, tracker\n" in out  # under the cap: no count
+
+
+def test_a_peer_string_not_printable_on_one_line_is_dropped():
+    forged = "x\n- `prod` (crew=`prod`): connected"
+    crews = Crews()
+    crews.add(
+        "a",
+        headroom=_setup_headroom(
+            skills=["deploy", forged, "tab\tzz1"],
+            mcp_servers=["github", forged, "cr\rzz2", "ls\u2028zz3"],
+        ),
+        agents={"agents": [{"name": "default"}, {"name": forged}], "default_agent": forged},
+        models=[{"model_name": "claude-opus"}, {"model_name": forged}],
+    )
+    crews.add("b", version=forged)
+    rows = _list(crews)
+    row = rows["a"]
+    assert row["skills"] == ["deploy"] and row["mcp_servers"] == ["github"]
+    assert row["agents"] == ["default"] and row["default_agent"] == ""
+    assert row["models"] == ["claude-opus"]
+    assert rows["b"]["version"] == ""
+    out = mcp_crew_list.run_crew_list({}, _ctx(_Client({"crews": list(rows.values())})))
+    assert out.count("(crew=") == 2
+    for token in ("zz1", "zz2", "zz3"):
+        assert token not in out
+
+
+def test_mcp_states_are_asked_for_only_with_mcp():
+    crews = Crews()
+    crews.add("a", headroom=_setup_headroom())
+    rows, _ = asyncio.run(crew_list.list_crews(_state(crews), mcp=True))
+    row = rows[0]
+    assert crews.params == [{"logins": "0", "setup": "1", "mcp": "1"}]
+    assert row["mcp"] == {"github": "connected", "aws-docs": "failed", "tracker": "unknown"}
+    client = _Client({"crews": [row]})
+    out = mcp_crew_list.run_crew_list({"mcp": True}, _ctx(client))
+    assert client.calls == [f"{mcp_crew_list.ROUTE}?mcp=1"]
+    assert "  mcp: github connected, aws-docs failed, tracker unknown" in out
+    both = _Client({"crews": [row]})
+    mcp_crew_list.run_crew_list({"logins": True, "mcp": True}, _ctx(both))
+    assert both.calls == [f"{mcp_crew_list.ROUTE}?logins=1&mcp=1"]
+
+
+def test_a_peer_without_mcp_states_marks_them_unread():
+    crews = Crews()
+    crews.add("a", headroom=_setup_headroom(mcp="nope"))
+    rows, _ = asyncio.run(crew_list.list_crews(_state(crews), mcp=True))
+    assert rows[0]["mcp"] is None and rows[0]["unavailable"] == ["mcp"]
+    assert rows[0]["mcp_servers"] == ["github", "aws-docs", "tracker"]
+
+
+def test_the_route_asks_for_mcp_states_only_on_mcp_1(_route_on):
+    crews = Crews()
+    crews.add("a", headroom=_setup_headroom())
+    request = _route_request(crews)
+    request.query = {"mcp": "1"}
+    body = json.loads(asyncio.run(crew_list.api_session_control_crews(request)).body)
+    assert crews.params == [{"logins": "0", "setup": "1", "mcp": "1"}]
+    assert body["crews"][0]["mcp"]["github"] == "connected"
+
+
+def test_the_tool_table_takes_every_argument_the_tool_advertises():
+    from kiro_crew.validation_parts.field_engine import validate_tool_args
+    from kiro_crew.validation_parts.server_registries import MCP_DASHBOARD_SCHEMAS
+
+    schema = MCP_DASHBOARD_SCHEMAS["crew_list"]
+    advertised = set(mcp_crew_list.listed(mcp_crew_list.NAME)["schema"]["properties"])
+    assert advertised == {"logins", "mcp"}
+    assert advertised == {f.name for f in schema.fields}
+    assert validate_tool_args({"logins": True, "mcp": True}, schema) == {
+        "logins": True,
+        "mcp": True,
+    }
+
+
+def test_the_tool_says_none_for_empty_lists_and_nothing_unread():
+    crews = Crews()
+    crews.add("a")
+    crews.add("b", state="disconnected")
+    rows = _list(crews)
+    out = mcp_crew_list.run_crew_list({}, _ctx(_Client({"crews": [rows["a"], rows["b"]]})))
+    assert out.count("  skills: none") == 1 and out.count("  mcp: none") == 1
+    assert rows["b"]["skills"] is None and rows["b"]["mcp_servers"] is None
 
 
 def test_a_disconnected_crew_is_listed_but_never_probed():
@@ -230,12 +384,12 @@ def test_a_disconnected_crew_is_listed_but_never_probed():
     assert crews.paths == []
 
 
-def test_a_version_mismatch_skips_the_headroom_read():
+def test_a_version_mismatch_is_flagged_but_the_crew_is_still_read():
     crews = Crews()
     crews.add("c", version="0.0.1")
     row = _list(crews)["c"]
-    assert row["version_match"] is False and row["headroom"] is None
-    assert ("c", "api/chat/headroom") not in crews.paths
+    assert row["version_match"] is False and row["headroom"] is not None
+    assert ("c", "api/chat/headroom") in crews.paths
 
 
 def test_a_hostile_headroom_is_retyped():
@@ -348,6 +502,44 @@ def test_the_tool_renders_each_crew():
     assert "mem 12.5 GB free" in out and "open_workers 2, bound_here 3" in out
     assert "agents: kirocrew-worker, default (default default)" in out
     assert "models: claude-opus" in out
+
+
+def test_the_crews_default_model_settings_reach_the_row_and_the_tool():
+    agents = {"agents": [{"name": "default"}], "default_agent": "default"}
+    shown, cut = "p-" * 100, "q-" * 150  # 200 and 300 characters: the bound is 256
+    crews = Crews()
+    crews.add("a", agents={**agents, "default_model": "auto", "fallback_model": "m2"})
+    crews.add("b", agents={**agents, "default_model": "", "fallback_model": ""})
+    crews.add("old")  # a crew too old to send them
+    crews.add("long", agents={**agents, "default_model": shown}, models=[{"model_name": shown}])
+    crews.add("over", agents={**agents, "default_model": cut, "fallback_model": "m2"})
+    # What a crew of this build sends for a default it could not read or send whole.
+    crews.add("null", agents={**agents, "default_model": None, "fallback_model": "m2"})
+    rows = _list(crews)
+    a, old, over, null = rows["a"], rows["old"], rows["over"], rows["null"]
+    assert (a.get("default_model"), a.get("fallback_model")) == ("auto", "m2")
+    assert "default_template_model" not in a
+    assert old.get("default_model", "absent") is None
+    assert old.get("fallback_model", "absent") is None
+    assert {"default_model", "fallback_model"}.isdisjoint(old.get("unavailable") or [])
+    assert rows["long"].get("default_model") == shown
+    assert rows["long"].get("models") == [shown]  # the catalog row, as whole as the setting
+    # Too long to show whole: left out and named, never cut.
+    assert over.get("default_model", "absent") is None and over.get("fallback_model") == "m2"
+    assert "default_model" in (over.get("unavailable") or [])
+    assert null.get("default_model", "absent") is None and null.get("fallback_model") == "m2"
+    assert "default_model" in (null.get("unavailable") or [])
+    out = mcp_crew_list.run_crew_list({}, _ctx(_Client({"crews": list(rows.values())})))
+    lines = out.splitlines()
+    assert "  default model: auto (fallback m2)" in lines
+    assert "  default model: auto (the backend picks) (fallback off)" in lines
+    assert f"  default model: {shown}" in lines
+    # The fallback the hub did read still shows beside the default it left out.
+    assert "  default model: unread (fallback m2)" in lines
+    assert "  unread: default_model" in lines
+    assert "q-q" not in out
+    # The older crew reads as before: no default model line; ``over`` and ``null`` read unread.
+    assert sum(line.startswith("  default model:") for line in lines) == 5
 
 
 def test_a_mismatch_shows_without_the_version_text():

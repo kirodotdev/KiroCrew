@@ -232,6 +232,27 @@ def test_a_tick_with_nothing_new_gets_no_copy_and_files_nothing(recorded, peer):
     asyncio.run(go())
 
 
+def test_a_peer_deliverable_is_filed_once_and_its_copy_not_sent_again(recorded, peer):
+    at = "2026-10-29T10:00:00+00:00"
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.report(
+            "progress", "shot", at, deliverables=[{"seq": 1, "ref": "/tmp/a.png", "at": at}]
+        )
+        await _read(peer)
+        rows = work_ledger.read_work_item(CONDUCTOR, item_id).deliverables
+        assert [(r["seq"], r["ref"]) for r in rows] == [(1, "/tmp/a.png")]
+        filed = len(recorded)
+        await _read(peer)
+        # Nothing new: the copy is not sent again and nothing is filed.
+        (row,) = peer.replies[-1]["items"].values()
+        assert row["found"] and "change" not in row
+        assert len(recorded) == filed
+
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize("old", ["plain_404", "not_a_batch"])
 def test_a_crew_without_the_batch_route_is_read_item_by_item(recorded, peer, old):
     async def go() -> None:
@@ -246,6 +267,19 @@ def test_a_crew_without_the_batch_route_is_read_item_by_item(recorded, peer, old
         assert calls[0] == ("POST", remote_batch_pull.BATCH_PATH)
         assert ("GET", "api/chat/slots") in calls
         assert ("GET", f"api/chat/slots/{PEER_SLOT}/work-item") in calls
+        assert _worker_summaries(recorded) == ["first"]
+
+    asyncio.run(go())
+
+
+def test_a_version_skewed_crew_is_still_batch_read(recorded, peer):
+    async def go() -> None:
+        await _remote_item(peer)
+        peer.version = "0.0.1"
+        peer.report("progress", "first", "2026-10-29T10:00:00+00:00")
+        mark = len(peer.calls)
+        await _read(peer)
+        assert _calls(peer, mark) == [("POST", remote_batch_pull.BATCH_PATH)]
         assert _worker_summaries(recorded) == ["first"]
 
     asyncio.run(go())

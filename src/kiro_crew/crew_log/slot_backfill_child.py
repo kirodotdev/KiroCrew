@@ -41,7 +41,8 @@ The child never calls ``read_budget.mark_gateway_process``, so its reads are not
 counted against the gateway's read budget.
 
 ``python -m kiro_crew.crew_log.slot_backfill_child`` is the child's entry point, with
-``{"home", "slot", "fold"}`` as one JSON object on stdin; nothing else runs it.
+``{"home", "slot", "folds"}`` as one JSON object on stdin; nothing else runs it. One
+child folds every listed fold of the slot over one walk (:func:`backfill_group`).
 """
 
 from __future__ import annotations
@@ -53,6 +54,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -174,10 +176,35 @@ def backfill(
     *argv* replaces the child command line (tests use it for a child that hangs,
     crashes or replies badly).
     """
+    return backfill_group(slot, (name,), timeout=timeout, argv=argv)
+
+
+def backfill_group(
+    slot: str,
+    names: "Sequence[str]",
+    *,
+    timeout: float = BACKFILL_TIMEOUT_SECS,
+    argv: "list[str] | None" = None,
+) -> bool:
+    """:func:`backfill` for several folds of *slot* in ONE child, over one walk.
+
+    A child costs an interpreter start, a listing of every session unit's header and a
+    walk of the slot, so folding a page's cold cells one child at a time paid all three
+    once per fold. ``True`` when the child staged a savepoint for any of them. A fold
+    :func:`backfill` would skip is left out; with none left, no child starts.
+    """
     from kiro_crew.crew_log.projection_slot_memo import slot_fold_over_ceiling
 
-    if not usable() or slot_fold_over_ceiling(slot, name) or not _can_earn_savepoint(slot, name):
+    if not usable():
         return False
+    wanted = [
+        name
+        for name in dict.fromkeys(names)
+        if not slot_fold_over_ceiling(slot, name) and _can_earn_savepoint(slot, name)
+    ]
+    if not wanted:
+        return False
+    name = "+".join(wanted)
     if not _running.acquire(blocking=False):
         return False
     try:
@@ -189,7 +216,7 @@ def backfill(
         if argv is None:
             # Fixed: this interpreter, -P, this module. What to fold travels on stdin.
             argv = platform_compat.isolated_python_argv("-P", "-m", _CHILD_MODULE)
-        request = json.dumps({"home": str(data_home()), "slot": slot, "fold": name})
+        request = json.dumps({"home": str(data_home()), "slot": slot, "folds": wanted})
         try:
             proc = subprocess.run(  # noqa: S603 - fixed argv, this interpreter
                 argv,
@@ -291,41 +318,55 @@ def _staged_stamps(name: str) -> "dict[str, int]":
     return found
 
 
-def _parse_request(raw: bytes) -> "tuple[str, str, str] | None":
-    """``(home, slot, fold)`` from the child's stdin, or ``None`` when it is not that."""
+def _parse_request(raw: bytes) -> "tuple[str, str, tuple[str, ...]] | None":
+    """``(home, slot, folds)`` from the child's stdin, or ``None`` when it is not that."""
     try:
         request = json.loads(raw)
-        home, slot, name = (str(request[key]) for key in ("home", "slot", "fold"))
+        home, slot = (str(request[key]) for key in ("home", "slot"))
+        folds = request["folds"]
     except (ValueError, KeyError, TypeError):
         return None
-    return home, slot, name
+    if not isinstance(folds, list) or not folds or not all(isinstance(f, str) for f in folds):
+        return None
+    return home, slot, tuple(folds)
 
 
-def _stage(home: str, slot: str, name: str) -> bool:
-    """Fold *slot*'s *name* with the gateway's read, staging its savepoint instead.
+def _stage(home: str, slot: str, names: "Sequence[str]") -> bool:
+    """Fold *slot*'s *names* with the gateway's read, staging their savepoints instead.
 
-    ``True`` when a staged file was written or rewritten. A state over the savepoint
-    cap writes nothing, and the gateway must not wait for one.
+    Several folds are primed together first, so they share one walk of the slot; each
+    read after that finds its cell warm, and a fold the shared prime left out folds
+    alone, as the gateway's own read would. ``True`` when a staged file was written or
+    rewritten. A state over the savepoint cap writes nothing, and the gateway must not
+    wait for one.
     """
     os.environ["KIROCREW_HOME"] = home
     from kiro_crew.crew_log import checkpoint as savepoints
     from kiro_crew.crew_log import projection
+    from kiro_crew.crew_log.projection_slot_share import prime_slot_projections
 
     savepoints.slot_save_dir = _staging_dir_for
-    before = _staged_stamps(name)
-    projection.read_slot_projection(slot, name)
-    return any(stamp != before.get(path) for path, stamp in _staged_stamps(name).items())
+    before = {name: _staged_stamps(name) for name in names}
+    if len(names) > 1:
+        prime_slot_projections(slot, names)
+    for name in names:
+        projection.read_slot_projection(slot, name)
+    return any(
+        stamp != before[name].get(path)
+        for name in names
+        for path, stamp in _staged_stamps(name).items()
+    )
 
 
 def main(argv: "list[str] | None" = None) -> int:
-    """Child entry: fold one slot with the gateway's read, staging its savepoint.
+    """Child entry: fold one slot with the gateway's read, staging its savepoints.
 
-    The request is one JSON object on stdin: ``{"home", "slot", "fold"}``.
+    The request is one JSON object on stdin: ``{"home", "slot", "folds"}``.
     """
     args = sys.argv[1:] if argv is None else argv
     request = _parse_request(sys.stdin.buffer.read())
     if args or request is None:
-        print(f"usage: {_CHILD_MODULE} < {{home, slot, fold}} as JSON", file=sys.stderr)
+        print(f"usage: {_CHILD_MODULE} < {{home, slot, folds}} as JSON", file=sys.stderr)
         return 2
     # The reply owns the original stdout; anything else that prints goes to stderr.
     out = os.fdopen(os.dup(1), "wb")

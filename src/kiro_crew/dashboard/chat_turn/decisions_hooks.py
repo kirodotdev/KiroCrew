@@ -1,11 +1,12 @@
-"""The decisions hooks a dashboard turn runs: the stale-decision drop, the strip hand-off, the
-tool-card risk annotation, and the Jev model routing that may pick the turn's model."""
+"""The decisions hooks a dashboard turn runs: the stale-decision drop, the strip hand-off,
+and the Jev model routing that may pick the turn's model."""
 
 from __future__ import annotations
 
 import asyncio
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew.agent_sdk.drivers.acp_vocab import LIMIT_STOP_REASONS
 from kiro_crew.llm_helpers import (
     ROUTE_BASELINE_ATTR,
     TURN_FALLBACK_ATTR,
@@ -20,7 +21,6 @@ from kiro_crew.llm_helpers import (
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         DashboardState,
-        LLMEvent,
         _ChatSlot,
         effective_session_key,
         logger,
@@ -28,7 +28,8 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.crew_log_attribution import _crew_log_model
     from kiro_crew.dashboard.chat_turn.model_fallback import _sync_served_model
-    from kiro_crew.dashboard.chat_turn.tool_approval import _auto_approve_reason, _slot_is_trusted
+    from kiro_crew.dashboard.chat_turn.tool_approval import _slot_is_trusted
+    from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_stats import _turn_outcome
 
 
@@ -191,7 +192,7 @@ _JEV_ROUTE_BASELINE_ATTR = ROUTE_BASELINE_ATTR
 #: Stop reasons that say the MODEL ran out of room or steps before it finished --
 #: the length limit and the step limit. The only endings derived-tier escalation
 #: reads as evidence a turn's tier was too low.
-_JEV_ROUTE_CAPABILITY_STOPS = frozenset({"max_tokens", "max_turn_requests"})
+_JEV_ROUTE_CAPABILITY_STOPS = LIMIT_STOP_REASONS
 
 
 def _jev_route_turn_ok(terminal: "dict[str, Any] | None") -> bool | None:
@@ -735,69 +736,44 @@ async def _route_model_for_turn(
 def _session_auto_approves(state: DashboardState, slot: _ChatSlot) -> bool:
     """Whether this session answers its own permission requests (trust or YOLO).
 
-    Read through the SAME two helpers the permission branch decides by, so the
-    annotation cannot claim a mode the approval path is not in. It asks a question
-    and authorises nothing: no caller of this function approves, rejects or delays
-    a tool call.
+    Read through the SAME two helpers the permission branch decides by, so a caller
+    cannot claim a mode the approval path is not in. It asks a question and
+    authorises nothing: no caller of this function approves, rejects or delays a
+    tool call.
     """
     return _slot_is_trusted(slot) or bool(state.is_yolo_active() and state.yolo_reaches(slot))
 
 
-async def _tool_risk_meta(
-    state: DashboardState,
-    slot: _ChatSlot,
-    event: "LLMEvent",
-    *,
-    session_key: str,
-    message: str,
-    calls_this_turn: int,
-) -> dict | None:
-    """One ``decisions_tool_risk`` record for this tool card, or ``None``.
+def _turn_approval_mode(turn: _ChatTurn) -> str:
+    """The approval mode picked for *turn*, for the usage counter. Never raises.
 
-    An ANNOTATION on the row the transcript already appends for this call. It reads
-    the permission mode and changes no DECISION about it: it does not approve,
-    reject or re-order a permission request, and it is called from the ``tool_call``
-    branch, which contains no approval code at all. That is why "the approval is
-    byte-identical with the point on and off" is a property a test asserts rather
-    than a claim to trust (``test_decisions_tool_risk_card.py``).
-
-    It does cost TIMING, and that is stated rather than implied: the ``tool_call``
-    frame arrives BEFORE the permission request, so awaiting here delays when this
-    turn's next event -- often that request -- is read, by up to the point's own
-    wait budget. Bounded, sampled, and paid only by a session the seam is on for;
-    the alternative was an await beside ``approve_tool``, where the same cost would
-    buy a far weaker claim about the decision.
-
-    Only for a session that AUTO-APPROVES. A session that prompts puts the call in
-    front of the human, who is the annotation; adding a badge to a card they are
-    already judging would sit a second opinion beside a control. A trusting
-    session shows nobody anything, which is where a badge is the only signal.
-
-    ``None`` on every other path -- the seam off, the session unsampled, the turn
-    cap, a scrub, a timeout, a ``safe`` verdict -- so an ordinary tool row is
-    exactly the row this build appends today. Nothing here raises: the call is
-    already approved and an observation must not cost it.
-
-    The decisions package is imported INSIDE the function for the reason every
-    other caller does it: an ordinary turn with the seam off must not pull that
-    graph onto the tool-call path.
+    Read from memory, the way the picker's own projection reads a scoped grant:
+    never through ``_slot_is_trusted`` (its scope check retires a lapsed grant,
+    and the permission branch must be the one read that does). Approve for me is
+    the person's pick: the owner check is not re-run here (its profile part reads
+    files), so a pick that check holds off still counts. Keep the permission
+    branch's order: a Dashboard card's turn takes no grant, then YOLO,
+    Trust (the person's or a live scoped grant), Reads, approve for me. It asks a
+    question and authorises nothing. A mode that could not be read is ``other``.
     """
     try:
-        if not _session_auto_approves(state, slot):
-            return None
-        from kiro_crew.decisions.points import tool_risk
+        if turn._card_origin:
+            return "normal"
+        if turn.state.is_yolo_active() and turn.state.yolo_reaches(
+            turn.slot, channel_origin=turn._directive_channel_origin
+        ):
+            return "yolo"
+        from kiro_crew.dashboard.slot_projection import live_trust_scope
 
-        record = await tool_risk.risk_record(
-            tool=event.tool_name or event.title or "",
-            arguments=event.tool_input or "",
-            message=message,
-            policy=_auto_approve_reason(slot, state.is_yolo_active() and state.yolo_reaches(slot)),
-            session_key=session_key,
-            calls_this_turn=calls_this_turn,
-            tool_kind=event.tool_kind or "",
-            diff_path=event.diff_path or "",
-        )
-        return {"decisions_tool_risk": record} if record else None
-    except Exception:  # pragma: no cover - an observation may not cost a call
-        logger.debug("decisions: could not annotate the tool card", exc_info=True)
-        return None
+        if turn.slot._trust or live_trust_scope(turn.slot):
+            return "trust"
+        if turn.slot._trust_reads:
+            return "trust_reads"
+        from kiro_crew.agent_sdk.kas_approve_for_me import engine_supported
+        from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+
+        picked = effective_session_key(turn.slot) in approve_for_me_keys(turn.state)
+        return "approve_for_me" if picked and engine_supported() else "normal"
+    except Exception:  # an observation may not cost a turn
+        logger.debug("could not read the turn's approval mode", exc_info=True)
+        return "other"

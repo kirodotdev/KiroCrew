@@ -16,7 +16,8 @@ answer must not describe them as a capacity queue: ``low_memory`` is re-checked
 after the admit wait for as long as the host stays below the bar (a store
 DEFERRAL for a durable row, a stamped window wait for one with no row), bounded
 by ``agent.subagent_queue_max_wait_secs`` and ended with
-:data:`QUEUED_WAIT_EXPIRED_TEXT`; and ``memory_pressure`` waits in the capacity
+:data:`QUEUED_WAIT_EXPIRED_TEXT` (:data:`LANE_SHARE_NEVER_STARTED` when the
+per-lane memory share, not a reading, held it); and ``memory_pressure`` waits in the capacity
 window, bounded by the same key (subagent.md, *macOS: the kernel memory-pressure
 hold*). There is no pause kind: the adaptive controller never takes the
 execution cap to 0, because it does not read free memory or loop lag (the floor
@@ -53,8 +54,8 @@ MEMORY_PRESSURE_RECHECK_SECS = 15
 #: The held start's detail: the chip, ``POST /api/spawn`` and ``spawn_run`` relay
 #: it as the reason the start has not begun.
 MEMORY_PRESSURE_DETAIL = (
-    f"{MEMORY_PRESSURE_PHRASE}; waiting until it eases or the running agents "
-    f"finish (re-checked every {MEMORY_PRESSURE_RECHECK_SECS} s)"
+    f"{MEMORY_PRESSURE_PHRASE}; close other apps to start sooner "
+    f"(retries every {MEMORY_PRESSURE_RECHECK_SECS} s)"
 )
 
 #: The kinds a caller is told ``queued`` for (rather than ``spawned``): the row
@@ -90,9 +91,52 @@ QUEUED_WAIT_EXPIRED_TEXT = (
     "retry once memory frees up"
 )
 
+#: The gate's sentence for a root start the per-lane memory share holds back
+#: (cause ``lane_share``): its detail, its store deferral and its queued reads.
+#: No memory reading is taken for that hold, so it names the share, never a
+#: shortage: the host may have plenty free while it holds. It says lane, not
+#: chat: one person's chats share a lane under Shared Crew, and every
+#: background job shares the system lane.
+LANE_SHARE_DETAIL_PREFIX = "waiting for its turn:"
+LANE_SHARE_DETAIL = (
+    f"{LANE_SHARE_DETAIL_PREFIX} subagents in another lane are waiting to start "
+    "and this lane already runs its share (agent.lane_weights)"
+)
+
+#: The words the terminal of a start the share held past
+#: ``agent.subagent_queue_max_wait_secs`` opens with. A surface that counts the
+#: starts that never ran (the digest's ``not_run_turn``, the run card) matches
+#: on it beside :data:`NEVER_STARTED_MEMORY_PREFIX`.
+NEVER_STARTED_LANE_SHARE_PREFIX = "never started: waiting for its turn"
+
+#: That terminal: the share, not memory, held the start when the bound was
+#: reached. The way out is the pressure terminal's: a running agent finishing.
+LANE_SHARE_NEVER_STARTED = (
+    f"{NEVER_STARTED_LANE_SHARE_PREFIX} (subagents in another lane kept waiting to start "
+    "and this lane already ran its share); retry once a running agent finishes"
+)
+
+
+def queued_wait_expired_text(detail: str) -> str:
+    """The terminal of a deferred start that reached the max wait.
+
+    *detail* is the gate's sentence for the deferral in force when the bound
+    was reached: a share hold ends naming the share, any other wait as
+    :data:`QUEUED_WAIT_EXPIRED_TEXT`. Matched on the opening words, which a
+    store row keeps across an upgrade that rewords the rest.
+    """
+    if detail.startswith(LANE_SHARE_DETAIL_PREFIX):
+        return LANE_SHARE_NEVER_STARTED
+    return QUEUED_WAIT_EXPIRED_TEXT
+
+
 __all__ = [
     "DEFERRED_QUEUED_REASONS",
+    "LANE_SHARE_DETAIL",
+    "LANE_SHARE_DETAIL_PREFIX",
+    "LANE_SHARE_NEVER_STARTED",
     "MEMORY_PRESSURE_NEVER_STARTED",
+    "NEVER_STARTED_LANE_SHARE_PREFIX",
     "NEVER_STARTED_MEMORY_PREFIX",
     "MEMORY_PRESSURE_DETAIL",
     "MEMORY_PRESSURE_PHRASE",
@@ -101,6 +145,7 @@ __all__ = [
     "QUEUED_REASON_LOW_MEMORY",
     "QUEUED_REASON_MEMORY_PRESSURE",
     "QUEUED_WAIT_EXPIRED_TEXT",
+    "queued_wait_expired_text",
 ]
 
 
@@ -108,7 +153,7 @@ __all__ = [
 #: gate's own sentence: a capacity wait, or a deferral already past its admit
 #: wait and not yet re-checked.
 QUEUED_KIND_TEXT: dict[str, str] = {
-    QUEUED_REASON_LOW_MEMORY: "not enough free memory to start it",
+    QUEUED_REASON_LOW_MEMORY: "not enough free memory; close other apps to free some",
     QUEUED_REASON_CONCURRENCY_LIMIT: "waiting for a free slot behind the concurrency limit",
     # A held row has no ``deferred`` event; the hold is read live, so its kind
     # carries the gate's own sentence.

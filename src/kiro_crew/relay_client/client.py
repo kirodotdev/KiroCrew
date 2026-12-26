@@ -21,20 +21,23 @@ import logging
 import random
 import time
 from collections import deque
-from typing import Any, Awaitable, Callable, Dict, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, Optional, Set, Tuple
 
 import aiohttp
 
+from kiro_crew.log_gate import info_past_default_gate
 from kiro_crew.relay_client.backoff import Backoff, CloseAction, ConnectionEnd, classify
 from kiro_crew.relay_client.connection import HostConnection, RelayTimings
 from kiro_crew.relay_client.ingress import CrewIngress
 from kiro_crew.relay_client.protocol import (
     BACKOFF_HISTORY_MAX_ENTRIES,
     BACKOFF_RESET_AFTER_SECONDS,
+    CLOSE_DRAIN,
     CLOSE_GOING_AWAY,
     crew_origin,
 )
 from kiro_crew.relay_client.token_source import (
+    HOST_TOKEN_NOT_ISSUED_YET,
     HostCredential,
     HostTokenRetryLater,
     HostTokenSource,
@@ -97,8 +100,11 @@ class RelayClient:
         sleep: Sleep = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
         backoff_reset_after: float = BACKOFF_RESET_AFTER_SECONDS,
+        services: Tuple[str, ...] = (),
     ) -> None:
         self._host_url = host_url
+        #: Service sources every connection offers (``relay_client.services``).
+        self._services = services
         self._crew_url_for = crew_url_for
         self._tokens = token_source
         self._ingress = ingress
@@ -119,10 +125,15 @@ class RelayClient:
         #: on the quiet grace instead, since the client started. Not in tunnel
         #: status: each fallback shows as its own warning in the log.
         self.move_done_fallbacks = 0
+        #: Moves that handed the endpoint to a ready replacement, since the client
+        #: started. Each one writes one line past the default log level.
+        self.moves = 0
         self._background: Set[asyncio.Task[Any]] = set()
         self._credential: Optional[HostCredential] = None
         self._state = STATE_STOPPED
         self._error = ""
+        #: The error text that was an eligibility hold, so the snapshot can tell it apart.
+        self._cannot_host_yet_error = ""
         self._url = ""
         self._started_at = 0.0
         self._connected_at = 0.0
@@ -184,6 +195,10 @@ class RelayClient:
             "started_at": self._started_at,
             "connected_at": self._connected_at,
             "reconnect_attempt": self._backoff.attempt,
+            # The error is an eligibility hold (a sign-in, or remote access refused
+            # for the account), not a fault on the way: paired with its own text, so
+            # any later error clears it.
+            "cannot_host_yet": bool(self._error) and self._error == self._cannot_host_yet_error,
         }
 
     async def start(self) -> None:
@@ -250,6 +265,7 @@ class RelayClient:
             client_version=self._client_version,
             timings=self._timings,
             monotonic=self._monotonic,
+            services=self._services,
         )
         self._live.add(conn)
         return conn
@@ -264,6 +280,10 @@ class RelayClient:
         finally:
             sleeper.cancel()
             stopper.cancel()
+
+    def _never_connected(self) -> bool:
+        """True until a connection reaches ready after the latest :meth:`start`."""
+        return not self._connected_at or self._connected_at < self._started_at
 
     def _fail(self, message: str) -> None:
         logger.warning("relay client stopped: %s", message)
@@ -285,7 +305,14 @@ class RelayClient:
                     await self._lose_url()
                     return
                 except HostTokenRetryLater as exc:
-                    self._state, self._error = STATE_RECONNECTING, str(exc)
+                    # Waiting for the first token after a start is still starting:
+                    # nothing was connected, so nothing is reconnecting yet. Any other
+                    # reason needs the owner, so it keeps reading as a reconnect.
+                    first_wait = str(exc).startswith(HOST_TOKEN_NOT_ISSUED_YET)
+                    starting = first_wait and self._never_connected()
+                    self._state = STATE_STARTING if starting else STATE_RECONNECTING
+                    self._error = str(exc)
+                    self._cannot_host_yet_error = self._error if exc.cannot_host_yet else ""
                     await self._wait(self._backoff.next_delay())
                     continue
                 if self._stopping.is_set():
@@ -516,15 +543,34 @@ class RelayClient:
         # Otherwise a failed dial would discard work with no hand-off to replace it.
         if self._draining is not None:
             await self._draining.close(1000)
+        # Only a hand-off while the old one still serves leaves no gap; one that
+        # ended first was an outage, and the uptime starts again.
+        gapless = old.serving
         self._draining = old
         self._spawn(self._drain(old, old_run))
-        await self._now_connected(new)
+        if await self._now_connected(new, moved=gapless):
+            self.moves += 1
+            # The default log gate drops INFO, so a move would otherwise show only
+            # as an uptime reset. One line per move needs no rate limit: each move
+            # first waits for a new connection to reach ``ready``.
+            info_past_default_gate(
+                logger,
+                "relay connection moved (%s); %d moves since the relay client started",
+                old.move_reason or "no reason given",
+                self.moves,
+            )
         return new, new_run
 
     async def _drain(self, old: HostConnection, old_run: "asyncio.Future[ConnectionEnd]") -> None:
         try:
             await old.drain_and_close(quiet=self._timings.move_grace)
-            await asyncio.gather(old_run, return_exceptions=True)
+            (end,) = await asyncio.gather(old_run, return_exceptions=True)
+            if isinstance(end, ConnectionEnd) and end.code == CLOSE_DRAIN and old.cut_http_requests:
+                logger.warning(
+                    "relay move: the relay ended the old connection (1012) with %d relayed "
+                    "HTTP requests still open; they were cut",
+                    old.cut_http_requests,
+                )
         finally:
             if old.move_done_fell_back:
                 self.move_done_fallbacks += 1
@@ -538,7 +584,8 @@ class RelayClient:
         self._background.add(task)
         task.add_done_callback(self._background.discard)
 
-    async def _now_connected(self, conn: HostConnection) -> None:
+    async def _now_connected(self, conn: HostConnection, *, moved: bool = False) -> bool:
+        """Report *conn* as the live connection; ``False`` when it closed before that."""
         url = (self._credential.crew_url if self._credential else None) or self._crew_url_for(
             conn.endpoint_id
         )
@@ -550,14 +597,20 @@ class RelayClient:
             try:
                 await conn.send_token(self._credential)
             except ConnectionError:
-                return
+                return False
         self._state = STATE_CONNECTED
         self._error = ""
-        self._connected_at = time.time()
+        if not (moved and self._connected_at):
+            # A move hands the endpoint over with no gap, so the uptime goes on.
+            self._connected_at = time.time()
+        # The lease call before the dial reported no connection; teammates' lists
+        # read the control plane's copy, so it learns of this one now.
+        self._tokens.relay_ready()
         if url != self._url:
             await self._lose_url()
             self._url = url
             await self._call(self._on_connect, url)
+        return True
 
     async def _lose_url(self) -> None:
         if self._url:

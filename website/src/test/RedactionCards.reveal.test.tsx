@@ -8,6 +8,7 @@ import { createTranscriptRenderers } from '../pages/chat/transcriptRenderers'
 import type { ChatMessage } from '../types'
 import { readMessageText } from '../messageActions/messageText'
 import { selectionTouchesHostOnly } from '../utils/visibleText'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
 const copied: string[] = []
 let copyResult = true
@@ -278,6 +279,81 @@ describe('every host that draws this gateway\'s replies', () => {
     const withSlot = createTranscriptRenderers({ slot: 's2', revealSlot: 's2' })
     expect(withSlot.some(r => r.id === 'assistant')).toBe(true)
     expect(createTranscriptRenderers({ slot: 'crew:peer:s2' }).some(r => r.id === 'assistant')).toBe(false)
+  })
+})
+
+describe('card Escape (#25202)', () => {
+  it('closes the card first, consuming the press, and the next Escape reaches the layer under it', () => {
+    // Off the stack the card closed from document bubble, after the stack: a
+    // flyout open under it took the press and the card stayed open, and with
+    // no layer under it the same press also reached every other listener.
+    const log: string[] = []
+    function Flyout() {
+      useEscapeLayer(true, () => { log.push('flyout') }, ESCAPE_PRIORITY.flyout)
+      return null
+    }
+    const other = vi.fn()
+    document.addEventListener('keydown', other)
+    try {
+      render(<Flyout />)
+      const { getByTestId } = openCard(cred())
+      const tag = getByTestId('credential-tag')
+      expect(tag.getAttribute('aria-expanded')).toBe('true')
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(tag.getAttribute('aria-expanded')).toBe('false')
+      expect(log).toEqual([])
+      expect(other).not.toHaveBeenCalled()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(log).toEqual(['flyout'])
+    } finally {
+      document.removeEventListener('keydown', other)
+    }
+  })
+
+  it('leaves a press from inside a dialog in front of the card to that dialog', () => {
+    const { getByTestId } = openCard(cred())
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    const button = document.createElement('button')
+    dialog.appendChild(button)
+    document.body.appendChild(dialog)
+    try {
+      fireEvent.keyDown(button, { key: 'Escape' })
+      expect(getByTestId('credential-tag').getAttribute('aria-expanded')).toBe('true')
+    } finally {
+      dialog.remove()
+    }
+  })
+
+  it('leaves a press from inside an open menu to the menu, unconsumed', () => {
+    const { getByTestId } = openCard(cred())
+    const menu = document.createElement('div')
+    menu.setAttribute('role', 'menu')
+    const item = document.createElement('button')
+    menu.appendChild(item)
+    document.body.appendChild(menu)
+    try {
+      expect(fireEvent.keyDown(item, { key: 'Escape' })).toBe(true)
+      expect(getByTestId('credential-tag').getAttribute('aria-expanded')).toBe('true')
+    } finally {
+      menu.remove()
+    }
+  })
+
+  it('closes on a press inside a dialog that holds the transcript', () => {
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    document.body.appendChild(dialog)
+    try {
+      const view = render(<MarkdownRenderer content={`token: ${CRED}`} redactions={[cred()]} slotKey="s1" />, { container: dialog })
+      const tag = view.getByTestId('credential-tag')
+      fireEvent.click(tag)
+      expect(tag.getAttribute('aria-expanded')).toBe('true')
+      fireEvent.keyDown(tag, { key: 'Escape' })
+      expect(tag.getAttribute('aria-expanded')).toBe('false')
+    } finally {
+      dialog.remove()
+    }
   })
 })
 

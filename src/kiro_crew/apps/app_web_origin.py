@@ -54,6 +54,7 @@ import yarl
 from aiohttp import web
 from multidict import CIMultiDict
 
+from kiro_crew.relay_client.proxy_env import env_proxy_for
 from kiro_crew.sel import sel, sel_is_warm
 
 if TYPE_CHECKING:
@@ -203,6 +204,8 @@ def parse_app_host(raw_host: str) -> tuple[str, str] | None | bool:
 def dashboard_loopback_origins(allowed_origins: Iterable[str]) -> list[str]:
     """The dashboard's loopback origins: its own names, on every port it serves.
 
+    A pod's own link host counts on its own port only (``kc-pod-<port>.localhost``).
+
     Read from the live CSRF allowlist, so the gateway's bound port and every port
     the operator opted in through ``KIROCREW_ALLOWED_LOOPBACK_PORTS`` count, and
     nothing else does. Sorted, so a header built from them is stable.
@@ -214,7 +217,8 @@ def dashboard_loopback_origins(allowed_origins: Iterable[str]) -> list[str]:
             continue
         authority = url.raw_authority.lower()
         host = authority.rsplit(":", 1)[0]
-        if host in _DASHBOARD_LOOPBACK_HOSTS:
+        # A pod's own link host on its own port (dashboard.urls.pod_link_origin).
+        if host in _DASHBOARD_LOOPBACK_HOSTS or host == f"kc-pod-{url.explicit_port}.localhost":
             found.add(f"http://{authority}")
     return sorted(found)
 
@@ -417,11 +421,37 @@ async def _backend_port(name: str) -> int | None:
 _MAX_HTML_EDIT_BYTES = 2 * 1024 * 1024
 
 
+async def _refuse_redirect(
+    _session: aiohttp.ClientSession,
+    _ctx: Any,
+    params: aiohttp.TraceRequestRedirectParams,
+) -> None:
+    """Stop a relayed request at its first redirect instead of following it.
+
+    ``ws_connect`` has no ``allow_redirects`` switch, and on a cross-origin hop
+    aiohttp strips only ``Authorization``/``Cookie``, so a followed redirect
+    would carry ``Kiro-Relay-Authorization`` to wherever it points. Browsers
+    never follow a WebSocket redirect, so nothing that works today relies on it.
+    """
+    params.response.close()
+    raise aiohttp.ClientError(f"upstream redirected the upgrade ({params.response.status})")
+
+
+#: Attached to every session the relay dials through; see :func:`_refuse_redirect`.
+_NO_REDIRECTS = aiohttp.TraceConfig()
+_NO_REDIRECTS.on_request_redirect.append(_refuse_redirect)
+
+
 def _client_session(request: web.Request) -> tuple[aiohttp.ClientSession, bool]:
     session = request.app.get("_proxy_session")
     if session is None or session.closed:
         jar = aiohttp.DummyCookieJar()
-        return aiohttp.ClientSession(auto_decompress=False, cookie_jar=jar), True
+        return (
+            aiohttp.ClientSession(
+                auto_decompress=False, cookie_jar=jar, trace_configs=[_NO_REDIRECTS]
+            ),
+            True,
+        )
     return session, False
 
 
@@ -450,6 +480,7 @@ async def _relay_http(
             data=request.content if request.body_exists else None,
             timeout=timeout,
             allow_redirects=False,
+            proxy=env_proxy_for(str(target)),
         ) as upstream:
             out = (
                 rewrite(upstream.headers.items())
@@ -586,6 +617,7 @@ async def _relay_websocket(
                 protocols=offered,
                 **_ws_connect_timeouts(),
                 max_msg_size=_MAX_WS_MESSAGE_BYTES,
+                proxy=env_proxy_for(str(target)),
                 autoclose=False,
             )
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
@@ -636,13 +668,16 @@ async def serve_app_web_origin(
     from kiro_crew.dashboard.origin import (
         frame_ancestors_value,
         is_direct_local_request,
+        is_host_forwarded_request,
         is_proxied_request,
     )
 
     gate = ssm_gate.gate if ssm_gate is not None else None
     if gate is not None and gate.owns(request):
         return await _refusal(request, 421, "arrived on the Session Manager listener")
-    if is_proxied_request(request) or not is_direct_local_request(request):
+    if is_proxied_request(request) or not (
+        is_direct_local_request(request) or is_host_forwarded_request(request)
+    ):
         return await _refusal(request, 421, "not a direct local request")
     origins = dashboard_loopback_origins(request.app.get("allowed_origins") or ())
     pane = port not in _served_ports(origins)

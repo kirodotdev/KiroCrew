@@ -220,6 +220,125 @@ test("integrateLinuxDesktop preserves the runtime's active extract-and-run mode"
   assert.doesNotMatch(launcher, /--no-sandbox/);
 });
 
+test("rewriteExec sets FUSERMOUNT_PROG through env and keeps the bundled arguments", () => {
+  const bins = { env: "/usr/bin/env", sh: "/usr/bin/sh" };
+  assert.equal(
+    rewriteExec("AppRun --custom-flag --no-sandbox %U", "/opt/a b/K.AppImage", "", "/opt/50%/fusermount3", bins),
+    '/usr/bin/env "FUSERMOUNT_PROG=/opt/50%%/fusermount3" "/opt/a b/K.AppImage" --custom-flag %U'
+  );
+  // `env` would read this AppImage path as another assignment.
+  assert.equal(
+    rewriteExec("AppRun %U", "/opt/a=b/K.AppImage", "", "/usr/bin/fusermount3", bins),
+    String.raw`/usr/bin/env "FUSERMOUNT_PROG=/usr/bin/fusermount3" /usr/bin/sh -c "exec \\"\\$0\\" \\"\\$@\\"" "/opt/a=b/K.AppImage" %U`
+  );
+});
+
+test("integrateLinuxDesktop carries a usable FUSERMOUNT_PROG into the launcher", () => {
+  const prog = "/usr/bin/fusermount3";
+  const execFor = (value, appDir = APPDIR) => {
+    const fs = makeFakeFs(bundleWithIcons(["16x16"], {
+      [prog]: "bin", "/usr/bin/a\nb": "bin", "bin/fusermount3": "bin",
+    }, appDir), { modes: { [prog]: 0o104755, "/usr/bin/a\nb": 0o100755, "bin/fusermount3": 0o100755 } });
+    const env = { APPIMAGE: "/opt/K.AppImage", APPDIR: appDir, HOME };
+    if (value !== undefined) env.FUSERMOUNT_PROG = value;
+    assert.equal(integrateLinuxDesktop(baseDeps(fs, { env })).installed, true);
+    const launcher = fs._files.get(
+      `${HOME}/.local/share/applications/kirocrew-desktop-appimage.desktop`
+    );
+    assert.match(launcher, /^TryExec=\/opt\/K\.AppImage$/m);
+    return parseDesktopEntry(launcher).Exec;
+  };
+
+  assert.equal(execFor(prog), `/usr/bin/env "FUSERMOUNT_PROG=${prog}" "/opt/K.AppImage" %U`);
+  assert.equal(
+    execFor(prog, "/tmp/appimage_extracted_0123456789abcdef0123456789abcdef"),
+    `/usr/bin/env "FUSERMOUNT_PROG=${prog}" "/opt/K.AppImage" --appimage-extract-and-run %U`
+  );
+  for (const unusable of [undefined, "", "bin/fusermount3", "/missing/fusermount3", "/usr/bin/a\nb"]) {
+    assert.equal(execFor(unusable), '"/opt/K.AppImage" %U', JSON.stringify(unusable));
+  }
+});
+
+test("the launcher leaves FUSERMOUNT_PROG out when env or sh is in no system folder", () => {
+  const prog = "/usr/bin/fusermount3";
+  for (const [missing, appImage] of [["env", "/opt/K.AppImage"], ["sh", "/opt/a=b/K.AppImage"]]) {
+    const fs = makeFakeFs(
+      bundleWithIcons(["16x16"], { [prog]: "bin", [`/usr/local/bin/${missing}`]: "planted" }),
+      { modes: { [prog]: 0o104755, [`/usr/local/bin/${missing}`]: 0o100755 } }
+    );
+    fs._files.delete(`/usr/bin/${missing}`);
+    const logs = [];
+    const launch = (extra = {}) => {
+      const env = { APPIMAGE: appImage, APPDIR, HOME, ...extra };
+      const deps = baseDeps(fs, { env, log: (m) => logs.push(m) });
+      assert.equal(integrateLinuxDesktop(deps).installed, true);
+      return parseDesktopEntry(fs._files.get(
+        `${HOME}/.local/share/applications/kirocrew-desktop-appimage.desktop`
+      )).Exec;
+    };
+    // The launcher exists already, so the second launch changes no file but must save the value.
+    assert.equal(launch(), `"${appImage}" %U`);
+    assert.equal(launch({ FUSERMOUNT_PROG: prog }), `"${appImage}" %U`);
+    assert.equal(logs.filter((m) => m.includes("without FUSERMOUNT_PROG")).length, 1);
+    assert.equal(JSON.parse(fs._files.get(STATE_PATH)).fusermountProg, prog);
+    // Once the program is back, a launch without the variable uses the saved value.
+    fs.writeFileSync(`/usr/bin/${missing}`, "bin");
+    assert.ok(launch().startsWith(`/usr/bin/env "FUSERMOUNT_PROG=${prog}" `));
+  }
+});
+
+test("a FUSERMOUNT_PROG that cannot be saved still reaches the launcher", () => {
+  const prog = "/usr/bin/fusermount3";
+  const fs = makeFakeFs(bundleWithIcons(["16x16"], { [prog]: "bin" }), { modes: { [prog]: 0o104755 } });
+  const rename = fs.renameSync;
+  let failed = false;
+  fs.renameSync = (src, dest) => {
+    if (dest === STATE_PATH && !failed) {
+      failed = true;
+      throw new Error("disk full");
+    }
+    return rename(src, dest);
+  };
+  const logs = [];
+  const env = { APPIMAGE: "/opt/K.AppImage", APPDIR, HOME, FUSERMOUNT_PROG: prog };
+  assert.equal(integrateLinuxDesktop(baseDeps(fs, { env, log: (m) => logs.push(m) })).installed, true);
+  assert.ok(logs.includes("FUSERMOUNT_PROG could not be saved: disk full"), JSON.stringify(logs));
+  assert.match(
+    fs._files.get(`${HOME}/.local/share/applications/kirocrew-desktop-appimage.desktop`),
+    /^Exec=\/usr\/bin\/env "FUSERMOUNT_PROG=/m
+  );
+});
+
+test("a later launch without FUSERMOUNT_PROG keeps the last usable helper", () => {
+  const [first, second] = ["/opt/a/fusermount3", "/opt/b/fusermount3"];
+  const fs = makeFakeFs(
+    bundleWithIcons(["16x16"], { [first]: "bin", [second]: "bin", "/opt/a/notes.txt": "text" }),
+    { dirs: ["/opt/a"], modes: { [first]: 0o104755, [second]: 0o104755 } }
+  );
+  const launch = (extra = {}) => {
+    const env = { APPIMAGE: "/opt/K.AppImage", APPDIR, HOME, ...extra };
+    assert.equal(integrateLinuxDesktop(baseDeps(fs, { env })).installed, true);
+    return parseDesktopEntry(fs._files.get(
+      `${HOME}/.local/share/applications/kirocrew-desktop-appimage.desktop`
+    )).Exec;
+  };
+  const wrapped = (prog, appImage = "/opt/K.AppImage") =>
+    `/usr/bin/env "FUSERMOUNT_PROG=${prog}" "${appImage}" %U`;
+
+  assert.equal(launch({ FUSERMOUNT_PROG: first }), wrapped(first));
+  assert.equal(launch(), wrapped(first));
+  // A missing path, the helper's directory and a file without the execute bit.
+  for (const unusable of ["/missing/fusermount3", "/opt/a", "/opt/a/notes.txt"]) {
+    assert.equal(launch({ FUSERMOUNT_PROG: unusable }), wrapped(first), unusable);
+    assert.equal(launch(), wrapped(first), unusable);
+  }
+  // The rewrite after an AppImage move keeps it too.
+  assert.equal(launch({ APPIMAGE: "/new/K.AppImage" }), wrapped(first, "/new/K.AppImage"));
+  assert.equal(launch({ FUSERMOUNT_PROG: second }), wrapped(second));
+  fs._files.delete(second);
+  assert.equal(launch(), '"/opt/K.AppImage" %U');
+});
+
 test("appImageLauncherName gives stable and nightly ids distinct from the package entry", () => {
   assert.equal(appImageLauncherName("kirocrew-desktop"), "kirocrew-desktop-appimage.desktop");
   assert.equal(

@@ -3,10 +3,10 @@
  *
  * React runs a component's effects in declaration order, and a custom hook's
  * effects run where the hook is called. So the order below is the order of the
- * shell's own hook calls: the autolink rules, the global approvals, the
- * terminal restore probe, the phone-connection methods, the rail's config read
- * (a surface's `configSwitch`, which the credit readout's `['kirocrewConfig']`
- * read later shares), the apps rail read, the registry badge, the rail run
+ * shell's own hook calls: the config read the top bar's bell starts first (its
+ * Smart notification switch; a rail surface's `configSwitch` and the credit
+ * readout's `['kirocrewConfig']` read share it), the autolink rules, the global
+ * approvals, the terminal restore probe, the phone-connection methods, the apps rail read, the registry badge, the rail run
  * state, the credit readout, the system
  * metrics, then the boot effect (slots before status) and only then the
  * WebSocket. Two of those pairs are load-bearing on their own: the boot effect
@@ -89,13 +89,15 @@ describe('shell boot order', () => {
     H.log.forEach((entry, i) => { if (SHELL_READS.has(entry) && !first.has(entry)) first.set(entry, i) })
     const order = [...first.entries()].sort((a, b) => a[1] - b[1]).map(([entry]) => entry)
     expect(order).toEqual([
+      // The shell's switch reads (the top bar bell's `dashboard.smart_notification`,
+      // whose effect runs first as the deepest child, the Command Bar's
+      // `dashboard.command_bar_enabled`, a rail surface's `configSwitch`), one
+      // shared request.
+      'api.kirocrewConfig',
       'api.dashboardConfig',
       'api.approvals',
       'fetch:/api/terminal/sessions',
       'api.mobileConnectMethods',
-      // The shell's switch reads (the Command Bar's `dashboard.command_bar_enabled`,
-      // a rail surface's `configSwitch`), one shared request.
-      'api.kirocrewConfig',
       'api.listApps',
       'api.listRegistry',
       'api.crons',

@@ -18,6 +18,7 @@ rotate-archived head followed by the surviving file. These tests pin:
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -199,7 +200,13 @@ class TestSlotDetailMidChainRotation:
         cur_key = f"dashboard:{cur_slot}"
         slot = state.get_or_create_slot(cur_slot)
         for i in range(20):
-            log.append(cur_key, "user", f"cur row {i:02d} padded to force a rotation", tab_id=tab)
+            await asyncio.to_thread(
+                log.append,
+                cur_key,
+                "user",
+                f"cur row {i:02d} padded to force a rotation",
+                tab_id=tab,
+            )
             slot.append("user", f"cur row {i:02d} padded to force a rotation")
         slot.drain()
         assert list(
@@ -247,8 +254,12 @@ class TestForkMidChainRotation:
         cur_slot = "chat-2-200"
         cur_key = f"dashboard:{cur_slot}"
         for i in range(12):
-            log.append(
-                cur_key, "user", f"cur row {i:02d} padded well past the rotation budget", tab_id=tab
+            await asyncio.to_thread(
+                log.append,
+                cur_key,
+                "user",
+                f"cur row {i:02d} padded well past the rotation budget",
+                tab_id=tab,
             )
         log.invalidate_tab_id_cache()
         assert log.chain_mid_rotation(cur_key) is True

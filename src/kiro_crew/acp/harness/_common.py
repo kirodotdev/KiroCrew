@@ -66,7 +66,9 @@ def apply_client_application_env(env: dict[str, str]) -> None:
 
     Called by the kiro harness and by ``AcpClient._spawn`` for a kiro backend. The
     KAS harness does not call it: its model requests come from the v3 engine,
-    which builds its own user-agent, so the tag would reach no backend record.
+    which builds its own user-agent, so the tag would reach no backend record. It
+    also drops one the gateway inherited: a gateway stub reads it to stay up after
+    its reconnect ends, and KAS re-attempts only a server whose stub exited.
 
     Overwritten rather than defaulted. Crew is the driving application of the child
     it spawns whatever the gateway inherited, and a value carried in from an outer

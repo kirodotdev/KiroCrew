@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         load_window_off_loop,
         members_mod,
         queue_view,
+        refused_durable_ids,
         sel,
         slot_history_key,
         transcripts_share_file,
@@ -100,6 +101,7 @@ async def _live_slot_resume_payload(state, existing) -> dict:
     """The resume endpoint's dedup body: the already-open slot's live window."""
     # Call-time import: this module's functions run in ``chat_handlers``' namespace.
     from kiro_crew.apps.hidden_sessions import listed_surface
+    from kiro_crew.dashboard.restored_rows import chained_older
 
     # The live slot a resume resolves to can be a restored sidebar row, under a
     # name the per-slot route's own lookup did not match (``dashboard:<key>``):
@@ -109,13 +111,36 @@ async def _live_slot_resume_payload(state, existing) -> dict:
     window = _collapse_wire_rows(existing.messages)
     total = len(window)
     recent = window[-200:] if total > 200 else window
-    next_before = (getattr(existing, "_disk_older_count", 0) or 0) + (total - len(recent))
+    # One read of the count and the generation it was taken on: a save that
+    # rotates during the awaits below re-bases both, and this cursor keeps the old.
+    # The save re-bases them in a worker thread, so a read between its two writes
+    # is torn (the counter is odd or moved): no generation then, and the corpus
+    # places the page, whatever count was read.
+    rebases = getattr(existing, "_disk_older_rebases", 0)
+    older = chained_older(existing)
+    older_generation = getattr(existing, "_disk_older_generation", None)
+    if rebases % 2 or getattr(existing, "_disk_older_rebases", 0) != rebases:
+        older_generation = None
+    next_before = older + (total - len(recent))
     # The page slot detail serves: none of the rows the tab's display floor hides.
     from kiro_crew.dashboard.display_floor import clip_page_off_loop
 
     recent, next_before, floor_reached = await clip_page_off_loop(
         state.conversation_log, slot_history_key(existing), recent, next_before
     )
+    # The client sends this cursor back to slot detail, which pages the corpus.
+    from kiro_crew.dashboard.archived_prefix import live_offset
+
+    archived = await live_offset(
+        state.conversation_log,
+        existing,
+        slot_history_key(existing),
+        older + total,
+        recent,
+        window_may_predate_rotation=True,
+        generation=older_generation,
+    )
+    next_before, total = next_before + archived, total + archived
     prepared = _prepare_messages(
         recent,
         existing.running,
@@ -129,7 +154,11 @@ async def _live_slot_resume_payload(state, existing) -> dict:
         "key": existing.key,
         "history_key": slot_history_key(existing),
         "messages": prepared,
-        "queue": queue_view(existing._queue, written=written_queue_ids(existing)),
+        "queue": queue_view(
+            existing._queue,
+            refused_durable_ids(existing.durable_source()),
+            written_queue_ids(existing),
+        ),
         "total": total,
         "has_more": next_before > 0 and not floor_reached,
         "next_before": next_before,

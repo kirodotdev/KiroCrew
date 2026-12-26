@@ -69,8 +69,10 @@ from .exfil_url_rules import (  # noqa: F401  # _URL_RE: kiro_crew.security serv
 from .redaction import (
     _contains_fixed_credential,
     _credential_redaction_plan,
+    _RedactionSpan,
     _splice,
     _text_contains_bare_secret,
+    redact_credentials,
 )
 from .redaction_entropy import _outlook_web_link_tail
 from .redaction_switch import always_scan
@@ -280,6 +282,7 @@ def _exfil_url_warning(
     allow_safe_presigned: bool = True,
     allow_oauth_entropy: bool = False,
     assume_oauth_endpoint: bool = False,
+    server_name: str | None = None,
     _rule_out: list[str] | None = None,
 ) -> str | None:
     """Classify one matched URL — the single per-URL exfil verdict.
@@ -375,7 +378,9 @@ def _exfil_url_warning(
         and not port
         and (
             assume_oauth_endpoint
-            or _approved_oauth_authorization_endpoint(_dom, path_and_query.split("?", 1)[0])
+            or _approved_oauth_authorization_endpoint(
+                _dom, path_and_query.split("?", 1)[0], server_name
+            )
         )
     )
     if _oauth_endpoint:
@@ -501,12 +506,21 @@ def redact_exfiltration_urls(text: str) -> tuple[str, list[str]]:
     The BLOCKING decisions over URLs (:func:`scan_exfiltration_urls` over a command,
     :func:`oauth_url_contains_credential`) are separate and unchanged.
     """
+    out, warnings, _plan = _redact_urls_keeping_plan(text)
+    return out, warnings
+
+
+def _redact_urls_keeping_plan(
+    text: str,
+) -> tuple[str, list[str], list[_RedactionSpan] | None]:
+    """:func:`redact_exfiltration_urls`, plus the whole-text credential plan when the
+    text comes back unchanged and a plan was made; ``None`` otherwise."""
     urls = [m.span() for m in _URL_SCAN_RE.finditer(text)]
     if not urls:
-        return text, []
+        return text, [], None
     spans, _warnings, _rules = _credential_redaction_plan(text)
     if not spans:
-        return text, []
+        return text, [], spans
     starts = [start for start, _end in urls]
     kept = []
     for start, end, tag in spans:
@@ -514,9 +528,23 @@ def redact_exfiltration_urls(text: str) -> tuple[str, list[str]]:
         if i >= 0 and end <= urls[i][1]:
             kept.append((start, end, tag))
     if not kept:
-        return text, []
+        return text, [], spans
     warnings = [f"Redacted credential in a URL ({end - start} chars)" for start, end, _t in kept]
-    return _splice(text, kept), warnings
+    return _splice(text, kept), warnings, None
+
+
+def redact_exfiltration_urls_then_credentials(text: str) -> str:
+    """``redact_credentials(redact_exfiltration_urls(text)[0])[0]``, byte for byte.
+
+    The URL pass plans every credential in the whole text to find the ones inside a
+    URL. When it changes nothing, the credential pass would plan the same text again
+    under the same scope, so that plan is spliced instead. When the URL pass
+    did rewrite the text, the credential pass plans the rewritten text as before.
+    """
+    out, _warnings, plan = _redact_urls_keeping_plan(text)
+    if plan is None:
+        return redact_credentials(out)[0]
+    return _splice(out, plan) if plan else out
 
 
 # Markerless 40-character values collide with OAuth entropy only for these
@@ -605,7 +633,11 @@ def _oauth_credential_scan_target(
 
 
 def diagnose_oauth_url_credential(
-    url: str, *, assume_approved_endpoint: bool = False, assume_operator_listed: bool = False
+    url: str,
+    *,
+    assume_approved_endpoint: bool = False,
+    assume_operator_listed: bool = False,
+    server_name: str | None = None,
 ) -> OAuthUrlCredentialDiagnostic | None:
     """Return a safe rejection signature, never URL/value bytes or derivatives.
 
@@ -681,7 +713,7 @@ def diagnose_oauth_url_credential(
     approved_endpoint = (
         parsed.scheme.lower() == "https"
         and not port
-        and (assumed or _approved_oauth_authorization_endpoint(host_l, parsed.path))
+        and (assumed or _approved_oauth_authorization_endpoint(host_l, parsed.path, server_name))
     )
     operator_listed = approved_endpoint and (
         assume_operator_listed
@@ -734,6 +766,7 @@ def diagnose_oauth_url_credential(
         allow_safe_presigned=False,
         allow_oauth_entropy=True,
         assume_oauth_endpoint=assumed,
+        server_name=server_name,
         _rule_out=rules,
     )
     if warning is None:
@@ -800,9 +833,13 @@ def diagnose_oauth_url_credential(
     return _oauth_diagnostic(rule, "url", target)
 
 
-def oauth_url_contains_credential(url: str) -> bool:
-    """Return True when an ACP-provided OAuth banner URL is unsafe."""
-    diagnostic = diagnose_oauth_url_credential(url)
+def oauth_url_contains_credential(url: str, server_name: str | None = None) -> bool:
+    """Return True when an ACP-provided OAuth banner URL is unsafe.
+
+    *server_name* is the MCP server the URL came from: a discovery approval clears
+    the URL only for the server it was verified for.
+    """
+    diagnostic = diagnose_oauth_url_credential(url, server_name=server_name)
     if diagnostic is None:
         return False
     shape = diagnostic.shape
@@ -823,7 +860,9 @@ def oauth_url_contains_credential(url: str) -> bool:
     return True
 
 
-def oauth_rejection_is_endpoint_exemptible(url: str, *, operator_listed: bool = False) -> bool:
+def oauth_rejection_is_endpoint_exemptible(
+    url: str, *, operator_listed: bool = False, server_name: str | None = None
+) -> bool:
     """True when *url* is rejected today AND would pass with its endpoint allowlisted.
 
     By default the endpoint is assumed approved but not operator-listed (what MCP
@@ -834,10 +873,13 @@ def oauth_rejection_is_endpoint_exemptible(url: str, *, operator_listed: bool = 
     Only the first call reads the operator file, through the ordinary gate (memoized
     stat), so callers treat this like the gate itself: run it off the event loop.
     """
-    if diagnose_oauth_url_credential(url) is None:
+    if diagnose_oauth_url_credential(url, server_name=server_name) is None:
         return False
     cleared = diagnose_oauth_url_credential(
-        url, assume_approved_endpoint=True, assume_operator_listed=operator_listed
+        url,
+        assume_approved_endpoint=True,
+        assume_operator_listed=operator_listed,
+        server_name=server_name,
     )
     return cleared is None
 
@@ -1029,11 +1071,15 @@ _IMDS_IPV6 = "fd00:ec2::254"
 #
 # This gate refuses ONLY what it can resolve STATICALLY, without running anything: an
 # octet made of literal digits and pure-ARITHMETIC expansions (``$((..))`` / ``$[..]``,
-# evaluated by ``_safe_arith`` -- ``+ - * / %`` over PLAIN-DECIMAL and ``0x``-HEX int
-# constants only, via a Python ``ast``, size-bounded). If the four octets resolve to
-# exactly ``169.254.169.254`` the token is refused. Any octet whose value is UNKNOWN
-# without running the shell -- a ``$VAR``, ``${..}``, a ``$(..)`` command substitution,
-# a backtick -- does not resolve and is LEFT ALONE. Unknown value means allow: a benign
+# and a PowerShell ``$(..)`` subexpression whose body is arithmetic, such as ``$(254)``
+# or ``$(250+4)``, held to Int32 values and exact division; evaluated by ``_safe_arith``
+# -- ``+ - * / %`` over PLAIN-DECIMAL and
+# ``0x``-HEX int constants only, via a Python ``ast``, size-bounded). If the four octets
+# resolve to exactly ``169.254.169.254`` the token is refused. Any octet whose value is
+# UNKNOWN without running the shell -- a ``$VAR``, ``${..}``, a non-arithmetic ``$(..)``
+# command substitution, a backtick -- does not resolve and is LEFT ALONE. PowerShell
+# string building (``'169.254.'+'169.254'``, ``-f``, ``-join``) is a residual of the same
+# kind as ``$VAR``: resolving it needs a PowerShell parser. Unknown value means allow: a benign
 # ``for o in 123 253; do ping 169.254.169.$o; done`` reachability check, a subnet
 # gateway (``${A}.${B}.${C}.254``), a version string (``${MAJOR}.${MINOR}.${PATCH}``)
 # and a regex end-anchor (``grep '^nameserver 169.254.169.253$'``) all pass.
@@ -1060,13 +1106,16 @@ _IP_TOKEN_CHARS = frozenset("0123456789abcdefABCDEFxX.")
 _ARITH_MAX_LEN = 256
 
 
-def _arith_span(command: str, i: int) -> "tuple[int, str] | None":
-    """If a bash arithmetic expansion starts at *i*, return ``(end, expr)``, else None.
+def _arith_span(command: str, i: int, *, pwsh: bool) -> "tuple[int, str] | None":
+    """If an arithmetic expansion starts at *i*, return ``(end, expr)``, else None.
 
     Handles ``$((expr))`` (balanced parens, so a nested ``$((100+(154)))`` is spanned
-    whole) and the older ``$[expr]`` form. *end* is the index just past the span;
-    *expr* is the inner text handed to the safe evaluator. A command substitution
-    ``$(..)`` (single paren) is NOT arithmetic and returns None.
+    whole), the older ``$[expr]`` form, and a PowerShell ``$(expr)`` subexpression
+    whose body is pure integer arithmetic, read only with *pwsh*: bash runs a
+    single-paren ``$(..)`` as a command, so without *pwsh* it returns None as on
+    main. *end* is the index just past the span; *expr* is the inner text handed to
+    the safe evaluator. Any other single-paren ``$(..)`` is a command substitution
+    with an unknown value and returns None.
     """
     n = len(command)
     if i + 1 >= n or command[i] != "$":
@@ -1074,29 +1123,60 @@ def _arith_span(command: str, i: int) -> "tuple[int, str] | None":
     # Bound every lookahead to the arithmetic cap: an unbalanced ``$((`` must not
     # scan to end-of-string, or a command of many ``$((`` would be quadratic.
     limit = min(n, i + _ARITH_MAX_LEN + 4)
-    if command[i + 1 : i + 3] == "((":
-        depth = 0
-        j = i + 1
-        while j < limit:
-            if command[j] == "(":
-                depth += 1
-            elif command[j] == ")":
-                depth -= 1
-                if depth == 0:
-                    return (j + 1, command[i + 3 : j - 1])  # strip ``$((`` and ``))``
-            j += 1
-        return None  # unbalanced within the cap -> not a resolvable span
     if command[i + 1] == "[":
         close = command.find("]", i + 2, limit)
         if close == -1:
             return None
         return (close + 1, command[i + 2 : close])
+    if command[i + 1] != "(" or (not pwsh and command[i + 2 : i + 3] != "("):
+        return None
+    paren = _balanced_close(command, i + 1, limit)
+    if paren is None:
+        return None  # unbalanced within the cap -> not a resolvable span
+    if command[i + 2] == "(":
+        return (paren + 1, command[i + 3 : paren - 1])  # strip ``$((`` and ``))``
+    # PowerShell ``$(254)`` / ``$(250+4)``: a subexpression evaluates to its value, so
+    # a single-paren span counts ONLY when its body is integer arithmetic PowerShell
+    # computes exactly as the shell evaluator does (see ``_eval_arith``). Anything
+    # else (``$(printf 4)``, ``$(Get-Octet)``, ``$(509/2)``) stays an unknown value.
+    expr = command[i + 2 : paren]
+    return (paren + 1, expr) if _safe_arith(expr, pwsh=True) is not None else None
+
+
+def _balanced_close(command: str, start: int, limit: int) -> "int | None":
+    """Index of the ``)`` that closes the ``(`` at *start*, scanning below *limit*."""
+    depth = 0
+    for j in range(start, limit):
+        if command[j] == "(":
+            depth += 1
+        elif command[j] == ")":
+            depth -= 1
+            if depth == 0:
+                return j
     return None
 
 
-def _eval_arith(node: ast.AST) -> "int | None":
+#: PowerShell holds an integer literal and result as Int32 below this magnitude; past
+#: it a value widens to Int64 or Double, whose arithmetic this evaluator does not model.
+_POWERSHELL_INT_LIMIT = 2**31
+
+
+def _eval_arith(node: ast.AST, pwsh: bool = False) -> "int | None":
     """Evaluate a parsed arithmetic node to an int, or None if it is not pure integer
-    arithmetic over ``+ - * / %`` (shell ``$((..))`` is integer, truncating)."""
+    arithmetic over ``+ - * / %`` (shell ``$((..))`` is integer, truncating).
+
+    With *pwsh*, only what PowerShell computes to the same int resolves: every
+    value stays inside Int32 and a ``/`` divides exactly, because PowerShell turns
+    ``509/2`` into the Double ``254.5`` where the shell truncates to ``254``. Inside
+    those bounds both dialects give the same value, so a span that resolves here
+    resolves identically under the shell rules ``_resolve_octet`` applies."""
+    value = _eval_arith_node(node, pwsh)
+    if pwsh and value is not None and abs(value) >= _POWERSHELL_INT_LIMIT:
+        return None
+    return value
+
+
+def _eval_arith_node(node: ast.AST, pwsh: bool) -> "int | None":
     if (
         isinstance(node, ast.Constant)
         and isinstance(node.value, int)
@@ -1104,15 +1184,17 @@ def _eval_arith(node: ast.AST) -> "int | None":
     ):
         return node.value
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-        v = _eval_arith(node.operand)
+        v = _eval_arith(node.operand, pwsh)
         if v is None:
             return None
         return v if isinstance(node.op, ast.UAdd) else -v
     if isinstance(node, ast.BinOp) and isinstance(
         node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod)
     ):
-        left = _eval_arith(node.left)
-        right = _eval_arith(node.right)
+        if pwsh and isinstance(node.op, ast.FloorDiv):
+            return None  # ``//`` is not a PowerShell operator
+        left = _eval_arith(node.left, pwsh)
+        right = _eval_arith(node.right, pwsh)
         if left is None or right is None:
             return None
         if isinstance(node.op, ast.Add):
@@ -1123,6 +1205,8 @@ def _eval_arith(node: ast.AST) -> "int | None":
             return left * right
         if right == 0:
             return None  # shell errors on /0; treat as unresolvable
+        if pwsh and isinstance(node.op, ast.Div) and left % right:
+            return None  # shortcut: fractional intermediates need a Double evaluator
         # Truncate toward zero in INTEGERS only. ``int(left / right)`` goes through a
         # float and loses precision above 2**53, so a large plain-decimal expression
         # bash resolves to .254 would not (over- or under-resolving the octet); this
@@ -1136,7 +1220,7 @@ def _eval_arith(node: ast.AST) -> "int | None":
     return None
 
 
-def _safe_arith(expr: str) -> "int | None":
+def _safe_arith(expr: str, *, pwsh: bool = False) -> "int | None":
     """Value of a plain-decimal / ``0x``-hex integer expression over ``+ - * / %``, or
     None otherwise. This is a Python ``ast``, NOT a bash arithmetic emulator: a leading-
     zero octal literal, a base-N (``N#..``) literal and 64-bit wraparound are NOT read
@@ -1149,17 +1233,17 @@ def _safe_arith(expr: str) -> "int | None":
         tree = ast.parse(expr, mode="eval")
     except (SyntaxError, ValueError):
         return None
-    return _eval_arith(tree.body)
+    return _eval_arith(tree.body, pwsh)
 
 
-def _resolve_octet(octet: str) -> "int | None":
+def _resolve_octet(octet: str, *, pwsh: bool) -> "int | None":
     """Resolve one dotted octet to its int value, substituting arithmetic spans; None
     if any non-arithmetic expansion (``$VAR``/``${..}``/``$(..)``/backtick) leaves it
     with an UNKNOWN run-time value, or the result is not a valid octet literal."""
     out: list[str] = []
     i, n = 0, len(octet)
     while i < n:
-        span = _arith_span(octet, i)
+        span = _arith_span(octet, i, pwsh=pwsh)
         if span is not None:
             end, expr = span
             value = _safe_arith(expr)
@@ -1175,7 +1259,7 @@ def _resolve_octet(octet: str) -> "int | None":
     return _octet_literal_value("".join(out))
 
 
-def _arith_ip_tokens(command: str) -> "list[str]":
+def _arith_ip_tokens(command: str, *, pwsh: bool) -> "list[str]":
     """Maximal dotted tokens made of IP characters and whole arithmetic spans. A token
     stops at the first character that is neither (so a ``$VAR``/``$(..)``/backtick ends
     it); the scan is one linear pass, each arithmetic span one balanced lookahead."""
@@ -1183,10 +1267,10 @@ def _arith_ip_tokens(command: str) -> "list[str]":
     n = len(command)
     i = 0
     while i < n:
-        if command[i] in _IP_TOKEN_CHARS or _arith_span(command, i) is not None:
+        if command[i] in _IP_TOKEN_CHARS or _arith_span(command, i, pwsh=pwsh):
             start = i
             while i < n:
-                span = _arith_span(command, i)
+                span = _arith_span(command, i, pwsh=pwsh)
                 if span is not None:
                     i = span[0]
                 elif command[i] in _IP_TOKEN_CHARS:
@@ -1203,16 +1287,32 @@ def _imds_access_via_expansion(command: str) -> str | None:
     """Refuse a dotted token that STATICALLY resolves to ``169.254.169.254``.
 
     See the module note above. Only literals and pure-arithmetic ``$((..))`` / ``$[..]``
-    expansions resolve; a ``$VAR`` / ``${..}`` / ``$(..)`` / backtick octet has an
+    / ``$(..)`` expansions resolve; a ``$VAR`` / ``${..}`` / non-arithmetic ``$(..)`` /
+    backtick octet has an
     unknown value and is LEFT ALONE (unknown -> allow). The denial names the
     UNEXPANDED token, never any expanded bytes. Returns the reason or None.
 
     Scope: the four-part dotted form, per GHSA-x2m8-5ff9-f479. The 2-/3-part inet_aton
     short forms are outside this check.
+
+    The scan runs once per dialect and refuses if EITHER reading reaches IMDS: bash
+    ends a token at a single-paren ``$(`` (it runs a command), PowerShell splices an
+    arithmetic ``$(..)`` in, so ``...$((254))$(0)`` is ``.254`` to bash only.
     """
-    if "$((" not in command and "$[" not in command:
+    if "$(" not in command and "$[" not in command:
         return None  # nothing statically resolvable here -> the canonicalizer owns it
-    for token in _arith_ip_tokens(command):
+    for pwsh in (False, True):
+        if not pwsh and "$((" not in command and "$[" not in command:
+            continue  # no bash arithmetic span -> bash reading resolves nothing new
+        reason = _imds_token_reason(command, pwsh=pwsh)
+        if reason is not None:
+            return reason
+    return None
+
+
+def _imds_token_reason(command: str, *, pwsh: bool) -> str | None:
+    """The IMDS denial for the first token resolving to it under one dialect."""
+    for token in _arith_ip_tokens(command, pwsh=pwsh):
         octets = token.split(".")  # arithmetic spans carry no dot, so this is safe
         if len(octets) == 5 and octets[-1] == "":
             octets = octets[:-1]  # a single trailing dot (FQDN root) the resolver drops
@@ -1220,7 +1320,7 @@ def _imds_access_via_expansion(command: str) -> str | None:
             continue
         values: list[int] = []
         for octet in octets:
-            value = _resolve_octet(octet)
+            value = _resolve_octet(octet, pwsh=pwsh)
             if value is None:
                 break
             values.append(value)
@@ -1230,6 +1330,21 @@ def _imds_access_via_expansion(command: str) -> str | None:
                 f"(169.254.169.254 via shell expansion '{token}')"
             )
     return None
+
+
+def _ip_candidates(command: str) -> "list[str]":
+    """Every ``_IP_CANDIDATE_RE`` match, plus each IPv6 match a dot ends read on through
+    its dotted decimal tail (the RFC 4291 mixed notation the resolver reads as one
+    address). The shorter matches are kept, so the longer reading only adds a denial."""
+    candidates: list[str] = []
+    for match in _IP_CANDIDATE_RE.finditer(command):
+        candidates.append(match.group())
+        end = match.end()
+        if ":" in match.group() and command[end : end + 1] == ".":
+            while end < len(command) and command[end] in "0123456789.":
+                end += 1
+            candidates.append(command[match.start() : end].rstrip("."))
+    return candidates
 
 
 def _check_imds_access(command: str, *, enabled_ids: "frozenset[str] | None" = None) -> str | None:
@@ -1248,7 +1363,7 @@ def _check_imds_access(command: str, *, enabled_ids: "frozenset[str] | None" = N
     # Quick reject: no literal IP candidate. A token whose octets are ALL shell
     # expansions (``$A.$B.$C.254``) still has no literal candidate, so the
     # expansion check runs even on this path rather than short-circuiting None.
-    candidates = _IP_CANDIDATE_RE.findall(command)
+    candidates = _ip_candidates(command)
     if not candidates:
         return _imds_access_via_expansion(command)
 
@@ -1320,17 +1435,27 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BASH_EXFIL_RULE_BY_PATTERN,
         _CARVEOUT_VERBS,
         _DATA_EXFIL_FILE_BODY_RULE,
+        _FILE_BODY_PATTERN,
+        _NC_FILE_REDIRECT_PATTERN,
+        _NC_FILE_REDIRECT_RULE,
+        _POWERSHELL_SEARCH_VERB,
         _READ_ONLY_GH,
         _backslashes_are_quoted_literals,
         _data_at_carveout_allows,
         _exfil_rule_id_for_match,
+        _file_body_line_is_inert,
         _inert_line_allows,
         _is_read_only_gh,
+        _nc_redirect_line_allows,
         audit_bash_exfiltration,
     )
     from kiro_crew.security.exfil_git_object import (  # noqa: F401
+        _HEX_PAIR_RE,
+        _PASCAL_WORDS_RE,
         _QUERY_WORD_RE,
         _is_plus_joined_words,
+        _is_slash_joined_words,
+        _word_list_run,
     )
     from kiro_crew.security.exfil_oauth import (  # noqa: F401
         _ENDPOINT_EXTENSION_CAP,
@@ -1382,15 +1507,21 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         exfil_query_min_len,
     )
 if TYPE_CHECKING:  # project names it serves from outside its owners, from their homes
+    from kiro_crew import platform_compat  # noqa: F401
     from kiro_crew.credential_patterns import (  # noqa: F401
         AWS_KEY_ID,
     )
     from kiro_crew.security.denied_rules import (  # noqa: F401
         _INERT_SEARCH_VERBS,
+        _SHELL_TITLE_PREFIX,
+        BUILTIN_DENIED_RULES,
         _exception_eligible,
     )
+    from kiro_crew.security.redaction_patterns import _CDK_WORDS  # noqa: F401
+    from kiro_crew.security.shell_commands import pipelines as _pipelines  # noqa: F401
     from kiro_crew.security.shell_commands import read_commands as _read_commands  # noqa: F401
     from kiro_crew.sel import (  # noqa: F401
         SecurityEvent,
         SecurityEventLog,
+        sel,
     )

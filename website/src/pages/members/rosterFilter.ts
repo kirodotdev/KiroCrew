@@ -7,6 +7,7 @@
  * data-source-agnostic is what lets the page's state layer move without
  * touching how a filter decides.
  */
+import { crewDisplayName } from '../../components/AgentSelector'
 import { isAssistantMember } from '../../lib/assistantMember'
 import { compareText } from '../../i18n/format'
 
@@ -48,6 +49,9 @@ export interface MemberSignals {
   patrolling: boolean
   /** The member holds at least one goal. */
   goal: boolean
+  /** Unread in the Bot's home channel while Bot messaging is on; the row shows
+   *  this count in place of its unread dot. Undefined when off or none yet. */
+  homeUnread?: number
 }
 
 export type MemberStatusFilter = 'working' | 'needs_you' | 'unread' | 'patrolling'
@@ -105,11 +109,12 @@ interface RosterRowLike {
   kiro_agent?: unknown
 }
 
-/** What the roster row RENDERS as its title: the display label when set, the
- *  name otherwise. Sort and search go through the same accessor so the list
- *  the user reads is the list these functions order and narrow. */
+/** What the roster row RENDERS as its title: `crewDisplayName`, so the first
+ *  Bot with no display name reads as its localized name, not its key. Sort and
+ *  search go through the same accessor so the list the user reads is the list
+ *  these functions order and narrow. */
 export function rowLabel(m: RosterRowLike): string {
-  return m.display_name?.trim() || m.name
+  return crewDisplayName(m)
 }
 
 /** The search box's match: a case-insensitive substring of the name, of the
@@ -118,7 +123,7 @@ export function rowLabel(m: RosterRowLike): string {
  *  agree on what "the search reaches" means -- the template term is how the
  *  chip's search has always reached a row by what it RUNS (`kirocrew-oncall`)
  *  rather than by what it is called. */
-function matchesSearch(m: RosterRowLike, needle: string): boolean {
+export function matchesSearch(m: RosterRowLike, needle: string): boolean {
   return (
     m.name.toLowerCase().includes(needle) ||
     rowLabel(m).toLowerCase().includes(needle) ||

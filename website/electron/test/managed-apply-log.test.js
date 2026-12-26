@@ -5,6 +5,7 @@ const { test } = require("node:test");
 const assert = require("node:assert");
 const { EventEmitter } = require("node:events");
 const cp = require("node:child_process");
+const fs = require("node:fs");
 
 const { createManagedExec } = require("../runtime/update/managed-exec");
 const { runArmedApply } = require("../runtime/update/armed-apply");
@@ -39,7 +40,11 @@ test("a failed apply logs its pid at start and its exit, run time and output siz
 
 test("a timeout kill is logged and reported as a timeout, never as exited 1", async (t) => {
   const orig = cp.spawn;
-  t.after(() => { cp.spawn = orig; });
+  const origExecFile = cp.execFile;
+  t.after(() => { cp.spawn = orig; cp.execFile = origExecFile; });
+  // On a Windows host the timeout runs taskkill; never let it reach a real
+  // pid. A failed taskkill is logged and falls back to child.kill() below.
+  cp.execFile = (file, args, opts, cb) => setImmediate(() => cb(Object.assign(new Error("taskkill stubbed"), { code: 1 })));
   // A child that never exits on its own: only the timeout's kill closes it.
   cp.spawn = () => {
     const child = new EventEmitter();
@@ -54,14 +59,149 @@ test("a timeout kill is logged and reported as a timeout, never as exited 1", as
   const r = await exec.runManagedCommand("pkgtool update", { timeout: 1, label: "update command" });
   assert.strictEqual(r.timedOut, true);
   assert.strictEqual(r.failed, true);
-  assert.deepStrictEqual(lines[0], "[update] managed update command started (pid 4242)");
-  assert.ok(lines[1].startsWith("[update] managed update command ended: timed out after 1 ms, ran "), lines[1]);
+  const fallback = process.platform === "win32" ? ["[update] managed command tree kill failed: 1; single kill used"] : [];
+  assert.deepStrictEqual(lines.slice(0, 1 + fallback.length), ["[update] managed update command started (pid 4242)", ...fallback]);
+  const ended = lines[1 + fallback.length];
+  assert.ok(ended.startsWith("[update] managed update command ended: timed out after 1 ms, ran "), ended);
   assert.ok(!lines.join("\n").includes("exit 1"), lines.join("\n"));
 
   const fakeExec = { ...exec, runUpdateCommand: async () => r };
   const applied = await runArmedApply({ exec: fakeExec, version: "9.9.9", log });
   assert.strictEqual(applied.ok, false);
   assert.strictEqual(applied.message, "managed update command timed out after 30 minutes");
+});
+
+// On Windows the child is cmd.exe: killing it alone leaves the command it
+// started running and holding the pipes, so the timeout must end the tree.
+function asWindows(t) {
+  const desc = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { ...desc, value: "win32" });
+  t.after(() => Object.defineProperty(process, "platform", desc));
+}
+
+function fakeWindowsChild(pid) {
+  const child = new EventEmitter();
+  child.pid = pid;
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.killed = false;
+  child.kill = () => { child.killed = true; setImmediate(() => child.emit("close", 1, null)); };
+  return child;
+}
+
+test("on Windows a timeout ends the command's whole process tree with taskkill", { timeout: 5_000 }, async (t) => {
+  const origSpawn = cp.spawn;
+  const origExecFile = cp.execFile;
+  t.after(() => { cp.spawn = origSpawn; cp.execFile = origExecFile; });
+  asWindows(t);
+  const child = fakeWindowsChild(4245);
+  cp.spawn = () => child;
+  const calls = [];
+  cp.execFile = (file, args, opts, cb) => {
+    calls.push({ file, args });
+    // taskkill /T ends cmd.exe and the command under it; the pipes then close.
+    setImmediate(() => { child.emit("close", 1, null); cb(null, "", ""); });
+  };
+  const { lines, log } = recordingLog();
+  const exec = execFor("pkgtool update", log);
+  const r = await exec.runManagedCommand("pkgtool update", { timeout: 1, label: "update command" });
+  assert.strictEqual(calls.length, 1);
+  assert.match(calls[0].file, /\\System32\\taskkill\.exe$/i);
+  assert.deepStrictEqual(calls[0].args, ["/T", "/F", "/PID", "4245"]);
+  assert.strictEqual(child.killed, false, "the tree kill replaces the single cmd.exe kill");
+  assert.ok(!lines.some((l) => l.includes("tree kill failed")), lines.join("\n"));
+  assert.deepStrictEqual({ timedOut: r.timedOut, failed: r.failed }, { timedOut: true, failed: true });
+});
+
+// The shell and taskkill sit under the Windows directory the kernel names,
+// never under a SystemRoot the user's own environment points elsewhere.
+test("on Windows the shell and taskkill ignore a planted SystemRoot", { timeout: 5_000 }, async (t) => {
+  const origSpawn = cp.spawn;
+  const origExecFile = cp.execFile;
+  const origRoot = process.env.SYSTEMROOT;
+  t.after(() => {
+    cp.spawn = origSpawn;
+    cp.execFile = origExecFile;
+    if (origRoot === undefined) delete process.env.SYSTEMROOT;
+    else process.env.SYSTEMROOT = origRoot;
+  });
+  asWindows(t);
+  // Spelled as a SYSTEM process carries it: the name's case must not matter.
+  process.env.SYSTEMROOT = "C:\\Planted";
+  const realpath = fs.realpathSync.native;
+  t.mock.method(fs.realpathSync, "native",
+    (p) => (p === "\\\\?\\GLOBALROOT\\SystemRoot" ? "\\\\?\\D:\\Windows" : realpath(p)));
+  const child = fakeWindowsChild(4247);
+  const shells = [];
+  cp.spawn = (command, opts) => { shells.push(opts.shell); return child; };
+  const killers = [];
+  cp.execFile = (file, args, opts, cb) => {
+    const roots = Object.entries(opts.env ?? {}).filter(([k]) => k.toLowerCase() === "systemroot");
+    killers.push({ file, roots });
+    setImmediate(() => { child.emit("close", 1, null); cb(null, "", ""); });
+  };
+  const { log } = recordingLog();
+  await execFor("pkgtool update", log).runManagedCommand("pkgtool update", { timeout: 1 });
+  assert.deepStrictEqual(shells, ["D:\\Windows\\System32\\cmd.exe"]);
+  assert.deepStrictEqual(killers, [
+    { file: "D:\\Windows\\System32\\taskkill.exe", roots: [["SystemRoot", "D:\\Windows"]] },
+  ]);
+});
+
+// Records the lines logged by the time the fallback kill runs.
+function linesAtKill(child, lines) {
+  const seen = { atKill: null };
+  const kill = child.kill;
+  child.kill = () => { seen.atKill = [...lines]; kill(); };
+  return seen;
+}
+
+test("on Windows a taskkill that fails logs its exit code, then kills the child", { timeout: 5_000 }, async (t) => {
+  const origSpawn = cp.spawn;
+  const origExecFile = cp.execFile;
+  t.after(() => { cp.spawn = origSpawn; cp.execFile = origExecFile; });
+  asWindows(t);
+  const child = fakeWindowsChild(4246);
+  cp.spawn = () => child;
+  // execFile's error for a non-zero exit: the message names the path and
+  // carries taskkill's output; only the exit code may reach the log.
+  const failed = Object.assign(
+    new Error("Command failed: C:\\Windows\\System32\\taskkill.exe /T /F /PID 4246\nERROR: The process \"4246\" not found."),
+    { code: 128, signal: null },
+  );
+  cp.execFile = (file, args, opts, cb) => setImmediate(() => cb(failed));
+  const { lines, log } = recordingLog();
+  const seen = linesAtKill(child, lines);
+  const exec = execFor("pkgtool update", log);
+  const r = await exec.runManagedCommand("pkgtool update", { timeout: 1, label: "update command" });
+  assert.strictEqual(child.killed, true);
+  assert.strictEqual(r.timedOut, true);
+  assert.deepStrictEqual(seen.atKill, [
+    "[update] managed update command started (pid 4246)",
+    "[update] managed command tree kill failed: 128; single kill used",
+  ]);
+  assert.strictEqual(lines.filter((l) => l.includes("tree kill failed")).length, 1, lines.join("\n"));
+});
+
+test("on Windows a taskkill that throws on spawn logs the error code, then kills the child", { timeout: 5_000 }, async (t) => {
+  const origSpawn = cp.spawn;
+  const origExecFile = cp.execFile;
+  t.after(() => { cp.spawn = origSpawn; cp.execFile = origExecFile; });
+  asWindows(t);
+  const child = fakeWindowsChild(4247);
+  cp.spawn = () => child;
+  cp.execFile = () => { throw Object.assign(new Error("spawn C:\\Windows\\System32\\taskkill.exe ENOENT"), { code: "ENOENT" }); };
+  const { lines, log } = recordingLog();
+  const seen = linesAtKill(child, lines);
+  const exec = execFor("pkgtool update", log);
+  const r = await exec.runManagedCommand("pkgtool update", { timeout: 1, label: "update command" });
+  assert.strictEqual(child.killed, true);
+  assert.deepStrictEqual({ timedOut: r.timedOut, failed: r.failed }, { timedOut: true, failed: true });
+  assert.deepStrictEqual(seen.atKill, [
+    "[update] managed update command started (pid 4247)",
+    "[update] managed command tree kill failed: ENOENT; single kill used",
+  ]);
+  assert.strictEqual(lines.filter((l) => l.includes("tree kill failed")).length, 1, lines.join("\n"));
 });
 
 test("a command that exits in time is not timed out while a helper still holds its pipes", async (t) => {

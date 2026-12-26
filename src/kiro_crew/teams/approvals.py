@@ -208,9 +208,6 @@ class TeamsApprovalDecider:
             return await asyncio.wait_for(future, timeout=APPROVAL_TIMEOUT_SECS)
         except asyncio.TimeoutError:
             logger.info("Teams: tool approval timed out for %s; denying", key)
-            # Recorded for the driver, which steers the cause into the turn
-            # before it rejects, so the model hears "expired" not "denied".
-            self.last_deny_cause = DENY_CAUSE_APPROVAL_TIMEOUT
             if self.on_expired is not None:
                 try:
                     await self.on_expired(request_id)
@@ -218,6 +215,10 @@ class TeamsApprovalDecider:
                     # The decision is already made; a failed edit must not become
                     # the reason the turn does not continue.
                     logger.debug("Teams: settling an expired prompt failed", exc_info=True)
+            # Recorded for the driver, which steers the cause into the turn before it
+            # rejects, so the model hears "expired" not "denied". Last: another card of
+            # the turn can be answered during the edit, and it reads this field too.
+            self.last_deny_cause = DENY_CAUSE_APPROVAL_TIMEOUT
             return False
         finally:
             self._futures.pop(request_id, None)

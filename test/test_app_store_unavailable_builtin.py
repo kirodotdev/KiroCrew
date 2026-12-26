@@ -18,6 +18,7 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 import kiro_crew.apps.routes as routes_facade
+from kiro_crew.apps import builtins as builtins_pkg
 from kiro_crew.apps import routes_listing
 from kiro_crew.apps.builtin_unavailable import (
     builtin_app_name,
@@ -25,7 +26,6 @@ from kiro_crew.apps.builtin_unavailable import (
     record_unavailable_builtin,
     unavailable_builtins,
 )
-from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.dashboard.routes import system
 
 
@@ -36,7 +36,7 @@ def _app() -> web.Application:
 
 
 def test_boot_records_the_skipped_builtin_and_its_reason(monkeypatch: pytest.MonkeyPatch) -> None:
-    failing = BUILTIN_NAMES[0]
+    failing = "sample_app"  # no shipped app registers routes in the gateway
     real_import = importlib.import_module
 
     def _import(name: str, *args, **kwargs):
@@ -48,6 +48,7 @@ def test_boot_records_the_skipped_builtin_and_its_reason(monkeypatch: pytest.Mon
     system.register(baseline)
     assert unavailable_builtins(baseline) == {}
 
+    monkeypatch.setattr(system, "BUILTIN_NAMES", [failing])
     monkeypatch.setattr(system.importlib, "import_module", _import)
     app = _app()
     system.register(app)
@@ -67,10 +68,16 @@ def test_the_skip_is_keyed_by_the_installed_app_name() -> None:
     assert stamped["unavailable"]["reason"].startswith("PermissionError")
 
 
-@pytest.mark.parametrize("module_name", BUILTIN_NAMES)
-def test_every_shipped_builtin_follows_the_name_rule(module_name: str) -> None:
-    manifest = resources.files(f"kiro_crew.apps.builtins.{module_name}").joinpath("app.json")
-    assert json.loads(manifest.read_text(encoding="utf-8"))["name"] == builtin_app_name(module_name)
+def test_every_shipped_builtin_follows_the_name_rule() -> None:
+    shipped = [
+        package
+        for package in resources.files(builtins_pkg).iterdir()
+        if (package / "app.json").is_file()
+    ]
+    assert shipped, "the walk found no shipped app"
+    for package in shipped:
+        manifest = json.loads((package / "app.json").read_text(encoding="utf-8"))
+        assert manifest["name"] == builtin_app_name(package.name)
 
 
 def test_only_the_skipped_builtin_record_is_stamped() -> None:

@@ -1,11 +1,15 @@
-/** Executes the popped-out widget tab's link bridge (`popoutLinkBridgeScript`)
- * against a stand-in for that tab's window and navigator over a real document,
+/** Executes the popped-out widget tab's link bridge (`lib/popoutLinkBridge.js`,
+ * configured by `appendPopoutLinkBridge`) against a stand-in for that tab's
+ * window and navigator over a real document,
  * and pins the same rules the in-dashboard bridge keeps: only its own frame, only
  * a web URL, only right after a click with the frame focused, once per click,
  * and the "Open <host>" button when the click cannot be tied to the frame.
  */
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { popoutLinkBridgeScript } from '../lib/widgetSrcdoc'
+import { ACTIVATION_LIFESPAN_MS, appendPopoutLinkBridge } from '../lib/widgetSrcdoc'
+import BRIDGE from '../lib/popoutLinkBridge.js?raw'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 const OPEN = 'kirocrew-dashboard:open'
 const LINK = 'https://code.example.test/reviews/CR-1'
@@ -13,7 +17,7 @@ const DASHBOARD = 'https://crew.example.test'
 
 type Listener = (e: { source?: unknown; data?: unknown; target?: unknown }) => void
 
-function setup({ active = true, base = '' } = {}) {
+function setup({ active = true, base = '', activationMs }: { active?: boolean; base?: string; activationMs?: string | null } = {}) {
   const frame = document.createElement('iframe')
   frame.tabIndex = 0
   frame.setAttribute('data-popout-test', '')
@@ -28,7 +32,17 @@ function setup({ active = true, base = '' } = {}) {
   }
   const state = { active }
   const nav = { userActivation: { get isActive() { return state.active } } }
-  new Function('window', 'document', 'navigator', popoutLinkBridgeScript('Open %HOST%', DASHBOARD, base))(win, document, nav)
+  // The tab's <script> element as appendPopoutLinkBridge writes it, built in a
+  // detached document (so nothing loads its src) and copied, src aside, into this one.
+  const written = bridgeElement('Open %HOST%', base)
+  const config = document.createElement('script')
+  config.type = 'text/plain'
+  config.setAttribute('data-popout-test', '')
+  for (const { name, value } of Array.from(written.attributes)) if (name !== 'src') config.setAttribute(name, value)
+  if (activationMs === null) config.removeAttribute('data-activation-ms')
+  else if (activationMs !== undefined) config.setAttribute('data-activation-ms', activationMs)
+  document.body.appendChild(config)
+  new Function('window', 'document', 'navigator', BRIDGE)(win, document, nav)
   const fire = (type: string, e: Parameters<Listener>[0] = {}) => listeners[type]?.forEach((fn) => fn(e))
   const send = (data: unknown, source: unknown = frameWindow) => fire('message', { source, data })
   /** Focus moving from the tab into the frame: the tab's window blurs. */
@@ -37,6 +51,12 @@ function setup({ active = true, base = '' } = {}) {
   const tabInput = (type = 'pointerdown', target: unknown = document.body) => fire(type, { target })
   const chip = () => document.querySelector<HTMLButtonElement>('[data-frame-link-chip]')
   return { frame, send, enter, tabInput, chip, open, state, listeners }
+}
+
+function bridgeElement(label: string, base = ''): HTMLScriptElement {
+  const doc = document.implementation.createHTMLDocument('')
+  appendPopoutLinkBridge(doc, label, DASHBOARD, base)
+  return doc.body.querySelector('script')!
 }
 
 afterEach(() => {
@@ -136,6 +156,29 @@ describe('popped-out widget link bridge', () => {
     expect(s.chip()).toBeNull()
   })
 
+  // A key in the tab a minute ago is long dead under the configured lifespan, so
+  // the click opens. With the lifespan missing or unreadable the bridge cannot
+  // tell, and shows the button rather than opening.
+  it.each([
+    ['configured', undefined, true],
+    ['missing', null, false],
+    ['unreadable', 'soon', false],
+  ] as const)('after a tab key a minute ago, with the activation lifespan %s (%s), opens directly: %s', (_label, activationMs, opens) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const s = setup({ activationMs })
+    s.tabInput('keydown')
+    vi.advanceTimersByTime(60_000)
+    s.enter()
+    s.send({ type: OPEN, url: LINK })
+    if (opens) {
+      expect(s.open).toHaveBeenCalledWith(LINK, '_blank', 'noopener,noreferrer')
+      expect(s.chip()).toBeNull()
+    } else {
+      expect(s.open).not.toHaveBeenCalled()
+      expect(s.chip()?.title).toBe(LINK)
+    }
+  })
+
   it('keeps the button however long it waits, and takes it away on input elsewhere or Escape', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const s = setup()
@@ -157,9 +200,39 @@ describe('popped-out widget link bridge', () => {
     expect(s.open).not.toHaveBeenCalled()
   })
 
-  it('keeps the label inside its script, whatever it holds', () => {
-    const script = popoutLinkBridgeScript('</script><b>%HOST%')
-    expect(script).not.toContain('</script>')
-    expect(script).toContain('\\u003c/script>')
+  it('loads as a fixed same-origin file, its label and settings on the element', () => {
+    // The tab is a blob: page under the dashboard's script policy: a script with
+    // no inline text needs no inline-script allowance there.
+    const label = '</script><b>%HOST%'
+    const doc = document.implementation.createHTMLDocument('')
+    appendPopoutLinkBridge(doc, label, DASHBOARD, '/proxy/crew')
+    const reparsed = new DOMParser().parseFromString(doc.documentElement.outerHTML, 'text/html')
+    const scripts = Array.from(reparsed.querySelectorAll('script'))
+    expect(scripts).toHaveLength(1)
+    const [script] = scripts
+    expect(script.textContent).toBe('')
+    expect(new URL(script.getAttribute('src')!).origin).toBe(window.location.origin)
+    expect(script.getAttribute('src')).toMatch(/popoutLinkBridge/)
+    expect(script.getAttribute('data-label')).toBe(label)
+    expect(script.getAttribute('data-origin')).toBe(DASHBOARD)
+    expect(script.getAttribute('data-base')).toBe('/proxy/crew')
+    expect(script.getAttribute('data-activation-ms')).toBe(String(ACTIVATION_LIFESPAN_MS))
+    // The file itself is fixed text: nothing of the label reaches it.
+    expect(BRIDGE).not.toContain('%HOST%</')
+    expect(BRIDGE).toContain("querySelector('script[data-popout-link-bridge]')")
+  })
+
+  it('is emitted as a file, never inlined as a data: URL', () => {
+    // The build inlines a small asset as a data: URL unless told not to, and a
+    // policy that admits only 'self' refuses one. A test run never inlines, so
+    // the import itself is what this pins.
+    const source = readFileSync(join(process.cwd(), 'src/lib/widgetSrcdoc.ts'), 'utf8')
+    expect(source).toMatch(/from '\.\/popoutLinkBridge\.js\?url&no-inline'/)
+  })
+
+  it('does nothing when the tab carries no settings element', () => {
+    const win = { addEventListener: vi.fn(), open: vi.fn() }
+    new Function('window', 'document', 'navigator', BRIDGE)(win, document, {})
+    expect(win.addEventListener).not.toHaveBeenCalled()
   })
 })

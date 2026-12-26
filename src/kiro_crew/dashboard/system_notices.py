@@ -11,6 +11,7 @@ the real turn, or vice versa.
 """
 
 import re
+from collections.abc import Iterator, Sequence
 
 from kiro_crew.agent_switch_command import switch_announcement
 from kiro_crew.constants import (
@@ -18,9 +19,21 @@ from kiro_crew.constants import (
     SUBAGENT_COMPLETION_META_KEY,
     SUBAGENT_COMPLETION_PREFIX,
 )
+from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.preview_text import drop_format_chars
 
-SESSION_RELOAD_KIND = "session_reload"
+#: The notice kinds and their test live in :mod:`kiro_crew.system_notice_kinds`,
+#: which the context builder reads without importing the dashboard; this module's
+#: importers keep this path.
+from kiro_crew.system_notice_kinds import (  # noqa: F401 -- the notices' import path
+    MEMORY_CHANGE_KIND,
+    SESSION_RELOAD_KIND,
+    SESSION_SWITCH_KIND,
+    SYSTEM_NOTICE_KINDS,
+    TASKRUNNER_NOTICE_KIND,
+    is_system_notice,
+)
+
 #: The rows a reload appends once the respawn it armed has ended, under the same
 #: ``SESSION_RELOAD_KIND`` as its notice: the agent came back, or it starts with
 #: the next message (eager spawn is off, or the respawn stood down). A respawn
@@ -29,15 +42,6 @@ SESSION_RELOAD_READY_TEXT = "The reloaded agent is ready."
 SESSION_RELOAD_DEFERRED_TEXT = "The reloaded agent starts with the next message."
 #: Bound on the error text the failed-respawn row carries into the chat.
 _SESSION_RELOAD_ERROR_MAX_CHARS = 500
-#: The boundary row a mid-conversation agent, model, reasoning-effort or
-#: workspace switch leaves when it resets the slot's agent session.
-SESSION_SWITCH_KIND = "session_switch"
-#: A Shared Crew notice naming who replaced a preference or lessons
-#: (``shared_crew.memory_changes.NOTICE_KIND``).
-MEMORY_CHANGE_KIND = "memory_change"
-#: A Task Runner notice in the conversation that started the run
-#: (``dashboard.task_run_notices``).
-TASKRUNNER_NOTICE_KIND = "taskrunner_notice"
 
 #: ``meta.kind`` of the notice row an agent harness's advisory is shown as
 #: (``dashboard.harness_notice_rows``): text the harness sends in place of reply
@@ -56,16 +60,6 @@ def is_harness_advisory_row(m: dict) -> bool:
         and meta.get("kind") == HARNESS_ADVISORY_KIND
     )
 
-
-SYSTEM_NOTICE_KINDS: frozenset[str] = frozenset(
-    {
-        "compaction",
-        SESSION_RELOAD_KIND,
-        SESSION_SWITCH_KIND,
-        MEMORY_CHANGE_KIND,
-        TASKRUNNER_NOTICE_KIND,
-    }
-)
 
 #: What a switch notice names, per switch. The agent switch has no entry: it
 #: reuses ``switch_announcement``, the line the ``/agent`` command and the
@@ -120,22 +114,47 @@ def session_reload_failed_notice(error: BaseException) -> str:
     )
 
 
-def is_system_notice(role: object, meta: object) -> bool:
-    """True for an assistant-role system notice row.
+#: ``meta.kind`` of the two system rows a boot leaves in a chat about its Trust or
+#: Reads (``dashboard.chat_trust_restart``): the mode was turned off, or it was
+#: kept. Wire values: the dashboard keys its localized card on the turned-off kind
+#: (``TrustResetNoticeCard.tsx``), and ``RESTART_NOTICE_KINDS`` in
+#: ``website/src/hooks/unreadOnAttention.ts`` is the twin of the set.
+TRUST_RESET_NOTICE_KIND = "trust_reset_notice"
+TRUST_KEPT_NOTICE_KIND = "trust_kept_notice"
+RESTART_NOTICE_KINDS: frozenset[str] = frozenset({TRUST_RESET_NOTICE_KIND, TRUST_KEPT_NOTICE_KIND})
+#: The modes a chat holds (``chat_trust_restart._MODE_LABELS``), as a kept row's
+#: ``approval_mode`` names them.
+_RESTART_NOTICE_MODES: frozenset[str] = frozenset({"trust", "trust_reads"})
 
-    ``meta`` is checked with ``isinstance`` rather than the ``or {}`` idiom:
-    ``append``'s ``meta: dict | None`` is not enforced at runtime, so a truthy
-    non-dict would raise ``AttributeError`` on ``.get``.
+
+def is_restart_notice(role: object, meta: object) -> bool:
+    """True for a system row a boot wrote about the chat's Trust or Reads.
+
+    The row reports what the restart did while nobody wrote in the chat, so the
+    sidebar's activity and unread times skip it (``slot_row_memo.summarize_rows``),
+    as the live badge does (``chatMessageMarksUnread``). ``last_ts`` still counts
+    it: that is the read watermark, and a read must be able to cover the row.
+
+    A kept row an earlier release wrote carries ``approval_mode`` (one of the two
+    modes a chat holds) and no ``kind``; it is the one system row with that field,
+    and it sits in the transcripts of exactly the chats this classification is
+    for, so it counts as one too.
     """
-    return (
-        role == "assistant" and isinstance(meta, dict) and meta.get("kind") in SYSTEM_NOTICE_KINDS
-    )
+    if role != "system" or not isinstance(meta, dict):
+        return False
+    # Saved meta holds whatever JSON a writer put there: a membership test on an
+    # unhashable value would raise instead of answering False.
+    kind = meta.get("kind")
+    if isinstance(kind, str):
+        return kind in RESTART_NOTICE_KINDS
+    mode = meta.get("approval_mode")
+    return kind is None and isinstance(mode, str) and mode in _RESTART_NOTICE_MODES
 
 
 #: The injected workflow-completion envelope (``workflow_inject.py``) is written
 #: under the assistant role, like the system notices above, and is likewise
 #: status rather than speech -- but only when its HEADER parses. The frontend
-#: (``WorkflowCompletionCard.tsx``, ``WF_COMPLETION_RE``) deliberately draws a
+#: (its ``WF_COMPLETION_RE``) deliberately draws a
 #: malformed envelope as visible markdown rather than swallowing it, so a
 #: prefix-only test here would hide from the roster a row the chat shows. Same
 #: header shape as the frontend regex; ``test/fixtures/crewmate_speech_rows.json``
@@ -215,7 +234,7 @@ def is_subagent_completion_row(content: object, meta: object) -> bool:
 SPEECH_ROLES: frozenset[str] = frozenset({"user", "assistant"})
 
 
-def is_speech_row(role: object, content: object, meta: object) -> bool:
+def is_speech_row(role: object, content: object, meta: object, *, variants: object = None) -> bool:
     """True for a row that is speech: a user or assistant row with visible text
     that is neither a system notice, nor a sub-agent completion envelope, nor
     -- under the assistant role only -- a well-formed workflow-completion
@@ -228,6 +247,9 @@ def is_speech_row(role: object, content: object, meta: object) -> bool:
     roster preview reads it so the row beside the chat quotes what the chat
     shows -- a compaction summary or a workflow envelope would otherwise
     overwrite the last thing the member said while the chat hides it.
+
+    *variants* are the row's own: a placeholder an older Regenerate kept with
+    variants stays speech, as the chat draws it.
     """
     if role not in SPEECH_ROLES:
         return False
@@ -235,7 +257,17 @@ def is_speech_row(role: object, content: object, meta: object) -> bool:
         return False
     # The say-nothing reply a quiet patrol ends on is a bare U+200B: format
     # characters only, truthy as a string, invisible on screen. Not speech.
-    if not (isinstance(content, str) and drop_format_chars(content).strip()):
+    # Nor is a reply that is only kiro-cli's [STEERING steer-…] ack: the chat
+    # strips it and draws no Steered chip there.
+    if not isinstance(content, str):
+        return False
+    from kiro_crew.messaging.driver import strip_steering_markers
+
+    visible = strip_steering_markers(content) if role == "assistant" else content
+    if not drop_format_chars(visible).strip():
+        return False
+    # The backend's alternation placeholder, which the chat sends as the say-nothing reply.
+    if is_stored_echo_row({"role": role, "content": content, "meta": meta, "variants": variants}):
         return False
     if is_subagent_completion_row(content, meta):
         return False
@@ -244,3 +276,78 @@ def is_speech_row(role: object, content: object, meta: object) -> bool:
         and content.startswith(WORKFLOW_COMPLETION_PREFIX)
         and WORKFLOW_COMPLETION_HEADER_RE.match(content) is not None
     )
+
+
+#: The roles of the rows a turn writes as it runs; notice and status rows are not
+#: among them.
+TURN_ROW_ROLES = frozenset(
+    {
+        "user",
+        "assistant",
+        "nudge",
+        "subagent",
+        "inject",
+        "tool",
+        "tool_call",
+        "tool_result",
+        "error",
+    }
+)
+
+
+def is_file_changes_row(m: dict) -> bool:
+    """True for the row a turn's file changes ride on when it wrote no reply.
+
+    ``chat_turn/file_changes._attach_file_changes`` writes it: an assistant row with
+    no text whose ``meta.file_changes`` lists the files. It is no reply.
+    """
+    meta = m.get("meta")
+    return (
+        m.get("role") == "assistant"
+        and not m.get("content")
+        and isinstance(meta, dict)
+        and isinstance(meta.get("file_changes"), list)
+    )
+
+
+def is_turn_row(m: dict) -> bool:
+    """True for a row a turn writes as it runs, not a notice or status row."""
+    role = m.get("role")
+    meta = m.get("meta")
+    return role in TURN_ROW_ROLES and not is_system_notice(
+        role, meta if isinstance(meta, dict) else {}
+    )
+
+
+def newest_first_past_file_changes_row(messages: Sequence[dict]) -> Iterator[dict]:
+    """*messages* newest-first, without a file-changes row that follows an error row.
+
+    The row a turn's file changes ride on (:func:`is_file_changes_row`) comes after
+    the turn's error row when the turn ended on one, with only notice or status rows
+    between. A scan for the row a turn ended on reads past it to that error row.
+    After any other turn row (a tool row of an agent-started turn, which writes no
+    opener) it is that later turn's quiet ending and is kept.
+    """
+    held: dict | None = None
+    between: list[dict] = []
+    for m in reversed(messages):
+        if held is None:
+            if is_file_changes_row(m):
+                held = m
+            else:
+                yield m
+            continue
+        if not is_turn_row(m):
+            between.append(m)
+            continue
+        if m.get("role") != "error":
+            yield held
+        yield from between
+        held, between = None, []
+        if is_file_changes_row(m):
+            held = m
+        else:
+            yield m
+    if held is not None:
+        yield held
+    yield from between

@@ -13,8 +13,9 @@
  *   remove button, are hidden until hover. Keyboard focus in the chip now
  *   reveals them too, as the session and embed tab strips do. jsdom does not
  *   compute Tailwind's opacity, so that half pins the class contract on each
- *   site's source. The docked terminal tab is left as it is:
- *   `BottomTerminalPanel.rename.test.tsx` pins its close as hidden on focus.
+ *   site's source. The docked terminal tab differs: focus on its chip leaves
+ *   the close hidden (`BottomTerminalPanel.rename.test.tsx`), and the close
+ *   shows only while it holds keyboard focus itself.
  */
 import React, { useState } from 'react'
 import { readFileSync } from 'node:fs'
@@ -156,7 +157,7 @@ describe('inactive tab chip close buttons are revealed on keyboard focus', () =>
   // decoration, not a control a keyboard user has to reach.
   it.each([
     ['pages/chat/SidePanelTabChip.tsx', 'group-hover:opacity-70', 'group-focus-within:opacity-70'],
-    ['pages/ArtifactDetailPageHeader.tsx', 'group-hover:opacity-100', 'group-focus-within:opacity-100'],
+    ['components/ArtifactTagChips.tsx', 'group-hover:opacity-100', 'group-focus-within:opacity-100'],
   ])('%s', (file, hoverReveal, focusReveal) => {
     const source = readFileSync(join(SRC, file), 'utf8')
     const runs = source.split('\n').filter(line =>
