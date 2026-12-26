@@ -166,7 +166,7 @@ DEFAULT_WATCHDOG_RSS_MAX_MB = 4096
 # writer's own default (``crew_log.writer_limits.auto_lanes``) is held to the same cap.
 MAX_CREW_LOG_WRITER_LANES = 32
 # session.crew_log_carry_prime_max_units: most units one slot fold may span for the one-time
-# prime a carry asks for (``slot_prime.prime_for_carry``). A cron slot measured at 2,624 units
+# prime a carry asks for (``emit_session._prime_lacking_folds``). A cron slot measured at 2,624 units
 # folds in about 9 s, so the default holds one and a half times that; 0 never primes.
 DEFAULT_CREW_LOG_CARRY_PRIME_MAX_UNITS = 4096
 MAX_CREW_LOG_CARRY_PRIME_MAX_UNITS = 65536

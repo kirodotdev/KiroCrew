@@ -1041,7 +1041,8 @@ def test_a_carry_whose_slot_moved_on_before_it_folded_stands_down(monkeypatch):
         assert_drained()
 
     _assert_only_u3_carries_the_slot()
-    assert folded == ["u3"]
+    # u2 folds nothing; u3's first carry reads its states, then again after its budgeted prime.
+    assert set(folded) == {"u3"}, folded
 
 
 @pytest.mark.usefixtures("carrying")
@@ -1722,18 +1723,25 @@ def test_a_record_a_joined_spelling_gains_while_the_carry_folds_is_carried(monke
         session_key=f"dashboard:{CHANNEL_SLOT}",
     )
     assert_drained()
-    read_states = projection.carried_fold_states
     recorded: list[bool] = []
 
-    def _read_then_ua_records(slot: str, newest: str, *args, **kwargs):
-        states = read_states(slot, newest, *args, **kwargs)
-        if not recorded:
-            recorded.append(True)
-            session_ledger.record_update(CHANNEL_KEY, session_id="ua", event="late-alias-event")
-            assert_drained()
-        return states
+    def _read_then_ua_records(read):
+        # The slot's first carry has no carry to continue from, so its states come from the
+        # budgeted prime (``fold_slot_warm``); either read is followed by the late record.
+        def wrapped(*args, **kwargs):
+            states = read(*args, **kwargs)
+            if not recorded:
+                recorded.append(True)
+                session_ledger.record_update(
+                    CHANNEL_KEY, session_id="ua", event="late-alias-event"
+                )
+                assert_drained()
+            return states
 
-    monkeypatch.setattr(projection, "carried_fold_states", _read_then_ua_records)
+        return wrapped
+
+    for name in ("carried_fold_states", "fold_slot_warm"):
+        monkeypatch.setattr(projection, name, _read_then_ua_records(getattr(projection, name)))
     folds[0]()
     assert_drained()
     assert len(folds) == 2, "the carry folds again"

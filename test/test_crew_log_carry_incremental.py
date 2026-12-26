@@ -273,7 +273,7 @@ def test_an_open_unit_no_carry_names_is_never_treated_as_settled(carrying, monke
     )
     assert_drained()
 
-    settled, _kept = emit._settled_units("o3", SLOT, ("o1", "o2"))  # before any carry ran
+    settled, _retry, _cap = emit._settled_units("o3", SLOT, ("o1", "o2"))  # before any carry ran
     assert not settled, "an open unit was treated as settled"
     jobs.pop(0)()
     assert_drained()
@@ -411,11 +411,14 @@ def _group(unit: str, slot: str, states: dict, blank: list, *, named: bool = Tru
         log.append("session/carried", data, src="gateway")
 
 
-def _long_slot(slot: str, count: int, *, named: bool = True, late_goal: bool = False) -> str:
+def _long_slot(
+    slot: str, count: int, *, named: bool = True, late_goal: bool = False, closed: bool = True
+) -> str:
     """*count* units of *slot*, all closed ``superseded`` but the newest, which holds the carry.
 
     Built straight on disk, the way a cron slot keeps them, with one ledger record in the first
-    unit. The newest unit's carry holds every fold's state over all of them.
+    unit. The newest unit's carry holds every fold's state over all of them. With *closed* False
+    no older unit is closed, as on a slot whose carries had not closed them yet.
     """
     previous = ""
     for number in range(1, count + 1):
@@ -438,7 +441,7 @@ def _long_slot(slot: str, count: int, *, named: bool = True, late_goal: bool = F
                 {"slot": slot, "goal": "ship it", "phase": "design", "event": "planned"},
                 src="gateway",
             )
-        if previous:
+        if previous and closed:
             CrewLog.open(lg.KIND_SESSION, previous).append(
                 "session/closed", {"reason": "superseded", "successor": unit}, src="gateway"
             )
@@ -827,13 +830,12 @@ def test_a_turn_the_new_unit_runs_during_the_fold_still_lands_the_carry_streamed
             slot, session_id=f"{slot}-next", goal=f"late {number}", event="planned"
         )
     assert_drained()
-    sizes: list[int] = []
+    calls: list[str] = []
     real_advance = projection.advance
 
     def counting_advance(checkpoint, entries, **kwargs):
-        entries = list(entries)
         if _on_the_carry_path():
-            sizes.append(len(entries))
+            calls.append(checkpoint.name)
         return real_advance(checkpoint, entries, **kwargs)
 
     monkeypatch.setattr(projection, "advance", counting_advance)
@@ -843,7 +845,8 @@ def test_a_turn_the_new_unit_runs_during_the_fold_still_lands_the_carry_streamed
 
     assert not jobs, "the carry was folded again"
     assert _carried_folds(f"{slot}-next")
-    assert sizes and max(sizes) == 1, sizes
+    # Three entries landed: each lagging fold is advanced (and its state copied) once, not per entry.
+    assert calls and len(calls) == len(set(calls)), calls
 
 
 def test_a_carry_that_stands_down_reads_no_close(carrying, monkeypatch):
@@ -891,7 +894,7 @@ def test_candidates_over_the_cap_hold_the_watermark_back(carrying, monkeypatch):
     slot = "chat-over-cap-candidates"
     previous = _long_slot(slot, 5)
     monkeypatch.setattr(emit, "_OPEN_UNITS_MAX", 2)
-    monkeypatch.setattr(emit, "_settled_units", lambda *args: (frozenset(), []))  # all are pending
+    monkeypatch.setattr(emit, "_settled_units", lambda *args: (frozenset(), [], ""))  # all pending
     _open_next(slot, f"{slot}-next", previous)
 
     named = [e for e in _entries_of(f"{slot}-next") if e["type"] == "session/carried"]
@@ -939,7 +942,9 @@ def test_a_carry_rejected_for_size_does_not_prime_again_at_the_next_rollover(car
     assert not _carried_folds(f"{slot}-next")
 
     _open_next(slot, f"{slot}-after", f"{slot}-next")
-    assert primed == ["agentic"], "the oversized slot was primed again"
+    # The ``worker`` fold's short list has no carry in reach after a stood-down carry, so it goes
+    # through the budgeted prime too; the declined fold is not asked again.
+    assert primed.count("agentic") == 1, "the oversized slot was primed again"
 
 
 def _fold_that_leaves_no_state(name, units, *, slot):
@@ -1044,3 +1049,98 @@ def test_a_late_write_for_a_fold_a_carry_named_blank_is_routed_to_that_carry():
     ).encode()
 
     assert late_writes._carry_keys(raw, SLOT) == {"status", "ledger", "goal"}
+
+
+def _count_in(name: str, monkeypatch, frame_name: str) -> list:
+    """Each call of ``store.<name>`` made from inside *frame_name*."""
+    from kiro_crew.crew_log import store
+
+    calls: list = []
+    real = getattr(store, name)
+
+    def counting(*args, **kwargs):
+        frame = sys._getframe(1)
+        while frame is not None:
+            if frame.f_code.co_name == frame_name:
+                calls.append(args[0])
+                break
+            frame = frame.f_back
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, name, counting)
+    return calls
+
+
+def test_a_carry_with_no_watermark_examines_one_batch_and_the_next_carry_the_next(
+    carrying, monkeypatch
+):
+    """Fail-before: with no watermark one carry read the close of, and closed, every older unit."""
+    slot = "chat-no-watermark"
+    previous = _long_slot(slot, 12, closed=False)  # its group names no watermark
+    monkeypatch.setattr(emit, "_EXAMINED_MAX", 4, raising=False)
+    reads = _count_in("_newest_close", monkeypatch, "_settled_units")
+    closes: list[str] = []
+    real_close = emit._close_superseded
+
+    def counting_close(unit_id, *args, **kwargs):
+        closes.append(unit_id)
+        return real_close(unit_id, *args, **kwargs)
+
+    monkeypatch.setattr(emit, "_close_superseded", counting_close)
+    _open_next(slot, f"{slot}-next", previous)
+
+    assert _carried_folds(f"{slot}-next")
+    assert len(reads) <= 5, f"{len(reads)} closes read for one carry"
+    batch = [f"{slot}-s{n}" for n in range(1, 5)]
+    assert sorted(closes) == sorted([*batch, previous]), closes
+    named = [e for e in _entries_of(f"{slot}-next") if e["type"] == "session/carried"]
+    assert named and all(e["data"]["watermark"] == f"{slot}-s4" for e in named)
+
+    closes.clear()
+    _open_next(slot, f"{slot}-after", f"{slot}-next")
+    assert _carried_folds(f"{slot}-after")
+    assert sorted(closes) == sorted([*(f"{slot}-s{n}" for n in range(5, 9)), f"{slot}-next"])
+    assert not _closed_by(f"{slot}-s9", f"{slot}-after"), "a unit past the batch was closed"
+
+
+def test_a_first_rollover_with_the_prime_budget_at_zero_folds_nothing_from_record_one(
+    carrying, monkeypatch
+):
+    """Fail-before: a short list with no previous carry was folded from its first record."""
+    monkeypatch.setattr(emit, "_carry_prime_unit_budget", lambda: 0)
+    _first_unit()
+    _open("u2", "u1")
+
+    assert not _carried_folds("u2"), "the carry folded u1 from its first record"
+    assert not _closed_by("u1", "u2")
+
+
+def test_a_unit_that_cannot_be_read_for_uncarried_entries_is_asked_again(carrying, monkeypatch):
+    """Fail-before: the unit was kept open and left out of ``open_units``, so it stayed open."""
+    from kiro_crew.crew_log import store, store_retention
+
+    slot = "chat-unreadable"
+    previous = _long_slot(slot, 4, closed=False)
+    target = f"{slot}-s2"
+    broken = {"on": True}
+    real = store_retention.first_entry_of_types
+
+    def flaky(directory, types, *args, **kwargs):
+        if (
+            broken["on"]
+            and directory == store.unit_dir_for(lg.KIND_SESSION, target)
+            and types == store.uncarried_entry_types()
+        ):
+            raise OSError("transient")
+        return real(directory, types, *args, **kwargs)
+
+    monkeypatch.setattr(store_retention, "first_entry_of_types", flaky)
+    monkeypatch.setattr(store, "first_entry_of_types", flaky)
+    _open_next(slot, f"{slot}-next", previous)
+    named = [e for e in _entries_of(f"{slot}-next") if e["type"] == "session/carried"]
+    assert named and all(target in e["data"]["open_units"] for e in named)
+    assert not _closed_by(target, f"{slot}-next"), "a unit that could not be read was closed"
+
+    broken["on"] = False
+    _open_next(slot, f"{slot}-after", f"{slot}-next")
+    assert _closed_by(target, f"{slot}-after"), "the next carry did not ask again"

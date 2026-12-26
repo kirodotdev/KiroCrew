@@ -302,7 +302,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _WORKERS_REVISIONS_MAX,
         CARRY_BASE_PROBES,
         CARRY_HEAD_RECORDS,
-        CARRY_SHORT_LIST,
         _carried_at,
         _carried_units,
         _carry_group,

@@ -367,10 +367,6 @@ def carried_fold_states(
 #: How many units before the newest a carry looks through for the previous carry's group. A unit
 #: between that carry and the newest is one whose own carry stood down, so it is a few at most.
 CARRY_BASE_PROBES = 32
-#: A fold whose list is this short and has no previous carry in reach is folded over the list itself:
-#: its cost is the list's, not the slot's history (a slot's first rollover; the ``worker`` fold, which
-#: reads the first unit and the last two).
-CARRY_SHORT_LIST = 4
 #: How many records of a unit's head a carry reads to find a group no close names the seq of (a
 #: carry written before the close recorded it): the carry lands right after the unit opens.
 CARRY_HEAD_RECORDS = 256
@@ -442,7 +438,7 @@ def _continue_from_carry(
 
     The base is the nearest unit before the newest that holds a carry of *slot*, looked for in
     the :data:`CARRY_BASE_PROBES` units before it: the previous newest, unless a carry stood down.
-    A list of at most :data:`CARRY_SHORT_LIST` units with no base is folded from its first unit. Each fold
+    A list with no base, however short, is not folded here: the caller's budgeted prime decides. Each fold
     starts there: a fold the group carries replaces its state, and a fold it names as blank
     starts blank. The base unit is read from its group on, and every unit after it, up
     to the newest, from its first record: the entries no carry has seen.
@@ -451,8 +447,7 @@ def _continue_from_carry(
     group neither carries them nor names them blank (a fold a later build added, or a group
     written before the writer named its blanks: the two look alike, so no state is assumed) or
     carries a state that fails the shape check. The caller primes the lacking ones, and only
-    them. ``None`` when no unit of *listed* holds a carry and the list is long: nothing is
-    continued.
+    them. ``None`` when no unit of *listed* holds a carry in reach: nothing is continued.
     """
     base = None
     for index in range(len(listed) - 2, max(len(listed) - 2 - CARRY_BASE_PROBES, -1), -1):
@@ -461,9 +456,9 @@ def _continue_from_carry(
             base = (index, group)
             break
     if base is None:
-        if len(listed) > CARRY_SHORT_LIST:
-            return None
-        base = (0, (1, {}, set(names), None, None))
+        # However short the list, its units may be long: only the prime, within its budget, reads
+        # from the first record.
+        return None
     index, (first_seq, carries, blank, _open, _mark) = base
     lacking = [
         name for name in names if name not in carries and (blank is None or name not in blank)

@@ -208,7 +208,8 @@ def test_a_unit_that_cannot_be_read_for_it_is_kept_by_the_close_and_the_sweep(he
     _plant_unreadable_record()
 
     assert store.holds_uncarried_entry(_unit_dir())
-    assert emit._uncarried_holders((UNIT,)) == frozenset({UNIT})
+    # Kept, and named as unread so the next carry asks again.
+    assert emit._uncarried_holders((UNIT,)) == (frozenset({UNIT}), (UNIT,))
     assert store.sweep_expired(30) == (0, 0)
     assert CrewLog.exists(lg.KIND_SESSION, UNIT)
 
