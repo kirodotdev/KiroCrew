@@ -1,6 +1,6 @@
 """Which rights a wake-up has that a chat scheduled for itself.
 
-Adapted from the draft #59436 (``wake_me``), whose rule this keeps. When a turn makes a
+When a turn makes a
 row that will wake its chat later (a schedule, a subscription), the gateway signs a grant for
 the row (:func:`sign_grant`): the chat's inbox, the row's name, the values that decide what it
 sends, and one answer: whether that turn itself followed the chat's mode
@@ -29,13 +29,13 @@ logger = logging.getLogger(__name__)
 #: The ``type`` of a wake-up's event. Every ``kiro.*`` type is Kiro Crew's own: its id never
 #: repeats for a new occurrence, so a chat drops a repeat of it by the event id.
 WAKE_TYPE = "kiro.schedule.due"
-MATCH_TYPE = "kiro.event.match"
 OWN_PREFIX = "kiro."
 #: Under labels of their own, so no other signature made with the key reads as one of these.
 _MAC_LABEL = b"kirocrew/schedule-wakes/event/v1"
 _JOB_LABEL = b"kirocrew/schedule-wakes/job/v1"
-#: What of a wake-up's event data is signed.
-_SIGNED = {"text": str, "follows": bool}
+#: What of an event's data is signed. ``own`` says the whole ``text`` is the setter's own,
+#: fixed when the row was made: no server, sender or later step wrote any of it.
+_SIGNED = {"text": str, "follows": bool, "own": bool}
 #: How a schedule's signature is kept in the job's ``header``: ``<version>:<follows>:<mac>``.
 _HEADER_VERSION = "w1"
 
@@ -80,7 +80,7 @@ def sign_grant(inbox: str, subject: str, said: list[Any], *, follows: bool) -> s
 
     *inbox* is the chat it wakes (``Conversation.inbox``), *subject* names the row (a job's
     name, a subscription's id), and *said* is every value of the row that decides what it
-    sends, as plain JSON values, so a row changed on disk no longer reads as signed. *follows*
+    sends, as plain JSON values, so a row changed on disk does not read as signed. *follows*
     is :func:`setter_follows` of the turn that made the row. Without the key the answer is no.
     """
     key = _key(_JOB_LABEL)
@@ -116,18 +116,30 @@ def signed_event(
     *,
     follows: bool,
     kind: str = WAKE_TYPE,
+    own: bool | None = None,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The event for *inbox*, which names one conversation
     (``scheduling.chat_wakes.Conversation``). *kind* is a ``kiro.*`` type; *follows* is
     :func:`grant_follows` of the row that sends it, never more. A pure function of its
-    arguments and the key, so sending it again is the same event. *extra* keys go into its
-    data unsigned (``source``, ``subject``, ``payload``): they give no right. Blocking."""
+    arguments and the key, so sending it again is the same event. *own* says the whole
+    *text* is the setter's own, fixed when the row was made (a schedule's text, a resource
+    wake's URI and instruction); it defaults to yes for a schedule and no for any other type,
+    so text a server wrote never passes as the setter's. *extra* keys go into its data
+    unsigned (``source``, ``subject``, ``payload``): they give no right, and a ``payload`` makes
+    the turn untrusted. Blocking."""
     if not kind.startswith(OWN_PREFIX):
         raise ValueError("only a kiro.* event is signed")
     key = _key(_MAC_LABEL)
     follows = follows is True and key is not None
-    data: dict[str, Any] = {**(extra or {}), "text": text, "follows": follows, "due": float(due)}
+    own = (kind == WAKE_TYPE) if own is None else own is True
+    data: dict[str, Any] = {
+        **(extra or {}),
+        "text": text,
+        "follows": follows,
+        "own": own,
+        "due": float(due),
+    }
     if key is not None:
         data["mac"] = _mac(key, inbox, event_id, kind, due, data)
     return {"id": event_id, "type": kind, "data": data}
@@ -138,6 +150,20 @@ def wake_event(
 ) -> dict[str, Any]:
     """A schedule's event: :func:`signed_event` of type :data:`WAKE_TYPE`."""
     return signed_event(inbox, event_id, due, text, follows=follows)
+
+
+def runs_in_chat_mode(inbox: str, event: dict[str, Any]) -> bool:
+    """Whether *event* starts the chat's own background turn: signed here with a yes, and
+    everything the turn reads from it is the setter's own signed text. Any other event, a
+    signed one whose text a server wrote or that carries a payload included, is untrusted.
+    Blocking."""
+    data = event.get("data")
+    return (
+        event_follows(inbox, event) is True
+        and isinstance(data, dict)
+        and data.get("own") is True
+        and "payload" not in data
+    )
 
 
 def event_follows(inbox: str, event: dict[str, Any]) -> bool | None:

@@ -1142,8 +1142,8 @@ class ChannelServersConfig:
             "Where the wake-ups a chat schedules for itself wait until it takes them: "
             "{path, account} for a local file, or {url, token} for an inbox service. "
             "token is a secret://NAME reference to a Settings -> Secrets entry, never a "
-            "value. Empty (the default) turns the schedule, list, cancel and wake_me "
-            "tools off. Takes effect after a restart.",
+            "value. Empty (the default) turns the schedule, list and cancel tools "
+            "off. Takes effect after a restart.",
             restart=True,
             sensitive=True,
         ),

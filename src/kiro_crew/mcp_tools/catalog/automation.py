@@ -17,8 +17,6 @@ logger = logging.getLogger("kiro_crew.mcp_tools.automation")
 SCHEDULE = "schedule"
 LIST = "list"
 CANCEL = "cancel"
-#: The name of the draft #59436, kept for the same call with a time once.
-WAKE_ME = "wake_me"
 
 _TEXT = {
     "type": "string",
@@ -39,8 +37,8 @@ _IN_SECONDS = {
 
 _SCHEDULE_DESCRIPTION = (
     "Wake this chat later, with everything it knows now: your text comes back here as a new "
-    "turn, once per time. Give one time rule: at or in_seconds for once, every_seconds for a "
-    "repeat (at least 60), or cron (five fields) with timezone for a time of day. A busy chat "
+    "turn, once per time. Give one time rule: at or in_seconds for once, or cron (five "
+    "fields) with timezone for a time of day that repeats. A busy chat "
     "gets it after its turn, and one that is due while Kiro Crew is off comes after the start. "
     "A chat may have 20 schedules. Times are kept to the minute. Use cron_add instead for work "
     "that needs no memory of this chat."
@@ -59,12 +57,6 @@ def schemas() -> list[dict[str, Any]]:
                     "text": _TEXT,
                     "at": _AT,
                     "in_seconds": _IN_SECONDS,
-                    "every_seconds": {
-                        "type": "integer",
-                        "minimum": 60,
-                        "maximum": 31536000,
-                        "description": "Or again and again, this many seconds apart.",
-                    },
                     "cron": {
                         "type": "string",
                         "maxLength": 100,
@@ -96,18 +88,6 @@ def schemas() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {"id": {"type": "string", "maxLength": 64}},
                 "required": ["id"],
-            },
-        },
-        {
-            "name": WAKE_ME,
-            "description": (
-                "Wake this chat once at a later time: the same as schedule with at or "
-                "in_seconds."
-            ),
-            "inputSchema": {
-                "type": "object",
-                "properties": {"text": _TEXT, "at": _AT, "in_seconds": _IN_SECONDS},
-                "required": ["text"],
             },
         },
     ]

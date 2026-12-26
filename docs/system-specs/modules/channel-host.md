@@ -1360,6 +1360,77 @@ opens every minor of its own major, so a later minor may only add tables and nul
 columns, and an older build keeps working on the file after a rollback. Another major,
 or another program's file, is refused untouched.
 
+## Schedules a chat sets for itself (`channel_servers.wakes`)
+
+A chat's agent schedules a wake-up of its own chat: at the time, its text comes back in
+that chat as a background turn, with everything the chat knows. Off by default: with
+`channel_servers.wakes` empty the gateway imports nothing of it and the tools are not
+listed. Else it names one inbox store, `{path, account}` or `{url, token}` as an inbox entry
+does, and takes effect after a restart. Design: issue #59689; this part is #59751. Adapted
+from the draft #59436 (`wake_me`), whose conversation, rights, reader and closed-chat rules
+it keeps; the time lives in cron instead of the inbox store.
+
+- **Tools.** `schedule` (`text`, and one of `at` or `in_seconds` for once, or `cron` with
+  `timezone` for a time of day that repeats; `to` may only be `self`), `list` and `cancel` (by
+  id), on `kirocrew-core` in the `automation` domain (`mcp_tools/automation.py`). The tool sends
+  one copy of its arguments; the route checks the running turn's open call against that copy,
+  all of it and nothing more (the reserved `__` keys aside), and acts on the same one. Each calls `POST /api/automation`
+  (`dashboard/handlers/automation.py`) for the attested calling session, only during a turn
+  of an open chat. The chat is never an argument. A chat has at most 20 schedules of 2,000
+  characters each; a time once is 15 seconds to 365 days ahead. Credentials and links that
+  carry data out are redacted from the text before it is signed and stored.
+- **When.** `scheduling/chat_wakes.py` runs a second cron engine (`CronService`) on a store of
+  its own, `<data home>/channel-host/scheduling-store/`. Today's `<data home>/cron-store/crons.json` and
+  its jobs are not read or written, an older build never opens the new store, and its jobs are
+  not on the Schedules page, in `cron_list` or on a Bot's Usage card. A job keeps its chat's
+  inbox name in `target_session_key` and its signed grant in `header`.
+- **Fire.** At each fire the job sends one event to the chat's inbox and waits, inside the
+  run's own claim and deadline, until the chat took it and the turn it started ended. So the
+  engine keeps its rules: no overlap with the job's previous run, Stop, the time limit, a
+  one-shot parked after its run. A chat that does not take it within the deadline (less 30 s)
+  makes the run `run_skipped`, which keeps the previous outcome; the event stays and still
+  comes, and the next fire of that job waits for it instead of sending a second. Once the chat
+  took it, the next fire sends its own occurrence again. A send the store did not take after
+  two tries is a fire that never started, so a one-shot stays due and is tried again; a
+  reader still looks, as the store may have taken it. A schedule runs on its minute
+  (`strict_schedule`, no jitter), and its inbox is made before it is confirmed, so a full or
+  unreachable store refuses it at once.
+- **Once.** The event id is `sch_<job>_<occurrence>`: the one-shot's time or the cron
+  minute. Its body is a pure function of that occurrence, so a send
+  again after a crash is the same delivery (a `conflict` is logged and taken as stored). The
+  chat's row carries the event id of every signed `kiro.*` event, so a store that hands it over
+  again, also after its own 14-day window, starts no second turn. Other senders keep the
+  delivery id, as above.
+- **Into the chat.** Each conversation (`Conversation`: the tab, its transcript and when that
+  began) has an inbox, read by one task while something in it waits; after a start `backlog`
+  says which. It comes after the running turn, never steered, and only to its conversation.
+  While the tab is closed it waits, with one bell note, and is dropped once another
+  conversation has the transcript's name, or a day after its time when the transcript is gone.
+
+**Rights.** When a turn sets a schedule, the gateway signs a grant for it
+(`wake_rights.sign_grant`): the inbox, the job's name, its text and time rule, and whether
+that turn itself followed the chat's mode (`setter_follows`, and the running turn has the
+call open, `agent_sdk/open_calls.py`, as #59436 does). At each fire `grant_follows` reads it
+back from the job, and the event is signed with no more than that (`signed_event`).
+
+| When the event comes | Its turn |
+|---|---|
+| signed for this conversation, the answer yes, and its whole text the setter's own (`own`, no `payload`): a schedule's text, or a resource wake's URI and instruction fixed at subscribe time | as any other background turn of the chat, by `deny_override.turn_opens_in_chat_mode`, in the mode the chat has then (`runs_in_chat_mode`) |
+| signed, but the answer no, or text a server or sender wrote (`own` not set, or a `payload`) | untrusted |
+| not signed, changed, or from another conversation | untrusted, and only when the policy permits `@crew-inbox` |
+
+**Signed events of other types.** The receiver takes any signed `kiro.*` event the same way
+(its id names its turn, no outside-inbox policy is asked). Only one whose whole signed text is
+the setter's own (`own`, no `payload`) runs in the chat's mode (`wake_rights.runs_in_chat_mode`);
+any other runs untrusted. In this change only schedules send.
+
+Known limits: a fire that waits when the gateway stops is filed `cancelled` by the engine,
+though its event still comes once after the start. Only this computer's cron engine is the
+clock.
+
+Tests: `test/test_schedule_wakes.py`, and on a real gateway with a restart before the time
+`test/e2e/test_schedule_wakes_gateway.py`.
+
 ## Tool approvals
 
 A channel server bot's tool prompts are answered in the dashboard, as any
