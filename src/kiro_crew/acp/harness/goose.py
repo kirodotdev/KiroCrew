@@ -28,6 +28,7 @@ import yaml  # type: ignore[import-untyped]
 
 from kiro_crew import acp_tool_gate
 from kiro_crew.acp import launch as launch_mod
+from kiro_crew.acp.harness import _common
 from kiro_crew.acp.harness._common import MembershipHarness
 from kiro_crew.acp.harness.base import (
     NotificationAliases,
@@ -39,7 +40,7 @@ from kiro_crew.acp.harness.base import (
     TeardownPolicy,
 )
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
-from kiro_crew.acp.types import METHOD_SESSION_CLOSE, METHOD_SESSION_UPDATE, UPDATE_CURRENT_MODE
+from kiro_crew.acp.types import METHOD_SESSION_CLOSE, METHOD_SESSION_UPDATE
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_GOOSE
 from kiro_crew.owner_only_files import mkdirs_owner_only
 
@@ -49,8 +50,6 @@ __all__ = [
     "build_session_goose_root",
     "build_side_goose_root",
     "goose_config_dir",
-    "mode_update_issue",
-    "refuse_routing",
     "session_mode_issue",
     "side_home_supported",
 ]
@@ -353,34 +352,6 @@ def session_mode_issue(resp: object) -> str:
     return acp_tool_gate.seeded_setting_issue(ACP_BACKEND_GOOSE, str(_scrub_observed(observed)))
 
 
-def mode_update_issue(update: object) -> tuple[str, str]:
-    """``(issue, mode)`` for a ``session/update`` that reports a mode move.
-
-    ``("", "")`` for every update that is not a ``current_mode_update``, and for one
-    that names the required mode (goose re-emits the current mode on load). *mode*
-    is the reported id, scrubbed, for the refusal's log line and audit row.
-    """
-    from kiro_crew.acp.client_permissions import _scrub_observed
-
-    if not isinstance(update, dict) or update.get("sessionUpdate") != UPDATE_CURRENT_MODE:
-        return "", ""
-    mode_id = update.get("currentModeId")
-    observed = str(_scrub_observed(mode_id)) if isinstance(mode_id, str) else ""
-    return acp_tool_gate.seeded_setting_issue(ACP_BACKEND_GOOSE, observed), observed
-
-
-def refuse_routing(issue: str) -> None:
-    """Raise the tool gate's refusal for *issue*, as the ACP-layer type."""
-    try:
-        acp_tool_gate.enforce_runtime_routing(
-            ACP_BACKEND_GOOSE,
-            issue,
-            remedy=acp_tool_gate.remediation_for(ACP_BACKEND_GOOSE),
-        )
-    except acp_tool_gate.ToolGateUnroutable as exc:
-        raise AcpToolGateUnroutable(str(exc)) from None
-
-
 class _GooseSession:
     """What the shared runtime keeps per goose session.
 
@@ -613,11 +584,11 @@ class GooseHarness(MembershipHarness):
             session_id,
         )
         await close_session()
-        refuse_routing(issue)
+        _common.refuse_routing(issue, ACP_BACKEND_GOOSE)
 
     def session_update_issue(self, state: Any, update: dict[str, Any]) -> str:
         """The refusal a ``current_mode_update`` off the required mode earns."""
-        issue, _mode = mode_update_issue(update)
+        issue, _mode = _common.mode_update_issue(update, ACP_BACKEND_GOOSE)
         return issue
 
     # ── Seam 4: inbound requests the host answers ──

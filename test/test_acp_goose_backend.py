@@ -1152,7 +1152,9 @@ def test_the_mode_tripwire_is_gated_on_the_read_back_predicate() -> None:
     )
     from unittest.mock import AsyncMock
 
-    for backend in sorted(acp_backends.ACP_BACKENDS_KNOWN - {GOOSE}):
+    from kiro_crew.acp.client_class import _SESSION_MODE_READ_BACK_BACKENDS
+
+    for backend in sorted(acp_backends.ACP_BACKENDS_KNOWN - set(_SESSION_MODE_READ_BACK_BACKENDS)):
         client = _stub(backend)
         client._kill_process = AsyncMock()  # type: ignore[method-assign]
         assert client._reads_back_session_mode is False, backend

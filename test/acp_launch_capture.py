@@ -42,6 +42,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_MIMOCODE,
+    ACP_BACKEND_MISTRAL_VIBE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_ACP_RUNTIME,
@@ -81,6 +82,7 @@ _STRANDS_PROJECT = "/opt/run/strands"
 _STRANDS_GATE = "/opt/run/strands/agent.py"
 _ANTIGRAVITY_SERVER = "/opt/bin/agy_acp_server.par"
 _ANTIGRAVITY_HELPER = "/opt/bin/localharness_external"
+_VIBE_BIN = "/opt/bin/vibe-acp"
 _SEARCH_PATH = "/opt/bin"
 _OPENCODE_CONFIG = '{"permission":"ask"}'
 #: The stubbed return of ``_mimocode_routing_config``. The golden pins this literal, not
@@ -323,6 +325,14 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
                 "build_session_goose_root",
                 side_effect=lambda env, parent: Path(parent) / "goose-session-root",
             ),
+            # Vibe's OIDC handoff reads the operator's REAL keyring through the
+            # session bus and writes the bundle to the real ``~/.vibe`` -- a host
+            # sign-in answer, not a launch answer this golden records. The
+            # handoff runs for real only in its own isolated tests.
+            patch(
+                "kiro_crew.acp.harness._vibe_oidc_handoff.prepare_oidc_file_store",
+                return_value=False,
+            ),
             patch.object(client_mod, "create_subprocess_limited", side_effect=_factory),
             patch.object(client_mod, "finish_suspended_spawn", side_effect=_finish),
             patch.object(AcpClient, "_drain_stderr", side_effect=_drain),
@@ -480,6 +490,7 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
                     ACP_BACKEND_DEEPSEEK: (_DEEPSEEK_BIN, _SEARCH_PATH),
                     ACP_BACKEND_COPILOT: (_COPILOT_BIN, _SEARCH_PATH),
                     ACP_BACKEND_STRANDS: (_STRANDS_BIN, _SEARCH_PATH),
+                    ACP_BACKEND_MISTRAL_VIBE: (_VIBE_BIN, _SEARCH_PATH),
                 }[backend],
             ),
         ]

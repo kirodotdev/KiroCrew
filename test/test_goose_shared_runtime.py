@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from kiro_crew.acp import session_handle_permissions as sh_permissions
+from kiro_crew.acp.harness import _common as harness_common
 from kiro_crew.acp.harness import goose as goose_mod
 from kiro_crew.acp.harness import harness_for
 from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
@@ -204,7 +205,9 @@ def test_the_client_and_the_harness_read_the_mode_alike():
         resp = {"sessionId": "s", "modes": _modes(mode)}
         assert bool(goose_mod.session_mode_issue(resp)) is (mode != "approve")
         update = _mode_update("s", mode).params["update"]
-        assert bool(goose_mod.mode_update_issue(update)[0]) is (mode != "approve")
+        assert bool(harness_common.mode_update_issue(update, ACP_BACKEND_GOOSE)[0]) is (
+            mode != "approve"
+        )
 
 
 def test_a_reported_mode_goes_through_the_shared_refusal_scrub(monkeypatch):
@@ -215,7 +218,9 @@ def test_a_reported_mode_goes_through_the_shared_refusal_scrub(monkeypatch):
     from kiro_crew.acp import client as acp_client
 
     monkeypatch.setattr(acp_client, "_scrub_observed", lambda v: "SCRUBBED")
-    _issue, observed = goose_mod.mode_update_issue(_mode_update("s", "auto").params["update"])
+    _issue, observed = harness_common.mode_update_issue(
+        _mode_update("s", "auto").params["update"], ACP_BACKEND_GOOSE
+    )
     assert observed == "SCRUBBED"
     assert "SCRUBBED" in goose_mod.session_mode_issue({"sessionId": "s", "modes": _modes("auto")})
 

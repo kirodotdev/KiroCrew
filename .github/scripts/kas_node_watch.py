@@ -104,6 +104,15 @@ PINS: tuple[Pin, ...] = (
     ),
     # Its only pin is the tested line, so a release inside that line is not newer.
     Pin("mimocode", "@mimo-ai/cli", _ACP + "harness/mimocode.py", "_MIMOCODE_TESTED_VERSION"),
+    # Left out of AUTO beside mimocode and antigravity: re-taking its live
+    # recordings needs a Mistral sign-in, so a person moves the pin.
+    Pin(
+        "mistral-vibe",
+        "mistral-vibe",
+        _ACP + "harness/mistral_vibe.py",
+        "MISTRAL_VIBE_TESTED_VERSION",
+        url=_PYPI.format("mistral-vibe"),
+    ),
     Pin("antigravity", "antigravity-acp", _AGY, "ANTIGRAVITY_VERIFIED_VERSION", url=_REGISTRY),
     Pin("kiro-cli", "kiro-cli", "packaging/kiro-cli-version", "", url=_KIRO),
 )
