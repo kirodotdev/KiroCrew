@@ -20,6 +20,7 @@ import { VaultUnsavedNotice } from './quickAsk/QuickAskVault'
 import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
 import { isToolCallRow, stripToolCallLead } from '../../lib/toolRowContract'
 import { lazyRetry } from '../../components/lazyRetry'
+import { LiveCardRow, liveCardClass, liveCardTransition } from './liveCardShell'
 
 // The sheet mounts only once a person expands or replays a card where no side
 // panel takes the stage, so its code (the big stage, its timeline and replay)
@@ -116,6 +117,11 @@ export interface BrowserLiveCardProps {
    *  with no takeover, live, replay or expand control. The gateway refuses those
    *  routes on its own; this only stops offering them. */
   policyOff?: boolean
+  /** A read-only transcript (ChatPane `readOnly`): the card shows the picture
+   *  and reads only. No Take over, quick ask, hand-back note, Expand, Replay,
+   *  Open live, Open in, Use Kiro browser, Hand back or Close live (each reaches
+   *  the live browser), and the picture takes no input. */
+  viewOnly?: boolean
 }
 
 type View = 'allow' | 'live' | 'done'
@@ -129,7 +135,7 @@ function viewFor(turn: BrowserLiveTurn): View {
   }
 }
 
-function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, policyOff = false }: BrowserLiveCardProps) {
+function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, policyOff = false, viewOnly = false }: BrowserLiveCardProps) {
   useLanguageGeneration()
   const turn = useBrowserLiveTurn(sessionKey, anchorKey, running, anchorTs)
   const reduce = useReducedMotion()
@@ -173,15 +179,17 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
   // and keep the grown card's header (who is in control, Hand back) visible: the
   // pinned-prompt banner steps aside until the hand-back, and the card scrolls
   // out from under the title row, once now and once the grow has settled.
+  // A view-only card (a read-only transcript) takes no input, so a takeover made
+  // elsewhere moves nothing: no focus, no banner, no scroll.
   useEffect(() => {
-    if (!inControl) return
+    if (!inControl || viewOnly) return
     canvasRef.current?.focus()
     const releaseAside = holdPinnedPromptAside()
     const clear = () => { if (rootRef.current) clearTopOverlay(rootRef.current) }
     const raf = requestAnimationFrame(clear)
     const settle = setTimeout(clear, GROW_SETTLE_MS)
     return () => { cancelAnimationFrame(raf); clearTimeout(settle); releaseAside() }
-  }, [inControl])
+  }, [inControl, viewOnly])
 
   const claim = useCallback(() => { void browserLiveStore.claim(sessionKey) }, [sessionKey])
   const release = useCallback((said?: BrowserHandbackSaid) => { void browserLiveStore.release(sessionKey, said) }, [sessionKey])
@@ -210,7 +218,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
   if (!turn) return null
   if (policyOff) {
     return (
-      <div className="px-4 mx-auto w-full py-1" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+      <LiveCardRow>
         <div
           data-testid="browser-live-policy-off"
           className="flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-2 text-[13px] text-muted"
@@ -218,7 +226,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
           <ShieldOff size={14} className="shrink-0" aria-hidden />
           {i18nT('pages.settings.browserPanel.policy_off')}
         </div>
-      </div>
+      </LiveCardRow>
     )
   }
   const view = viewFor(turn)
@@ -226,10 +234,10 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
   // The card that opened the sheet keeps it, whichever turn the picker shows.
   const hostsSheet = stage?.surface === 'sheet' && (stage.anchor ?? current?.turnId ?? null) === turn.turnId
   const grown = inControl && !staged
-  const transition = reduce ? { duration: 0 } : { type: 'spring' as const, stiffness: 420, damping: 38 }
+  const transition = liveCardTransition(reduce)
 
   return (
-    <div className="px-4 mx-auto w-full py-1" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+    <LiveCardRow>
       <motion.div
         ref={rootRef}
         layout
@@ -238,11 +246,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
         data-testid="browser-live-card"
         data-state={turn.state}
         data-grown={grown ? 'true' : undefined}
-        className={`relative overflow-hidden rounded-xl border bg-card text-text ${
-          inControl
-            ? 'border-accent ring-2 ring-accent/40 shadow-[0_0_28px_var(--accent-glow)]'
-            : 'border-border shadow-sm'
-        }`}
+        className={liveCardClass(inControl)}
         style={grown ? { marginInline: 'calc(-1 * clamp(0px, (100vw - var(--mc-content-width, 900px) - 160px) / 2, 56px))' } : undefined}
       >
         {staged && stage && (
@@ -251,7 +255,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
         {!staged && view === 'allow' && (
           <BrowserLiveAllowView
             turn={turn}
-            onUseKiroBrowser={() => goTo('/settings/browser')}
+            onUseKiroBrowser={viewOnly ? undefined : () => goTo('/settings/browser')}
           />
         )}
         {!staged && view === 'live' && (
@@ -261,9 +265,10 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
             canvasRef={canvasRef}
             onClaim={claim}
             onRelease={release}
-            onOpenInBrowser={openInBrowser}
+            onOpenInBrowser={viewOnly ? undefined : openInBrowser}
             onExpand={expand}
             onCloseLive={closeLive}
+            viewOnly={viewOnly}
           />
         )}
         {!staged && view === 'done' && (
@@ -271,9 +276,9 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
             turn={turn}
             onScreen={onScreen}
             canvasRef={canvasRef}
-            onReplay={replay}
-            onOpenInBrowser={openInBrowser}
-            canOpenLive={turn.state === 'done' && turn.tab === 'open' && isCurrent}
+            onReplay={viewOnly ? undefined : replay}
+            onOpenInBrowser={viewOnly ? undefined : openInBrowser}
+            canOpenLive={!viewOnly && turn.state === 'done' && turn.tab === 'open' && isCurrent}
             onOpenLive={openLive}
           />
         )}
@@ -281,7 +286,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
       </motion.div>
       {/* The sheet surface of the stage, for this card's turn. */}
       {hostsSheet && <BrowserLiveSheet sessionKey={sessionKey} />}
-    </div>
+    </LiveCardRow>
   )
 }
 

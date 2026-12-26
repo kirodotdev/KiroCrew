@@ -262,7 +262,14 @@ describe('ConcurrencyCutChip', () => {
     expect(link.querySelector('svg.lucide-chevron-right')?.getAttribute('class')).toContain('hidden @[28rem]/chathead:inline')
     // The narrow forms are drawn for the eye only; the sentence stays readable.
     expect(short.querySelector('[aria-hidden]')).not.toBeNull()
-    expect(short.querySelector('.sr-only')?.textContent).toBe(plain('exec_reduced_queued', { ...EXEC, running: 3, queued: 5 }))
+    const named = link.querySelector('[data-chip-part="short-label"]')!
+    expect(named.textContent).toBe(plain('exec_reduced_queued', { ...EXEC, running: 3, queued: 5 }))
+    expect(named.className).toContain('sr-only @[48rem]/chathead:hidden')
+    expect(link).toHaveAccessibleName(expect.stringContaining(named.textContent!))
+    // In the gauge-only form the short span leaves the row, so no empty flex
+    // item keeps the chip's gap after the gauge.
+    expect(short.className).toContain('hidden @[28rem]/chathead:inline')
+    expect(short.querySelector('.sr-only')).toBeNull()
   })
 
   it('steps down sooner on a row the channel-link chip also holds', async () => {
@@ -277,6 +284,10 @@ describe('ConcurrencyCutChip', () => {
     expect(link.querySelector('[data-chip-part="short-cap"]')?.className).toContain('hidden @[40rem]/chathead:inline')
     expect(link.querySelector('svg.lucide-chevron-right')?.getAttribute('class')).toContain('hidden @[40rem]/chathead:inline')
     expect(link.className).toContain('shrink-0 @[76rem]/chathead:shrink')
+    const short = link.querySelector('[data-chip-part="short"]')!.className
+    expect(short).toContain('hidden @[40rem]/chathead:inline')
+    expect(short).toContain('@[76rem]/chathead:hidden')
+    expect(link.querySelector('[data-chip-part="short-label"]')?.className).toContain('sr-only @[76rem]/chathead:hidden')
     expect(link).toHaveAccessibleName(expect.stringContaining(plain('exec_reduced_queued', { ...EXEC, running: 3, queued: 5 })))
   })
 

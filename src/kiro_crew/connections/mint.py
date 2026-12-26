@@ -5,7 +5,8 @@ session is created with no prompt and makes no model call: MCP initialization is
 eager, so the server's OAuth challenge is buffered during init and readable as
 soon as the session is ready. While chats run on KAS, a sign-in the KAS engine can
 hold runs on that engine instead (:mod:`kiro_crew.connections.mint_kas`), so its
-tokens land in the grant vault KAS chats read rather than in kiro-cli's cache.
+tokens land in the grant vault KAS chats read rather than in kiro-cli's cache, or,
+with MCP sign-ins not saved, stay in that engine's memory.
 
 The process is HELD once the URL is in hand, not disposed. The PKCE verifier is a
 value in that process's memory and the loopback listener that answers the
@@ -130,6 +131,9 @@ class MintState(TypedDict, total=False):
     # The loopback port a Crew sign-in could not bind; only beside
     # reason == "crew_oauth_callback_port_busy".
     port: int
+    # A ``granted`` row whose sign-in the KAS engine keeps in memory only, set when
+    # it made a consent URL (``mint_kas``): the card says the sign-in was not saved.
+    not_saved: bool
     started: float
     token: str  # row identity; see _new_mint_token
     client: Any
@@ -1087,11 +1091,12 @@ async def start_oauth_mint(
 
     # A chat on KAS reads a remote server's sign-in from Crew's grant vault, never
     # from kiro-cli's cache, so while chats run there the sign-in runs on a KAS
-    # engine instead (see :mod:`kiro_crew.connections.mint_kas`). Function-local:
-    # that module imports this one.
+    # engine instead, saved or kept in its memory as the owner chose (see
+    # :mod:`kiro_crew.connections.mint_kas`). Function-local: that module imports
+    # this one.
     from kiro_crew.connections import mint_kas
 
-    kas_entry = await asyncio.to_thread(mint_kas.kas_sign_in_entry, slug, pinned)
+    kas_entry = await asyncio.to_thread(mint_kas.kas_connect_entry, slug, pinned)
     if kas_entry is not None:
         await mint_kas.mint_on_kas(slug, mcp_url, my_token, kas_entry)
         return
@@ -1359,12 +1364,6 @@ async def start_oauth_mint(
             if getattr(exc, "kiro_cli_missing", False) is True
             else getattr(exc, "mint_reason", None) or "mint_" + type(exc).__name__.lower()[:32]
         )
-        if reason == "mint_kiro_cli_missing":
-            # With no kiro-cli, a Connect that only "Remember MCP sign-ins" keeps off
-            # the KAS engine names that setting, which the owner can turn on.
-            reason = (
-                await asyncio.to_thread(mint_kas.saved_sign_in_off_reason, slug, pinned) or reason
-            )
         if validation_failed and isinstance(
             exc, (_MintServerFailed, _MintProcessGone, TimeoutError)
         ):
@@ -1380,13 +1379,7 @@ async def start_oauth_mint(
         # off for the session, which a signed-out kiro-cli causes too.
         if (
             ready_wait_pending
-            and reason
-            not in (
-                "mint_kiro_cli_missing",
-                "mint_saved_sign_in_off",
-                "mint_saved_sign_in_off_local",
-                "mint_grant_unproven",
-            )
+            and reason not in ("mint_kiro_cli_missing", "mint_grant_unproven")
             and (getattr(exc, "mint_reason", None) is None or isinstance(exc, _MintMcpOff))
         ):
             # Local import: ``kiro_prerequisite`` pulls in the sandbox plane.
@@ -1530,4 +1523,6 @@ def pending_mint_for(slug: str) -> MintState | None:
         view["rejected_endpoint"] = entry["rejected_endpoint"]
     if entry.get("port"):
         view["port"] = entry["port"]
+    if entry.get("not_saved"):
+        view["not_saved"] = True
     return view

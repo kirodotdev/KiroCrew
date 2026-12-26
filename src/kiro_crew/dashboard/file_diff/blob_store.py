@@ -144,7 +144,7 @@ def _side_bytes(text: str) -> bytes:
     """The bytes a captured side stands for: UTF-8, with each ``surrogateescape`` surrogate as its byte.
 
     A text holding a surrogate no byte stands for (outside U+DC80 to U+DCFF) is
-    encoded with replacement, as every side was before.
+    encoded with replacement.
     """
     try:
         return text.encode("utf-8", errors="surrogateescape")

@@ -155,7 +155,11 @@ def test_posix_starts_the_name_as_given(
     monkeypatch.setattr(windows_programs, "shutil", no_lookup)
     monkeypatch.setenv("EDITOR", "code")
 
-    with pytest.raises(FileNotFoundError):
+    # The CreateProcess stand-in cannot find a bare "code", so the edit ends on its
+    # one-line start failure.
+    with pytest.raises(SystemExit) as exc:
         _run_edit()
+
+    assert exc.value.code == 1
 
     assert windows == []

@@ -17,7 +17,10 @@ A stop still registered when the hook did run is called again, so each stop must
 be safe to repeat.
 
 Cleanup hooks whose resources do not outlive the exec (in-memory state, files,
-sockets the exec closes) do not register: the exec already ends them.
+sockets the exec closes) do not register: the exec already ends them. The one
+exception is in-memory state that must reach disk first, such as the skill-usage
+ledger's debounced hits and the app token refusal counts: its owner registers the
+write, and the restart drains the SEL queue after the stops.
 
 Registration and the run happen on the gateway's event loop; nothing here is
 thread-safe, and nothing needs to be.
@@ -140,13 +143,14 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
 
     Neither an exec nor ``os._exit`` runs ``atexit``, where these queues otherwise
     drain: the session's log, whose buffer holds the last thing each session did;
-    queued trace spans; and the member event log, whose tail is the newest
-    transitions. The two log drains run on the teardown pool and every drain has its
+    queued trace spans; the member event log, whose tail is the newest
+    transitions; and the record of the app's own Slack posts. The log drains run
+    on the teardown pool, the Slack post record's on the loop, and every drain has its
     own deadline, so neither a wedged disk nor a saturated default pool can hold the
     exec or exit, and repeating it is a no-op. Called after any pre-exec stops its
     caller runs, since a stop can still write, and before the SEL and ``gateway.log``
-    tails, which a caller ending in ``os._exit`` drains itself, the ``gateway.log`` tail
-    last. *occasion* is as in :func:`run_pre_exec_stops`.
+    tails, which each caller drains itself, the ``gateway.log`` tail last.
+    *occasion* is as in :func:`run_pre_exec_stops`.
     """
     # Imported here, not at module scope: the gateway's boot imports this module,
     # and AUTOSDE's no-new-work-on-gateway-boot-path rule asks for an optional
@@ -169,13 +173,21 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
             logger.warning("the member event log did not fully drain before %s", occasion)
     except Exception:  # noqa: BLE001 - the exec or exit must still run
         logger.debug("the member event log drain failed during shutdown", exc_info=True)
+    try:
+        from kiro_crew.slack import sent_log
+
+        # On the loop, not the teardown pool: a pool its stops filled would queue
+        # this wait behind them, past the post record's own bound.
+        await sent_log.drain_for_shutdown_async()
+    except Exception:  # noqa: BLE001 - the exec or exit must still run
+        logger.debug("the Slack post record drain failed during shutdown", exc_info=True)
 
 
 def drain_queued_writes_blocking() -> None:
     """:func:`drain_queued_writes` for a thread that cannot await; never raises.
 
     The second-signal force exit drains on a thread of its own, where the loop may be
-    stuck: the same three queues in the same order, each bounded inside its own
+    stuck: the same queues in the same order, each bounded inside its own
     module, so a wedged disk delays the exit and never holds it. It reads none of the
     registered stops, so running off the loop is safe.
     """
@@ -199,3 +211,9 @@ def drain_queued_writes_blocking() -> None:
             logger.warning("the member event log did not fully drain before exiting")
     except Exception:  # noqa: BLE001 - the exit must still run
         logger.debug("the member event log drain failed during shutdown", exc_info=True)
+    try:
+        from kiro_crew.slack import sent_log
+
+        sent_log.drain_for_shutdown()
+    except Exception:  # noqa: BLE001 - the exit must still run
+        logger.debug("the Slack post record drain failed during shutdown", exc_info=True)

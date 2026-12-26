@@ -28,6 +28,7 @@ from kiro_crew.cli_config_values import (
     _wide_encoding_reason,
 )
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
+from kiro_crew.config.bot_loss import bot_loss_refusal, holdings
 from kiro_crew.config.loader import (
     ConfigReadError,
     ConfigWriteRefused,
@@ -42,6 +43,7 @@ from kiro_crew.config.resolution import (
     _SECTION_KEYS_EMITTED_ELSEWHERE,
     _deep_merge,
     drop_extra_section_keys,
+    overlay_keys_not_in_effect,
 )
 from kiro_crew.config.sections import _migrate_workspaces, _sanitize_bot_name
 from kiro_crew.config.sections_dashboard import (
@@ -121,6 +123,46 @@ def _names_sealed_config(exc: OSError) -> bool:
     return False
 
 
+#: The Windows errors the publishing rename over a config file raises when another
+#: program holds it open: access denied (5), sharing violation (32), lock violation
+#: (33). An ACL that denies the change raises 5 too, so the message names both. A
+#: failure built from an errno alone carries no ``winerror``.
+_HELD_FILE_WINERRORS = frozenset({5, 32, 33})
+
+
+def _named_config_file(exc: OSError) -> str | None:
+    """The ``config.json`` or ``config.local.json`` path *exc* names, if it names one.
+
+    A failure in the ``config-provenance`` directory or on a temp names neither.
+    """
+    files = {os.path.realpath(p): p for p in (config_path(), config_local_path())}
+    for name in (exc.filename, exc.filename2):
+        if isinstance(name, (str, bytes, os.PathLike)):
+            named = files.get(os.path.realpath(os.fsdecode(name)))
+            if named is not None:
+                return str(named)
+    return None
+
+
+def _config_read_failure(exc: ConfigReadError, corrupt: str) -> str:
+    """What to print for *exc*: *corrupt*, unless the file was only refused to us.
+
+    On Windows a read of a file another program opened without read sharing fails
+    with ``EACCES`` and no ``winerror``, the same as an ACL that denies the read;
+    either way the file is not corrupt.
+    """
+    cause = exc.__cause__
+    if not platform_compat.IS_WINDOWS or not isinstance(cause, PermissionError):
+        return corrupt
+    named = _named_config_file(cause)
+    if named is None:
+        return corrupt
+    return (
+        f"❌ Could not read {named}: another program may have it open, or you may not "
+        f"have permission to read it. {exc}"
+    )
+
+
 def _sandboxed_config_write_hint(exc: OSError) -> str | None:
     """The operator-facing reason a config write failed inside the agent sandbox.
 
@@ -133,8 +175,17 @@ def _sandboxed_config_write_hint(exc: OSError) -> str | None:
     dispatch so an inherited value can never buy a sandbox bypass, which means it is
     never set by the time this runs. ``None`` for any other failure, so the caller's
     own error path still reports a genuinely read-only or full data home, or an editor
-    the sandbox would not exec.
+    the sandbox would not exec. A Windows denial (:data:`_HELD_FILE_WINERRORS`) that
+    names one of the two files is another program's hold or the file's own permissions,
+    and is reported as that.
     """
+    if isinstance(exc, PermissionError) and getattr(exc, "winerror", None) in _HELD_FILE_WINERRORS:
+        named = _named_config_file(exc)
+        if named is not None:
+            return (
+                f"❌ Could not write {named}: another program may have it open, or you may "
+                f"not have permission to change it. {exc}"
+            )
     if exc.errno not in _SEALED_CONFIG_ERRNOS:
         return None
     if not _names_sealed_config(exc):
@@ -424,11 +475,15 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 # "unchanged" against what is in force now: the base with this
                 # overlay over it. An overlay entry with no ``dir`` keeps the base dir.
                 if not use_local:
+                    # Before the choices below are recorded: a refused file makes none.
+                    loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
+                    if refusal := bot_loss_refusal(holdings(cur), data):
+                        raise ConfigWriteRefused(refusal)
                     _refuse_missing_workspace_dirs(data, cur)
                 else:
                     try:
                         base = json.loads(read_endorsed_config_text(config_path()))
-                    except (OSError, ValueError):
+                    except (OSError, ValueError, RecursionError):
                         base = {}
                     if not isinstance(base, dict):
                         base = {}
@@ -550,33 +605,18 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # value outside it is to degrade the setting with a WARNING nobody
             # reads. `stt.provider off` was accepted this way while `off` did not
             # exist, and the loader turned it into the one provider the user was
-            # trying to escape (kirodotdev/KiroCrew#13179). An object is checked
-            # leaf by leaf, so `agent '{"sandbox": "zzz"}'` is refused as
-            # `agent.sandbox zzz` is.
+            # trying to escape (kirodotdev/KiroCrew#13179). A bad `stt.threads` (an
+            # int that accepts `auto` as the spelling of 0) or failover block is
+            # refused here for the same reason. An object is checked leaf by leaf,
+            # each leaf also against its declared type, so `agent '{"sandbox":
+            # "zzz"}'` is refused as `agent.sandbox zzz` is.
             try:
-                parsed = _declared_enum_leaves(key, parsed)
-            except ValueError as enum_error:
-                print(f"❌ {enum_error}", file=sys.stderr)
+                parsed = _checked_leaves(key, parsed)
+            except ValueError as check_error:
+                print(f"❌ {check_error}", file=sys.stderr)
                 sys.exit(1)
-            # `stt.threads` stores an int but accepts `auto` as the spelling of 0.
-            # Refused here rather than written and degraded at load, for the same
-            # reason as the enum check above: the write is the last point where the
-            # mistake is still attributable to the command that made it.
-            if key == "stt.threads":
-                from kiro_crew.stt.limits import MAX_THREADS, parse_threads
-
-                threads = parse_threads(parsed)
-                if threads is None:
-                    print(
-                        f"❌ {key}: {parsed!r} is not 'auto', 0, or a thread count "
-                        f"from 1 to {MAX_THREADS}",
-                        file=sys.stderr,
-                    )
-                    sys.exit(1)
-                parsed = threads
-            # The failover block is refused here rather than logged and read as
-            # off at load, for the same reason. Written whole, so its parts are
-            # always checked together.
+            # The failover block is written whole, so its parts are always checked
+            # together.
             if key.startswith("agent.acp_failover."):
                 print(
                     "❌ agent.acp_failover is set as one object, e.g. "
@@ -584,14 +624,6 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     file=sys.stderr,
                 )
                 sys.exit(1)
-            if key == "agent.acp_failover":
-                from kiro_crew.config.sections_agent_fields import validate_acp_failover
-
-                try:
-                    parsed = validate_acp_failover(parsed)
-                except ValueError as failover_error:
-                    print(f"❌ {key}: {failover_error}", file=sys.stderr)
-                    sys.exit(1)
             # Fourth write path to telemetry.beacon_enabled, after the dashboard
             # PATCH and `telemetry enable`. Gated here too, and BEFORE the
             # local/base split so it covers both: `--local` writes the overlay,
@@ -599,8 +631,11 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # would make the generic setter the one way to store `true` on a
             # pinned host — the same false-promise-on-a-privacy-control failure
             # the 403 exists to prevent. Only the enable direction is refused
-            # (tightest-wins), matching the other two chokepoints.
-            if key == "telemetry.beacon_enabled" and parsed is True:
+            # (tightest-wins), matching the other two chokepoints. A `true` inside
+            # an object written at a key above it is the same write, and is refused
+            # the same way.
+            turned_on = _paths_set_true(key, parsed)
+            if "telemetry.beacon_enabled" in turned_on:
                 # Audited for the same reason as the other enforcement calls, with
                 # its own tool name so the trail says which control refused.
                 if beacon.is_governance_pinned_off(audit_tool="config_set_cli"):
@@ -619,7 +654,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # takes precedence over the base file) cannot become the one way to
             # store `true` on a pinned host. Only the enable direction is refused
             # (tightest-wins), matching the PATCH 403 and the startup gate.
-            if key in TAILNET_OPENING_PATHS and parsed is True:
+            if turned_on.intersection(TAILNET_OPENING_PATHS):
                 from kiro_crew.dashboard import tailnet
 
                 if tailnet.is_governance_pinned_off(audit_tool="config_set_cli_tailnet"):
@@ -718,7 +753,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     update_config_locked(config_path(), mutate=_mutate_base)
                 except ConfigReadError as e:
                     print(
-                        f"❌ Cannot set key in a corrupt config.json: {e}",
+                        _config_read_failure(e, f"❌ Cannot set key in a corrupt config.json: {e}"),
                         file=sys.stderr,
                     )
                     sys.exit(1)
@@ -752,9 +787,11 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         p = config_path()
         # A dangling link is a config.json that cannot be read, not a fresh install.
         if not p.exists() and not p.is_symlink():
-            cfg = KiroCrewConfig()
-            cfg.save()
-            print(f"👻 Created default config: {p}")
+            try:
+                KiroCrewConfig().save()
+                print(f"👻 Created default config: {p}")
+            except ConfigWriteRefused:
+                pass  # another process wrote the file first: the editor opens that one
         sel().log_api_access(
             caller="cli",
             operation="config_edit",
@@ -769,8 +806,12 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         from kiro_crew.cli_config_pending import pending_cmd
 
         pending_cmd(args)
+    elif action == "restore":
+        from kiro_crew.cli_config_restore import restore_cmd
+
+        restore_cmd(args)
     else:
-        print("Usage: kirocrew config {get,set,edit,defaults,pending}", file=sys.stderr)
+        print("Usage: kirocrew config {get,set,edit,defaults,pending,restore}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -780,17 +821,16 @@ def _run_editor(editor: str, path: Path) -> int:
     Ctrl-C is the editor's to handle, but the terminal also sends it to this process
     while the editor runs a shell command, so SIGINT is ignored here until it exits.
 
-    On Windows ``windows_programs.editor_launch`` chooses how it starts, and an editor
-    that ``CreateProcess`` cannot start prints one line here and exits 1.
+    ``windows_programs.editor_launch`` chooses how it starts, and an editor that cannot
+    start, on any platform, prints one line here and exits 1.
     """
     try:
         proc = subprocess.Popen(editor_launch(editor, path), env=dict(os.environ))
     except OSError as e:
-        if not platform_compat.IS_WINDOWS:
-            raise
+        example = "notepad" if platform_compat.IS_WINDOWS else "vi"
         print(
-            f"❌ Could not start the editor {editor!r} ({e.strerror or e}); nothing was "
-            "written. Set EDITOR to one program on PATH with no arguments, e.g. notepad",
+            f"❌ Could not start the editor {editor!r} ({e.strerror or e}); no edit was "
+            f"saved. Set EDITOR to one program on PATH with no arguments, e.g. {example}",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -810,7 +850,7 @@ def _read_config_for_edit() -> str:
     window, so the edit's reads do too.
     """
     path = config_path()
-    return retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
+    return retry_read_sharing_window(lambda: read_endorsed_config_text(path, any_depth=True), path)
 
 
 def _edit_config_endorsed(editor: str) -> None:
@@ -840,7 +880,7 @@ def _edit_config_endorsed(editor: str) -> None:
     # A corrupt original (the repair path) counts as empty: every edited value is new.
     try:
         original_raw: object = json.loads(strip_utf8_bom(original_text))
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         original_raw = {}
     original_doc: dict = original_raw if isinstance(original_raw, dict) else {}
     parent = config_dir() / loosening_provenance.RECORD_DIR_LEAF
@@ -873,7 +913,7 @@ def _edit_config_endorsed(editor: str) -> None:
             return
         try:
             data = json.loads(strip_utf8_bom(edited.decode("utf-8")))
-        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        except (ValueError, RecursionError) as e:
             print(f"❌ Invalid JSON: {e}{kept}", file=sys.stderr)
             sys.exit(1)
         if not isinstance(data, dict):
@@ -902,7 +942,9 @@ def _edit_config_endorsed(editor: str) -> None:
             return data
 
         try:
-            update_config_locked(config_path(), mutate=_mutate, on_corrupt="reset")
+            update_config_locked(
+                config_path(), mutate=_mutate, on_corrupt="reset", allow_bot_loss=True
+            )
         except (ConfigReadError, ConfigWriteRefused) as e:
             print(f"❌ {e}{kept}", file=sys.stderr)
             sys.exit(1)
@@ -968,7 +1010,7 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
     except OSError as e:
         print(f"❌ Could not read {path}: {e}", file=sys.stderr)
         sys.exit(1)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         # ValueError covers both shapes of unreadable content without restating
         # them: json.JSONDecodeError and UnicodeDecodeError are both subclasses.
         print(f"❌ Could not read {path}: {e}", file=sys.stderr)
@@ -1086,7 +1128,10 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         try:
             update_config_locked(config_path(), mutate=_mutate)
         except ConfigReadError as e:
-            print(f"❌ Cannot edit a corrupt config.json: {e}", file=sys.stderr)
+            print(
+                _config_read_failure(e, f"❌ Cannot edit a corrupt config.json: {e}"),
+                file=sys.stderr,
+            )
             sys.exit(1)
         except ConfigWriteRefused as e:
             print(f"❌ {e}", file=sys.stderr)
@@ -1146,7 +1191,10 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         try:
             recorded = record_acks(keys)
         except ConfigReadError as e:
-            print(f"❌ Cannot read a corrupt config.json: {e}", file=sys.stderr)
+            print(
+                _config_read_failure(e, f"❌ Cannot read a corrupt config.json: {e}"),
+                file=sys.stderr,
+            )
             sys.exit(1)
         except ConfigWriteRefused as e:
             print(f"❌ {e}", file=sys.stderr)
@@ -1221,14 +1269,25 @@ def _read_overlay() -> dict:
     # endorsed (or a deleted file with an endorsed copy) answers like the load.
     try:
         raw = json.loads(read_endorsed_config_text(config_local_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         # ValueError covers malformed JSON and invalid UTF-8 alike; either way the
         # overlay is treated as carrying nothing.
         return {}
     return raw if isinstance(raw, dict) else {}
 
 
-def _overlay_shadowing_keys(leaf_paths: list[tuple[str, ...]]) -> set[tuple[str, ...]]:
+def _read_base() -> dict:
+    """Return ``config.json`` as a dict, or ``{}`` when absent or unreadable."""
+    try:
+        raw = json.loads(read_endorsed_config_text(config_path()))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _overlay_shadowing_keys(
+    leaf_paths: list[tuple[str, ...]], overlay: dict | None = None
+) -> set[tuple[str, ...]]:
     """Return the overlay key paths that decide any of *leaf_paths* at load.
 
     The loader deep-merges ``config.local.json`` over ``config.json``: objects
@@ -1237,9 +1296,10 @@ def _overlay_shadowing_keys(leaf_paths: list[tuple[str, ...]]) -> set[tuple[str,
     or a non-object value at one of its ancestors (reported as that ancestor).
     Paths are segment tuples, so a mapping key holding a literal dot (a model
     id such as ``custom.v1``) stays one segment. Reads only; an unreadable
-    overlay carries nothing, as in ``_overlay_keys``.
+    overlay carries nothing, as in ``_overlay_keys``. *overlay* is that document
+    when the caller has read it.
     """
-    raw = _read_overlay()
+    raw = _read_overlay() if overlay is None else overlay
     found = set()
     for parts in leaf_paths:
         cur: object = raw
@@ -1261,14 +1321,14 @@ def _written_leaf_paths(key: str, value: object) -> list[tuple[str, ...]]:
     """
     out: list[tuple[str, ...]] = []
 
-    def walk(path: tuple[str, ...], v: object) -> None:
-        if not isinstance(v, dict) or not v:
+    # No recursion: a restore can replace a file nested deeper than Python can recurse.
+    todo: list[tuple[tuple[str, ...], object]] = [(tuple(key.split(".")), value)]
+    while todo:
+        path, v = todo.pop()
+        if isinstance(v, dict) and v:
+            todo.extend((path + (str(child),), held) for child, held in reversed(v.items()))
+        else:
             out.append(path)
-            return
-        for child, child_value in v.items():
-            walk(path + (str(child),), child_value)
-
-    walk(tuple(key.split(".")), value)
     return out
 
 
@@ -1277,14 +1337,20 @@ def _written_leaves_overlay_decides(key: str, value: object) -> set[tuple[str, .
 
     :func:`_overlay_shadowing_keys` over :func:`_written_leaf_paths`, less an empty
     object written where the overlay holds an object: the deep merge keeps the
-    overlay's keys over it, so the write still clears every other key there.
+    overlay's keys over it, so the write still clears every other key there. Less
+    also a path at or under an unmodelled overlay key no reader takes
+    (:func:`kiro_crew.config.resolution.overlay_keys_not_in_effect`); a modelled
+    field of a record the loader builds no record for stays listed. The overlay
+    is read once, so each judgement is of the same document.
     """
     overlay = _read_overlay()
     depth = len(key.split("."))
+    not_in_effect = overlay_keys_not_in_effect(overlay, KiroCrewConfig, _read_base())
     return {
         path
-        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value))
+        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value), overlay)
         if not (_leaf_at(value, path[depth:]) == {} and isinstance(_leaf_at(overlay, path), dict))
+        and not any(path[: len(root)] == root for root in not_in_effect)
     }
 
 
@@ -1371,7 +1437,7 @@ def _loaded_at(key: str, overlay_value: object) -> object:
     """
     try:
         raw = json.loads(read_endorsed_config_text(config_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raw = {}
     base_value = _dict_get(raw, key) if isinstance(raw, dict) else _MISSING
     if overlay_value is _MISSING:
@@ -1439,7 +1505,10 @@ def _refuse_unknown_key(key: str, parsed: object) -> None:
     """
     parts = key.split(".")
     if len(parts) == 2 and parts[1] in _SECTION_KEYS_EMITTED_ELSEWHERE.get(parts[0], frozenset()):
-        _refuse_emitted_elsewhere_value(key, parts[0], parts[1], parsed)
+        elsewhere_error = _emitted_elsewhere_error(key, parts[0], parts[1], parsed)
+        if elsewhere_error:
+            print(f"❌ {key}: {elsewhere_error}", file=sys.stderr)
+            sys.exit(1)
         return
     unread = _section_key_read_for(key)
     if unread is not None:
@@ -1487,8 +1556,8 @@ def _refuse_unknown_key(key: str, parsed: object) -> None:
         sys.exit(1)
 
 
-def _refuse_emitted_elsewhere_value(key: str, section: str, name: str, parsed: object) -> None:
-    """Exit 1 when *parsed* does not fit the field ``to_dict()`` writes *key* from.
+def _emitted_elsewhere_error(key: str, section: str, name: str, parsed: object) -> str | None:
+    """Why *parsed* does not fit the field ``to_dict()`` writes *key* from, or None.
 
     The registry declares these fields by their dataclass spelling
     (``slack_dm_activation``, ``observe_max_messages``) or under the section
@@ -1503,21 +1572,18 @@ def _refuse_emitted_elsewhere_value(key: str, section: str, name: str, parsed: o
         if entry is not None:
             error = _declared_type_error(entry, parsed)
             if error:
-                print(f"❌ {key}: {error}", file=sys.stderr)
-                sys.exit(1)
+                return error
             break
     if key == "slack.dm_activation" and _validate_activation(str(parsed)) != parsed:
         allowed = ", ".join(sorted(_VALID_ACTIVATIONS))
-        print(
-            f"❌ {key}: {parsed!r} is not one of the selectable values: {allowed}", file=sys.stderr
-        )
-        sys.exit(1)
+        return f"{parsed!r} is not one of the selectable values: {allowed}"
+    return None
 
 
 def _section_key_read_for(key: str) -> tuple[str, str] | None:
     """The top-level registry row *key* is or sits under, and the key the loader reads.
 
-    These rows are the dataclass spellings :func:`_refuse_emitted_elsewhere_value`
+    These rows are the dataclass spellings :func:`_emitted_elsewhere_error`
     takes its types from (``slack_dm_activation``, ``slack_channels``,
     ``observe_max_messages``, ``observe_ttl_hours``). The dataclass prefixes some
     of these fields with the section and not others, so both spellings are
@@ -1702,23 +1768,68 @@ def _declared_enum_value(key: str, value: object) -> object:
     raise ValueError(f"{value!r} is not one of the selectable values: {allowed}")
 
 
-def _declared_enum_leaves(key: str, value: object) -> object:
-    """:func:`_declared_enum_value` at *key*, then at every leaf of an object *value*.
+def _checked_leaves(key: str, value: object, leaf: bool = False) -> object:
+    """The write checks of *key*, then of every leaf of an object *value*.
 
-    An object written at a key above a declared enum holds each such leaf to it as
-    the dotted key would, and writes it in the enum's own spelling. A ``null`` leaf
-    is not checked: it is saved as before. The ``ValueError`` names the dotted key
-    it is about.
+    The declared enum, ``stt.threads`` and ``agent.acp_failover`` are checked where
+    they sit, and what comes back is what the dotted key stores: the enum's own
+    spelling, the thread count, the failover block. A leaf below *key* is also held
+    to its declared type, and a slack key ``to_dict()`` writes from outside the
+    section to the field it comes from; *key* itself gets both in the unknown-key
+    refusal. A ``null`` leaf is not checked: it is saved as before. A member whose
+    name holds a dot is one name, not a path (``{"terminal.shell": 7}`` under
+    ``dashboard`` does not set ``dashboard.terminal.shell``), so this walk returns
+    it and what it holds as they are; the checks that run after the walk are not
+    its concern. The ``ValueError`` names the dotted key it is about.
     """
     try:
         value = _declared_enum_value(key, value)
+        if key == "stt.threads":
+            from kiro_crew.stt.limits import MAX_THREADS, parse_threads
+
+            threads = parse_threads(value)
+            if threads is None:
+                raise ValueError(
+                    f"{value!r} is not 'auto', 0, or a thread count from 1 to {MAX_THREADS}"
+                )
+            return threads
+        if key == "agent.acp_failover":
+            from kiro_crew.config.sections_agent_fields import validate_acp_failover
+
+            return validate_acp_failover(value)
+        if leaf:
+            section, _, name = key.partition(".")
+            if name in _SECTION_KEYS_EMITTED_ELSEWHERE.get(section, frozenset()):
+                type_error = _emitted_elsewhere_error(key, section, name, value)
+            else:
+                entry = _declared_entry(key)
+                type_error = _declared_type_error(entry, value) if entry is not None else None
+            if type_error:
+                raise ValueError(type_error)
     except ValueError as error:
         raise ValueError(f"{key}: {error}") from None
     if not isinstance(value, dict):
         return value
     return {
-        name: leaf if leaf is None else _declared_enum_leaves(f"{key}.{name}", leaf)
-        for name, leaf in value.items()
+        name: item if item is None or "." in name else _checked_leaves(f"{key}.{name}", item, True)
+        for name, item in value.items()
+    }
+
+
+def _paths_set_true(key: str, value: object) -> set[str]:
+    """The dotted keys a write of *value* at *key* stores ``true`` at.
+
+    *key* itself, or the leaves of an object *value*: what a refusal of the enable
+    direction (an administrator's pin) asks of a write. A member whose name holds a
+    dot is one name, not a path, so nothing under it counts.
+    """
+    if not isinstance(value, dict):
+        return {key} if value is True else set()
+    return {
+        path
+        for name, item in value.items()
+        if "." not in name
+        for path in _paths_set_true(f"{key}.{name}", item)
     }
 
 
@@ -1785,9 +1896,9 @@ def _model_pin_error(key: str, value: object) -> str | None:
     """Why Settings would refuse this write of a pin in ``_CHECKED_MODEL_PINS``, or None.
 
     The pin is checked whether it is set by its dotted key or inside an object
-    written at a key above it (``knowledge``, ``decisions.nudge_wake``). Inside an
-    object the pin must be a string, as the dotted key's type check already requires;
-    a ``null`` there passes, as it does on a stored leaf.
+    written at a key above it (``knowledge``, ``decisions.nudge_wake``). Its type is
+    checked before this, in both forms (:func:`_checked_leaves` for a leaf); a
+    ``null`` inside an object passes, as it does on a stored leaf.
     """
     for pin, takes in _CHECKED_MODEL_PINS.items():
         if pin != key and not pin.startswith(key + "."):
@@ -1796,8 +1907,6 @@ def _model_pin_error(key: str, value: object) -> str | None:
         if pin != key:
             for name in pin[len(key) + 1 :].split("."):
                 leaf = leaf.get(name) if isinstance(leaf, dict) else None
-            if leaf is not None and not isinstance(leaf, str):
-                return f"expected string at {pin}, got {type(leaf).__name__}"
         if not isinstance(leaf, str):
             continue
         # Deferred: it loads the whole dashboard handlers package, which only these keys pay for.

@@ -19,13 +19,14 @@ import time
 import uuid
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew import name_grant, permission_floor
 from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText, continue_timed_out_calls
 from kiro_crew.approval_mode_policy import session_mode_permitted
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_account_check import session_after_account_check
+from kiro_crew.channel_approval_card import Card, CardAnswer, TurnCards
 from kiro_crew.channel_departed import record_departure, restore_departed
 from kiro_crew.channel_dispatch_verbs import (  # noqa: F401 - re-exported
     CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS,
@@ -33,17 +34,15 @@ from kiro_crew.channel_dispatch_verbs import (  # noqa: F401 - re-exported
 from kiro_crew.channel_shell_base import _match_trusted_channel_command, _offerable_base_binary
 from kiro_crew.channel_spec_hooks import pre_tool_refusal, turn_spec
 from kiro_crew.config import KiroCrewConfig, live
-from kiro_crew.config.fields import _safe_int
-from kiro_crew.config.loader import config_local_path, config_path, read_endorsed_config_text
 from kiro_crew.config.paths import config_dir
-from kiro_crew.config.resolution import _deep_merge
 from kiro_crew.constants import (
     DENY_CAUSE_APPROVAL_OVERSIZE,
     DENY_CAUSE_APPROVAL_TIMEOUT,
     DENY_CAUSE_POLICY,
     DENY_CAUSE_SURFACE_POLICY,
-    TOOL_APPROVAL_TIMEOUT,
 )
+from kiro_crew.deny_notice import DENY_CAUSE_APPROVAL_DEFERRED, host_reject_kwargs
+from kiro_crew.late_approvals import ApprovalDeferred
 from kiro_crew.llm_helpers import (
     CREDENTIAL_RELOAD_RETRY_NOTICE,
     SESSION_NOT_FOUND_GIVE_UP_TEXT,
@@ -74,11 +73,6 @@ _MAX_MESSAGES = 200
 # sees the whole command, and a cut title beside a live Approve button is an
 # approval of a suffix nobody read. The refusal notice is itself bounded.
 _APPROVAL_FIELD_MAX_CHARS = 500
-# The longest a posted approval card waits for a reader before the HOST
-# declines it, and the wait while ``agent.tool_approval_timeout_secs`` is left at
-# its default (see :func:`_channel_approval_window_secs`). The in-band notice
-# quotes the window the wait actually used.
-_APPROVAL_TIMEOUT_SECS = 3600
 # The card title of a grantable shell command is this prefix plus the command;
 # the exact tier sends the title back (minus the prefix) as its consent proof.
 _APPROVAL_SHELL_TITLE_PREFIX = "Running: "
@@ -355,6 +349,10 @@ class ChannelAgent:
     # (``person_ask``): a trust or YOLO sweep of pending approvals leaves it for
     # the person. Set and cleared with ``_approval_future``.
     _pending_approval_person_only: bool = field(default=False, repr=False)
+    # Names the waiting card, so an answer to an earlier one is told from its own.
+    _pending_approval_id: str = field(default="", repr=False)
+    #: The mode whose switch answered the waiting card, ``""`` when a person did.
+    _approval_answered_by: str = field(default="", repr=False)
     # The provider's text when the last lost-session verdict was a credential
     # failure ("" otherwise), so the recovery notices can name the real cause.
     _credential_error: str = field(default="", repr=False)
@@ -1321,56 +1319,48 @@ async def _recover_busy_agent(
     return None
 
 
-def _written_approval_window() -> int:
-    """``agent.tool_approval_timeout_secs`` as ``config.json`` and ``config.local.json`` state it.
+class _Standing(NamedTuple):
+    """What stands between a member's call and an approval nobody has to click."""
 
-    The two documents merge the way the load merges them, the overlay winning key by
-    key. The number is read the way the load reads an integer (a numeric string or an
-    integral float counts, anything else reads as the default) and BEFORE the load's
-    clamps, so a number the loader pulls under the turn ceiling is still the number
-    that was written. The field default when neither document states a usable one.
+    #: The limits of a moved Bot (``mate_held_rules``) and of ``person_ask`` on the call.
+    bot_rules: list[str]
+    phrases: list[str]
+    #: The approval mode that answers the call: ``yolo``, ``trust`` or "".
+    mode: str
+
+    @property
+    def person_only(self) -> bool:
+        from kiro_crew import person_ask
+
+        return bool(person_ask.held_past_trust(self.phrases))
+
+
+async def _standing(agent: ChannelAgent, channel: Channel, event: Any, is_yolo: Any) -> _Standing:
+    """How *event*'s call stands now, under the modes that are on now.
+
+    A moved Bot's limit its worker could not carry exactly (``mate_held_rules``), or a
+    call no rule may approve (``person_ask``): neither channel trust nor a trusted command
+    answers a call it covers; it reaches the card. YOLO answers the limit, and YOLO and
+    channel trust a plan handoff or a first AWS use held for nothing else, as their sweep
+    of the waiting card does (``held_past_trust``).
     """
-    default = int(TOOL_APPROVAL_TIMEOUT)
-    merged: dict = {}
-    for path in (config_path(), config_local_path()):
-        try:
-            document = json.loads(read_endorsed_config_text(path))
-        except (OSError, ValueError):
-            continue
-        if isinstance(document, dict):
-            merged = _deep_merge(merged, document)
-    agent = merged.get("agent")
-    written = agent.get("tool_approval_timeout_secs") if isinstance(agent, dict) else None
-    return _safe_int(written, default)
+    from kiro_crew import mate_held_rules, person_ask
 
-
-def _channel_approval_window_secs() -> int:
-    """How long an unanswered channel approval card waits before it is declined.
-
-    The loaded ``agent.tool_approval_timeout_secs``, capped at
-    :data:`_APPROVAL_TIMEOUT_SECS`, once the operator has written a number other than
-    its default. While the setting is absent or holds the default the card waits the
-    cap, and so it does when config cannot be read.
-
-    Whether a number was chosen is read from the documents
-    (:func:`_written_approval_window`), never from the loaded number or from the
-    key's presence. ``KiroCrewConfig.save`` writes every field, so a config nobody
-    edited carries the default. The loader pulls a window under
-    ``agent.chat_turn_timeout_secs``, which rewrites the number: under a 300 s ceiling
-    a saved 600 and a written 500 both load as 240, and an omitted key loads as 600.
-    Exactly the default cannot be pinned on a channel while any other number can.
-
-    The wait is the loaded number, so it carries the loader's clamps: into 30..7200 s,
-    then under the turn ceiling. A configured zero arrives as 30 s. Reads
-    ``config.json`` and ``config.local.json``: call it off the loop.
-    """
-    try:
-        window = KiroCrewConfig.load().agent.tool_approval_timeout_secs
-        chosen = _written_approval_window() != int(TOOL_APPROVAL_TIMEOUT)
-    except Exception:
-        logger.debug("channel approval window: config unavailable; using the cap", exc_info=True)
-        return _APPROVAL_TIMEOUT_SECS
-    return min(_APPROVAL_TIMEOUT_SECS, window) if chosen else _APPROVAL_TIMEOUT_SECS
+    # A ``gateway --approval yolo`` grant is for dashboard chats only.
+    yolo = bool(is_yolo and is_yolo()) and safety_override().is_cli_launch is not True
+    phrases = await person_ask.held_phrases(event, soft_confirm=not yolo)
+    bot_rules = await asyncio.to_thread(
+        mate_held_rules.held_for, event, session_key=agent.session_key, agent=agent.agent_name
+    )
+    if yolo:
+        bot_rules = mate_held_rules.past_yolo(bot_rules)
+    mode = ""
+    if not (bot_rules or person_ask.held_past_trust(phrases)):
+        if yolo:
+            mode = "yolo"
+        elif channel.trusted and session_mode_permitted("trust"):
+            mode = "trust"
+    return _Standing(bot_rules, phrases, mode)
 
 
 async def _stream_task(
@@ -1402,6 +1392,36 @@ async def _stream_task(
     # that point is not replayed, because the tool may already have run.
     tool_seen = False
 
+    async def _show_reply_so_far() -> None:
+        nonlocal text
+        said, text, refusal.start = text, "", 0
+        await _post_reply(agent, channel, said, thread_id)
+
+    cards = TurnCards(agent, channel, client, thread_id, _show_reply_so_far)
+
+    async def _approve(event: Any, outcome: str, metadata: dict[str, str]) -> None:
+        """Approve *event*'s call, audited as *outcome*."""
+
+        def _audit(result: str) -> None:
+            sel().log_tool_invocation(
+                session_key=agent.session_key,
+                agent=agent.agent_name,
+                source="channel",
+                tool_name=event.text or event.title or "",
+                outcome=result,
+                metadata=metadata or None,
+            )
+
+        # Audit BEFORE the wire call: approve_tool can raise, and a decision that
+        # reached the transport must not vanish from the SEL when it does. The
+        # definitive row follows.
+        _audit(permission_floor.OUTCOME_PENDING_APPROVAL)
+        if await client.approve_tool(event.request_id) is False:
+            _audit(permission_floor.OUTCOME_REJECTED_TRANSPORT_FLOOR)
+            return
+        cards.late.note_approved(event, client)
+        _audit(outcome)
+
     try:
         # Read before anything streams, as a channel bot's turn reads it.
         spec = await turn_spec(client, agent.agent_name)
@@ -1409,7 +1429,7 @@ async def _stream_task(
         # model inside this turn, on the same session (``acp.timed_out_continuation``).
         # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
         async for event in continue_timed_out_calls(
-            lambda prompt: drop_echo(client.stream(prompt)), message
+            lambda prompt: drop_echo(client.stream(prompt)), message, late=cards.late
         ):
             text = refusal.fold(event, text)
             if event.kind == EVENT_TEXT_CHUNK:
@@ -1505,59 +1525,22 @@ async def _stream_task(
                     )
                     await client.reject_tool(event.request_id)
                     continue
-                # YOLO mode (global) or channel trust — auto-approve. A
-                # ``gateway --approval yolo`` grant is for dashboard chats only.
-                _yolo = bool(is_yolo and is_yolo()) and safety_override().is_cli_launch is not True
-                from kiro_crew import mate_held_rules, person_ask
+                # YOLO mode (global) or channel trust — auto-approve.
+                from kiro_crew import person_ask
+                from kiro_crew.tool_permission import asked_for
 
-                # A moved Bot's limit its worker could not carry exactly
-                # (``mate_held_rules``), or a call only a person may approve
-                # (``person_ask``): neither YOLO, channel trust nor a trusted
-                # command answers a call it covers; it reaches the card. A plan
-                # handoff alone is the exception for YOLO and channel trust, and
-                # for their sweep of the waiting card (``held_past_trust``).
-                _person_phrases = await person_ask.held_phrases(event, soft_confirm=not _yolo)
-                _person_held = bool(person_ask.held_past_trust(_person_phrases))
-                _bot_rules = await asyncio.to_thread(
-                    mate_held_rules.held_for,
-                    event,
-                    session_key=agent.session_key,
-                    agent=agent.agent_name,
-                )
-                _held = bool(_bot_rules or _person_phrases)
-                if not (_bot_rules or _person_held) and (
-                    _yolo or (channel.trusted and session_mode_permitted("trust"))
-                ):
-                    approval_outcome = (
-                        "auto_approved_yolo" if _yolo else "auto_approved_channel_trust"
+                standing = await _standing(agent, channel, event, is_yolo)
+                if standing.mode:
+                    person_ask.answered_by_mode(event, standing.mode)
+                    await _approve(
+                        event,
+                        (
+                            "auto_approved_yolo"
+                            if standing.mode == "yolo"
+                            else "auto_approved_channel_trust"
+                        ),
+                        {},
                     )
-                    # Audit BEFORE the wire call: approve_tool can raise, and a
-                    # decision that reached the transport must not vanish from
-                    # the SEL when it does. The definitive row follows below.
-                    sel().log_tool_invocation(
-                        session_key=agent.session_key,
-                        agent=agent.agent_name,
-                        source="channel",
-                        tool_name=event.text or event.title or "",
-                        outcome=permission_floor.OUTCOME_PENDING_APPROVAL,
-                    )
-                    approval_sent = await client.approve_tool(event.request_id)
-                    if approval_sent is False:
-                        sel().log_tool_invocation(
-                            session_key=agent.session_key,
-                            agent=agent.agent_name,
-                            source="channel",
-                            tool_name=event.text or event.title or "",
-                            outcome=permission_floor.OUTCOME_REJECTED_TRANSPORT_FLOOR,
-                        )
-                    else:
-                        sel().log_tool_invocation(
-                            session_key=agent.session_key,
-                            agent=agent.agent_name,
-                            source="channel",
-                            tool_name=event.text or event.title or "",
-                            outcome=approval_outcome,
-                        )
                     continue
                 # Per-command trust grants (trust_command / trust_base) — agent-
                 # scoped patterns granted via the approve endpoint. Security:
@@ -1575,7 +1558,11 @@ async def _stream_task(
                 _no_profile = getattr(event, "shell_loads_no_profile", False) is True
                 # Non-None past this block only for a matched grant that was declined.
                 _ng_refusal: name_grant.Refusal | None = None
-                if (agent._trusted_commands or agent._trusted_bases) and _cmd and not _held:
+                if (
+                    (agent._trusted_commands or agent._trusted_bases)
+                    and _cmd
+                    and not (standing.bot_rules or standing.phrases)
+                ):
                     matched = _match_trusted_channel_command(_cmd, agent)
                     if matched:
                         # The grant names a PROGRAM; the shell resolves that
@@ -1594,34 +1581,9 @@ async def _stream_task(
                             _cmd, shell_loads_no_profile=_no_profile
                         )
                         if _ng_refusal is None:
-                            # Audit BEFORE the wire call (approve_tool can raise);
-                            # the definitive row follows below.
-                            sel().log_tool_invocation(
-                                session_key=agent.session_key,
-                                agent=agent.agent_name,
-                                source="channel",
-                                tool_name=event.text or event.title or "",
-                                outcome=permission_floor.OUTCOME_PENDING_APPROVAL,
-                                metadata={"pattern": matched},
+                            await _approve(
+                                event, "auto_approved_trusted_pattern", {"pattern": matched}
                             )
-                            approval_sent = await client.approve_tool(event.request_id)
-                            if approval_sent is False:
-                                sel().log_tool_invocation(
-                                    session_key=agent.session_key,
-                                    agent=agent.agent_name,
-                                    source="channel",
-                                    tool_name=event.text or event.title or "",
-                                    outcome=permission_floor.OUTCOME_REJECTED_TRANSPORT_FLOOR,
-                                )
-                            else:
-                                sel().log_tool_invocation(
-                                    session_key=agent.session_key,
-                                    agent=agent.agent_name,
-                                    source="channel",
-                                    tool_name=event.text or event.title or "",
-                                    outcome="auto_approved_trusted_pattern",
-                                    metadata={"pattern": matched},
-                                )
                             continue
                         name_grant.log_decline(
                             source="channel",
@@ -1758,21 +1720,9 @@ async def _stream_task(
                 if _ng_refusal is not None:
                     # ``log_text`` is a constant; ``detail`` is built from the unredacted command.
                     _prose += f"\nAsking again even though this is trusted: {_ng_refusal.log_text}."
-                _soft_line = await person_ask.soft_card_line(_person_phrases, event)
+                _soft_line = await person_ask.soft_card_line(standing.phrases, event)
                 if _soft_line:
                     _prose += f"\n{_soft_line}"
-                loop = asyncio.get_running_loop()
-                # Bind-target for a per-command trust decision on THIS
-                # approval: the canonical shell command ("" for non-shell
-                # tools, which the tiers refuse — fail closed). A command the
-                # provider redacted is also refused: two commands differing
-                # only in their credentials redact to the SAME text, so a
-                # grant scoped to the redacted form would silently cover
-                # commands the user never consented to.
-                approval_future = loop.create_future()
-                agent._pending_approval_command = _cmd if _command_grantable else ""
-                agent._approval_future = approval_future
-                agent._pending_approval_person_only = _person_held
                 # The card's structured facts, beside the prose. The
                 # server is the only side that can refuse a per-command tier
                 # (``handlers_channel.approve``), so it states here which
@@ -1795,109 +1745,101 @@ async def _stream_task(
                     "base_command": _base_binary or "",
                     "name_grants_refused": "1" if _grants_refused else "",
                 }
-                _approval_timed_out = False
-                _approval_window = _APPROVAL_TIMEOUT_SECS
-                try:
-                    # Posting and waiting are one ownership scope. If the post
-                    # itself fails, neither the Future nor its command authority
-                    # may leak onto the next approval handled by this agent.
-                    # The window is read here, inside that scope, for the same
-                    # reason: a cancel while it is read still clears the Future.
-                    _approval_window = await asyncio.to_thread(_channel_approval_window_secs)
-                    await channel.post(
-                        agent.id,
-                        _prose,
-                        from_role=agent.role,
-                        msg_type="approval",
-                        thread_id=thread_id,
-                        meta=approval_meta,
-                    )
-                    decision = await asyncio.wait_for(approval_future, timeout=_approval_window)
-                except asyncio.TimeoutError:
-                    # Nobody answered: the HOST declines, not the reader.
-                    # Recorded apart from the decision so the reject below can
-                    # tell the model an expired card from a human's Deny.
-                    decision = "rejected"
-                    _approval_timed_out = True
-                finally:
-                    if agent._approval_future is approval_future:
-                        agent._approval_future = None
-                        agent._pending_approval_command = ""
-                        agent._pending_approval_person_only = False
 
-                if decision not in ("approved", "rejected", "trust"):
-                    decision = "rejected"
-                elif decision == "trust" and not session_mode_permitted("trust"):
-                    decision = "approved"  # a denied ``trust`` press approves this tool only
-
-                if decision in ("approved", "trust") and _is_shell and _cmd:
-                    # A human said yes to this exact command: pin the file behind
-                    # each program name (the chat slot's witness), so a later grant
-                    # holds only while the same file answers. Pin BEFORE releasing
-                    # execution (else a self-replacing script gets its replacement
-                    # pinned); off-loop, as it stats and digests files.
-                    await asyncio.to_thread(
-                        name_grant.pin_human_approval, _cmd, shell_loads_no_profile=_no_profile
-                    )
-                if decision in ("approved", "trust"):
-                    # Audit BEFORE the wire call (approve_tool can raise); the
-                    # definitive row follows below. A rejection is audited once.
-                    sel().log_tool_invocation(
-                        session_key=agent.session_key,
-                        agent=agent.agent_name,
-                        source="channel",
-                        tool_name=event.text or event.title or "",
-                        outcome=permission_floor.OUTCOME_PENDING_APPROVAL,
-                        metadata={"human_decision": decision},
-                    )
-                if decision == "trust":
-                    channel.trusted = True
-                    approval_sent = await client.approve_tool(event.request_id)
-                elif decision == "approved":
-                    approval_sent = await client.approve_tool(event.request_id)
-                else:
-                    # A rejection is audited once, BEFORE the wire call:
-                    # reject_tool can raise when the ACP child is gone, and
-                    # the human's "no" must reach the log either way.
-                    sel().log_tool_invocation(
-                        session_key=agent.session_key,
-                        agent=agent.agent_name,
-                        source="channel",
-                        tool_name=event.text or event.title or "",
-                        outcome=decision,
-                    )
-                    # One reject line, two provenances. A card that expired
-                    # unanswered is a HOST decline and the model is told so
-                    # before the reject; a reader's Deny is a real decision
-                    # kiro-cli's generic result already describes correctly,
-                    # so it gets no notice.
-                    if _approval_timed_out:
-                        await _steer_host_deny(
-                            client,
-                            event,
-                            f"the channel approval card went unanswered for {_approval_window}s",
-                            cause=DENY_CAUSE_APPROVAL_TIMEOUT,
-                            title=event.text or event.title or "",
+                async def _answered_already(
+                    event: Any = event, cmd: str = _cmd, no_profile: bool = _no_profile
+                ) -> CardAnswer | None:
+                    # As the ladder above, for a call whose card waited for another one.
+                    now = await _standing(agent, channel, event, is_yolo)
+                    if now.mode:
+                        return CardAnswer("approved", mode=now.mode)
+                    if (
+                        cmd
+                        and not (now.bot_rules or now.phrases)
+                        and _match_trusted_channel_command(cmd, agent)
+                        and await name_grant.refusal_for_command_off_loop(
+                            cmd, shell_loads_no_profile=no_profile
                         )
-                    await client.reject_tool(event.request_id)
+                        is None
+                    ):
+                        return CardAnswer("approved")
+                    return None
+
+                try:
+                    answer = await cards.ask(
+                        event,
+                        Card(
+                            prose=_prose,
+                            meta=approval_meta,
+                            command=_cmd,
+                            # Bind-target for a per-command trust decision on THIS
+                            # approval: the canonical shell command ("" for non-shell
+                            # tools, which the tiers refuse — fail closed). A command the
+                            # provider redacted is also refused: two commands differing
+                            # only in their credentials redact to the SAME text, so a
+                            # grant scoped to the redacted form would silently cover
+                            # commands the user never consented to.
+                            grantable_command=_cmd if _command_grantable else "",
+                            person_only=standing.person_only,
+                            kind=asked_for(
+                                "card", *sorted([*standing.bot_rules, *standing.phrases])
+                            ),
+                            shell_loads_no_profile=_no_profile,
+                        ),
+                        _answered_already,
+                    )
+                except ApprovalDeferred:
+                    _why = "waiting for approval"
+                    sel().log_tool_invocation(
+                        session_key=agent.session_key,
+                        agent=agent.agent_name,
+                        source="channel",
+                        tool_name=event.text or event.title or "",
+                        outcome="rejected",
+                        metadata={"reason": DENY_CAUSE_APPROVAL_DEFERRED},
+                    )
+                    reject_kwargs = host_reject_kwargs(
+                        event, _why, cause=DENY_CAUSE_APPROVAL_DEFERRED
+                    )
+                    await _steer_host_deny(
+                        client,
+                        event,
+                        _why,
+                        cause=DENY_CAUSE_APPROVAL_DEFERRED,
+                        title=event.text or event.title or "",
+                        reason_sent=bool(reject_kwargs),
+                    )
+                    await client.reject_tool(event.request_id, **reject_kwargs)
                     continue
-                if approval_sent is False:
-                    sel().log_tool_invocation(
-                        session_key=agent.session_key,
-                        agent=agent.agent_name,
-                        source="channel",
-                        tool_name=event.text or event.title or "",
-                        outcome=permission_floor.OUTCOME_REJECTED_TRANSPORT_FLOOR,
-                        metadata={"human_decision": decision},
+                # Turning a mode on answered the card, or a person did.
+                person_ask.answered_by_mode(event, answer.mode)
+                if answer:
+                    await _approve(event, answer.decision, answer.audit_metadata())
+                    continue
+                # A rejection is audited once, BEFORE the wire call:
+                # reject_tool can raise when the ACP child is gone, and
+                # the human's "no" must reach the log either way.
+                sel().log_tool_invocation(
+                    session_key=agent.session_key,
+                    agent=agent.agent_name,
+                    source="channel",
+                    tool_name=event.text or event.title or "",
+                    outcome=answer.decision,
+                )
+                # One reject line, two provenances. A card that expired
+                # unanswered is a HOST decline and the model is told so
+                # before the reject; a reader's Deny is a real decision
+                # kiro-cli's generic result already describes correctly,
+                # so it gets no notice.
+                if answer.expired:
+                    await _steer_host_deny(
+                        client,
+                        event,
+                        f"the channel approval card went unanswered for {answer.window}s",
+                        cause=DENY_CAUSE_APPROVAL_TIMEOUT,
+                        title=event.text or event.title or "",
                     )
-                else:
-                    sel().log_tool_invocation(
-                        session_key=agent.session_key,
-                        agent=agent.agent_name,
-                        source="channel",
-                        tool_name=event.text or event.title or "",
-                        outcome=decision,
-                    )
+                await client.reject_tool(event.request_id)
 
             elif event.kind == EVENT_COMPLETE:
                 # A turn the backend never finished is not the agent's reply:
@@ -1931,14 +1873,24 @@ async def _stream_task(
             thread_id=thread_id,
         )
         return _STREAM_OK
+    finally:
+        cards.close()
 
+    await _post_reply(agent, channel, text, thread_id)
+    return _STREAM_OK
+
+
+async def _post_reply(
+    agent: ChannelAgent, channel: Channel, text: str, thread_id: str | None
+) -> None:
+    """Post what *agent* said in a turn, or in the part of it before a wait for a card."""
     # kiro-cli's [STEERING steer-…] ack and a quoted directive marker line are protocol.
     from kiro_crew.messaging.driver import strip_steering_markers
     from kiro_crew.session_directive import strip_quoted_markers
 
     full_text = strip_quoted_markers(strip_steering_markers(text)).strip()
     if not full_text:
-        return _STREAM_OK
+        return
     # Sanitize LLM output before posting
     from kiro_crew.security import redact
 
@@ -1976,4 +1928,3 @@ async def _stream_task(
                 agent.id,
                 exc_info=True,
             )
-    return _STREAM_OK

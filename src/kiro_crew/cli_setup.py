@@ -29,6 +29,7 @@ from kiro_crew.config.loader import (
     CRED_SLACK_BOT_TOKEN,
     ConfigReadError,
     EnvFileWideEncodingError,
+    _create_workspace_root,
     _default_workspace_base,
     _env_name_key,
     _read_saved_workspace_dir,
@@ -679,7 +680,7 @@ def _setup_workspace_dir() -> None:
         try:
             if not chosen.is_absolute():
                 raise OSError("not an absolute path")
-            chosen.mkdir(parents=True, exist_ok=True)
+            _create_workspace_root(chosen)
             _workspace_dir_file().parent.mkdir(parents=True, exist_ok=True)
             _workspace_dir_file().write_text(str(chosen) + "\n", encoding="utf-8")
             print(f"  ✅ Workspace: {chosen}\n")

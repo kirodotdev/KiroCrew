@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import logging
 import time
@@ -60,6 +61,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
 from kiro_crew.dashboard.slot_queue_repository import EMPTY_QUEUE_SIGNATURE, SlotQueueRepository
 from kiro_crew.dashboard.state_parts.transcript_rows import row_mid
+from kiro_crew.external_message_contract import is_out_of_memory, with_out_of_memory
 from kiro_crew.security.credential_sources import CredentialEvidence
 
 if TYPE_CHECKING:
@@ -368,18 +370,20 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # to the exact future it answered, so a reused id cannot inherit it. Written
     # where the rejection is accepted and taken where the runner reads it.
     self._rejection_reasons = {}
+    # Open cards whose turn went on, by request id, and the answers that came after
+    # it, by the call they are for. In memory only (``dashboard/deferred_approvals``).
+    self._deferred_approvals = {}
+    self._late_answers = {}
     self._trust = False  # auto-approve tools for this slot
     # True when ``_trust`` came from a Crew Mode conductor's approval card
-    # ("Trust this crew member"). That grant covers this slot and the subagents it
-    # spawns; the sessions and forks it creates later are born asking
-    # (``approval_posture.trust_carries``). Any direct trust of this slot clears it.
+    # ("Trust this crew member"). It covers what any Trust does, the sessions this slot
+    # creates included (``approval_posture.trust_carries``); the mark keeps it out of
+    # the modes a restart restores. Any direct trust of this slot clears it.
     self._trust_card_scoped = False
     # True only while ``_trust`` is the one the machine owner set from their own
     # dashboard (mode picker or a card's Trust press). Every other writer of
-    # ``_trust`` (an app, a cron, a teammate, inheritance) leaves it False, and
-    # only it lets Trust stand in for the owner's click on an override card
-    # (``grant_answers.grant_answering``). A restart restore of the owner's own
-    # Trust keeps it (``chat_trust_restart``).
+    # ``_trust`` (an app, a cron, a teammate, inheritance) leaves it False. A restart
+    # restores only the owner's own Trust, and keeps it (``chat_trust_restart``).
     self._trust_owner_set = False
     # The mode is the chat's own pick, not All chats (the chats record keeps an own Normal).
     self._mode_own_pick = False
@@ -410,6 +414,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # only, never persisted and never written to ``denied_commands.json``: it
     # ends with this slot or a gateway restart.
     self._deny_waivers = set()
+    # The kinds of card a person said yes to under Trust, for the rest of the session
+    # (``kiro_crew.dashboard.session_approvals``). In memory only, as those keys are.
+    self._session_approvals = set()
     # Depth of the current unbroken Stop-hook continuation run: 0 on a normal
     # turn, incremented on each consecutive hook-continuation turn, reset by
     # any turn that is not a hook continuation. Surfaced to Stop hooks as
@@ -800,6 +807,10 @@ def flush_deferred_notes(
 def register_approval(
     self: _ChatSlot, request_id: str, future: asyncio.Future[str], permission_row: dict
 ) -> None:
+    from kiro_crew.dashboard import deferred_approvals  # circular: reads through state
+
+    if request_id in self._approval_futures:
+        deferred_approvals.retire(self, request_id)
     self._approval_futures[request_id] = future
     self._approval_instances.pop(request_id, None)
     mid = row_mid(permission_row)
@@ -877,7 +888,7 @@ def mark_permission_resolved(self: _ChatSlot, approval_id: str, decision: str = 
 def enqueue_or_run_prompt(
     self: _ChatSlot,
     prompt: str,
-    run_chat_coro: Callable[[DashboardState, _ChatSlot, str], Coroutine[Any, Any, None]],
+    run_chat_coro: Callable[..., Coroutine[Any, Any, None]],
     state: DashboardState,
     *,
     extra_meta: dict[str, Any] | None = None,
@@ -902,15 +913,19 @@ def enqueue_or_run_prompt(
     ADMISSION for the drain to read later -- ``session_control.send_to_target``
     stamps the sending session there (``send_origin_meta``) so a drop can be
     reported back to it. Ignored on the run arm: a prompt that starts its turn
-    immediately has no queue entry and no later drain to tell anything to. The one
-    exception is the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
-    user row carries it on either arm, so a regenerate or continue of that row stays
-    an untrusted turn. The
+    immediately has no queue entry and no later drain to tell anything to. The three
+    exceptions are the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
+    row carries it on either arm, so a regenerate or continue of that row stays
+    an untrusted turn; the delivery id
+    (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for; and
+    the out-of-memory mark of a *gateway_prompt_kind* prompt, which its row carries on
+    either arm. The
     containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
 
-    *author* is the server-derived author of a relay row. It reaches the queued
-    entry for the drain and the direct user row, so busy state does not change
+    *author* is the server-derived author of a relay row, or who started the turn a
+    late approval is passed on for. It reaches the queued
+    entry for the drain and the direct row, so busy state does not change
     attribution.
 
     *gateway_prompt_kind* (a key of ``GATEWAY_PROMPT_INJECT_KINDS``: a
@@ -918,7 +933,7 @@ def enqueue_or_run_prompt(
     own words: queued under that kind, or appended directly as the ``inject``
     row that kind drains to, so neither arm draws it as the person's bubble.
     The caller hands a *run_chat_coro* that runs it as a synthetic payload
-    with ``_text_injected``; the queued entry carries ``TEXT_INJECTED_META_KEY``.
+    with ``_text_injected`` and takes the row as ``_current_message``; the queued entry carries ``TEXT_INJECTED_META_KEY``.
 
     *at_head* queues the entry at the HEAD instead of the tail, for a held
     peer steer its turn outlived: steers outrank queued messages, as the
@@ -996,22 +1011,36 @@ def enqueue_or_run_prompt(
         # transcript rewrites.
         start_queue_persist(state, self)
         return False
+    # Function-local, as this function's other dashboard imports are.
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+
+    from_card = (extra_meta or {}).get(CARD_ORIGIN_META_KEY) is True
     if gateway_prompt_kind:
-        self.append(
+        # Named to the turn, as the drain names its row: a person's can land below it
+        # before the turn starts.
+        row = self.append(
             "inject",
             prompt,
             "msg msg-inject",
-            meta={"injectKind": GATEWAY_PROMPT_INJECT_KINDS[gateway_prompt_kind]},
+            meta={
+                "injectKind": GATEWAY_PROMPT_INJECT_KINDS[gateway_prompt_kind],
+                **({CARD_ORIGIN_META_KEY: True} if from_card else {}),
+                **({MESSAGE_AUTHOR_META_KEY: dict(author)} if author else {}),
+                **(with_out_of_memory(None) if is_out_of_memory({"meta": extra_meta}) else {}),
+            },
         )
+        run_chat_coro = functools.partial(run_chat_coro, _current_message=row)
     else:
         # The run arm has no queue entry, so the relay facts are applied directly
         # to the user row it appends (``extra_meta`` is queue-only).
         row_meta: dict[str, Any] = {}
         # Function-local, as this function's other dashboard imports are.
-        from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+        from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 
-        if (extra_meta or {}).get(CARD_ORIGIN_META_KEY) is True:
+        if from_card:
             row_meta[CARD_ORIGIN_META_KEY] = True
+        if delivery_id := (extra_meta or {}).get(DELIVERY_ID_META_KEY):
+            row_meta[DELIVERY_ID_META_KEY] = delivery_id
         if relay_meta:
             row_meta["relay"] = dict(relay_meta)
         if author:
@@ -1025,6 +1054,17 @@ def enqueue_or_run_prompt(
     return True
 
 
+def _retry_meta(slot: _ChatSlot, kind: str, meta: dict | None) -> dict | None:
+    """*meta* of an entry about to join the queue: a retry of a turn that may save nothing
+    to memory carries that on (``external_message_contract``), for it is the same turn."""
+    if not slot._turn_out_of_memory:
+        return meta
+    # circular import: the queue kinds' module reads the state facade
+    from kiro_crew.dashboard.chat_utils_injected_rows import is_synthetic_recovery_item
+
+    return with_out_of_memory(meta) if is_synthetic_recovery_item({"kind": kind}) else meta
+
+
 def queue_append(
     self: _ChatSlot,
     content: str,
@@ -1036,6 +1076,7 @@ def queue_append(
     directive_owner_origin: bool = False,
     source_channels: tuple[str, ...] = (),
 ) -> str:
+    meta = _retry_meta(self, kind, meta)
     return self._queue_repository.queue_append(
         self,
         content,
@@ -1066,6 +1107,7 @@ def queue_insert(
     directive_owner_origin: bool = False,
     source_channels: tuple[str, ...] = (),
 ) -> str:
+    meta = _retry_meta(self, kind, meta)
     return self._queue_repository.queue_insert(
         self,
         index,

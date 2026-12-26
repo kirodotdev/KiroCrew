@@ -70,6 +70,12 @@ Add one small test for each new branch. Run only the tests near the change.
 - `description` is what the conductor reads to choose a file.
 - Any other front matter key is ignored and listed as ignored on the chip.
 - A workspace file replaces a global file with the same name.
+- A file over 32 KB is not read, and a `description` is cut to 300
+  characters.
+- Each folder offers at most its first 50 files, in name order. A later
+  workspace file still replaces a listed global file with the same name, so
+  the list shows the workspace file. Other files past the first 50 are left
+  out, and the conductor chooses only from the usable files in the list.
 
 Every usable file in both folders is offered to the conductor at once; there
 is nothing to tick. Each turn, the conductor reads the list of names and

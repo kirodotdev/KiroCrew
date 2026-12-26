@@ -284,6 +284,9 @@ export interface DiscoveredSkill {
   repo_url?: string
   author?: string
   installed: boolean
+  /** Set when the skill is installed only under the key skills.sh gave it before
+   *  each skill had its own: Reinstall writes a new copy beside that folder. */
+  earlier_key?: string
   tags?: string[]
   /** Install/download count from the provider (0 = unknown). */
   installs?: number
@@ -332,6 +335,8 @@ export interface DiscoverInstallResult {
   provider: string
   kind: 'created' | 'updated'
   file_count: number
+  /** The earlier-key folder an overwrite left in place when it created the skill's own folder. */
+  earlier_key?: string
 }
 
 /** A server result from the multi-provider MCP discover endpoint. */
@@ -499,6 +504,9 @@ export interface McpServer {
   /** Crew holds this server's sign-in (`dashboard.feature_previews.crew_oauth` on KAS):
    *  `authGrantPresent` is Crew's, and KAS chats use it through Crew. */
   authCrewHeld?: boolean
+  /** With `authCrewHeld`: Crew's proxy found the provider refusing the grant it
+   *  holds, so the row reads Sign-in required and offers Sign in again. */
+  authGrantRefused?: boolean
   /** The owner added this remote server from the dashboard, at this url, so the
    *  table may offer the in-place sign-in on it. Absent or false for a server
    *  an agent, a session or a hand edit added. */
@@ -572,6 +580,8 @@ export interface McpServer {
    *  mounted into new sessions. Distinct from `enabled`, which is the user's own
    *  choice and is never overwritten by this. */
   probeFailing?: boolean
+  /** The server answered since, e.g. with a sign-in request, which clears no failure. */
+  answeredSinceFailure?: boolean
   /** The error and time of this server's latest failed probe, from the same
    *  record as `probeFailures`; absent once a probe passes. `lastErrorHint` is a
    *  hint key when that error has a known shape (see `mcp_error_hint`). */

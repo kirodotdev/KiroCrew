@@ -86,8 +86,9 @@ def _run_status(job: CronJob, claim: _RunClaim | None, status: str) -> str:
     if claim is not None and claim.reaped:
         return trace_surfaces.STATUS_FAILED
     # A payload that never started, or a skipped run (which keeps the previous
-    # run's last_status), is neither a success nor a failure of the job.
-    if job.run_never_started or job.run_skipped:
+    # run's last_status), is neither a success nor a failure of the job, and nor is
+    # one that waits for the usage limit.
+    if job.run_never_started or job.run_skipped or job.usage_limit_held_run:
         return trace_surfaces.STATUS_SKIPPED
     if job.last_status == "error":
         return trace_surfaces.STATUS_FAILED
@@ -211,6 +212,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     job.name,
                     started_at,
                     run=claim.marker_run,
+                    trigger=trigger,
                     phase=cron_inflight.JITTER_PHASE,
                 )
             )
@@ -245,6 +247,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 job.name,
                 exec_started_at,
                 run=claim.marker_run,
+                trigger=trigger,
             )
         )
         marker_phase = "running"
@@ -340,6 +343,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                         job.name,
                         exec_started_at,
                         run=claim.marker_run,
+                        trigger=trigger,
                         phase=marker_phase,
                         notice=cron_inflight.CutRunNotice(
                             dispatched=claim.outcome_reset,
@@ -407,7 +411,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     idle=terminal.idle_run and status == "success",
                 )
                 if not quiet:
-                    await self._history.append(record)
+                    claim.history_written = await self._history.append(record)
                     if self._push_refresh:
                         self._push_refresh("cron_history")
             except Exception:
@@ -524,6 +528,9 @@ async def _execute_with_timeout(
             job.last_run_ts = seams.time.time()
             job.last_failure_hash = ""
             job.last_failure_at = 0.0
+            # The run ended on its deadline, not on the usage limit it may have met
+            # first: its row is a timeout. The job's hold for the reset stays.
+            job.usage_limit_held_run = False
             # Not counted when the run already recorded its failure (one run, one
             # failure), nor when the payload never started: a loop stall during
             # the fire-time gate would otherwise auto-pause a job that ran nothing.
@@ -646,6 +653,7 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
     job.quiet_run = False
     job.idle_run = False
     job.run_skipped = False
+    job.usage_limit_held_run = False
     # The callback only increments `_transient_attempts`; this method reads,
     # clears and persists it, in a `finally` so a cancelled run cannot leak a
     # half-spent retry budget into the next run.

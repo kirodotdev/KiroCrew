@@ -1,8 +1,8 @@
 """Registration seams a core feature asks and an app fills, so core never imports an app.
 
 Some core features need something only an app ships. The paid-service consent cards
-and the composer's project pill resolve an AWS profile through the aws-control app's
-account policy. A stop of a legacy autonudge loop asks whether
+and the composer's project pill resolve an AWS profile through the account policy an
+app provides. A stop of a legacy autonudge loop asks whether
 an app reads the stopped row back. The chat create paths accept the slot mode an app's
 throwaway worker slots are born with. Core names each such need as a SEAM here and asks
 for its provider when it runs. The app registers the provider, and core never imports
@@ -70,15 +70,16 @@ from typing import Callable, Protocol, cast
 logger = logging.getLogger(__name__)
 
 #: The crew container runtime the remote-crew image is built from. No core caller asks
-#: it: the runtime ships with core (:mod:`kiro_crew.crew_image`). The name stays so a
-#: provider module that still registers it is not refused.
+#: it: the runtime ships with core (:mod:`kiro_crew.crew_image`). The name stays for a
+#: host whose adopted app tree still registers it: releases 0.1.2 to 0.1.7 of the AWS
+#: Control app do.
 SEAM_CREW_RUNTIME = "crew_runtime"
 #: Which AWS profile an account-level paid service runs under, and what kind of
 #: sign-in a profile uses. Provider: :class:`AwsAccountPolicy`.
 SEAM_AWS_ACCOUNT_POLICY = "aws_account_policy"
 #: A private directory for a file the AWS CLI must read by name. No core caller asks it:
-#: core cuts its own (:mod:`kiro_crew.deploy.transfer_staging`). The name stays so a
-#: provider module that still registers it is not refused.
+#: core cuts its own (:mod:`kiro_crew.deploy.transfer_staging`). The name stays for the
+#: same releases as :data:`SEAM_CREW_RUNTIME`.
 SEAM_TRANSFER_STAGING = "transfer_staging"
 
 #: Whether a stopped legacy autonudge loop is kept as a tombstone row instead of being
@@ -369,6 +370,28 @@ def _load_adopted_seams(root: Path) -> None:
             register_adopted_seams(name, sys.modules[__name__])
         except Exception:
             logger.warning("could not load the seam providers of %s", name, exc_info=True)
+
+
+def load_adopted_app(name: str) -> None:
+    """Register what the one-time load would have, had *name* been adopted before it.
+
+    For a deleted copy's app that is swapped in while the gateway runs, before its code
+    starts: the same checks, and :func:`release_app` hands back to these providers too.
+    Blocking, and never raises.
+    """
+    global _loading_thread
+    with _load_lock:
+        if not _builtins_loaded:
+            return  # the load is still to come and finds the adopted tree itself
+        _loading_thread = threading.get_ident()
+        try:
+            from kiro_crew.apps.adopted_seams import register_adopted_seams
+
+            register_adopted_seams(name, sys.modules[__name__])
+        except Exception:
+            logger.warning("could not load the seam providers of %s", name, exc_info=True)
+        finally:
+            _loading_thread = None
 
 
 def _register_frozen_worker_slot_modes(root: Path) -> None:

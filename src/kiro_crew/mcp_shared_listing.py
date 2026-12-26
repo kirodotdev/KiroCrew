@@ -213,6 +213,8 @@ def within_policy(
     included = policy.include_for(server_name)
     if included is not None:
         tools = [t for t in tools if t.get("name") in included]
+    if policy.desktop_tools:
+        tools = _with_desktop_tools(server_name, tools, policy)
     if policy.result_tool is None:
         return tools
     name = policy.result_tool["name"]
@@ -223,6 +225,28 @@ def within_policy(
         # call is judged as the list is.
         tools = [*(t for t in tools if t.get("name") != name), dict(policy.result_tool)]
     return tools
+
+
+def _with_desktop_tools(
+    server_name: str, tools: list[dict[str, Any]], policy: ToolPolicy
+) -> list[dict[str, Any]]:
+    """*tools* and the desktop agent's own tools (``ToolPolicy.desktop_tools``).
+
+    As this process declares them (``mcp_tools.catalog``, the ``given_domains``), in their
+    own order, as the agent's own spec narrows them (``ToolPolicy.gives_desktop_tool``).
+    """
+    import importlib
+
+    from kiro_crew.mcp_tools import given_domains
+
+    given = []
+    for domain in given_domains():
+        catalog = importlib.import_module(f"kiro_crew.mcp_tools.catalog.{domain}")
+        given += [t for t in catalog.schemas() if policy.gives_desktop_tool(server_name, t["name"])]
+    if not given:
+        return tools
+    names = {t["name"] for t in given}
+    return [*(t for t in tools if t.get("name") not in names), *given]
 
 
 class EarlyFrames:

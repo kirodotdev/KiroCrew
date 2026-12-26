@@ -97,6 +97,18 @@ _S_IFREG = 0o100000
 #: ``tempfile``'s name alphabet, so no stand-in's random suffix starts with this text.
 _STAGE_MARK = "stage-"
 
+
+class _SockFprog(ctypes.Structure):
+    """``struct sock_fprog { unsigned short len; struct sock_filter *filter; }``.
+
+    Defined here, not in :func:`install_seccomp`: from Python 3.14 the first ``Structure``
+    with ``_fields_`` imports ``ctypes._layout``, and like the imports above that has to
+    happen before the isolation.
+    """
+
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_char_p)]
+
+
 #: The environment name that carries the number of a descriptor the spawner reads: the
 #: child writes one byte to it when the launcher stops before the command runs.
 LAUNCH_REFUSED_FD_ENV = "KIROCREW_LAUNCH_REFUSED_FD"
@@ -286,12 +298,38 @@ class Launch:
         self.stand_in_sources = {}
         #: Whether this process made itself non-dumpable before unsharing its mounts.
         self.nondumpable = False
+        #: Whether ``/`` could be looked up just before that (:func:`_denied_by_nondumpable`).
+        self.root_lookup_worked = False
         #: ``(name, (dev, ino))`` of each root-owned file the system ssh config includes,
         #: read on the host before the fork (:func:`find_system_ssh_includes`).
         self.system_ssh_includes = []
 
 
 # -- the launcher program continues in sandbox_launcher_parts/pinned_mounts.py --
+
+
+def _root_lookup_error():
+    """What looking up ``/`` fails with, or ``None``. ``stat`` needs no permission on it."""
+    try:
+        os.stat("/")
+    except OSError as exc:
+        return exc
+    return None
+
+
+def _denied_by_nondumpable(launch):
+    """Whether turning non-dumpable is what got this process's path lookups denied.
+
+    A seccomp user-notify supervisor outside Kiro Crew (an agent sandbox or an endpoint
+    tool the gateway was started under) reads each path argument from the caller's
+    memory. Once this process is non-dumpable it cannot, and it denies every such call.
+    ``/`` could be looked up before and cannot be now, so no mode bit, host policy or
+    plain seccomp filter is the cause: those answer the same both times. Asked only after
+    a mask pin was denied, to explain that refusal and never to add one.
+    """
+    if not (launch.nondumpable and launch.root_lookup_worked):
+        return False
+    return isinstance(_root_lookup_error(), PermissionError)
 
 
 def enter_namespaces(launch, c2p_w, p2c_r):
@@ -318,6 +356,7 @@ def enter_namespaces(launch, c2p_w, p2c_r):
     # detached; exec resets it for the payload in any case. The parent has already
     # written the uid/gid maps, which is the one thing that needed this process to be
     # dumpable.
+    launch.root_lookup_worked = _root_lookup_error() is None
     launch.nondumpable = bool(libc.prctl) and (libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) == 0)
 
     if libc.unshare(_CLONE_NEWNS) != 0:

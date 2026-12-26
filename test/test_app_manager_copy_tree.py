@@ -27,6 +27,7 @@ from kiro_crew.apps.manager import (
     registry_source_repository,
     update_app,
 )
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import await_until, finished, wait_until
 
 #: The update's refusal for an installed `.app_secret` that is a symlink; the
@@ -53,7 +54,7 @@ class TestCopyAppTree:
         big.mkdir()
         for i in range(20):
             (big / f"file{i}.bin").write_text("x" * 1024)
-        (src / "assets-link").symlink_to(big)
+        make_dir_link(src / "assets-link", big)
 
         result = install_app(src)
         assert result.ok, result.error

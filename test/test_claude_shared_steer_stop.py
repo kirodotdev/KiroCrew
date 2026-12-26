@@ -168,17 +168,20 @@ def test_a_child_frame_does_not_start_a_cycle_on_the_steer(tmp_path, stamped):
 
 
 @pytest.mark.parametrize("reason", ["refusal", "max_tokens"])
-def test_other_unclean_endings_still_report_nothing(tmp_path, reason):
+def test_other_unclean_endings_report_only_the_steer_a_cycle_ran(tmp_path, reason):
+    """Claude has the first one in its conversation; the second may still be queued."""
+
     async def scenario() -> list[str]:
         handle = await _shared_claude(tmp_path, "s-24")
         await _steer(handle, "keep going")
         _read(handle, _cycle_result("s-24"), _answer_text("s-24"))
+        await _steer(handle, "and then stop")
         released = handle._release_proven_steers(reason, None)
         handle._turn_done.set()
         await handle._runtime.terminate_session("s-24")
         return released
 
-    assert asyncio.run(scenario()) == []
+    assert asyncio.run(scenario()) == [wrap_user_message("keep going")]
 
 
 def test_a_stop_before_dispatch_proves_the_steer_still_reports_it(tmp_path):
@@ -270,6 +273,7 @@ def test_a_burst_read_through_the_real_reader_and_dispatch_reports_the_steer_con
         _until_routed,
     )
 
+    from kiro_crew.acp.steering_wire import claude_steer_runs
     from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
     from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
@@ -308,7 +312,8 @@ def test_a_burst_read_through_the_real_reader_and_dispatch_reports_the_steer_con
                     frame.pop(key, None)
             reader.feed_data(("\n".join(json.dumps(f) for f in burst) + "\n").encode())
             assert await await_until(steer, what="the steer settling") is True
-            await async_wait_until(lambda: "text_chunk" in kinds, describe=lambda: kinds)
+            # The text is held with its receipt until the turn's next event.
+            await async_wait_until(lambda: claude_steer_runs(handle).proof_text_id)
             handle._cancelled = True  # what cancel() sets
             terminal = {"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "cancelled"}}
             reader.feed_data((json.dumps(terminal) + "\n").encode())

@@ -1,9 +1,9 @@
 # Built-in apps package.
 
-BUILTIN_NAMES: list[str] = [
-    "auto_improvement",
-    "aws_control",
-]
+# The packages that register code in the gateway process. Empty: every app that did ships
+# from its own repository. ``workflows`` is found by its ``app.json`` and runs its own
+# backend process, so it is not listed.
+BUILTIN_NAMES: list[str] = []
 
 # Deploy-web lives in the core deploy module, not as a separate builtin.
 # Kept as a constant so the startup migration can identify stale installs.

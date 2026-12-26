@@ -28,12 +28,12 @@ import hmac
 import json
 import logging
 import os
-import sys
 import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Mapping
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import (
     atomic_write,
     fsync_dir,
@@ -62,6 +62,20 @@ logger = logging.getLogger(__name__)
 # will be forced through the regular ``kirocrew token`` URL flow again
 # to start a fresh chain.
 MAX_REFRESH_TTL_SECS = 30 * 86400  # 30 days
+
+# How long a persisted refusal record (a revoked cookie nonce, a spent refresh jti, a revoked
+# chain, a chain's peer binding) is kept past the credential's own expiry. The expiry check
+# on the token already refuses it then, so the record only needs to outlive a forward step
+# of the wall clock: pruned at expiry, a clock set ahead drops it, the next write stores the
+# loss, and once the clock is corrected the credential is inside its lifetime again with
+# nothing left to refuse it.
+REVOCATION_RECORD_MARGIN_SECS = 30 * 86400
+
+
+def revocation_record_lapsed(exp: float, now: float) -> bool:
+    """Whether a refusal record for a credential expiring at *exp* may be pruned at *now*."""
+    return exp + REVOCATION_RECORD_MARGIN_SECS < now
+
 
 # Cookies are path-restricted so they are only sent on the refresh
 # endpoint, never on regular dashboard traffic.
@@ -108,32 +122,15 @@ COOKIE_JAR_PRUNE_THRESHOLD_BYTES = 6 * 1024
 # treated as theft and the chain is revoked.
 REFRESH_GRACE_SECS = 60
 
-# The second clock a grace entry is aged on, beside the wall clock. It has to be one that
-# setting the wall clock cannot move and that keeps counting while the host is suspended.
-# Chosen once, here, so an entry's stamp and every later check read the same clock. Linux
-# ``CLOCK_MONOTONIC`` (``time.monotonic()``) stops in a suspend and ``CLOCK_BOOTTIME`` does
-# not. On macOS ``CLOCK_MONOTONIC`` counts sleep, while ``time.monotonic()`` (the mach
-# timebase) stops. On Windows ``time.monotonic()`` counts a sleep. ``platform_compat``'s
-# ``boottime_now()`` is not used: on macOS it answers the wall clock, which can step.
-if sys.platform.startswith("linux"):
-    _GRACE_CLOCK_ID: int | None = time.CLOCK_BOOTTIME
-elif sys.platform == "darwin":
-    _GRACE_CLOCK_ID = time.CLOCK_MONOTONIC
-else:
-    _GRACE_CLOCK_ID = None
-
 
 def grace_clock_now() -> float:
     """Seconds on the clock the multi-tab grace window is aged on beside the wall clock.
 
-    ``CLOCK_BOOTTIME`` on Linux, ``CLOCK_MONOTONIC`` on macOS, ``time.monotonic()`` on
-    Windows and any other platform. On Linux, macOS and Windows a wall-clock step cannot
-    move it and a host suspend does not stop it. It never reads the wall clock. Only
+    The platform deadline clock (``platform_compat.deadline_now()``): on Linux, macOS and
+    Windows a wall-clock step cannot move it and a host suspend does not stop it. Only
     differences between two readings in this process mean anything.
     """
-    if _GRACE_CLOCK_ID is None:
-        return time.monotonic()
-    return time.clock_gettime(_GRACE_CLOCK_ID)
+    return platform_compat.deadline_now()
 
 
 # Longest a duplicate refresh waits for the rotation write that is still in flight for its
@@ -638,19 +635,19 @@ class RefreshStateManager:
             return replacement
 
     def evict_expired(self, now: float | None = None) -> None:
-        """Drop entries whose expiry has passed."""
+        """Drop records whose expiry is older than ``REVOCATION_RECORD_MARGIN_SECS``."""
         if now is None:
             now = time.time()
         steady_now = grace_clock_now()
         with self._lock:
             for jti, exp in list(self._consumed_jtis.items()):
-                if exp < now:
+                if revocation_record_lapsed(exp, now):
                     self._consumed_jtis.pop(jti, None)
             for chain_id, exp in list(self._revoked_chains.items()):
-                if exp < now:
+                if revocation_record_lapsed(exp, now):
                     self._revoked_chains.pop(chain_id, None)
             for chain_id, peer_entry in list(self._chain_peers.items()):
-                if peer_entry[1] < now:
+                if revocation_record_lapsed(peer_entry[1], now):
                     self._chain_peers.pop(chain_id, None)
             for chain_id, entry in list(self._grace_replacements.items()):
                 # Grace entries are short-lived: drop any older than 2x the

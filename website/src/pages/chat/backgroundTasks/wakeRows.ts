@@ -24,6 +24,9 @@ export interface WakeOrigin {
  *  ended when it did: the turn's rows are the ones after that point. */
 export interface LiveWake {
   origin: WakeOrigin
+  /** The announcement named the reason itself (a check-in), so the task list
+   *  does not decide it. */
+  stated?: boolean
   /** The `ts` of the chat's last row when the announcement came; null when
    *  the chat had no rows yet (its history not loaded) or the row had none. */
   afterTs: string | null

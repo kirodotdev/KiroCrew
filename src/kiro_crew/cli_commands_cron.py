@@ -623,6 +623,11 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
             fields["header"] = ""
         elif getattr(args, "header", None):
             fields["header"] = args.header
+        if not cron_expr:
+            # Before the folder, so a refused interval never creates one.
+            from kiro_crew.cron_service.fields import refuse_every_past_ceiling
+
+            refuse_every_past_ceiling(every)
         if folder_ref:
             # ── Folder: resolved after every vet and BEFORE add_job, the
             # position cron_add resolves it in. ``build_job`` is the store's
@@ -772,22 +777,27 @@ def _ownerless_hint(job: object) -> str:
     """Where a job with no owning session is turned on and off.
 
     The Schedule page leaves out a Bot's goal check-ins, its Heartbeat and the
-    stale-wake job (``GET /api/crons``), so for those the hint names the switch
-    that does control them instead of a page that does not list them.
+    stale-wake job (``GET /api/crons``), so for those the hint names what does
+    control them instead of a page that does not list them. The stale-wake job has
+    no switch: ``cron pause`` stops it, and each field's own ``stale_after_s`` limits it.
     """
     from kiro_crew import member_goals
+    from kiro_crew.dashboard import stale_wake
     from kiro_crew.dashboard.goal_reminder import cadence_of
-    from kiro_crew.dashboard.stale_wake import is_stale_wake_job
 
     cadence = cadence_of(job)
     if cadence == member_goals.CADENCE_HEARTBEAT:
         return "turned on and off by the Heartbeat row on the bot's Schedules tab"
     if cadence is not None:
         return "turned on and off by its switch on the bot's Schedules tab"
-    if is_stale_wake_job(job):
+    if stale_wake.is_stale_wake_job(job):
+        if not stale_wake.enabled():
+            return "off in the LTS edition; a pause is kept for other builds"
+        if not getattr(job, "enabled", True):
+            return "paused; kirocrew cron resume turns bot wakes back on"
         return (
-            "turned on and off by 'Wake bots to update out-of-date fields' "
-            "in Settings > Developer > Feature Previews"
+            "on by default; kirocrew cron pause stops it, and a Dashboard field "
+            "with stale_after_s: 0 never wakes its bot"
         )
     return "manage from CLI or the dashboard Schedule page"
 
@@ -1164,6 +1174,18 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         if "every_secs" in kwargs and "cron_expr" in kwargs:
             print("Provide --every or --cron, not both", file=sys.stderr)
             sys.exit(1)
+        if "every_secs" in kwargs:
+            from kiro_crew.cron_service.fields import refuse_every_past_ceiling
+
+            try:
+                refuse_every_past_ceiling(kwargs["every_secs"])
+            except ValueError as e:
+                # A job saved with a longer interval keeps it when the update resends it.
+                # A missing job, or an unreadable store, keeps the store's own refusal.
+                stored = svc.get_job(args.job_id)
+                if stored is not None and stored.schedule.every_secs != kwargs["every_secs"]:
+                    print(f"Error: {e}", file=sys.stderr)
+                    sys.exit(1)
         if folder_ref is not None:
             # Same contract as cron_update's ``folder``: "" ungroups, a missing
             # name is created through the running gateway. Resolved last, after
@@ -1275,7 +1297,14 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             sys.exit(1)
 
     elif action == "resume":
-        if svc.enable_job(args.job_id, enabled=True):
+        from kiro_crew.cron import CronTurnOnRefused
+
+        try:
+            resumed = svc.enable_job(args.job_id, enabled=True)
+        except CronTurnOnRefused as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
+        if resumed:
             print(f"Resumed job: {args.job_id}")
         else:
             print(f"Job not found: {args.job_id}", file=sys.stderr)
@@ -1289,9 +1318,30 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         secret_path = config_dir() / ".local_secret"
         # Local: a module-level name here would be served by the ``cli_commands``
         # facade, whose name set is pinned.
+        #
+        # From an agent's sandboxed shell the gateway holds the trigger to the jobs
+        # its own session made, so the shell names that session as the cron MCP
+        # server does: the gateway-injected key and, when it has one, its signed
+        # token, over the Unix socket, where the kernel attests a key sent without a
+        # token. A host terminal names nothing, as before. Windows has no such hold
+        # and no gateway socket (``_platform_has_sandbox``), so it keeps the TCP call.
+        from kiro_crew import platform_compat
         from kiro_crew.cron_trigger import ALREADY_RUNNING_STATUS, trigger_cron_job_status
+        from kiro_crew.sandbox_launch_mark import launched_in_sandbox
 
-        ok, msg, http_status = trigger_cron_job_status(args.job_id, port, secret_path)
+        identity: dict[str, str] = {}
+        if launched_in_sandbox() and not platform_compat.IS_WINDOWS:
+            from kiro_crew.mcp_core_parts.gateway import session_identity_headers
+            from kiro_crew.mcp_core_parts.identity import require_strict_session_key
+
+            identity = session_identity_headers(require_strict_session_key("cron trigger")[0])
+        ok, msg, http_status = trigger_cron_job_status(
+            args.job_id,
+            port,
+            secret_path,
+            identity_headers=identity or None,
+            via_socket=bool(identity),
+        )
         # The success line is the command's output; a failure reason goes to
         # stderr like every other cron refusal.
         print(msg, file=sys.stdout if ok else sys.stderr)
@@ -1334,20 +1384,27 @@ def _cron_preview(args: argparse.Namespace) -> None:
     )
     from kiro_crew.sandbox import SandboxUnavailableError
 
-    # Resolve and validate script path (same validation as production cron runner:
-    # format, existence, sensitive path, containment under ~/.kiro/crew/crons/)
-    try:
-        script_path, func_name = resolve_script_path(args.script)
-    except (ValueError, FileNotFoundError, PermissionError, OSError, RuntimeError) as e:
+    def _refuse(message: str, resources: str) -> NoReturn:
         sel().log_api_access(
             caller="cli",
             operation="cron.preview",
             outcome="denied",
             source="cli",
-            resources=f"script={args.script} reason={type(e).__name__}",
+            resources=resources,
         )
-        print(f"Error: {e}", file=sys.stderr)
+        print(message, file=sys.stderr)
         sys.exit(1)
+
+    # Resolve and validate script path (same validation as production cron runner:
+    # format, existence, sensitive path, containment under ~/.kiro/crew/crons/)
+    try:
+        script_path, func_name = resolve_script_path(args.script)
+    except (ValueError, FileNotFoundError, PermissionError, OSError, RuntimeError) as e:
+        _refuse(f"Error: {e}", f"script={args.script} reason={type(e).__name__}")
+
+    # The script check every scheduled run makes, before any of the script runs.
+    if refusal := _vet_script_file(script_path):
+        _refuse(refusal, f"script={script_path}:{func_name} reason=script_check")
 
     # Set env vars before loading module so top-level code can see them
     for kv in args.env or []:
@@ -1466,10 +1523,23 @@ def _cron_preview(args: argparse.Namespace) -> None:
             return {"id": f"{self.job.id}-folder", "name": name, "parent_id": parent_id}
 
         def open_session(
-            self, name: str = "", *, folder_id: str = "", agent: str = "", model: str = ""
+            self,
+            name: str = "",
+            *,
+            folder_id: str = "",
+            agent: str = "",
+            model: str = "",
+            muted: bool = False,
         ) -> str:
+            from kiro_crew.cron_script import require_bool_muted
+
             self._suppressed(
-                "open_session", name=name, folder_id=folder_id, agent=agent, model=model
+                "open_session",
+                name=name,
+                folder_id=folder_id,
+                agent=agent,
+                model=model,
+                muted=require_bool_muted(muted),
             )
             return f"{self.job.id}-slot"
 

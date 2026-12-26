@@ -63,17 +63,20 @@ components:
                 sent with grant_paused.'
             limit:
               type: string
-              description: 'Only on concurrency_limit and on a wake''s rate_limited: which limit was hit. event_streams:
+              description: 'Only on concurrency_limit and on a wake''s rate_limited or wake_queue_full: which limit was hit. event_streams:
                 too many event streams, and the client should close the ones it does not use; turns: running and
                 queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant''s
                 wakes of this Bot in this hour are used up; grant_wakes: this grant''s total wakes in this hour
-                are used up. Open enum: later limits use this field too, and a client treats a value it does not
-                know as turns.'
+                are used up. On the owner''s own wake (createOwnerBotWake, amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713): bot_wakes
+                is the wakes of this Bot in the last 5 minutes, and waiting_wakes
+                is the wakes that already wait for this Bot. Open enum: later limits use this field too, and a client
+                treats a value it does not know as turns.'
               enum:
               - event_streams
               - turns
               - bot_wakes
               - grant_wakes
+              - waiting_wakes
             final:
               type: object
               description: 'Only on approval_already_resolved: the final result.'
@@ -123,15 +126,18 @@ components:
       - method_not_supported
       - response_in_progress
       - chat_busy
+      - chat_read_only
       - approval_already_resolved
       - grant_request_already_resolved
       - resync_required
       - payload_too_large
+      - unsupported_media_type
       - capability_unavailable
       - entitlement_not_requested
       - entitlement_not_held
       - idempotency_key_reused
       - idempotency_key_in_use
+      - name_taken
       - idempotency_result_gone
       - rate_limited
       - concurrency_limit
@@ -308,7 +314,7 @@ components:
         model:
           type: string
           description: 'For a delegated credential: the template id of the app''s capability bundle, <client_id>/<bundle.agent.id>,
-            or a bot id in the grant''s bots. The owner may also pass a template name. Anything else gets 404 model_not_found.'
+            or a bot id in the grant''s bots. The owner may also pass a template name. Anything else gets 404 model_not_found. Accepted amendment, 2026-12-22: a remote owner credential may pass any Bot or template name, as the owner may.'
         input:
           oneOf:
           - type: string
@@ -333,9 +339,9 @@ components:
         background:
           type: boolean
           default: false
-          description: Returns queued at once. A background run started by a delegated credential holds a 5-minute
-            lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with
-            reason grant_unverified.
+          description: Returns queued at once. A run started by a delegated credential, background or not, holds a
+            5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends
+            incomplete with reason grant_unverified.
         metadata:
           $ref: '#/components/schemas/Metadata'
         tools:
@@ -518,12 +524,30 @@ components:
         its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed
         - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the
         dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own
-        tools.
+        tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored
+        response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and
+        approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting,
+        before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool,
+        never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is
+        empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the
+        owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their
+        JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps;
+        a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its
+        `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused.
+        Accepted amendment, 2026-12-22 - a remote owner credential (RFC, "Remote owner credential") gets the
+        live output of its own turns as the owner does.
       properties:
         type:
           const: mcp_call
         id:
           type: string
+        status:
+          enum:
+          - in_progress
+          - completed
+          - incomplete
+          description: 'Amendment, 2026-12-18, proposed: in a turn''s output, `in_progress` while the call
+            runs, `completed` once its result came, `incomplete` when the turn ended first.'
         server_label:
           type: string
         name:
@@ -544,8 +568,19 @@ components:
           $ref: '#/components/schemas/McpCallItemCrew'
     McpCallItemCrew:
       type: object
-      description: 'Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET
-        /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.'
+      description: 'Amendment, 2026-12-17, proposed: fields added by Crew, filled only for the machine owner in GET
+        /v1/crew/chats/{chat_id}/items and, `ts` left out, in GET /v1/crew/chats/{chat_id}/stream. No other route
+        gives them. Amendment, 2026-12-23, proposed: `kind` to `output_bytes` are what the engine said of the
+        call, under the names and values the Agent Client Protocol gives them. The chat''s items give only `kind`
+        and `status`: a saved chat keeps no more, so there `input` to `output_bytes` are always null, and only the
+        stream of the running turn gives them. In the stream `input_truncated`, `diffs_truncated` and
+        `locations_truncated` tell why a field is null: true when the engine gave more than is shown, false when
+        nothing is left out, so a null beside it was never given, and all three null when the gateway holds no
+        details of the call. A field the engine did not give is null, and so are `kind` and
+        `status` for a call saved before they were kept: nothing is guessed from a text. Every text of them is
+        redacted in full, whatever the owner''s redaction setting. In the stream an item shows what was known when
+        it was added, and again when it was done; of what the engine says of a call after its result, only the
+        `kind` and the `status` are given, in the items.'
       properties:
         ts:
           type:
@@ -558,10 +593,136 @@ components:
           type:
           - string
           - 'null'
-          description: 'Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The
-            id the engine gave this call (the dashboard row''s `meta.tool_call_id`), the key the dashboard
-            gives a tool row''s live state; null when the call names none. An engine may number the calls of
-            a later turn afresh, so it is unique only within one turn.'
+          description: 'Amendment, 2026-12-17, proposed; also in the chat stream since the amendment of 2026-12-23,
+            proposed. The id the engine gave this call (the dashboard row''s `meta.tool_call_id`), the key the
+            dashboard gives a tool row''s live state; null when the call names none. An engine may number the calls
+            of a later turn afresh, so it is unique only within one turn. It is redacted like the fields below, so
+            the stream, the items and an approval give one call the same id. When two calls of a turn have ids that
+            redact to the same text, `kind` to `output_bytes` are null for both from then on, and what an event of
+            the stream already said of the first call is not taken back. They are null too for a call past the
+            first 512 of its turn, and for one whose id is over 1,024 bytes.'
+        kind:
+          type:
+          - string
+          - 'null'
+          description: 'The kind of tool: read, edit, delete, move, search, execute, think, fetch, switch_mode or
+            other. Open set. One over 64 characters is cut and ends in "…", and so is one
+            that takes over 128 bytes with the status in the chat''s file. Null only when the engine gave
+            none or the gateway holds none.'
+        status:
+          type:
+          - string
+          - 'null'
+          enum:
+          - pending
+          - in_progress
+          - completed
+          - failed
+          - null
+          description: 'The call''s status as the engine last gave it. `failed` is only here: the item''s own
+            `status` says whether the call ended, not how. A call that was denied, cancelled or interrupted keeps
+            the last status the engine gave it, which can be pending or in_progress after the turn ended. Null when
+            the last word the engine gave is none of these.'
+        input:
+          type:
+          - object
+          - 'null'
+          additionalProperties: true
+          description: 'Only in the stream; null in the chat''s items, where the item''s `arguments` still gives the
+            input as text. The call''s input object, redacted value by value and key by key. A part the redactor could
+            not settle, or that is part of a private key written over several values, is left out, with "[REDACTED:
+            redaction unavailable]" in its place. Null with `input_truncated` true when the input is too large to
+            keep, over 1,000,000 bytes of JSON, 10,000 keys and values or 32 levels, or cannot be shown redacted. In the
+            stream also when it does not fit beside the long fields the turn''s calls already have, with the options
+            of its approvals, in 8,388,608 bytes. Each long field is weighed on its own, the smallest of a call first.'
+        input_truncated:
+          type:
+          - boolean
+          - 'null'
+          description: Only in the stream. Whether the engine gave an input object that `input` leaves out whole, for its size or because
+            it could not be shown redacted. False when it gave no input object. Null when the gateway holds no details of the call.
+        diffs:
+          type:
+          - array
+          - 'null'
+          items:
+            $ref: '#/components/schemas/ToolCallDiff'
+          description: Only in the stream. The edits the call made or proposes, redacted together. At most 1,024
+            of them. One that does not fit keeps its path, without its texts, and so do all when the texts do not fit the bound
+            of the turn that `input` names. Null when the engine gave none, or when the paths do not fit that bound either.
+        diffs_truncated:
+          type:
+          - boolean
+          - 'null'
+          description: Only in the stream. Whether an edit, a path or a text the engine gave is left out of `diffs`. False when it gave no
+            edit. Null when the gateway holds no details of the call.
+        locations:
+          type:
+          - array
+          - 'null'
+          items:
+            $ref: '#/components/schemas/ToolCallLocation'
+          description: Only in the stream. The files the call works on, redacted together. At most 1,024 of them and
+            262,144 bytes; one past that, or with a path over 4,096 characters, is left out. Null when the engine gave none, when none
+            can stay, when they are too large to redact, by the limits of `input`, and when they do not fit the bound of the turn that `input` names.
+        locations_truncated:
+          type:
+          - boolean
+          - 'null'
+          description: Only in the stream. Whether a file or a line the engine gave is left out of `locations`. False when it gave no files.
+            Null when the gateway holds no details of the call.
+        output_truncated:
+          type:
+          - boolean
+          - 'null'
+          description: Only in the stream. Whether the tool's output was cut before it was kept, by the engine or by the gateway. Null
+            when there is no output yet, and when it is not known.
+        output_bytes:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: Only in the stream. The size in UTF-8 bytes of the output text the engine sent, after it is redacted in full, whatever
+            the owner's redaction setting, and before the gateway cuts it. Images are not counted. Null when it is not known, and when the engine marked that output as cut.
+    ToolCallDiff:
+      type: object
+      description: 'Amendment, 2026-12-23, proposed: one edit of a tool call, redacted. Both texts are null when the
+        edits of the call are over 262,144 bytes together and this one did not fit, or when the edits are too large
+        to redact together, by the limits of `McpCallItemCrew.input`. `path` is null then too when it cannot be
+        shown to be safe, or is over 4,096 characters. `diffs_truncated` of the call is true whenever any of this is left out.'
+      required:
+      - path
+      - old_text
+      - new_text
+      properties:
+        path:
+          type:
+          - string
+          - 'null'
+        old_text:
+          type:
+          - string
+          - 'null'
+          description: Null beside a `new_text` for a file the edit makes.
+        new_text:
+          type:
+          - string
+          - 'null'
+    ToolCallLocation:
+      type: object
+      description: 'Amendment, 2026-12-23, proposed: one file a tool call works on, its path redacted.'
+      required:
+      - path
+      - line
+      properties:
+        path:
+          type: string
+        line:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: The line as the engine counts it.
     McpApprovalRequestItem:
       type: object
       required:
@@ -569,7 +730,9 @@ components:
       - id
       - server_label
       - name
-      description: The id is the instance-wide approval id.
+      description: 'The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn''s
+        output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not
+        given yet. Accepted amendment, 2026-12-22: a remote owner credential gets `name` and `arguments` as the owner does.'
       properties:
         type:
           const: mcp_approval_request
@@ -588,6 +751,78 @@ components:
           format: uri
           description: Address of the approval page (a proposal). The app hands it to the user, who signs in in
             a small window under the Kiro Crew host name and answers there. The app itself cannot answer.
+        crew:
+          $ref: '#/components/schemas/McpApprovalRequestItemCrew'
+    McpApprovalRequestItemCrew:
+      type: object
+      description: 'Amendment, 2026-12-23, proposed: fields added by Crew, filled only for the machine owner in GET
+        /v1/crew/chats/{chat_id}/stream. No other route gives them.'
+      properties:
+        tool_call_id:
+          type:
+          - string
+          - 'null'
+          description: The `crew.tool_call_id` of the call that waits on this approval. Null when the engine named
+            none, and when another call of the turn was already seen whose id redacts to the same text, as it could
+            not say which call it is for. Null too past the first 512 calls of the turn, for an id over 1,024 bytes, and for a long
+            one when the turn has no room for it.
+        tool_call_id_truncated:
+          $ref: '#/components/schemas/ApprovalCallTruncated'
+        options:
+          $ref: '#/components/schemas/ApprovalOptions'
+        options_truncated:
+          $ref: '#/components/schemas/ApprovalOptionsTruncated'
+    ApprovalOptions:
+      type:
+      - array
+      - 'null'
+      description: 'Amendment, 2026-12-23, proposed: the options the engine offered with the request, in its order.
+        For display only: the decision route takes `allow` or `deny`, never an option id. Null when the engine
+        offered none or it is not known. At most 1,024 options and 16,384 bytes of JSON. That bound protects the
+        gateway''s memory: what one waiting approval holds, and what the chat stream holds of it. The largest of
+        136 lists recorded from 12 engines takes 326 bytes. Past it the first option that allows and the first
+        that rejects are kept, by their `kind`, a one-time one first; long labels are null, the longest first and
+        those of these two last; then other options are left out from the end. A list too large to redact, by the
+        limits of `McpCallItemCrew.input`, and one the stream has no room for (its limit for the long fields of a
+        turn, in `McpCallItemCrew.input`) give only the kinds of these two.
+        In a list that was cut, the `kind` of these two is the one the gateway answers them as when the engine
+        gave none. When no option is left the list is null and `options_truncated` is true, never empty.'
+      items:
+        $ref: '#/components/schemas/ApprovalOption'
+    ApprovalCallTruncated:
+      type:
+      - boolean
+      - 'null'
+      description: 'Amendment, 2026-12-23, proposed: whether the engine named the call and `tool_call_id` leaves it
+        out. False when it is given or the engine named none. Null when nothing is held of the request.'
+    ApprovalOptionsTruncated:
+      type:
+      - boolean
+      - 'null'
+      description: 'Amendment, 2026-12-23, proposed: whether an option, an id or a label was left out of `options`
+        for its size. True with null `options` when none of them could be kept. False when the engine offered none.
+        Null when nothing is held of the request.'
+    ApprovalOption:
+      type: object
+      required:
+      - id
+      - kind
+      - label
+      properties:
+        id:
+          type:
+          - string
+          - 'null'
+        kind:
+          type:
+          - string
+          - 'null'
+          description: allow_once, allow_always, reject_once or reject_always. Open set.
+        label:
+          type:
+          - string
+          - 'null'
+          description: The engine's text for the option, redacted. Null when it gave none, or for its size.
     OutputItem:
       oneOf:
       - $ref: '#/components/schemas/MessageItem'
@@ -607,7 +842,10 @@ components:
       type:
       - object
       - 'null'
-      description: Filled when token counts are known; otherwise the whole field is null, never 0.
+      description: Holds only what the engine reported; null when it reported nothing or when the
+        figures cannot be read, never 0. An engine that bills in credits may report only credits, and
+        the token counts are then absent; the openai clients read usage.input_tokens as None (Python)
+        or undefined (JavaScript).
       properties:
         input_tokens:
           type: integer
@@ -638,7 +876,9 @@ components:
       - grant_unverified
       - output_schema_mismatch
       description: 'Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn
-        ended without a result that matches its schema.'
+        ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the
+        user took away what the turn needs while it ran, with or without background; when the turn may no
+        longer be read, output is empty and an error keeps its code with a fixed message.'
     Response:
       type: object
       required:
@@ -698,6 +938,28 @@ components:
               type: array
               items:
                 type: string
+            omitted_tool_items:
+              type: integer
+              minimum: 0
+              description: How many tool calls and approvals the turn made that the live output leaves out,
+                because the turn passed the most tool items one answer gives. Present only when not zero, and
+                only in the live answer; the response is then `incomplete` with reason `tool_call_limit`, unless
+                the turn failed, was cancelled or hit another limit first. A stored response holds no count.
+            stop_reason:
+              type:
+              - string
+              - 'null'
+              description: 'Amendment, 2026-12-23, proposed: only in GET /v1/crew/chats/{chat_id}/stream. Why the
+                engine ended the turn, in its own word: end_turn, max_tokens, max_turn_requests, refusal or
+                cancelled (open set). Null while the turn runs, and when the engine gave no reason, as when the
+                gateway ended the turn itself.'
+            message_ids:
+              type: array
+              items:
+                type: string
+              description: 'Amendment, 2026-12-23, proposed: only in GET /v1/crew/chats/{chat_id}/stream. The ids
+                POST /v1/crew/chats/{chat_id}/messages answered for the messages this turn took, all of them, in
+                order; empty when it took none. No other route gives it.'
       description: 'Retention: stored responses (with the stream events used to resume), the event index, resolved
         approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days`
         in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the
@@ -714,7 +976,27 @@ components:
         `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2).
         Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`,
         `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients
-        skip `crew.*` events they do not know.'
+        skip `crew.*` events they do not know. Amendment, 2026-12-18, proposed: each item of the turn''s output
+        has its own `output_index`, in turn order. A `message` item is `response.output_item.added`, its
+        `response.content_part.added`, its deltas, then `response.output_text.done`, `response.content_part.done`
+        and `response.output_item.done`; a tool call or an approval ends it first. An `mcp_call` item is
+        `response.output_item.added` (`in_progress`) and `response.mcp_call.in_progress`, then, when its result
+        came, `response.mcp_call.completed` and `response.output_item.done` (`completed`), or at the turn''s end
+        `response.output_item.done` alone (`incomplete`). An `mcp_approval_request` item is
+        `response.output_item.added` and `response.output_item.done` at once. The text the `message` items
+        carry is the turn''s reply as earlier builds gave it. Not sent: `response.mcp_call.failed` and
+        `response.mcp_call_arguments.*`. `sequence_number` increases but can jump: in the stream of `POST
+        /v1/responses` it jumps to 2097152 at the first event that a stream of the reply alone does not send (a
+        tool call or an approval); a turn with neither is numbered from 0 to its end, and all text with no
+        tool item between it is one `message` item. A response keeps its reply alone, so `GET
+        /v1/responses/{id}?stream=true` sends the reply''s events, and a `starting_after` past its last event,
+        as a cursor taken after that jump is, gets the whole reply stream again from `response.created`, ending
+        with the terminal event: the client drops the text it gathered and rebuilds it. Amendment, 2026-12-23,
+        proposed: an app''s access is judged before each write of its live stream and of the stream `GET
+        /v1/responses/{id}?stream=true` sends. One write holds the events that are ready, up to 64 KiB, or one
+        larger event alone, and waits for no more. When the access was taken away the rest is not sent: one
+        `error` event with the code and message of the app''s next request ends the stream. Access taken away
+        while a write is on its way lets at most that write out.'
       properties:
         type:
           enum:
@@ -981,6 +1263,29 @@ components:
             file_uploads:
               type: boolean
               description: Whether POST /v1/files can be used (phase 2).
+            tool_call_details:
+              type: boolean
+              description: 'Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry
+                the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an
+                OwnerApproval) and the chat stream''s Response its `crew.stop_reason`. False to an app credential:
+                only the machine owner''s routes give them.'
+            chat_create:
+              type: boolean
+              description: Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared
+                Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose
+                create is 403 owner_only (amendment, 2026-12-23, proposed).
+            chat_edit:
+              type: boolean
+              description: 'Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used.
+                False to an app credential: only the machine owner changes a chat.'
+            chat_close:
+              type: boolean
+              description: 'Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened
+                (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can.'
+            inbound_webhooks:
+              type: boolean
+              description: 'Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be
+                used. False to an app credential: only the machine owner manages them.'
         agents:
           type: object
           additionalProperties:
@@ -1118,6 +1423,10 @@ components:
           - chat.updated
           - chat.closed
           - chat.turn.started
+          - response.completed
+          - response.failed
+          - response.incomplete
+          - response.cancelled
           description: Open enum.
         conversation:
           type:
@@ -1390,7 +1699,9 @@ components:
                 description: Read the body with GET /v1/conversations/{id}/items, which needs conversations:read;
                   the event's conversation is this Bot's app-room conversation.
         bot.turn.completed:
-          stream: instance stream, only to the grant that woke this turn
+          stream: instance stream, only to the grant that woke this turn; to the owner for a wake of the owner's
+          description: 'One event per ref. It says the turn ended, not that the work did: workers the turn
+            started may still run. usage is not reported yet.'
           data:
             type: object
             properties:
@@ -1399,6 +1710,10 @@ components:
               wake_ref:
                 type: string
               result:
+                description: 'For a wake of the owner''s own program (POST /v1/crew/owner/bots/{slug}/wake): cancelled
+                  when a person stopped, paused or closed it, or its Bot, approval mode or chat is gone; incomplete when
+                  its time limit or the engine ended it, or its continuation was held back. After either, check the
+                  state of the work before you send it again.'
                 enum:
                 - completed
                 - failed
@@ -1416,6 +1731,18 @@ components:
                     - number
                     - 'null'
                     description: null when the engine does not bill in credits.
+        response.completed:
+          stream: instance stream, only to the caller that started this background turn
+          description: 'The end of a POST /v1/responses turn sent with background: true, one type per status
+            it ended with (response.completed, response.failed, response.incomplete, response.cancelled). The event''s
+            response is the turn''s resp_ id and its conversation the turn''s conversation; read the turn with GET
+            /v1/responses/{response_id}. An app''s credential receives it with conversations:read. Proposed,
+            2026-12-21.'
+          data:
+            type: object
+            properties:
+              status:
+                $ref: '#/components/schemas/ResponseStatus'
     EventPage:
       type: object
       required:
@@ -1660,8 +1987,10 @@ components:
           type: string
           pattern: ^chat_[0-9a-f]{32}$
           description: Opaque and the same for every caller and every grant, across restarts. It does not reverse
-            to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream
-            and the `chat` parameter of GET /v1/crew/events accept it.
+            to the gateway's own key for the chat. It stays the same when the chat is closed and
+            reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter
+            of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the
+            target of an inbound webhook accept it.
         object:
           const: chat
         instance:
@@ -1673,8 +2002,8 @@ components:
           - 'null'
           maxLength: 80
           description: Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a
-            path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with
-            no title yet.
+            path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with
+            no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved.
         model:
           type:
           - string
@@ -1722,6 +2051,147 @@ components:
           - agent
           - null
           description: Who wrote the newest message of the chat's conversation; null before either did.
+        crew:
+          $ref: '#/components/schemas/ChatSummaryCrew'
+    ChatSummaryCrew:
+      type: object
+      required:
+      - llm
+      - deferred
+      description: 'Amendment, 2026-12-23, proposed: filled only for the machine owner in the answer of PATCH
+        /v1/crew/chats/{chat_id}. No other route gives it, the chat list included.'
+      properties:
+        llm:
+          type: string
+          description: The language model the chat is set to, as its agent engine names it; an empty string when the
+            chat follows the default.
+        deferred:
+          type: boolean
+          description: True while a running turn still uses the language model it started with; `llm` starts with the
+            next turn.
+    UpdateChatRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      maxProperties: 1
+      description: 'Amendment, 2026-12-23, proposed: exactly one field, the one thing to change.'
+      properties:
+        title:
+          type: string
+          description: The chat's new name, 1 to 200 characters once the spaces around it are removed, with no
+            control character. A longer one is refused, not cut.
+        llm:
+          type: string
+          description: The language model, an id the chat's agent engine knows. An empty string follows the default.
+    ChatMessageRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - text
+      description: The message to send. Amendment, 2026-12-23, proposed.
+      properties:
+        text:
+          type: string
+          minLength: 1
+          description: The message, as typed in the dashboard. Not only white space.
+    ChatMessage:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - object
+      - chat
+      - status
+      - response_id
+      description: What became of a message sent to a chat. Amendment, 2026-12-23, proposed.
+      properties:
+        id:
+          type: string
+          pattern: ^msg_[0-9a-f]{32}$
+          description: The message's id, the same for every retry with one Idempotency-Key. The turn that takes a
+            queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream.
+        object:
+          const: chat.message
+        chat:
+          type: string
+          pattern: ^chat_[0-9a-f]{32}$
+          description: The chat the message was sent to.
+        status:
+          type: string
+          description: 'An open set; a client reads a value it does not know as accepted. started: a turn opened
+            for the message. steered: it joined the running turn; outside a Bot''s own chat, an approval that turn
+            was waiting on is declined. In a Bot''s own chat that turn is stopped when its agent does not confirm
+            the message within 3 seconds, and the next turn takes it. queued: it waits in the chat''s queue for a
+            later turn, whether or not a turn runs now. no_turn: it is settled and no turn will ever open for it,
+            such as /clear answered by Kiro Crew itself, a turn that failed before it started, or a chat that
+            refused to run it. Kiro Crew''s own answer is in the chat''s items; the error of the other two is only
+            in the chat''s own record in the dashboard. Do not send the message again for it. accepted: it was
+            taken, and no turn is confirmed to have opened for it; one can still open. response_id is then null: wait
+            on the chat''s stream for the turn whose crew.message_ids hold id, or read the chat''s items once that
+            turn has ended. Do not send the message again as a new one, or the chat gets it twice. The status is what was true when the
+            gateway looked at the chat, right after its last save of the message; the chat''s stream and items
+            tell what happens later.'
+          examples:
+          - started
+          - steered
+          - queued
+          - no_turn
+          - accepted
+        response_id:
+          type:
+          - string
+          - 'null'
+          description: The turn the message started or joined, the id in response.created of GET
+            /v1/crew/chats/{chat_id}/stream; null when no turn is known.
+    ChatClosed:
+      type: object
+      additionalProperties: false
+      required:
+      - object
+      - id
+      - already_closed
+      - closed_workers
+      - failed_workers
+      description: 'What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.'
+      properties:
+        object:
+          const: chat.closed
+        id:
+          type: string
+          pattern: ^chat_[0-9a-f]{32}$
+          description: The chat's id. It stays the same while the chat is closed and once it is reopened.
+        already_closed:
+          type: boolean
+          description: True when the chat was closed before this request, which then changed nothing.
+        closed_workers:
+          type: array
+          items:
+            type: string
+          description: The ids of the workers that closed with the chat. A worker the chat list does not show
+            closes too and is not named.
+        failed_workers:
+          type: array
+          items:
+            type: string
+          description: The ids of the workers that could not be closed. Each is still open; close it by its own id.
+    ChatReopened:
+      type: object
+      additionalProperties: false
+      required:
+      - object
+      - id
+      - already_open
+      description: 'What a reopen did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.'
+      properties:
+        object:
+          const: chat.reopened
+        id:
+          type: string
+          pattern: ^chat_[0-9a-f]{32}$
+          description: The chat's id, the one it had before it was closed.
+        already_open:
+          type: boolean
+          description: True when the chat was open before this request, which then changed nothing.
     ChatInstance:
       type: object
       required:
@@ -1919,6 +2389,10 @@ components:
         content:
           type: string
           description: Returned only when reading a single artifact.
+        content_token:
+          type: string
+          description: Names the current content. Returned with a read of the current content, a create and a change of content; never
+            for an artifact linked to a file. Send it back as expected_token.
         created_at:
           $ref: '#/components/schemas/Timestamp'
         updated_at:
@@ -1966,6 +2440,11 @@ components:
           type: array
           items:
             type: string
+        expected_token:
+          type: string
+          description: The content_token of the read this content was made from. When the content changed since, the
+            answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the
+            content is replaced whatever it is now.
       description: Changing content creates a new version.
     ArtifactVersion:
       type: object
@@ -2415,6 +2894,194 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/WebhookEventType'
+    InboundWebhookTarget:
+      type: object
+      additionalProperties: false
+      required:
+      - kind
+      - id
+      - label
+      description: The one place an inbound webhook sends to.
+      properties:
+        kind:
+          enum:
+          - chat
+          - bot
+          - new
+          description: 'chat: one dashboard chat. bot: the Bot''s own chat. new: a new chat for each message.'
+        id:
+          type:
+          - string
+          - 'null'
+          description: 'chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the
+            agent, by the id GET /v1/models lists. Null when the chat is not listed now or no Bot has the name any more,
+            so a message is refused until it is back, and for a new chat that uses the default agent.'
+        label:
+          type:
+          - string
+          - 'null'
+          description: The name of the chat, Bot or agent, redacted as the chat list redacts a title.
+    InboundWebhook:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - object
+      - label
+      - url
+      - target
+      - instruction
+      - enabled
+      - require_signature
+      - created_by
+      - created_at
+      - last_used_at
+      - expires_at
+      - rotated_at
+      - previous_token_expires_at
+      description: 'A token that sends text to one place, without the token itself (amendment, 2026-12-25, proposed).'
+      properties:
+        id:
+          type: string
+          pattern: ^wht_
+        object:
+          const: inbound_webhook
+        label:
+          type: string
+          description: The name the owner gave it. A message in the chat shows it.
+        url:
+          type: string
+          description: Where a program sends to, at the address this request reached Kiro Crew at.
+        target:
+          $ref: '#/components/schemas/InboundWebhookTarget'
+        instruction:
+          type: string
+          description: What the agent is told about these messages, before each one. Empty when there is none.
+        enabled:
+          type: boolean
+          description: False while the owner has it off; a message is then refused.
+        require_signature:
+          type: boolean
+          description: Whether a message must also be signed with the signing secret.
+        created_by:
+          enum:
+          - owner
+          - chat
+          - app
+          description: 'owner: the owner made it. chat: an agent made it for its own chat, for a limited time. app: an
+            installed app made it for a chat or a Bot of its own; an approval in the turns it starts waits
+            for the owner, whatever the chat''s Trust or YOLO says.'
+        created_at:
+          type: integer
+          description: Unix seconds.
+        last_used_at:
+          type:
+          - integer
+          - 'null'
+          description: When the token was last accepted.
+        expires_at:
+          type:
+          - integer
+          - 'null'
+          description: When the token stops working. Null when it does not expire.
+        rotated_at:
+          type:
+          - integer
+          - 'null'
+        previous_token_expires_at:
+          type:
+          - integer
+          - 'null'
+          description: Until when the token before the last rotate also works.
+    InboundWebhookList:
+      type: object
+      required:
+      - object
+      - data
+      - first_id
+      - last_id
+      - has_more
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/InboundWebhook'
+        first_id:
+          type:
+          - string
+          - 'null'
+        last_id:
+          type:
+          - string
+          - 'null'
+        has_more:
+          const: false
+    CreateInboundWebhookRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - label
+      - target
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 64
+        target:
+          type: object
+          additionalProperties: false
+          required:
+          - kind
+          properties:
+            kind:
+              enum:
+              - chat
+              - bot
+              - new
+            id:
+              type: string
+              description: 'chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new:
+                the agent, by the id GET /v1/models lists; left out, the default agent. An agent that is a Bot is
+                refused: use bot.'
+        instruction:
+          type: string
+          maxLength: 2000
+          description: What the agent is told about these messages, before each one.
+        require_signature:
+          type: boolean
+          default: false
+          description: Whether a message must also be signed. The answer then holds a signing secret.
+    RotateInboundWebhookRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        overlap_seconds:
+          type: integer
+          minimum: 0
+          maximum: 3600
+          default: 0
+          description: How long the previous token also works.
+    InboundWebhookSecrets:
+      type: object
+      additionalProperties: false
+      required:
+      - webhook
+      - token
+      - signing_secret
+      description: The answer of a create and of a rotate. Nothing returns the two secrets again.
+      properties:
+        webhook:
+          $ref: '#/components/schemas/InboundWebhook'
+        token:
+          type: string
+          description: Sent as Authorization Bearer to the webhook's url. Keep it as a password is kept.
+        signing_secret:
+          type:
+          - string
+          - 'null'
+          description: Null unless require_signature is true.
     Deleted:
       type: object
       required:
@@ -2814,6 +3481,12 @@ components:
               type: array
               items:
                 type: string
+            app_created_ids:
+              type: array
+              items:
+                type: string
+              description: With mode selected, the Bots this app created that it may use as well, none of them
+                ticked by the user. Present only when there are any (amendment, 2026-12-22, proposed).
         chat_titles:
           type:
           - boolean
@@ -2858,17 +3531,18 @@ components:
       type: object
       required:
       - template
+      - name
       additionalProperties: false
-      description: Create a helper Bot. The prompt and tools come from a template in the manifest that the user
-        consented to; the request cannot carry prompt text or choose a model.
+      description: Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or
+        a model.
       properties:
         template:
           type: string
-          description: A template name in the manifest's bundle.bot_templates.
+          description: The name of one of the App's own agents, as its agent file declares it.
         name:
           type: string
           maxLength: 80
-          description: Display name; the template's name when omitted.
+          description: The new Bot's name, held to the dashboard's Bot name rules.
     RecallRequest:
       type: object
       required:
@@ -3816,7 +4490,9 @@ components:
         rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs
         keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses
         answered as JSON whose caller''s connection drops is stopped and answered 500; it is not kept, and a retry
-        with the same key runs a new turn. Tool calls the stopped turn made are not undone.'
+        with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23,
+        proposed: (11) An app''s access is judged again once its request holds the key and before it runs: a
+        refusal runs nothing, keeps nothing and frees the key.'
       schema:
         type: string
         minLength: 1
@@ -4224,6 +4900,47 @@ components:
                   message: The first result of this Idempotency-Key is no longer kept; it is not run again.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
+    NotFoundOwnerWake:
+      description: '404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-24). No quota
+        headers.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            not_found:
+              summary: Does not exist, or the caller may not know it exists.
+              value:
+                error:
+                  type: not_found_error
+                  code: not_found
+                  message: Does not exist, or the caller may not know it exists.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            model_not_found:
+              summary: The caller cannot use this agent.
+              value:
+                error:
+                  type: not_found_error
+                  code: model_not_found
+                  message: The caller cannot use this agent.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            idempotency_result_gone:
+              summary: 'Amendment, 2026-12-24: a wake whose answer was not kept may or may not have run; the same
+                key does not run it again.'
+              value:
+                error:
+                  type: not_found_error
+                  code: idempotency_result_gone
+                  message: The first request with this Idempotency-Key was cut off; it is not run again.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
     NotFoundNoQuota:
       description: '404: not_found, model_not_found. For embed-credential endpoints: no quota headers.'
       headers:
@@ -4304,7 +5021,7 @@ components:
                   request_id: req_01JBXQ4K7Y2M
     Conflict:
       description: '409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03,
-        proposed). Carries X-Crew-Quota-* on delegated-credential requests.'
+        proposed), name_taken (amendment, 2026-12-21, accepted by a maintainer on 2026-12-22). Carries X-Crew-Quota-* on delegated-credential requests.'
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'
@@ -4353,6 +5070,82 @@ components:
                   param: null
                   request_id: req_01JBXQ4K7Y2M
                   response_id: resp_0123456789abcdef0123456789abcdef
+    ConflictOwnerWake:
+      description: '409 of POST /v1/crew/owner/bots/{slug}/wake: approval_mode_unset, ambiguous_slug, member_pin_mismatch,
+        member_binding_missing, member_slot_conflict, changed_since_apply, idempotency_key_in_use. No quota headers.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            approval_mode_unset:
+              summary: This Bot has no approval mode; choose one first.
+              value:
+                error:
+                  type: conflict_error
+                  code: approval_mode_unset
+                  message: This Bot has no approval mode; choose one first.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            ambiguous_slug:
+              summary: Several Bots share this slug; name one with member.
+              value:
+                error:
+                  type: conflict_error
+                  code: ambiguous_slug
+                  message: Several Bots share this slug; name one with member.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            member_pin_mismatch:
+              summary: This slug's chat belongs to another Bot.
+              value:
+                error:
+                  type: conflict_error
+                  code: member_pin_mismatch
+                  message: This slug's chat belongs to another Bot.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            member_binding_missing:
+              summary: This Bot's chat has lost the record of whose it is.
+              value:
+                error:
+                  type: conflict_error
+                  code: member_binding_missing
+                  message: This Bot's chat has lost the record of whose it is.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            member_slot_conflict:
+              summary: Another session is in the place of this Bot's chat.
+              value:
+                error:
+                  type: conflict_error
+                  code: member_slot_conflict
+                  message: Another session is in the place of this Bot's chat.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            changed_since_apply:
+              summary: The Bot, its approval mode or its chat changed during this request; send it again.
+              value:
+                error:
+                  type: conflict_error
+                  code: changed_since_apply
+                  message: The Bot, its approval mode or its chat changed during this request; send it again.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            idempotency_key_in_use:
+              summary: A request with this Idempotency-Key is still running; retry after it ends.
+              value:
+                error:
+                  type: conflict_error
+                  code: idempotency_key_in_use
+                  message: A request with this Idempotency-Key is still running; retry after it ends.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
     ConflictNoQuota:
       description: '409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota
         headers.'
@@ -4485,6 +5278,27 @@ components:
                   type: invalid_request_error
                   code: payload_too_large
                   message: Input too large.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+    UnsupportedMediaTypeNoQuota:
+      description: '415: unsupported_media_type. The body is not declared application/json. No quota headers.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            unsupported_media_type:
+              summary: The Content-Type is not application/json.
+              value:
+                error:
+                  type: invalid_request_error
+                  code: unsupported_media_type
+                  message: The Content-Type is not application/json.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     Unprocessable:
@@ -4676,6 +5490,55 @@ components:
                   request_id: req_01JBXQ4K7Y2M
                   retry_after: 5
                   limit: turns
+    TooManyRequestsOwnerWake:
+      description: '429 of POST /v1/crew/owner/bots/{slug}/wake: rate_limited (limit bot_wakes, or no limit
+        field when too many Idempotency-Key results are kept), wake_queue_full (limit waiting_wakes), concurrency_limit
+        (limit turns). No quota headers.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            rate_limited:
+              summary: Too many wakes for this Bot in the last 5 minutes.
+              value:
+                error:
+                  type: rate_limit_error
+                  code: rate_limited
+                  message: Too many wakes for this Bot in the last 5 minutes.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+                  retry_after: 300
+                  limit: bot_wakes
+            wake_queue_full:
+              summary: 10 wakes already wait for this Bot.
+              value:
+                error:
+                  type: rate_limit_error
+                  code: wake_queue_full
+                  message: 10 wakes already wait for this Bot.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+                  retry_after: 30
+                  limit: waiting_wakes
+            concurrency_limit:
+              summary: Too many sessions are live.
+              value:
+                error:
+                  type: rate_limit_error
+                  code: concurrency_limit
+                  message: Too many sessions are live.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+                  retry_after: 5
+                  limit: turns
     TooManyRequestsNoQuota:
       description: '429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential
         endpoints: no quota headers.'
@@ -4817,7 +5680,8 @@ components:
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     OwnerUnauthorized:
-      description: '401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.'
+      description: '401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+        Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.'
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'
@@ -4850,7 +5714,8 @@ components:
                   request_id: req_01JBXQ4K7Y2M
     OwnerForbidden:
       description: '403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard
-        session that is not the owner''s all get this on the Owner tier; /v1 does not hide routes behind 404.'
+        session that is not the owner''s all get this on the Owner tier; /v1 does not hide routes behind 404.
+        Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.'
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'
@@ -4868,6 +5733,46 @@ components:
                   type: permission_error
                   code: owner_only
                   message: This endpoint is only for the owner's own clients.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+    OwnerWakeUnavailable:
+      description: '503 of POST /v1/crew/owner/bots/{slug}/wake: instance_unavailable (the gateway is stopping, or the settings
+        files that name the Bots cannot be read; if that stays, they need a repair), prune_in_progress, store_unavailable (the Bot''s memory store cannot be opened, so its chat does not open). No quota headers.'
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Crew-API-Version:
+          $ref: '#/components/headers/Crew-API-Version'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            instance_unavailable:
+              summary: The crew is offline; usually answered before the request reaches the gateway.
+              value:
+                error:
+                  type: server_error
+                  code: instance_unavailable
+                  message: The crew is offline; usually answered before the request reaches the gateway.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            prune_in_progress:
+              summary: The Bot roster is being tidied; retry later.
+              value:
+                error:
+                  type: server_error
+                  code: prune_in_progress
+                  message: The Bot roster is being tidied; retry later.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            store_unavailable:
+              summary: The Bot's memory store cannot be opened, so its chat does not open.
+              value:
+                error:
+                  type: server_error
+                  code: store_unavailable
+                  message: The Bot's memory store cannot be opened, so its chat does not open.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     OwnerUnavailable:

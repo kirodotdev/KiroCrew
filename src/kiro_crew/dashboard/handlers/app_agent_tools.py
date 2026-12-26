@@ -37,12 +37,15 @@ forward the body this request already holds (the proxy is handed the bytes read 
 the MCP server redacts and caps it.
 
 Body: ``{"tool": str, "arguments": object}``. Refusals: 403 ``loopback_only``,
-``app_not_enabled``, ``session_required``, ``cross_app`` and ``caller_unattributable``,
-404 ``unknown_tool``, 400 ``invalid_json`` and ``invalid_arguments``.
+``app_not_enabled``, ``session_required``, ``cross_app``, ``caller_unattributable`` and
+``awaiting_approval`` (a tool an update added or changed, which the owner has not
+approved: told only to a session no other app owns), 404 ``unknown_tool``, 400
+``invalid_json`` and ``invalid_arguments``.
 
 ``GET /api/app-tools/list`` answers the approved third-party tools (``{"tools": [row]}``,
 ``app_agent_tools.tool_row``), so the ``kirocrew-core`` server can list them without
-reading the owner's approvals, which the session sandbox masks. Same trust class:
+reading the owner's approvals, which the session sandbox masks. A name it does not find
+there is posted here, and this handler alone says whether it is held. Same trust class:
 strict internal, and the handler re-asserts ``internal_auth``.
 """
 
@@ -119,11 +122,53 @@ def _third_party_rows() -> list[dict[str, Any]]:
     return [app_agent_tools.tool_row(t) for t in app_agent_tools.third_party_tools()]
 
 
+def _held(name: str) -> tuple[str, str, bool] | None:
+    """``(app, label, enabled)`` of the app whose tool *name* waits for approval, read off the loop."""
+    from kiro_crew.dashboard.app_scope_refusal import app_label
+
+    tool = next((t for t in app_agent_tools.held_tools() if t.name == name), None)
+    if tool is None:
+        return None
+    manifest = get_app_manifest(tool.app)
+    label = app_label(tool.app, getattr(manifest, "displayName", None))
+    return tool.app, label, is_app_enabled(tool.app)
+
+
 async def api_app_agent_tool_list(request: web.Request) -> web.StreamResponse:
     """GET /api/app-tools/list -- the approved third-party tools; see the module docstring."""
     if request.get("internal_auth") is not True:
         return _refuse(403, "loopback_only", "internal-secret authentication required", "")
     return web.json_response({"tools": await asyncio.to_thread(_third_party_rows)})
+
+
+async def _unknown_or_held(request: web.Request, name: str) -> web.Response:
+    """403 for a held tool told only to its app's session or the person's (not a gone
+    slot's, whose app cannot be known), else the 404 a name no app declares gets."""
+    from kiro_crew.dashboard.token_auth_callers import caller_names_a_missing_slot
+
+    held = await asyncio.to_thread(_held, name)
+    calling_app = request.get("app") or ""
+    if (
+        held is None
+        or (calling_app and calling_app != held[0])
+        or (
+            not calling_app
+            and caller_names_a_missing_slot(
+                getattr(request.app.get("state"), "_slots", None),
+                request.headers.get("X-Session-Key", ""),
+            )
+        )
+    ):
+        return _refuse(404, "unknown_tool", f"no app tool {name!r} is available here", name)
+    from kiro_crew.dashboard.app_scope_refusal import held_tool_refusal
+
+    app, label, enabled = held
+    return _refuse(
+        403,
+        "awaiting_approval",
+        held_tool_refusal(app, label, name, enabled=enabled),
+        f"{app}:{name}",
+    )
 
 
 async def api_app_agent_tool_call(request: web.Request) -> web.StreamResponse:
@@ -141,7 +186,7 @@ async def api_app_agent_tool_call(request: web.Request) -> web.StreamResponse:
         return _refuse(400, "invalid_json", "tool must be a string, arguments an object", "")
     tool, enabled, backed = await asyncio.to_thread(_resolve, name)
     if tool is None:
-        return _refuse(404, "unknown_tool", f"no installed app declares {name!r}", name)
+        return await _unknown_or_held(request, name)
     resource = f"{tool.app}:{name}"
     try:
         cleaned = validate_tool_args(

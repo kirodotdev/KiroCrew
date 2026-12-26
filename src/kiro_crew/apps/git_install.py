@@ -39,6 +39,7 @@ from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, get_app
 from kiro_crew.apps.manifest import app_name_error
 from kiro_crew.apps.registry import (
     _GIT_EXEC_NEUTRALIZER_PAIRS,
+    _git_target_is_option_shaped,
     _git_target_is_unsupported,
     _git_url_host,
     _is_supported_registry_transport,
@@ -168,6 +169,10 @@ def validate_git_url(url: str) -> str:
         raise GitInstallError("the git URL is empty or too long")
     if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
         raise GitInstallError("the git URL contains whitespace or a control character")
+    if _git_target_is_option_shaped(url):
+        raise GitInstallError(
+            "the git URL (or its ssh user name) starts with '-', which git would read as an option"
+        )
     if _git_target_is_unsupported(url):
         raise GitInstallError(
             "the git URL has a query (?), a fragment (#) or a colon in its user name, "

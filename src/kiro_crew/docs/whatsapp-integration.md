@@ -194,6 +194,15 @@ a configured group's allowlist is empty (its own `allowed_wa_ids`, or the global
 one for a group without its own list), since then only you can make the agent
 reply there.
 
+The agent answers a group without your memory, lessons, chat folder, board tags or the
+output of the hooks on your Hooks page, also when you write in the group's tab on the
+dashboard. A project you pick for that tab still applies. The output of the agent's own
+hooks reaches it when you write in the group, not when you write in the tab. When a hook
+refuses a call, the agent is told the reason in the group, and in the tab only that a hook
+refused it. What the engine loads by itself applies there as in every chat: with Kiro the
+rules in `~/.kiro/steering`, with Claude Code your `~/.claude/CLAUDE.md` and your Claude Code
+hooks. Keep nothing private in those.
+
 Groups are configured from **Settings → Messaging Channels → WhatsApp → Groups** rather
 than by hand. The picker lists the groups the linked account has joined, which the
 gateway can only report while the channel is connected, and each row carries that
@@ -244,7 +253,8 @@ and exact, so `/stop the presses` reaches the agent as a sentence.
   message instead.
 - **Tool approval arrives as a numbered question**: the agent does not use tappable
   buttons here, so it asks and you reply `1` (approve), `2` (deny) or
-  `3` (trust this session). No reply within five minutes denies. Only the linked
+  `3` (trust this session). A trusted session still asks about each cloud command
+  that cannot be undone. No reply within five minutes denies. Only the linked
   account can answer, so an allow-listed peer or a group member cannot approve
   anything.
 - **Photos, voice notes and documents you send are read** (a voice note is

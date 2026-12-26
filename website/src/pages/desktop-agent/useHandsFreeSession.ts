@@ -51,6 +51,9 @@
  *   pulses once, and a press on it in that time takes them (`takeHeard`). Words
  *   a send gives back (`handBack`) join the field at once, or at the end of the
  *   utterance in progress.
+ * - For the session's face it gives the microphone's level (`level`) and
+ *   whether speech is coming in now (`hearing`); both are empty while no
+ *   session is open.
  */
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { api } from '../../api/client'
@@ -58,6 +61,7 @@ import { useAppSelector } from '../../store'
 import type { ComposerVoice } from '../../chat-core/composer/useComposerVoice'
 import { getProductName } from '../../i18n'
 import { lastHeard, onReplyPlayed, playedSince } from '../../lib/spokenLines'
+import { beginVoiceSession, dropDuplex, duplexLive, duplexReads, duplexSession, endVoiceSession, onListeningOff } from '../../lib/duplexVoice'
 import { stopSpeaking } from '../chat/speakReply'
 import {
   addressee,
@@ -73,6 +77,7 @@ import {
   ROLL_LATEST_MS,
   SESSION_IDLE_MS,
   SOUND_WITHOUT_WORDS_MS,
+  SPEECH_ONSET_LEVEL,
   SpeechStart,
   tokens,
   voiceAt,
@@ -90,7 +95,7 @@ export interface HandsFreeHost {
   /** Computer Use is on, or not known yet. */
   available: boolean
   /** The session closed because its capture would not start again. */
-  onLost: () => void
+  onLost: (longest?: boolean) => void
 }
 
 /** Where the session's capture is: none (closed), starting one, in one, or
@@ -184,6 +189,9 @@ export function useHandsFreeSession(host: HandsFreeHost) {
   const [pulse, setPulse] = useState(0)
   /** The words kept for a press, shown on the control that takes them. */
   const [heardWords, setHeardWords] = useState<string | null>(null)
+  /** When they go, as `Date.now()` tells it: the timer's own end, so every
+   *  face that shows them counts down to the one moment. */
+  const [heardUntil, setHeardUntil] = useState(0)
   const holding = heardWords !== null
 
   // The agent's voice, as stretches of audio: what the echo rule reads.
@@ -220,6 +228,7 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     forgetHeard()
     heard.current = words
     setHeardWords(words)
+    setHeardUntil(Date.now() + FOLLOW_UP_MS)
     setPulse(n => n + 1)
     heardTimer.current = setTimeout(forgetHeard, FOLLOW_UP_MS)
   }, [forgetHeard])
@@ -267,8 +276,14 @@ export function useHandsFreeSession(host: HandsFreeHost) {
   /** The field as a draft to keep past this document: with a session open,
    *  the field `restoreField` would leave, so words no check has judged are
    *  not kept; with none, the field as it is, dictation's words included,
-   *  since only the person said those to the field. Reads only. */
-  const draft = useCallback((): string => (openRef.current ? leftField().field : hostRef.current.textRef.current), [leftField])
+   *  since only the person said those to the field. *switchedOff*: the preview went off and
+   *  took the panel, so a provider's session keeps its words, as `switchedOff` does. Reads only. */
+  const draft = useCallback((switchedOff = false): string => {
+    const field = hostRef.current.textRef.current
+    if (!openRef.current) return field
+    if (!switchedOff || !duplexSession()) return leftField().field
+    return backlog.current ? afterFieldText(field, backlog.current) : field
+  }, [leftField])
 
   /** Words a send gave back during the utterance join the field as it stands. */
   const keepBacklog = useCallback(() => {
@@ -281,6 +296,7 @@ export function useHandsFreeSession(host: HandsFreeHost) {
   const close = useCallback((opts?: { keepCapture?: boolean; keepField?: boolean }) => {
     if (!openRef.current) return
     openRef.current = false
+    endVoiceSession()
     const wasStarting = phase.current === 'starting'
     const wasCapturing = phase.current === 'capturing'
     phase.current = 'closed'
@@ -344,6 +360,17 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     close()
     hostRef.current.onLost()
   }, [close])
+
+  /** What a provider's session needs was switched off, as the State or its socket tells it,
+   *  or it reached its *longest* time: the session closes, says so, and the words in the field
+   *  stay as a draft. */
+  const switchedOff = useCallback((longest = false) => {
+    if (!openRef.current) return
+    close({ keepField: true })
+    dropDuplex() // no last sound of a withdrawn session goes out
+    hostRef.current.onLost(longest)
+  }, [close])
+  useEffect(() => onListeningOff(switchedOff), [switchedOff])
 
   /** An utterance meant for the agent came: the session stays open for
    *  `SESSION_IDLE_MS` more. It then waits for a decision still out, and for
@@ -430,6 +457,9 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     hostRef.current.voice.disarmForSend()
   }, [clearRollTimer])
 
+  /** A duplex provider has a sentence, or its audio plays: a roll now would change the voice. */
+  const readsHere = useCallback(() => duplexReads() || (duplexLive() && playingRef.current), [])
+
   /** The capture's age passed `ROLL_AFTER_MS`: roll now if no utterance is in
    *  progress (`inProgress`), else at its end (`onEndpoint`), looking again
    *  every `SOUND_WITHOUT_WORDS_MS` for a sound that ended with no words, until
@@ -438,10 +468,10 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     rollTimer.current = null
     const h = hostRef.current
     const now = Date.now()
-    if (!inProgress(now) && h.textRef.current === base.current) roll()
+    if (!inProgress(now) && !readsHere() && h.textRef.current === base.current) roll()
     else if (now - captureSince.current >= ROLL_LATEST_MS) roll(false)
     else rollTimer.current = setTimeout(rollWhenQuiet, Math.min(SOUND_WITHOUT_WORDS_MS, captureSince.current + ROLL_LATEST_MS - now))
-  }, [roll, inProgress])
+  }, [roll, inProgress, readsHere])
 
   const openSession = useCallback(() => {
     if (!hostRef.current.available) return
@@ -452,6 +482,7 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     // The follow-up windows open only while a session is open, and its close
     // forgets them, so a new session starts with none.
     openRef.current = true
+    beginVoiceSession()
     generation.current += 1
     barge.current = new BargeIn()
     refusals.current = 0
@@ -516,7 +547,7 @@ export function useHandsFreeSession(host: HandsFreeHost) {
   }, [voiceError, close, lose])
   // Computer Use turned off ends it too, and so does streaming turned off: only
   // a stream ends an utterance by itself.
-  useEffect(() => { if (!host.available) close() }, [host.available, close])
+  useEffect(() => { if (!host.available) (duplexSession() ? switchedOff : close)() }, [host.available, switchedOff, close])
   const streaming = voice.voice.streamEnabled
   useEffect(() => { if (!streaming) close() }, [streaming, close])
   // Typing in the field ends it as well, keeping the field: an edit stops the
@@ -525,6 +556,7 @@ export function useHandsFreeSession(host: HandsFreeHost) {
   useEffect(() => { if (edited) close({ keepField: true }) }, [edited, close])
   // A closed panel document listens to nothing.
   useEffect(() => () => {
+    if (openRef.current) endVoiceSession()
     generation.current += 1
     for (const timer of [idleTimer, bargeTimer, heardTimer, retryTimer, rollTimer]) if (timer.current) clearTimeout(timer.current)
   }, [])
@@ -644,14 +676,14 @@ export function useHandsFreeSession(host: HandsFreeHost) {
     // An utterance already going, or the one this endpoint says began, waits
     // for its own end to roll (`rollWhenQuiet`). It is asked after the mark is
     // set and `speech.ended` ran above, so it reads this endpoint's.
-    if (now - captureSince.current >= ROLL_AFTER_MS && !inProgress(now)) roll()
+    if (now - captureSince.current >= ROLL_AFTER_MS && !inProgress(now) && !readsHere()) roll()
     else if (!h.voice.cutUtterance()) {
       // No stream to cut: the capture ends, and the next one starts once it drained.
       rolling.current = true
       h.voice.disarmForSend()
     }
     judge(words, at, early)
-  }, [restoreField, clearBargeTimer, roll, judge, inProgress])
+  }, [restoreField, clearBargeTimer, roll, judge, inProgress, readsHere])
 
   /** Words a send did not deliver come back: into the field now when no
    *  utterance is in progress, else at its end (or when the session closes).
@@ -689,9 +721,9 @@ export function useHandsFreeSession(host: HandsFreeHost) {
 
   /** A press on the ghost while words judged none are kept: they are taken as
    *  meant for the agent. False when none are kept. */
-  const takeHeard = useCallback((): boolean => {
+  const takeHeard = useCallback((shown: string | null = heard.current): boolean => {
     const words = heard.current
-    if (words === null) return false
+    if (words === null || words !== shown) return false
     meant(words)
     return true
   }, [meant])
@@ -708,7 +740,14 @@ export function useHandsFreeSession(host: HandsFreeHost) {
 
   const isOpen = useCallback(() => openRef.current, [])
 
-  return { open, isOpen, openSession, close, onEndpoint, handBack, takeHeard, escape, draft, holding, heard: heardWords, pulse, sameSession }
+  // What a listening face shows, a session's or one capture's: the
+  // microphone's level (0 to 1) for the level bars and the ring, and whether
+  // speech is coming in now (a sound at the speech level, or words).
+  const listens = open || (voice.voice.recording && voice.voiceOwned)
+  const shownLevel = listens ? level : 0
+  const hearing = listens && (level >= SPEECH_ONSET_LEVEL || partial.trim() !== '')
+
+  return { open, isOpen, openSession, close, onEndpoint, handBack, takeHeard, escape, draft, holding, heard: heardWords, heardUntil, pulse, sameSession, level: shownLevel, hearing }
 }
 
 export type HandsFreeSession = ReturnType<typeof useHandsFreeSession>

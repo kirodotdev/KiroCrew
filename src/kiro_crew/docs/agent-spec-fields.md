@@ -366,7 +366,12 @@ rule), and a file that is missing or cannot be read, never reaches a KAS session
 checks judge that template, so the turn runs and the file is not rewritten. On KAS the hooks
 Crew fires itself for `kirocrew-lite` are read from that template too, so it fires none;
 on every other harness the session runs the file, so they are read from the file. Session
-broker stubs the template does not mount are withdrawn.
+broker stubs the template does not mount are withdrawn. The template also lists KAS's own
+loader tools (`load_resource`, `tool_load`, `tool_call`;
+`agent_sdk.tool_search.KAS_ENGINE_LOADER_TOOLS`) in `excludedTools`: KAS gives them to every
+session whatever `tools` names and only an exclusion takes them away, and lite mounts nothing
+for them to load, so a background one-liner is sent no tool definition. The kiro-cli template
+and the file carry no `excludedTools`.
 kiro-cli loads the file on disk, so there anything in it is refused as before.
 
 1. Delivered ONLY when Crew governs the session's permission surface
@@ -421,9 +426,10 @@ kiro-cli loads the file on disk, so there anything in it is refused as before.
    (`agent_sdk/backends_models.py`, `ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION`).
    `deepseek` also supports that model-switch channel, while its mirror declares
    the initial model delivered by the lane profile before `session/new`.
-   `prompt` arrives as context text on every harness alike (`build_message`
-   appends the `[AGENT SYSTEM PROMPT]` block for a custom agent with no backend
-   condition on it). The mirror decides DeepSeek's MCP surface; Pi has none.
+   `prompt` arrives as context text on both (`build_message`
+   appends the `[AGENT SYSTEM PROMPT]` block for a custom agent on every harness
+   that does not already hold the prompt). The mirror decides DeepSeek's MCP
+   surface; Pi has none.
 10. `strands` runs the Strands CLI in its Python-project ACP mode, which refuses a
    non-empty `session/new` or `session/load` `mcpServers` array. So the mirror's
    array is written to an owner-only `--mcp-config` file the CLI reads at start,
@@ -474,7 +480,8 @@ from its working directory
 (`ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD`). On `claude` it leaves the file out only
 while the session loads the project's memory files (its envelope sent no
 `settingSources`) and the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
-directly `@`-imports it. `claude_code.py`, `codex.py` and `opencode.py` give `withheld`
+directly `@`-imports it, and it leaves out each file that is also directly in
+`~/.claude/rules` and that the session loads whole from there. `claude_code.py`, `codex.py` and `opencode.py` give `withheld`
 the shared reason `RESOURCES_NO_READER` (`providers/mirrors/base.py`), which opens
 with this page's class name, `no-reader`; `goose.py`'s reason says no channel is
 advertised for them. A new session of a custom agent on a backend whose mirror
@@ -499,7 +506,9 @@ Four classes cover the rest, and `no-channel` is not one of them:
 - **context-instead** — the effect already reaches every harness as ordinary
   prompt text in the `[AGENT SYSTEM PROMPT]` block, so a config projection would
   be a second channel for one guarantee. `prompt` is the field this genuinely
-  covers: a custom agent's prompt is loaded and appended with no backend gate.
+  covers: a custom agent's prompt is loaded and appended wherever the harness does
+  not already hold it. Claude Code gets it in its session envelope, so a new chat
+  there has it as the system prompt and not in the block.
 - **harness-owns-the-vocabulary** — the harness advertises its own list on
   `session/new` and that list is the only source of ids it accepts, so Crew
   CAPTURES the advertised set instead of sending one; projecting the spec's would
@@ -708,8 +717,8 @@ itself:
 - a missing, unreadable or empty file does not refuse the session: the agent
   runs on KAS's default prompt, as kiro-cli runs it with no prompt, and a
   session-start notice names the file (`kas_prompt.prompt_unread_notice`).
-  Every backend that gets the prompt only from the `[AGENT SYSTEM PROMPT]` block
-  (antigravity, claude, codex, opencode, goose, copilot, deepseek, strands, mimocode, pi)
+  Every backend that gets the prompt only through the `[AGENT SYSTEM PROMPT]` block's
+  reader (antigravity, claude, codex, opencode, goose, copilot, deepseek, strands, mimocode, pi)
   shows the same notice when a new dashboard chat starts (a resumed chat gets
   none; wherever the block is read, the WARNING still names the file) for a file
   that block's reader cannot use, a file it skips for its location included;
@@ -793,10 +802,12 @@ delegation cap moved before the first turn; a Bot's own session keeps the raw te
 its essentials compare. The session head (`session_head.py`: `[AGENT SYSTEM
 PROMPT]`, the dashboard `[CRITICAL RULES]` and `[TOOL NAMES]` sent in place of
 the stub) is not sent: Crew's own engine keeps those blocks in the first
-message. The turn after a compaction re-sends the block on every
-backend but claude, where Claude Code keeps the envelope's system prompt through its
-compaction and the block carries only text that prompt does not hold. On kiro-cli the persona still arrives both
-natively and through the injection.
+message. The turn after a compaction re-sends the block, less the text the harness
+still holds: Claude Code keeps the envelope's system prompt through its compaction, and
+KAS keeps its first message, which carries the recorded prompt. A session with no
+record (a resumed KAS session has none) gets the whole block back, and so does every
+other backend. On kiro-cli the persona still arrives both natively and through the
+injection.
 
 The reader also recognizes an older managed `file://` pointer under a Crew data
 home or installed package. A desktop update or fallback gateway can leave that
@@ -1095,7 +1106,8 @@ mapping, and only an unmapped custom agent's row also depends on the harness:
 default maps nothing. A Bot's conductor and worker take the `kirocrew` rows
 too, being default agents (`KIROCREW_DEFAULT_AGENT_NAMES`, which the set is built
 from), except that on kiro-cli an unmapped one gets the inherited skill trees. In
-every row the `skill_search` scope is the same set the skill directory lists.
+every row the `skill_search` scope is the same set the skill directory lists, plus,
+for a custom agent, the skills its own `permissions` allow by name (below).
 
 The inherited trees are what kiro-cli gives a custom agent by default:
 `~/.kiro/skills` and the workspace's `.kiro/skills`
@@ -1106,14 +1118,57 @@ keyed on the harness label a turn is built with: the backend carrying that label
 must have `SessionCapabilities.inherits_kiro_default_resources`, which only kiro-cli has.
 A chat or member session is built with its served harness's label, and KAS's is
 `kas`, not `acp`, so there an unmapped custom agent on KAS, Claude Code or any
-other harness gets no skill directory and an empty `skill_search` scope; map its
-skills with `skill://` entries to give it any. Webhook turns from
+other harness gets no skill directory. Its `skill_search` scope holds only the
+skills its `permissions` allow by name (below). Map its skills with `skill://`
+entries to give it any others. Webhook turns from
 `/api/hooks/agent` follow the same rule: their first turn is built with the
-served label too, so on KAS its skill directory and `skill_search` scope agree.
+served label too, so on KAS its skill directory and `skill_search` scope are the
+ones a KAS chat gets.
 
 On kiro-cli, a workspace that
 sets `chat.disableInheritingDefaultResources` gets none, and so does an agent that
 excludes or disables `skill_search`.
+
+A custom agent also reaches each skill of `~/.kiro/skills` or a trusted workspace's
+`.kiro/skills` that its own `permissions` allow by name, through `skill_search` and
+a `$name` token (`agent_sdk.named_skill_allows.with_named_skill_allows`). Kiro
+cloud's replica is left out, because only KAS loads its skills and applies the
+organization's policy to them. A skill counts when a plain
+`{"capability": "skill", "effect": "allow", "match": [...]}` rule lists its name
+literally. A pattern entry, or a rule with any other key, names no skill. The KAS
+projection keeps each such skill for the same spec's own skill tool. On every
+harness, Crew's scope adds only the ones that pass the checks that follow, and none
+of the replica's. The named allows add nothing to the skill directory,
+which lists such a skill only when the agent inherits its tree. A skill the spec
+also denies or asks for is left out. A skill whose name, or whose folder name
+in any case, the agent's scope already holds is left out too, so a mapped copy keeps
+its key and a `$` token of its folder name still loads it. The scope holds the skills
+that Crew's skill catalog serves for the agent's `skill://` entries. These come from
+every root of the catalog, such as Crew's own skills folder, a `skills.extra_paths`
+root or a trusted workspace's `.kiro/skills`, and from the folders below an entry's
+path before its first wildcard. An entry's wildcard matches across folders there,
+and the catalog does not look inside a folder whose name starts with `.` or is
+`node_modules`, `__pycache__` or `site-packages`. A skill with a companion
+(`living-ui` with `living-ui-blocks`) joins the scope with it or not at all. Both
+checks also apply to the companion, unless the agent's scope already holds that same
+file. A skill whose folder, or whose companion's folder, links to a folder outside its
+tree is left out, unless the link resolves inside Kiro Crew's installed package or
+the data home's `apps` folder, as Crew's skill catalog treats such a link when it
+walks a skills folder. A skill whose companion's folder or `SKILL.md` file is a link
+that leads to no skill file, such as a broken link, is left out too, and so is a skill
+whose companion file or folder Kiro Crew lacks permission to read. In a trusted
+workspace's `.kiro/skills`, a linked folder or file is left out wherever it points, as
+Crew's skill catalog leaves it out of a project's tree, and only the tree's top-level
+skills count. Kiro Crew reads each of their names only inside the workspace, as the
+catalog reads a project's skills. While the catalog is still listing the skills for
+the first time, or when the agent's scope holds more skill files than one read covers
+(`kas_skill_scope._MAX_SKILL_FILES`), the agent takes no named skill, and a warning
+names the agent. When `~/.kiro/skills` or the workspace's tree holds more skills than
+one read covers, a skill past that bound is not added, and a warning names the agent.
+Only a custom
+agent, as `default_crew_servers.is_custom_agent` decides, takes them. Crew's own
+agents, a Bot's conductor and worker, an app's agent, an agent with saved or pending
+capability choices and one whose capability state Kiro Crew cannot read take none.
 
 Every other spec Kiro Crew generates for itself, except a Bot's conductor and worker
 (`is_kirocrew_default_agent`), is a `custom` row, so a generated agent
@@ -1146,7 +1201,11 @@ relative `file://.kiro/steering/...` entry that can match only `.md` files
 (`acp/kas_steering.py`). When the workspace tree holds files that may be
 `inclusion: auto` (KAS skips one with no `description`), the shipped
 `file://.kiro/steering/**/*.md` entry gives way to one entry per such file, by its
-own path, so KAS reads just those on every turn. The entry is kept as before when
+own path, so KAS reads just those on every turn. A file counts when its front
+matter's `inclusion` value may read `auto`, when that front matter holds a
+backslash, or when it holds both words and Crew cannot parse it or the value is
+not text; a word such as
+"automatically" elsewhere does not. The entry is kept as before when
 the tree holds a link or a folder it cannot read, or when KAS might read those
 paths otherwise or with less of its resource budget (a `*` or `?` in a name,
 another `file://` entry before it or another steering entry, more than 32 files or
@@ -1271,7 +1330,7 @@ not resurrected on the next boot.
 | `kirocrew-dashboard-manager.json` | generated | every gateway start (a page-work subagent; no Bot prompt routes to it, because the gateway refuses a subagent's dashboard calls with `no_dashboard_slot`, so a Bot changes its page in its own thread) |
 | `kirocrew-mate-conductor.json` | generated into `~/.kiro/mates/agents/`, not here, so kiro-cli does not list it (the Kiro CLI harness selects it through the managed skill view it writes for it); an earlier build's copy here is removed at start; (the default template under its own name, with only Crew's own platform MCP servers, `includeMcpJson` off, the default built-ins, and no sub-agent, `task_run` or `workflow_run`; your own servers reach a Bot's worker, never this chat; with the `bot_chat_app_tools` feature preview on, a Bot's chat also gets the servers an enabled app offers in `contributes.botChatServers` once you approve the app's `tools` scope and tick that Bot, added per session and never written to this file) | every gateway start (what a Bot's own chat runs on) |
 | `kirocrew-mate-worker.json` | generated into `~/.kiro/mates/agents/`, not here, so kiro-cli does not list it (the Kiro CLI harness selects it through the managed skill view it writes for it); an earlier build's copy here is removed at start; (the default template under its own name) | every gateway start (what a Bot's worker sessions run on; on KAS the Bot's own `~/.kiro/mates/agents/<id>.json` adds its `prompt`, servers, skills and those servers' approvals at session start, under the governance ceiling) |
-| `kirocrew-heartbeat.json` | DERIVED from `kirocrew.json` (its `kirocrew-core` entry, `autoApprove` included) | every gateway start, and re-checked before every heartbeat session |
+| `kirocrew-heartbeat.json` | DERIVED from `kirocrew.json` (its `kirocrew-core` entry, `autoApprove` included; its `tools` name only the `kirocrew-core` tools a heartbeat may call) | every gateway start, and re-checked before every heartbeat session |
 | an app's generated agent | the App Kit | regenerated on app refresh; containment fields are framework-owned |
 | your own `<name>.json` / `<name>.md` | yours | `model` / `skills` via the Template pane and `toolAliases` on rebuild; nothing else. `.md` is read-only to Crew entirely |
 | `<project>/.kiro/agents/*` | the checkout's | never rewritten; shadows the user-level spec of the same name on kiro-cli only |
@@ -1494,7 +1553,8 @@ runs on KAS, where the rule above applies.
 
 The worker and heartbeat specs each have a freshness contract, because each
 copies the default spec. The heartbeat spec copies only the `kirocrew-core`
-server entry; before every heartbeat session Crew compares its `mcpServers`,
+server entry and names in `tools` the few of its tools that a heartbeat may call;
+before every heartbeat session Crew compares its `mcpServers`,
 `tools`, keys and `includeMcpJson` (which must be literally `false`) against
 what the default spec derives, re-derives once on a mismatch, and refuses the
 start with `DerivedSpecStale` if it still differs.

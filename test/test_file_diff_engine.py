@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-import hashlib
 import io
 import math
 import os
@@ -629,7 +628,7 @@ def test_a_failed_normalize_never_reaches_git(repo: Path, monkeypatch) -> None:
     f.write_bytes(b"b\n")
     seen: list[Path] = []
 
-    def fail(kind, view, src, dst, *, deadline, cell_redactor=None, checksum_key=None):
+    def fail(kind, view, src, dst, *, deadline, cell_redactor=None, checksum_key=None, **_):
         dst.write_text("partial")
         seen.append(dst)
         return formats.NormalizeResult(ok=False, reason="unsupported")
@@ -693,8 +692,8 @@ def test_a_non_owner_audience_is_redacted_whole_across_a_chunk_boundary(
     monkeypatch.setattr(
         redact_stream,
         "redact_file",
-        lambda src, dst, redactor, *, deadline: real(  # flake-ok: forwards the deadline
-            src, dst, redactor, deadline=deadline, chunk_chars=1010
+        lambda src, dst, redactor, *, deadline, limit=None: real(  # flake-ok: forwards the deadline
+            src, dst, redactor, deadline=deadline, chunk_chars=1010, limit=limit
         ),
     )
 
@@ -1278,36 +1277,12 @@ def test_a_clean_working_tree_encoded_file_is_clean_not_modified(repo: Path) -> 
     assert engine.compute(_req(f))["status"] == "modified"
 
 
-def test_only_unicode_encodings_with_a_byte_order_are_working_tree_codecs() -> None:
-    assert sides._text_encoding("UTF-16LE") == "utf-16-le"
-    assert sides._text_encoding("utf-32be") == "utf-32-be"
-    for name in ("SHIFT_JIS", "UTF-7", "UTF-16LE-BOM", "zlib", "no-such-codec"):
-        assert sides._text_encoding(name) is None
-
-
-def _digest(path: Path, **kw) -> str | None:
-    return sides._converted_sha256(path, deadline=math.inf, **kw)  # flake-ok: no deadline
-
-
-def test_a_decoded_digest_reads_across_chunk_edges_and_stops_on_a_bad_tail(tmp_path: Path) -> None:
-    # A one-character prefix puts a surrogate pair across the 1 MiB read edge.
-    text = "a" + "\U0001f600" * 300_000
-    f = tmp_path / "wide.txt"
-    f.write_bytes(text.encode("utf-16-le"))
-    want = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    assert _digest(f, fold=False, encoding="utf-16-le") == want
-    f.write_bytes(b"\xff")  # half a character at the end
-    assert _digest(f, fold=False, encoding="utf-16-le") is None
-
-
-def test_a_forced_text_rule_folds_crlf_and_keeps_a_nul_or_a_lone_cr(tmp_path: Path) -> None:
-    f = tmp_path / "mixed.txt"
+def test_a_forced_text_rule_folds_crlf_and_keeps_a_nul_or_a_lone_cr(repo: Path) -> None:
+    # A forced rule converts CRLF and keeps a NUL or a lone CR as data, as git does.
+    _commit(repo, ".gitattributes", b"*.txt text\n")
+    f = _commit(repo, "mixed.txt", b"a\nb\x00\rc\n")
     f.write_bytes(b"a\r\nb\x00\rc\r\n")
-    assert _digest(f) == hashlib.sha256(b"a\nb\x00\rc\n").hexdigest()
-    # Git's own detection (text=auto, core.autocrlf) takes such a file for binary.
-    assert _digest(f, auto=True) is None
-    f.write_bytes(b"a\r\nb\r")  # a lone CR at the end is data under a forced rule
-    assert _digest(f) == hashlib.sha256(b"a\nb\r").hexdigest()
+    assert engine.compute(_req(f))["status"] == "clean"
 
 
 def test_a_real_edit_below_the_repository_root_is_not_taken_for_clean(repo: Path) -> None:
@@ -1447,6 +1422,7 @@ def test_core_autocrlf_in_the_users_own_config_is_read(
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(home))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)  # unset: git's own ~/.gitconfig
     f.write_bytes(b"one\r\ntwo\r\n")
     assert engine.compute(_req(f))["status"] == "clean"
 

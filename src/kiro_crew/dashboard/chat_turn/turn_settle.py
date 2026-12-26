@@ -12,7 +12,7 @@ type-checker and the import-inventory guards.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.chat_utils import (
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
@@ -20,6 +20,8 @@ from kiro_crew.dashboard.chat_utils import (
     _EMPTY_AUTO_CONTINUE_MSG,
     _POSTTOKEN_RECOVER_MSG,
     _QUIET_END_REFUSED_CONTINUE_MSG,
+    _REFUSED_CALL_NO_REPLY_CONTINUE_MSG,
+    EMPTY_RUNG_CAPACITY_RETRY,
     EMPTY_RUNG_CONTINUE,
     EMPTY_RUNG_GIVE_UP,
     EMPTY_RUNG_REPLAY,
@@ -37,6 +39,7 @@ from kiro_crew.dashboard.chat_utils import (
     tool_calls_are_read_only_preparation,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
+from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.llm_helpers import provider_active_model
 from kiro_crew.messaging.empty_turn_copy import EMPTY_TURN_NOTICE, EMPTY_TURN_NOTICE_AFTER_WORK
 from kiro_crew.security import redact
@@ -55,6 +58,7 @@ if TYPE_CHECKING:
         logger,
         read_context_tokens,
     )
+    from kiro_crew.dashboard.chat_turn.host_refusals import _open_refusal_reasons
     from kiro_crew.dashboard.chat_turn.model_fallback import (
         _configured_refusal_fallback,
         _record_refused_cycle,
@@ -68,10 +72,23 @@ if TYPE_CHECKING:
         _should_suppress_requeue,
         refusal_card_text,
     )
+    from kiro_crew.dashboard.chat_turn.refusal_shape import (
+        RefusalShapeVerdict,
+        is_short_plain_reply,
+        refusal_shape_verdict,
+    )
     from kiro_crew.dashboard.chat_turn.segment_flush import _drop_segment_head, _flush_segment
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
+    from kiro_crew.dashboard.chat_turn.turn_ending import (
+        _capacity_retry_owed,
+        _keeps_its_conversation,
+    )
     from kiro_crew.dashboard.chat_turn.turn_entry import _session_stop_generation, _stop_pressed
-    from kiro_crew.dashboard.chat_turn.turn_ledgers import _queue_recovery, _report_consumed
+    from kiro_crew.dashboard.chat_turn.turn_ledgers import (
+        _arm_no_reply_continuation,
+        _queue_recovery,
+        _report_consumed,
+    )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import _flush_text_stream
 
@@ -90,6 +107,19 @@ _REFUSAL_FALLBACK_SAME_MODEL_NOTICE = (
 )
 
 
+def _decline_context_tokens(client: Any) -> tuple[int, int]:
+    """The ``(used, window)`` pair a decline line prints, or ``(0, 0)`` when the
+    provider has not measured the context: right after a compaction it reads a
+    used count of 0 and marks it unknown, and ``context=0/<window>`` would read
+    as an empty context."""
+    from kiro_crew.session_parts.provider_probes import _context_pct_is_unknown
+
+    _used, _window = read_context_tokens(client)
+    if not _used and _context_pct_is_unknown(client):
+        return 0, 0
+    return _used, _window
+
+
 def _decline_log_fields(turn: _ChatTurn, model: str, context: tuple[int, int] | None = None) -> str:
     """The fields every content-filter decline WARNING ends with, from one place
     so the decline sites cannot drift: the model that declined, who started the
@@ -99,7 +129,7 @@ def _decline_log_fields(turn: _ChatTurn, model: str, context: tuple[int, int] | 
     model id on this path gets. *context* is a ``(used, window)`` pair read before
     a model swap; without one the session's is read now."""
     _model = redact(str(model))[:120] or "-"
-    _used, _window = context or read_context_tokens(turn.client)
+    _used, _window = context or _decline_context_tokens(turn.client)
     _fields = (
         f"model={_model!r} origin={turn._crew_log_actor} "
         f"recovery={turn._synthetic_recovery_turn} prompt_chars={len(turn.full_message)}"
@@ -175,6 +205,68 @@ def _turn_tool_result_texts(turn: _ChatTurn) -> list[str]:
             meta = row.get("meta")
             out.append(str((meta.get("output") if isinstance(meta, dict) else "") or ""))
     return out
+
+
+def _refusal_echo_texts(turn: _ChatTurn) -> list[str]:
+    """The text a final reply could be echoing: tool outputs, the person's
+    message, and the user steers this turn consumed.
+
+    ``_user_authority_text`` holds the steers the session's own person consumed
+    (``steer_queue`` extends it), which the original message alone does not.
+    """
+    texts = _turn_tool_result_texts(turn)
+    if turn.user_typed_message:
+        texts.append(turn.user_typed_message)
+    if turn._user_authority_text:
+        texts.append(turn._user_authority_text)
+    return texts
+
+
+def _log_refusal_shape_shadow(
+    turn: _ChatTurn, answer_text: str, stop_reason: str, tool_calls: int
+) -> None:
+    """Shadow-only refusal-shape check for an answer on a plain ``end_turn``.
+
+    A harness can deliver a provider's canned refusal as ordinary text with
+    ``stop_reason: end_turn`` and no structured refusal, so the turn settles as
+    a successful answer. When the final segment has the refusal shape, log a
+    closed-field WARNING (no text) so the detector can be measured before
+    anything user-visible changes. This never alters the turn.
+    """
+    if stop_reason != STOP_REASON_END_TURN or turn._terminal_directive_applied:
+        return
+    if turn._user_authority_overflowed:
+        # A steer the size bound dropped leaves the echo evidence incomplete,
+        # so this turn cannot tell an echo from a real refusal.
+        return
+    if _stop_pressed(turn) or not is_short_plain_reply(answer_text):
+        return
+    quoted_texts = _refusal_echo_texts(turn)
+    earlier_replies = [
+        str(row.get("content") or "")
+        for row in turn.slot.messages
+        if row.get("role") == "assistant"
+    ]
+    verdict: RefusalShapeVerdict = refusal_shape_verdict(
+        answer_text,
+        after_tool_use=tool_calls > 0,
+        quoted_texts=quoted_texts,
+        earlier_replies=earlier_replies,
+    )
+    if not verdict.matched:
+        return
+    logger.warning(
+        "Refusal-shaped reply on end_turn for slot %s — shadow only, turn "
+        "unchanged [short_plain=%s after_tool_use=%s quoted=%s "
+        "refusal_phrase=%s repeated=%s] %s",
+        turn.slot.key,
+        verdict.short_plain,
+        verdict.after_tool_use,
+        verdict.quoted,
+        verdict.refusal_phrase,
+        verdict.repeated,
+        _decline_log_fields(turn, provider_active_model(turn.client)),
+    )
 
 
 def _classify_turn_banner(turn: _ChatTurn) -> int:
@@ -287,6 +379,10 @@ def _settle_provider_budget_banner(turn: _ChatTurn) -> None:
     _stop_reason = turn._stop_reason
     if turn._terminal_directive_applied:
         return
+    if _capacity_retry_owed(turn):
+        # The L1 retry repeats the refused call, or says its attempts are spent.
+        turn._recovering_provider_artifact = False
+        return
     # Only a turn the engine itself ended (`end_turn`) may be republished as a
     # provider-budget artifact; a cancelled or otherwise-terminal turn keeps the
     # engine's own stop reason. Overwriting a cancelled turn here would make the
@@ -299,11 +395,12 @@ def _settle_provider_budget_banner(turn: _ChatTurn) -> None:
         _ended_itself
         and not turn._kas_observe
         and turn._prompt_depth == 0
-        and not turn._refusal_reasons
+        and _keeps_its_conversation(turn)
+        and not _open_refusal_reasons(turn)
         and not _should_suppress_requeue(slot)
         and not _stop_pressed(turn)
         and not _has_user_queued_followup(slot)
-        and not getattr(slot, "_pending_steers", None)
+        and not person_pending_steers(slot)
         and not slot._posttoken_retry_used
     )
     if _can_recover_budget_banner:
@@ -368,7 +465,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
     _is_synthetic = turn._is_synthetic
     _prompt_depth = turn._prompt_depth
     _recovering_compaction = turn._recovering_compaction
-    _refusal_reasons = turn._refusal_reasons
+    _open_refusals = _open_refusal_reasons(turn)
     _retrying_empty = turn._retrying_empty
     _saw_terminal_event = turn._saw_terminal_event
     _saw_text_chunk = turn._saw_text_chunk
@@ -416,6 +513,9 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
     _branch_answer_text = (
         _answer_text if _stop_reason == STOP_REASON_REFUSAL else _continuation_answer_text
     )
+    # Shadow only: a provider's canned refusal that arrived as plain text on an
+    # end_turn is logged here for measurement; the turn settles unchanged.
+    _log_refusal_shape_shadow(turn, _branch_answer_text, _stop_reason, _turn_tool_calls)
 
     # A turn with no answer after compaction still has to preserve every
     # pre-compaction fragment and control notice, but it must not take the
@@ -648,9 +748,10 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         stop_reason=_stop_reason,
         end_turn_reason=STOP_REASON_END_TURN,
         prompt_depth=_prompt_depth,
+        taken=turn._kas_observe or _capacity_retry_owed(turn) or not _keeps_its_conversation(turn),
         compaction_continue_retries=slot._compaction_continue_retries,
         is_cancelled=(_stop_reason == STOP_REASON_CANCELLED),
-        refusal_reasons=_refusal_reasons,
+        refusal_reasons=_open_refusals,
         # Same user-intent gates as the promise-only arm in _turn_ending_chain,
         # for the same reasons: a Stop pressed during compaction can surface here
         # as a plain end_turn, and a user follow-up already queued must win over
@@ -661,7 +762,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         # channel surface is seen here too.
         stop_generation_unchanged=not _stop_pressed(turn),
         queue_empty=not _has_user_queued_followup(slot),
-        no_pending_steers=(not getattr(slot, "_pending_steers", None)),
+        no_pending_steers=not person_pending_steers(slot),
     ):
         slot._compaction_continue_retries += 1
         logger.info(
@@ -708,7 +809,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         and _stop_reason != STOP_REASON_CANCELLED
         and not turn._produced_visible_output
         and not turn._terminal_directive_applied
-        and not _refusal_reasons
+        and not _open_refusals
     ):
         # An observe turn sent nothing, so an empty one is not a model that
         # failed to answer: KAS ran no turn here (its nudge went to a busy
@@ -735,7 +836,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         and _stop_reason != STOP_REASON_MAX_TURN_REQUESTS
         and not turn._produced_visible_output
         and not turn._terminal_directive_applied
-        and not _refusal_reasons
+        and not _open_refusals
     ):
         _had_empty_response_verdict = True
         turn._had_empty_response_verdict = _had_empty_response_verdict
@@ -743,9 +844,11 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         # Precedence: a turn that ended on a recoverable tool refusal also has
         # empty assistant_text when the model went straight to the blocked
         # tool with no preamble. That is NOT a blind-retry case — re-running
-        # the same message just re-hits the same gate. The `not _refusal_reasons`
+        # the same message just re-hits the same gate. The `not _open_refusals`
         # guard lets it fall through to _turn_stop_hook's refusal-recovery path,
         # which hands the model the reason so it can adapt instead of looping.
+        # A refusal the model was already told about in-band gets no such
+        # recovery, so it stays here and takes the continuation rung.
         #
         # "Empty" here means only "the final assistant segment is empty", and
         # that is NOT the same as "the turn did nothing". `assistant_text` is
@@ -761,7 +864,8 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
             stop_reason=normalize_stop_reason(_stop_reason),
             saw_text=_saw_text_chunk,
             flushed_visible=_turn_flushed_visible_text,
-            had_tools=_turn_tool_calls > 0,
+            # A refused call was dispatched too: replaying the message re-hits its gate.
+            had_tools=_turn_tool_calls > 0 or bool(turn._refusal_reasons),
             had_thinking=_turn_thought,
             billed=_turn_billed,
         )
@@ -809,10 +913,18 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
             )
             _retrying_empty = True
             turn._retrying_empty = _retrying_empty
+        elif _capacity_retry_owed(turn):
+            _empty_rung = EMPTY_RUNG_CAPACITY_RETRY
         elif (
             _prompt_depth == 0
             and slot._empty_response_retries < 1 + _empty_max_auto_continues()
+            # The user-intent gates of every continuation: a Stop on any surface, or
+            # words the user already sent, win over a prompt the runner writes.
             and not _should_suppress_requeue(slot)
+            and not _stop_pressed(turn)
+            and not _has_user_queued_followup(slot)
+            and not person_pending_steers(slot)
+            and _keeps_its_conversation(turn)
             and _empty_auto_continue_enabled()
         ):
             # Second consecutive empty: the silent SAME-message re-queue
@@ -841,6 +953,8 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
                 slot._empty_response_retries = max(slot._empty_response_retries + 1, 2)
                 # This turn's tools landed; later turns of the episode must know.
                 slot._empty_episode_productive = True
+                if turn._refusal_reasons:
+                    slot._empty_episode_refused = True
             else:
                 slot._empty_response_retries += 1
             # Ordinal of THIS continuation (1-based): the counter minus the
@@ -880,11 +994,14 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
                         ),
                     },
                 )
-                _empty_continue_msg = (
-                    _QUIET_END_REFUSED_CONTINUE_MSG
-                    if turn._terminal_directive_refused
-                    else _ACTIVITY_NO_REPLY_CONTINUE_MSG
-                )
+                # The blocked call first: the other two bodies say everything already ran.
+                # Per episode, since a later silent turn need not have a blocked call.
+                if slot._empty_episode_refused:
+                    _empty_continue_msg = _REFUSED_CALL_NO_REPLY_CONTINUE_MSG
+                elif turn._terminal_directive_refused:
+                    _empty_continue_msg = _QUIET_END_REFUSED_CONTINUE_MSG
+                else:
+                    _empty_continue_msg = _ACTIVITY_NO_REPLY_CONTINUE_MSG
             else:
                 slot.append(
                     "notice",
@@ -903,13 +1020,14 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
                     },
                 )
                 _empty_continue_msg = _EMPTY_AUTO_CONTINUE_MSG
-            _queue_recovery(
+            _continue_qid = _queue_recovery(
                 turn,
                 0,
                 _empty_continue_msg,
                 kind=SYNTHETIC_RECOVERY_KIND,
                 payload=RecoveryPayload.CONTINUATION,
             )
+            _arm_no_reply_continuation(turn, _continue_qid)
             _retrying_empty = True
             turn._retrying_empty = _retrying_empty
         else:
@@ -981,7 +1099,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
     # observable for future grammar decisions. Never log the model text.
     if (
         _stop_reason == STOP_REASON_END_TURN
-        and not _refusal_reasons
+        and not turn._refusal_reasons
         and tool_calls_are_read_only_preparation(
             _turn_tool_calls,
             tuple(_turn_tool_identities),

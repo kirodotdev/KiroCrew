@@ -857,10 +857,14 @@ def warm_own_host_names() -> None:
     so on the event loop it is always refused (off the loop it waits briefly for
     the read, ``_netlink_publish_waited``).  The worker reads the netlink table
     before any DNS lookup and publishes it at once.  This only runs the
-    synchronous seed and schedules the worker; the gateway startup hook calls it
-    through ``asyncio.to_thread`` so the seed stays off the event loop.
+    synchronous seed, schedules the worker and reads the share-host set the path
+    checks fold with (``paths_resolver._own_share_hosts``); the gateway startup hook
+    calls it through ``asyncio.to_thread`` so those reads stay off the event loop.
     """
+    from kiro_crew.security.paths_resolver import _own_share_hosts
+
     _own_host_names()
+    _own_share_hosts()
 
 
 def _publish_netlink_addresses(addrs: "set[str]") -> None:

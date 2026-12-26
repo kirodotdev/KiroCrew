@@ -21,7 +21,8 @@ no extra dependency); its listeners run on its own threads, hence the lock.
 A link that keeps breaking must not turn into a storm of Slack calls. One
 backfill runs at a time, reading gaps pinned at each hello. A gap whose read fails
 stays saved and is asked once per paced pass; passes are at least 300 s apart.
-Only a deleted thread's gap is dropped. A pass reads conversation gaps and thread
+A deleted thread or an untracked thread missing a read scope loses its gap.
+A pass reads conversation gaps and thread
 gaps from one list, in the order saved, so a gap that timed out waits behind both.
 The opt-in start window is listed once for a hello, from that hello's time; a
 listing Slack did not answer is asked again in the next pass, and the pass reads
@@ -53,9 +54,9 @@ from slack_sdk.socket_mode.request import SocketModeRequest
 from slack_sdk.socket_mode.response import SocketModeResponse
 from slack_sdk.web import WebClient
 
-from kirocrew_channel_slack.files import file_rows
+from kirocrew_channel_kit.files import file_rows
+from kirocrew_channel_kit.owner import open_state, read_state
 from kirocrew_channel_slack.names import Names, user_label
-from kirocrew_channel_slack.owner import open_state, read_state
 
 #: Message subtypes that are a person (or bot) saying something new. Edits,
 #: deletes, joins and the like are not delivered.
@@ -86,7 +87,7 @@ BACKFILL_THREADS = 200
 BACKFILL_PACE_S = 1.5
 #: Rate-limit waits allowed for one page after the first page of a gap.
 PAGE_RATE_LIMIT_WAITS = 3
-#: The error no later read heals: the gap is dropped the first time.
+#: Slack's error for a deleted thread, whose gap is always dropped.
 THREAD_GONE = "thread_not_found"
 #: The wait after an HTTP 429 that names none, and the longest wait taken from one.
 RETRY_AFTER_S = 30.0
@@ -105,6 +106,9 @@ RECONNECT_CAP_S = 300.0
 RECONNECT_POLL_S = 1.0
 #: Seconds between two logged socket error tracebacks.
 ERROR_TRACE_EVERY_S = 600.0
+#: The ``via`` of a relayed envelope the gateway read back from its own file after a
+#: restart (``relay_feed``): not read from Slack, so its row is never live.
+REPLAY_VIA = "relay-replay"
 #: Conversation kinds listed for the start window. Private channels and group DMs
 #: need groups:read / mpim:read, which the app may not hold.
 SEED_TYPES = "public_channel,im"
@@ -221,11 +225,13 @@ def message_update(ev: dict[str, Any], bot_user: str) -> tuple[str, dict[str, An
         "conversation": channel,
         "user": str(ev.get("user") or ev.get("bot_id") or ""),
         # Another app's or bot's post, a post an app made under a person's own id
-        # included (it carries the app's id or profile). ``"*"`` lets every person
-        # through, never a bot: two bots on "*" would otherwise answer each other
-        # without end.
+        # included (it carries the app's id or profile). ``"*"`` hears it too; the
+        # gateway bounds how many in a row a thread takes, so two bots on "*"
+        # cannot answer each other without end.
         "is_bot": bool(ev.get("bot_id") or ev.get("app_id") or ev.get("bot_profile"))
-        or ev.get("subtype") == "bot_message",
+        or ev.get("subtype") == "bot_message"
+        # Slackbot's own post (a reminder) carries none of those marks.
+        or ev.get("user") == "USLACKBOT",
         "text": text,
         "thread": thread if thread and thread != ts else None,
         "mentions_bot": bool(bot_user) and f"<@{bot_user}>" in text,
@@ -319,6 +325,8 @@ class SocketFeed:
         # events; admit each by its own posture question if that is needed.
         self.team_id = team_id
         self._lock = threading.Lock()
+        self._rollback_size: int | None = None
+        self._dir_sync_owed = False
         self._rows: list[dict[str, Any]] = []
         self._keys: OrderedDict[str, None] = OrderedDict()
         #: conversation id -> newest top-level ts held, the backfill start point.
@@ -411,7 +419,10 @@ class SocketFeed:
                     continue  # a line cut by kill -9 mid-write; its envelope was never acked
         self._loading = False
         self.seq = max([start_seq] + [int(r["update_id"]) for r in self._rows])
-        self.client = self._new_client()
+        #: No app token, no socket: the relay feed (``relay_feed``) hands envelopes in.
+        self.client: _Client
+        if app_token:
+            self.client = self._new_client()
 
     def _new_client(self) -> _Client:
         """A Socket Mode client with threads of its own, used for one session only.
@@ -544,34 +555,67 @@ class SocketFeed:
     def take(self, key: str, message: dict[str, Any], via: str = "socket") -> bool:
         """Journal one message unless its key was seen. True when it was new.
 
-        *via* (socket, retry or backfill) is kept in the journal row, for audits.
-        Every row taken is live for as long as this process runs: each caller hands
-        over what it read from Slack itself, over the socket or the Web API, and the
-        key check above keeps a message whose row the journal holds from being
-        taken again.
+        *via* (socket, retry, backfill, relay or relay-replay) is kept in the journal
+        row, for audits. Every row taken is live for as long as this process runs:
+        each caller hands over what it read from Slack itself, over the socket or the
+        Web API, and the key check above keeps a message whose row the journal holds
+        from being taken again. :data:`REPLAY_VIA` is the one exception: a relayed
+        envelope the gateway read back from its own file, not from the relay.
         """
         with self._lock:
+            if self.journal and self._rollback_size is not None:
+                with open_append_nofollow(self.journal) as fh:
+                    fh.truncate(self._rollback_size)
+                    fh.flush()
+                self._rollback_size = None
             if key in self._keys:
                 return False
             row = {"update_id": self.seq + 1, "key": key, "via": via, "message": message}
             if self.journal:
+                from kiro_crew.atomic_write import fsync_dir
+
+                # A new file's name is owed a directory sync until one succeeds.
+                self._dir_sync_owed = self._dir_sync_owed or not self.journal.exists()
                 with open_append_nofollow(self.journal) as fh:
-                    fh.write((json.dumps(row) + "\n").encode("utf-8"))
-                    fh.flush()
-                    os.fsync(fh.fileno())
+                    size = os.fstat(fh.fileno()).st_size
+                    try:
+                        fh.write((json.dumps(row) + "\n").encode("utf-8"))
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                        if self._dir_sync_owed:
+                            fsync_dir(self.journal.parent)
+                            self._dir_sync_owed = False
+                    except OSError:
+                        self._rollback_size = size
+                        try:
+                            fh.truncate(size)
+                            fh.flush()
+                            self._rollback_size = None
+                        except OSError:
+                            pass  # Preserve the append error if rollback also fails.
+                        raise
             self.seq += 1
             self._remember(row)
-            self._live[self.seq] = json.dumps(message, sort_keys=True)  # by update_id
+            if via != REPLAY_VIA:
+                self._live[self.seq] = json.dumps(message, sort_keys=True)  # by update_id
             return True
 
     def _on_request(self, client: BaseSocketModeClient, req: SocketModeRequest) -> None:
+        # An envelope Slack sent again is taken like a first delivery: when the ack
+        # of the first never reached Slack, this is the only copy. One whose first
+        # delivery was journaled has a known key and is not taken.
+        self.take_envelope(req.type, req.payload, "retry" if req.retry_attempt else "socket")
+        # Acked only after the journal write: a crash before this line makes Slack retry.
+        client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
+
+    def take_envelope(self, kind: str, payload: dict[str, Any], via: str) -> None:
+        """Journal the rows of one Slack envelope (``events_api`` or ``interactive``)."""
         rows: list[tuple[str, dict[str, Any]]] = []
-        if self.team_id and _envelope_team(req.type, req.payload) != self.team_id:
-            self.log("socket_event_other_workspace", kind=req.type)
-            client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
+        if self.team_id and _envelope_team(kind, payload) != self.team_id:
+            self.log("socket_event_other_workspace", kind=kind)
             return
-        if req.type == "events_api":
-            event = req.payload.get("event") or {}
+        if kind == "events_api":
+            event = payload.get("event") or {}
             if event.get("type") == "message":
                 self._note_channel_type(
                     str(event.get("channel") or ""), str(event.get("channel_type") or "")
@@ -581,18 +625,12 @@ class SocketFeed:
                 got[1]["is_bot"] = self._is_bot_user(str(got[1]["user"]))
             if got is not None and not self._own_title(got[1]):
                 rows.append(got)
-        elif req.type == "interactive":
-            rows = interactive_updates(req.payload)
-        # An envelope Slack sent again is taken like a first delivery: when the ack
-        # of the first never reached Slack, this is the only copy. One whose first
-        # delivery was journaled has a known key and is not taken.
-        via = "retry" if req.retry_attempt else "socket"
+        elif kind == "interactive":
+            rows = interactive_updates(payload)
         for row in rows:
-            # Cached names only: the ack below must not wait on a lookup.
+            # Cached names only: the ack must not wait on a lookup.
             new = self.take(row[0], self._with_names(row[1], wait_s=0.0), via)
-            self.log("socket_event", kind=row[1]["kind"], new=new, retry=req.retry_attempt)
-        # Acked only after the journal write: a crash before this line makes Slack retry.
-        client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
+            self.log("socket_event", kind=row[1]["kind"], new=new, via=via)
 
     def _own_title(self, msg: dict[str, Any]) -> bool:
         if msg.get("kind") != "title":
@@ -740,9 +778,8 @@ class SocketFeed:
         replies, which the same backfill reads too, or None when Slack rate-limited
         this method for the pass or the feed stopped.
 
-        A gap it cannot take whole is kept (:attr:`gaps`, saved with the marks), so
-        the next backfill starts it from here, whatever arrived live meanwhile.
-        Only a deleted thread's gap is dropped."""
+        A retained gap keeps its saved start regardless of live arrivals and is
+        asked once per pass. :meth:`_gap_failed` handles Slack's non-rate-limit errors."""
         where = (conv, thread)
         added, cursor, read = 0, None, 0
         with self._lock:
@@ -1041,15 +1078,23 @@ class SocketFeed:
         return msg
 
     def _gap_failed(self, kind: str, where: tuple[str, str], oldest: str, error: str) -> None:
-        """Keep a failed gap's saved start unless Slack says the thread is deleted."""
+        """Drop deleted threads and untracked threads denied a read scope.
+
+        Other scope failures keep their start behind the gaps saved at that moment.
+        """
         self._pass[f"error_{error}"] += 1
-        if error != THREAD_GONE:
-            self._keep_gap(where, oldest)
-            return
-        self.log("backfill_dropped", kind=kind, conversation=where[0], error=error)
+        missing_scope = error == "missing_scope"
         with self._lock:
-            self.gaps.pop(where, None)
-            self._save_marks()
+            drop = error == THREAD_GONE or (
+                missing_scope and bool(where[1]) and where not in self.latest_thread
+            )
+            if drop:
+                self.gaps.pop(where, None)
+                self._save_marks()
+        if drop:
+            self.log("backfill_dropped", kind=kind, conversation=where[0], error=error)
+        else:
+            self._keep_gap(where, oldest, last=missing_scope)
 
     def _keep_gap(self, where: tuple[str, str], oldest: str, last: bool = False) -> None:
         """Keep a gap's older start; *last* also moves it behind every other gap."""
@@ -1110,27 +1155,49 @@ class SocketFeed:
         self.kept_threads = {
             w: self.kept_threads[w] for w in self.latest_thread if w in self.kept_threads
         }
-        self._save_marks()
+        try:
+            self._save_marks()
+        except OSError as exc:
+            # No rows are dropped before their marks are saved; try again later.
+            self.log("journal_compact_failed", error=type(exc).__name__)
+            return
         keep = [
             r
             for i, r in enumerate(self._rows)
             if r["update_id"] >= offset or i >= len(self._rows) - KEEP_ROWS
         ]
+        if self.journal and self._rollback_size is None:
+            from kiro_crew.atomic_write import atomic_write, fsync_dir
+
+            try:
+                atomic_write(self.journal, "".join(json.dumps(r) + "\n" for r in keep), fsync=True)
+            except OSError as exc:
+                # The old journal is intact: keep its rows and keys, try again later,
+                # never raise into the inbox loop, which would stop the whole server.
+                self.log("journal_compact_failed", error=type(exc).__name__)
+                return
+            # The replacement is already in place: a failed sync is logged only.
+            try:
+                fsync_dir(self.journal.parent)
+            except OSError as exc:
+                # The replacement is in place; the next append syncs its name first.
+                self._dir_sync_owed = True
+                self.log("journal_dir_sync_failed", error=type(exc).__name__)
         self._rows, self._keys = [], OrderedDict()
         for r in keep:
             self._rows.append(r)
             self._keys[r["key"]] = None
-        if self.journal:
-            from kiro_crew.atomic_write import atomic_write
-
-            atomic_write(self.journal, "".join(json.dumps(r) + "\n" for r in keep))
 
     def start(self) -> None:
+        if not self._socket_args[0]:
+            return
         self.client.connect()
         self._opened_at = self._clock()
         threading.Thread(target=self._watch, name="slack-reconnect", daemon=True).start()
 
     def stop(self) -> None:
+        if not self._socket_args[0]:
+            return
         self._halt.set()
         self._wake.set()
         with self._lock:

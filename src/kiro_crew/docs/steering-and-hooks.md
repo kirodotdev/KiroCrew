@@ -43,7 +43,15 @@ OpenCode and Pi read the project's `AGENTS.md` themselves from their working
 directory, so there the gateway leaves that file out. On Claude Code it leaves it
 out only when the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
 directly imports it (`@AGENTS.md`), and the session loads the project's memory files,
-which a project that owns its `.claude/settings.local.json` turns off. A hit is
+which a project that owns its `.claude/settings.local.json` turns off. A rule
+file that is directly in both `~/.kiro/steering` and `~/.claude/rules`, as the file
+itself or as one link to it, reaches a Claude Code chat once: Claude Code loads it, and
+the gateway leaves its copy out. When the gateway cannot be certain, the rule arrives
+twice. That is so for a rule in a subfolder, one reached through a linked folder
+(including `~/.claude/rules` as a link itself) or through two links, one that only your
+`CLAUDE.md` links to or imports, a hard link or a second file with the same text, a rule
+with `paths:`, settings with `claudeMdExcludes`, and while `CLAUDE_CONFIG_DIR` is set. A rule you link or edit while a chat runs
+can arrive twice until that chat's next session. A hit is
 admitted only when its resolved target stays under its entry's anchor, so a
 project steering link to a file outside the project is not read. An entry that
 cannot be globbed skips only itself.
@@ -137,7 +145,9 @@ receives it:
 
 - **Included in this chat**: Kiro Crew sends it.
 - **Loaded by the agent harness**: kiro-cli or KAS loads the file itself and
-  applies its own `inclusion` rules, so the list does not claim either way.
+  applies its own `inclusion` rules, so the list does not claim either way. On
+  Claude Code, a rule file that `~/.claude/rules` already brings to the running
+  chat reads the same.
 - **Not included**, with the reason, for example: the harness loads no global
   or project steering; it only loads files that always apply (Claude Code,
   Codex, OpenCode and Pi withhold `manual`, `auto` and `fileMatch` documents);
@@ -198,7 +208,7 @@ tool call before it runs, or block it outright.
 |---|---|---|
 | `AgentSpawn` | a session starts | stdout is added to the session's context |
 | `UserPromptSubmit` | you send a message | stdout is added to the turn's context |
-| `PreToolUse` | before a tool runs | allows the tool |
+| `PreToolUse` | before a tool runs | allows the tool; a JSON `additionalContext` is a note to the model (below) |
 | `PostToolUse` | after a tool ran | nothing |
 | `Stop` | the turn ends | usually nothing — but see the continuation contract below |
 | `SessionLaneChanged` | a dashboard user moves a session between board lanes, or starts one in a folder whose tags include a lane — an agent's move fires nothing | nothing |
@@ -218,7 +228,10 @@ on the path where the gateway is the one approving the call:
 
 - **0** — a delivered allow.
 - **2** — a delivered deny. stderr goes to the model, so write a reason the agent
-  can act on.
+  can act on. In the dashboard tab of a group chat (a Webex space, a Feishu or
+  WhatsApp group) or of a channel guest, other people read what the agent answers,
+  so the model is told only that a hook refused the call. The activity feed shows
+  you the hook and its reason.
 - **anything else**, including a timeout, a crash, a command that will not
   execute, and a plain exit 1 — the gate did not decide, so it resolves to
   **deny** and the tool is blocked. This is deliberate: breaking or deleting a
@@ -233,6 +246,40 @@ tool is running by the time hooks fire, so the same hook is informational there
 — it can log, audit, or trigger a side effect, and no exit code stops the call.
 Write a `PreToolUse` hook as a policy that holds where it is consulted, not as a
 guarantee the tool can never run.
+
+**A `PreToolUse` hook can leave a note without blocking.** A hook that exits 0
+and prints this JSON object on stdout, the shape Claude Code uses, asks for a note:
+
+```json
+{"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "This edit takes the file past 1000 lines."}}
+```
+
+Once the call is approved, the text goes to the model in a `[Hook context]`
+block that names the hook, as a note from automation, never as your words or an
+attachment. The model reads it at its next step. The notes of one call share 2000
+characters: a note cut at that limit says so, and the model and the activity feed
+are told how many notes were cut or left out. Only `additionalContext` is read: `permissionDecision`, `decision`
+and every other key are ignored, so a note never allows, approves or softens a
+call. A hook that exits 2 still blocks, and a blocked or declined call sends no
+note. Any other stdout gives no note, as before. When a hook's stdout passes its
+output limit (the 64 KiB stream cap or the hook's `max_output_size`) in the
+middle of a note, the cut JSON cannot be read: the model gets a short notice that
+the hook left a note that was cut, and the activity feed says so. A note is text
+from outside Crew, so once one is sent, that turn is no longer one of a Bot's own
+goal check-ins: a change the Bot then asks to make to itself waits for your card,
+as it does after any other outside text.
+
+The note is shown in a dashboard chat, on a call whose `PreToolUse` hooks Kiro
+Crew runs at its approval request, and only on an engine that takes a note
+mid-turn: kiro-cli or the KAS engine. On any other engine the call still
+runs, and the activity feed says the note was not shown. A dashboard chat turn
+that a cron, a heartbeat or a linked Slack reply started gets the note too. It
+is not shown for a hook kiro-cli runs itself, for a folder's `.kiro/hooks` file
+the KAS engine runs itself, on a surface that runs no dashboard chat turn, for a
+sub-agent's call, in the tab of a group chat or a channel guest (see exit code 2
+above), or at the informational run described below. In each of those
+cases the hook still runs and decides the call as before; only the note is not
+sent.
 
 **Approving a call does not run its `PreToolUse` hooks again.** The approval
 card adds no run of its own. On a backend that also reports a call's start to
@@ -421,6 +468,12 @@ the input a `PreToolUse` for it would have got. When the `PreToolUse` payload ha
 `tool_input`, the `PostToolUse` payload has none either. A call a KAS sub-agent makes
 carries it only when that call asked for permission.
 
+On `PostToolUse`, a skill load on KAS (`disclose_context`) that asked for permission
+also gets `tool_input.name`, the skill's name, beside the call's own `id`
+(`skill::<name>`), as the engine's own hooks are told, so a skill-usage hook written
+for `kiro-cli chat --agent-engine v3` reads it here too. A load the agent ran without
+asking keeps only its `id`: its `tool_call` frame does not name the tool.
+
 In a dashboard chat, Kiro Crew can send a prompt again, unchanged, when an
 attempt the prompt hooks already ran for did not finish the turn: it failed, was
 refused, or stopped early. The hooks fire again for the re-send, and that
@@ -501,7 +554,9 @@ the transition produced (`added:<id>;` and `removed:<id>;`); in all four
 `matcher_mode` decides: `glob`, a case-insensitive `regex`, or `contains` as
 pipe-delimited substrings. A `regex` matcher reads a text of up to 1,000,000
 characters; a longer text, an invalid pattern or a match that takes over 2 seconds
-counts as no match and logs a warning.
+counts as no match and logs a warning. A `Stop` turn that ends on a tool call has
+an empty final text, and only a matcher that meets an empty text, such as `*`,
+runs on it.
 
 For a lane matcher that means a bare lane id matches NOTHING, because `glob`
 compares the whole string: write `*added:<id>;*` to catch a session entering that
@@ -791,9 +846,53 @@ writable). Every existing file in that folder becomes read-only in the sandbox, 
 file can be added to it, so link a folder that holds only hook scripts, not a whole
 repository or your project. A folder link to a folder that holds a hooks folder or Kiro
 Crew's data folder, such as your home, or to a shared folder such as `/tmp`, is logged
-and nothing in it is sealed. A hook file with a second hard link elsewhere stays writable through that other name,
-and Kiro Crew logs a warning naming it; keep one name per hook file. The same holds
-for an agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents` that links to a file elsewhere.
+and nothing in it is sealed. A hook link that cannot load because a name on its way is
+not there (a deleted target, or a folder that no longer exists) is logged. On macOS
+the sandbox denies creating that name. On Linux the folder that would hold it becomes
+read-only in the sandbox until you fix or remove the link, so the name cannot be
+created there, unless that folder holds the hooks folder or Kiro Crew's data
+folder (such as your home), a folder the session works in (its project, starting folder,
+or a writable or visible folder it was given), a tool folder such as `~/.config`,
+`~/.cache`, `~/.local/share` or `~/.local/state`, or is a shared folder such as `/tmp`,
+or sits directly in a shared sticky folder that the caller owns neither. After the Linux
+sandbox builds its full mount plan, it also leaves the folder open when the sandbox or
+host has a mount at or below it, or when a writable sandbox mount sits above it. This
+includes private windows and accepted operator writable exceptions. If Kiro Crew cannot
+read the host mount table, it leaves every such
+folder open rather than risk stopping the sandbox from starting. Kiro Crew does not seal
+an open folder, so its own permissions and the other sandbox rules decide whether the name
+can be created. Kiro Crew only logs a warning naming the link, so fix or remove a broken
+hook link. A folder inside the project
+can still be sealed on Linux while a broken hook link points into it. On Linux, a hook
+file with a second hard link elsewhere refuses the spawn when you can write it because
+you own it or the kernel grants write access, including through a group or ACL. A file
+marked immutable counts as writable by nobody. On a read-only mount, any group or other
+write bit counts. The error names the file and tells you to replace the hard link with a
+regular copy of its own. For a hook link whose file sits outside the hooks folders, the
+error names both the hook link and its target and tells you to replace the hook link
+with a regular copy. A link to another hook in those folders gets the plain message for
+that file. A hard-linked file you cannot write, such as a system program owned by root,
+is only logged. A hook link the kernel cannot follow, including a link loop, is also
+only logged. If the check runs out of file descriptors, or a step that reports it runs
+out of memory, the spawn is refused; try again once the gateway has some to spare. The
+write-access test cannot tell running out of memory from no access, so then the file is
+only logged. On macOS, Kiro Crew only logs a
+warning and the file stays writable through the other name. Windows has no OS sandbox, so
+nothing is sealed there. An agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents`
+that links to a file elsewhere has that file sealed the same way; one with a second hard
+link is still only logged. The folder `agent.kiro_hooks_dir`
+names, when Kiro Crew reads your hooks from there, is covered the same way, except
+that the links in it are not followed, so a file a hook there links to outside it
+stays writable, and a hook file there is not checked for a second hard link unless
+the folder is, or is reached from, `~/.kiro/hooks` or `KIRO_HOME/hooks`. The
+`agent.kiro_hooks_dir` setting is not used when its text contains a `..` path
+segment or cannot be encoded for filesystem lookup, when it names a file rather
+than a folder, or when it holds the agent scratch folder. Kiro Crew reads the default
+`~/.kiro/hooks` folder instead and logs a warning. Write an encodable path to a folder,
+without `..`, to use the configured folder.
+A chat that is already running when you change `agent.kiro_hooks_dir` reads hooks
+from the new folder at its next turn, but its sandbox keeps sealing the folder it
+started with, so start a new chat after you change the setting.
 Agents still read the files. You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,
 a state file) must write it somewhere else.
@@ -868,13 +967,14 @@ with the results.
 
 It takes `hook_id` and `context_summary`, both required, and returns the webhook
 URL (`/api/hooks/agent`), the session key (`hook:<hook_id>`), and the JSON body
-the caller should POST. Calls need a webhook token — created under Settings →
-Webhooks, shown once, then stored hashed; with none configured every call is
-refused with 401. Registration is refused outright in Incognito and Temporary
+the caller should POST. Calls need a webhook token of the older kind — created
+under Settings → Webhooks → Advanced, shown once, then stored hashed; with none
+configured every call is refused with 401. Registration is refused outright in Incognito and Temporary
 sessions, because the resume context it saves is persistent by definition.
 
-See [inbound webhooks](inbound-webhooks.md) for tokens, signatures and run
-history.
+To wake the same chat with its conversation intact, the agent makes a connection
+with `webhook_connection` instead: see [inbound webhooks](inbound-webhooks.md),
+which also covers tokens, signatures and run history.
 
 ## The prompt library
 

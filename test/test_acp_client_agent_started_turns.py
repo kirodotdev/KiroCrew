@@ -13,6 +13,7 @@ import ast
 import asyncio
 import contextlib
 import json
+import sys
 import time
 from collections import deque
 from pathlib import Path
@@ -1053,6 +1054,70 @@ async def test_stream_unsolicited_sends_nothing_and_ends_on_the_autonomous_resul
     await async_wait_until(lambda: len(turns) == 2, timeout=5)
     assert client._agent_turn_pending() is True
     assert client._buffer[0].params["update"]["content"]["text"] == "next turn"
+
+
+@contextlib.contextmanager
+def _no_generator_finalization():
+    """Keep every async generator started inside alive, as a reference cycle does until a
+    later collection: only an explicit close runs its ``finally``."""
+    hooks = sys.get_asyncgen_hooks()
+    kept: list[object] = []
+
+    def firstiter(agen: object) -> None:
+        kept.append(agen)
+        if hooks.firstiter is not None:
+            hooks.firstiter(agen)
+
+    sys.set_asyncgen_hooks(firstiter=firstiter, finalizer=hooks.finalizer)
+    try:
+        yield
+    finally:
+        sys.set_asyncgen_hooks(*hooks)
+        kept.clear()
+
+
+@pytest.mark.parametrize("stops_at_the_completion", [False, True])
+@pytest.mark.asyncio
+async def test_an_agent_started_turn_ends_without_waiting_on_garbage_collection(
+    stops_at_the_completion: bool,
+) -> None:
+    client, reader, _proc = _client(on_turn=lambda _c: None)
+    await _handed_off(client, reader, _chunk("build passed"))
+
+    async def read() -> list:
+        events: list = []
+        async with contextlib.aclosing(
+            client.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS)
+        ) as stream:
+            async for event in stream:
+                events.append(event)
+                if stops_at_the_completion and event.kind == EVENT_COMPLETE:
+                    break
+        return events
+
+    with _no_generator_finalization():
+        _feed(reader, _AUTONOMOUS_END)
+        events = await await_until(asyncio.ensure_future(read()), what="the agent-started turn")
+
+    assert events[-1].kind == EVENT_COMPLETE
+    assert client._turn_lock.locked() is False
+    await _stop_restarted_reader(client)
+
+
+@pytest.mark.asyncio
+async def test_a_prompts_reply_frees_the_turn_without_waiting_on_garbage_collection() -> None:
+    client, reader, _proc = _client(on_turn=lambda _c: None)
+    client.ensure_ready = AsyncMock()
+    client._send_prompt = AsyncMock(return_value=8)
+
+    with _no_generator_finalization():
+        prompt = asyncio.ensure_future(client.send_message("hi", timeout=FALLBACK_TIMEOUT_SECS))
+        await _parked(reader)
+        _feed(reader, _chunk("answer"), {"jsonrpc": "2.0", "id": 8, "result": {}})
+        assert await await_until(prompt, what="the prompt's reply") == "answer"
+
+        assert client._turn_lock.locked() is False
+        assert client._stdout_claims == 0
 
 
 @pytest.mark.asyncio

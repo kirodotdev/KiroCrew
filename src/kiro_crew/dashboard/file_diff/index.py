@@ -15,7 +15,9 @@
 
 A line is never read whole: every walk reads at most :data:`_READ_PIECE` bytes at a
 time, so a single line of any length costs bounded memory. A patch line longer than
-:data:`LINE_CUT_BYTES` sits alone in its segment and is served cut at that length.
+:data:`LINE_CUT_BYTES` sits alone in its segment and is served cut at that length;
+:func:`read_line_part` serves the rest of such a line from a side's text, one part of
+at most that length per call, from the byte offset the part before it ended at.
 
 Lines end at ``\\n`` only, as git reads them; the texts were normalized to
 ``\\n`` endings before they were diffed.
@@ -221,6 +223,8 @@ class Hunk:
     line_cut: bool = False
     line_bytes: int = 0
     has_added: bool = False
+    #: For a cut line, the bytes of it ``patch`` holds: where the next part starts.
+    line_next_offset: int = 0
 
 
 def hunk_count(hunks_bin: Path) -> int:
@@ -349,6 +353,7 @@ def read_hunks(
             body = fp.read(size)
             if cut:
                 body = _cut_utf8(body)
+            shown_bytes = max(0, len(body) - 1) if cut else 0  # the marker is not the line's
             header = (
                 f"@@ -{_range(old_lines, old_start)} +{_range(new_lines, new_start)} @@"
                 + suffix.decode("utf-8", errors="replace")
@@ -372,6 +377,7 @@ def read_hunks(
                     line_cut=cut,
                     line_bytes=line_bytes,
                     has_added=bool(flags & FLAG_HAS_ADDED),
+                    line_next_offset=shown_bytes,
                 )
             )
     return out
@@ -434,14 +440,15 @@ def read_lines(
     count: int,
     *,
     max_bytes: int | None = None,
-    cuts: list[tuple[int, int]] | None = None,
+    cuts: list[tuple[int, int, int]] | None = None,
     escape: bool | None = None,
 ) -> list[str]:
     """Lines ``start .. start + count - 1`` (1-based) of *text*, without their newline.
 
     A line longer than :data:`LINE_CUT_BYTES` is returned cut there, and with
-    *cuts* its line number and full byte length (without the newline) are
-    appended to it, so a caller can say the line is not whole. With
+    *cuts* its line number, its full byte length (without the newline) and the
+    bytes of it returned (where :func:`read_line_part` goes on) are appended to it,
+    so a caller can say the line is not whole. With
     *max_bytes*, the page stops before the line that would take its text past
     that many bytes, so it may hold fewer than *count*; it always holds at
     least one line when one is there. *escape* is the diff's drawing policy for
@@ -489,6 +496,75 @@ def read_lines(
                 break
             used += rendered
             if cut and cuts is not None:
-                cuts.append((start + len(out), whole))
+                cuts.append((start + len(out), whole, len(data)))
             out.append(shown)
     return out
+
+
+@dataclass(frozen=True)
+class LinePart:
+    """One part of a line: its text as drawn, and where the next part starts (None: the end)."""
+
+    text: str
+    next_offset: int | None
+
+
+def _seek_line(fin: IO[bytes], lines_bin: Path, line: int) -> bool:
+    """Leave *fin* at the start of 1-based *line*; False when the text has no such line."""
+    checkpoint = (line - 1) // LINE_STRIDE
+    with safe_open.open_read(lines_bin) as idx:
+        idx.seek(checkpoint * _OFFSET.size)
+        raw = idx.read(_OFFSET.size)
+    if len(raw) < _OFFSET.size:
+        return False
+    fin.seek(_OFFSET.unpack(raw)[0])
+    for _ in range((line - 1) - checkpoint * LINE_STRIDE):
+        while True:  # one line skipped in bounded reads, however long it is
+            piece = fin.readline(_READ_PIECE)
+            if not piece:
+                return False
+            if piece.endswith(b"\n"):
+                break
+    return True
+
+
+def _line_reaches(fin: IO[bytes], offset: int) -> bool:
+    """True when the line *fin* is at holds *offset* bytes, read in bounded pieces.
+
+    The one test of an offset: a newline or the end of the text inside the first
+    *offset* bytes means the offset lies past this line (in another line, or beyond).
+    """
+    left = offset
+    while left:
+        piece = fin.readline(min(left, _READ_PIECE))
+        if not piece or piece.endswith(b"\n"):
+            return False
+        left -= len(piece)
+    return True
+
+
+def read_line_part(
+    text: Path, lines_bin: Path, line: int, offset: int, *, escape: bool | None = None
+) -> LinePart | None:
+    """Bytes *offset* onward of 1-based *line* of *text*, at most :data:`LINE_CUT_BYTES`.
+
+    A part is cut on a UTF-8 boundary like the first, and *next_offset* is the byte
+    of the line the following part starts at. None when the text has no such line
+    or *offset* is not inside it. *escape* is the diff's drawing policy for
+    :func:`_shown`, so every part draws a byte the way the hunk did.
+    """
+    if line < 1 or offset < 0:
+        return None
+    with safe_open.open_read(text) as fin:
+        if not _seek_line(fin, lines_bin, line):
+            return None
+        if not _line_reaches(fin, offset):
+            return None
+        # One byte past a part: a part that ends right before the newline is the last.
+        piece = fin.readline(LINE_CUT_BYTES + 1)
+    if not piece:
+        return None  # past the last line: no bytes, whatever the offset
+    if piece.endswith(b"\n") or len(piece) <= LINE_CUT_BYTES:
+        return LinePart(text=_shown(piece.removesuffix(b"\n"), escape), next_offset=None)
+    data = _cut_utf8(piece[:LINE_CUT_BYTES])
+    return LinePart(text=_shown(data, escape), next_offset=offset + len(data))

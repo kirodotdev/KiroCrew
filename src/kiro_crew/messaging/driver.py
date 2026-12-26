@@ -63,7 +63,8 @@ from kiro_crew.constants import (
 from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import approver_present
-from kiro_crew.messaging import session_trust
+from kiro_crew.late_approvals import ApprovalDeferred
+from kiro_crew.messaging import late_cards, session_trust
 from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
 from kiro_crew.messaging.directive_tracker import DirectiveTracker
 from kiro_crew.messaging.driver_quoted_markers import QuotedDirectiveFilter
@@ -79,11 +80,10 @@ from kiro_crew.messaging.empty_turn_copy import (
     UNFINISHED_TURN_NOTICE,
 )
 from kiro_crew.messaging.link import CHANNEL_SESSION_NAMESPACES, channel_namespace_of
-from kiro_crew.messaging.person_holds import asks_person, held_for_person, hook_approves
+from kiro_crew.messaging.person_holds import held_for_person, mode_approves
 from kiro_crew.messaging.renderer import (
     COMPACTION,
     DONE,
-    PROMPT_CHOICE,
     REFUSAL_HOP,
     REFUSAL_KEPT,
     STEER_CONSUMED,
@@ -94,12 +94,12 @@ from kiro_crew.messaging.renderer import (
     TOOL_TITLE,
     OutputEvent,
     Renderer,
-    trusted_mcp_identity,
 )
 from kiro_crew.messaging.script_hooks import ScriptHookTurn, with_hook_context
 from kiro_crew.messaging.steer_ack import STEER_MARKER_RE as _STEER_MARKER_RE
 from kiro_crew.messaging.steer_ack import STEER_PREFIX as _STEER_PREFIX
 from kiro_crew.messaging.steer_ack import balanced_close, strip_steering_acks
+from kiro_crew.messaging.switch_notice import SwitchNotice
 from kiro_crew.messaging.tool_hooks import ChannelTurnHooks
 from kiro_crew.monitoring.completion import (
     MonitorCompletionHook,
@@ -111,6 +111,7 @@ from kiro_crew.security import StreamRedactor, redact_credentials, redact_exfilt
 from kiro_crew.sel import sel
 from kiro_crew.tool_call_title import derive_tool_call_title
 from kiro_crew.tool_gate_busy import TOOL_GATE_BUSY_REASON
+from kiro_crew.tool_grant_launch_audit import follow_agent_switch
 from kiro_crew.tracing import steps as trace_steps
 from kiro_crew.tracing import surfaces as trace_surfaces
 
@@ -591,6 +592,9 @@ class TurnDriver:
         ``auto_approve_session``. For a grant that covers the turn sender's own
         calls only: it receives the EVENT so the caller can refuse a helper
         agent's call, which arrives on the same stream.
+    owners_turn:
+        False when the sender is not the channel's owner: no mode then confirms an AWS
+        account and role on this turn (``person_holds.left_to_person``).
     directive_consumer:
         Optional async callback ``(kind, args) -> None``. When set, the driver
         decodes session-directive markers from genuine directive-tool results
@@ -643,6 +647,7 @@ class TurnDriver:
         auto_approve_tool: AutoApprovePredicate | None = None,
         auto_approve_session: Callable[[], bool] | None = None,
         auto_approve_sender: AutoApprovePredicate | None = None,
+        owners_turn: bool = True,
         deny_all_tools: bool = False,
         tool_gate: Callable[[Any], str] | None = None,
         directive_consumer: DirectiveConsumer | None = None,
@@ -657,6 +662,8 @@ class TurnDriver:
         hook_agent: str = "",
         is_new_session: bool = False,
         soft_confirm_yolo: Callable[[], bool] | None = None,
+        stopped: Callable[[], bool] | None = None,
+        turn_awaited: Callable[[], bool] | None = None,
     ) -> None:
         self.provider = provider
         # A surface a person drives passes its own YOLO check: a cloud command
@@ -684,6 +691,7 @@ class TurnDriver:
         self.auto_approve_tool = auto_approve_tool
         self.auto_approve_session = auto_approve_session
         self.auto_approve_sender = auto_approve_sender
+        self.owners_turn = owners_turn
         self.deny_all_tools = deny_all_tools
         # Audit identity ONLY — injected by the caller (which owns the session
         # key and agent name) so the driver's security-decision audit rows are
@@ -744,8 +752,10 @@ class TurnDriver:
         # and `run()` owns that line. Raising from it aborts the turn before any
         # prompt is registered. A driver built without one keeps the old ungated
         # behaviour, so a stand-in predating the parameter still works.
-        self.closing_gate = closing_gate
-        self.prompt_gate = prompt_gate
+        self.closing_gate, self.prompt_gate = closing_gate, prompt_gate
+        self.stopped = stopped  # a user Stop since the claim, read by ``retry_refused_model``
+        # Whether something waits for this turn to end; None: it waits each card out.
+        self.turn_awaited, self.cards = turn_awaited, late_cards.of_turn(None)
 
     async def run(self, message: str) -> str:
         """Drive one turn; return the accumulated channel-safe assistant text."""
@@ -753,7 +763,12 @@ class TurnDriver:
             trace_surfaces.root(trace_surfaces.TRIGGER_CHANNEL, channel=self._trace_channel()),
             redaction_seams.output_seam(redaction_seams.CHANNELS),
         ):
-            return await self._drive(message)
+            self.cards = late_cards.of_turn(self)
+            try:
+                return await self._drive(message)
+            finally:
+                if self.cards is not None:
+                    self.cards.close()
 
     def _soft_confirm_asks(self) -> bool:
         """Whether a cloud command that cannot be undone waits for this turn's person."""
@@ -777,6 +792,7 @@ class TurnDriver:
         # while it initialises (``acp.prompt_blocks`` reads ``messaging.raster``).
         from kiro_crew.agent_sdk.capabilities import capabilities_of
         from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls
+        from kiro_crew.llm_helpers import retry_refused_model
 
         accumulated = ""
         self.empty_turn_notice = ""
@@ -803,6 +819,7 @@ class TurnDriver:
         quoted_marker_filter = QuotedDirectiveFilter()
         steering_filter = _SteeringMarkerFilter()
         stream_redactor = StreamRedactor(_redact)
+        switched = SwitchNotice()
         # Last character fed to the redactor this turn, and whether a tool call
         # ran since. Text either side of a tool call is one run to every
         # renderer that joins its chunks -- Slack lays a message's markdown
@@ -917,8 +934,10 @@ class TurnDriver:
             break_after = None
             return safe
 
-        async def emit_text(text: str) -> None:
+        async def emit_text(text: str, *, joined: bool = False) -> None:
             nonlocal accumulated, fed_raw, tool_gap, break_after
+            if not joined and not notices_only:
+                text = switched.join(text)
             if not text:
                 return
             if tool_gap:
@@ -1005,6 +1024,7 @@ class TurnDriver:
                 # start is the text.
                 cut = echo_prefix_len(held)
                 await emit_text(held[cut:].lstrip() if cut else held)
+            await emit_text(switched.release(), joined=True)
 
         def steer_entered_turn() -> bool:
             try:
@@ -1057,6 +1077,7 @@ class TurnDriver:
             cut = refused_start + len(run) - len(run.lstrip())
             refused = accumulated[cut:]
             refusal_kept = refused
+            switched.taken_back(refused)
             accumulated = accumulated[:cut]
             self.partial_text = accumulated
             await self.renderer.dispatch(OutputEvent(kind=REFUSAL_HOP, text=refused))
@@ -1133,11 +1154,7 @@ class TurnDriver:
                 return accumulated
         # The closing gate remains yield-free with stream registration. Monitor
         # acceptance below is synchronous, so it cannot reopen that race.
-        if (
-            self.script_hooks is not None
-            and self.script_hooks.cancelled is not None
-            and self.script_hooks.cancelled()
-        ):
+        if (cancelled := getattr(self.script_hooks, "cancelled", None)) is not None and cancelled():
             # A Stop during the hook has no provider turn to cancel yet. Settle
             # it like a user-cancelled terminal, without registering a prompt.
             self.last_stop_reason = STOP_REASON_CANCELLED
@@ -1159,7 +1176,15 @@ class TurnDriver:
             stream = self.provider.stream(prompt, **gated)
             return stream if opened == 1 else drop_echo(stream)
 
-        async for event in continue_timed_out_calls(open_prompt, message):
+        async for event in retry_refused_model(
+            lambda prompt: continue_timed_out_calls(open_prompt, prompt, late=self.cards),
+            self.provider,
+            message,
+            session_key=self.audit_session_key,
+            switched=switched,
+            stopped=self.stopped,
+            gate=getattr(self.closing_gate, "again", self.closing_gate),
+        ):
             if self.event_tap is not None:
                 try:
                     self.event_tap(event)
@@ -1339,9 +1364,8 @@ class TurnDriver:
                     )
                 await hooks.on_tool_result(event)
             elif kind == EVENT_AGENT_SWITCHED:
-                # The harness switched this session's agent in place: a grant a
-                # sender made for their own turns named the agent before it.
-                self._end_sender_grants("agent_switched")
+                self._end_sender_grants("agent_switched")  # sender grants named the old agent
+                follow_agent_switch(self.tool_gate, self.provider, event)
             elif kind == EVENT_PERMISSION_REQUEST:
                 # Untrusted sender: no tool runs, full stop. This precedes even
                 # the PreToolUse gate's auto_approve branch and the
@@ -1470,17 +1494,12 @@ class TurnDriver:
                     )
                     await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
-                from kiro_crew.mate_held_rules import held_for
-                from kiro_crew.person_ask import held_past_trust, held_phrases, soft_card_line
+                from kiro_crew.messaging.person_holds import auto_reason, holds_on
 
-                # A held Bot limit (``mate_held_rules``), or a call only a person
-                # may approve (``person_ask``): only a person
-                # approves it; with no decider ``_approve`` refuses it.
-                _held = list(
-                    await asyncio.to_thread(
-                        held_for, event, session_key=self.audit_session_key, agent=self.audit_agent
-                    )
-                ) + await held_phrases(event, soft_confirm=self._soft_confirm_asks())
+                # A held Bot limit (``mate_held_rules``), or a call no rule may approve
+                # (``person_ask``): a person or a mode answers it (``person_holds``);
+                # with neither ``_approve`` refuses it.
+                _held = await holds_on(self, event)
                 if not self._soft_confirm_asks():
                     from kiro_crew.security import soft_confirm
 
@@ -1505,6 +1524,7 @@ class TurnDriver:
                     # check's filesystem work.
                     _ng_refusal = await name_grant.refusal_for_event(event)
                     if _ng_refusal is None:
+                        late_cards.note_approved(self, event)
                         approval_sent = await self.provider.approve_tool(event.request_id)
                         sel().log_api_access(
                             caller="turn_driver",
@@ -1560,16 +1580,9 @@ class TurnDriver:
                 # no buttons, no decider wait.
                 #  - hook: auto_approve_subagent_spawn -> spawn_run
                 #  - per-session Trust / global YOLO (injected predicate)
-                _auto_reason = ""
-                if held_past_trust(_held):
-                    pass
-                elif hook_approves(self.auto_approve_tool, event, _held):
-                    _auto_reason = "hook_auto_approve"
-                elif self.auto_approve_session is not None and self.auto_approve_session():
-                    _auto_reason = "session_trust"
-                elif self.auto_approve_sender is not None and self.auto_approve_sender(event):
-                    _auto_reason = "sender_trust"
+                _auto_reason = auto_reason(self, event, _held)
                 if _auto_reason:
+                    late_cards.note_approved(self, event)
                     approval_sent = await self.provider.approve_tool(event.request_id)
                     sel().log_api_access(
                         caller="turn_driver",
@@ -1586,48 +1599,18 @@ class TurnDriver:
                         ),
                     )
                     continue
-                # Only render approve/deny buttons when there's a decider to
-                # await the click. Without one, _approve() denies by default,
-                # so posting buttons would leave the user with dead controls.
-                # The prompt is answerable from its dispatch: its wait starts here.
-                _asked = trace_steps.asked_now()
-                if asks_person(self.approval_mode, _held) and self.decider is not None:
-                    # The prompt names the tool from the PERMISSION event's own
-                    # title, and its purpose from the tool_call that shares the
-                    # id. A renderer that instead remembers the last titled
-                    # tool_call names the PREVIOUS tool whenever a permission is
-                    # not immediately preceded by its own, informed consent on a
-                    # security prompt, so the correct name travels WITH the ask.
-                    _tool_call_id = str(getattr(event, "tool_call_id", "") or "")
-                    # WHICH server the call goes to, from the trusted identity
-                    # only: the title cannot say, and the model wrote it.
-                    _mcp_server, _mcp_tool = trusted_mcp_identity(event)
-                    await self.renderer.dispatch(
-                        OutputEvent(
-                            kind=PROMPT_CHOICE,
-                            options=[
-                                {k: _redact(v) if isinstance(v, str) else v for k, v in o.items()}
-                                for o in (event.options or [])
-                            ],
-                            request_id=event.request_id,
-                            title=_redact(getattr(event, "title", "") or ""),
-                            tool_purpose=tool_purposes.get(_tool_call_id, ""),
-                            # The tool's own arguments, so a renderer can show what
-                            # is being approved. Provider-authored text reaching a
-                            # channel, so it takes the same redaction as everything
-                            # else on this path.
-                            tool_input=_redact(getattr(event, "tool_input", "") or ""),
-                            mcp_server=_redact(_mcp_server),
-                            tool_name=_redact(_mcp_tool),
-                            # A held irreversible cloud command's high-risk line.
-                            notice=await soft_card_line(_held, event),
-                        )
-                    )
-                approved = await self._approve(event, asked=_asked, held=_held)
-                if approved:
+                # The call_id's own purpose: the prompt names what it asks about.
+                _purpose = tool_purposes.get(str(getattr(event, "tool_call_id", "") or ""), "")
+                try:
+                    answer = await late_cards.answer(self, event, held=_held, purpose=_purpose)
+                except ApprovalDeferred:
+                    await late_cards.decline_for_now(self, event)
+                    continue
+                if answer:
+                    late_cards.note_approved(self, event)
                     approval_sent = await self.provider.approve_tool(event.request_id)
                     permission_outcome = (
-                        "approved"
+                        ("auto_approved" if answer.mode else "approved")
                         if approval_sent is not False
                         else OUTCOME_REJECTED_TRANSPORT_FLOOR
                     )
@@ -1637,14 +1620,15 @@ class TurnDriver:
                     # is unanswered the turn is provably in flight, so a
                     # host-caused denial (an expired prompt) can be explained
                     # to the model in-band instead of arriving as "User denied".
-                    reject_kwargs = await self._steer_deny_cause(event)
+                    reject_kwargs = await self._steer_deny_cause(event, answer.cause)
                     await self.provider.reject_tool(event.request_id, **reject_kwargs)
                 sel().log_api_access(
                     caller="turn_driver",
                     operation="tool_permission",
                     outcome=permission_outcome,
                     source="messaging",
-                    resources=f"request_id={event.request_id} mode={self.approval_mode}",
+                    resources=f"request_id={event.request_id} mode={self.approval_mode}"
+                    + (f" reason={answer.mode}" if answer.mode else ""),
                 )
             elif kind == EVENT_MODEL_FALLBACK:
                 notice = event.model_fallback
@@ -1778,11 +1762,7 @@ class TurnDriver:
             # files the same wrong story. No DONE is dispatched: the dispatcher's
             # ``finally`` (or its own synthetic DONE) closes the renderer; the
             # verdict is still owed to the transcript.
-            pending = quoted_marker_filter.feed(compaction_filter.flush())
-            pending += quoted_marker_filter.flush()
-            if pending:
-                await dispatch_frames(steering_filter.feed(pending))
-            await dispatch_frames(steering_filter.flush())
+            await drain_filters()
             await settle_echo_hold()
             await flush_redactor()
             self.empty_turn_notice = empty_turn_notice(
@@ -1824,10 +1804,10 @@ class TurnDriver:
                 ),
             )
 
-    async def _steer_deny_cause(self, event: Any) -> dict[str, str]:
+    async def _steer_deny_cause(self, event: Any, cause: str) -> dict[str, str]:
         """Explain a host-caused denial to the model before the reject goes out.
 
-        Reads the decider's ``last_deny_cause`` (see :data:`ApprovalDecider`).
+        *cause* is the decider's ``last_deny_cause`` (see :data:`ApprovalDecider`).
         Steers :data:`DENY_CAUSE_APPROVAL_TIMEOUT` (prompt expired) and
         :data:`DENY_CAUSE_APPROVAL_UNDELIVERABLE` (prompt not delivered): a
         human's Deny is a real decision the generic tool result already describes
@@ -1850,7 +1830,6 @@ class TurnDriver:
         rejection that reached the wire but not the SEL trail is a gap in a
         security control), and the cancellation re-raises.
         """
-        cause = getattr(self.decider, "last_deny_cause", "") if self.decider is not None else ""
         if cause not in (DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE):
             return {}
         reason = (
@@ -1956,15 +1935,15 @@ class TurnDriver:
         """
         from kiro_crew.approval_mode_policy import session_mode_permitted
 
-        if held_for_person(self.approval_mode, held):
+        if held_for_person(self, held):
             if self.decider is None:
                 return False
         elif self.approval_mode == APPROVAL_AUTO:
-            return True
+            return mode_approves(self, event)
         # A session mode the ``permission_mode`` policy denies falls through to the
         # interactive ladder below rather than auto-approving.
         elif self.approval_mode == APPROVAL_TRUST and session_mode_permitted("trust"):
-            return True
+            return mode_approves(self, event)
         elif self.approval_mode == APPROVAL_TRUST_READS and session_mode_permitted("trust_reads"):
             return bool(getattr(event, "tool_kind", "") == "read")
         # interactive: deny-by-default unless a decider approves.

@@ -19,6 +19,9 @@ What this route serves:
   cancel-acknowledgement budget (``agent.soft_stop_budget_secs``, 10 seconds unless
   set). A turn not kept by then answers ``in_progress``: the stop was sent, and the
   caller reads the turn again.
+* The app's credential is judged again after that wait. One that may not make
+  this call is still told how the turn ended, without the turn's output
+  (``crew_api_response_background.withheld``): the turn is stopped.
 * An id that names no kept or running turn is ``404 not_found``. A turn that is
   not kept (its request or its reply is too large) is one of those, running or
   not.
@@ -43,14 +46,14 @@ from typing import Any, Final
 
 from aiohttp import web
 
+from kiro_crew.dashboard import crew_api_response_background as backgrounds
 from kiro_crew.dashboard.chat_handlers import (
     _cancel_target,
     _compaction_in_flight,
     stop_slot_turn,
 )
-from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.crew_api_approvals import stop_turn_refusing_its_approvals
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, route_refusal_now
 from kiro_crew.dashboard.crew_api_conversations import caller_of, refused
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _find, _missing, _unreadable, _Unreadable
@@ -59,6 +62,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     STORE_KEY,
     ResponseStore,
     belongs_to,
+    running_grant,
 )
 from kiro_crew.dashboard.turn_dispatch import native_cancel_ack_timeout_secs
 
@@ -107,6 +111,8 @@ async def _cancel(request: web.Request) -> web.Response:
         return _unreadable(request)
     if built is None:
         return _missing(request)
+    if await route_refusal_now(request, ("POST", CANCEL_PATH), expired_ok=True) is not None:
+        built = backgrounds.withheld(built)
     return web.json_response(built)
 
 
@@ -159,6 +165,20 @@ async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
     return stopped
 
 
+async def stop_turns_if_ended(request: web.Request, grant_id: str) -> None:
+    """After a revoke or a pause that raised: stop *grant_id*'s turns when the record holds
+    it stopped all the same, as after a write whose sync failed. Never raises."""
+    from kiro_crew.dashboard import local_authorization as la
+
+    try:
+        if await asyncio.to_thread(
+            lambda: la.gateway_local_authorization().stopped_in_memory(grant_id)
+        ):
+            await stop_turns_of_grant(request, grant_id)
+    except Exception:  # noqa: BLE001 - the caller answers for the failed write
+        logger.warning("could not stop the turns of an ended local grant", exc_info=True)
+
+
 async def _stop_turns_of_grant(
     state: Any,
     store: ResponseStore,
@@ -208,7 +228,9 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
     not say which grant ended, so each running turn's grant is asked for again
     (``LocalAuthorization._working_grant``). An installed grant must also be active,
     its App admitted now, and keep a scope the owner approves (:func:`_withdrawn`).
-    Local grants keep the ``works_now`` check unchanged.
+    Local grants keep the ``works_now`` check unchanged. A ``POST /v1/responses`` turn whose grant
+    works but would not start it now, because the owner took away its Bot, a scope or
+    its work folder, is stopped too (``crew_api_response_background.stop_withdrawn``).
     Returns how many turns were running under an ended grant. Background app updates
     use the same gateway store without an HTTP request; their approval refusals are
     attributed to Unknown.
@@ -230,7 +252,7 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
     store: ResponseStore | None = getattr(state, "_crew_api_response_store", None)
     snapshot = [] if store is None else _running(state, store)
     # A grant's running workflow runs end with it, as its turns do.
-    running = ({grant_of(entry["slot"]) for entry in snapshot} | running_grants(state)) - {""}
+    running = ({running_grant(entry) for entry in snapshot} | running_grants(state)) - {""}
     if not running:
         return 0
     from kiro_crew.dashboard import local_authorization
@@ -260,6 +282,8 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
         ending |= futures
         if store is not None:
             stopped += await _stop_turns_of_grant(state, store, grant_id, request, snapshot)
+    if store is not None:
+        stopped += await backgrounds.stop_withdrawn(state, store, snapshot, request)
     await settle(ending)
     return stopped
 
@@ -283,7 +307,7 @@ async def stop_ended_grant_turns_after(
 ) -> None:
     """:func:`stop_ended_grant_turns` after a committed *change* that turned an App off
     outside the disable route (a trust revoke, the blanket-trust sweep, the session
-    approval reconcile). *request* is the owner's, when one made the change, so a
+    approval reconcile) or took a Bot or a work folder from a grant. *request* is the owner's, when one made the change, so a
     refused approval names them. Never raises: the change is already committed."""
     try:
         await stop_ended_grant_turns(state, request)

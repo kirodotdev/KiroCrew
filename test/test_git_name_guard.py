@@ -100,6 +100,15 @@ SAFE_SITES: dict[str, str] = {
     f"{_PREPARE_PR}diff_signals.py::main::names:diff": (
         "printed as git prints it; the signals read -z records and changed_paths unquotes each name"
     ),
+    f"{_PREPARE_PR}diff_signals.py::adopted_wheel_copy_check::names:diff": (
+        "the line form PR Hygiene feeds adopted_wheel_copy_check.py, which reads it as such"
+    ),
+    f"{_PREPARE_PR}diff_signals.py::_pins_bytes::names:ls-tree": (
+        "existence only; ls-tree takes its paths literally"
+    ),
+    f"{_PREPARE_PR}diff_signals.py::adopted_wheel_copy_check::names:ls-tree": (
+        "existence only; ls-tree takes its paths literally"
+    ),
     # Read in line form, each name unquoted.
     "scripts/ci_test_map.py::git_name_status::names:diff": "parse_name_status unquotes each name",
     "src/kiro_crew/dashboard/file_api/git_panel.py::api_project_git_status._run::names:status": (
@@ -133,7 +142,13 @@ SAFE_SITES: dict[str, str] = {
         f"src/kiro_crew/dashboard/file_diff/sides.py::{owner}::pathspec:ls-files": (
             "the path carries :(top,literal), written as an f-string"
         )
-        for owner in ("_unmerged", "_git_mode", "path_is_ignored")
+        for owner in (
+            "_unmerged",
+            "_git_mode",
+            "path_is_ignored",
+            "_git_reads_text",
+            "_index_holds_base",
+        )
     },
     "src/kiro_crew/code_fingerprint.py::_git_fingerprint::pathspec:diff": (
         "the pathspec is the work tree itself; the text is only digested"
@@ -167,6 +182,9 @@ SAFE_SITES: dict[str, str] = {
     "src/kiro_crew/slack/code_channels/workspace/diff.py::_header_paths::patch-header": (
         "a quoted header withholds its section, the diff --git line must read a/<n> b/<n>"
         " exactly, and the TAB after a spaced name is cut"
+    ),
+    ".github/scripts/review_rounds.py::edits::patch-header": (
+        "a finding whose file is not in the list keeps blocking, so a name read wrong hides none"
     ),
     "test/prepare_pr_status_helpers.py::_fake_git_with::names:diff": (
         "a fake git's argv pattern; it runs nothing"

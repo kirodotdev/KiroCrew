@@ -60,6 +60,7 @@ import importlib as _importlib
 import json
 import logging
 import os
+import re
 import secrets
 import sys as _sys
 import time
@@ -541,6 +542,7 @@ class CardStore:
                 status,
                 rec["title"],
                 failed_step=error.get("step") if error.get("op") == catalog.OP_APPLY else None,
+                result=kept,
             ),
         }
         self._dirty()
@@ -734,7 +736,7 @@ class CardStore:
             "editable": list(catalog.KINDS[kind].editable),
             "params": copy.deepcopy(params),
             "created_at": now,
-            "expires_at": now + CARD_TTL_SECONDS,
+            "expires_at": now + catalog.card_ttl_seconds(kind, CARD_TTL_SECONDS),
             "error": None,
             "result": None,
             "progress": None,
@@ -803,6 +805,18 @@ class CardStore:
         before: dict[str, Any],
         context: dict[str, Any],
     ) -> None:
+        # The hook records a step only on a hooked route. A step on any other route
+        # would run, answer 2xx and leave the card applying, so the card is refused.
+        for i, s in enumerate(preview["apply"]):
+            path = s["path"].partition("?")[0]
+            if not any(
+                method == s["method"]
+                and re.fullmatch(re.sub(r"\\\{[^}]*\\\}", "[^/]+", re.escape(template)), path)
+                for method, template in catalog.HOOKED_ROUTES
+            ):
+                raise CardError(
+                    400, "step_not_recorded", f"step {i + 1} ({s['method']}) records no card step"
+                )
         rec.update(derived_fields(rec["kind"], preview, context))
         rec["plan"] = {"apply": preview["apply"], "undo": None}
         rec["undo_unavailable_reason"] = preview.get("undo_unavailable_reason")
@@ -951,8 +965,19 @@ class CardStore:
             return plan, len(rec["undo_evidence"])
         raise CardError(400, "invalid_op", "X-Card-Op must be apply or undo")
 
-    def begin_step(self, rec: dict[str, Any], *, revision: object, op: str, index: object) -> dict:
+    def begin_step(
+        self,
+        rec: dict[str, Any],
+        *,
+        revision: object,
+        op: str,
+        index: object,
+        principal_id: str = "",
+    ) -> dict[str, Any]:
         """Admit one plan step. Returns ``{"step", "replay"}``; raises :class:`CardError`.
+
+        *principal_id* is the person asking. The one who starts an apply is kept as
+        ``applied_by``, which decides whether a teammate may undo the card.
 
         ``replay`` is True when the operation already finished: the hook answers
         with the recorded result instead of running the route again.
@@ -979,6 +1004,7 @@ class CardStore:
             rec["status"] = STATUS_APPLYING
             rec["error"] = None
             rec["evidence"] = []
+            rec["applied_by"] = principal_id
         rec["progress"] = {"op": op, "done": expected, "total": len(plan)}
         if repeat_ok:
             # Another poll of the same approval step: the checkpoint stays on
@@ -1018,18 +1044,16 @@ class CardStore:
                 self._dirty()
                 return "poll"
             if outcome == "failed":
-                # A server that never asked for a sign-in fails every retry the
-                # same way, so the card names that reason; every other failed
-                # sign-in keeps the generic code.
-                no_sign_in = evidence.get("reason") == "mint_no_sign_in_request"
-                self._fail_now(
-                    rec,
-                    op,
-                    index,
-                    "mint_no_sign_in_request" if no_sign_in else "authorization_not_completed",
-                    "not completed",
-                    nothing_applied=True,
-                )
+                # A sign-in nothing saved, and a server that never asked for a
+                # sign-in (every retry fails the same way), each get their own
+                # code; every other failed sign-in keeps the generic one.
+                code, message = "authorization_not_completed", "not completed"
+                if evidence.get("not_saved") is True:
+                    code = "mint_sign_in_not_saved"
+                    message = "signed in, but the sign-in was not saved"
+                elif evidence.get("reason") == "mint_no_sign_in_request":
+                    code = "mint_no_sign_in_request"
+                self._fail_now(rec, op, index, code, message, nothing_applied=True)
                 return "done"
         rec["progress"] = {"op": op, "done": len(bucket), "total": len(plan)}
         self._dirty()
@@ -1073,7 +1097,11 @@ class CardStore:
             rec["finished_at"] = self._clock()
             rec["result"] = {
                 "summary": catalog.result_summary(
-                    rec["kind"], rec["params"], STATUS_FAILED, rec["title"]
+                    rec["kind"],
+                    rec["params"],
+                    STATUS_FAILED,
+                    rec["title"],
+                    result=rec.get("result") or {},
                 )
             }
             self._dirty()

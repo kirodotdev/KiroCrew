@@ -24,6 +24,7 @@ from pathlib import Path
 
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config.loader_locations import config_local_path, config_path
+from kiro_crew.config.resolution import ConfigNotUtf8Error
 from kiro_crew.user_json import strip_utf8_bom
 
 
@@ -82,9 +83,13 @@ class ConfigSyntaxError:
     #: True when the loader serves the gateway-endorsed copy instead of this file:
     #: the last approved settings are in effect and the edit waits for review.
     endorsed: bool = False
+    #: Set when the file does not decode as UTF-8, so no JSON was parsed.
+    not_utf8: ConfigNotUtf8Error | None = None
 
     def summary(self) -> str:
         """One line: the file, the position and the parser's reason."""
+        if self.not_utf8 is not None:
+            return self.not_utf8.summary()
         return position_sentence(self.path, self.line, self.column, self.message)
 
     def explain(self) -> str:
@@ -113,7 +118,7 @@ class ConfigSyntaxError:
             )
             resetter = "`kirocrew config set --local`"
         else:
-            ignored = "Kiro Crew is ignoring this file and running on default settings"
+            ignored = "Kiro Crew is ignoring this file and running on default settings in its place"
             resetter = "`kirocrew config set --file`"
         lines.append(
             f"{ignored}; it will not save over the file until it parses again, "
@@ -191,6 +196,8 @@ def _fix_for(text: str, err: json.JSONDecodeError) -> str:
 def syntax_error_in(path: Path, *, overlay: bool = False) -> ConfigSyntaxError | None:
     """The syntax error in the config file at *path*, or None when it parses or is absent.
 
+    A file that is not UTF-8 is reported too, at the first byte that does not decode.
+
     Read as the person sees it on disk, BOM dropped: the report is about the bytes
     they edited. Line ends are read as the loader's ``read_config_text`` reads them,
     with universal newlines, so a lone CR ends a line as it does in an editor and the
@@ -200,35 +207,39 @@ def syntax_error_in(path: Path, *, overlay: bool = False) -> ConfigSyntaxError |
     ending. An absent or unreadable file is the loader's warning to give, not a syntax
     error, so it reads as None here.
     """
+    not_utf8: ConfigNotUtf8Error | None = None
     try:
         disk = _read_regular_config_bytes(path)
         text = strip_utf8_bom(disk.decode("utf-8")).replace("\r\n", "\n").replace("\r", "\n")
-    except (OSError, UnicodeDecodeError):
-        return None
-    try:
         json.loads(text)
-    except json.JSONDecodeError as err:
-        backup = Path(str(path) + ".bak")
-        return ConfigSyntaxError(
-            path=path,
-            line=err.lineno,
-            column=err.colno,
-            message=err.msg,
-            fix=_fix_for(text, err),
-            backup=backup if backup.is_file() else None,
-            overlay=overlay,
-            endorsed=_serves_endorsed_copy(
-                (
-                    loosening_provenance.LEAF_CONFIG_LOCAL
-                    if overlay
-                    else loosening_provenance.LEAF_CONFIG
-                ),
-                disk,
-            ),
-        )
-    except RecursionError:
         return None
-    return None
+    except (OSError, RecursionError):
+        return None
+    except UnicodeDecodeError as err:
+        not_utf8 = ConfigNotUtf8Error(path, err)
+        line, column, message = not_utf8.line, not_utf8.column, "not UTF-8 text"
+        fix = not_utf8.fix
+    except json.JSONDecodeError as err:
+        line, column, message, fix = err.lineno, err.colno, err.msg, _fix_for(text, err)
+    backup = Path(str(path) + ".bak")
+    return ConfigSyntaxError(
+        path=path,
+        line=line,
+        column=column,
+        message=message,
+        fix=fix,
+        backup=backup if backup.is_file() else None,
+        overlay=overlay,
+        endorsed=_serves_endorsed_copy(
+            (
+                loosening_provenance.LEAF_CONFIG_LOCAL
+                if overlay
+                else loosening_provenance.LEAF_CONFIG
+            ),
+            disk,
+        ),
+        not_utf8=not_utf8,
+    )
 
 
 def config_unreadable_fields() -> dict[str, str | int]:
@@ -236,13 +247,13 @@ def config_unreadable_fields() -> dict[str, str | int]:
 
     Always the file's path; the line, column and the parser's reason when the file
     does not parse. A file that parses but still can't be read as settings (not one
-    object, not UTF-8, no read permission) has no position, so only the path. The
+    object, not UTF-8, no read permission) has no JSON position, so only the path. The
     page that drew a screen before the app builds its sentence from these, since
     the bell note that names the line can't be opened from there.
     """
     path = config_path()
     found = syntax_error_in(path)
-    if found is None:
+    if found is None or found.not_utf8 is not None:
         return {"path": str(path)}
     return {"path": str(path), "line": found.line, "column": found.column, "reason": found.message}
 

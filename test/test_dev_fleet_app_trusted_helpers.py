@@ -9,6 +9,7 @@ strict tier's hidden ``gh`` config and the build spawns' open-file ceiling
 from __future__ import annotations
 
 import io
+import os
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -225,7 +226,8 @@ def _systemctl_states(monkeypatch, states: dict[str, str]) -> list[list[str]]:
     """Answer each ``systemctl --user is-active`` with *states*, in argument order.
 
     A unit absent from *states* is ``inactive``. rc is 0 when one unit is running,
-    else 3, as systemctl does. Every other command answers rc 0. Returns the argv log."""
+    else 3, as systemctl does. The main pid is this process. Every other command
+    answers rc 0. Returns the argv log."""
     seen: list[list[str]] = []
 
     async def _fake(cmd, **kwargs):
@@ -234,6 +236,8 @@ def _systemctl_states(monkeypatch, states: dict[str, str]) -> list[list[str]]:
             got = [states.get(unit, "inactive") for unit in cmd[3:]]
             running = {"active", "reloading", "refreshing"}.intersection(got)
             return (0 if running else 3, "".join(f"{g}\n" for g in got), "")
+        if "--property=MainPID" in cmd:
+            return (0, f"MainPID={os.getpid()}\n", "")
         return (0, "", "")
 
     monkeypatch.setattr(host_tools, "run_tool", _fake)

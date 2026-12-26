@@ -24,12 +24,13 @@
  * AgentBackendTab.detailCard.test.tsx; the fixtures both files use are in
  * AgentBackendTabTestUtils.tsx.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup, within, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import React from 'react'
 import { i18next } from '../i18n/all'
 import { ApiError } from '../api/apiError'
+import { __resetNavSeamForTests, attachReport, consumeChatHandoff, installSoftNavigate } from '../utils/errorReport'
 
 const {
   patchConfigMock,
@@ -1349,6 +1350,7 @@ describe('AgentBackendTab status strip', () => {
     // makes the probe answer permanent for the life of the page, so an operator who
     // followed the panel's own install instruction could not re-ask short of a
     // reload.
+    onTestFinished(() => { vi.useRealTimers() })
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       acpBackendsMock.mockResolvedValue({ backends: [probeRow('kiro', card())] })
@@ -1524,6 +1526,27 @@ describe('AgentBackendTab check again', () => {
     expect(
       panel().queryByText('Could not check whether this is installed on this machine.'),
     ).toBeNull()
+  })
+
+  it('says to reopen the app, not to restart in place, when Windows would not give up its saved PATH', async () => {
+    missingClaude()
+    acpBackendRecheckMock.mockRejectedValue(attachReport(
+      new ApiError(503, 'server text', JSON.stringify({ code: 'saved_path_read_failed' })),
+      { id: 'r1', at: 0, source: 'api', message: 'server text', status: 503, code: 'saved_path_read_failed', endpoint: '/api/acp-backends/recheck', route: '/settings/agent' },
+    ))
+    installSoftNavigate(() => {})
+    onTestFinished(__resetNavSeamForTests)
+    wrap()
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await panel().findByRole('alert')).toHaveTextContent(
+      'Could not check for a new install. Quit the terminal or desktop app that started Kiro Crew, then start Kiro Crew again.',
+    )
+    fireEvent.click(panel().getByRole('button', { name: 'Ask the agent' }))
+    const staged = consumeChatHandoff()
+    expect(staged).toContain('/api/acp-backends/recheck -> HTTP 503')
+    expect(staged).toContain('Code: saved_path_read_failed')
   })
 
   it('surfaces a failed re-check instead of letting it read as "still missing"', async () => {

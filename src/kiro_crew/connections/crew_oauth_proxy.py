@@ -31,9 +31,10 @@ import json
 import logging
 import secrets
 import threading
-import time
 from dataclasses import dataclass
 from typing import Any
+
+from kiro_crew import platform_compat
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +83,8 @@ _approvals: list[_Approval] = []
 
 
 def _digest(value: str) -> bytes:
-    return hashlib.sha256(value.encode("utf-8")).digest()
+    # A header's raw byte arrives as a lone surrogate, which a strict encode raises on.
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).digest()
 
 
 def args_digest(args: Any) -> str | None:
@@ -182,9 +184,10 @@ def _call_arguments(raw: Any, server: str, tool: str) -> Any:
     """The arguments the bridge will send for this approved call.
 
     KAS Tool Search invokes a deferred tool as
-    ``{"tool_id": "<server>::<tool>", "arguments": {...}}``; the ``tools/call`` the
-    bridge forwards carries only the inner ``arguments``. The envelope is unwrapped
-    only when its ``tool_id`` names this exact server and tool. codex-acp states
+    ``{"tool_id": "<server>::<tool>", "arguments": {...}}`` (``tool::<server>::<tool>``
+    under a resource-v2 loader); the ``tools/call`` the bridge forwards carries only
+    the inner ``arguments``. The envelope is unwrapped only when its ``tool_id``
+    names this exact server and tool. codex-acp states
     an MCP call as ``{"server", "tool", "arguments"}`` (``createMcpRawInput``),
     unwrapped the same way only when both names match.
     """
@@ -245,7 +248,7 @@ def note_approval(session_key: str, gate_event: Any) -> str:
     digest = args_digest(raw if trusted else {})
     if digest is None:
         return ""
-    now = time.monotonic()
+    now = platform_compat.deadline_now()
     approval = _Approval(
         session_key, server, tool, digest, secrets.token_urlsafe(16), now + _APPROVAL_TTL_SECS
     )
@@ -272,8 +275,8 @@ def invalidate_session(session_key: str) -> None:
 def _take_approval(session_key: str, server: str, tool: str, args: Any) -> _Approval | None:
     """Remove and return one matching approval, or ``None``."""
     digest = args_digest(args)
-    now = time.monotonic()
     with _lock:
+        now = platform_compat.deadline_now()
         for i, a in enumerate(_approvals):
             if (
                 a.expires_at > now
@@ -426,11 +429,34 @@ def _calls_tool(msg: Any) -> bool:
     return any(isinstance(m, dict) and m.get("method") == "tools/call" for m in items)
 
 
-async def _needs_auth_refusal(request: Any, bridge: _Bridge, calls_tool: bool, error: str) -> Any:
-    """The ``needs_auth`` refusal, after the gateway raised the Connect card (RFC §7.3)."""
-    from kiro_crew.dashboard.connect_card_raise import refusal_text
+def _renew_step(slug: str, refused: bool) -> str:
+    """What renews *slug*'s sign-in, as its page offers it.
 
-    text = await refusal_text(request.app, bridge.session_key, bridge.slug, error, calls_tool)
+    An owner-added server's row offers Sign in, or Sign in again once the proxy
+    found its stored grant refused (*refused*, ``connect_card_raise.grant_needs_auth``).
+    """
+    from kiro_crew.connections import crew_oauth
+
+    if crew_oauth.is_custom_key(slug):
+        return f"sign in{' again' if refused else ''} on the MCP Servers page"
+    return "reconnect it on the Connections page"
+
+
+async def _needs_auth_refusal(
+    request: Any, bridge: _Bridge, calls_tool: bool, reason: str, revision: str | None
+) -> Any:
+    """The ``needs_auth`` refusal, after the gateway raised the Connect card (RFC §7.3).
+
+    Only *revision*, the grant the refused request used or could not renew, is
+    marked refused: one the owner stored since is never marked by this answer.
+    """
+    from kiro_crew.dashboard.connect_card_raise import note_dead_grant, refusal_text
+
+    dead = await asyncio.to_thread(note_dead_grant, bridge.slug, revision)
+    error = f"{reason}: {_renew_step(bridge.slug, dead)}"
+    text = await refusal_text(
+        request.app, bridge.session_key, bridge.slug, error, calls_tool, dead=dead
+    )
     return _refuse(409, text, "needs_auth")
 
 
@@ -724,18 +750,24 @@ async def handle(request: Any) -> Any:
         )
     async with aiohttp.ClientSession(timeout=timeout) as session:
         upstream = None
+        sent: str | None = None
+        # The revision the provider answered 401 for. The forced retry may read a
+        # grant the owner stored after that request went out, so a refusal of the
+        # retry names the revision the provider actually refused: that one, or the
+        # retry's own when the token endpoint rejected its refresh token.
+        answered_401: str | None = None
         for force in (False, True):
             try:
-                token = await crew_oauth.access_token(bridge.slug, force=force)
+                # The retry renews the refused grant only while it is still the
+                # stored one; a grant stored since the 401 is tried as it is.
+                token, sent = await crew_oauth.access_grant(
+                    bridge.slug, refused=answered_401 if force else None
+                )
             except crew_oauth.CrewOAuthError as exc:
                 if exc.code == "needs_auth":
-                    where = (
-                        "the MCP Servers page"
-                        if crew_oauth.is_custom_key(bridge.slug)
-                        else "the Connections page"
-                    )
+                    refused_revision = exc.revision if not force or exc.rejected else answered_401
                     return await _needs_auth_refusal(
-                        request, bridge, calls_tool, f"not connected: reconnect it on {where}"
+                        request, bridge, calls_tool, "not connected", refused_revision
                     )
                 return _refresh_refusal(exc.code)
             try:
@@ -755,12 +787,13 @@ async def handle(request: Any) -> Any:
                 )
             if upstream.status != 401:
                 break
+            answered_401 = sent
             upstream.release()
             upstream = None
         if upstream is None:
             # Never a 401 toward the harness: KAS would start its own sign-in.
             return await _needs_auth_refusal(
-                request, bridge, calls_tool, "the provider refused the stored sign-in: reconnect it"
+                request, bridge, calls_tool, "the provider refused the stored sign-in", sent
             )
         relayed = {
             n: upstream.headers[n] for n in _RELAYED_RESPONSE_HEADERS if upstream.headers.get(n)

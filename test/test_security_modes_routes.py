@@ -121,7 +121,12 @@ class TestAllChats:
         a = _slot(SESSION)
         state = SimpleNamespace(_slots={a.key: a})
         resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "trust", "slot": a.key}))
-        assert resp.status == 200 and _body(resp) == {"ok": True, "mode": "trust", "applied": 2}
+        assert resp.status == 200 and _body(resp) == {
+            "ok": True,
+            "mode": "trust",
+            "applied": 2,
+            "saved": True,
+        }
         assert route.defaults == ["trust"]
         assert [(m, p) for m, p, _plan in route.applied] == [("trust", a)]
         assert isinstance(route.applied[0][2], list)
@@ -140,7 +145,12 @@ class TestAllChats:
         a = _slot(SESSION)
         state = SimpleNamespace(_slots={a.key: a})
         resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "off", "slot": a.key}))
-        assert resp.status == 200 and _body(resp) == {"ok": True, "mode": "off", "applied": 0}
+        assert resp.status == 200 and _body(resp) == {
+            "ok": True,
+            "mode": "off",
+            "applied": 0,
+            "saved": True,
+        }
         assert route.defaults == ["off"]
         assert route.applied == []
         assert cancelled == [True]
@@ -272,7 +282,7 @@ class TestARefusedDirectorySyncIsNotAFailedSave:
         a = _slot(SESSION)
         state = SimpleNamespace(_slots={a.key: a}, notify=lambda _k, _t, body: notes.append(body))
         resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "normal", "slot": a.key}))
-        assert resp.status == 200
+        assert resp.status == 200 and _body(resp)["saved"] is False
         assert route.defaults == ["normal"] and route.applied
         assert notes == [kept_grants.NOT_SAVED]
 
@@ -435,6 +445,16 @@ class TestMovingTheYoloScope:
         assert await mode_scope.set_yolo_scope(state, chat_yolo.SCOPE_CHAT) == "activation_refused"
         assert chat_yolo.scope() == chat_yolo.SCOPE_OFF
 
+    @pytest.mark.asyncio
+    async def test_a_refused_per_chat_save_still_ends_the_whole_gateway_grant(
+        self, scope_move: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The grant ends before the Per chat save, so a save the disk refuses
+        # leaves YOLO off, never on the wider Whole gateway.
+        monkeypatch.setattr(chat_yolo, "set_available", lambda _on, **_kw: False)
+        assert await mode_scope.set_yolo_scope(SimpleNamespace(), "chat") == "activation_refused"
+        assert scope_move.deactivated == ["dashboard"] and scope_move.finished == 1
+
     def test_an_off_while_per_chat_is_being_saved_wins(
         self, home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
     ) -> None:
@@ -544,6 +564,37 @@ class TestAChatsOwnYoloPick:
         recorded.assert_awaited_once_with(state, True)
         assert chat_pick.swept == [a.key] and chat_pick.rechecked == [{a.key}]
         assert chat_pick.finished == 1
+
+    @pytest.mark.asyncio
+    async def test_the_owners_yolo_pick_clears_the_chats_job_wake_mark(
+        self, chat_pick: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _slot(SESSION, _wake_foreign_wrote=True, _others_wrote=True)
+        monkeypatch.setattr(mode_scope, "record_or_notify", AsyncMock())
+        resp = await mode_scope.chat_yolo_pick(
+            SimpleNamespace(_slots={a.key: a}), a, owner_set=True, audit_caller=str
+        )
+        assert resp.status == 200
+        assert a._wake_foreign_wrote is False and a._others_wrote is True
+
+    @pytest.mark.asyncio
+    async def test_a_foreign_write_while_the_yolo_pick_runs_keeps_the_mark(
+        self, chat_pick: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard.deny_override import mark_wake_foreign
+
+        a = _slot(SESSION, _wake_foreign_wrote=True)
+        monkeypatch.setattr(mode_scope, "record_or_notify", AsyncMock())
+
+        def _arm_then_a_third_chat_steers(*_a, **_k):
+            mark_wake_foreign(a)
+            return True
+
+        monkeypatch.setattr(chat_yolo, "arm", _arm_then_a_third_chat_steers)
+        resp = await mode_scope.chat_yolo_pick(
+            SimpleNamespace(_slots={a.key: a}), a, owner_set=True, audit_caller=str
+        )
+        assert resp.status == 200 and a._wake_foreign_wrote is True
 
     @pytest.mark.asyncio
     async def test_a_yolo_a_newer_pick_ended_answers_no_waiting_card(
@@ -1352,10 +1403,11 @@ class TestTheOldYoloMove:
         monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: False)
         state = SimpleNamespace(_slots={}, push_slots_update=lambda: None, notify=lambda *_a: None)
         # The owner presses All chats Normal while the chats are still restoring.
-        await mode_scope._press_all_chats(state, "normal", None, None)
+        answer = await mode_scope._press_all_chats(state, "normal", None, None)
+        assert answer.status == 503
         state._chat_trust_restored = True
         assert await yolo_migration.apply_pending(state) is False
-        assert applied == ["normal"]
+        assert applied == []
 
     @pytest.mark.asyncio
     async def test_a_cancel_the_disk_refused_says_not_saved(
@@ -1370,9 +1422,11 @@ class TestTheOldYoloMove:
         state = SimpleNamespace(
             _slots={}, push_slots_update=lambda: None, notify=lambda *a: notes.append(a)
         )
+        # Refused like Off: a restart could move every chat to Trust over this press.
         answer = await mode_scope._press_all_chats(state, "normal", None, None)
-        assert answer.status == 200
-        assert notes and notes[0][2] == kept_grants.NOT_SAVED
+        assert answer.status == 503 and _body(answer)["code"] == mode_scope.NOT_SAVED_CODE
+        mode_scope._write_default.assert_not_awaited()
+        mode_scope.apply_all_chats.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_an_off_after_a_refused_drop_retries_the_drop(

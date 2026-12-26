@@ -1,9 +1,11 @@
 """``kirocrew usage``: the install's recent credit spend, read from the terminal.
 
 ``_usage_report`` reads the same per-turn rows as the Usage tab's "Spend over time"
-chart (``usage_series.load_rows``), aggregates them with the pure
-``usage_series.build_report`` and prints a plain table, or with ``--json`` one JSON
-document. It needs no running gateway and writes nothing. The ``models`` view
+chart (``usage_rows.load_rows``), aggregates them with the pure
+``usage_rows.build_report`` and prints a plain table, or with ``--json`` one JSON
+document. It needs no running gateway and writes nothing, and it imports nothing under
+``kiro_crew.dashboard.handlers``: ``usage_rows`` sits outside that package, whose
+``__init__`` alone loads about 1,800 modules. The ``models`` view
 (``kirocrew usage models``) prints ``usage_model_outcomes.print_view`` instead: the
 window's sub-agent runs per model.
 
@@ -84,11 +86,11 @@ def _print_table(report: dict[str, Any], unattributed_key: str) -> None:
 def _usage_report(args: argparse.Namespace) -> None:
     """Print the window's spend as a table, or as one JSON document with ``--json``."""
     # Here, not at module scope: the facade imports every owner, so a top-level
-    # import would load the dashboard handlers for every command it serves.
-    from kiro_crew.dashboard.handlers import usage_series
+    # import would load the usage reader for every command it serves.
+    from kiro_crew import usage_rows
 
     today = datetime.now().astimezone().date()
-    days = _window_days(args, today, usage_series.WINDOW_DAYS)
+    days = _window_days(args, today, usage_rows.WINDOW_DAYS)
     if getattr(args, "usage_view", None) == "models":
         # Here too: the view's module loads only when the view runs.
         from kiro_crew import usage_model_outcomes
@@ -102,8 +104,8 @@ def _usage_report(args: argparse.Namespace) -> None:
             by_tier=getattr(args, "by_tier", False),
         )
         return
-    scan = usage_series.load_rows()
-    report = usage_series.build_report(
+    scan = usage_rows.load_rows()
+    report = usage_rows.build_report(
         scan.rows,
         by=args.by,
         days=days,
@@ -114,4 +116,4 @@ def _usage_report(args: argparse.Namespace) -> None:
     if args.json:
         print(json.dumps(report))
         return
-    _print_table(report, usage_series.UNATTRIBUTED_KEY)
+    _print_table(report, usage_rows.UNATTRIBUTED_KEY)

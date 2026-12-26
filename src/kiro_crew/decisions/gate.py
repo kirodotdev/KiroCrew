@@ -55,8 +55,16 @@ from kiro_crew.config.sections import (
 )
 from kiro_crew.decisions import consent as _consent
 from kiro_crew.decisions import log as _log
+from kiro_crew.decisions import pause as _pause
 from kiro_crew.decisions import provider as _provider
 from kiro_crew.decisions.pool import off_loop
+from kiro_crew.decisions.scan_text import (  # noqa: F401 - clip is for the browser's decide.py
+    MAX_UNCLIPPED_SCAN_CHARS,
+    UnreadDepthError,
+    clip,
+    scan_texts,
+    sendable,
+)
 from kiro_crew.decisions.types import (
     SCORE_MAX_LEVELS,
     SCORE_MIN_LEVELS,
@@ -181,6 +189,13 @@ _LOG_COMMIT_GRACE_SECS = 0.10
 #: a provider message, which is unbounded and can quote the request back.
 ERROR_TIMEOUT = "timeout"
 ERROR_PROVIDER = "provider"
+#: What starts the ``error`` of a call that failed in a way the System One client
+#: names (``impl_systemone.error_word``): ``provider:busy``, ``provider:http-4xx``,
+#: ``provider:http-5xx``, ``provider:unreachable`` or ``provider:protocol``. The
+#: SageMaker oracle reads answers with the same client code, so a malformed
+#: SageMaker answer is ``provider:protocol`` too. Every other failure stays
+#: :data:`ERROR_PROVIDER`; ``metrics`` counts all of them as one.
+ERROR_PROVIDER_PREFIX = "provider:"
 #: What starts the ``error`` of a decision an edition entry's provider refused
 #: (``DecisionRefused``): ``refused:<reason word>``. Nothing was sent. Apart from
 #: :data:`ERROR_PROVIDER`, so a refusal and a real failure can be counted apart.
@@ -190,7 +205,8 @@ ERROR_SCRUBBED_CREDENTIAL = "scrubbed:credential"
 ERROR_SCRUBBED_URL = "scrubbed:exfiltration-url"
 ERROR_SCRUBBED_SCAN_FAILED = "scrubbed:scan-failed"
 #: The unclipped text was longer than :data:`MAX_UNCLIPPED_SCAN_CHARS`, so it was
-#: not scanned. Its own category so a long paste never reads as a scanner fault.
+#: not scanned, or a string held more levels of escaping than the scan undoes
+#: (``scan_text.MAX_LEVELS``). Its own category so neither reads as a scanner fault.
 ERROR_SCRUBBED_SCAN_BOUND = "scrubbed:scan-bound"
 #: ``provider.model`` is not a model id (``types.MODEL_ID_RE``). The field is in
 #: the agent-writable config and goes on the wire verbatim, so anything but a
@@ -206,12 +222,6 @@ SCRUB_ERRORS = (
     ERROR_SCRUBBED_SCAN_BOUND,
     ERROR_SCRUBBED_MODEL,
 )
-
-#: Longest *unclipped* text the scrub reads (see :func:`decide`). A point clips its
-#: excerpt at a few thousand characters; this leaves room past that clip for a
-#: credential that starts inside it, a PEM block included. Longer text refuses:
-#: any cut of the scan can leave a credential's anchor past the cut.
-MAX_UNCLIPPED_SCAN_CHARS = 8192
 
 #: Credential spellings refused locally, before the canonical scanner. Compiled
 #: here because ``credential_patterns`` exports pattern SOURCE strings. This is the
@@ -379,7 +389,13 @@ def _capability_denied(
 
 
 def _targets_denied(
-    config: Any | None, session_key: str | None, point: str, model: str, lane: str
+    config: Any | None,
+    session_key: str | None,
+    point: str,
+    model: str,
+    lane: str,
+    *,
+    audit: bool = True,
 ) -> bool:
     """Whether the ceiling's ``points`` / ``models`` / ``endpoints`` lists refuse this
     request. Filesystem IO; never raises (an error denies).
@@ -413,10 +429,37 @@ def _targets_denied(
                 point=point,
                 model=model if jev else None,
                 endpoint=endpoint,
+                **({} if audit else {"audit": False}),
             )
     except Exception as exc:
         logger.debug("decisions: %s target check failed (%s)", point, type(exc).__name__)
         return True
+
+
+def point_refused(point: str, *, lane: str, config: Any | None = None) -> bool:
+    """Whether the administrator's lists refuse every request of *point*, for a display read.
+
+    :func:`_targets_denied`'s own answer for the dashboard surface, without an audit row:
+    the card asks it so no line says that a point sends what :func:`decide` then refuses.
+    With no model chosen there is no model or host to ask about, only the point.
+    Filesystem IO; never raises (an error reads as refused, as on the send path).
+    """
+    from kiro_crew.decisions.local_models import ENDPOINT_NONE
+
+    config = config if config is not None else _snapshot()
+    if lane == LANE_ENDPOINT and configured_endpoint(config) == ENDPOINT_NONE:
+        lane = LANE_LLM
+    return _targets_denied(config, None, point, lane_model(config, lane=lane), lane, audit=False)
+
+
+def preset_answers(config: Any | None = None) -> bool:
+    """Whether the configured model can answer now: ``False`` only for a local preset whose
+    server the runtime does not attest yet, which :func:`_consented_for` sends nothing to."""
+    from kiro_crew.decisions.capability import is_local_preset, names_local_preset
+
+    config = config if config is not None else _snapshot()
+    endpoint, model = configured_endpoint(config), configured_provider_model(config)
+    return is_local_preset(endpoint, model) or not names_local_preset(endpoint, model)
 
 
 def _consented_for(
@@ -506,16 +549,18 @@ _provider_error_warned: set[tuple[str, str]] = set()
 _unscoped_warned: set[str] = set()
 
 
-#: Which KEYSTONE FIELD each scoped point's consent is recorded in, as
-#: ``point -> state key``. The dashboard's per-point panel writes this exact key back
-#: through ``PUT /api/decisions/consent``. Built from the same sets as the enforcement
-#: table below, so a point is both enforced and listed;
-#: ``test_decisions_memory_text_scope.py`` and ``test_decisions_consent.py`` pin the two
-#: against each other.
+#: Which SCOPE each scoped point's consent is recorded under, as ``point -> scope
+#: name``. The dashboard's per-point panel writes this exact name back through
+#: ``PUT /api/decisions/consent``, and ``consent.consented_<name>`` reads it. The
+#: name is also the keystone field for every scope but ``nudge_evidence`` and ``memory_text``,
+#: stored under ``consent.STATE_KEY_NUDGE_EVIDENCE`` and ``consent.STATE_KEY_MEMORY_TEXT``
+#: (re-keyed, see there). Built from the same sets as the enforcement table below, so a point
+#: is both enforced and listed; ``test_decisions_memory_text_scope.py`` and
+#: ``test_decisions_consent.py`` pin the two against each other.
 POINT_SCOPE_KEYS: dict[str, str] = {
     **{p: _consent.STATE_KEY_COMPACTION for p in POINTS_NEEDING_COMPACTION},
-    **{p: _consent.STATE_KEY_MEMORY_TEXT for p in POINTS_NEEDING_MEMORY_TEXT},
-    **{p: _consent.STATE_KEY_NUDGE_EVIDENCE for p in POINTS_NEEDING_NUDGE_EVIDENCE},
+    **{p: _consent.SCOPE_MEMORY_TEXT for p in POINTS_NEEDING_MEMORY_TEXT},
+    **{p: _consent.SCOPE_NUDGE_EVIDENCE for p in POINTS_NEEDING_NUDGE_EVIDENCE},
     **{p: _consent.STATE_KEY_BROWSER for p in POINTS_NEEDING_BROWSER},
     **{p: _consent.STATE_KEY_DESKTOP_TEXT for p in POINTS_NEEDING_DESKTOP_TEXT},
 }
@@ -590,8 +635,8 @@ def _scope_consented(point: str | None, state: dict) -> bool:
 
 
 #: Scopes a caller may require for ONE request on top of its point's own
-#: (``decide(scopes=...)``), keyed by the keystone field the consent card writes,
-#: as ``field -> (keystone reader, the switch's own words)``. For a point whose
+#: (``decide(scopes=...)``), keyed by the scope name the consent card writes, as
+#: ``name -> (keystone reader, the switch's own words)``. For a point whose
 #: requests mostly send what the main switch covers but sometimes carry a wider
 #: category: ``model.route`` classifies an owner-typed message on a chat turn and
 #: an agent-written tool argument on a sub-agent start.
@@ -603,7 +648,7 @@ REQUEST_SCOPES: dict[str, tuple[str, str]] = {
     ),
     # A browser request that carries site notes kept from earlier runs
     # (``browser_harness.judge``): retained text, so the recalled-memory consent.
-    _consent.STATE_KEY_MEMORY_TEXT: ("consented_memory_text", "the text of recalled memories"),
+    _consent.SCOPE_MEMORY_TEXT: ("consented_memory_text", "the text of recalled memories"),
 }
 
 
@@ -806,6 +851,20 @@ def _takes_call(lane: str, provider: Any) -> bool:
         return False
 
 
+def _provider_error(exc: BaseException) -> str:
+    """``provider:<word>`` for a failure the System One client names, else ``provider``.
+
+    Never raises: it runs in ``decide``'s error branch.
+    """
+    try:
+        from kiro_crew.decisions import impl_systemone
+
+        word = impl_systemone.error_word(exc)
+    except Exception:
+        word = None
+    return ERROR_PROVIDER if word is None else f"{ERROR_PROVIDER_PREFIX}{word}"
+
+
 #: A refusal's reason word: a lowercase slug, so it is one countable token on the
 #: row and can carry no decision text.
 _REFUSAL_REASON_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
@@ -992,31 +1051,6 @@ def _budget(name: str, default: int, config: Any | None = None) -> int:
     return max(0, value)
 
 
-def _scan_text(state: dict | str, questions: list[Question], model: str = "") -> str:
-    """Everything the scrub must clear, as one string.
-
-    The questions and the provider model id are scanned alongside the state
-    because they leave the machine in the same request: "the state was clean" says
-    nothing about the rubric sent with it, and ``provider.model`` comes from the
-    agent-writable config. A ``dict`` is rendered with ``json.dumps`` rather than
-    ``str()``, which can elide content behind a ``__repr__`` -- rendering the way
-    the wire will is what makes the scan see what the wire sees.
-    """
-    if isinstance(state, str):
-        rendered = state
-    else:
-        import json
-
-        try:
-            rendered = json.dumps(state, ensure_ascii=False, default=str)
-        except (TypeError, ValueError):
-            rendered = repr(state)
-    parts = [rendered, model]
-    for question in questions:
-        parts.extend(question_texts(question))
-    return "\n".join(parts)
-
-
 def scrub_reason(
     state: dict | str,
     questions: list[Question],
@@ -1027,25 +1061,74 @@ def scrub_reason(
     """A :data:`SCRUB_ERRORS` category, or ``None`` when the request may be sent.
 
     The model id (agent-writable config) is bounded to an identifier first. Then the
-    local regex, then both canonical scanners over state, questions and model; any
+    local regex, then both canonical scanners over state, questions and model, each
+    string as written and with its JSON escapes undone (``scan_text.scan_texts``); any
     warning, or a scanner that fails, refuses the whole request. The reason is a
     category, never the matched text, which would put the credential into the log.
 
     *unclipped* is scanned but never sent: the text a point clipped to build *state*,
     since a credential cut in half matches no pattern yet would still go on the wire.
-    Text longer than :data:`MAX_UNCLIPPED_SCAN_CHARS` refuses unread.
+    Text longer than :data:`MAX_UNCLIPPED_SCAN_CHARS` refuses unread, and so does a string
+    escaped too deep to read: :func:`decide` takes those out first (:func:`_readable`).
+
+    The credential pass runs under ``redaction_switch.always_scan``: a chat turn's
+    points run inside its CHAT seam, where the redaction setting would skip the pass,
+    and the decision model is not the owner.
     """
     if not is_model_id(model):
         return ERROR_SCRUBBED_MODEL
     if len(unclipped) > MAX_UNCLIPPED_SCAN_CHARS:
         return ERROR_SCRUBBED_SCAN_BOUND
-    text = _scan_text(state, questions, model) + "\n" + unclipped
+    try:
+        for text in scan_texts(state, questions, model, unclipped):
+            reason = _text_scrub_reason(text)
+            if reason is not None:
+                return reason
+    except UnreadDepthError:
+        return ERROR_SCRUBBED_SCAN_BOUND
+    except Exception:
+        logger.warning("decisions: the state could not be read; refusing it")
+        return ERROR_SCRUBBED_SCAN_FAILED
+    return None
+
+
+def _readable(
+    state: dict | str, questions: list[Question], unclipped: str
+) -> tuple[dict | str, list[Question], str, str | None]:
+    """The request as it can be scanned and sent, and a refusal when it cannot.
+
+    A string escaped deeper than the scan reads can come from anyone whose text a point
+    sends, so it takes only itself out (``scan_text.sendable``).
+    """
+    if len(unclipped) > MAX_UNCLIPPED_SCAN_CHARS:
+        return state, questions, unclipped, ERROR_SCRUBBED_SCAN_BOUND
+    try:
+        return (*sendable(state, questions, unclipped), None)
+    except Exception:
+        logger.warning("decisions: the state could not be read; refusing it")
+        return state, questions, unclipped, ERROR_SCRUBBED_SCAN_FAILED
+
+
+def _scrubbed(
+    state: dict | str, questions: list[Question], unclipped: str, model: str
+) -> tuple[dict | str, list[Question], str | None]:
+    """:func:`_readable`, then :func:`scrub_reason`: the request to send and its refusal."""
+    state, questions, unclipped, refusal = _readable(state, questions, unclipped)
+    refusal = refusal or scrub_reason(state, questions, model=model, unclipped=unclipped)
+    return state, questions, refusal
+
+
+def _text_scrub_reason(text: str) -> str | None:
+    """:func:`scrub_reason` for one text."""
     if _CREDENTIAL_RE.search(text) is not None:
         return ERROR_SCRUBBED_CREDENTIAL
     try:
         from kiro_crew.security.redaction import redact_credentials
+        from kiro_crew.security.redaction_structured.readings import escapes_as_written
+        from kiro_crew.security.redaction_switch import always_scan
 
-        _cleaned, warnings = redact_credentials(text)
+        with always_scan(), escapes_as_written():
+            _cleaned, warnings = redact_credentials(text)
     except Exception:
         logger.warning("decisions: credential scan failed; refusing the state")
         return ERROR_SCRUBBED_SCAN_FAILED
@@ -1060,6 +1143,33 @@ def scrub_reason(
         logger.warning("decisions: exfiltration URL scan failed; refusing the state")
         return ERROR_SCRUBBED_SCAN_FAILED
     return ERROR_SCRUBBED_URL if flagged else None
+
+
+def _encodable(state: dict | str, questions: list[Question]) -> tuple[dict | str, list[Question]]:
+    """The request with no half of a surrogate pair in it (``credential_cut.well_formed``).
+
+    A request body is UTF-8, which cannot hold one, so one such character in a page's
+    text, a turn or a skill's name would fail the whole decision. A request with none,
+    which is nearly every one, is returned as it is."""
+    import json
+
+    from kiro_crew.credential_cut import each_string, well_formed
+
+    texts = [json.dumps(state, ensure_ascii=False, default=str)]
+    texts += [text for question in questions for text in question_texts(question)]
+    if all(well_formed(text) is text for text in texts):
+        return state, questions
+
+    def fixed(value: Any) -> Any:
+        # A question's option and its rubric keep one name, so no alias here.
+        if isinstance(value, dict):
+            return {fixed(k): fixed(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [fixed(v) for v in value]
+        return well_formed(value) if isinstance(value, str) else value
+
+    rebuilt = [replace(q, **{k: fixed(v) for k, v in vars(q).items()}) for q in questions]
+    return each_string(state, well_formed), rebuilt
 
 
 def _request_needs(
@@ -1124,12 +1234,24 @@ def capabilities(config: Any | None = None) -> _provider.Capabilities | None:
     return replace(caps, latency_ms=max(caps.latency_ms, round(preset.p50_secs * 1000)))
 
 
+def _model_key(config: Any | None) -> str:
+    """The configured endpoint and model, as :mod:`.pause` keeps what it knows of them."""
+    provider = getattr(_decisions_config(config), "provider", None)
+    endpoint = _consent.normalize_endpoint(getattr(provider, "endpoint", ""))
+    return f"{endpoint}\n{getattr(provider, 'model', '')}"
+
+
+def last_failure(config: Any | None = None) -> str:
+    """Why the configured model last failed (a word of :mod:`.pause`), or ``""``."""
+    return _pause.reason(_model_key(config if config is not None else _snapshot()))
+
+
 async def warm(point: str, *, session_key: str | None = None) -> bool:
     """Open the provider's connection before a burst of decisions. Never raises.
 
-    Only where :func:`decide` would send (the same consent, governance and bucket
-    checks), and only to a provider whose client offers ``warm()``; it carries no
-    state and no question. ``False`` when nothing was opened.
+    Only where :func:`decide` would send (the same consent, governance, bucket and
+    :mod:`.pause` checks), and only to a provider whose client offers ``warm()``; it
+    carries no state and no question. ``False`` when nothing was opened.
     """
     try:
         cfg = _snapshot()
@@ -1142,6 +1264,8 @@ async def warm(point: str, *, session_key: str | None = None) -> bool:
         model = lane_model(cfg, lane=LANE_ENDPOINT)
         # The fleet's lists bind the HEAD too: a warm-up is a request to the endpoint.
         if await off_loop(_targets_denied, cfg, session_key, point, model, LANE_ENDPOINT):
+            return False
+        if _pause.held(_model_key(cfg)):
             return False
         oracle = _oracle(LANE_ENDPOINT, provider, model)
         opener = getattr(oracle, "warm", None)
@@ -1250,7 +1374,7 @@ async def decide(
     callers leave it unset.
 
     *extra* is written onto whichever row this call produces (a split menu's round,
-    a shared turn id) and is never sent, so ``_scan_text`` skips it; a key naming a
+    a shared turn id) and is never sent, so ``scan_texts`` skips it; a key naming a
     core row field is dropped by the log. A refusal that writes no row (no consent,
     unknown point, unsampled) writes no extra either.
 
@@ -1300,6 +1424,7 @@ async def decide(
         # and the provider the request is sent to. Reading the live snapshot
         # twice would let a config swap during the keystone await pass consent on
         # the old endpoint and then send to the new one.
+        generation = _pause.generation()
         cfg = config if config is not None else _snapshot()
         if cfg is None:
             # An unprimed watcher fails CLOSED here rather than letting a later
@@ -1438,9 +1563,20 @@ async def decide(
     # For every lane but the judge's LLM one this is ``provider.model`` with the
     # same fallback the System One client applies, unchanged.
     model = lane_model(cfg, lane=lane)
+    # Before the scrub, so what is scanned is what is sent.
+    state, questions = _encodable(state, questions)
     # The scrub runs first: the list check below writes the model id to the SEL,
     # so an id the scrub refuses (a pasted credential) never reaches that row.
-    refusal = scrub_reason(state, questions, model=model, unclipped=unclipped)
+    # On a worker thread: the scan's cost grows with the text, and the loop answers
+    # nothing else while it runs. The default executor, not the decisions pool, whose
+    # few workers serve short calls (the log append) a long scan would hold up.
+    try:
+        state, questions, refusal = await asyncio.to_thread(
+            _scrubbed, state, questions, unclipped, model
+        )
+    except Exception:
+        logger.warning("decisions: the state could not be read; refusing it")
+        refusal = ERROR_SCRUBBED_SCAN_FAILED
     if refusal is not None:
         await _write(latency_ms=0, answers=None, error=refusal)
         return None
@@ -1450,6 +1586,14 @@ async def decide(
     # an unconsented install, which never reaches this line.
     if await off_loop(_targets_denied, cfg, session_key, point, model, lane):
         return None
+    attempt: _pause.Attempt | None = None
+    # SageMaker is left out: its AWS credentials change where nothing here can see it.
+    if lane == LANE_ENDPOINT and getattr(answering_spec, "id", "") != _provider.PROVIDER_SAGEMAKER:
+        model_key = _model_key(cfg)
+        if _pause.held(model_key):
+            await _write(latency_ms=0, answers=None, error=f"{ERROR_REFUSED_PREFIX}paused")
+            return None
+        attempt = _pause.Attempt(model_key, generation)
 
     started = time.monotonic()
     # When the latest provider attempt started, for the latency sample.
@@ -1521,6 +1665,8 @@ async def decide(
     except asyncio.CancelledError:
         raise
     except Exception as exc:
+        if attempt is not None:
+            attempt.failed(exc)
         # The class, and no traceback: a provider message -- and the locals a
         # traceback renders -- can quote the request back. The class still
         # separates a transport failure from a protocol one. WARNING the first time
@@ -1537,7 +1683,9 @@ async def decide(
         refused = _refusal_error(exc)
         what = "refused the decision" if refused else "call failed"
         logger.log(level, "decisions: %s provider %s (%s)", cause[0], what, cause[1])
-        await _write(latency_ms=_elapsed_ms(started), answers=None, error=refused or ERROR_PROVIDER)
+        await _write(
+            latency_ms=_elapsed_ms(started), answers=None, error=refused or _provider_error(exc)
+        )
         return None
 
     latency_ms = _elapsed_ms(started)
@@ -1547,6 +1695,8 @@ async def decide(
         # error rather than as an answer.
         await _write(latency_ms=latency_ms, answers=None, error=ERROR_INVALID_RESULT)
         return None
+    if attempt is not None:
+        attempt.answered()
 
     # Written with the answers in hand, outside ``budget`` and under
     # ``_LOG_BUDGET_SECS``: the write cannot spend the provider deadline, cannot

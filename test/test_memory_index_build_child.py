@@ -122,3 +122,31 @@ def test_a_child_that_cannot_start_falls_back(monkeypatch, caplog):
     monkeypatch.setattr(build_child.multiprocessing, "get_context", no_spawn)
     assert build_child.run_build_in_child("db", "root", "sig", 3) is None
     assert "could not start (OSError: no spawn here)" in caplog.text
+
+
+class _Kernel32:
+    def __init__(self) -> None:
+        self.calls: list[tuple[object, int]] = []
+
+    def GetCurrentProcess(self) -> object:  # noqa: N802 - the Win32 name
+        return "self"
+
+    def SetPriorityClass(self, handle: object, priority: int) -> bool:  # noqa: N802
+        self.calls.append((handle, priority))
+        return True
+
+
+def test_the_child_lowers_itself_with_nice_where_there_is_one(monkeypatch):
+    niced: list[int] = []
+    monkeypatch.setattr(build_child.os, "nice", niced.append, raising=False)
+    kernel32 = _Kernel32()
+    build_child._lower_priority(kernel32)
+    assert niced == [10]
+    assert kernel32.calls == []
+
+
+def test_without_nice_the_child_takes_the_below_normal_class(monkeypatch):
+    monkeypatch.delattr(build_child.os, "nice", raising=False)
+    kernel32 = _Kernel32()
+    build_child._lower_priority(kernel32)
+    assert kernel32.calls == [("self", 0x00004000)]

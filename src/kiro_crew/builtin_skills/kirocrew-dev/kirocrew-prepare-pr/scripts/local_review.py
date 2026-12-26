@@ -121,7 +121,8 @@ def run(args: list[str], cwd: Optional[str] = None) -> tuple[int, str, str]:
         )
         return p.returncode, p.stdout, p.stderr
     except OSError as exc:
-        return 127, "", "{}: {}".format(args[0], exc)
+        # ``resolve`` answered a missing tool with 127: a resolved one that did not start is 126.
+        return _tool_argv.RC_REFUSED, "", "{}: {}".format(args[0], exc)
 
 
 def _load_sibling(module_name: str, filename: str) -> Any:
@@ -170,6 +171,10 @@ _bounded_run = _load_sibling("_lr_bounded_run", "_bounded_run.py")
 _action = _load_sibling("_lr_action_lanes", "_review_action_lanes.py")
 # Why a parity failure may be a stale installed copy of this script.
 _stale = _load_sibling("_lr_stale_copy", "_review_stale_copy.py")
+# The patch every lane reads, rendered with the target branch tip's attributes.
+_patch = _load_sibling("_lr_patch", "_review_patch.py")
+# The PR title and body, or the commit message, framed as untrusted text.
+_intent = _load_sibling("_lr_intent", "_review_intent.py")
 
 
 def _show_base(worktree: str, base_sha: str, relpath: str, base: Any = None) -> tuple[int, str, str]:
@@ -720,11 +725,9 @@ def stage_files(
     return written
 
 
-def stage_diff(worktree: str, base_sha: str, head_sha: str, stage_dir: str) -> tuple[str, int]:
-    """Prefetch the reviewable diff exactly as the workflow does."""
-    rc, out, errtext = run(
-        ["git", "diff", "--no-color", "{}...{}".format(base_sha, head_sha)], cwd=worktree
-    )
+def stage_diff(worktree: str, base_sha: str, head_sha: str, stage_dir: str, base_ref: str = "") -> tuple[str, int]:
+    """Prefetch the reviewable diff as the workflow does, from the merge base ``base_sha``."""
+    rc, out, errtext = _patch.review_diff(run, worktree, base_sha, head_sha, base_ref)
     if rc != 0:
         raise ParityError("git diff {}...{} failed: {}".format(base_sha, head_sha, errtext.strip()))
     path = os.path.join(stage_dir, "pr.diff")
@@ -735,64 +738,12 @@ def stage_diff(worktree: str, base_sha: str, head_sha: str, stage_dir: str) -> t
 # --------------------------------------------------------------------------
 # PR intent
 # --------------------------------------------------------------------------
-# Functional mirror of the workflow's perl media filter. Media links are pure
-# prompt-budget cost with no review signal; this is the one auxiliary transform
-# whose implementation is ours rather than lifted, because a perl regex is not
-# portable into Python verbatim. It carries no contract meaning.
-_MEDIA_SUBS = (
-    (re.compile(r"!\[[^\]]*\]\([^)]*\)"), "[image removed]"),
-    (re.compile(r"<img\b[^>]*>", re.IGNORECASE), "[image removed]"),
-    (re.compile(r"<video\b[^>]*>.*?</video>", re.IGNORECASE | re.DOTALL), "[video removed]"),
-    (re.compile(r"<source\b[^>]*>", re.IGNORECASE), ""),
-    (re.compile(r"^\s*https?://\S*user-attachments/\S+\s*$", re.IGNORECASE | re.MULTILINE),
-     "[media removed]"),
-)
-
-
 def collect_intent(worktree: str, no_description: str) -> tuple[str, str]:
     """Return (intent_text, source) - the PR's title/body, else the commit message."""
-    rc, out, _ = run(
-        ["gh", "pr", "view", "--json", "title,body"], cwd=worktree
-    )
-    if rc == 0 and out.strip():
-        try:
-            payload = json.loads(out)
-        except ValueError:
-            payload = {}
-        title = (payload.get("title") or "").strip()
-        if title:
-            body = (payload.get("body") or "").strip() or no_description
-            return "Title: {}\n\nDescription:\n{}".format(title, body), "pull request"
-    # Under log.showSignature a signed commit's verification lines print first.
-    rc, out, _ = run(["git", "log", "-1", "--no-show-signature", "--pretty=%B"], cwd=worktree)
-    message = out.strip()
-    if not message:
-        return "", "unavailable"
-    lines = message.splitlines()
-    body = "\n".join(lines[1:]).strip() or no_description
-    return "Title: {}\n\nDescription:\n{}".format(lines[0].strip(), body), "commit message"
+    return _intent.collect_intent(run, worktree, no_description)
 
 
-def frame_intent(
-    intent: str, framing: str, unavailable: str, truncation_notice: Optional[str], cap: int
-) -> str:
-    """Wrap the intent in the workflow's own UNTRUSTED framing + nonce markers."""
-    for pattern, replacement in _MEDIA_SUBS:
-        intent = pattern.sub(replacement, intent)
-    encoded = intent.encode("utf-8")
-    truncated = len(encoded) > cap
-    if truncated:
-        intent = encoded[:cap].decode("utf-8", "ignore")
-    nonce = secrets.token_hex(16)
-    out = [framing, "PR_INTENT_BEGIN::{}".format(nonce)]
-    if intent.strip():
-        out.append(intent)
-        if truncated and truncation_notice:
-            out.append(truncation_notice)
-    else:
-        out.append(unavailable)
-    out.append("PR_INTENT_END::{}".format(nonce))
-    return "\n".join(out)
+frame_intent = _intent.frame_intent
 
 
 # --------------------------------------------------------------------------
@@ -816,6 +767,8 @@ class Lane(NamedTuple):
     served_checked: bool = False
     model_inherited: bool = False
     model_override: bool = False
+    # What the repository already decided near this change, for a lane CI gives it to.
+    memory: str = ""
 
 
 def _normalise_model(model: str) -> str:
@@ -978,7 +931,10 @@ def build_prompt_file_lane(
     staged_prompts: list[str],
 ) -> Lane:
     """The Opus lane: contract lives in base-ref prompt files + inline wrappers."""
-    wrappers = [s for s in scalars if s.key == "prompt"]
+    # A step that resumes an earlier session runs only when that call ended
+    # early, so it is a continuation of that stage, not a stage of its own.
+    resumes = {s.step for s in scalars if s.key == "claude_args" and "--resume " in s.text}
+    wrappers = [s for s in scalars if s.key == "prompt" and s.step not in resumes]
     if not wrappers:
         raise ParityError(
             "no inline `prompt: |` block found in {} - the workflow no longer "
@@ -1396,10 +1352,16 @@ def render_task_file(
                 lane.local_model, lane.profile_model, lane.ci_model
             )
         )
+        if lane.local_model == lane.profile_model and lane.local_model != lane.fallback_model:
+            parts.append(
+                "- If a call fails for capacity or throttling (HTTP 429 or 503, throttled, "
+                f"at capacity), drop to `{lane.fallback_model}` and say so in your output."
+            )
     else:
         parts.append(
-            "- Model pin: `{}` (CI pins `{}`). If unavailable, drop to `{}` and say so "
-            "in your output - local green is then weaker than server green.".format(
+            "- Model pin: `{}` (CI pins `{}`). If unavailable, or a call fails for capacity "
+            "or throttling (HTTP 429 or 503, throttled, at capacity), drop to `{}` and say "
+            "so in your output - local green is then weaker than server green.".format(
                 lane.local_model, lane.ci_model, lane.fallback_model
             )
         )
@@ -1430,6 +1392,9 @@ def render_task_file(
     for label, text in lane.stages:
         _section(parts, label)
         parts.append(text)
+    if lane.memory:
+        _section(parts, "Project memory (from the base commit)")
+        parts.append(lane.memory)
     _section(parts, "PR intent")
     parts.append(intent_block)
     parts.append("")
@@ -1556,7 +1521,7 @@ def _assemble(
             "files it did not stage.".format(stage_dir)
         )
 
-    diff_path, diff_bytes = stage_diff(worktree, base_sha, head_sha, stage_dir)
+    diff_path, diff_bytes = stage_diff(worktree, base_sha, head_sha, stage_dir, base_ref)
     if diff_bytes == 0:
         raise EnvironmentError(
             "the diff {}...{} is empty - there is nothing to review.".format(
@@ -1589,7 +1554,17 @@ def _assemble(
     tiers: dict[str, Optional[str]] = {}
     pinned: dict[str, bool] = {}
     host, actions, skipped, samples = _action.Host(globals()), {}, {}, {}
+    # CI takes the project memory, and the scripts that pick it, from the target branch's tip.
+    tip = run(["git", "rev-parse", "--verify", base_ref + "~0"], cwd=worktree)[1].strip()
+    tip = tip or base_sha
+    # One read for the whole run: the records and every lane's text come from the same words.
+    description = _action.stated(host, worktree, evidence)
+    memory = _action.project_memory(
+        host, worktree, tip, diff_path, stage_dir,
+        lambda path: _show_base(worktree, tip, path, base), description,
+    )
     touched = _action.changed_paths(host, worktree, base_sha, head_sha)
+    unpaired = _action.changed_paths(host, worktree, base_sha, head_sha, renames=False)
     read_labels = _action.lazy_labels(host, worktree, pr_number)
 
     for index, reviewer in enumerate(reviewers, 1):
@@ -1610,7 +1585,7 @@ def _assemble(
         scalars = block_scalars(workflow_text)
         action = reviewer.get("shape") == _action.SHAPE
         scope = _action.scope_of(host, workflow_text, scalars, contract_relpath) if action else None
-        if scope is not None and not _action.in_scope(scope, touched, read_labels):
+        if scope is not None and not _action.in_scope(scope, touched, read_labels, unpaired):
             skipped[name] = _action.skip_reason(scope, read_labels)
             continue
 
@@ -1640,11 +1615,14 @@ def _assemble(
             (s.text for s in scalars if s.key == "run" and "PR INTENT" in s.text), None
         )
         if intent_run is not None:
-            intents[name] = _intent_block(worktree, intent_run)
+            intents[name] = _intent_block(description, intent_run)
         if _prompt_target(workflow_text) is not None:
             lane = build_spliced_lane(
                 name, contract, workflow_text, scalars, local_model, fallback_model,
                 values, stage_dir,
+            )
+            lane = _action.with_lenses(
+                host, lane, workflow_text, lambda path: _show_base(worktree, base_sha, path, base)
             )
         elif action and any(s.key == "prompt" for s in scalars):
             actions[name] = _action.build(
@@ -1668,10 +1646,13 @@ def _assemble(
         tiers[name] = reviewer.get("model_tier")
         pinned[name] = bool(reviewer.get("model"))
         samples[name] = _action.sample_count(reviewer.get("samples"))
-        lanes.append(lane._replace(profile_model=local_model))
+        told = os.path.basename(_action.MEMORY_SCRIPT) in _show_base(
+            worktree, tip, contract_relpath, base
+        )[1]
+        lanes.append(lane._replace(profile_model=local_model, memory=memory if told else ""))
     refused, blind_jobs = _action.stage_lanes(
         host, actions, lanes, evidence, touched, worktree, base_sha, head_sha, stage_dir, diff_path,
-        out_dir, claimed, intents,
+        out_dir, claimed, intents, description,
     )
     lanes = [lane for lane in lanes if lane.name not in refused]
 
@@ -1764,7 +1745,7 @@ def _assemble(
     }
 
 
-def _intent_block(worktree: str, run_text: str) -> str:
+def _intent_block(intent: str, run_text: str) -> str:
     framing = extract_echo_block(run_text, "PR INTENT", "PR_INTENT_BEGIN")
     unavailable = find_echo_payload(run_text, "unavailable") or (
         "(PR title/description unavailable -- judge scope from the diff.)"
@@ -1772,11 +1753,6 @@ def _intent_block(worktree: str, run_text: str) -> str:
     truncation = find_echo_payload(run_text, "TRUNCATED")
     cap_match = re.search(r"head -c (\d+)", run_text)
     cap = int(cap_match.group(1)) if cap_match else 8000
-    no_description = "(no description provided)"
-    match = re.search(r"\"(\(no description provided\))\"", run_text)
-    if match is not None:
-        no_description = match.group(1)
-    intent, _source = collect_intent(worktree, no_description)
     return frame_intent(intent, framing, unavailable, truncation, cap)
 
 

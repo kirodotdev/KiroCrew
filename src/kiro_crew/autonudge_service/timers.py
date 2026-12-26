@@ -1248,6 +1248,22 @@ async def _reconcile_forever(self: AutoNudgeService) -> None:
             logger.exception("AutoNudge: reconciler pass failed")
 
 
+def _slot_turn_running(svc: AutoNudgeService, slot_key: str) -> bool:
+    """Whether *slot_key*'s slot has a turn running, by the injected resolver.
+
+    False with no resolver or when it raises, so the reconciler rescues as it
+    would with no turn to wait for: an unreadable slot never holds a rescue back.
+    """
+    resolver = svc._slot_running_resolver
+    if resolver is None:
+        return False
+    try:
+        return resolver(slot_key) is True
+    except Exception:  # noqa: BLE001 - a slot read must not fail a reconciler pass
+        logger.debug("AutoNudge: slot running read failed for %s", slot_key, exc_info=True)
+        return False
+
+
 def _reconcile_once(self: AutoNudgeService) -> None:
     """One reconciler pass: rescue active loops stranded with no live timer.
 
@@ -1257,15 +1273,34 @@ def _reconcile_once(self: AutoNudgeService) -> None:
     A loop is re-armed only after TWO CONSECUTIVE passes see it unarmed, because
     one look cannot tell "stranded" from two live states:
 
-    * A user turn still running (``notify_user_input`` cancelled the timer and
-      clears candidacy). A turn outliving both passes is re-armed anyway; the
-      fire path's busy-slot refusal keeps it out of the running turn.
+    * A turn still running on the slot: a user turn (``notify_user_input``
+      cancelled the timer and clears candidacy) or the loop's own delivered
+      nudge turn. A slot ``_slot_running_resolver`` reads as running is skipped
+      outright (below); the two passes cover a slot with no resolver.
     * Another coroutine's mutation window: ``update()`` may roll fields back
       after an untimed write. The lock check closes this; every mutation holds
       ``self._lock`` and this pass is synchronous.
 
     Never touched:
 
+    * An active loop whose slot is running a turn: the turn's end re-arms it
+      (``notify_turn_complete``), and a delivered nudge turn's end starts the
+      next full interval from there. A rescue during the turn would anchor that
+      interval on the pass instead, so the next fire would come early, or ten
+      seconds after a turn that outlived it. A turn that ends without its stop
+      hook leaves the slot idle, and the two passes count from then. An inactive
+      terminal waiter is not skipped: ``notify_turn_complete`` re-arms only
+      active loops. Nor is an owed replay (``_boot_replays``: a conductor's boot
+      replay, or a worker's push a person's message cancelled): its arm runs the
+      pushed tick at once without touching the deadline, and a work-ledger wake
+      steers into the running turn. Nor is a structured monitor
+      (``is_structured_monitor_loop``): its tick is the controller's probe, which
+      records a merged or closed pull request without starting a turn. Nor is an
+      approval-held gated loop naming a pull request (``_held_tick_rearms``): its
+      tick reads the pull request and settles a merge or close without a turn
+      (``subject_reads.hold_tick``). Nor is a remote work-ledger patrol (``_remote_patrols``, set by its last tick): its tick
+      pulls the crews' reports into the board without starting a turn. A local
+      patrol is skipped; the running conductor turn reads the board itself.
     * A loop mid-fire (``_firing``): ``_arm_timer`` cancels before it creates.
     * A loop quiesced by administrative cleanup: cleanup owns it.
     * A monitor version this gateway does not implement: ``_arm_from_deadline``
@@ -1324,6 +1359,20 @@ def _reconcile_once(self: AutoNudgeService) -> None:
             continue
         timer = self._timers.get(loop.id)
         if timer is not None and not timer.done():
+            continue
+        if (
+            loop.active
+            and loop.id not in self._boot_replays
+            and not is_structured_monitor_loop(loop)
+            and not _held_tick_rearms(loop)
+            and loop.id not in self._remote_patrols
+            and _slot_turn_running(self, loop.slot_key)
+        ):
+            logger.debug(
+                "AutoNudge: reconciler left loop %s to the turn running on slot %s",
+                loop.id,
+                loop.slot_key,
+            )
             continue
         if loop.id not in self._reconcile_candidates:
             eligible.add(loop.id)

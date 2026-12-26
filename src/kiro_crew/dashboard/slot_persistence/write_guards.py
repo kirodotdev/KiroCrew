@@ -689,20 +689,16 @@ def rotation_generation(meta: object) -> int:
         return 0
 
 
-def may_have_rotated_unseen(conv_log, history_key: str, *, has_header: bool) -> bool:
-    """Whether a transcript pinned at generation 0 could have rotated unseen.
+def may_have_rotated_unseen(conv_log, history_key: str) -> bool:
+    """Whether a transcript pinned at generation 0 rotated after the edit read it.
 
-    A rotation of a file with no metadata line leaves the generation at 0, and
-    a later save can add a generation-0 line, so the pin alone cannot tell.
-    The edit's own probe refused archived rows, so any now mean a rotation
-    landed: refuse them with or without a header. A file still without one is
-    also refused when it is large enough that a rotation could land meanwhile.
+    Every rotation advances the generation, a file with no metadata line included,
+    so the pin catches it; the edit's own probe refused archived rows, so any now
+    also mean a rotation landed.
     """
-    from kiro_crew.dashboard.chat_rewind import _near_rotation, _rotated
+    from kiro_crew.dashboard.chat_rewind import _rotated
 
-    if _rotated(conv_log, history_key):
-        return True
-    return not has_header and _near_rotation(conv_log, history_key)
+    return _rotated(conv_log, history_key)
 
 
 def prefix_rows_after_rotation(
@@ -729,9 +725,18 @@ def prefix_rows_after_rotation(
     from kiro_crew.history_projection import _split_transcript_head
 
     try:
-        lines, _undecodable = _split_transcript_head(path.read_bytes())
+        data = path.read_bytes()
     except OSError:
         return None
+    try:
+        lines, _undecodable = _split_transcript_head(data)
+    except UnicodeDecodeError:
+        # Rows that are not UTF-8 read as U+FFFD, as the full read gives them
+        # (the save repairs such a file before it writes): counting them here
+        # must not fail every save of the chat.
+        text = data.decode("utf-8", errors="replace")
+        lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines(keepends=True)
+    del data
 
     def key(row: dict) -> object:
         if mid := row_mid(row):

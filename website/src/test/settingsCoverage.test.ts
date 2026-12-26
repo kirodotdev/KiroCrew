@@ -66,6 +66,7 @@ function readPanel(file: string): string {
  * an unlisted file fails, so the choice is always conscious.
  */
 const UNMAPPED_PANELS: Record<string, string> = {
+  'SecurityPanelApprovalModes.tsx': "the top of the Security tab's How approvals work: the full text of each approval mode, read-only, no setting",
   'SecurityPanelApprovalFlow.tsx': "the Security tab's How approvals work explainer: eight fixed example cases stepped through a drawing; it reads none of the user's rules and holds no setting",
   'MemoryPanel.tsx': 'Settings > Memory, the memory page for Global memory and each bot: records, profile docs and backups, no config setting',
   'remoteCrewTunnelError.tsx': "a Remote Crew row's connect-failure text (one sentence, the raw error folded under it); zero controls, no setting",
@@ -115,8 +116,10 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'SlackOwnerClaim.tsx': "the Slack Identity & access card's Claim in Slack block (open window, candidates, This is me, Clear owner); it acts on the owner the Owner Slack member ID setting beside it already indexes, and holds no setting of its own",
   'SttRetentionNote.tsx': "read-only \"Is my audio kept?\" line under SttSettings' provider picker; an info tip and a docs link, zero controls",
   'ThemeDroppedRulesNotice.tsx': 'informational notice, zero controls',
+  'WatchesSection.tsx': "the Webhooks tab's list of watches, each a record with its own switch, Test and Delete; no control writes a config path",
+  'NewWatchDialog.tsx': 'the New watch form the Webhooks tab opens; it creates one watch record and holds no setting',
+  'WatchTestOutcome.tsx': 'what a test check of one watch found; read-only text, zero controls',
   'TranslucentPanelsPreview.tsx': 'aria-hidden illustration under the Translucent panels switch (registry id display.translucent-panels, on DisplayPanel); it holds no control of its own',
-  'WebhooksPanel.tsx': 'status summary card; the real controls live on the /webhooks page',
 }
 
 describe('settings coverage gate — PANEL_TAB_MAP completeness', () => {
@@ -228,6 +231,10 @@ type BareCounts = Partial<Record<(typeof BARE_CONTROL_TAGS)[number], number>>
  * settingsManual.ts entry; "transient" means it is not a persistent setting.
  */
 const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string }> = {
+  'DefaultApprovalModeSetting.tsx': {
+    counts: { Toggle: 1 },
+    reason: '"Apply to open chats" is an action, not a stored setting: it applies the default to open chats once and is off again after a reload, so search lands on the Default Approval Mode row it sits in (dashboard.default_approval_mode)',
+  },
   'BrowserCredentialDomains.tsx': {
     counts: { Input: 1 },
     reason: "the chip editor's entry field for a new sign-in domain -- part of the browser.credentials.domains composite the extractor indexes whole (the list carries the configKey)",
@@ -280,6 +287,12 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     counts: { Input: 4 },
     reason: 'add-a-custom-sound forms (tone card: name + per-tone number fields; audio-file card: name + file picker) — they create entries, not persistent settings',
   },
+  'NotificationsBatteryLevel.tsx': {
+    counts: { Select: 1 },
+    reason:
+      'the Host battery level Select renders on the runtime-fetched system.battery ' +
+      'channel row and writes power.low_battery_pct (manual: notifications.sources)',
+  },
   'NotificationsBridgeRoute.tsx': {
     counts: { Select: 1, input: 1 },
     reason:
@@ -298,8 +311,8 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       '(notifications.play-sounds-only-during-set-hours), which reveals them',
   },
   'PortabilityTab.tsx': {
-    counts: { input: 6, SimpleSelect: 1 },
-    reason: 'backup-restore form: the export\'s include-chat-history, include-agent-templates and memory-only boxes, the export zip file picker, the import\'s memory-only box, the import preview\'s per-template install box (one control rendered once per bundled template) and the merge/replace mode for that one import — per-export and per-import arguments, not persistent settings',
+    counts: { input: 7, SimpleSelect: 1 },
+    reason: 'backup-restore form: the export\'s include-chat-history, include-agent-templates and memory-only boxes, the export zip file picker, the import\'s memory-only box, the import\'s replace-only box that also replaces the settings files, the import preview\'s per-template install box (one control rendered once per bundled template) and the merge/replace mode for that one import — per-export and per-import arguments, not persistent settings',
   },
   'MemoryTab.tsx': {
     counts: { Toggle: 1, SimpleSelect: 1, Input: 1, Textarea: 1, input: 2 },
@@ -445,6 +458,22 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'the invite form (emails, reusable, alias, picture) and the Tailscale API key ' +
       'field are inputs to one-shot actions, not persistent settings: nothing here ' +
       'writes a config path, so there is no row for settings search to find',
+  },
+  'WebhooksPanel.tsx': {
+    counts: { Toggle: 1 },
+    reason:
+      'the per-connection on/off switch rendered once per saved connection, a field of that ' +
+      'connection\'s record, not a global setting',
+  },
+  'WatchesSection.tsx': {
+    counts: { Toggle: 1 },
+    reason:
+      'the per-watch on/off switch rendered once per saved watch, a field of that ' +
+      'watch\'s record, not a global setting',
+  },
+  'NewWatchDialog.tsx': {
+    counts: { Checkbox: 1, Input: 2, SearchableSelect: 5, SegmentedControl: 1, Textarea: 2 },
+    reason: 'the New watch form: it creates one watch record, so its fields are not persistent settings',
   },
   'WhatsAppPanel.tsx': {
     counts: { SimpleSelect: 1 },

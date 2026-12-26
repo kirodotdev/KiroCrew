@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from guide_route_helpers import FakeState, agent, run_guide_app
+from real_data_home import refuse_real_home
 
 from kiro_crew import member_goals
 from kiro_crew import members as members_mod
@@ -86,6 +87,7 @@ def _owner_ok(_floor_monkeypatch):
 
 
 def _seed() -> None:
+    refuse_real_home()
     cfg = KiroCrewConfig()
     cfg.agents = {
         DEFAULT: KiroCrewAgentConfig(kiro_agent=DEFAULT),

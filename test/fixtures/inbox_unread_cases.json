@@ -1,0 +1,25 @@
+{
+  "_doc": "One rule for what counts as unread: the gateway's notifications.inbox.counts_unread (every server unread count) and the dashboard's noteCountsUnread (notificationInboxCount.ts, the tab title and badges). on is Smart notification.",
+  "cases": [
+    {"name": "on: an unread waiting note counts", "on": true, "note": {"inbox": "waiting", "priority": "default"}, "unread": true},
+    {"name": "on: a waiting note marked read does not", "on": true, "note": {"inbox": "waiting", "acked": true}, "unread": false},
+    {"name": "on: a held note does not", "on": true, "note": {"inbox": "held", "priority": "passive"}, "unread": false},
+    {"name": "on: a note from before the setting (no inbox field) does not", "on": true, "note": {"priority": "default"}, "unread": false},
+    {"name": "on: a waiting note on a channel the person set passive still counts", "on": true, "note": {"inbox": "waiting", "priority": "passive"}, "unread": true},
+    {"name": "on: a waiting note Do Not Disturb or a mute silenced does not", "on": true, "note": {"inbox": "waiting", "priority": "passive", "silenced": true}, "unread": false},
+    {"name": "on: a note marked waits while the setting was off still waits", "on": true, "note": {"waits": true, "priority": "default"}, "unread": true},
+    {"name": "on: a passive note marked waits while the setting was off still waits", "on": true, "note": {"waits": true, "priority": "passive"}, "unread": true},
+    {"name": "on: a critical note an older version stored waits", "on": true, "note": {"priority": "critical"}, "unread": true},
+    {"name": "on: a critical Bot choice delivered while the setting was off is its chat's own item", "on": true, "note": {"priority": "critical", "offers_choices": true}, "unread": false},
+    {"name": "on: a one-time job's result an older version stored waits", "on": true, "note": {"one_shot": true, "channel": "system.cron", "priority": "default"}, "unread": true},
+    {"name": "on: the result of a job its script ended while the setting was off waits", "on": true, "note": {"job_ended": true, "channel": "system.cron", "priority": "default"}, "unread": true},
+    {"name": "on: the mark on another channel's note does not", "on": true, "note": {"one_shot": true, "channel": "app.notes", "priority": "default"}, "unread": false},
+    {"name": "on: the inbox field decides over an older mark", "on": true, "note": {"inbox": "held", "waits": true, "priority": "passive"}, "unread": false},
+    {"name": "on: a mark that is not exactly true does not", "on": true, "note": {"waits": "yes", "priority": "default"}, "unread": false},
+    {"name": "off: a passive note marked waits does not", "on": false, "note": {"waits": true, "priority": "passive"}, "unread": false},
+    {"name": "off: an unread default note counts", "on": false, "note": {"priority": "default"}, "unread": true},
+    {"name": "off: a read note does not", "on": false, "note": {"priority": "critical", "acked": true}, "unread": false},
+    {"name": "off: a passive note does not", "on": false, "note": {"priority": "passive"}, "unread": false},
+    {"name": "off: a silenced note does not", "on": false, "note": {"priority": "default", "silenced": true}, "unread": false}
+  ]
+}

@@ -26,10 +26,12 @@ generic tool error instead of the answer the caller needs.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 from contextlib import contextmanager
-from typing import Iterator
+from typing import TYPE_CHECKING, Final, Iterator
 
+from kiro_crew import platform_compat
 from kiro_crew.computer_use.desktop_agent import hold, identity
 from kiro_crew.computer_use.desktop_agent.identity import (
     DesktopCaller,
@@ -37,6 +39,10 @@ from kiro_crew.computer_use.desktop_agent.identity import (
     is_desktop_session,
 )
 from kiro_crew.computer_use.types_tools import MUTATING_TOOLS
+from kiro_crew.session_directive import CORE_MCP_SERVER
+
+if TYPE_CHECKING:
+    from kiro_crew.computer_use.desktop_agent.drawing import Drawings
 
 logger = logging.getLogger(__name__)
 
@@ -64,8 +70,8 @@ def call_attested(session_key: str) -> bool:
     """Whether *session_key* is attested for the call running on this thread. Never raises.
 
     The running call's own answer when it names *session_key*, and ``False`` when it
-    names another key. ``True`` outside any call: the live view's re-check of a window
-    a dispatch already scoped asks there, and its frames go to the owner's sockets only.
+    names another key. ``True`` outside any call. The live view's checks run inside
+    :func:`calling` with the answer its session's dispatch had.
     """
     call = getattr(_call_local, "call", None)
     if not isinstance(call, tuple):
@@ -104,6 +110,51 @@ def hold_refusal(tool_name: str, caller: DesktopCaller) -> "str | None":
     except Exception:
         logger.debug("desktop agent hold read failed", exc_info=True)
         return hold.REFUSAL_STOPPED if tool_name in MUTATING_TOOLS else None
+
+
+def open_refusal(session_key: str, run: int) -> "str | None":
+    """BLOCKING (a takeover may still be settling). The hold's refusal for the desktop
+    chat *session_key*'s ``open_in_app``, asked in *run* (:func:`run_generation`), or
+    ``None``. Never raises.
+
+    The latch the mutating ``computer_*`` verbs pass: the open raises the main window, so
+    it waits out a pause and a stop as they do. *session_key* is the attested caller.
+    """
+    try:
+        caller = desktop_caller(session_key, attested=True)
+        refusal = hold.get_hold().run_refusal(caller.root)
+        # A Resume or a newer ask while the open was read: that run did not ask for it.
+        return refusal or (None if run_generation() == run else hold.REFUSAL_NOT_RUNNING)
+    except Exception:
+        logger.debug("desktop agent hold read failed", exc_info=True)
+        return hold.REFUSAL_STOPPED
+
+
+def run_generation() -> int:
+    """Which run the hold is in now: every ask and every Resume makes a new one."""
+    return hold.get_hold().snapshot().generation
+
+
+#: The desktop agent's drawing tools (``mcp_tools.GIVEN_DOMAINS``; a test holds them equal).
+DRAWING_TOOLS: Final = frozenset({"screen_draw", "screen_clear"})
+
+
+def draws_unasked(server: str, tool: str, session_key: str) -> bool:
+    """Whether this call draws, or clears a drawing, without an approval card. Never raises.
+
+    The narrowest exemption there is: these two names of ``kirocrew-core``, from a desktop
+    agent chat's own session, on a Mac. They are no reads, and no other tool or chat gets
+    this. What makes it safe is what a drawing is held to, not that anyone agreed to it:
+    clicks go through it, the ghost says whose it is, it is cleared by time, by Stop and by
+    the next action, and no text of it lies over System Settings.
+    """
+    if tool not in DRAWING_TOOLS or server != CORE_MCP_SERVER or not platform_compat.IS_MACOS:
+        return False
+    try:
+        return identity.is_desktop_chat_key(session_key)
+    except Exception:
+        logger.debug("desktop agent drawing check failed", exc_info=True)
+        return False
 
 
 def approval_declined(session_key: str) -> bool:
@@ -159,6 +210,24 @@ def pointer_refusal() -> "str | None":
         return hold.REFUSAL_PERSON_ACTIVE
 
 
+def drawings() -> "Drawings | None":
+    """What the desktop agent has drawn (:mod:`.drawing`), or ``None`` when it never drew.
+
+    The module is loaded at the first drawing, so a gateway that never draws pays nothing.
+    """
+    # In the middle of that import the module is there and its accessor is not.
+    made = getattr(sys.modules.get(f"{__name__}.drawing"), "made", None)
+    return made() if made is not None else None
+
+
+def acting() -> None:
+    """BLOCKING, for a moment. A desktop session's mutating verb was admitted and begins, or
+    is over, so the drawing goes: the act may change what it points at."""
+    drawn = drawings()
+    if drawn is not None:
+        drawn.acted()
+
+
 def note_target(name: str, pid: int) -> None:
     """Record the app a desktop session's mutating verb acts on."""
     try:
@@ -180,16 +249,21 @@ def own_input() -> Iterator[None]:
 
 __all__ = [
     "DesktopCaller",
+    "acting",
     "approval_declined",
     "approval_declined_as_ended",
     "call_attested",
     "calling",
     "desktop_caller",
+    "drawings",
+    "draws_unasked",
     "hold",
     "hold_refusal",
     "identity",
     "is_desktop_session",
     "note_target",
+    "open_refusal",
+    "run_generation",
     "own_input",
     "pointer_refusal",
     "screenshots_withheld",

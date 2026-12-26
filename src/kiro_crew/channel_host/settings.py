@@ -80,8 +80,58 @@ class BotSpec:
         """
         if not self.allow_conversations or conversation in self.allow_conversations:
             return True
+        return is_direct_message(conversation, channel_type)
+
+    def lists_channel(self, conversation: str, channel_type: str = "") -> bool:
+        """Whether *conversation* is written in this bot's list and is no one-to-one
+        direct message: where a ``*`` in ``allow_senders`` stands for everyone in it.
+
+        No for every conversation of a chat app with no direct-message rule (an
+        entry that names no ``channel_type`` included): a direct message there
+        cannot be told from a channel.
+        """
         dm = _DM_PREFIX.get(channel_type)
-        return dm is not None and conversation.startswith(dm)
+        return (
+            dm is not None
+            and conversation in self.allow_conversations
+            and not conversation.startswith(dm)
+        )
+
+
+def is_direct_message(conversation: str, channel_type: str) -> bool:
+    """Whether *conversation* is a one-to-one direct message of a *channel_type* app."""
+    dm = _DM_PREFIX.get(channel_type)
+    return dm is not None and conversation.startswith(dm)
+
+
+@dataclass(frozen=True)
+class ClaimConflict:
+    """Two bots of one shared server that would both take one conversation."""
+
+    #: ``shared_conversation`` (both list *conversation*) or ``shared_no_list``
+    #: (neither lists any, so each would take what nobody lists).
+    code: str
+    first: BotSpec
+    second: BotSpec
+    conversation: str = ""
+
+
+def claim_conflict(bots: tuple[BotSpec, ...]) -> ClaimConflict | None:
+    """The first pair of *bots* that would take one conversation on a shared server."""
+    open_bot: BotSpec | None = None
+    claimed: dict[str, BotSpec] = {}
+    for bot in bots:
+        if not bot.allow_conversations:
+            if open_bot is not None:
+                return ClaimConflict("shared_no_list", open_bot, bot)
+            open_bot = bot
+        for conversation in bot.allow_conversations:
+            if conversation in claimed and claimed[conversation] is not bot:
+                return ClaimConflict(
+                    "shared_conversation", claimed[conversation], bot, conversation
+                )
+            claimed[conversation] = bot
+    return None
 
 
 @dataclass(frozen=True)
@@ -94,10 +144,34 @@ class ServerSpec:
     #: The chat app this server speaks: the ``channels`` policy member.
     #: Two bots on one app are two entries (``<app>-a``, ``<app>-b``) with one type.
     channel_type: str = ""
+    #: Set by the host on the one server it runs for several entries that hold the
+    #: same credentials (:mod:`kiro_crew.channel_host.grouping`).
+    shared: bool = False
+    #: Set in code for Bot messaging, which speaks the SEP-3415 Events extension and
+    #: has no Stop button. A Slack entry is read from its command instead
+    #: (:func:`speaks_events`).
+    push_events: bool = False
 
     @property
     def policy_member(self) -> str:
         return self.channel_type or self.name
+
+    def takes(self, bot: BotSpec, conversation: str) -> bool:
+        """Whether *bot* takes an event from *conversation* on this server.
+
+        A server of one entry asks the bot's own list (:meth:`BotSpec.listens_in`).
+        On a shared one each conversation goes to one bot: the bot that lists it,
+        and what no bot lists, a direct message included, to the bot with no list.
+        """
+        if not self.shared:
+            return bot.listens_in(conversation, self.policy_member)
+        if bot.allow_conversations:
+            return conversation in bot.allow_conversations
+        return not any(conversation in other.allow_conversations for other in self.bots)
+
+    def direct_message_bot(self) -> BotSpec | None:
+        """The bot of a shared server that takes direct messages: the one with no list."""
+        return next((b for b in self.bots if not b.allow_conversations), None)
 
 
 def _bad(server: str, why: str) -> None:
@@ -163,6 +237,29 @@ def _bot(server: str, name: object, raw: object) -> BotSpec | None:
         tuple(c.strip() for c in conversations),
         owner_id.strip(),
     )
+
+
+#: The module of Kiro Crew's Slack server, as an entry's ``command`` names it.
+SLACK_MODULE = "kirocrew_channel_slack"
+
+
+def speaks_events(spec: ServerSpec) -> bool:
+    """Whether the server *spec* starts speaks the SEP-3415 Events extension, so the
+    events shim streams it; otherwise the shim polls its ``events_poll`` tool.
+
+    Read from what the host starts, never probed: Bot messaging's spec says so
+    (``push_events``), and ``python -m kirocrew_channel_slack`` runs the Python
+    server, which does, unless that module hands over to the bundled Rust build
+    for this environment (``bundled_binary``), which still serves the tool.
+    """
+    if spec.push_events:
+        return True
+    command = list(spec.command)
+    if SLACK_MODULE not in command or command[command.index(SLACK_MODULE) - 1] != "-m":
+        return False
+    from kirocrew_channel_slack.__main__ import bundled_binary
+
+    return bundled_binary(spec.env) is None
 
 
 def parse_server(name: str, raw: dict[str, Any]) -> ServerSpec | None:

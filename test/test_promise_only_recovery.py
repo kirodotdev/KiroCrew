@@ -15,12 +15,16 @@ maps to one bullet in the issue's acceptance-coverage list.
 from __future__ import annotations
 
 import inspect
+import itertools
+import re
+import time
 
 import pytest
 
 from kiro_crew.acp.types import STOP_REASON_CANCELLED, STOP_REASON_END_TURN, STOP_REASON_REFUSAL
 from kiro_crew.dashboard import chat_utils as _chat_utils
 from kiro_crew.dashboard import chat_utils as chat_utils_module
+from kiro_crew.dashboard import chat_utils_turn_text as _turn_text
 from kiro_crew.dashboard.chat_utils import (
     CRON_NOTIFICATION_KIND,
     SUBAGENT_COMPLETION_KIND,
@@ -556,6 +560,213 @@ def test_reject_gates_scoped_to_terminal_sentence():
     ):
         assert is_promise_only_terminal(text) is False
         assert _recover(final_segment_text=text) is False
+
+
+#: The list arm of the following-content pattern as it was spelled before: it rescans
+#: a run of blank lines from each newline in it.
+_WHOLE_RUN_FOLLOWING_CONTENT_RE = re.compile(r":\s*\S|```|\n\s*[-*\d]")
+
+
+def _whole_text_promise_answer(text: str) -> bool:
+    """The detector as it read before: the promise pattern searched over the whole text.
+
+    That search is quadratic on a long line, so it is only ever handed short texts
+    here, as the oracle the shipped detector must agree with.
+    """
+    text = text.strip()
+    if not text:
+        return False
+    terminal = _turn_text._terminal_sentence(text)
+    if (
+        _turn_text._NO_ACTION_CLOSER_RE.search(terminal)
+        or _turn_text._NEGATED_PROMISE_RE.search(terminal)
+        or _turn_text._APPROVAL_GATED_RE.search(terminal)
+        or _WHOLE_RUN_FOLLOWING_CONTENT_RE.search(text)
+    ):
+        return False
+    return bool(_turn_text._PROMISE_NOW_RE.search(text))
+
+
+@pytest.mark.parametrize(
+    ("build_pump", "expected"),
+    [
+        pytest.param(lambda n: "I'll " * n, lambda text: False, id="openers"),
+        pytest.param(lambda n: "I'm not going to " * n, lambda text: False, id="negated-openers"),
+        pytest.param(
+            lambda n: "I'll " * n + "\nI'll do it now.",
+            lambda text: True,
+            id="openers-then-a-promise",
+        ),
+        pytest.param(lambda n: "a\n" + "\n" * n + "x", lambda text: False, id="blank-lines"),
+        pytest.param(
+            lambda n: "I'll do it now" + " " * n + "\n" + " " * n + ".",
+            lambda text: False,
+            id="blanks-after-the-promise",
+        ),
+        pytest.param(
+            lambda n: "I'll " + "now " * n + "x. ok", lambda text: False, id="immediacy-words"
+        ),
+        pytest.param(
+            lambda n: "I'll check now" + " " * n + "x. Done",
+            lambda text: False,
+            id="blanks-before-a-second-sentence",
+        ),
+        pytest.param(
+            lambda n: "word " * n + "I'll do it now",
+            lambda text: len(text) <= 2000,
+            id="one-sentence",
+        ),
+        pytest.param(
+            lambda n: "I" + "\n" * n + "will do it now",
+            lambda text: True,
+            id="blank-lines-inside-an-opener",
+        ),
+        pytest.param(
+            lambda n: "I'll " + "now " * n + "right\nnow",
+            lambda text: True,
+            id="immediacy-words-then-a-split-right-now",
+        ),
+    ],
+)
+def test_promise_check_is_linear_in_the_final_text(build_pump, expected) -> None:
+    """A long final text is answered in time linear in its length, whatever it is
+    made of: repeated openers, immediacy words, blank runs, or one long sentence."""
+    from conftest import assert_rejected_without_backtracking
+
+    def reject(text: str) -> None:
+        assert is_promise_only_terminal(text) is expected(text)
+
+    assert_rejected_without_backtracking(reject, build_pump)
+    # A quarter of a megabyte or more, reached only once the ramp held the smaller texts.
+    reject(build_pump(50_000))
+
+
+def test_promise_check_is_linear_on_openers_then_immediacy_words() -> None:
+    """A short text of openers, then immediacy words, then a second sentence costs
+    in step with its length. The whole-text search met each opener with each later
+    immediacy word and rescanned the rest of the line for each pair, so 4 times the
+    text cost 64 times as much (161 ms at 1,000 characters). The shared ramp is not
+    used: its long pumps would take that search minutes. Growth is read, not time."""
+
+    def text_of(length: int) -> str:
+        return "ill " * (length // 8) + "now " * (length // 8) + "x. ok"
+
+    def mean_cpu(text: str) -> float:
+        # Repeats a call that ends under a tenth of a second, as the shared ramp's
+        # baseline reading does, so a call shorter than the clock's tick is read
+        # as its share of the ticks the calls spend.
+        calls = 0
+        start = time.thread_time()
+        while True:
+            assert is_promise_only_terminal(text) is False
+            calls += 1
+            spent = time.thread_time() - start
+            if spent >= 0.1 or calls == 5000:
+                return spent / calls
+
+    assert len(text_of(1000)) == 1005
+    small, large = mean_cpu(text_of(250)), mean_cpu(text_of(1000))
+    # Linear is 4 times; the cubic search read 64.
+    assert large <= 16 * small, f"4 times the text cost {large / small:.0f} times as much"
+
+
+def test_a_final_sentence_over_the_length_cap_is_never_a_promise() -> None:
+    """A final sentence of 2,000 characters is still read; one of 2,001 is not a
+    promise, and the turn lands normally. The cap is on the sentence, not the text."""
+    at_cap = "I'll run " + "x" * 1987 + " now"
+    assert len(at_cap) == 2000
+    assert is_promise_only_terminal(at_cap) is True
+    assert is_promise_only_terminal(at_cap + ".") is True
+    assert _recover(final_segment_text=at_cap) is True
+    over_cap = "I'll run " + "x" * 1988 + " now"
+    assert len(over_cap) == 2001
+    assert _whole_text_promise_answer(over_cap) is True
+    assert is_promise_only_terminal(over_cap) is False
+    assert is_promise_only_terminal(over_cap + ".") is False
+    assert _recover(final_segment_text=over_cap) is False
+    long_summary = "The gate passed on every shard. " * 2_000
+    assert is_promise_only_terminal(long_summary + "I'll open the PR now.") is True
+    # A line above a split "right now" is not the final sentence, so it has no cap.
+    assert is_promise_only_terminal("I'll " * 600 + "right\nnow") is True
+
+
+def test_a_long_promise_that_lists_what_it_will_act_on_is_still_a_promise() -> None:
+    """A promise that names fifty items in one sentence of over 1,000 characters
+    is under the cap, so the turn is still continued."""
+    items = ", ".join(f"migration_batch_{index:04d}" for index in range(50))
+    text = f"I’ll verify the checksums for {items} now."
+    assert 1000 < len(_turn_text._terminal_sentence(text)) <= 2000
+    assert _whole_text_promise_answer(text) is True
+    assert is_promise_only_terminal(text) is True
+    assert _recover(final_segment_text=text) is True
+
+
+#: Promises whose opener or whose "right now" is split by a newline, and their
+#: near misses. The whole-text search read each of these; a search that starts at
+#: the final sentence would lose every True one.
+_SPLIT_PROMISE_CASES = (
+    ("I\nwill do it now.", True),
+    ("Done. I\nwill do it now", True),
+    ("let \n\n me run it now", True),
+    ("I’m going\nto fix it immediately", True),
+    ("I'm\ngoing\nto do x right\nnow.", True),
+    ("I'll do it right\nnow.", True),
+    ("I'll do it right\nnow。", True),
+    ("I'll do it right \n\n away", True),
+    ("I'll do it right\nnow then", True),
+    ("I'll do it rıght\nNOW", True),
+    ("Done. I'll do it right\nnow", True),
+    ("Done。ill right\n\nnow", True),
+    ("I'll do it. right\nnow", False),
+    ("\U0001f600\n" * 40 + "I'll do it right\nnow", True),
+    ("now I'll do it right\nnow I'll do it now", True),
+    ("I'll x.\nwill do it now", False),
+    ("I'll do it\nnow", False),
+    ("I'll do it now xright\nnow.", False),
+    ("ill right\nnow right\nnow", False),
+    ("I'm\n ill-ill right\n right\n away", False),
+    ("I'll do it now...", False),
+    ("I'll do it now\n.", False),
+    ("I'll do it now  .", True),
+    ("I'll do it now 。", True),
+    (".", False),
+    ("I" + "\n" * 3000 + "will do it now", True),
+    ("I'll do it now" + " " * 3000 + ".", True),
+    ("I'll do it right" + " \n" * 1500 + "now", True),
+)
+
+
+@pytest.mark.parametrize(("text", "expected"), _SPLIT_PROMISE_CASES)
+def test_a_promise_split_by_a_newline_is_read_as_before(text: str, expected: bool) -> None:
+    for case in (text, "The gate passed on every shard. " * 40 + text):
+        assert _whole_text_promise_answer(case) is expected
+        assert is_promise_only_terminal(case) is expected
+
+
+def test_promise_check_agrees_with_the_whole_text_search_on_short_sentences() -> None:
+    """Every closing of up to three pattern words, joined by a space, a newline or a
+    blank line, gets the answer the whole-text search gave."""
+    words = ("ill", "I", "will", "let", "me", "I'm", "going", "to", "right", "now", "away", "x")
+    joins = (" ", "\n", " \n\n ")
+    for length in range(1, 4):
+        for combo in itertools.product(words, repeat=length):
+            for seps in itertools.product(joins, repeat=length - 1):
+                text = "".join(a + b for a, b in zip(combo, (*seps, ""), strict=True))
+                for case in (text, text + ".", "ill right\n" + text):
+                    was = _whole_text_promise_answer(case)
+                    assert is_promise_only_terminal(case) is was, repr(case[-60:])
+
+
+def test_following_content_pattern_agrees_with_the_whole_run_spelling() -> None:
+    """The list arm that reads only the blanks on the marker's own line finds
+    following content in exactly the texts the arm that read the whole run did."""
+    units = ("\n", " ", "\t", "\u3000", "-", "*", "1", "x", ":")
+    for length in range(6):
+        for combo in itertools.product(units, repeat=length):
+            text = "".join(combo)
+            was = _WHOLE_RUN_FOLLOWING_CONTENT_RE.search(text)
+            now = _turn_text._PROMISE_HAS_FOLLOWING_CONTENT_RE.search(text)
+            assert (now is None) is (was is None), repr(text)
 
 
 # 4k. Caller contract: the runner derives the `produced_visible_output`

@@ -69,6 +69,7 @@ _PROVIDER_EFFORT_ID_SITES = (
     "a session runs in place of one it does not offer",
     "the option check in ``apply_turn_effort``, which also names the option whose "
     "``currentValue`` is read before a Bot thread's background push",
+    "the confirmed option value read in ``reported_effort``",
 )
 
 

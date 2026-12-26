@@ -6,7 +6,6 @@ import type { BackgroundTask } from '../api/client/backgroundTasks'
 import RunBackgroundJobs from './RunBackgroundJobs'
 import { ApiError } from '../api/apiError'
 import { isRelayedPane } from '../lib/basePath'
-import { PREVIEW_KAS_BACKGROUND_JOBS } from '../utils/previewFlags'
 import { i18nT } from '../i18n/t'
 import { CALLER_CHANGED_EVENT } from '../api/callerChannel'
 
@@ -34,17 +33,9 @@ describe('RunBackgroundJobs', () => {
   beforeEach(() => {
     list.mockReset(); stop.mockReset()
     vi.mocked(isRelayedPane).mockReset().mockReturnValue(false)
-    localStorage.setItem(PREVIEW_KAS_BACKGROUND_JOBS, '1')
   })
   // A test that times out mid-await skips its own `finally`: the clock goes back here too.
-  afterEach(() => { vi.useRealTimers(); localStorage.removeItem(PREVIEW_KAS_BACKGROUND_JOBS) })
-
-  it('reads nothing while this browser reads the preview as off', () => {
-    localStorage.removeItem(PREVIEW_KAS_BACKGROUND_JOBS)
-    const { container } = render(<RunBackgroundJobs source="cron" id="nightly" askAgent={false} />)
-    expect(container.innerHTML).toBe('')
-    expect(list).not.toHaveBeenCalled()
-  })
+  afterEach(() => { vi.useRealTimers() })
 
   it('lists a run\'s jobs and stops only the one pressed', async () => {
     list.mockResolvedValue({ enabled: true, jobs: [job({}), job({ id: 'j0', description: 'lint', status: 'completed', can_cancel: false })] })

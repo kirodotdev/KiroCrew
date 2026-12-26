@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         ensure_channel_folder,
         is_direct_local_request,
         live,
+        load_channel_config,
         logger,
         run_to_completion,
         stored_folder_name,
@@ -80,15 +81,9 @@ async def api_slack_config_get(request: web.Request) -> web.Response:
         CRED_OWNER_ID,
         CRED_SLACK_APP_TOKEN,
         CRED_SLACK_BOT_TOKEN,
-        KiroCrewConfig,
     )
 
-    cfg = KiroCrewConfig.load()
-    # Off-loop: a secret:// reference is read and decrypted from the vault.
-    # propagate=False: a post-boot dashboard read must not re-seed os.environ,
-    # or a worker-thread setdefault could restore a credential the live watcher
-    # just popped. Boot owns the one propagation.
-    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
+    cfg, creds = await load_channel_config()
     bot = creds.get(CRED_SLACK_BOT_TOKEN, "")
     app = creds.get(CRED_SLACK_APP_TOKEN, "")
     owner = creds.get(CRED_OWNER_ID, "")
@@ -653,13 +648,10 @@ async def api_slack_manifest_status(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "slack.manifest_status.read")
     if owner_denied is not None:
         return owner_denied
-    from kiro_crew.config.loader import CRED_SLACK_BOT_TOKEN, KiroCrewConfig  # noqa: F811
+    from kiro_crew.config.loader import CRED_SLACK_BOT_TOKEN  # noqa: F811
     from kiro_crew.dashboard.slack_code_settings import manifest_status
 
-    cfg = KiroCrewConfig.load()
-    # A post-boot read: a propagating one could put back a bot token the live
-    # watcher just removed from the environment, as every channel reader here avoids.
-    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
+    cfg, creds = await load_channel_config()
     refresh = request.query.get("refresh", "") in ("1", "true")
     body = await manifest_status(cfg, creds.get(CRED_SLACK_BOT_TOKEN, ""), refresh=refresh)
     return web.json_response(body)

@@ -25,6 +25,12 @@ This page does not say what the gateway serves. Whether an endpoint is available
 | `answerable_by_you` | boolean | no | Amendment, 2026-12-01, accepted by a maintainer on 2026-12-02: whether the caller, as the person or app this credential stands for, can answer this approval now, through any route. For the owner it is true while the approval is pending; the owner answers through POST /v1/crew/owner/approvals/{approval_id}/decision. |
 | `approval_url` | string (uri) | no | Address of the approval page (a proposal). The app hands it to the user, who signs in in a small window under the Kiro Crew host name and answers there. The app itself cannot answer. |
 
+## ApprovalCallTruncated
+
+Amendment, 2026-12-23, proposed: whether the engine named the call and `tool_call_id` leaves it out. False when it is given or the engine named none. Null when nothing is held of the request.
+
+Type: boolean or null.
+
 ## ApprovalDecisionRequest
 
 | Field | Type | Required | Description |
@@ -40,6 +46,26 @@ This page does not say what the gateway serves. Whether an endpoint is available
 | `first_id` | string or null | no |  |
 | `last_id` | string or null | no |  |
 | `has_more` | boolean | yes |  |
+
+## ApprovalOption
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string or null | yes |  |
+| `kind` | string or null | yes | allow_once, allow_always, reject_once or reject_always. Open set. |
+| `label` | string or null | yes | The engine's text for the option, redacted. Null when it gave none, or for its size. |
+
+## ApprovalOptions
+
+Amendment, 2026-12-23, proposed: the options the engine offered with the request, in its order. For display only: the decision route takes `allow` or `deny`, never an option id. Null when the engine offered none or it is not known. At most 1,024 options and 16,384 bytes of JSON. That bound protects the gateway's memory: what one waiting approval holds, and what the chat stream holds of it. The largest of 136 lists recorded from 12 engines takes 326 bytes. Past it the first option that allows and the first that rejects are kept, by their `kind`, a one-time one first; long labels are null, the longest first and those of these two last; then other options are left out from the end. A list too large to redact, by the limits of `McpCallItemCrew.input`, and one the stream has no room for (its limit for the long fields of a turn, in `McpCallItemCrew.input`) give only the kinds of these two. In a list that was cut, the `kind` of these two is the one the gateway answers them as when the engine gave none. When no option is left the list is null and `options_truncated` is true, never empty.
+
+Type: array or null.
+
+## ApprovalOptionsTruncated
+
+Amendment, 2026-12-23, proposed: whether an option, an id or a label was left out of `options` for its size. True with null `options` when none of them could be kept. False when the engine offered none. Null when nothing is held of the request.
+
+Type: boolean or null.
 
 ## ApprovalState
 
@@ -59,6 +85,7 @@ Type: `pending`, `allowed`, `denied`, `expired`.
 | `tags` | array of string | no |  |
 | `version` | integer | yes |  |
 | `content` | string | no | Returned only when reading a single artifact. |
+| `content_token` | string | no | Names the current content. Returned with a read of the current content, a create and a change of content; never for an artifact linked to a file. Send it back as expected_token. |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 | `updated_at` | [Timestamp](schemas.md#timestamp) | no | Unix seconds. |
 
@@ -578,6 +605,18 @@ Type: `mentions`, `all`.
 | `member` | string | yes |  |
 | `status` | `started`, `queued`, `coalesced`, `deferred`, `paused`, `rate_limited`, `waiting_for_person` | yes |  |
 
+## ChatClosed
+
+What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `chat.closed` | yes |  |
+| `id` | string | yes | The chat's id. It stays the same while the chat is closed and once it is reopened. |
+| `already_closed` | boolean | yes | True when the chat was closed before this request, which then changed nothing. |
+| `closed_workers` | array of string | yes | The ids of the workers that closed with the chat. A worker the chat list does not show closes too and is not named. |
+| `failed_workers` | array of string | yes | The ids of the workers that could not be closed. Each is still open; close it by its own id. |
+
 ## ChatInstance
 
 | Field | Type | Required | Description |
@@ -611,16 +650,46 @@ The filtered list, newest first by default. first_id and last_id name the first 
 | `has_more` | boolean | yes |  |
 | `instances` | array of [ChatInstance](schemas.md#chatinstance) | yes |  |
 
+## ChatMessage
+
+What became of a message sent to a chat. Amendment, 2026-12-23, proposed.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. |
+| `object` | `chat.message` | yes |  |
+| `chat` | string | yes | The chat the message was sent to. |
+| `status` | string | yes | An open set; a client reads a value it does not know as accepted. started: a turn opened for the message. steered: it joined the running turn; outside a Bot's own chat, an approval that turn was waiting on is declined. In a Bot's own chat that turn is stopped when its agent does not confirm the message within 3 seconds, and the next turn takes it. queued: it waits in the chat's queue for a later turn, whether or not a turn runs now. no_turn: it is settled and no turn will ever open for it, such as /clear answered by Kiro Crew itself, a turn that failed before it started, or a chat that refused to run it. Kiro Crew's own answer is in the chat's items; the error of the other two is only in the chat's own record in the dashboard. Do not send the message again for it. accepted: it was taken, and no turn is confirmed to have opened for it; one can still open. response_id is then null: wait on the chat's stream for the turn whose crew.message_ids hold id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. The status is what was true when the gateway looked at the chat, right after its last save of the message; the chat's stream and items tell what happens later. |
+| `response_id` | string or null | yes | The turn the message started or joined, the id in response.created of GET /v1/crew/chats/{chat_id}/stream; null when no turn is known. |
+
+## ChatMessageRequest
+
+The message to send. Amendment, 2026-12-23, proposed.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | string | yes | The message, as typed in the dashboard. Not only white space. |
+
+## ChatReopened
+
+What a reopen did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `chat.reopened` | yes |  |
+| `id` | string | yes | The chat's id, the one it had before it was closed. |
+| `already_open` | boolean | yes | True when the chat was open before this request, which then changed nothing. |
+
 ## ChatSummary
 
 One of the user's chats, metadata only: never a message, a preview, an option, a tool's label or input, a path or a file (amendment, 2026-12-06, proposed).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it. |
+| `id` | string | yes | Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it. |
 | `object` | `chat` | yes |  |
 | `instance` | string | yes | The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances. |
-| `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet. |
+| `title` | string or null | yes | Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved. |
 | `model` | string or null | yes | The agent or Bot that runs the chat, as an id GET /v1/models lists to the owner; never the LLM. Null when the chat runs an agent that list does not hold. |
 | `parent_id` | string or null | yes | The id of the listed chat that opened this one; null for a top-level chat or a parent this list does not show. |
 | `conductor` | boolean | yes | True on a Crew Mode conductor. |
@@ -629,6 +698,16 @@ One of the user's chats, metadata only: never a message, a preview, an option, a
 | `last_activity_at` | [Timestamp](schemas.md#timestamp) or null | yes |  |
 | `status` | string | yes | An open set; a client reads a value it does not know as idle. needs_approval: a tool call waits for the user's answer. needs_input: the agent asked a question. needs_choice: the agent's reply ends with options. running: a turn runs. idle: none of these. When more than one holds, the first in this order. |
 | `last_speaker` | `user`, `agent`, `null` | yes | Who wrote the newest message of the chat's conversation; null before either did. |
+| `crew` | [ChatSummaryCrew](schemas.md#chatsummarycrew) | no |  |
+
+## ChatSummaryCrew
+
+Amendment, 2026-12-23, proposed: filled only for the machine owner in the answer of PATCH /v1/crew/chats/{chat_id}. No other route gives it, the chat list included.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `llm` | string | yes | The language model the chat is set to, as its agent engine names it; an empty string when the chat follows the default. |
+| `deferred` | boolean | yes | True while a running turn still uses the language model it started with; `llm` starts with the next turn. |
 
 ## Comment
 
@@ -750,12 +829,12 @@ The `webapp` and `dashboard` kinds are not open to third parties.
 
 ## CreateBotRequest
 
-Create a helper Bot. The prompt and tools come from a template in the manifest that the user consented to; the request cannot carry prompt text or choose a model.
+Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or a model.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `template` | string | yes | A template name in the manifest's bundle.bot_templates. |
-| `name` | string | no | Display name; the template's name when omitted. |
+| `template` | string | yes | The name of one of the App's own agents, as its agent file declares it. |
+| `name` | string | yes | The new Bot's name, held to the dashboard's Bot name rules. |
 
 ## CreateCommentRequest
 
@@ -777,7 +856,7 @@ Create a helper Bot. The prompt and tools come from a template in the manifest t
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `kind` | `entry` | yes |  |
-| `client_name` | string | yes | The app's name as the owner wants to read it in the grant list. |
+| `client_name` | string | yes | The app's name as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character); any other name is 400 invalid_request (accepted amendment, 2026-12-22). |
 | `scopes` | array of string | yes | Scopes that need no entitlement, except bots:chat and bots:wake. An entry grant cannot hold either yet; a body that asks for one is 400 invalid_request and makes nothing. |
 | `bots` | array of string | no | Bots of this Kiro Crew the app may use. Left out, none. |
 | `chat_titles` | boolean | no | Whether a grant that holds the chat list scope lists titles. Left out, it does. |
@@ -789,6 +868,21 @@ Create a helper Bot. The prompt and tools come from a template in the manifest t
 |---|---|---|---|
 | `file` | string (binary) | yes | One file, at most 20 MB. |
 | `purpose` | `user_data` | yes |  |
+
+## CreateGrantRequest
+
+A grant for an app on another machine (kind entry), or, as an accepted amendment of 2026-12-22, the owner's own credential for a program there (kind owner_remote).
+
+Type: [CreateEntryGrantRequest](schemas.md#createentrygrantrequest) or [CreateOwnerRemoteGrantRequest](schemas.md#createownerremotegrantrequest).
+
+## CreateInboundWebhookRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `label` | string | yes |  |
+| `target` | object | yes |  |
+| `instruction` | string | no | What the agent is told about these messages, before each one. |
+| `require_signature` | boolean (default `false`) | no | Whether a message must also be signed. The answer then holds a signing secret. |
 
 ## CreateNotificationRequest
 
@@ -802,19 +896,28 @@ Dashboard bell only; the panel always labels it "from \<app name>" and the app c
 | `group_key` | string | no |  |
 | `conversation` | string | no |  |
 
+## CreateOwnerRemoteGrantRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `owner_remote` | yes |  |
+| `client_name` | string | yes | The program's name, as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character), and at least one that is not a space; any other name is 400 invalid_request. |
+| `scopes` | array of `responses:write`, `approvals:answer`, `bots:manage`, `owner:read` | yes |  |
+| `expires_in_days` | integer (1 to 90) | no | Left out, 30. |
+
 ## CreateResponseRequest
 
 Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `model` | string | yes | For a delegated credential: the template id of the app's capability bundle, \<client_id>/\<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found. |
+| `model` | string | yes | For a delegated credential: the template id of the app's capability bundle, \<client_id>/\<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found. Accepted amendment, 2026-12-22: a remote owner credential may pass any Bot or template name, as the owner may. |
 | `input` | string or array of [InputItem](schemas.md#inputitem) | yes |  |
 | `instructions` | string | no | Appended after the agent's own prompt; cannot replace it. |
 | `conversation` | string | no | Omit to create a new conversation. |
 | `previous_response_id` | string | no | Either this or conversation; if both are given they must point to the same conversation, else 400. |
 | `stream` | boolean (default `false`) | no |  |
-| `background` | boolean (default `false`) | no | Returns queued at once. A background run started by a delegated credential holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified. |
+| `background` | boolean (default `false`) | no | Returns queued at once. A run started by a delegated credential, background or not, holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified. |
 | `metadata` | [Metadata](schemas.md#metadata) | no | At most 16 pairs; keys up to 64 characters, values up to 512 (same as OpenAI). |
 | `tools` | array of [Tool](schemas.md#tool) | no | Without it, every tool in the consented manifest is used. `web_search`, `file_search`, `code_interpreter`, `computer_use` and `image_generation` get 400 `unsupported_tool_type`. |
 | `tool_choice` | `auto`, `none` | no |  |
@@ -927,7 +1030,7 @@ In-instance event. Types and fields are only ever added; clients skip unknown ty
 |---|---|---|---|
 | `seq` | integer | yes | Strictly increasing within this stream. A conversation stream has one numbering per conversation; the instance stream is numbered separately for each grant, so an app cannot read activity elsewhere from the numbers. Gaps can still occur within one stream, and a client must not treat a gap as a loss. |
 | `event_id` | string | yes | Globally unique; deduplicate across streams, push and replay by it. |
-| `type` | string: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`, `chat.turn.completed`, `chat.created`, `chat.updated`, `chat.closed`, `chat.turn.started` | yes | Open enum. |
+| `type` | string: `conversation.created`, `conversation.deleted`, `conversation.updated`, `turn.started`, `message.created`, `tool.called`, `tool.completed`, `plan.updated`, `approval.requested`, `approval.decided`, `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`, `chat.turn.completed`, `chat.created`, `chat.updated`, `chat.closed`, `chat.turn.started`, `response.completed`, `response.failed`, `response.incomplete`, `response.cancelled` | yes | Open enum. |
 | `conversation` | string or null | no |  |
 | `response` | string or null | no |  |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
@@ -1021,7 +1124,7 @@ Client-side tool. Needs the `client_tools` capability and must match the tool of
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `usage_7d` | array of object | no |  |
 | `monitor` | object | no |  |
-| `kind` | `remote`, `local`, `installed`, `entry` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. |
+| `kind` | `remote`, `local`, `installed`, `entry`, `owner_remote` | no | remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. owner_remote (accepted amendment, 2026-12-22): the owner's own credential for a program on another machine, made with POST /v1/crew/owner/grants on this machine only. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. |
 | `namespace` | string | no | Stored on every record of local authorization; one fixed value, `default`, today. |
 | `expires_at` | integer or null | no | A local grant only: the latest the grant can last, in Unix seconds. It ends, and leaves the list, earlier when its refresh token runs out unused. Null for an installed App's grant, which lasts while the App is installed (installed Apps amendment, accepted 2026-12-10). |
 
@@ -1031,8 +1134,9 @@ The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bo
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `mode` | `selected`, `app_created`, `all` | yes | selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). |
-| `ids` | array of string | no | With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only). |
+| `mode` | `selected`, `app_created`, `all` | yes | selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). An owner_remote grant is always all, with no such page or notice: its scopes alone say what it may do with a Bot (accepted amendment, 2026-12-22). |
+| `ids` | array of string | no | With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only). Left out for an owner_remote grant (accepted amendment, 2026-12-22). |
+| `app_created_ids` | array of string | no | With mode selected, the Bots this app created that it may use as well, none of them ticked by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed). |
 
 ## GrantList
 
@@ -1131,9 +1235,60 @@ Only these four values are used. Revoked grants are no longer listed.
 
 Type: `active`, `throttled`, `paused`, `revoked`.
 
+## InboundWebhook
+
+A token that sends text to one place, without the token itself (amendment, 2026-12-25, proposed).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `object` | `inbound_webhook` | yes |  |
+| `label` | string | yes | The name the owner gave it. A message in the chat shows it. |
+| `url` | string | yes | Where a program sends to, at the address this request reached Kiro Crew at. |
+| `target` | [InboundWebhookTarget](schemas.md#inboundwebhooktarget) | yes |  |
+| `instruction` | string | yes | What the agent is told about these messages, before each one. Empty when there is none. |
+| `enabled` | boolean | yes | False while the owner has it off; a message is then refused. |
+| `require_signature` | boolean | yes | Whether a message must also be signed with the signing secret. |
+| `created_by` | `owner`, `chat`, `app` | yes | owner: the owner made it. chat: an agent made it for its own chat, for a limited time. app: an installed app made it for a chat or a Bot of its own; an approval in the turns it starts waits for the owner, whatever the chat's Trust or YOLO says. |
+| `created_at` | integer | yes | Unix seconds. |
+| `last_used_at` | integer or null | yes | When the token was last accepted. |
+| `expires_at` | integer or null | yes | When the token stops working. Null when it does not expire. |
+| `rotated_at` | integer or null | yes |  |
+| `previous_token_expires_at` | integer or null | yes | Until when the token before the last rotate also works. |
+
+## InboundWebhookList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `data` | array of [InboundWebhook](schemas.md#inboundwebhook) | yes |  |
+| `first_id` | string or null | yes |  |
+| `last_id` | string or null | yes |  |
+| `has_more` | `false` | yes |  |
+
+## InboundWebhookSecrets
+
+The answer of a create and of a rotate. Nothing returns the two secrets again.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `webhook` | [InboundWebhook](schemas.md#inboundwebhook) | yes |  |
+| `token` | string | yes | Sent as Authorization Bearer to the webhook's url. Keep it as a password is kept. |
+| `signing_secret` | string or null | yes | Null unless require_signature is true. |
+
+## InboundWebhookTarget
+
+The one place an inbound webhook sends to.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `chat`, `bot`, `new` | yes | chat: one dashboard chat. bot: the Bot's own chat. new: a new chat for each message. |
+| `id` | string or null | yes | chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists. Null when the chat is not listed now or no Bot has the name any more, so a message is refused until it is back, and for a new chat that uses the default agent. |
+| `label` | string or null | yes | The name of the chat, Bot or agent, redacted as the chat list redacts a title. |
+
 ## IncompleteReason
 
-Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema.
+Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.
 
 Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`, `output_schema_mismatch`.
 
@@ -1228,7 +1383,7 @@ Paged list. Page by id cursor: the next page passes `after=last_id`.
 
 ## McpApprovalRequestItem
 
-The id is the instance-wide approval id.
+The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet. Accepted amendment, 2026-12-22: a remote owner credential gets `name` and `arguments` as the owner does.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1238,6 +1393,18 @@ The id is the instance-wide approval id.
 | `name` | string | yes |  |
 | `arguments` | string | no | Summary. |
 | `approval_url` | string (uri) | no | Address of the approval page (a proposal). The app hands it to the user, who signs in in a small window under the Kiro Crew host name and answers there. The app itself cannot answer. |
+| `crew` | [McpApprovalRequestItemCrew](schemas.md#mcpapprovalrequestitemcrew) | no |  |
+
+## McpApprovalRequestItemCrew
+
+Amendment, 2026-12-23, proposed: fields added by Crew, filled only for the machine owner in GET /v1/crew/chats/{chat_id}/stream. No other route gives them.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `tool_call_id` | string or null | no | The `crew.tool_call_id` of the call that waits on this approval. Null when the engine named none, and when another call of the turn was already seen whose id redacts to the same text, as it could not say which call it is for. Null too past the first 512 calls of the turn, for an id over 1,024 bytes, and for a long one when the turn has no room for it. |
+| `tool_call_id_truncated` | [ApprovalCallTruncated](schemas.md#approvalcalltruncated) | no | Amendment, 2026-12-23, proposed: whether the engine named the call and `tool_call_id` leaves it out. False when it is given or the engine named none. Null when nothing is held of the request. |
+| `options` | [ApprovalOptions](schemas.md#approvaloptions) | no | Amendment, 2026-12-23, proposed: the options the engine offered with the request, in its order. For display only: the decision route takes `allow` or `deny`, never an option id. Null when the engine offered none or it is not known. At most 1,024 options and 16,384 bytes of JSON. That bound protects the gateway's memory: what one waiting approval holds, and what the chat stream holds of it. The largest of 136 lists recorded from 12 engines takes 326 bytes. Past it the first option that allows and the first that rejects are kept, by their `kind`, a one-time one first; long labels are null, the longest first and those of these two last; then other options are left out from the end. A list too large to redact, by the limits of `McpCallItemCrew.input`, and one the stream has no room for (its limit for the long fields of a turn, in `McpCallItemCrew.input`) give only the kinds of these two. In a list that was cut, the `kind` of these two is the one the gateway answers them as when the engine gave none. When no option is left the list is null and `options_truncated` is true, never empty. |
+| `options_truncated` | [ApprovalOptionsTruncated](schemas.md#approvaloptionstruncated) | no | Amendment, 2026-12-23, proposed: whether an option, an id or a label was left out of `options` for its size. True with null `options` when none of them could be kept. False when the engine offered none. Null when nothing is held of the request. |
 
 ## McpApprovalResponseInput
 
@@ -1251,12 +1418,13 @@ The user's own credential (Owner) only. A delegated credential and the embed cre
 
 ## McpCallItem
 
-Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
+Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused. Accepted amendment, 2026-12-22 - a remote owner credential (RFC, "Remote owner credential") gets the live output of its own turns as the owner does.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `type` | `mcp_call` | yes |  |
 | `id` | string | yes |  |
+| `status` | `in_progress`, `completed`, `incomplete` | no | Amendment, 2026-12-18, proposed: in a turn's output, `in_progress` while the call runs, `completed` once its result came, `incomplete` when the turn ended first. |
 | `server_label` | string | yes |  |
 | `name` | string | yes |  |
 | `arguments` | string | no | Summary. |
@@ -1266,12 +1434,22 @@ Arguments and output are summaries only, as in the crew log. A delegated credent
 
 ## McpCallItemCrew
 
-Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+Amendment, 2026-12-17, proposed: fields added by Crew, filled only for the machine owner in GET /v1/crew/chats/{chat_id}/items and, `ts` left out, in GET /v1/crew/chats/{chat_id}/stream. No other route gives them. Amendment, 2026-12-23, proposed: `kind` to `output_bytes` are what the engine said of the call, under the names and values the Agent Client Protocol gives them. The chat's items give only `kind` and `status`: a saved chat keeps no more, so there `input` to `output_bytes` are always null, and only the stream of the running turn gives them. In the stream `input_truncated`, `diffs_truncated` and `locations_truncated` tell why a field is null: true when the engine gave more than is shown, false when nothing is left out, so a null beside it was never given, and all three null when the gateway holds no details of the call. A field the engine did not give is null, and so are `kind` and `status` for a call saved before they were kept: nothing is guessed from a text. Every text of them is redacted in full, whatever the owner's redaction setting. In the stream an item shows what was known when it was added, and again when it was done; of what the engine says of a call after its result, only the `kind` and the `status` are given, in the items.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `ts` | string or null | no | Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row that opened this call carries (`ts`, ISO 8601), copied unchanged; null when the row has none. |
-| `tool_call_id` | string or null | no | Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn. |
+| `tool_call_id` | string or null | no | Amendment, 2026-12-17, proposed; also in the chat stream since the amendment of 2026-12-23, proposed. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn. It is redacted like the fields below, so the stream, the items and an approval give one call the same id. When two calls of a turn have ids that redact to the same text, `kind` to `output_bytes` are null for both from then on, and what an event of the stream already said of the first call is not taken back. They are null too for a call past the first 512 of its turn, and for one whose id is over 1,024 bytes. |
+| `kind` | string or null | no | The kind of tool: read, edit, delete, move, search, execute, think, fetch, switch_mode or other. Open set. One over 64 characters is cut and ends in "…", and so is one that takes over 128 bytes with the status in the chat's file. Null only when the engine gave none or the gateway holds none. |
+| `status` | string or null: `pending`, `in_progress`, `completed`, `failed`, `null` | no | The call's status as the engine last gave it. `failed` is only here: the item's own `status` says whether the call ended, not how. A call that was denied, cancelled or interrupted keeps the last status the engine gave it, which can be pending or in_progress after the turn ended. Null when the last word the engine gave is none of these. |
+| `input` | object or null | no | Only in the stream; null in the chat's items, where the item's `arguments` still gives the input as text. The call's input object, redacted value by value and key by key. A part the redactor could not settle, or that is part of a private key written over several values, is left out, with "[REDACTED: redaction unavailable]" in its place. Null with `input_truncated` true when the input is too large to keep, over 1,000,000 bytes of JSON, 10,000 keys and values or 32 levels, or cannot be shown redacted. In the stream also when it does not fit beside the long fields the turn's calls already have, with the options of its approvals, in 8,388,608 bytes. Each long field is weighed on its own, the smallest of a call first. |
+| `input_truncated` | boolean or null | no | Only in the stream. Whether the engine gave an input object that `input` leaves out whole, for its size or because it could not be shown redacted. False when it gave no input object. Null when the gateway holds no details of the call. |
+| `diffs` | array or null | no | Only in the stream. The edits the call made or proposes, redacted together. At most 1,024 of them. One that does not fit keeps its path, without its texts, and so do all when the texts do not fit the bound of the turn that `input` names. Null when the engine gave none, or when the paths do not fit that bound either. |
+| `diffs_truncated` | boolean or null | no | Only in the stream. Whether an edit, a path or a text the engine gave is left out of `diffs`. False when it gave no edit. Null when the gateway holds no details of the call. |
+| `locations` | array or null | no | Only in the stream. The files the call works on, redacted together. At most 1,024 of them and 262,144 bytes; one past that, or with a path over 4,096 characters, is left out. Null when the engine gave none, when none can stay, when they are too large to redact, by the limits of `input`, and when they do not fit the bound of the turn that `input` names. |
+| `locations_truncated` | boolean or null | no | Only in the stream. Whether a file or a line the engine gave is left out of `locations`. False when it gave no files. Null when the gateway holds no details of the call. |
+| `output_truncated` | boolean or null | no | Only in the stream. Whether the tool's output was cut before it was kept, by the engine or by the gateway. Null when there is no output yet, and when it is not known. |
+| `output_bytes` | integer or null (at least 0) | no | Only in the stream. The size in UTF-8 bytes of the output text the engine sent, after it is redacted in full, whatever the owner's redaction setting, and before the gateway cuts it. Images are not counted. Null when it is not known, and when the engine marked that output as cut. |
 
 ## McpTool
 
@@ -1398,7 +1576,20 @@ Type: [MessageItem](schemas.md#messageitem) or [FunctionCallItem](schemas.md#fun
 | `decided_at` | integer or null | no |  |
 | `expired_reason` | `timeout`, `gateway_restart`, `turn_cancelled`, `null` | no | Only with state expired. timeout: nobody answered, the turn was cancelled, or the request stopped waiting. gateway_restart: after a restart, a row still pending on disk reads expired whether its request was still waiting or had ended without its ending being written. turn_cancelled: POST /v1/responses/{response_id}/cancel cancelled the turn that was waiting on it. |
 | `decided_by` | object or null | no | Who answered through this API, never a token. Null while pending, for an ending made elsewhere (the dashboard, a Stop), and on every record from before a gateway restart (it is not kept on disk). State reflects the saved ending, with a saved pending row reading expired after a restart. |
+| `crew` | [OwnerApprovalCrew](schemas.md#ownerapprovalcrew) | no |  |
 | `background_request` | object or null | no | Only on a pending approval that a background job raised (a cron job, a subagent, a task run): what an owner with no dashboard needs to decide it, as the gateway holds the request while it waits. It says which kind of job asked (source) and which job (requester), the task run a task gate belongs to, and the card marks that change what approving means; id, instance and ts name the request. The tool, its input, its reason and the session are fields of the approval itself. Null on every other approval, and once the request is answered or gone. Not kept on disk. Proposed, not accepted. |
+
+## OwnerApprovalCrew
+
+Amendment, 2026-12-23, proposed: fields added by Crew. Kept in memory only, so each is null on a record from before a gateway restart.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `tool_call_id` | string or null | yes | The engine's id of the tool call that waits on this approval, the `crew.tool_call_id` of its mcp_call item. Null when the engine named none, for a request no chat turn raised, and when another call of the turn was already seen whose id redacts to the same text. Null too past the first 512 calls of the turn, and for an id over 1,024 bytes. |
+| `tool_call_id_truncated` | [ApprovalCallTruncated](schemas.md#approvalcalltruncated) | yes | Amendment, 2026-12-23, proposed: whether the engine named the call and `tool_call_id` leaves it out. False when it is given or the engine named none. Null when nothing is held of the request. |
+| `options` | [ApprovalOptions](schemas.md#approvaloptions) | yes | Amendment, 2026-12-23, proposed: the options the engine offered with the request, in its order. For display only: the decision route takes `allow` or `deny`, never an option id. Null when the engine offered none or it is not known. At most 1,024 options and 16,384 bytes of JSON. That bound protects the gateway's memory: what one waiting approval holds, and what the chat stream holds of it. The largest of 136 lists recorded from 12 engines takes 326 bytes. Past it the first option that allows and the first that rejects are kept, by their `kind`, a one-time one first; long labels are null, the longest first and those of these two last; then other options are left out from the end. A list too large to redact, by the limits of `McpCallItemCrew.input`, and one the stream has no room for (its limit for the long fields of a turn, in `McpCallItemCrew.input`) give only the kinds of these two. In a list that was cut, the `kind` of these two is the one the gateway answers them as when the engine gave none. When no option is left the list is null and `options_truncated` is true, never empty. |
+| `options_truncated` | [ApprovalOptionsTruncated](schemas.md#approvaloptionstruncated) | yes | Amendment, 2026-12-23, proposed: whether an option, an id or a label was left out of `options` for its size. True with null `options` when none of them could be kept. False when the engine offered none. Null when nothing is held of the request. |
+| `chat` | string or null | yes | The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it, and when the list leaves the chat out or the chat was cleared or closed since. |
 
 ## OwnerApprovalDecision
 
@@ -1552,11 +1743,50 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `spend` | object or null | no |  |
 | `limits` | object | yes |  |
 
+## OwnerBotRegister
+
+The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kiro_agent` | string | no | The agent the Bot boots from. Required when the Bot is created. A remote owner credential is the exception and may not send it (accepted amendment, 2026-12-22). |
+| `model` | string | no |  |
+| `reasoning_effort` | string | no |  |
+| `approval_mode` | string | no |  |
+| `display_name` | string | no |  |
+| `description` | string | no |  |
+| `triggers` | string | no |  |
+| `source` | string | no |  |
+| `workspace` | string | no |  |
+| `session_color` | string | no |  |
+
+## OwnerBotRegistered
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `created` | boolean | yes | true when this call made the Bot. |
+| `name` | string | yes | The Bot's config name. |
+| `slug` | string | yes | The Bot's slug, the path value of its other Owner routes. |
+| `member_id` | string | no | The new Bot's immutable identity. Only on a create. |
+| `warnings` | array of string | no | The create's warnings, as POST /api/agents answers them. Only on a create, when there are any. |
+
 ## OwnerBotRemoved
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `ok` | boolean | yes |  |
+
+## OwnerBotWake
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `bot.wake` | yes |  |
+| `id` | string | yes |  |
+| `bot` | string | yes | The Bot's name, as bot in bot.turn.completed. |
+| `slug` | string | yes |  |
+| `ref` | string | yes |  |
+| `status` | `started`, `queued` | yes | started when the Bot was idle and its turn starts now; queued when the ref waits, because the Bot is busy, stopped or paused. |
+| `waiting` | integer | yes | How many refs wait for this Bot, this one included; 0 when status is started. |
 
 ## OwnerCard
 
@@ -1669,6 +1899,12 @@ Reasoning summary (phase 2). Present only when the request carries reasoning.sum
 |---|---|---|---|
 | `results` | array of object | yes |  |
 
+## RenewGrantRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `expires_in_days` | integer (1 to 90) | no | Days from now until the grant ends. Left out, 30. |
+
 ## Response
 
 Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period GET returns 404 not_found. Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: the `crew_api.retention_days` setting is not built yet; a response is kept 30 days.
@@ -1696,7 +1932,7 @@ Type: `queued`, `in_progress`, `requires_action`, `completed`, `failed`, `cancel
 
 ## ResponseStreamEvent
 
-SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know.
+SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know. Amendment, 2026-12-18, proposed: each item of the turn's output has its own `output_index`, in turn order. A `message` item is `response.output_item.added`, its `response.content_part.added`, its deltas, then `response.output_text.done`, `response.content_part.done` and `response.output_item.done`; a tool call or an approval ends it first. An `mcp_call` item is `response.output_item.added` (`in_progress`) and `response.mcp_call.in_progress`, then, when its result came, `response.mcp_call.completed` and `response.output_item.done` (`completed`), or at the turn's end `response.output_item.done` alone (`incomplete`). An `mcp_approval_request` item is `response.output_item.added` and `response.output_item.done` at once. The text the `message` items carry is the turn's reply as earlier builds gave it. Not sent: `response.mcp_call.failed` and `response.mcp_call_arguments.*`. `sequence_number` increases but can jump: in the stream of `POST /v1/responses` it jumps to 2097152 at the first event that a stream of the reply alone does not send (a tool call or an approval); a turn with neither is numbered from 0 to its end, and all text with no tool item between it is one `message` item. A response keeps its reply alone, so `GET /v1/responses/{id}?stream=true` sends the reply's events, and a `starting_after` past its last event, as a cursor taken after that jump is, gets the whole reply stream again from `response.created`, ending with the terminal event: the client drops the text it gathered and rebuilds it. Amendment, 2026-12-23, proposed: an app's access is judged before each write of its live stream and of the stream `GET /v1/responses/{id}?stream=true` sends. One write holds the events that are ready, up to 64 KiB, or one larger event alone, and waits for no more. When the access was taken away the rest is not sent: one `error` event with the code and message of the app's next request ends the stream. Access taken away while a write is on its way lets at most that write out.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1715,6 +1951,12 @@ SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?str
 | `message` | string | no |  |
 | `level` | `info`, `warning` | no | Only on crew.notice. |
 | `summary_index` | integer | no | Only on response.reasoning_summary_*. |
+
+## RotateInboundWebhookRequest
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `overlap_seconds` | integer (0 to 3600, default `0`) | no | How long the previous token also works. |
 
 ## Schedule
 
@@ -1769,6 +2011,25 @@ Type: integer.
 
 Type: [FunctionTool](schemas.md#functiontool) or [McpTool](schemas.md#mcptool).
 
+## ToolCallDiff
+
+Amendment, 2026-12-23, proposed: one edit of a tool call, redacted. Both texts are null when the edits of the call are over 262,144 bytes together and this one did not fit, or when the edits are too large to redact together, by the limits of `McpCallItemCrew.input`. `path` is null then too when it cannot be shown to be safe, or is over 4,096 characters. `diffs_truncated` of the call is true whenever any of this is left out.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `path` | string or null | yes |  |
+| `old_text` | string or null | yes | Null beside a `new_text` for a file the edit makes. |
+| `new_text` | string or null | yes |  |
+
+## ToolCallLocation
+
+Amendment, 2026-12-23, proposed: one file a tool call works on, its path redacted.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | yes |  |
+| `line` | integer or null (at least 0) | yes | The line as the engine counts it. |
+
 ## ToolError
 
 Not an HTTP response: the MCP tool result the crew's MCP proxy returns when a capability bundle was removed, the site took its token back or the grant is paused.
@@ -1789,6 +2050,7 @@ Changing content creates a new version.
 | `content` | string | no |  |
 | `description` | string | no |  |
 | `tags` | array of string | no |  |
+| `expected_token` | string | no | The content_token of the read this content was made from. When the content changed since, the answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the content is replaced whatever it is now. |
 
 ## UpdateBundleRequest
 
@@ -1797,6 +2059,15 @@ Changing content creates a new version.
 | `plan_approval` | boolean | no | Plan approval switch (on by default); when off, each write call asks separately. |
 | `confirm_write_never` | boolean | no | Must be true when any tool whose access is write is set to never. |
 | `tools` | object | no | Keyed by tool name. |
+
+## UpdateChatRequest
+
+Amendment, 2026-12-23, proposed: exactly one field, the one thing to change.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `title` | string | no | The chat's new name, 1 to 200 characters once the spaces around it are removed, with no control character. A longer one is refused, not cut. |
+| `llm` | string | no | The language model, an id the chat's agent engine knows. An empty string follows the default. |
 
 ## UpdateConversationRequest
 
@@ -1841,7 +2112,7 @@ Exactly one of these. at cannot be set by an update; delete the schedule and cre
 
 ## Usage
 
-Filled when token counts are known; otherwise the whole field is null, never 0.
+Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript).
 
 | Field | Type | Required | Description |
 |---|---|---|---|

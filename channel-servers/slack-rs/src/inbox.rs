@@ -4,8 +4,8 @@
 //! servers can replace each other on one state dir: a fetched update is written
 //! to `inbox.json` (atomic replace) before any poll can see it, and stays until
 //! every bot with an allow list has acked past it. Deny by default: a bot sees
-//! only senders on its own list; `"*"` lets every person through, never a bot
-//! author (a bot is heard only when its own id is listed).
+//! only senders on its own list; `"*"` lets every sender through, a person or
+//! another bot (the bot's own posts are still dropped).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -28,18 +28,15 @@ const MAX_PENDING: usize = 10_000;
 
 /// Whether a bot whose allow list is *allowed* hears this sender.
 ///
-/// `"*"` is every person; a bot author is heard only when its own id is listed.
-pub fn hears(allowed: &HashSet<String>, user: &str, sender_is_bot: bool) -> bool {
-    allowed.contains(user) || (allowed.contains("*") && !sender_is_bot)
+/// `"*"` is every sender, a person or another bot: the gateway bounds how many
+/// posts in a row a thread takes from bots heard only through it.
+pub fn hears(allowed: &HashSet<String>, user: &str) -> bool {
+    allowed.contains(user) || allowed.contains("*")
 }
 
 /// `hears` for an event's `data`.
 pub fn hears_data(allowed: &HashSet<String>, data: &Value) -> bool {
-    hears(
-        allowed,
-        data["user_id"].as_str().unwrap_or(""),
-        data["sender_is_bot"].as_str() == Some("true"),
-    )
+    hears(allowed, data["user_id"].as_str().unwrap_or(""))
 }
 
 /// One queued event, kept as its JSON text plus the fields the filters read
@@ -47,7 +44,6 @@ pub fn hears_data(allowed: &HashSet<String>, data: &Value) -> bool {
 struct Pending {
     cursor: i64,
     user: Box<str>,
-    sender_is_bot: bool,
     is_stop: bool,
     event_id: Box<str>,
     raw: Box<RawValue>,
@@ -63,7 +59,6 @@ impl Pending {
                 .and_then(|c| c.parse().ok())
                 .unwrap_or(0),
             user: data["user_id"].as_str().unwrap_or("").into(),
-            sender_is_bot: data["sender_is_bot"].as_str() == Some("true"),
             is_stop: data["kind"].as_str() == Some("stop"),
             event_id: event["eventId"].as_str().unwrap_or("").into(),
             raw,
@@ -71,7 +66,7 @@ impl Pending {
     }
 
     fn heard_by(&self, allowed: &HashSet<String>) -> bool {
-        hears(allowed, &self.user, self.sender_is_bot)
+        hears(allowed, &self.user)
     }
 }
 
@@ -456,24 +451,42 @@ mod tests {
         assert_eq!(d["channel_name"], "general");
     }
 
+    #[test]
+    fn the_wildcard_hears_a_bot_author() {
+        let star = HashSet::from(["*".to_string()]);
+        let bot = json!({"user_id": "B1", "sender_is_bot": "true"});
+        assert!(hears_data(&star, &bot));
+        assert!(!hears_data(&HashSet::from(["alice".to_string()]), &bot));
+        assert!(!hears_data(&HashSet::new(), &bot));
+    }
+
     #[tokio::test]
-    async fn a_bot_author_is_heard_only_when_listed_by_id() {
-        let allow = allow(&[("all", &["*"]), ("named", &["B1"])]);
-        let (inbox, _) = Inbox::new("slack", "a", allow, None, HashSet::new()).unwrap();
+    async fn a_bot_author_is_heard_through_the_wildcard_or_its_own_id_and_never_its_own_post() {
+        let allow = allow(&[("all", &["*"]), ("named", &["B1"]), ("other", &["alice"])]);
+        let own = HashSet::from(["UBOT".to_string(), "BSELF".to_string()]);
+        let (inbox, _) = Inbox::new("slack", "a", allow, None, own).unwrap();
         inbox.take(&[
             json!({"update_id": 1, "message": {"message_id": "1.0", "user": "B1", "is_bot": true}}),
+            // The bot's own posts, under its user id and under its bot id.
+            json!({"update_id": 2, "message": {"message_id": "2.0", "user": "UBOT", "is_bot": true}}),
+            json!({"update_id": 3, "message": {"message_id": "3.0", "user": "BSELF", "is_bot": true}}),
         ]);
         let zero = Duration::ZERO;
+        for bot in ["all", "named"] {
+            let got = inbox.poll(bot, 0, zero).await;
+            let events = got["events"].as_array().unwrap();
+            assert_eq!(events.len(), 1, "{bot} hears the other bot only");
+            assert_eq!(events[0]["data"]["user_id"], "B1");
+            assert_eq!(events[0]["data"]["sender_is_bot"], "true");
+            assert_eq!(events[0]["data"]["person_origin"], "false");
+        }
         assert_eq!(
-            inbox.poll("all", 0, zero).await["events"]
+            inbox.poll("other", 0, zero).await["events"]
                 .as_array()
                 .unwrap()
                 .len(),
             0
         );
-        let named = inbox.poll("named", 0, zero).await;
-        assert_eq!(named["events"][0]["data"]["sender_is_bot"], "true");
-        assert_eq!(named["events"][0]["data"]["person_origin"], "false");
     }
 
     #[test]

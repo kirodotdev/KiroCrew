@@ -37,7 +37,7 @@ from kiro_crew.dashboard.chat_utils import (
     user_text_span,
 )
 from kiro_crew.dashboard.handlers import _prompt_read_within_root
-from kiro_crew.dashboard.responsive_chat import _held_row
+from kiro_crew.dashboard.responsive_chat import RESPONSE_GUIDANCE, _held_row
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
 from kiro_crew.executors import (
     EmbedAdmissionTimeout,
@@ -46,6 +46,7 @@ from kiro_crew.executors import (
 )
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.messaging.dispatch import (
+    TOOLLESS_TURN_AGENT,
     consume_reinjection,
     rearm_reinjection,
     reinjection_landed,
@@ -104,12 +105,14 @@ if TYPE_CHECKING:
         _take_context_cap_seed,
     )
     from kiro_crew.dashboard.chat_turn.decisions_hooks import _session_auto_approves
+    from kiro_crew.dashboard.chat_turn.prompt_assembly_frontmatter import _strip_yaml_frontmatter
     from kiro_crew.dashboard.chat_turn.queue_drain import settle_drained_subagent_notices
     from kiro_crew.dashboard.chat_turn.regenerate_swap import (
         regenerate_replaced_rows,
         rows_before_regenerate_target,
     )
     from kiro_crew.dashboard.chat_turn.turn_context import (
+        TurnContext,
         _detach_appended_context,
         _folder_steering_turn,
         _startup_query_prewarm_applies,
@@ -137,6 +140,14 @@ if TYPE_CHECKING:
 # backend's post-dispatch stall detector (``_STALE_TURN_TIMEOUT``, 90s), so a
 # saturated pool reads as a clear turn error here rather than later as a stall.
 _BUILD_ADMISSION_TIMEOUT_SECS = 60.0
+
+#: ``build_message``'s keywords for a channel guest's session, beside the minimal build that every
+#: session others read gets: none of the owner's message hooks, memory, lessons or project. The
+#: groups are named because a turn that passes no project takes the engine's own folder as one.
+_GUEST_SESSION_BUILD: dict[str, Any] = {
+    "message_hooks": False,
+    "context_groups": frozenset(),
+}
 
 
 def _turn_runtime_source(turn: _ChatTurn) -> str:
@@ -173,7 +184,8 @@ async def _session_replay_history(
     the provider resumed its own native session or an explicit conversation reset
     asked for a cold start without history. *reset_out*, when given, gets ``True``
     appended when it was the reset, so the caller can keep the rest of the session
-    context from quoting the forgotten turns too.
+    context from quoting the forgotten turns too. A rotation successor's first
+    replay uses the window its rotation projected and clips its newest row.
     """
     compressed: str | None = ""
     # Provider-agnostic session replay: Kiro Crew's conversation_log
@@ -221,9 +233,9 @@ async def _session_replay_history(
             if _bg_seed is not None:
                 from kiro_crew import background_compaction_scope
 
-                if not background_compaction_scope.preview_on():
-                    # The preview was turned off since the switch: the ordinary tail.
-                    _reject_background_seed(session_key, "preview off")
+                if not background_compaction_scope.enabled():
+                    # The setting was turned off since the switch: the ordinary tail.
+                    _reject_background_seed(session_key, "setting off")
                     _bg_seed = None
             from kiro_crew.dashboard.background_compaction_rows import CorpusUnavailable
 
@@ -290,6 +302,9 @@ async def _session_replay_history(
                     len(compressed),
                 )
                 return compressed
+            _rotation_replay_window = state.sessions.rotation_replay_owed(session_key)
+            if type(_rotation_replay_window) is not int or _rotation_replay_window <= 0:
+                _rotation_replay_window = 0
             # The cold start a context-cap trim began (context_cap) replays a longer
             # tail, behind the trim note, the ledger snapshot and the tool pointers.
             _trim_seed = _take_context_cap_seed(session_key)
@@ -307,8 +322,10 @@ async def _session_replay_history(
                     current_message=_current_replay_message,
                     exclude_messages=regenerate_replaced_rows(slot)
                     + [q["_responsive_row"] for q in slot._queue if _held_row(slot, q)],
-                    model_window=window_for_provider_client(client),
+                    model_window=_rotation_replay_window or window_for_provider_client(client),
                     **_budget,
+                    clip_newest=bool(_rotation_replay_window),
+                    legacy_prefix=False,
                 )
                 or ""
             )
@@ -419,47 +436,6 @@ async def _checklist_resync(
     if _todo_resync:
         full_message = f"{_todo_resync}\n\n{full_message}"
     return full_message, _todo_sync_rendered, _todo_recovery_carried
-
-
-def _strip_yaml_frontmatter(content: str) -> str:
-    """Strip a leading YAML frontmatter block from prompt/SOP *content*.
-
-    Frontmatter carries display metadata (title, description) for the prompt
-    library UI; only the body is meant to reach the model, so injecting the
-    block would leak that metadata into the agent turn. Recognized only when
-    the first line is exactly ``---`` (an optional UTF-8 BOM is tolerated) and
-    removed through the next line that starts with ``---`` or is exactly
-    ``...``, plus any blank lines that follow the terminator. Deliberately
-    line-based — no YAML parser — so untrusted prompt files are never parsed,
-    and fail-open: with no terminator the whole file is treated as body and
-    returned unchanged rather than silently dropping content on malformed
-    frontmatter.
-
-    A fence LOCATOR, not a field parser — deliberately outside
-    ``kiro_crew.frontmatter`` (same stance as ``SkillsLoader.strip_frontmatter``).
-    The grammar that DECIDES what the prompt library shows as frontmatter is
-    ``frontmatter._COLUMN0_BLOCK_RE`` (the ``column0_fence`` extraction, reached
-    via ``_extract_sop_description`` → ``SkillsLoader._parse_frontmatter``),
-    whose closer only has to start with ``---`` — so this closer test mirrors
-    that, or a ``--- `` / ``---junk`` closer would display as metadata yet be
-    injected verbatim, reintroducing the leak. Editing either grammar means
-    revisiting the other. This locator strips a superset on purpose (BOM/CRLF
-    openers, a ``...`` closer): where the two disagree, erring toward stripping
-    withholds display metadata from the model, never body the UI treats as
-    content.
-    """
-    text = content.removeprefix("\ufeff")
-    lines = text.split("\n")
-    if not lines or lines[0].rstrip("\r") != "---":
-        return content
-    for idx in range(1, len(lines)):
-        probe = lines[idx].rstrip("\r").rstrip()
-        if probe.startswith("---") or probe == "...":
-            body_start = idx + 1
-            while body_start < len(lines) and not lines[body_start].strip():
-                body_start += 1
-            return "\n".join(lines[body_start:])
-    return content
 
 
 def _resolve_prompt_mention(
@@ -764,6 +740,7 @@ def _expand_dollar_skills(
             slot.agent or "kirocrew",
             project_dir=project_dir,
             provider_type=served_provider_label(served),
+            skills=skills,
         )
         resolved = skills.resolve_dollar_skills(message, project_dir, only=only)
     except Exception:
@@ -1125,7 +1102,12 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         _turn_identity = await resolve_turn_transcript_identity(state, slot)
         # After the await, so a link gained while it waited is compared too.
         drop_session_notes_out_of_reach(state, slot)
-        _turn_context = take_turn_context(state, slot, transcript_identity=_turn_identity)
+        # A guest's session is not the reader queued context was meant for: it stays queued.
+        _turn_context = (
+            TurnContext("", "", [])
+            if turn._guest_session
+            else take_turn_context(state, slot, transcript_identity=_turn_identity)
+        )
         _ctx_prefix = _turn_context.prefix
         _ctx_prefix_without_cards = _turn_context.prefix_without_cards
         if _sender_tags:
@@ -1268,7 +1250,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                     "theme persona injection skipped: capabilities."
                     "theme_persona denied by governance policy"
                 )
-        if _persona_permitted:
+        if _persona_permitted and not turn._shared_session:
             persona_message = _maybe_inject_persona(
                 message,
                 _color_theme,
@@ -1429,9 +1411,10 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         )
         # Read by the helpers the tool gate decides by. A card's turn takes neither
         # grant, and a reply typed in a linked channel thread is not told: the note
-        # is for a person in the dashboard chat.
+        # is for a person in the dashboard chat. A guest's own agent has no tool to approve.
         _auto_approves = (
-            not turn._turn_actor
+            not (turn._guest_session and kiro_agent == TOOLLESS_TURN_AGENT)
+            and not turn._turn_actor
             and not turn._card_origin
             and not turn._directive_channel_origin
             and _session_auto_approves(state, slot)
@@ -1464,6 +1447,19 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # (``route_linked_thread``): the guidance tells the agent to judge who it is for.
         if turn._mirror_reply_only and turn._directive_channel_origin:
             _slack_user_kwargs["judge_reply"] = True
+        if turn._shared_session:
+            # Others read this session's next reply, so the owner's message goes in as the
+            # channel sends theirs: the minimal build, and none of what that build still
+            # takes of where and how the owner keeps the tab.
+            folder_path, board_tags, _folder_steering_dirs = None, None, ()
+        if turn._guest_session:
+            _thread_parent_kwargs = {}
+            _request_prefix_context = ""
+            turn._request_prefix_context = _request_prefix_context
+            if _needs_reinjection or (_context_is_new and not _provider_has_history):
+                # The channel's session start holds the text of the agent the channel answers
+                # with. This one holds the tab's agent alone, so the guest's next turn sends it.
+                state.sessions.mark_needs_reinjection(session_key)
         # The budgets that cut a block record the cut as they write its notice;
         # the collection gathers them for the ``context/composed`` _turn_dispatch_gates writes.
         # It opens around the build alone, so only THIS turn's composition lands in
@@ -1500,6 +1496,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 provider_type=provider_name,
                 runtime_source=_turn_runtime_source(turn),
                 request_prefix_context=_request_prefix_context or None,
+                # The reply-first guidance is the same on every Bot turn; the
+                # conversation is sent it once (a recovery after it still goes out).
+                once_prefix_context=RESPONSE_GUIDANCE,
                 exclude_last_n=1,
                 conversation_reset=bool(_conversation_reset),
                 folder_path=folder_path,
@@ -1519,7 +1518,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 context_provider=client,
                 skill_trigger_text=_trigger_text,
                 trigger_skills=slot.trigger_skills,
-                **_context_scope_kwargs(slot),
+                **(_GUEST_SESSION_BUILD if turn._guest_session else _context_scope_kwargs(slot)),
+                **({"minimal_context": True} if turn._shared_session else {}),
                 # The same provenance the directive applier reads, so the
                 # prompt offers no tool that applier would refuse.
                 directive_user_origin=bool(turn._directive_user_origin),
@@ -1607,11 +1607,16 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
 
                 _replay_background_boundary(state, session_key)
 
+                _rotation_replay_window = state.sessions.rotation_replay_owed(session_key)
+                if type(_rotation_replay_window) is not int or _rotation_replay_window <= 0:
+                    _rotation_replay_window = 0
                 history = await asyncio.to_thread(
                     _build_history_prefix,
                     slot,
                     conversation_log=state.conversation_log,
                     current_message=_current_replay_message,
+                    model_window=_rotation_replay_window or None,
+                    clip_newest=bool(_rotation_replay_window),
                 )
                 full_message = history + full_message
                 turn.full_message = full_message

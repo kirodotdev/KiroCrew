@@ -9,9 +9,10 @@ image:
   # Used only when digest is empty. Empty uses the chart's appVersion.
   tag: ""
   # A digest wins over the tag. The default is the multi-arch (amd64, arm64)
-  # index of ghcr.io/kirodotdev/kirocrew:0.15.0, the chart's appVersion. The
-  # workload identity (KIROCREW_WORKLOAD_IDENTITY) needs 0.14.0 or later.
-  digest: sha256:61f623458cef3193fb9810af8db0d089a87ed102489da456aacc9be3b5fe9464
+  # index of ghcr.io/kirodotdev/kirocrew:0.17.0-rc.6, the chart's appVersion,
+  # the first image that carries the KAS engine. The workload identity
+  # (KIROCREW_WORKLOAD_IDENTITY) needs 0.14.0 or later.
+  digest: sha256:bde0f1c6a9f9cf71e4989c35e0078774d9a2b51aad8cab0892095c536bed690d
   pullPolicy: IfNotPresent
 
 # The namespace and service account are the Crew's identity boundary: one
@@ -109,8 +110,8 @@ workloadIdentity:
 
 # The Kiro stage and Region the Crew belongs to. The chart derives from them
 # the workload identity audience, the relay lease service and, in alpha and
-# gamma, kiro-cli's endpoints. <host> is <stage>-<region> in alpha and gamma
-# and <region> in prod:
+# gamma, the seed settings/cli.json endpoints. <host> is <stage>-<region> in
+# alpha and gamma and <region> in prod:
 #   audience       https://runtime.<host>.kiroservice.kiro.aws.dev
 #   relay lease    alpha and gamma: https://management.<host>.kiroservice.kiro.aws.dev
 #                  prod: tunnel.relay_lease_region=<region>, Kiro Crew's own
@@ -125,8 +126,9 @@ kiro:
   # Empty is prod. alpha or gamma for Kiro's pre-production stages.
   stage: ""
 
-# Overrides for kiro-cli's endpoints: each one set wins over the one derived
-# from kiro.stage and kiro.region. Empty region uses kiro.region.
+# Overrides for the seed settings/cli.json endpoints: each one set wins over
+# the one derived from kiro.stage and kiro.region. Empty region uses
+# kiro.region.
 kiroEndpoints:
   runtime: ""
   controlPlane: ""

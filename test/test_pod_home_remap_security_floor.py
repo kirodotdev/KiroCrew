@@ -74,15 +74,15 @@ class TestGatewayHomeIsIndependentOfAChildsRemappedHome:
     ) -> None:
         """Relocating the credential store must not move it out from under the fence.
 
-        `_seed_pod_os_home` copies the operator's SSO bearer token under the pod home,
-        so `KIROCREW_OS_HOME` is an alternate home root and EVERY fenced entry
-        re-anchors under it, not only `.aws`."""
+        A pod's MCP grants live under the pod home, so `KIROCREW_OS_HOME` is an
+        alternate home root and EVERY fenced entry re-anchors under it, not only
+        `.aws`."""
         pod_os_home = tmp_path / "pod-os-home"
         _pin_home(monkeypatch, tmp_path / "real-home")
         monkeypatch.setenv("KIROCREW_POD", "1")
         monkeypatch.setenv("KIROCREW_OS_HOME", str(pod_os_home))
 
-        # The seeded host SSO token, at the pod-path spelling.
+        # An SSO token at the pod-path spelling (nothing stages one there).
         assert (
             security.is_sensitive_path(
                 str(pod_os_home / ".aws" / "sso" / "cache" / "kiro-auth-token.json")
@@ -237,12 +237,12 @@ class TestPodMintedGrantsAreFencedFromToolCalls:
 
 
 class TestTheStagedIdentityStoreIsFencedFromToolCalls:
-    """The staged identity store (a bearer-token database) is fenced at the gate only.
+    """An identity store (a bearer-token database) under the pod home is fenced at the gate.
 
-    kiro-cli must keep reading it to sign in, so the mount stays open and tool calls
-    are refused in-band. ``identity_stores.fenced_home_dirs()``, the table
-    ``store_mappings`` seeds from, feeds ``security._SENSITIVE_HOME_DIRS``, so a new
-    row gains the real-home and pod-home fence with no second edit.
+    No boot stages one there any more, but the gate still refuses the paths in-band.
+    ``identity_stores.fenced_home_dirs()``, the table ``store_mappings`` reads, feeds
+    ``security._SENSITIVE_HOME_DIRS``, so a new row gains the real-home and pod-home
+    fence with no second edit.
     """
 
     @staticmethod

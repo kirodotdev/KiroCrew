@@ -761,6 +761,10 @@ class TestThirdPartyCredentialsKeepTheirExistingTiering:
         pod_home = "/pods/x/os-home"
         monkeypatch.setenv("KIROCREW_POD", "1")
         monkeypatch.setenv("KIROCREW_OS_HOME", pod_home)
+        from kiro_crew.sandbox_moved_stores import _MOVED_STORE_VARS
+
+        for _rel, name, _leaf, _is_file in _MOVED_STORE_VARS:  # pin the tier list alone
+            monkeypatch.delenv(name, raising=False)
         profile = sandbox._build_seatbelt_profile(mode)
 
         prefix = '(deny file-write-unlink (subpath "'
@@ -1013,7 +1017,7 @@ class TestForeignMaskShadowGuard:
 
         Its per-call directory is a proper DESCENDANT of that entry, so asking
         about the directory refuses on every layout, the default one included --
-        which is exactly why the aws-control staging site asks about the root.
+        which is exactly why the transfer staging site asks about the root.
         Both are asserted, so the reason the site is shaped that way is pinned
         rather than only its verdict.
         """
@@ -1044,83 +1048,47 @@ class TestForeignMaskShadowGuard:
     def test_the_staging_site_refuses_to_spawn_under_a_foreign_mask(
         self, monkeypatch, tmp_path
     ) -> None:
-        """The aws-control preview transfer fails closed instead of spawning.
+        """The transfer staging window fails closed instead of opening.
 
         The third carve-out producer: on a data home relocated beneath
         ``~/.gnupg`` the staging carve-out would cancel that credential tree's
-        mask for the CLI child, so the transfer must raise before ``_checked``
-        runs -- and the per-call directory must still be cleaned up.
+        mask for the CLI child, so asking for the window must raise before any
+        spawn is given one.
         """
-        from kiro_crew.apps.builtins.aws_control.backend import storage
+        from kiro_crew.deploy import transfer_staging
 
         monkeypatch.setattr(sandbox.Path, "home", staticmethod(lambda: tmp_path))
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / ".gnupg" / "relocated-crew"))
-        staging_root = tmp_path / ".gnupg" / "relocated-crew" / "aws-control-staging"
-        staging_root.mkdir(parents=True)
-        monkeypatch.setattr(storage, "_preview_staging_parent", lambda: staging_root)
+        staging_root = tmp_path / ".gnupg" / "relocated-crew" / transfer_staging.STAGING_DIR_LEAF
         # Pinned, not inherited: an ``off`` tier skips the check by design, and a
         # governed host can clamp the tier either way.
-        monkeypatch.setattr(storage, "effective_sandbox_mode", lambda _m: "standard")
+        monkeypatch.setattr(sandbox, "effective_sandbox_mode", lambda _m: "standard")
 
-        def _never_spawn(*args: object, **kwargs: object) -> str:
-            raise AssertionError("the CLI must not be spawned under a foreign mask")
-
-        monkeypatch.setattr(storage, "_checked", _never_spawn)
-
-        with pytest.raises(ValueError, match="independently masked"):
-            storage.get_object_head_bytes(
-                "p",
-                "us-east-1",
-                "bucket",
-                "drive",
-                "key",
-                account="111122223333",
-                max_bytes=64,
-            )
-
-        assert not list(staging_root.iterdir()), "the per-call directory must be removed"
+        with pytest.raises(transfer_staging.StagingShadowed, match="independently masked"):
+            transfer_staging.cli_window_dirs(staging_root / "call-abc")
 
     @pytest.mark.skipif(os.name != "posix", reason="the mask is a POSIX mechanism")
-    def test_a_host_with_no_mask_still_serves_the_preview(self, monkeypatch, tmp_path) -> None:
+    def test_a_host_with_no_mask_still_opens_the_window(self, monkeypatch, tmp_path) -> None:
         """No mask can exist, nothing to unmask -- so no refusal either.
 
-        An ``off`` tier makes ``wrap_argv`` ignore ``extra_visible_dirs``
-        outright, and a non-POSIX host has no backend to apply one, so the grant
-        lifts nothing and refusing on the same shadowed layout would cost a
-        preview for no security gain. Driven through the tier arm because the
-        platform arm would send the rest of the call down its other OS's
-        branches. The shadowed layout is asserted through the guard first, so
-        this cannot pass by the layout being safe.
+        An ``off`` tier makes ``wrap_argv`` open no window, and a non-POSIX host
+        has no backend to apply one, so the grant lifts nothing and refusing on
+        the same shadowed layout would cost a transfer for no security gain.
+        Driven through the tier arm because the platform arm would send the rest
+        of the call down its other OS's branches. The shadowed layout is asserted
+        through the guard first, so this cannot pass by the layout being safe.
         """
-        from kiro_crew.apps.builtins.aws_control.backend import storage
+        from kiro_crew.deploy import transfer_staging
 
         monkeypatch.setattr(sandbox.Path, "home", staticmethod(lambda: tmp_path))
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / ".gnupg" / "relocated-crew"))
-        staging_root = tmp_path / ".gnupg" / "relocated-crew" / "aws-control-staging"
-        staging_root.mkdir(parents=True)
+        staging_root = tmp_path / ".gnupg" / "relocated-crew" / transfer_staging.STAGING_DIR_LEAF
         assert sandbox.carveout_shadowed_by_foreign_mask(str(staging_root))
+        monkeypatch.setattr(sandbox, "effective_sandbox_mode", lambda _m: "off")
 
-        monkeypatch.setattr(storage, "_preview_staging_parent", lambda: staging_root)
-        monkeypatch.setattr(storage, "effective_sandbox_mode", lambda _m: "off")
-
-        def _fake_checked(argv, profile, **kwargs):
-            with open(argv[-1], "wb") as fh:
-                fh.write(b"head")
-            return json.dumps({"ContentRange": "bytes 0-3/4"})
-
-        monkeypatch.setattr(storage, "_checked", _fake_checked)
-
-        data, size = storage.get_object_head_bytes(
-            "p",
-            "us-east-1",
-            "bucket",
-            "drive",
-            "key",
-            account="111122223333",
-            max_bytes=64,
+        assert str(staging_root / "call-abc") in transfer_staging.cli_window_dirs(
+            staging_root / "call-abc"
         )
-
-        assert (data, size) == (b"head", 4)
 
     @pytest.mark.skipif(os.name != "posix", reason="the mask is a POSIX mechanism")
     def test_a_transient_backend_probe_still_refuses(self, monkeypatch, tmp_path) -> None:
@@ -1132,34 +1100,19 @@ class TestForeignMaskShadowGuard:
         skip the refusal for a spawn that then applies the lift, which is the one
         direction this path must never fail in.
         """
-        from kiro_crew.apps.builtins.aws_control.backend import storage
+        from kiro_crew.deploy import transfer_staging
 
         monkeypatch.setattr(sandbox.Path, "home", staticmethod(lambda: tmp_path))
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / ".gnupg" / "relocated-crew"))
-        staging_root = tmp_path / ".gnupg" / "relocated-crew" / "aws-control-staging"
-        staging_root.mkdir(parents=True)
-        monkeypatch.setattr(storage, "_preview_staging_parent", lambda: staging_root)
-        monkeypatch.setattr(storage, "effective_sandbox_mode", lambda _m: "standard")
+        staging_root = tmp_path / ".gnupg" / "relocated-crew" / transfer_staging.STAGING_DIR_LEAF
+        monkeypatch.setattr(sandbox, "effective_sandbox_mode", lambda _m: "standard")
         # The probe every backend question goes through, answering as it does on a
         # transient failure: uncached "none".
         monkeypatch.setattr(sandbox, "detect_backend", lambda **_kw: "none")
         monkeypatch.setattr(sandbox, "_backend", None)
 
-        def _never_spawn(*args: object, **kwargs: object) -> str:
-            raise AssertionError("a transient probe must not unmask the tree")
-
-        monkeypatch.setattr(storage, "_checked", _never_spawn)
-
-        with pytest.raises(ValueError, match="independently masked"):
-            storage.get_object_head_bytes(
-                "p",
-                "us-east-1",
-                "bucket",
-                "drive",
-                "key",
-                account="111122223333",
-                max_bytes=64,
-            )
+        with pytest.raises(transfer_staging.StagingShadowed, match="independently masked"):
+            transfer_staging.cli_window_dirs(staging_root / "call-abc")
 
     def test_every_crew_home_carveout_producer_asks_the_guard(self) -> None:
         """The guard's worth is the SET of producers that call it.
@@ -1176,14 +1129,14 @@ class TestForeignMaskShadowGuard:
         import inspect
 
         from kiro_crew.apps import backend as backend_mod
-        from kiro_crew.apps.builtins.aws_control.backend import storage as storage_mod
+        from kiro_crew.deploy import transfer_staging
         from kiro_crew.monitoring import provider_cli as provider_cli_mod
 
         for name, obj in (
             ("app_backend_visible_targets", sandbox.app_backend_visible_targets),
             ("app_declared_mask_targets", sandbox.app_declared_mask_targets),
             ("policy-cache spawn", backend_mod._start_app_backend_body),
-            ("aws-control preview staging", storage_mod.get_object_head_bytes),
+            ("transfer staging window", transfer_staging.cli_window_dirs),
             ("pod Azure provider CLI spawn", provider_cli_mod.run_provider_cli),
         ):
             assert "carveout_shadowed_by_foreign_mask(" in inspect.getsource(obj), name
@@ -1256,10 +1209,9 @@ _BACKENDS = (
 
 class TestAPodChildsRemappedHomeIsMasked:
     """``acp.client._apply_pod_home_remap`` gives a pod's
-    kiro-cli child a pod-owned ``HOME`` (``KIROCREW_OS_HOME``) and
-    ``pod.runtime._seed_pod_os_home`` stages the host's SSO tokens into it -- but
-    every entry in the tier lists is ``$HOME``-relative joined against the GATEWAY's
-    home, so none of them named the remapped tree.
+    kiro-cli child a pod-owned ``HOME`` (``KIROCREW_OS_HOME``), where its grants
+    land -- but every entry in the tier lists is ``$HOME``-relative joined against
+    the GATEWAY's home, so none of them named the remapped tree.
 
     Both ACP transports freeze their sandbox BEFORE applying the remap, so a mask
     computed against the original home alone leaves the child's own ``$HOME`` resolving
@@ -1333,12 +1285,10 @@ class TestAPodChildsRemappedHomeIsMasked:
     def test_the_seeded_sso_token_directory_stays_reachable_in_tiers_that_mask_aws(
         self,
     ) -> None:
-        """The concrete credential: `_seed_pod_os_home` writes
-        `<os-home>/.aws/sso/cache/kiro-auth-token*.json`, and the pod's kiro-cli
-        child WRITES its own MCP OAuth grants into that same directory.
+        """The pod's kiro-cli child WRITES its own MCP OAuth grants into
+        `<os-home>/.aws/sso/cache`; `_seed_pod_os_home` creates it empty.
 
-        Bind-masking `<os-home>/.aws` empty breaks both
-        directions -- the child cannot read the token it was seeded, and its grant
+        Bind-masking `<os-home>/.aws` empty breaks that: the child's grant
         writes land in the overlay rather than the pod tree, so `mcp_grant`'s stat
         answers "no grant" forever. On Linux `is_kiro_cli` does not skip Crew's
         launcher (`delegate_to_kiro` is darwin/win32 only), so this mask really
@@ -1514,8 +1464,21 @@ class TestTheBotMoveLedgerIsSealedInEveryMode:
 
         return os.path.normpath(str(mate_config_migration._ledger_path()))
 
+    @staticmethod
+    def _revoked() -> str:
+        from kiro_crew import mate_approval_revocations
+
+        return os.path.normpath(str(mate_approval_revocations._path()))
+
+    def _journal(self) -> str:
+        return os.path.join(os.path.dirname(self._revoked()), "revoked-approvals.next.json")
+
     def test_the_resolver_names_the_ledger_the_gate_reads(self) -> None:
-        assert sandbox._resolved_mate_ledger_targets() == [self._ledger()]
+        assert sandbox._resolved_mate_ledger_targets() == [
+            self._ledger(),
+            self._revoked(),
+            self._journal(),
+        ]
 
     @_POSIX_ONLY
     def test_a_linked_kiro_home_seals_the_resolved_ledger_too(self, tmp_path, monkeypatch):
@@ -1525,6 +1488,8 @@ class TestTheBotMoveLedgerIsSealedInEveryMode:
 
         real = tmp_path / "real-kiro"
         (real / "mates").mkdir(parents=True)
+        (real / "mates" / "revoked-approvals.json").write_text("{}\n", encoding="utf-8")
+        (real / "mates" / "revoked-approvals.next.json").write_text("{}\n", encoding="utf-8")
         (real / "mates" / "migrated.json").write_text("{}\n", encoding="utf-8")
         link = tmp_path / "kiro-link"
         link.symlink_to(real, target_is_directory=True)
@@ -1533,9 +1498,20 @@ class TestTheBotMoveLedgerIsSealedInEveryMode:
         resolved = str(real / "mates" / "migrated.json")
         assert self._ledger() == lexical
 
-        assert sandbox._resolved_mate_ledger_targets() == [lexical, resolved]
+        resolved_journal = str(real / "mates" / "revoked-approvals.next.json")
+        resolved_revoked = str(real / "mates" / "revoked-approvals.json")
+        assert sandbox._resolved_mate_ledger_targets() == [
+            lexical,
+            resolved,
+            str(link / "mates" / "revoked-approvals.json"),
+            resolved_revoked,
+            str(link / "mates" / "revoked-approvals.next.json"),
+            resolved_journal,
+        ]
         profile = sandbox._build_seatbelt_profile("strict")
         assert f'(deny file-write* (literal "{resolved}"))' in profile
+        assert f'(deny file-write* (literal "{resolved_revoked}"))' in profile
+        assert f'(deny file-write* (literal "{resolved_journal}"))' in profile
 
     @_POSIX_ONLY
     @pytest.mark.parametrize("mode", _MODES)
@@ -1576,7 +1552,7 @@ class TestTheBotMoveLedgerIsSealedInEveryMode:
         ledger = self._ledger()
         assert not os.path.lexists(ledger)
 
-        assert sandbox._materialize_mate_ledger() == [ledger]
+        assert sandbox._materialize_mate_ledger() == [ledger, self._revoked(), self._journal()]
         with open(ledger, "rb") as fh:
             assert fh.read() == b"{}\n"
         assert os.stat(ledger).st_mode & 0o777 == 0o600

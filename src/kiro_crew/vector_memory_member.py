@@ -321,11 +321,16 @@ def _write_history(self: VectorMemoryStore, day: str, content: str) -> None:
 
 def _append_history(self: VectorMemoryStore, entry: str) -> None:
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+    from kiro_crew.memory import memory_zone
 
     datetime = vm.datetime
 
+    # The callers hold the write transaction, so this reads only the zone already
+    # published: each caller finds it once before taking the lock, where finding it
+    # can read the host's zone files.
+    zone = memory_zone(refresh=False)
     with self._db_lock:
-        now = datetime.now().astimezone()
+        now = datetime.now(zone).astimezone(zone)
         day = now.date().isoformat()
         row = self.db.execute("SELECT content FROM memory_history WHERE day=?", (day,)).fetchone()
         content = row[0] if row else f"# {day}\n"
@@ -336,6 +341,9 @@ def _append_history(self: VectorMemoryStore, entry: str) -> None:
 def append_history(self: VectorMemoryStore, entry: str) -> None:
     if self.algorithm_version != "v2":
         raise ValueError("Database history requires member memory")
+    from kiro_crew.memory import memory_zone
+
+    memory_zone()  # Before the lock: see _append_history.
     with self._db_lock:
         self.db.execute("BEGIN IMMEDIATE")
         try:
@@ -402,10 +410,12 @@ def _read_editable_history_for_day(self: VectorMemoryStore, day: str) -> str:
 
 def read_editable_history(self: VectorMemoryStore) -> str:
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+    from kiro_crew.memory import memory_zone
 
     datetime = vm.datetime
 
-    day = datetime.now().astimezone().date().isoformat()
+    zone = memory_zone()
+    day = datetime.now(zone).astimezone(zone).date().isoformat()
     with self._db_lock:
         return self._read_editable_history_for_day(day)
 
@@ -418,10 +428,12 @@ def replace_today_history(
     validate_current: Callable[[str], None],
 ) -> bool:
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+    from kiro_crew.memory import memory_zone
 
     datetime = vm.datetime
 
-    day = datetime.now().astimezone().date().isoformat()
+    zone = memory_zone()
+    day = datetime.now(zone).astimezone(zone).date().isoformat()
     with self._db_lock:
         self.db.execute("BEGIN IMMEDIATE")
         try:
@@ -573,6 +585,7 @@ def apply_consolidation(
     """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+    from kiro_crew.consolidation_semantic_shape import read_delete_flags
 
     _EPISODIC_TEXT_MAX = vm._EPISODIC_TEXT_MAX
     _EPISODIC_TEXT_MIN = vm._EPISODIC_TEXT_MIN
@@ -585,10 +598,14 @@ def apply_consolidation(
         raise ValueError("Consolidation requires a member database and stable source id")
     if type(source_total) is not int or source_total < len(messages):
         raise ValueError("Consolidation source total cannot precede its message count")
+    result = read_delete_flags(result, vm.logger)
     source_count = len(messages)
     source_digest = consolidation_source_digest(messages)
     source = f"consolidation:{session_key}"
     receipt: dict = {"source_id": source_id, "semantic": 0, "episodic": 0, "lessons": 0}
+    from kiro_crew.memory import memory_zone
+
+    memory_zone()  # Before the lock: see _append_history.
     # Model metadata the schema cannot take: unknown field names dropped from
     # facts that still land, and facts skipped for an invalid known field.
     fields_dropped = metadata_rejected = 0

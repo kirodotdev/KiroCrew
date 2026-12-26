@@ -36,6 +36,9 @@ this spec states the target and that one states the present.
 | Driver | `implemented` | in-session timer of `AutoNudgeService` (`autonudge_service/firing.py`; probe gate `gate.py`, judge `judge_tick.py`), which reads the subject each tick and screens it with the wake judge |
 | Delivery | `implemented` | session directive keyed by the call's input digest, shared by both arming paths |
 
+[Event watches](event-watch.md) are a second driver, for a subject that belongs to no
+session: a timer in the gateway, with its own store and message delivery.
+
 The dashboard's `autonudge_state` lifecycle frame carries the loop's public
 `created_ts` runtime-budget clock alongside cadence, counters, deadline and stop
 state. The dashboard caches that frame over its REST seed, so omitting this clock
@@ -845,6 +848,15 @@ Rules:
   report.
 - Every error is classified before it leaves this layer. An unclassified failure
   is `unknown` and counts as not passing.
+
+#### When a subject ended, beside the facts
+
+`PullRequestProbeResult.ended_at` and `GitHubWorkflowRunProbeResult.completed_at`
+carry the provider's own merged, closed or completed time (`provider_timestamp`
+rewrites it in UTC ISO 8601 through `agent_sdk.background_tasks.iso_time`, its
+fraction kept; "" while open or when the provider gives none, as Bitbucket does). They are not in `canonical`, so no fingerprint and no
+running monitor's comparison changes. Only `kirocrew-watch` reads them, for an
+event's `timestamp` ([mcp](../../architecture/mcp.md)).
 
 ### 3. Observation
 
@@ -1690,9 +1702,17 @@ The limits a registrant must design for:
   applies no host backstop. The built-in `_parts()` checks (pinned host, no
   port, query or fragment) do not run for a contributed parser, so it must pin
   its own host or the core will probe whatever address it returns.
-- Owner credentials follow the built-in rule: never from a channel-created
-  monitor, and from a dashboard one only through the recorded grant. The shadow
-  path, which has no such gate, is refused to a contributed kind.
+- Owner credentials follow the fail-closed built-in rule by default: never from
+  a channel-created monitor, and from a dashboard one only through the recorded
+  grant. A registration may set `channel_owner_credentials=True` to take the
+  GitHub/GitLab rule instead (owner credentials on every creation surface); the
+  controller reads it from the registered plugin on each probe. A registrant may
+  set it only when the provider's reads use the owner's own local sign-in, never a
+  token or service identity held for anyone else. A kind that sets it must have
+  a `parse_target` that pins its own host, as the GitHub and GitLab parsers do:
+  that pin is what keeps a chat-armed watch from probing an arbitrary host with
+  the owner's sign-in. The shadow path, which has no
+  owner-credential gate, is refused to a contributed kind either way.
 - The dashboard prefers the gateway's runtime kind vocabulary over the
   checked-in contract snapshot. `monitor_frontend_contract()` lists the live
   kinds -- built-ins plus every contributed one -- and the gateway serves it at
@@ -1984,3 +2004,35 @@ The consequence for an operator who turns this key on and then wants one session
 back on the prompt loop: the session's agent can make that swap itself, with
 `monitor_stop` and then `monitor_start`. After a person's dashboard stop it
 cannot, and the remedy is the owner's clear or restart action, never a retry.
+
+## Migration guard rails: characterization and replay
+
+Before any trigger path moves onto a shared event router or scheduler, two
+pieces hold today's behaviour in place. Neither changes what runs.
+
+- **Characterization tests** pin what `main` does now, including where it
+  differs from a design note: `test/test_char_cron_interval_anchor.py` (an
+  `every` job's next run counts from its run's start, `close_run`),
+  `test/test_char_cron_timer_poll.py` (the 30 s re-read of `crons.json`),
+  `test/test_char_goal_checkin_outcomes.py` (a check-in skips a busy Bot, reports
+  `started` whatever `dispatch_hidden_turn` returned, and its prompt goldens under
+  `test/fixtures/char_goal_checkin/`), `test/test_char_autonudge_defer_timeline.py`
+  (a prompt loop defers and keeps its deadline), `test/test_char_stores_read_in_place.py`
+  (loading each trigger store leaves its bytes unchanged),
+  `test/test_char_register_hook_answers.py` and
+  `test/test_char_work_report_wake_at.py` (`wake_at` defers the stale flag and
+  wakes nobody).
+- **Replay** (`test/automation_replay.py`, tests only): runs the real
+  `CronService` timer on a copy of a fixture `crons.json` over simulated days, on
+  a virtual clock, and lists every fire; its load, due test, run claim and result
+  merge are the service's. It never writes the copy; a store the service refuses,
+  or a window past the fire cap, is refused rather than answered in part. AutoNudge
+  restart and cycle rules are pinned on the real service by the characterization
+  tests above.
+- **Case tests** (`test/test_char_cron_*_cases.py`, `test/test_char_loops_*_cases.py`,
+  `test/test_char_inbound_*_cases.py`) cover the edge cases no older test pinned:
+  cron Run Now, claims, resume and restart; check-in DST and pause races;
+  HEARTBEAT.md; patrol pushes; MCP events and channel-host held pages; webhooks;
+  `register_hook` callbacks. Each test names its case in its docstring. Where
+  `main` differs from the routing design, the docstring says `Finding:` and the
+  test pins what `main` does.

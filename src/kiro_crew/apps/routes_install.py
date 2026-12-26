@@ -22,7 +22,10 @@ from aiohttp import web
 
 from kiro_crew.apps import permissions_waiting_note
 from kiro_crew.apps.backend import start_app_backend, stop_app_backend
-from kiro_crew.apps.bridges import register_app_crons_with_service
+from kiro_crew.apps.bridges import (
+    register_app_crons_with_service,
+    retire_app_crons_for_reload,
+)
 from kiro_crew.apps.manager import (
     app_lifecycle_lock,
     get_app,
@@ -108,6 +111,14 @@ async def _update_app(request: web.Request) -> web.Response:
     source = body.get("source")
     if "source" in body and (wrong_type := string_field_error("source", source)) is not None:
         return wrong_type
+    if body.get("trustRepository") is not None:
+        # The switch moves the app's trust grant to that repository, which the Security
+        # page keeps for the owner. An update that moves no grant stays a teammate's.
+        denied = await require_owner_dashboard_request(
+            request, "security_policy.write", host_only=True
+        )
+        if denied is not None:
+            return denied
     state = request.app.get("state")
 
     async def _reach_open_chats() -> None:
@@ -381,7 +392,7 @@ async def _update_from_registry(
                 "retryable": True,
             }
         # A host without git keeps the app running and reads the missing tool.
-        git_refusal = git_unavailable_refusal(name)
+        git_refusal = await asyncio.to_thread(git_unavailable_refusal, name)
         if git_refusal is not None:
             return 400, {
                 "ok": False,
@@ -487,7 +498,7 @@ async def _update_from_registry(
             # rewrote app-crons.json, and only this call carries a changed
             # cron field into the RUNNING scheduler before the next start.
             if refused := await _resync_app_crons_after_update(cron_service, name, caller):
-                reg_install["warnings"] = refused
+                reg_install.setdefault("warnings", []).extend(refused)
             backend = await asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(), start_app_backend, name
             )
@@ -595,8 +606,8 @@ async def _update_from_path(
         resp["registration"] = up_reg.to_dict()
     if backend_refused:
         resp["backend_refused"] = backend_refused
-    if cron_refused:
-        resp["warnings"] = cron_refused
+    if warned := [_redact_warning(line) for line in up_result.warnings] + cron_refused:
+        resp["warnings"] = warned
     resp.update(on_enable)
     if up_reg:
         for line in up_reg.left_out:
@@ -617,12 +628,24 @@ async def _resync_app_crons_after_update(cron_service: Any, name: str, caller: s
     ``hooks_integration.on_app_enable``: the same bridge call, the same
     ``app_crons_register`` SEL rows.
 
+    Before registering it removes the jobs the new manifest does not declare
+    (``retire_app_crons_for_reload`` with ``dropped_only``); a still-declared job
+    keeps its id, history and pause state. A removal that fails is logged and
+    answered as one warning line, and registration still runs.
+
     Returns one redacted line per cron entry the pass refused, which an update
     answers as ``warnings`` so Sync and ``kirocrew app update`` show them.
     """
     if cron_service is None:
         return []
     refused: list[str] = []
+    try:
+        # Registration walks only the new manifest's entries, so a job the new
+        # version dropped would stay registered and keep firing.
+        await retire_app_crons_for_reload(name, cron_service, dropped_only=True)
+    except Exception as exc:
+        logger.warning("Could not remove the crons %s's new version dropped: %s", name, exc)
+        refused.append(f"the cron jobs this version dropped were not removed: {exc}")
     try:
         registered = await register_app_crons_with_service(name, cron_service, refused)
         sel().log_api_access(

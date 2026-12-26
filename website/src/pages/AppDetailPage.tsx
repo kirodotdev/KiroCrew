@@ -24,7 +24,7 @@ import { uiLocation } from '../uiLocations/uiLocation'
 import AppIcon from '../components/AppIcon'
 import TrustAppModal, {
   APP_EXECUTION_DENIED, DESKTOP_BUILD_STEP_UNSUPPORTED, isSessionApprovalConsentRequiredError,
-  hasOneSegmentWildcard, isTrustDeniedError, listedGrantsConsent, localOnlyTrustRepository, SESSION_APPROVAL_CONSENT_REQUIRED, useTrustGate,
+  callsHostsAttach, hasOneSegmentWildcard, isTrustDeniedError, listedGrantsConsent, localOnlyTrustRepository, SESSION_APPROVAL_CONSENT_REQUIRED, useTrustGate,
 } from '../components/appstore/TrustAppModal'
 import { isMarketSourced, isRegistrySourced } from '../components/appstore/types'
 import { desktopRequestOf } from '../components/appstore/desktopRequest'
@@ -39,6 +39,7 @@ import { useActionsInFlight } from '../hooks/useActionsInFlight'
 import { useMenuOpensDialog } from '../hooks/useMenuOpensDialog'
 import ErrorNotice from '../components/ErrorNotice'
 import StatusNotice from '../components/StatusNotice'
+import OwnerOnly from '../components/OwnerOnly'
 import { useConfirm } from '../components/ConfirmDialog'
 import { findReport, recordError } from '../utils/errorReport'
 import { copyCode } from '../utils/clipboard'
@@ -64,10 +65,11 @@ import { selectionActionGrantLabel } from '../selectionActions/selectionActionRe
 import type { AppInfo, NormalizedRegistryEntry, RegistryEntry } from './appDetailPageTypes'
 import { actionGrant } from '../composerActions/composerActionRegistry'
 import { managerLabel, originLabel } from './appDetailPageLabels'
-import { AgentToolsStaged, CrewApiScopeList, crewApiScopeLine, GrantsReconsentUndo, StagedBrowserRecipes, BrowserVerbsStaged, StagedCodeList, DesktopCapabilitiesStaged, HostDataStaged, hostDataLabels, UserSessionReachStaged, WorkerAutoApproveStaged, MembersStaged, UnattendedStaged, SlackStaged, PodsStaged, PullRequestsStaged, browserVerbLine } from './AppDetailGrantBoxes'
+import { OwnerActionList } from '../components/appstore/OwnerActionList'
+import { AgentToolsStaged, CrewApiScopeList, crewApiScopeLine, GrantsReconsentUndo, StagedBrowserRecipes, BrowserVerbsStaged, StagedCodeList, DesktopCapabilitiesStaged, HostDataStaged, hostDataLabels, UserSessionReachStaged, WorkerAutoApproveStaged, MembersStaged, UnattendedStaged, SlackStaged, PodsStaged, PullRequestsStaged, HostsStaged, WebhookConnectionsStaged, browserVerbLine } from './AppDetailGrantBoxes'
 import { agentToolEntries, trustGrants } from '../components/appstore/trustGrants'
 import { recipeLine } from '../components/appstore/browserRecipes'
-import { hasPermissionsWaiting, stagedBotScopes, stagedGrantsOf } from './appDetailPageStagedGrants'
+import { PODS_GRANT_ENTRIES, hasPermissionsWaiting, stagedBotScopes, stagedGrantsOf } from './appDetailPageStagedGrants'
 // The page's parts live in sibling owners that never import this module:
 // `AppDetailPageArt.tsx` (the hero banner and the screenshot gallery, each with
 // its local-art second chance), `appDetailPageTypes.ts` (the page's view
@@ -107,8 +109,8 @@ export default function AppDetailPage() {
   const {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
-    stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods, stagedPullRequests,
-    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedHarnessRequirements, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, firstKiroApproval: firstKiroOnly, firstApproval,
+    stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods, stagedPullRequests, stagedHosts, stagedWebhookConnections,
+    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedHarnessRequirements, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, stagedOwnerActions, firstKiroApproval: firstKiroOnly, firstApproval,
   } = stagedGrantsOf(app)
   // Bot scopes the owner has not approved wait the same way (the Bot card is `AppDetailBotGrants.tsx`).
   const stagedBots = stagedBotScopes(app)
@@ -312,12 +314,12 @@ export default function AppDetailPage() {
             linkOpenGrant: installed.linkOpenGrant,
             composerActionGrant: installed.composerActionGrant,
             selectionActionGrant: installed.selectionActionGrant,
-            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant, slackGrant: installed.slackGrant, podsGrant: installed.podsGrant, pullRequestsGrant: installed.pullRequestsGrant,
+            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant, slackGrant: installed.slackGrant, podsGrant: installed.podsGrant, pullRequestsGrant: installed.pullRequestsGrant, hostsGrant: installed.hostsGrant, webhookConnectionsGrant: installed.webhookConnectionsGrant,
             userSessionReachGrant: installed.userSessionReachGrant,
             desktopCapabilitiesGrant: installed.desktopCapabilitiesGrant,
             frameSourcesGrant: installed.frameSourcesGrant,
             browserSitesGrant: installed.browserSitesGrant,
-            kiroOperationsGrant: installed.kiroOperationsGrant, harnessRequirementsGrant: installed.harnessRequirementsGrant, agentToolsGrant: installed.agentToolsGrant, githubCliGrant: installed.githubCliGrant, crewApiGrant: installed.crewApiGrant, awsCliGrant: installed.awsCliGrant, workflowsGrant: installed.workflowsGrant, hostDataGrant: installed.hostDataGrant,
+            kiroOperationsGrant: installed.kiroOperationsGrant, harnessRequirementsGrant: installed.harnessRequirementsGrant, agentToolsGrant: installed.agentToolsGrant, ownerActionsGrant: installed.ownerActionsGrant, githubCliGrant: installed.githubCliGrant, crewApiGrant: installed.crewApiGrant, awsCliGrant: installed.awsCliGrant, workflowsGrant: installed.workflowsGrant, hostDataGrant: installed.hostDataGrant,
             browserRecipesGrant: installed.browserRecipesGrant,
             browserGrant: installed.browserGrant,
             managed: installed.managed,
@@ -443,12 +445,12 @@ export default function AppDetailPage() {
             linkOpenGrant: installed.linkOpenGrant,
             composerActionGrant: installed.composerActionGrant,
             selectionActionGrant: installed.selectionActionGrant,
-            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant, slackGrant: installed.slackGrant, podsGrant: installed.podsGrant, pullRequestsGrant: installed.pullRequestsGrant,
+            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant, slackGrant: installed.slackGrant, podsGrant: installed.podsGrant, pullRequestsGrant: installed.pullRequestsGrant, hostsGrant: installed.hostsGrant, webhookConnectionsGrant: installed.webhookConnectionsGrant,
             userSessionReachGrant: installed.userSessionReachGrant,
             desktopCapabilitiesGrant: installed.desktopCapabilitiesGrant,
             frameSourcesGrant: installed.frameSourcesGrant,
             browserSitesGrant: installed.browserSitesGrant,
-            kiroOperationsGrant: installed.kiroOperationsGrant, harnessRequirementsGrant: installed.harnessRequirementsGrant, agentToolsGrant: installed.agentToolsGrant, githubCliGrant: installed.githubCliGrant, crewApiGrant: installed.crewApiGrant, awsCliGrant: installed.awsCliGrant, workflowsGrant: installed.workflowsGrant, hostDataGrant: installed.hostDataGrant,
+            kiroOperationsGrant: installed.kiroOperationsGrant, harnessRequirementsGrant: installed.harnessRequirementsGrant, agentToolsGrant: installed.agentToolsGrant, ownerActionsGrant: installed.ownerActionsGrant, githubCliGrant: installed.githubCliGrant, crewApiGrant: installed.crewApiGrant, awsCliGrant: installed.awsCliGrant, workflowsGrant: installed.workflowsGrant, hostDataGrant: installed.hostDataGrant,
             browserRecipesGrant: installed.browserRecipesGrant,
             browserGrant: installed.browserGrant,
             managed: installed.managed,
@@ -699,7 +701,7 @@ export default function AppDetailPage() {
         displayName: app.displayName,
         trustRepository: app.trustRepository,
         origin: app.origin,
-        ...trustGrants(app.manifest?.permissions, app.installed ? undefined : app.manifest?.agentTools),
+        ...trustGrants(app.manifest?.permissions, app.installed ? undefined : app.manifest?.agentTools, app.installed ? undefined : app.manifest?.ownerActions),
         desktop: desktopRequestOf(app.manifest),
         retryInstalls: true,
         // The Update buttons funnel here too, over an app that is already there.
@@ -713,7 +715,7 @@ export default function AppDetailPage() {
         // take effect, which the modal reports inline rather than closing on a
         // silent no-op.
         const outcome = app.installed ? await runInstall()
-          : await runInstall(agentToolEntries(app.manifest?.agentTools), listedGrantsConsent(app.name, app.manifest?.permissions))
+          : await runInstall(agentToolEntries(app.manifest?.agentTools), listedGrantsConsent(app.name, app.manifest?.permissions, app.manifest?.ownerActions))
         // Carries the code as a property so `isTrustDeniedError` reads it as the
         // trust refusal it is, the same as a refused enable's response body.
         if (outcome === 'trust-required') {
@@ -1117,6 +1119,9 @@ export default function AppDetailPage() {
                       <code key={p} className="bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{p}</code>
                     ))}
                   </div>
+                  {callsHostsAttach(stagedApi) && (
+                    <div className="text-[13px] mt-1">{i18nT('components.appstore.trustAppModal.host_api_hosts_attach')}</div>
+                  )}
                   {hasOneSegmentWildcard(stagedApi) && (
                     <div className="text-[13px] mt-1">{i18nT('components.appstore.trustAppModal.host_api_one_segment')}</div>
                   )}
@@ -1207,10 +1212,10 @@ export default function AppDetailPage() {
                 </div>
               )}
               {stagedOpenFullUrl && <div className="text-[13px]">{i18nT('pages.appDetailPage.grants_reconsent_link_open_full_url')}</div>}
-              {stagedWorkerAutoApprove && <WorkerAutoApproveStaged />}{stagedMembers && <MembersStaged />}{stagedUnattended && <UnattendedStaged />}{stagedSlack && <SlackStaged />}{stagedPods && <PodsStaged />}{stagedPullRequests && <PullRequestsStaged />}
+              {stagedWorkerAutoApprove && <WorkerAutoApproveStaged />}{stagedMembers && <MembersStaged />}{stagedUnattended && <UnattendedStaged />}{stagedSlack && <SlackStaged />}{stagedPods && <PodsStaged />}{stagedPullRequests && <PullRequestsStaged />}{stagedHosts && <HostsStaged />}{stagedWebhookConnections && <WebhookConnectionsStaged />}
               <UserSessionReachStaged staged={stagedUserSessionReach} />
               <DesktopCapabilitiesStaged staged={stagedDesktopCapabilities} />
-              <BrowserVerbsStaged staged={stagedBrowser} first={firstApproval} /><AgentToolsStaged staged={stagedAgentTools} />
+              <BrowserVerbsStaged staged={stagedBrowser} first={firstApproval} /><AgentToolsStaged staged={stagedAgentTools} /><OwnerActionList actions={stagedOwnerActions} testId="staged-owner-actions" />
               {app.enabled && <GrantsReconsentUndo agentTools={stagedAgentTools.length > 0} name={appDisplayName(app)} />}
             </div>
             {/* Approval is offered only on a running app: on a disabled one the
@@ -1221,7 +1226,7 @@ export default function AppDetailPage() {
               primary
               onClick={async () => {
                 startAction('approve_grants')
-                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_full_url')] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_open_full_url')] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? [i18nT('pages.appDetailPage.grant_label_worker_auto_approve')] : []), ...(stagedMembers ? [i18nT('pages.appDetailPage.grant_label_members')] : []), ...(stagedUnattended ? [i18nT('pages.appDetailPage.grant_label_unattended')] : []), ...(stagedSlack ? [i18nT('pages.appDetailPage.grant_label_slack')] : []), ...(stagedPods ? [i18nT('pages.appDetailPage.grant_label_pods')] : []), ...(stagedPullRequests ? [i18nT('pages.appDetailPage.grant_label_pull_requests')] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...stagedHarnessRequirements, ...stagedGithubCli, ...stagedCrewApi.map(crewApiScopeLine), ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name)], { style: 'narrow' })
+                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_full_url')] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_open_full_url')] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? [i18nT('pages.appDetailPage.grant_label_worker_auto_approve')] : []), ...(stagedMembers ? [i18nT('pages.appDetailPage.grant_label_members')] : []), ...(stagedUnattended ? [i18nT('pages.appDetailPage.grant_label_unattended')] : []), ...(stagedSlack ? [i18nT('pages.appDetailPage.grant_label_slack')] : []), ...(stagedPods ? [i18nT('pages.appDetailPage.grant_label_pods')] : []), ...(stagedPullRequests ? [i18nT('pages.appDetailPage.grant_label_pull_requests')] : []), ...(stagedHosts ? [i18nT('pages.appDetailPage.grant_label_hosts')] : []), ...(stagedWebhookConnections ? [i18nT('pages.appDetailPage.grant_label_webhook_connections')] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...stagedHarnessRequirements, ...stagedGithubCli, ...stagedCrewApi.map(crewApiScopeLine), ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name), ...stagedOwnerActions.map(a => a.kind)], { style: 'narrow' })
                 try {
                   const result = await api.enableApp(app.name, false, {
                     api: stagedApi,
@@ -1235,12 +1240,12 @@ export default function AppDetailPage() {
                     linkOpenFullUrl: stagedOpenFullUrl ? ['fullUrl'] : [],
                     composerActions: stagedComposerActions.map(actionGrant),
                     selectionActions: stagedSelection,
-                    workerAutoApprove: stagedWorkerAutoApprove ? ['ownSlots'] : [], members: stagedMembers ? ['ownBots'] : [], unattended: stagedUnattended ? ['ownAgentTurns'] : [], slack: stagedSlack ? ['configuredChannels'] : [], pods: stagedPods ? ['pinnedCheckouts'] : [], pullRequests: stagedPullRequests ? ['read'] : [],
+                    workerAutoApprove: stagedWorkerAutoApprove ? ['ownSlots'] : [], members: stagedMembers ? ['ownBots'] : [], unattended: stagedUnattended ? ['ownAgentTurns'] : [], slack: stagedSlack ? ['configuredChannels'] : [], pods: stagedPods ? [...PODS_GRANT_ENTRIES] : [], pullRequests: stagedPullRequests ? ['read'] : [], hosts: stagedHosts ? ['ownLaunches'] : [], webhookConnections: stagedWebhookConnections ? ['ownTargets'] : [],
                     reachableByUserSessions: stagedUserSessionReach,
                     desktopCapabilities: stagedDesktopCapabilities,
                     frameSources: stagedFrameSources,
                     browserSites: stagedBrowserSites,
-                    kiroOperations: stagedKiroOperations, ...(stagedHarnessRequirements.length ? { harnessRequirements: stagedHarnessRequirements } : {}), ...(stagedAgentTools.length ? { agentTools: stagedAgentTools.map(t => t.entry) } : {}), ...(stagedGithubCli.length ? { githubCli: stagedGithubCli } : {}), ...(stagedCrewApi.length ? { crewApi: stagedCrewApi } : {}), ...(stagedAwsCli.length ? { awsCli: stagedAwsCli } : {}), ...(stagedWorkflows.length ? { workflows: stagedWorkflows } : {}), ...(stagedHostData.length ? { hostData: stagedHostData } : {}),
+                    kiroOperations: stagedKiroOperations, ...(stagedHarnessRequirements.length ? { harnessRequirements: stagedHarnessRequirements } : {}), ...(stagedAgentTools.length ? { agentTools: stagedAgentTools.map(t => t.entry) } : {}), ...(stagedOwnerActions.length ? { ownerActions: stagedOwnerActions.map(a => a.entry) } : {}), ...(stagedGithubCli.length ? { githubCli: stagedGithubCli } : {}), ...(stagedCrewApi.length ? { crewApi: stagedCrewApi } : {}), ...(stagedAwsCli.length ? { awsCli: stagedAwsCli } : {}), ...(stagedWorkflows.length ? { workflows: stagedWorkflows } : {}), ...(stagedHostData.length ? { hostData: stagedHostData } : {}),
                     browserRecipes: stagedBrowserRecipes,
                     browser: stagedBrowser,
                   })
@@ -1365,10 +1370,12 @@ export default function AppDetailPage() {
 
               <p className="text-[13px] text-muted mb-4">{i18nT('pages.appDetailPage.this_will_remove_the_app_and_all_its_registered')}</p>
 
-              <label htmlFor="keep-app-data" className="flex items-center gap-2 text-[13px] text-muted mb-5 cursor-pointer select-none">
-                <input id="keep-app-data" type="checkbox" checked={keepData} onChange={e => setKeepData(e.target.checked)} className="rounded" aria-label={i18nT('pages.appDetailPage.keep_app_data')} />
-                {i18nT('pages.appDetailPage.keep_app_data')}
-              </label>
+              <OwnerOnly action="app_data.delete" message={i18nT('sharedCrew.app_data_owner_only')}>
+                <label htmlFor="keep-app-data" className="flex items-center gap-2 text-[13px] text-muted mb-5 cursor-pointer select-none has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
+                  <input id="keep-app-data" type="checkbox" checked={keepData} onChange={e => setKeepData(e.target.checked)} className="rounded" aria-label={i18nT('pages.appDetailPage.keep_app_data')} />
+                  {i18nT('pages.appDetailPage.keep_app_data')}
+                </label>
+              </OwnerOnly>
 
               <div className="flex items-center gap-2 justify-end">
                 <Btn onClick={() => setShowUninstallConfirm(false)}>{i18nT('pages.appDetailPage.cancel')}</Btn>

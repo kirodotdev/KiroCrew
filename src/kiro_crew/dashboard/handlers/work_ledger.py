@@ -226,6 +226,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         STEER_NO_UNIT,
         STEER_NOT_RECORDED,
         STEER_NOT_WAITING,
+        STEER_STORE_UNREADABLE,
         _approval_ask_of,
         _closed_state,
         _dropped,

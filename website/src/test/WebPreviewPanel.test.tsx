@@ -28,6 +28,7 @@ vi.mock('../utils/errorReport', async (importOriginal) => ({
 
 const kirocrewConfig = vi.fn()
 const patchConfig = vi.fn()
+const viewerOwnerOk = vi.fn()
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
   return {
@@ -36,6 +37,8 @@ vi.mock('../api/client', async (importOriginal) => {
       ...actual.api,
       kirocrewConfig: () => kirocrewConfig(),
       patchConfig: (path: string, value: unknown) => patchConfig(path, value),
+      viewerOwnerOk: () => viewerOwnerOk(),
+      viewerOwnerOnlyActions: async () => ['config.security'],
     },
   }
 })
@@ -51,6 +54,7 @@ async function renderPanel(ui: React.ReactElement) {
 beforeEach(() => {
   kirocrewConfig.mockReset().mockResolvedValue({ dashboard: { browser_local_origins: ORIGINS } })
   patchConfig.mockReset().mockResolvedValue({ ok: true })
+  viewerOwnerOk.mockReset().mockResolvedValue(true)
   sendErrorToChat.mockClear()
 })
 
@@ -476,6 +480,17 @@ describe('WebPreviewPanel', () => {
     fireEvent.click(screen.getByTestId('web-preview-allow-origin'))
     await waitFor(() => expect(patchConfig).toHaveBeenCalledWith('dashboard.browser_local_origins', ['localhost:5173', '127.0.0.1:4200']))
     await waitFor(() => expect(screen.getByTitle('Web preview')).toBeInTheDocument())
+  })
+
+  it('shows a teammate that only the owner adds an address', async () => {
+    viewerOwnerOk.mockResolvedValue(false)
+    kirocrewConfig.mockResolvedValue({ dashboard: { browser_local_origins: ['localhost:5173'] } })
+    await renderPanel(<WebPreviewPanel sessionKey="sess-1" />)
+    const input = screen.getByLabelText('Preview URL')
+    fireEvent.change(input, { target: { value: 'http://127.0.0.1:4200/app' } })
+    fireEvent.submit(input.closest('form') as HTMLFormElement)
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    expect(screen.getByTestId('web-preview-allow-origin')).toBeDisabled()
   })
 
   it('names an unreadable config.json when the Allow save is refused, and links its note', async () => {
@@ -925,7 +940,7 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
   // pixels.
 
   const TARGET = {
-    id: 1, n: 1, ref: 'e12', tag: 'button', role: 'button', name: 'Save', text: 'Save',
+    id: 1, n: 1, ref: 'e12', tag: 'button', role: 'button', name: 'Save',
     selector: 'form > footer > button.primary', detached: false,
   }
   function installAnnotateBridge(items: typeof TARGET[] = [], picked?: number) {
@@ -1117,7 +1132,7 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
     fireEvent.keyDown(input, { key: 'Escape' })
     await waitFor(() => expect(annotate).toHaveBeenCalledWith('sess-1', 'remove', { id: 1 }))
     // Now a noted pick; the page reports a marker click.
-    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search', text: '' }
+    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search' }
     await pickAndNote(state, 'change placeholder', t2)
     state.edit = 2
     const again = await screen.findByTestId('browser-annotation-note-input')
@@ -1273,7 +1288,7 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
     state.items = [TARGET]
     state.picked = 1
     await screen.findByTestId('browser-annotation-note-input')
-    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search', text: '' }
+    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search' }
     state.items = [TARGET, t2]
     state.picked = 2
     await waitFor(() => expect(annotate).toHaveBeenCalledWith('sess-1', 'remove', { id: 1 }))
@@ -1318,7 +1333,7 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
     state.picked = 1
     const input = await screen.findByTestId('browser-annotation-note-input')
     fireEvent.change(input, { target: { value: 'half a thought' } })
-    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search', text: '' }
+    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search' }
     state.items = [TARGET, t2]
     state.picked = 2
     await waitFor(() => expect(screen.getByTestId('browser-annotation-editing')).toHaveTextContent('dropdown "Search"'))

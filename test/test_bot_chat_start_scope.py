@@ -1,8 +1,8 @@
 """Only a Bot's own chat on a host that carries its app servers is tracked.
 
-``carries_app_tools`` is the one test: the mount side (``session_mcp_projection``'s
-*bot_app_tools_carried*, the KAS projection, the mirrors, the client array) and the
-start record (``bot_chat_ending_fence``) both use it. Any other chat, a Kiro CLI
+``carries_app_tools`` is the one test: the mount side (the KAS projection and the
+records ``session_mcp_projection``'s callers keep) and the start record
+(``bot_chat_ending_fence``) both use it. Any other chat, a Kiro CLI
 one or a Bot's chat on Kiro CLI included, runs as it does without the Bot's app
 tools. Each case below breaks with one change:
 

@@ -194,7 +194,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
   /** Slugs whose Connect mint failed with `mint_grant_unproven` or
    *  `mint_sign_in_rejected`: any stored grant files are still there, but they
    *  did not pass the check, so the card does not count them as a grant until a
-   *  later mint reports `granted`. The
+   *  later mint reports a saved `granted`. The
    *  attempt's banner fence stays too: a chat banner from before it (`sinceTs`)
    *  is no proof, unless it completes only AFTER the failure
    *  (`completedBefore` false), which is a new consent. A status answer from a
@@ -280,11 +280,11 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
    *  (`awaiting_consent`, or `mintInFlight` beside grant files on disk): mostly a
    *  Connect this page did not start (a reload or a remount lost the tab's own
    *  wait). Until the feed stops reporting that mint, their verdict reaches the card only
-   *  through the feed's `mintFailure`, which the wait effect below turns into the
-   *  failure line. A Connect clicked here before that first read lands here too;
-   *  its local wait owns the verdict, so the slug is just dropped. `null` until
-   *  that first read succeeds: a failed read also counts as fetched, and its
-   *  empty data must not stand in for the feed's answer. */
+   *  through the feed's `mintFailure` and `mintNotSaved`, which the wait effect below
+   *  turns into the failure or not-saved line. A Connect clicked here before that
+   *  first read lands here too; its local wait owns the verdict, so the slug is just
+   *  dropped. `null` until that first read succeeds: a failed read also counts as
+   *  fetched, and its empty data must not stand in for the feed's answer. */
   const [reloadWaits, setReloadWaits] = useState<Record<string, true> | null>(null)
   /** The terminal mint rows (`slug:token:state`) a feed re-read was already asked for. */
   const rereadMintsRef = useRef(new Set<string>())
@@ -372,6 +372,13 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
       fence: { sinceTs: number; completedBefore: boolean }
     }> = []
     const grantedMints: string[] = []
+    // Granted, but the engine keeps the sign-in in memory only: the card stays on
+    // Connect, so it says why instead of going back with no word.
+    const notSavedLines: Record<string, Feedback> = {}
+    const notSavedLine = (): Feedback => ({
+      kind: 'warning',
+      text: t('pages.connectionsPage.mint_granted_not_saved'),
+    })
     for (const provider of CONNECTION_PROVIDERS) {
       const pending = locallyWaiting[provider.slug]
       if (!pending) continue
@@ -413,10 +420,13 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
         })
       }
       if (outcome.probe) grantedMints.push(provider.slug)
+      if (outcome.probe && mint?.not_saved === true) {
+        notSavedLines[provider.slug] = notSavedLine()
+      }
     }
     // A Connect this page did not start (`reloadWaits`) ends when the feed stops
-    // reporting it in flight, and its failure line comes from the feed's
-    // `mintFailure`. A Connect this tab started since then owns the slug instead.
+    // reporting it in flight, and its line comes from the feed's `mintFailure` or
+    // `mintNotSaved`. A Connect this tab started since then owns the slug instead.
     const reloadSettled: string[] = []
     let reloadReread = false
     for (const provider of CONNECTION_PROVIDERS) {
@@ -437,7 +447,11 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
         continue
       }
       reloadSettled.push(provider.slug)
-      if (pending || !status?.mintFailure) continue
+      if (pending) continue
+      if (status?.mintNotSaved === true) {
+        notSavedLines[provider.slug] = notSavedLine()
+      }
+      if (!status?.mintFailure) continue
       const banner = oauthByServer[provider.slug]
       mintFailures.push({
         slug: provider.slug,
@@ -539,15 +553,6 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
             }),
           }
           break
-        case 'mint_saved_sign_in_off':
-          error = t('pages.connectionsPage.mint_failure_saved_sign_in_off')
-          break
-        // config.local.json sets the switch, which the Settings toggle cannot save over.
-        case 'mint_saved_sign_in_off_local':
-          error = t('pages.connectionsPage.mint_failure_saved_sign_in_off_local', {
-            key: 'agent.kas_persist_mcp_sign_in',
-          })
-          break
         case 'expired':
         case 'crew_oauth_consent_expired':
           error = t('pages.connectionsPage.mint_failure_sign_in_timed_out')
@@ -601,12 +606,14 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
     if (unproven.length || grantedMints.length) {
       setUnprovenGrants(current => {
         const next = { ...current }
-        for (const slug of grantedMints) delete next[slug]
+        // A sign-in nothing saved proves no stored grant, so the failed check stands.
+        for (const slug of grantedMints) if (!notSavedLines[slug]) delete next[slug]
         for (const { slug, fence } of unproven) next[slug] = { ...fence, readsBefore, line: lines[slug].text }
         return next
       })
     }
     if (mintFailures.length) setFeedback(current => ({ ...current, ...lines }))
+    if (Object.keys(notSavedLines).length) setFeedback(current => ({ ...current, ...notSavedLines }))
   }, [servers, oauthByServer, mintByServer, locallyWaiting, statusBySlug, reloadWaits, queryClient, t])
 
   // A chat consent that completes after a failed check proves the grant, so the

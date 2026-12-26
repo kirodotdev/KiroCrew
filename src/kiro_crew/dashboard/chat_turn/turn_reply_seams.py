@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import quote
 
@@ -15,6 +16,7 @@ from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND, chunk_generatio
 from kiro_crew.dashboard.live_thinking import flush_live_thinking, note_live_thinking
 from kiro_crew.dashboard.slot_persistence.message_entries import text_as_written
 from kiro_crew.dashboard.state import row_mid
+from kiro_crew.dashboard.turn_dispatch import turn_limit_fired
 from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
 from kiro_crew.security import redact
@@ -48,6 +50,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_stats import (
         _broadcast_turn_stats,
         _last_reply_row,
+        _note_turn_billed,
         _persist_abnormal_turn_usage,
         _session_selected_auto,
         _turn_effort,
@@ -230,6 +233,8 @@ async def _record_abnormal_turn_usage(
     if billing is None or turn._turn_usage_persisted:
         return
     _usage, _elapsed_ms = billing
+    # Before the write, which can fail or be cancelled.
+    _note_turn_billed(turn, _usage)
     if await _persist_abnormal_turn_usage(
         slot,
         turn.client,
@@ -363,6 +368,10 @@ def _attach_abnormal_turn_stats(
             or "",
             cache_rewrite=cache_rewrite,
             cache_likely=cache_likely,
+            model_source=turn.client,
+            # None until _on_complete captures it: a cut after completion keeps
+            # the captured level even when the seam reads the model itself.
+            reasoning_effort=getattr(turn, "_turn_reasoning_effort", None),
         )
         row = _last_reply_row(slot, turn._turn_msg_boundary, turn._turn_start_mid)
         if stats is None or row is None:
@@ -614,7 +623,13 @@ def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
 
     Sync on purpose — the handler and this turn share the event loop, so
     the flush cannot interleave with chunk processing.
+
+    Does nothing once the end-of-turn flush saved the reply (``_reply_flushed``):
+    the handle outlives that flush while the turn is saved and its Stop hooks
+    run, and ``assistant_text`` keeps the saved text for them.
     """
+    if turn._reply_flushed:
+        return
     slot = turn.slot
     state = turn.state
     # Drop the wire redactor's withheld tail instead of emitting it: a
@@ -668,7 +683,10 @@ def _notice_segment_cut(turn) -> None:
     A display boundary inside the reply, like a tool call: the run the wire
     redactor still withholds waits for the text after the notice
     (_cut_segment), so a value split across the notice is redacted whole.
+    A reply the end-of-turn flush saved is left alone, as at the steer cut.
     """
+    if turn._reply_flushed:
+        return
     if turn.assistant_text:
         _cut_segment(turn)
         _turn_flushed_visible_text = True
@@ -861,6 +879,8 @@ _TurnDiedNote = Literal[
     "chat_stopped_busy",
     "chat_stopped_refused",
     "chat_stopped_stalled",
+    "chat_stopped_time_limit",
+    "chat_stopped_step_limit",
 ]
 #: Each one's English body, kept on the note for every reader with no catalog.
 _TURN_DIED_BODIES: dict[_TurnDiedNote, str] = {
@@ -886,19 +906,71 @@ _TURN_DIED_BODIES: dict[_TurnDiedNote, str] = {
     "chat_stopped_stalled": (
         "The chat stalled and could not recover. Open the chat to start a new one."
     ),
+    "chat_stopped_time_limit": "Time limit hit. Open for details.",
+    # Read whether or not a queued message then carries the chat on: the turn did
+    # stop at the cap, and the chat shows where.
+    "chat_stopped_step_limit": (
+        "The agent hit its step limit. Open the chat to see where it stopped."
+    ),
 }
+
+
+def _notify_turn_limit(state, slot, turn_exit) -> None:
+    """Ring the bell for a turn its time limit stopped, from the turn's tail.
+
+    No arm sets ``died_notice`` for it: the limit cancels a turn as a Stop does. Silent when the
+    turn rang or a person stopped it (``bell_settled``), or a close took the chat away."""
+    if not turn_limit_fired(turn_exit.runner) or turn_exit.bell_settled:
+        return
+    if state._slots.get(slot.key) is slot:
+        ended = SimpleNamespace(state=state, slot=slot, session_key=turn_exit.session_key)
+        _notify_turn_died(ended, "chat_stopped_time_limit")
+
+
+def _turn_chat_is_private(turn) -> bool:
+    """Whether the dying turn's chat is Incognito or Temporary, judged from its tab.
+
+    The tab object still answers once a close has taken it out of the registry: its
+    own mode (a stricter one still pending included). So do the session the turn ran
+    under and the one the tab is linked to, such as a channel tab's thread: the mode
+    a channel command set under either key counts (a legacy tab's bare Slack
+    timestamp under its ``slack:`` key). A channel tab that is not linked yet does
+    not say which channel session it belongs to, so it counts as private.
+    """
+    from kiro_crew.dashboard.handlers._shared import is_restricted_session_key
+    from kiro_crew.dashboard.slot_persistence.metadata_line import pending_slot_memory_mode
+    from kiro_crew.messaging import privacy_mode
+    from kiro_crew.messaging.link import canonical_key
+
+    slot = turn.slot
+    # Its own mode, and a stricter one a background save committed for the tab
+    # that the loop has not copied onto it yet.
+    if getattr(slot, "is_restricted", False) is True:
+        return True
+    if pending_slot_memory_mode(slot) not in (None, "persistent"):
+        return True
+    linked = getattr(slot, "linked_session_key", "")
+    linked = linked if isinstance(linked, str) else ""
+    keys = {key for key in (turn.session_key, linked) if isinstance(key, str) and key}
+    for key in keys | {canonical_key(key) for key in keys}:
+        # privacy_mode holds a mode a channel command set under any key, a tab's
+        # own ``dashboard:`` key included; the dashboard predicate reads it only for
+        # channel keys.
+        if privacy_mode.is_restricted(key) or is_restricted_session_key(turn.state, key):
+            return True
+    return not linked and getattr(slot, "channel_origin", False) is True
 
 
 def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
     """Raise a notification-bell entry for a turn that DIED and needs the user.
 
     *note* names why, as a key of :data:`_TURN_DIED_BODIES`. When a turn ends in
-    an error the user must act on -- a provider 5xx / throttle, a content-filter refusal, or a
-    terminal transport death -- the transcript shows the inline error card with
-    its Resume/Continue control, but nothing reaches the bell, so an operator
-    working in another session learns work has stopped only by opening it. This
-    reuses the one notification-bus publish path (``state.notify`` ->
-    ``payload_from_legacy`` -> ``NotificationBus.push``, the same path
+    an error the user must act on -- a provider 5xx / throttle, a content-filter refusal, a
+    terminal transport death, or the engine's per-turn request cap -- the transcript
+    shows the inline error card with its Resume/Continue control, but nothing reaches
+    the bell, so an operator working in another session learns work has stopped only
+    by opening it. This reuses the one notification-bus publish path (``state.notify``
+    -> ``payload_from_legacy`` -> ``NotificationBus.push``, the same path
     ``send_notification`` uses) rather than adding a new surface.
 
     Called ONLY from the TERMINAL arms (never a ``will_retry`` recovery, which
@@ -909,11 +981,15 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
     itself; a user who wants it louder (or muted) raises (or mutes) the channel
     in Settings -> Notifications.
 
-    Two scopings keep it from firing where it is not wanted:
+    Three scopings keep it from firing where it is not wanted:
 
     * An APP-owned chat (``slot._app``) is skipped -- an app owns its chat's
       continuation, so a dead turn there is the app's to handle, not an
       operator's to be alerted to.
+    * A throwaway API slot (``slot._dashboard_card_exempt``: the session of one
+      ``/v1/responses`` or ``/v1/chat/completions`` request, of a Bot wake or of
+      a scheduled run) is skipped -- nobody follows it, and it is removed when
+      its request returns, so the note's link would open a chat that is gone.
     * ``group_key`` is one entry per session, so a session that dies, is
       resumed, and dies again stacks into a single bell row instead of a pile;
       ``publisher_session`` attributes the note to the session so THAT session's
@@ -930,6 +1006,10 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
     # An app owns its chat's continuation; a human-created session has _app "".
     if getattr(slot, "_app", ""):
         return
+    # One request's or one wake's session, removed when it returns: nobody
+    # follows it, and the note's link would open a chat that is gone.
+    if getattr(slot, "_dashboard_card_exempt", False) is True:
+        return
     session_key = turn.session_key
     try:
         # A dashboard-internal path (NotificationBus validates: leading "/",
@@ -937,6 +1017,26 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
         # shape the SPA reads (chat_backfill.session_deep_link); quoted because
         # a channel/cron session key is not guaranteed URL-safe.
         url = f"/chat?sid={quote(slot.key, safe='')}" if slot.key else None
+        meta: dict[str, str] = {}
+        if slot.key:
+            # Name the dying slot so the banner gate scopes to it: a banner is
+            # suppressed only while the operator is viewing THAT slot
+            # (targetsCurrentView's n.slot === activeSlot branch), not whenever
+            # they are on any /chat page -- which is the whole "in another
+            # session" case this exists for. Same key member_message_notes uses.
+            meta["slot"] = slot.key
+            # The transcript Resume chat reopens once the tab is archived: the
+            # slot name alone names none.
+            meta["history_key"] = slot_history_key(slot)
+        # A Bot's own DM thread is not a chat-page surface, so `/chat?sid=`
+        # would open the chat page on some other session. Its note links the
+        # Members page thread, as the Bot's other notes do.
+        from kiro_crew.dashboard.mate_thread_wakes import is_crewmate_thread
+
+        if is_crewmate_thread(slot):
+            from kiro_crew.dashboard.member_message_notes import thread_url
+
+            url = thread_url(slot.agent)
         # Build the payload and set group_key on it, the way every other legacy
         # producer stacks a note (member_message_notes._publish,
         # terminal_lifecycle, member_goals): group_key is a schema field the bus
@@ -946,12 +1046,7 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
             _TURN_DIED_KIND,
             "⚠️ A chat stopped",
             _TURN_DIED_BODIES[note],
-            # Name the dying slot so the banner gate scopes to it: a banner is
-            # suppressed only while the operator is viewing THAT slot
-            # (targetsCurrentView's n.slot === activeSlot branch), not whenever
-            # they are on any /chat page -- which is the whole "in another
-            # session" case this exists for. Same key member_message_notes uses.
-            {"slot": slot.key} if slot.key else None,
+            meta or None,
             url=url,
             channel=_TURN_DIED_CHANNEL,
             # The session's own mute applies to its dead-turn alert. Keyed on
@@ -964,6 +1059,15 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
             i18n={"id": note},
             dnd_exempt=True,
         )
+        # Judged here, from the tab this turn holds: by delivery a close can have
+        # taken the tab out of the registry and resettled its restricted key, and
+        # the note names the chat only by the tab.
+        try:
+            payload.restricted = _turn_chat_is_private(turn)
+        except Exception:
+            # Unread, the note still rings, and an export leaves it out.
+            logger.debug("Dead-turn note privacy unread for slot %s", slot.key, exc_info=True)
+            payload.restricted = True
         # One stacked bell row per session, not one per death.
         if session_key:
             payload.group_key = f"turn-died:{session_key}"

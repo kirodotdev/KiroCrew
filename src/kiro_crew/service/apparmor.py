@@ -80,7 +80,9 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shlex
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -661,6 +663,35 @@ def default_exec_path() -> str | None:
     return value or None
 
 
+def bundled_cli() -> str:
+    """This launch's CLI for the user's shell, quoted; the bare name if not found.
+
+    The bundled launcher execs ``python -m kiro_crew``, so ``sys.argv[0]`` names
+    the package's entry module there and the launcher is the file beside the
+    interpreter.
+    """
+    from kiro_crew.sandbox import _bundled_cli_invocation  # circular import
+
+    launcher = os.path.join(os.path.dirname(sys.executable), "kirocrew")
+    beside = shlex.quote(launcher) if os.access(launcher, os.X_OK) else "kirocrew"
+    return _bundled_cli_invocation() or beside
+
+
+def userns_fix_command() -> str:
+    """The install guide's fix for an AppArmor userns denial, for this launch.
+
+    ``service install`` attaches its profile to the kirocrew launcher, which an
+    AppImage launch never runs, and an AppImage puts no ``kirocrew`` on the
+    user's PATH. So an AppImage gets its bundled CLI by absolute path and
+    ``sandbox install-profile`` for the AppImage file, quoted for a shell, as the
+    sandbox's own refusal text names them.
+    """
+    appimage = default_exec_path()
+    if appimage is None:
+        return "kirocrew service install"
+    return f"{bundled_cli()} sandbox install-profile --path {shlex.quote(appimage)}"
+
+
 def _substitutable_by_others(
     resolved: Path, expected_uid: int | None = None, *, candidate: Path | None = None
 ) -> str | None:
@@ -848,6 +879,29 @@ def validate_exec_path(raw: str, expected_uid: int | None = None) -> tuple[Path 
     if not resolved.is_file():
         return (None, f"{resolved} is not a regular file")
     text = str(resolved)
+    try:
+        # The profile is a UTF-8 file, so it names the path by its UTF-8 bytes:
+        # those must be the real name's. A raw byte that is not UTF-8 decodes to a
+        # lone surrogate (the write would raise) or, under a non-UTF-8 filesystem
+        # encoding, to another character whose UTF-8 bytes name a different file.
+        utf8_ok = text.encode("utf-8") == os.fsencode(text)
+    except UnicodeEncodeError:
+        utf8_ok = False
+    if not utf8_ok:
+        name_bytes = os.fsencode(text)
+        try:
+            name_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            why = (
+                "it is not valid UTF-8. Rename the file or move it to a path that is "
+                "valid UTF-8."
+            )
+        else:
+            why = (
+                f"this process reads file names as {sys.getfilesystemencoding()}, not "
+                "UTF-8. Run it with PYTHONUTF8=1."
+            )
+        return (None, f"{name_bytes!r} cannot be named in an AppArmor profile: {why}")
     for bad in _UNSAFE_EXEC_PARENTS:
         if text.startswith(bad):
             return (

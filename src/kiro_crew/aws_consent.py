@@ -77,10 +77,10 @@ logger = logging.getLogger(__name__)
 #: again) rather than silently authorizing the wrong service.
 SERVICE_POLLY = "polly"
 SERVICE_TRANSCRIBE = "transcribe"
-#: AWS Control's paid services (spec: docs/system-specs/modules/aws-control.md).
-#: Declared ahead of the first billable call — S3 backs the cloud drive (P1),
-#: Cost Explorer backs the bill page (~$0.01 per query) — so the consent cards
-#: can be confirmed per account before either capability ships.
+#: The paid services an app's ``ctx.aws_cli`` calls bill (``apps.aws_cli_operations``;
+#: docs/system-specs/modules/app-kit-platform.md § 51): S3 storage and requests, and
+#: Cost Explorer (~$0.01 per query). Every such call needs the owner's grant, so an app
+#: that keeps files in S3 or reads the bill asks for one here.
 SERVICE_S3 = "s3"
 SERVICE_COST_EXPLORER = "ce"
 #: Bedrock KB retrieval (knowledge sources of type ``bedrock_kb``): each
@@ -127,8 +127,8 @@ SERVICE_LABELS: dict[str, str] = {
 #: One writing PROCESS is what makes this sufficient. Every writer of this store
 #: runs in the gateway process, on its ``asyncio.to_thread`` pool: the
 #: owner-gated dashboard handler, :func:`authorize`'s drift revoke,
-#: :func:`reconcile_drift`, and :func:`revoke_for_profile` from the AWS Control
-#: route. There is no CLI verb, for the reason the module docstring gives. The
+#: :func:`reconcile_drift`, and :func:`revoke_for_profile` from the profile registry an
+#: app edits (``apps.aws_profiles_sdk``). There is no CLI verb, for the reason the module docstring gives. The
 #: racing actors are therefore THREADS, which is exactly what a
 #: ``threading.Lock`` serialises; an OS file lock would guard against a second
 #: writing process this design does not have.
@@ -987,7 +987,9 @@ def audit_decision(service: str, *, outcome: str, detail: str = "", app: str = "
             app=app,
         )
     except Exception:  # pragma: no cover - audit must never break the gate
-        logger.debug("could not write the AWS consent audit event", exc_info=True)
+        # Warning, not debug: a dropped consent row (a refused write, a changed
+        # signature) must show in the log, though it never breaks the gate.
+        logger.warning("could not write the AWS consent audit event", exc_info=True)
 
 
 def target_is_well_formed(profile: str, region: str) -> bool:
@@ -1165,15 +1167,17 @@ def reconcile_drift(
 
     ``probed_profile``/``probed_region`` name the target the identity was
     probed FROM, and ``expected_grant_id`` the grant the caller captured
-    before probing. Both are for ``bedrock-kb``, the one service whose target
-    comes from the request. When given, the comparison only proceeds if the
+    before probing. The target is given for the services whose target is not
+    always the grant's: ``bedrock-kb``, whose target comes from the request, and
+    ``s3`` and ``ce``, whose app may be away. The grant id is ``bedrock-kb``'s
+    alone. When given, the comparison only proceeds if the
     stored grant is for that same target -- checked HERE, against the same
     read whose grant would be revoked, so a grant recorded concurrently for a
     different target cannot be judged by another target's identity (a
     caller-side pre-check reads the grant once and reconcile reads it again;
     the gap between those two reads is exactly where a concurrent POST
-    landed). The other services' callers pass neither, and their revoke is the
-    key-wise one it was before ``bedrock-kb`` existed.
+    landed). The voice services' callers pass neither. The revoke of every
+    service but ``bedrock-kb`` is key-wise.
     """
     if not identity.ok or not identity.account:
         return False

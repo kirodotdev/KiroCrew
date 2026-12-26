@@ -19,7 +19,14 @@ from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_for_dashboard_caller,
 )
-from kiro_crew.dashboard.handlers.knowledge_access import _sel_log, _store, _task_registry
+from kiro_crew.dashboard.handlers.knowledge_access import (
+    _sel_log,
+    _store,
+    _task_registry,
+    caller_scope,
+    refusal,
+)
+from kiro_crew.knowledge.audience import EVERYTHING, Scope, hidden_item_sql
 from kiro_crew.knowledge.embedder import embedder_signature, floats_to_bytes
 from kiro_crew.knowledge.ingestion import rebuild_embeddings, start_rebuild_job
 
@@ -29,7 +36,7 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
 # ---------- Route registration ----------
 
 
-def _embedding_counts(store) -> tuple[int, int]:
+def _embedding_counts(store, scope: Scope = EVERYTHING) -> tuple[int, int]:
     """(total active items, active items with a vector) in one off-loop take.
 
     Sync on purpose: the dashboard polls the status endpoint repeatedly, and
@@ -38,11 +45,16 @@ def _embedding_counts(store) -> tuple[int, int]:
     dispatches this to a worker thread; ``store.db`` is thread-local, so the
     thread gets its own connection.
     """
-    total = store.db.execute("SELECT COUNT(*) as c FROM items WHERE status = 'active'").fetchone()[
-        "c"
-    ]
+    # Only the items *scope* (the caller's view) leaves readable are counted.
+    cond, params = hidden_item_sql("items", scope)
+    total = store.db.execute(
+        f"SELECT COUNT(*) as c FROM items WHERE status = 'active' AND NOT {cond}",
+        params,  # noqa: S608
+    ).fetchone()["c"]
     embedded = store.db.execute(
-        "SELECT COUNT(*) as c FROM items WHERE status = 'active' AND embedding IS NOT NULL"
+        "SELECT COUNT(*) as c FROM items WHERE status = 'active' AND embedding IS NOT NULL "  # noqa: S608
+        f"AND NOT {cond}",
+        params,
     ).fetchone()["c"]
     return total, embedded
 
@@ -56,7 +68,7 @@ async def get_embedding_status(request: web.Request) -> web.Response:
         return owner_denied
     store = _store(request)
     embedder = request.app.get("knowledge_embedder")
-    total, embedded = await asyncio.to_thread(_embedding_counts, store)
+    total, embedded = await asyncio.to_thread(_embedding_counts, store, await caller_scope(request))
     # Polled every 30s by the frontend — loop-safe probe.
     available = await embedder.is_available_async() if embedder else False
     return web.json_response(
@@ -137,16 +149,18 @@ def _active_rebuild_job(store):
     ).fetchone()
 
 
-def _unembedded_rows(store) -> list:
-    """Up to 200 active items still missing an embedding, in one off-loop take.
+def _unembedded_rows(store, scope: Scope = EVERYTHING) -> list:
+    """Up to 200 active items *scope* may read still missing an embedding, in one off-loop take.
 
     Sync on purpose: the predicate is not indexed, so this scans ``items``, which
     grows without bound. The caller dispatches this to a worker thread;
     ``store.db`` is thread-local, so the thread gets its own connection.
     """
+    cond, params = hidden_item_sql("items", scope)
     return store.db.execute(
-        "SELECT id, title, summary, content FROM items "
-        "WHERE status = 'active' AND embedding IS NULL LIMIT 200"
+        "SELECT id, title, summary, content FROM items "  # noqa: S608
+        f"WHERE status = 'active' AND embedding IS NULL AND NOT {cond} LIMIT 200",
+        params,
     ).fetchall()
 
 
@@ -164,10 +178,13 @@ def _write_embedding(store, item_id: str, vector: bytes, sig: str) -> None:
     store.db.commit()
 
 
-def _unembedded_count(store) -> int:
-    """How many active items still have no embedding, in one off-loop take."""
+def _unembedded_count(store, scope: Scope = EVERYTHING) -> int:
+    """How many active items *scope* may read still have no embedding, in one off-loop take."""
+    cond, params = hidden_item_sql("items", scope)
     return store.db.execute(
-        "SELECT COUNT(*) as c FROM items WHERE status = 'active' AND embedding IS NULL"
+        "SELECT COUNT(*) as c FROM items "  # noqa: S608
+        f"WHERE status = 'active' AND embedding IS NULL AND NOT {cond}",
+        params,
     ).fetchone()["c"]
 
 
@@ -279,6 +296,14 @@ async def batch_embed_items(request: web.Request) -> web.Response:
     def _reply(payload: dict) -> web.Response:
         return web.json_response({**payload, "warnings": warnings} if warnings else payload)
 
+    # An app or a tool embeds, and is told about, only the documents it may read.
+    scope = await caller_scope(request)
+    if rebuild and scope:
+        # A rebuild re-embeds every document and its job reports library-wide
+        # totals: the owner's maintenance, never a bounded caller's.
+        return refusal(
+            "batch_embed", "rebuild_owner_only", "Only the owner rebuilds every embedding."
+        )
     if rebuild:
         # Single-flight: atomically claim the slot (sweeps crashed leftovers, races
         # safely against the watcher self-heal). None -> a rebuild is already running.
@@ -297,7 +322,7 @@ async def batch_embed_items(request: web.Request) -> web.Response:
         task.add_done_callback(app_tasks.discard)
         return _reply({"job_id": job_id, "status": "processing"})
 
-    rows = await asyncio.to_thread(_unembedded_rows, store)
+    rows = await asyncio.to_thread(_unembedded_rows, store, scope)
 
     loop = asyncio.get_running_loop()
     sig = embedder_signature(embedder)
@@ -310,6 +335,6 @@ async def batch_embed_items(request: web.Request) -> web.Response:
             await asyncio.to_thread(_write_embedding, store, row["id"], floats_to_bytes(vec), sig)
             embedded += 1
 
-    remaining = await asyncio.to_thread(_unembedded_count, store)
+    remaining = await asyncio.to_thread(_unembedded_count, store, scope)
     _sel_log("batch_embed", count=embedded, rebuild=False)
     return _reply({"embedded": embedded, "total": len(rows), "remaining": remaining})

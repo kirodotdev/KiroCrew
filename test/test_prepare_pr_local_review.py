@@ -36,6 +36,7 @@ from pathlib import Path
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 from git_repo_templates import copy_repo
+from prepare_pr_offline_gh_helpers import offline_gh_env
 from push_guard_helpers import _git
 from skill_script_helpers import load_skill_script
 
@@ -421,7 +422,11 @@ def test_opus_contract_comes_from_base_ref_prompt_files():
 
 def test_opus_wrapper_prompts_extracted_for_every_stage():
     scalars = local_review.block_scalars(_opus_text())
-    wrappers = [s for s in scalars if s.key == "prompt"]
+    # The discovery resume continues the discovery session, so its wrapper
+    # names neither the prompt file nor the diff path again.
+    resumes = {s.step for s in scalars if s.key == "claude_args" and "--resume " in s.text}
+    assert len(resumes) == 1, resumes
+    wrappers = [s for s in scalars if s.key == "prompt" and s.step not in resumes]
     assert len(wrappers) >= 2, "the Opus lane runs discovery then validation"
     for wrapper in wrappers:
         assert "review-prompts" in wrapper.text
@@ -527,7 +532,7 @@ def test_the_gpt_pin_is_the_reviewers_not_its_adjudicators():
     text = _gpt_text()
     scalars = local_review.block_scalars(text)
     assert "--model us.anthropic.claude-opus-5-5" in text
-    assert local_review._extract_ci_model(text, scalars, prefer="cli") == "openai.gpt-6.2-sol"
+    assert local_review._extract_ci_model(text, scalars, prefer="cli") == "openai.gpt-6.2-astra"
 
 
 def test_model_pin_is_read_from_config_not_from_prose():
@@ -1737,7 +1742,7 @@ def test_cli_json_summary_is_machine_readable(parity_repo, tmp_path):
         capture_output=True,
         text=True, encoding="utf-8",
         cwd=parity_repo,
-        env={**os.environ, **NO_PYC},
+        env=offline_gh_env(tmp_path, NO_PYC),
     )
     assert proc.returncode == local_review.EXIT_OK, proc.stderr
     payload = json.loads(proc.stdout)
@@ -1874,7 +1879,7 @@ def _check_older_install_hint(parity_repo, tmp_path, old, base_sha, short):
         + ["--out-dir", str(out2), "--stage-dir", str(tmp_path / "stage2")]
         + ["--served-models", SERVED_PINS],
         capture_output=True, text=True, encoding="utf-8", cwd=parity_repo,
-        env={**os.environ, **NO_PYC},
+        env=offline_gh_env(tmp_path, NO_PYC),
     )
     assert fixed.returncode == local_review.EXIT_OK, fixed.stderr
     assert sorted(p.name for p in out2.glob("local-review-*.md")) == [

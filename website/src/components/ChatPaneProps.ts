@@ -166,6 +166,14 @@ export interface ChatPaneProps {
    *  is a link that opens it, so the words that read as a destination are one;
    *  without it the line is plain text. Only meaningful with `crewmate`. */
   onOpenCrewWorkLog?: () => void
+  /** MCP Apps open in the host's side panel (`dashboard.mcp_app_panel`): an app
+   *  row draws the control that calls `onOpenApp` instead of the app, disabled
+   *  while there is none (the thread is not confirmed). `'pending'`: not known
+   *  yet. In both the row starts no app and keeps one it runs; `'refused'`
+   *  stops that one too.
+   *  Only meaningful with `crewmate`. */
+  appInPanel?: boolean | 'pending' | 'refused'
+  onOpenApp?: (toolCallId: string) => void
   /** The host already knows, from data it holds at this render, that the
    *  slot's transcript has messages (a roster row, a slot record). Only then
    *  does the pane draw the transcript skeleton while its first page loads.
@@ -198,4 +206,10 @@ export interface ChatPaneProps {
    *  cannot be opened for a Bot at all. Split-view panes and a Bot's Sessions
    *  tab leave it off and draw no controls. */
   appSessionControls?: boolean
+  /** Opt-in: the chat is shown for reading only (`ChatPaneReadOnly.tsx` lists
+   *  what goes). No composer, queue, starters, Resume, quoting or threads, and
+   *  no press reaches a writing card's control; the question and approval cards a
+   *  waiting turn needs stay. *readOnlyFooter* takes the composer's place. */
+  readOnly?: boolean
+  readOnlyFooter?: React.ReactNode
 }

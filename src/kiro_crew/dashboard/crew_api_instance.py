@@ -11,7 +11,8 @@ reports a capability it cannot confirm, so a feature is ``true`` only when it is
 named in :data:`SERVED_FEATURES`, and an agent's row carries only the abilities
 ``POST /v1/responses`` serves today.
 
-Both routes serve the machine owner and an app credential, the way
+Both routes serve the machine owner and an app credential (``info`` also the owner's
+remote credential, ``crew_api_owner_remote.ROUTES``), the way
 ``GET /v1/models`` does: each passes its own key as ``app_route``, so a verified
 app credential is judged by that route's row in the scope table and every other
 caller passes the owner gate. A caller that is not a verified app credential is
@@ -62,10 +63,29 @@ FEATURES: Final = (
     "instance_events",
     "webhooks",
     "file_uploads",
+    "tool_call_details",
+    "chat_close",
+    "chat_create",
+    "chat_edit",
+    "inbound_webhooks",
 )
 #: The features a Crew API route on this gateway serves. A name is added here by the
 #: change that makes the route serve it.
-SERVED_FEATURES: Final[frozenset[str]] = frozenset({"file_uploads"})
+SERVED_FEATURES: Final[frozenset[str]] = frozenset(
+    {
+        "background",
+        "chat_close",
+        "chat_create",
+        "chat_edit",
+        "file_uploads",
+        "inbound_webhooks",
+        "tool_call_details",
+    }
+)
+#: The served features only the machine owner's routes give: ``false`` to an app.
+OWNER_FEATURES: Final[frozenset[str]] = frozenset(
+    {"chat_close", "chat_create", "chat_edit", "inbound_webhooks", "tool_call_details"}
+)
 
 
 def _agent() -> dict[str, Any]:
@@ -95,6 +115,8 @@ async def _refusal(request: web.Request, path: str) -> web.Response | None:
 
 
 async def _capabilities(request: web.Request) -> web.Response:
+    from kiro_crew.dashboard.crew_api_chat_create import available_to
+
     denied = await _refusal(request, CAPABILITIES_PATH)
     if denied is not None:
         return denied
@@ -118,10 +140,13 @@ async def _capabilities(request: web.Request) -> web.Response:
     limits: dict[str, int] = {"max_input_bytes": _MAX_PROMPT_BYTES}
     if credential is not None:
         limits["rate_limit_per_minute"] = request_limit(credential.rate_limit_per_minute)
+    served = SERVED_FEATURES if credential is None else SERVED_FEATURES - OWNER_FEATURES
+    if "chat_create" in served and not await available_to(request):
+        served = served - {"chat_create"}
     return web.json_response(
         {
             "api_version": {"current": CREW_API_VERSION},
-            "features": {name: name in SERVED_FEATURES for name in FEATURES},
+            "features": {name: name in served for name in FEATURES},
             "agents": {row["id"]: _agent() for row in models},
             "limits": limits,
         }

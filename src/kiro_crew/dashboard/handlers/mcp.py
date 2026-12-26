@@ -123,7 +123,7 @@ from kiro_crew.mcp_discovery import (
     redact_mcp_error,
     redact_mcp_headers,
 )
-from kiro_crew.mcp_gateway import hazards, is_gateway_supported, launch_resolve
+from kiro_crew.mcp_gateway import hazards, is_gateway_supported, launch_resolve, live_manager
 from kiro_crew.mcp_gateway.hashing import hash_command
 from kiro_crew.mcp_gateway.launch_approval import (
     approve,
@@ -963,9 +963,9 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
 
     logger.info("MCP remove: %r", name)
 
-    # Optional capability-manager uninstall (best-effort). The edition's
-    # capability manager owns the actual uninstall; only attempt when the seam
-    # reports it available so the handler stays fully functional without it.
+    # Optional, best-effort: the edition's capability manager owns the uninstall, so
+    # it is tried only when the seam reports one and the handler works without it.
+    from kiro_crew.apps.dependencies import uninstall_for_person
     from kiro_crew.dashboard.handlers._shared import _capability_manager
 
     # Before the uninstall and before either file is written, so a commented
@@ -989,7 +989,7 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
     mgr = _capability_manager()
     if mgr.available():
         try:
-            res = await mgr.uninstall_mcp(name)
+            res = await uninstall_for_person(mgr, "mcp", name)
             logger.info(
                 "MCP uninstall via capability manager: ok=%s msg=%s", res.ok, res.message[:100]
             )
@@ -1053,27 +1053,20 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
     """PUT/DELETE /api/mcp/servers/{name} — register or remove an MCP server.
 
     PUT registers (or updates) an MCP server definition in the global
-    ``~/.kiro/settings/mcp.json`` config.  Requires the dashboard owner, or localhost +
-    X-Internal-Secret + an attested session key.
-
-    Body (PUT)::
+    ``~/.kiro/settings/mcp.json`` config; DELETE removes it. Body (PUT)::
 
         { "command": "node", "args": ["server.js"], "env": {"KEY": "val"} }
 
-    DELETE removes the server from the config.
+    ``/api/mcp/servers`` is a strict internal path (``server._STRICT_INTERNAL_API_PATHS``)
+    and a PUT writes a command later agent sessions run, so each caller has its own gate:
 
-    Two caller classes, two authorizations. ``/api/mcp/servers`` is listed in
-    ``server._STRICT_INTERNAL_API_PATHS``. ``token_auth`` grants a request that
-    presents ``X-Internal-Secret`` and marks it ``internal_auth``, and it deliberately
-    leaves ``request["app"]`` ABSENT for the person-behind-the-secret case, which
-    ``is_owner_dashboard_request`` reads as not-the-owner. A PUT writes a command later
-    agent sessions execute, so each class has its own gate:
-
-    * the internal caller must carry an ATTESTED session key
-      (``member_memory_auth.session_key_is_attested``). The secret alone, which any
-      process that can read the secret file holds, is refused;
+    * a caller ``token_auth`` marked ``internal_auth`` (it presented ``X-Internal-Secret``)
+      must carry an ATTESTED session key (``member_memory_auth.session_key_is_attested``):
+      the secret alone, which any process that can read the secret file holds, is
+      refused. A session ``token_auth`` attributes to an installed app (``request["app"]``)
+      is also held to that app's ``permissions.api`` scope, as the app's token is;
     * any other caller (a ``local_only=False`` deployment reclassifies strict paths
-      as mixed, so a browser session can arrive here) must be the owner.
+      as mixed, so a browser session can arrive here): the owner or a Crew teammate.
     """
     # Only authentication middleware publishes ``internal_auth``, and only on a
     # constant-time ``X-Internal-Secret`` match -- a request header claiming to
@@ -1089,7 +1082,9 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
         if denied is not None:
             return denied
     else:
-        # Body-scope import for the same reason as the gate above.
+        # Body-scope imports for the same reason as the gate above.
+        from kiro_crew.dashboard.crew_api_app_turn import grant_of_request
+        from kiro_crew.dashboard.token_auth import _enforce_app_scope, _prime_app_api_allowlist
         from kiro_crew.member_memory_auth import session_key_is_attested
 
         session_key = request.headers.get("X-Session-Key", "")
@@ -1114,6 +1109,11 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
                 {"error": "an attested session is required", "code": "attested_session_required"},
                 status=403,
             )
+        # A local grant has no ``permissions.api`` to hold its session to.
+        if (app := request.get("app")) and not grant_of_request(request):
+            await _prime_app_api_allowlist(app)
+            if (denied := _enforce_app_scope(request, app, request.path)) is not None:
+                return denied
     name = request.match_info["name"]
     if not name or not name.strip():
         return web.json_response(
@@ -1620,6 +1620,7 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
 
     try:
         if uninstall_names:
+            from kiro_crew.apps.dependencies import uninstall_for_person
             from kiro_crew.dashboard.handlers._shared import _capability_manager
             from kiro_crew.platform.capability_bound import (
                 CAPABILITY_UNINSTALL_TIMEOUT as _CAPABILITY_UNINSTALL_TIMEOUT,
@@ -1632,15 +1633,14 @@ async def _do_mcp_apply(request: web.Request) -> web.Response:
                 async def _run_one_uninstall(uname: str) -> None:
                     async with sem:
                         try:
-                            res = await mgr.uninstall_mcp(uname)
+                            res = await uninstall_for_person(mgr, "mcp", uname)
                             capability_results[uname] = {
                                 "capability": "uninstalled" if res.ok else "uninstall_failed"
                             }
                         except asyncio.CancelledError:
-                            # Never mask cancellation as a companion error: the op
-                            # may or may not have completed, so leave the result
-                            # unset (the outer finally sweeps only CONFIRMED
-                            # "uninstalled" names) and let cancellation propagate.
+                            # Not a companion error: the op may or may not have
+                            # completed, so leave the result unset (the outer finally
+                            # sweeps only CONFIRMED "uninstalled" names) and propagate.
                             raise
                         except Exception as exc:
                             # Error strings may include env vars / AWS keys / URLs

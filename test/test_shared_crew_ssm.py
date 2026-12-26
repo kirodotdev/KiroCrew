@@ -242,7 +242,8 @@ def test_an_invite_verifies_until_it_is_revoked_and_stores_only_a_hash() -> None
     assert json.loads(stored)["invites"][invite_id]["secret_sha256"]
     assert ssm_invites.verify(f"{invite_id}.wrong") is None
     assert ssm_invites.verify(f"nope.{secret}") is None
-    for odd in ("", ".", invite_id, f"{invite_id}.", None, 7):
+    surrogates = (f"{invite_id}.c\udcffd", "nope.c\udcffd", "\udcff.cd")
+    for odd in ("", ".", invite_id, f"{invite_id}.", None, 7, *surrogates):
         assert ssm_invites.verify(odd) is None
     assert ssm_invites.revoke(invite_id) is True
     assert ssm_invites.verify(credential) is None
@@ -546,6 +547,35 @@ async def test_an_offered_credential_of_the_wrong_shape_is_refused_and_never_set
         status, _body, resp = await _get(servers.ssm, "/", params={"ssm_invite": offered})
         assert status == 403, offered
         assert not any(name.startswith(ssm_gate.COOKIE_PREFIX) for name in resp.cookies)
+
+
+@pytest.mark.asyncio
+async def test_a_cookie_of_the_wrong_shape_is_refused_and_audited_never_a_500(
+    servers: Servers, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.dashboard import token_auth
+
+    logged: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        token_auth, "_log_auth", lambda _req, _user, outcome, why: logged.append((outcome, why))
+    )
+    invite_id, _credential = ssm_invites.create("Dana")
+    # Raw bytes over a socket: an HTTP client refuses to send a byte that is not UTF-8.
+    for value in (b"ab.c\xffd", invite_id.encode() + b".c\xffd", b"\xff.cd", b"ab.cd"):
+        reader, writer = await asyncio.open_connection("127.0.0.1", servers.ssm)
+        try:
+            writer.write(
+                b"GET /api/whoami HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n"
+                b"Cookie: mc_ssm_%d=%s\r\n\r\n" % (servers.ssm, servers.ssm, value)
+            )
+            await writer.drain()
+            answer = await finished(reader.read(), "the gate's answer")
+        finally:
+            writer.close()
+        assert answer.startswith(b"HTTP/1.1 403 "), value
+        assert b'"reason": "not_invited"' in answer, value
+        assert logged == [("denied", "ssm: no valid invite")], value
+        logged.clear()
 
 
 @pytest.mark.asyncio

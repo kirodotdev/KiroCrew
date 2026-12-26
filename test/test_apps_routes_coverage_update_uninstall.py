@@ -34,11 +34,14 @@ from apps_routes_coverage_helpers import (
 )
 
 import kiro_crew.apps.routes as routes_mod
+from kiro_crew.apps import dependency_ledger
+from kiro_crew.apps.dependency_ledger import get_entry, record_install
 from kiro_crew.apps.manager import (
     AppResult,
     app_dir,
     disable_app,
     enable_app,
+    get_app,
     register_external_app,
 )
 from kiro_crew.apps.routes import register_app_routes
@@ -730,6 +733,8 @@ class TestUpdateApp:
         monkeypatch.setattr(routes_mod, "start_app_backend", lambda n: None)
         resync = AsyncMock(return_value=[])
         monkeypatch.setattr(routes_mod, "register_app_crons_with_service", resync)
+        retire = AsyncMock(return_value=0)
+        monkeypatch.setattr(routes_mod, "retire_app_crons_for_reload", retire)
 
         app = _make_app(dashboard_user="owner")
         scheduler = object()
@@ -738,6 +743,7 @@ class TestUpdateApp:
             resp = await client.post(f"/api/apps/{APP}/update", json={})
             assert resp.status == 200
 
+        retire.assert_awaited_once_with(APP, scheduler, dropped_only=True)
         resync.assert_awaited_once_with(APP, scheduler, [])
 
     @pytest.mark.asyncio
@@ -993,22 +999,66 @@ class TestUninstallRefusals:
         assert "1 dependency" in data["uninstall_log"]
 
     @pytest.mark.asyncio
-    async def test_keep_dependencies_skips_cleanup(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("broken", [None, "_read_ledger_unlocked", "_write_ledger_unlocked"])
+    async def test_keep_dependencies_releases_them_and_removes_none(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str | None
     ) -> None:
+        """``dropped`` is one only an earlier version declared; a failed release is a warning."""
         _setup_env(tmp_path, monkeypatch)
-        _install(tmp_path, dependencies={"python": ["somepkg"]})
-        called = {"n": 0}
-
-        def _classify(*args: Any, **kwargs: Any) -> dict[str, Any]:
-            called["n"] += 1
-            return {"removable": []}
-
-        monkeypatch.setattr(routes_mod, "classify_and_clean_for_uninstall", _classify)
+        _install(tmp_path, dependencies={"capabilities": {"mcp": ["acme/tools", "shared"]}})
+        rows = (("acme/tools", APP), ("dropped", APP), ("shared", APP), ("shared", "other"))
+        for dep, app in rows:
+            record_install(f"capability/mcp/{dep}", app, "capability.mcp", preexisting=False)
+        monkeypatch.setattr(routes_mod, "clean_dependencies", clean := AsyncMock(return_value=[]))
+        if broken:
+            fail = MagicMock(side_effect=OSError("disk full"))
+            monkeypatch.setattr(dependency_ledger, broken, fail)
         async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
             resp = await client.post(f"/api/apps/{APP}/uninstall", json={"keep_dependencies": True})
             assert resp.status == 200
-        assert called["n"] == 0
+            warnings = (await resp.json()).get("warnings", [])
+        clean.assert_not_called()
+        assert get_app(APP) is None
+        assert any("disk full" in w for w in warnings) is (broken is not None)
+        if broken is None:
+            for dep, owners in (("acme/tools", []), ("dropped", []), ("shared", ["other"])):
+                row = get_entry(f"capability/mcp/{dep}")
+                assert row is not None and row.installedBy == owners and row.preexisting
+
+    @pytest.mark.asyncio
+    async def test_uninstall_releases_what_the_app_no_longer_declares(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An update dropped ``dropped``: it stays installed, and stops being the app's."""
+        _setup_env(tmp_path, monkeypatch)
+        _install(tmp_path, dependencies={"capabilities": {"mcp": ["srv"]}})
+        for dep, app in (("srv", APP), ("dropped", APP), ("shared", APP), ("shared", "other")):
+            record_install(f"capability/mcp/{dep}", app, "capability.mcp", preexisting=False)
+        monkeypatch.setattr(routes_mod, "clean_dependencies", clean := AsyncMock(return_value=[]))
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            assert (await client.post(f"/api/apps/{APP}/uninstall", json={})).status == 200
+        assert [d["id"] for d in clean.await_args.args[1]] == ["capability/mcp/srv"]
+        assert get_entry("capability/mcp/dropped") is None
+        shared = get_entry("capability/mcp/shared")
+        assert shared is not None and shared.installedBy == ["other"]
+        assert shared.preexisting is False  # still the other app's to remove
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("keep", [[], ["capability/mcp/srv"]])
+    async def test_an_uninstall_that_cannot_update_the_ledger_warns(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep: list[str]
+    ) -> None:
+        _setup_env(tmp_path, monkeypatch)
+        _install(tmp_path, dependencies={"capabilities": {"mcp": ["srv"]}})
+        record_install("capability/mcp/srv", APP, "capability.mcp", preexisting=False)
+        fail = MagicMock(side_effect=OSError("disk error"))
+        monkeypatch.setattr(dependency_ledger, "_read_ledger_unlocked", fail)
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post(f"/api/apps/{APP}/uninstall", json={"keep_specific": keep})
+            assert resp.status == 200
+            warnings = (await resp.json()).get("warnings", [])
+        assert get_app(APP) is None
+        assert sum("disk error" in w for w in warnings) == 1
 
     @pytest.mark.asyncio
     async def test_on_uninstall_output_is_redacted_and_failure_noted(
@@ -1049,6 +1099,7 @@ class TestUninstallRefusals:
     ) -> None:
         _setup_env(tmp_path, monkeypatch)
         _install(tmp_path)
+        record_install("capability/mcp/x", APP, "capability.mcp")
         monkeypatch.setattr(
             routes_mod,
             "uninstall_app",
@@ -1056,9 +1107,10 @@ class TestUninstallRefusals:
         )
         monkeypatch.setattr(routes_mod, "stop_app_backend", lambda n: None)
         async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
-            resp = await client.post(f"/api/apps/{APP}/uninstall", json={})
+            resp = await client.post(f"/api/apps/{APP}/uninstall", json={"keep_dependencies": True})
             assert resp.status == 400
             assert (await resp.json())["error"] == "permission denied"
+        assert get_entry("capability/mcp/x") is not None  # the app is still installed
 
 
 # DELETE /api/apps/{name}/migrate-cleanup

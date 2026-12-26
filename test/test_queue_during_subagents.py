@@ -361,6 +361,7 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -444,6 +445,7 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _current_message=None,
         ):
             return None
@@ -515,6 +517,7 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _current_message=None,
         ):
             assert _directive_user_origin is True
@@ -546,6 +549,7 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _current_message=None,
         ):
             ran["called"] = True
@@ -578,6 +582,7 @@ class TestApiChatSubagentQueueGate:
             *,
             _directive_user_origin,
             _directive_owner_origin=False,
+            _from_composer=False,
             _current_message=None,
         ):
             direct.append(msg)

@@ -1,6 +1,6 @@
 ---
 name: best-of-n
-description: Use when the person asks to run one coding task on several models and compare the results. Each model works in its own git worktree, you show one comparison table, and only the attempt the person picks is applied. Costs credits, so it waits for a typed yes.
+description: "Use when the person asks to run one coding task on several models and compare the results: a git worktree each, one comparison table, only the pick applied. Costs credits, so it waits for a typed yes."
 triggers: best of n, run this on three models, run this on several models, try this on several models, same task on several models, compare models on one task, models side by side
 inject_on_trigger: false
 ---

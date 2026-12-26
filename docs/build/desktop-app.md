@@ -50,6 +50,8 @@ The electron-builder configuration lives in
   localization, the per-user default, and the no-UAC default path. The installer
   cross-fades the native top-level dialog at page boundaries with Win32's
   alpha-blended window animation, honoring the client-area animation preference.
+  Each page is painted once more after its fade-in, so the version text stands
+  over the bottom divider line.
   It performs no timer-driven bitmap work or `Sleep` on the NSIS UI thread;
   Windows CI installs the real artifact, records its duration, and enforces a
   5-minute ceiling. Auto-updates skip the assisted wizard's decision pages but
@@ -66,6 +68,19 @@ The electron-builder configuration lives in
   derives the `.desktop` file's name and `StartupWMClass` from the same value,
   so the three agree by construction instead of by coincidence. Overriding
   `StartupWMClass` by hand breaks that agreement.
+- The AppImage writes its own user launcher at startup
+  (`website/electron/linux-desktop-integration.js`). A desktop entry has no
+  environment key, so when the app runs with `FUSERMOUNT_PROG` set, the
+  launcher's `Exec` line starts with `/usr/bin/env "FUSERMOUNT_PROG=<path>"`; a host
+  whose `fusermount3` is not on the `PATH` needs it to mount the AppImage. The
+  value is carried only when it is the absolute path of a regular file the user
+  can execute and has no control characters. The private manifest remembers the
+  last usable value, so a later start without a usable one keeps it while that
+  file stays executable.
+  An AppImage whose own path contains `=` is started through `/usr/bin/sh -c`,
+  because `env` would read that path as an assignment. The full paths of `env`
+  and `sh` come from the fixed system folders, never from the `PATH`; when one
+  that the line needs is not there, the launcher is written without the variable.
 - `deb.depends` declares alternatives (`libgtk-3-0 | libgtk-3-0t64`) because
   Ubuntu 24.04's 64-bit `time_t` transition renamed several libraries.
   ALSA lists the t64 package first, `libasound2t64 | libasound2 (>= 1.0.17)`:
@@ -388,13 +403,27 @@ KiroCrew.app/Contents/
 ├── MacOS/ + Frameworks/…                 ← fat binaries (arm64 + x86_64)
 └── Resources/backend-dist/
     ├── kirocrew-backend-arm64/           ← full PBS bundle, arm64
-    └── kirocrew-backend-x64/             ← full PBS bundle, x86_64
+    ├── kirocrew-backend-x64/             ← full PBS bundle, x86_64
+    └── dashboard-dist/                   ← the dashboard bundle, once for both
 ```
 
 The build runs the normal backend steps twice: natively for
 `kirocrew-backend-arm64/`, then again with an x86_64 PBS interpreter
 (`uv python install cpython-3.12-macos-x86_64-none`, executed under Rosetta)
-for `kirocrew-backend-x64/`. The frontend is built once (arch-independent).
+for `kirocrew-backend-x64/`. The frontend is built once (arch-independent) and
+staged once: `stage_dashboard_dist` copies `website/dist` to
+`backend-dist/dashboard-dist/` as plain files (a symlink or hardlink fails the
+build, because the signing service refuses one, #21842/#22016), and neither
+backend carries its own `kiro_crew/static/dist`. A second copy cost about
+42 MB of the update zip. A package inside `kirocrew-backend-arm64/` or
+`kirocrew-backend-x64/` serves `backend-dist/dashboard-dist/`
+(`kiro_crew.served_dist`). The choice is made from the path alone, with no disk
+read on the gateway's import path, so a start from the desktop shell and one from
+a terminal agree. Each universal backend also drops the `static/dist` that pip may
+install from a checkout that ran `make build`. The sandbox seals the shared copy
+read-only with the package directory (`sandbox_tiers.install_root_targets_for`).
+Single-arch macOS (`kirocrew-backend/`), Linux and Windows builds keep the
+bundle inside their one backend.
 Each backend passes the same self-containment gate as a per-arch build — the
 x64 gate doubles as proof the bundle runs under Rosetta. In
 `website/electron/package.json`, `build.mac.x64ArchFiles` lists the Mach-O
@@ -652,8 +681,11 @@ same way). Key details:
 - **Windows `Scripts\` launchers are relocatable** — pip's `Scripts\<name>.exe`
   launchers embed the build machine's absolute `python.exe` in their `#!` line,
   and `Scripts\` is on every agent's `PATH`. Both Windows bundle writers run
-  `packaging/relocate_windows_scripts.py`, which replaces each one with
-  `Scripts\<name>.cmd` running `<name>-script.py` under `%~dp0..\python.exe`
+  `packaging/relocate_windows_scripts.py`, which writes each one's script out as
+  `<name>-script.py` and rewrites `<name>.exe` with the same stub, a `#!` naming
+  `<launcher_dir>\..\python.exe`, and a bootstrap that runs that script with
+  the caller's arguments as a list. It writes no `.cmd`, which cmd.exe would
+  parse, splitting an argument at `&` and expanding `%NAME%` in it
   (`Scripts\kirocrew.cmd` is the `bin\` shim's copy). Native executables such as
   `uv.exe` stay as they are; a frozen launcher with no script payload fails the
   build. `test/test_build_desktop_windows_launcher.py` pins both writers.
@@ -853,9 +885,12 @@ waiting. An answer, plain or `commit`, idle or busy, that carries `held_off`
 (the gateway reports a worktree removal or a cutover's writes in progress)
 stops nothing: the shell sends `release` under the rule described below and
 keeps using the old gateway, after the warning above when it is one from this
-app's bundle, and the next launch decides again. The gateway's idle answer does not count a cron run that is claimed
+app's bundle, and the next launch decides again. An older gateway's idle answer does not count a cron run that is claimed
 (one waiting out its start jitter included) or a cron fire still under way, and
-a stop cuts such a run with nothing to rerun it. So a committed idle answer
+a stop cuts such a run with nothing to rerun it; a current gateway counts every
+claimed run as background work and answers busy. The fallback-page restart stops only on a commit answer whose
+`cron_claims` is 0: a count above 0, or none, withdraws its stop and releases
+the hold. So a committed idle answer
 must also prove that no cron run would be cut. A gateway that sends
 `cron_claims` on its `commit` answer proves it with 0: from before it counts,
 and for as long as the hold stands, it claims no new cron run (the timer claims
@@ -1339,6 +1374,24 @@ only while the port's gateway is this app's own child; an adopted gateway is not
 the app's to stop. If the gateway does not stop, nothing is saved and the app
 keeps using it. The way back is the failure dialog's Start Local Gateway, below.
 
+### A slow gateway is not ended
+
+Two watchers can end a gateway whose event loop is silent: the gateway's own
+stall watchdog (`dashboard/loop_watchdog.py`, 25 s) and the app's liveness
+monitor (`gateway-liveness.js`, six missed probes, about a minute). Both follow
+one deadline, and the gateway sets it. While a silent loop still works
+(`dashboard/loop_progress.py`: its callbacks move on, or the running one gets
+little CPU), the watchdog moves its alarm, up to 145 s of silence, and writes
+the new deadline into the header of its crash-dump file. At six missed probes
+the app reads that header for the child it spawned
+(`gateway-stall-deadline.js`) and waits until the deadline has passed by 15 s.
+Only a probe that timed out waits: a refused connection or a 5xx does not. After
+thirty missed probes, about five minutes, the app restarts the gateway anyway.
+Without a readable deadline for that child the six probes decide alone. That is
+always so on a Windows source install: the app starts the virtual environment's
+`kirocrew.exe`, which runs the gateway as a child of its own, so the pid in the
+header is not the one the app knows.
+
 ### Restart gateway in Settings → About
 
 The desktop app's About card has its own **Restart gateway** row for the
@@ -1366,6 +1419,18 @@ renders draws no restart control of its own, so the card never shows two; on an
 adopted gateway that body keeps its own `POST /api/restart` control. This is the
 control `kirocrew restart` names when it refuses a gateway the app supervises.
 
+### When the app's own gateway dies
+
+A gateway this app spawned that crashes or exits with an error while the
+dashboard is open is started again at once, through the same respawn owner, and
+the main window reconnects without being raised (`restartsAtOnce` and
+`restartExitedGateway` in `gateway-supervisor.js`). The start still probes the
+port first, so a gateway that took it meanwhile is adopted, not doubled. A clean
+exit, `SIGTERM` or `SIGINT` is a stop somebody asked for, and a gateway that dies
+again within a minute of such a restart may keep dying: both are left to the
+liveness monitor's six missed probes. An exit during a quit, an update install,
+the switch to a remote crew or Settings' restart starts nothing here.
+
 ### The gateway-failure dialog
 
 When this launch ends with no usable gateway, the shell shows one dialog
@@ -1374,7 +1439,10 @@ the state). It always offers **Retry**, plus the actions the state allows. While
 the app waits for the gateway, the splash counts toward the deadline ("Waiting for gateway… 12s of
 120s"). A timeout on a gateway this app spawned and whose process is still
 running is titled "gateway is not answering" and points at the launch log;
-its Retry keeps that process and waits again. The actions:
+its Retry keeps that process and waits again. A gateway that answers `/api/live`
+and is gone before the dashboard loads does not leave a blank window: when the
+load fails, the splash returns and the wait runs again, which ends at once on
+this dialog when the gateway this app spawned has exited. The actions:
 
 - **Add Remote Crew** / **Edit Remote Crew** opens the remote-crew form
   (`runtime/gateway/remote-crew-prompt.js`) to save or correct the crew this
@@ -1466,6 +1534,11 @@ closes the popup and collapses the labels back to the hamburger. The menu surfac
 uses the dashboard theme because native Windows popups capture window input and
 cannot support hover switching; a narrow IPC bridge keeps command execution and
 standard Electron roles in the main process.
+File > Exit (Quit on Linux) carries `CommandOrControl+Q` itself
+(`app-menu.js`): Electron's `quit` role gives that chord on every platform but
+Windows, so Ctrl+Q quits on both and the titlebar menu shows it beside Exit. The
+key goes through Electron's native accelerator dispatch, not the `app-menu:*`
+IPC, and runs the same `quit` role as a click; macOS keeps the role's own Cmd+Q.
 The View submenu's **Toggle Focus Mode** flips focus mode from the native menu,
 which is the way out that stays visible once focus mode has hidden the
 dashboard's own top-bar toggle; it is a plain item (no check mark, no
@@ -1964,7 +2037,14 @@ clear the quarantine flag.
 
 ### The nested Ask app (`Contents/Applications/`)
 
-The macOS app carries a second, small app, Ask Kiro Crew, at
+**No build ships it now.** The owner decided on 2026-12-22 that Kiro Crew must not install
+a second app that the person was not told about. `website/electron/package.json` has no
+`beforePack` hook and no `mac.extraFiles` entry for it, and
+`website/electron/test/ask-app-packaging.test.js` fails when either comes back. Both
+signing lanes accept an app without `Contents/Applications`. The rest of this section
+describes the build as it was, for the day the app is offered with the person's consent.
+
+The macOS app carried a second, small app, Ask Kiro Crew, at
 `Contents/Applications/Ask <display name>.app` (Ask Kiro Crew Nightly, Ask Kiro Crew
 LTS), which shows the desktop agent's panel
 ([computer-use → The Ask app](../system-specs/modules/computer-use.md#the-desktop-agent-macos)).
@@ -2060,16 +2140,36 @@ stay out of them:
   root and every deeper position is walked unchanged, so a project inside
   iCloud Drive or a cloud drive is opened by naming its root.
 
-Two consequences worth knowing:
+Three things worth knowing:
 
 - **Explicit access is unaffected.** If you point Kiro Crew at a project inside
   `~/Documents` or browse to `~/Downloads` directly, that root is walked in full.
   macOS still shows its own one-time prompt for that deliberate access — that is
   the expected OS contract, and granting it once is enough.
-- **Pre-declaring usage strings would not have fixed this.** Adding
-  `NSDocumentsFolderUsageDescription` and friends to `Info.plist` only changes
-  the *wording* of each prompt; it does not reduce the count. Not reading the
-  folders is what removes the prompts.
+- **Usage strings explain a prompt; they do not remove it.** Not reading the
+  folders is what removes the prompts. A string in `Info.plist` changes only
+  the *wording* of each prompt, never the count. Kiro Crew still declares one
+  for each of these folders: `NSDesktopFolderUsageDescription`,
+  `NSDocumentsFolderUsageDescription`, `NSDownloadsFolderUsageDescription`,
+  `NSAppleMusicUsageDescription` (the Apple Music and media library prompt that
+  `~/Music` raises) and `NSFileProviderDomainUsageDescription` (iCloud Drive and
+  other cloud drives). Without a string the prompt gives no reason. With one, it
+  names what can ask: opening, browsing or searching files there (the
+  `@`-mention picker searches a project before anything is sent), or a command
+  an agent runs, which can read or write there. The Downloads prompt also names
+  saving a download or export: `download-handler.js` saves a dashboard download
+  straight into Downloads with no dialog. No prompt claims which of these
+  asked. Each also says that after **Don't Allow** the app keeps running but
+  cannot read or save files in the folder, and the Downloads one says that
+  downloads and exports from Kiro Crew fail too, until you allow it in System
+  Settings. The strings live in
+  `website/electron/package.json`'s `build.mac.extendInfo`, and
+  `website/electron/test/privacy-usage-strings.test.js` checks their copy.
+- **The agent sandbox does not hide these folders by default.** The prune
+  above covers Kiro Crew's own walks, and the agent prompt tells agents to keep
+  file searches out of `$HOME`. A command an agent runs that walks `$HOME`
+  anyway (`find ~`, `grep -r ~`) can still reach these folders, and macOS then
+  prompts once for each folder it reaches.
 
 A signed, stable bundle identity matters here too: TCC keys consent off the
 app's code-signing identity, so an ad-hoc/unsigned local build can be treated as
@@ -2220,16 +2320,23 @@ container defers to its image.
 Settings → About shows one automatic-update switch, **Update overnight**
 (`overnight_update`), in the desktop app's window and in a browser. Where the
 app's own updater owns the install, the app reads the same key (and downloads
-nothing by itself until it has read it from the gateway it runs, or for two
-minutes after start when that gateway does not answer:
+nothing by itself until it has read it from the gateway on this computer that its
+main window shows, started by the app or not, or for two minutes after start when
+that gateway does not answer:
 `overnight.createPreferenceGate`; with nothing read and nothing cached it is
 off, the key's default), so the row is
 drawn in the app's update section and is never held by the gateway's
 `update_auto_effect`; a gateway the app attaches to rather than bundles shows the
 gateway's row, under the same rule, `website/src/utils/updateSwitches.ts`. A
-local gateway the app did not start is never read back, so the value set in the
-window is the app's own (`overnight.savePreference`); a remote crew's switch
-never reaches the app. Where
+local gateway the app did not start is read with the session the main window
+signed in with (the local secret goes only to the app's own gateway), over that
+session's network stack, since the gateway pins a session to the loopback address
+it signed in from (`gateway-arm.js` `cookieFetchImpl`), and a save
+reads the switch back (`overnight.savePreference`); only while the gateway does
+not answer, or answers without the switch (an older gateway), is the value set
+in a window kept, and only from a window showing the main window's gateway. The
+switch of a remote crew (one recorded for its port) never reaches the app, and
+the overnight restart runs only for the gateway the app runs. Where
 `config.local.json` sets `overnight_update`, the switch says so (the note appears
 once a save, a refusal or a check reports the pin) and stays usable, since a
 click is how a removed override is noticed. The app's install-on-quit is owned by

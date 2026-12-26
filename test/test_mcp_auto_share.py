@@ -1783,7 +1783,7 @@ def test_the_global_mcp_file_follows_kiro_home(tmp_path):
         env=env,
         timeout=120,  # flake-ok: bounds a child that only imports, not a wait
         check=True,
-    ).stdout.split()
+    ).stdout.splitlines()
 
     assert out == [str(kiro.resolve() / "settings" / "mcp.json")] * 3
 

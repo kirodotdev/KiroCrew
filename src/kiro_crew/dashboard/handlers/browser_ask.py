@@ -177,6 +177,26 @@ async def _finish(hub: LiveHub, key: str, ask: qa.QuickAsk, action: str, outcome
     await hub.ask_changed(key)
 
 
+async def handed_back(hub: LiveHub, key: str) -> None:
+    """The person is handing the browser back (Esc or Hand back on the card).
+
+    A takeover the card made while an ask waited ends that ask, done or not: the
+    agent looks at the page to see which. Not a ``confirm``: its click needs
+    the person's own Confirm, which a hand-back does not say. A takeover the ask
+    itself made is :func:`_tick`'s, and an answer in flight settles the ask itself.
+    """
+    sess = hub.get(key)
+    ask = sess.ask if sess is not None else None
+    if ask is None or not hub.in_control(key) or ask.lock.locked():
+        return
+    if ask.phase != qa.PHASE_WAITING or ask.spec.kind == "confirm":
+        return
+    if asyncio.get_running_loop().time() >= ask.deadline:
+        await _finish(hub, key, ask, "timeout", qa.TIMED_OUT)
+    else:
+        await _finish(hub, key, ask, "hand_back", qa.PASSED)
+
+
 async def _tick(hub: LiveHub, key: str, ask: qa.QuickAsk) -> None:
     """Lazy upkeep on every poll: the deadline, and a human_check's takeover.
 
@@ -391,6 +411,7 @@ async def _act(
             # meanwhile (the turn folded it), and a late write or click must not land.
             if ask.outcome or asyncio.get_running_loop().time() >= ask.deadline:
                 return _fail(409, "stale")
+            hub.page_used(key)
             if action == "fill" and ask.spec.sign_in_takeover:
                 assert values is not None
                 await qa.sign_in(probe, ask, values, getattr(stream, "frames", None))
@@ -486,4 +507,4 @@ async def _take_over(hub: LiveHub, key: str, ask: qa.QuickAsk, probe: qa.PagePro
     return _ok()
 
 
-__all__ = ["api_browser_ask_answer", "api_browser_ask_poll", "run_ask"]
+__all__ = ["api_browser_ask_answer", "api_browser_ask_poll", "handed_back", "run_ask"]
