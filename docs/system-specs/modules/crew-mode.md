@@ -1100,7 +1100,17 @@ abilities or a slow or unreachable drive (`load_error_timed_out`); any other
 `capabilities_unavailable` points at the gateway log (`load_error_details`);
 any other refusal reads as the sentence Add abilities shows for the same code
 (`workerKitErrors.ts`), so a Bot file that no longer parses (`invalid_spec`)
-says to fix or restore that file. The
+says to fix or restore that file. When one field has the wrong type, the refusal's
+`detail` names it (`mcpServers.tickets.autoApprove`, `tools`), and the sentence
+says to fix that field (`error_invalid_spec_field`). A bad field in a follower's parent template is another file, so it stays a plain `invalid_spec` with no field named (`agent_capabilities._parent_rows`). For a Bot the refusal's `file`
+also says where its file is, as `~/` and the path under the home folder (the file
+name alone outside it), and the sentence names it (`error_invalid_spec_field_file`;
+`agent_capabilities_fields.shown_file`). The rows never read such a
+field into another shape: an `autoApprove` that is text, an object, a number,
+`true` or `null` is refused, not split into letters or keys, so a save of another
+server cannot turn it into approvals (`agent_capabilities_fields`). Add abilities (`mate_worker_kit`) runs the same check on the file as written before it cleans or merges anything, and on the file it would write, so its preview and its save refuse such a field with the same `409 invalid_spec` and leave the file as it was. A field of the wrong type in the added agent's server is refused as `409 template_unreadable`, naming the field and no Bot file. Its view still reads such a file. A top-level
+`skills` that is not a list is not a row, and a save copies it through as written.
+The
 notice carries **Try again**, which reads the capabilities again, and **Ask the
 agent**, which runs through the editor's leave guard (`leaveGate`): over unsaved
 panes it raises the editor's discard confirm and hands off only once the user
@@ -1360,7 +1370,7 @@ preserves the exact original bytes. Complete sensitive
 `NAME=VALUE` argument assignments are recognized on both sides of `--`; that
 terminator stops option inference, not assignment scanning. Retention preserves
 the entire original argument, including additional equals signs in its value. The
-`agent_capabilities.py` response boundary is registered in the security posture
+`agent_capabilities_masking.py` response boundary is registered in the security posture
 redaction inventory, so the omission gate checks it with the other outputs. A
 Bot that owns its file takes the in-place path (`mate_capabilities`), and its
 GET, preview and PUT responses pass the same `safe_view`; its MCP `set` applies the
@@ -1382,6 +1392,13 @@ carry constant `editable` or redundant `locked_reason` fields: managed transport
 fields stay read-only while Source and Enabled remain available. Runtime status
 is one of pending, unverified, applied or failed; the separate Saved configuration
 badge describes persisted configuration, not provider application.
+
+Both saves of a Bot's file (the page's PUT and Add abilities, previews included)
+write back only what the request changes (`agent_capabilities_write_back`). Every
+other key keeps its value and its place, and a list keeps its entries. Adding to a
+field that is not a list (`null`, text, an object) answers `409 invalid_spec`
+naming it, and leaves the file as it is. A key written twice reads as its last
+value, so only that one is kept.
 
 Owned Parents retain the existing dynamic command, hooks and data-home refresh.
 That pass cannot add omitted servers or tools and preserves local prompt/model
@@ -2049,7 +2066,23 @@ the same hold (`goal_setup`), `mate_welcome.dispatch_hidden_turn` starts nothing
 app's wake answers `QUEUED`, and Resume of a Bot root schedules its flush. What
 asks `wake_held` waits while that Resume runs too (`crew_pause.resume_running`), so the stopped turn is
 continued before them, and the flush is scheduled when the route ends, also when it was
-cancelled or failed. Its
+cancelled or failed. A Heartbeat or goal check-in that fires during that Resume waits for
+it and for the turn it continues, then runs (`goal_reminder.fire`); a Heartbeat's page
+refresh scripts, which need no model turn, run at once and only once. The wait is a
+sleep in the check-in's own run: it holds no lock and no other schedule. Each look reads
+the switch, the Bot and the pause again, so a check-in turned off, a Bot deleted or
+paused again and a stopping gateway end it with that skip. After 25 minutes it records
+`skipped: the Bot is busy`, since a schedule's run may take 30. Once its prompt is
+ready, a check-in that waited passes the fire-time governance gate again
+(`cron_fire._check_in_stops`), so a `capabilities.cron` ceiling tightened meanwhile
+denies it as it does one that fires. Every check-in then reads the switch, the Bot and the
+pause again, as the last read before its turn: the gate may queue, and a check-in turned
+off meanwhile must not run. A ceiling tightened during that last read applies from the
+next check-in. A Resume that runs once the chat is loaded, or, with
+nothing awaited after it, right before the turn, makes the check-in start over, before a
+busy or paused Bot would make it skip.
+The stale-wake job leaves the Bot for its next
+tick, also when the Resume began during that job's own reads. While the Bot is paused, its
 Heartbeat and goal check-ins record `skipped: the Bot is paused`
 (`goal_reminder.fire`), and a schedule that runs as this Bot alone skips too,
 leaving its last outcome and failure count as they were (`learn-cron-dashboard`);
@@ -4272,9 +4305,9 @@ view: a stage opened for another of its sessions closes the older one.
   be built (no transcript, or a binding that resolves to no Bot) skips,
   logging `skipped: the mate's thread could not be loaded`. A check-in
   that fires with a turn running in the thread (or a send's admission
-  reservation) does nothing that time;
-  the weekly and monthly ones check again after reading the work ledger, so a
-  turn that started meanwhile never carries the review mark. With no turn
+  reservation) does nothing that time, unless a Resume of the Bot runs (see "Pause");
+  every check-in checks again right before its turn, so a
+  turn that started during its reads never carries the review mark. With no turn
   running, a queued message that will send on its own (a drain held for child
   work or memory preparation) makes the check-in skip with
   `skipped: the Bot's queued messages wait to run`. A card restored after a
@@ -4369,7 +4402,8 @@ view: a stage opened for another of its sessions closes the older one.
   fire under another. `ledger_wake.worker_looping` still counts the held loop,
   because the work ledger's stale check, the crew row and session activity read
   that answer. The stale-fields wake (`dashboard/stale_wake.py`) reads the same
-  `_monitor_loop_drives`, so it skips and runs by the same rule. While a
+  `_monitor_loop_drives`, so it skips and runs by the same rule. Both ask it with
+  nothing awaited before the turn starts. While a
   `crewmate.key_results` card the Bot proposed is pending or applying in the
   thread (`goal_reminder.milestones_card_waiting`;
   an unreadable card store counts as no card), the prompt drops new milestones
@@ -4488,7 +4522,8 @@ change start with no goal and every check-in off.
 
 The record is held to `member_goals._RECORD_MAX_BYTES` (64 KiB) at write time,
 measured on the exact UTF-8 payload written, which is also the read cap: the
-oldest readings are dropped until it fits, and a write that still does not fit
+oldest readings are dropped until it fits, a key result's last one, which dates its
+current value, only when no key result has two. A write that still does not fit
 is refused `record_too_large`, so a record is never too large to read. `goal_read`
 answers the record's view unindented, as the record is stored, so the same cap keeps
 that answer under the 100,000-character tool-result cut (`MAX_RESPONSE_LEN`), with
@@ -5101,7 +5136,7 @@ A member-mode slot's transcript is the Bot's whole working record: the
 `[Subagent completion event]` envelopes, every tool call, and the say-nothing
 reply a quiet Heartbeat, `[Worker report]` or work-ledger patrol turn ends on: a
 patrol wake with no news for the user says nothing, and a finished task is
-reported in full (the Bot's own patrol rule in `conductor.patrol`). The Members page's chat pane shows **only what
+reported with its evidence (the Bot's own patrol rule in `conductor.patrol`). The Members page's chat pane shows **only what
 the Bot says to the user** and the user's own messages. Everything else stays in the slot's history and is filtered at render time by `filterCrewmateChat`
 (`website/src/components/chat/crewmateBubbles.ts`), which `ChatPane` applies
 when its host passes `crewmate`. Ordinary chats never pass it and are drawn
@@ -5737,7 +5772,8 @@ parts:
   workspace with no crew alias, as a hand-off opens it. An app's turn for one of its own Bots
   (`ctx.members.run`, [app-kit-platform](app-kit-platform.md) §54) runs on the
   worker the same way (`cron_worker_execution`, the app named on the record, in the
-  Bot's workspace folder), on a
+  Bot's workspace folder), starting on the model and effort a hand-off to that worker
+  takes (`worker_session_defaults`; a model the harness refuses runs on the default), on a
   session of the app's own keyed under the Bot's thread
   (`members.member_app_turn_session_key`,
   `dashboard:member-<id>.memory-<store>.app-<app>`). That key is not the thread:
@@ -7192,7 +7228,7 @@ records those entries under the Crew-only `_crewShellUnjudgedDenies` key
 the session handle stamps them on its own agent's requests
 (`AcpEvent.spec_unjudged_denies`), and the gate's `spec-unjudged-denies` row,
 placed with the deny rows, refuses every shell call of that agent that is not
-read-only (`gate_tiers._command_is_read_only`). A grouped alternation such as
+read-only (`gate_spec_tiers._command_is_read_only`). A grouped alternation such as
 `(a|b) .*` or a repeated group `(a|b)+` reads alike in Rust and in Crew's reader,
 so the gate judges it per command and against the whole line (`spec-denies`);
 because that judge reads only pieces that end at a word and the line whole, the row
@@ -7270,8 +7306,10 @@ way; when the refresh does not publish that server's stub, it answers
 `gateway_restart_required: true`.
 Other refusals: `not_a_mate_file`,
 `template_unreadable`, `template_required`, `revision_required`,
-`invalid_spec`, and `503 capabilities_unavailable` for a GET whose read did
-not finish in time. Each code reads as a localized sentence
+`invalid_spec`, `413 spec_too_large` when the file would grow past what the
+agent file reader opens (`hooks.MAX_FILE_BYTES`, counted on the bytes the save writes, where a newline is two bytes on Windows; `detail` names the largest
+field, a server by name, `file` says where the Bot's file is, and nothing is written), and `503 capabilities_unavailable`
+for a GET whose read did not finish in time. Each code reads as a localized sentence
 (`components/crew/workerKitErrors.ts`), never as the code. A
 `template_restrictions_uncarried` whose `detail` is only the write tool's
 `fallbackAction` (any write spelling) offers **Add without auto-run writes**: a preview and
@@ -7907,7 +7945,12 @@ or `autoApprove` row its file copied from the base) is recorded in
 approval back out of the merged worker. The editor lists a revoked approval
 switched off (`present: false`, `mate_capabilities._approval_rows`), so it can be
 turned back on, which drops the record. Revocations are written before the file
-and re-grants only after it.
+and re-grants only after it, so a save that stops halfway can only ask more,
+never less. A save the reader could not open again (`413 spec_too_large`) is
+refused before either is written. When the file write itself fails, the
+revocations this save added are taken back out, since the old file still holds
+those approvals; if that also fails, the record keeps them and the worker asks
+more.
 
 **Other guards.** A create names its starting template, and the only one it
 accepts is the built-in worker, `kirocrew` (`DEFAULT_CREWMATE_TEMPLATE`).

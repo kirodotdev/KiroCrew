@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useEffect, useMemo, useRef, useCallback, type RefObject } from 'react'
 import { ScrollText, Pencil, Trash2, MessageSquare } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
@@ -202,6 +203,7 @@ export default function PromptsTab() {
     },
     onError: writeError,
   })
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const deletePrompt = useMutation({
     mutationFn: (p: Prompt & { scope: PromptScope }) => api.deletePrompt(p.name, p.scope),
     onSuccess: () => { setSelectedKey(null); setMutationError(''); invalidate() },
@@ -523,7 +525,7 @@ export default function PromptsTab() {
     </Btn>
   )
   const deleteBtn = (
-    <Btn danger disabled={deletePrompt.isPending} onClick={confirmDelete}>
+    <Btn danger disabled={deletePrompt.isPending || deleteHeld} title={deleteHeld ? i18nT('sharedCrew.owner_only') : undefined} onClick={confirmDelete}>
       <Trash2 size={13} className="shrink-0" />
       {i18nT('pages.overview.promptsTab.delete')}
     </Btn>

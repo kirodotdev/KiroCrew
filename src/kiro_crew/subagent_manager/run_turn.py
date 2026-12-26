@@ -639,16 +639,16 @@ async def _run_inner_impl(
     # One row per prompt settled into the run's credits, so a Stop-hook or
     # recovery continuation is billed like the dashboard turn it mirrors.
     # ``_row_t0`` is when the prompt the row describes began; ``_rowed`` is the
-    # completion last written, so a withheld one that surfaces is not written twice.
+    # completion last written (empty: none for this prompt), so none is written twice.
     _row_t0 = [time.monotonic()]
-    _rowed: list[LLMEvent | None] = [None]
+    _rowed: list[LLMEvent | None] = []
 
     def _persist_usage_row(completion: LLMEvent | None) -> None:
         from kiro_crew.subagent_manager.usage_row import persist_usage_row
 
-        if completion is not None and completion is _rowed[0]:
+        if _rowed and completion is _rowed[0]:
             return
-        _rowed[0] = completion
+        _rowed[:] = [completion]
 
         persist_usage_row(self, completion, session_key, client, info, agent, is_cc, _row_t0)
 
@@ -726,7 +726,7 @@ async def _run_inner_impl(
         # The prompt's spend is billed by now: a run over its credit budget waits for none.
         spent = _lb.limit_reached(self._manager, 0, 0, usage, info)[0] is not None
         wake, note = await _rts.jobs_wait(
-            info, session_key, client, turns, turn_limit, ended, spent
+            info, session_key, client, turns, turn_limit, ended, spent, usage, _persist_usage_row
         )
         if wake or note:
             await _separate_next_answer()
@@ -890,7 +890,7 @@ async def _run_inner_impl(
                 else:
                     _source = client.stream(_prompt, timeout=prompt_timeout)
                 # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
-                stream = drop_echo(_rts.counted(_source, _prompt_events))
+                stream = drop_echo(_rts.counted(_source, _prompt_events, info))
                 async for _ev in stream:
                     if not _ev.runtime_global:
                         # A frame addressed to THIS session: the run's own
@@ -1014,18 +1014,22 @@ async def _run_inner_impl(
                     # A job's end starts the next prompt; the parent hears once, at the last.
                     _read_wake = _next is None and await _next_job_wake(_ended)
                     _next = "" if _read_wake else _next
+                    if _next is None and _stop_hook_may_continue():
+                        _record = (_persist_usage_row, _separate_next_answer)
+                        _next = await _rts.late_answer(self._manager, info, usage, _ended, *_record)
                     if _next is None:
                         if _ended is not None:
                             yield _ended
                         return
-                    # Settled and recorded even with no completion event: the
-                    # next prompt's ``usage.begin`` resets the baseline, and
-                    # ``settle(None)`` reads the provider's own last-turn stats.
+                    # Recorded even with no completion event: ``usage.begin`` resets the
+                    # baseline, and ``settle(None)`` reads the provider's own last-turn stats.
                     usage.settle(_ended)
                     _persist_usage_row(_ended)
+                    _rowed.clear()
+                    _row_t0[0] = time.monotonic()
                     _report_if_landed(_ended)
                     logger.info(
-                        "Subagent %s: a Stop hook or a background job continues it (%d)",
+                        "Subagent %s: a Stop hook, a job or an approval continues it (%d)",
                         info.id,
                         _stop_continuations[0],
                     )
@@ -1686,7 +1690,7 @@ async def _run_inner_impl(
             # result (a progress frame carrying partial output is not the finished call).
             _terminal = await _card.finish(self._manager, info, event)
             if _terminal and not event.sub_session_id:
-                _own_calls.finished(event.tool_call_id)
+                _own_calls.finished(event.tool_call_id, info._late_approvals)
             if self._manager.hook_store is not None and _terminal:
                 try:
                     _tool_name = _pending_tools.pop(event.tool_call_id, "")

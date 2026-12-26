@@ -541,6 +541,40 @@ describe('Decisions preview card', () => {
     expect(within(row).getByText('Model too slow').className).toContain('text-warn')
   })
 
+  it.each([
+    ['key_refused', 'Key refused', 'Save a valid key'],
+    ['quota_used', 'Quota used up', 'Wait until it renews'],
+    ['no_key', 'No key', 'no key or sign-in'],
+  ])('says why the model gave a point no answer, and what to do: %s', async (status, word, hint) => {
+    const points = pointsOf(true, false, false, 'auto', false, true).map(row =>
+      row.id === 'voice.addressed' ? { ...row, status } : row,
+    )
+    stubGateway({ enabled: true, desktop_text: true, points })
+    renderSection()
+    const row = await waitFor(() => pointRow('Voice: speech meant for Kiro Crew'))
+    expect(within(row).getByText(word).className).toContain('text-warn')
+    openPoint('Voice: speech meant for Kiro Crew')
+    // flake-ok: the panel is behind a lazy boundary whose chunk may still load
+    const notice = await screen.findByTestId('decisions-point-failure', {}, { timeout: 5000 })
+    expect(notice.textContent).toContain(hint)
+    expect(within(notice).queryByRole('button', { name: /ask the agent/i })).toBeNull()
+  })
+
+  it('says that the proxy adds the key when an address on this machine refuses it', async () => {
+    const points = pointsOf(true, false, false, 'auto', false, true).map(row =>
+      row.id === 'voice.addressed' ? { ...row, status: 'key_refused' } : row,
+    )
+    stubGateway({ enabled: true, desktop_text: true, points, loopback: true })
+    // The points came with their address; the picker's own read is not needed for this.
+    vi.spyOn(api, 'getDecisionsProvider').mockRejectedValue(new Error('unreachable'))
+    renderSection()
+    await waitFor(() => pointRow('Voice: speech meant for Kiro Crew'))
+    openPoint('Voice: speech meant for Kiro Crew')
+    // flake-ok: the panel is behind a lazy boundary whose chunk may still load
+    const notice = await screen.findByTestId('decisions-point-failure', {}, { timeout: 5000 })
+    expect(notice.textContent).toContain('A local proxy to hosted Jev must add the key itself')
+  })
+
   it('reads each point\'s hidden status as its own paragraph, worded by one catalog message', async () => {
     // Browse mode reads the sr-only block as text. Japanese, because there a
     // description and status glued with an English space differ from the catalog's.
@@ -1791,7 +1825,7 @@ describe('Decisions preview card', () => {
       stubGateway({ enabled: true }, { decisions: { bucket: 100 } }, {})
       renderSection()
       await waitFor(() => {
-        expect(screen.getByRole('switch', { name: /Webhooks/i })).toBeInTheDocument()
+        expect(screen.getByRole('switch', { name: /Artifact Deploy/i })).toBeInTheDocument()
       })
       expect(screen.queryByRole('switch', { name: 'Decisions' })).toBeNull()
     })
@@ -1823,7 +1857,7 @@ describe('Decisions preview card', () => {
       vi.spyOn(api, 'dashboardConfig').mockReturnValue(new Promise(() => {}) as never)
       renderSection()
       await waitFor(() => {
-        expect(screen.getByRole('switch', { name: /Webhooks/i })).toBeInTheDocument()
+        expect(screen.getByRole('switch', { name: /Artifact Deploy/i })).toBeInTheDocument()
       })
       expect(screen.queryByRole('switch', { name: 'Decisions' })).toBeNull()
       expect(screen.queryByText(/could not read the settings/i)).toBeNull()

@@ -57,6 +57,7 @@ from kiro_crew.monitoring.models import (
     MonitorState,
 )
 from kiro_crew.platform import PlatformCompositionError
+from kiro_crew.remote_turn import is_turn
 from kiro_crew.security import (
     is_sensitive_path,
     redact_credentials,
@@ -191,9 +192,14 @@ def loop_hosting_refusal(slot: Any) -> str:
     The ONE predicate for the memory-mode rule. Every authorizer path and the
     in-band preflight call it, so the check that refuses an arm and the reading
     that warns about the refusal cannot disagree.
+
+    The session of a remote credential's turn hosts none either: a later wake would
+    run in the Bot's own mode, and a revoke of the credential would not stop it.
     """
     if str(getattr(slot, "memory_mode", "persistent")) != "persistent":
         return LOOP_HOSTING_REFUSED_ERROR
+    if is_turn(getattr(slot, "key", "")):
+        return "a remote credential's turn cannot start an automation loop"
     return ""
 
 

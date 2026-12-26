@@ -86,9 +86,19 @@ def note_mode_answer(state: Any, approval_id: str, mode: str) -> None:
     person's yes would cover a kind for the session on (``yolo_answers``). Call it before
     the card is resolved. In memory, and gone once :func:`take_mode_answer` reads it.
     """
+    state.__dict__.setdefault("_mode_swept", set()).add(approval_id)
     record = state._pending_approvals.get(approval_id) or {}
     if record.get("aws_first_use") or record.get("yolo_answers"):
         state.__dict__.setdefault("_mode_answers", {})[approval_id] = mode
+
+
+def was_mode_answered(state: Any, approval_id: str) -> bool:
+    """Whether turning a mode on answered *approval_id*, any card's; asked once."""
+    swept = state.__dict__.get("_mode_swept")
+    if not swept or approval_id not in swept:
+        return False
+    swept.discard(approval_id)
+    return True
 
 
 def take_mode_answer(state: Any, approval_id: str) -> str:

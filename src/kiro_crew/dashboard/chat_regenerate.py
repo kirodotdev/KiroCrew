@@ -37,6 +37,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
 from kiro_crew.dashboard.deferred_approvals import retire_cut_cards
+from kiro_crew.dashboard.deny_override import is_teammate_session
 from kiro_crew.dashboard.engine_subagent_record import RECORD_META_KEY
 from kiro_crew.dashboard.handlers import source_providers
 from kiro_crew.dashboard.hidden_reply import (
@@ -71,6 +72,9 @@ from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.shared_crew import turn_sender
+from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
+from kiro_crew.shared_crew.turn_sender import sender_of
 
 logger = logging.getLogger(__name__)
 
@@ -531,8 +535,22 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         # The owner's takes it, unless the row is still not theirs: an app's text, or a
         # queued card a restart handed back.
         _owner_sent = source_providers.is_host_owner_dashboard_request(request)
-        if not _owner_sent or (not _persons_row and row_is_outside(msgs[u_idx])):
+        # In a session a teammate's Regenerate is the owner's (``is_teammate_session``).
+        _rights_sent = _owner_sent or (
+            teammate_passes_owner_gate(request) and is_teammate_session(slot)
+        )
+        # Whoever's words the row's turn ran, its rerun runs again; a row whose
+        # teammates this process cannot name (a restart) takes no chat mode.
+        _reached = turn_sender.of_row(slot, msgs[u_idx])
+        if (
+            not _rights_sent
+            or _reached is None
+            or (not _persons_row and row_is_outside(msgs[u_idx]))
+        ):
             _regen_kwargs["_outside_text"] = True
+        if _reached is None:
+            # Nor the owner's turn rights: whose words these are is not known here.
+            _owner_sent = False
         # An API request's row keeps its last user message, the only part read for
         # skills: the plain text re-run here does not say where it starts.
         _carried = _request_meta.get(CARRIED_USER_SEGMENT_META_KEY)
@@ -559,6 +577,21 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 # request's flattened prompt), so it never starts an MCP sign-in.
                 _message_is_typed=False,
                 _directive_owner_origin=_owner_sent,
+                # Their rights only with the presser's: a caller with no turn rights
+                # reruns the row's words as senders the turn rests on, as a Continue
+                # does (``continue_turn``).
+                _directive_teammate_origin=(
+                    (
+                        turn_sender.UNNAMED
+                        if _reached is None
+                        else turn_sender.merge(sender_of(request), _reached)
+                    )
+                    if _rights_sent
+                    else ()
+                ),
+                _directive_rests_on=(
+                    () if _rights_sent else turn_sender.UNNAMED if _reached is None else _reached
+                ),
                 # See ``api_chat``: an observed app must be NAMED, because the
                 # actor resolver's fallback is ``user``. ``""`` is the parameter's
                 # own default and reads as "not named".
@@ -1133,6 +1166,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         # The edited words are whoever sent THIS request's, so the turn's owner
         # mark is this request's, not the original row's.
         _owner_sent = source_providers.is_host_owner_dashboard_request(request)
+        _teammate_sent = sender_of(request)
 
         async def _edit_resend_dispatch() -> None:
             await dispatch_ready.wait()
@@ -1143,6 +1177,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     _bc,
                     _directive_user_origin=not bool(request_app),
                     _directive_owner_origin=_owner_sent,
+                    _directive_teammate_origin=_teammate_sent,
                     # See ``api_chat``: an observed app must be NAMED, because the
                     # actor resolver's fallback is ``user``. ``""`` is the
                     # parameter's own default and reads as "not named".

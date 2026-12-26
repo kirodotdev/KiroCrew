@@ -595,6 +595,7 @@ class _FakeCG:
         self.CGEventSetLocation = _FakeFn(self._set_location)
         self.CGEventPost = _FakeFn(self._post_global)
         self.CGWarpMouseCursorPosition = _FakeFn(self._warp)
+        self.CGGetActiveDisplayList = _FakeFn(lambda _most, _ids, _count: 0)
         self.warp_result = 0
         self._event_seq = _H_EVENT
 

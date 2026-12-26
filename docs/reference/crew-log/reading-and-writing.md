@@ -35,8 +35,9 @@ running closers, so it can raise `already_owned`; if anything then fails, the le
 is released rather than leaked. `child_gone` is a predicate the subagent closer
 consults — see [crash repair](#crash-repair).
 
-`repair_interrupted_turn(*, child_gone=None) -> int` runs the same repair on a
-handle already held and returns how many closers it wrote.
+`repair_interrupted_turn(*, child_gone=None) -> int | None` runs the same repair
+on a handle already held and returns how many closers it wrote, or `None` when the
+repair refused to act.
 
 Read-only helpers at module level: `crew_log_root(kind)`, `crew_log_dir(kind, unit_id)`,
 `crew_log_path(kind, unit_id)`, `segment_paths(kind, unit_id)`,
@@ -280,8 +281,9 @@ something that happened before the crash. Seq continues from the tail.
 Two guards keep repair from writing over uncertainty. A trailing orphan
 `message/chunk` run whose citing entry never landed is truncated *before* any closer
 is written. And if the fold that decides what is open skipped any record at all —
-blank, malformed, or unreadable — repair writes **nothing** and reports zero
-closers, rather than closing openers based on a history it could not fully read.
+blank, malformed, or unreadable — repair writes **nothing**, rather than closing
+openers based on a history it could not fully read. `repair_interrupted_turn` then
+returns `None`, which a caller can tell apart from the `0` of a tail with nothing open.
 
 `subagent/spawned` is the one opener repair will leave open. It is closed only for a
 child the `child_gone` predicate reports finished; with no predicate supplied the

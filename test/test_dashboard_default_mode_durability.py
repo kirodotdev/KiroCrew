@@ -39,7 +39,7 @@ async def test_only_a_default_mode_save_syncs_the_file_then_its_resolved_directo
 
     def _sync(directory):
         assert directory == target.parent
-        assert json.loads(cfg_file.read_text(encoding="utf-8"))["dashboard"] == body
+        assert json.loads(target.read_text(encoding="utf-8"))["dashboard"] == body
         assert write.call_args.kwargs["fsync"] is True
 
     sync = MagicMock(side_effect=_sync)

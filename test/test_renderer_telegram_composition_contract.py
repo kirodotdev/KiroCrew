@@ -68,6 +68,7 @@ MOVED_MEMBERS = {
     "renderer_approval": ("on_prompt_choice",),
     "renderer_status": (
         "on_turn_start",
+        "on_person_wait",
         "_typing_loop",
         "_stop_typing",
         "_note_progress",
@@ -113,6 +114,7 @@ BASE_MEMBERS = {
         "(self, client: \"'TelegramClient'\", chat_id: 'int', capabilities: 'TransportCapabilities', *, session_key: 'str' = '', message_thread_id: 'int | None' = None, show_thinking: 'bool' = False, uploads_allowed: 'bool' = True, reply_to_message_id: 'int | None' = None) -> 'None'",
     ),
     "on_turn_start": ("coroutine", "(self) -> 'None'"),
+    "on_person_wait": ("coroutine", "(self) -> 'None'"),
     "_typing_loop": ("coroutine", "(self) -> 'None'"),
     "_stop_typing": ("function", "(self) -> 'None'"),
     "_note_progress": ("function", "(self) -> 'None'"),

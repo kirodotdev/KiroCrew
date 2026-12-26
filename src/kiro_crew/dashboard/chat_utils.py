@@ -808,6 +808,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         TOOLS_WITHHELD_NOTICE_KIND,
         TRANSIENT_RETRY_KIND,
         USAGE_LIMIT_KIND,
+        WEBHOOK_MESSAGE_KIND,
         WIRE_AUTOMATION_META_KEY,
         WORKFLOW_FOLLOWUP_KIND,
         RecoveryPayload,
@@ -1057,6 +1058,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.security.redaction import (  # noqa: F401
         _token_param_exempt_prefixes,
+        reads_as_written_here,
     )
     from kiro_crew.security.redaction_allow import (  # noqa: F401
         allowed_hosts_for,

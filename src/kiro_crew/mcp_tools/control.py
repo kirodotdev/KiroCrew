@@ -49,6 +49,7 @@ from kiro_crew.mcp_tools.control_parts.monitor import (
     monitor_update,
     monitor_watch,
 )
+from kiro_crew.mcp_tools.control_parts.webhook import webhook_connection
 from kiro_crew.security import (
     redact_and_truncate,
     redact_credentials,
@@ -382,7 +383,8 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
     from kiro_crew.execution_context import capture_session_execution, execution_from_record
 
     # Capture the exact parent once. Unidentified legacy Global callers retain
-    # their existing explicit Global behavior; identified callers cannot lose
+    # their existing explicit Global behavior (``remote_turn.unidentified_refusal``
+    # has refused those it must by here); identified callers cannot lose
     # their member or retention policy while registering future work.
     caller, _ = mcp_core.require_strict_session_key("Error: hook caller is not identified")
     try:
@@ -476,10 +478,11 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
         f"External systems should POST to this URL with:\n"
         f'  {{"message": "<results>", "sessionKey": "{session_key_safe}", '
         f'"name": "{hook_id_safe}"}}\n'
-        f"Auth: Authorization: Bearer <webhook token>. Tokens are created in the\n"
-        f"dashboard under Webhooks (each one is shown once, then stored hashed);\n"
-        f"with no token configured the endpoint refuses every call with 401.\n"
-        f"A token that requires signatures (the dashboard default) also needs\n"
+        f"Auth: Authorization: Bearer <webhook token>. The user creates a token for\n"
+        f"this URL in Settings > Webhooks > Advanced (it is shown once). A token made\n"
+        f"with New connection there, or by webhook_connection, sends to a chat or Bot:\n"
+        f"this URL refuses it with 403 token_has_a_target. No token means 401.\n"
+        f"A token from Advanced requires signatures unless that was turned off, with\n"
         f"X-KiroCrew-Timestamp (unix seconds, within 300s of now) and\n"
         f"X-KiroCrew-Signature: sha256=<hex HMAC of '<timestamp>.<raw body>' keyed\n"
         f"by the token's signing secret>; see the bundled inbound-webhooks.md doc.\n"
@@ -720,6 +723,7 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
     "route_crew": route_crew,
     "select_crew": select_crew,
     "register_hook": register_hook,
+    "webhook_connection": webhook_connection,
     "autonudge_stop": autonudge_stop,
     "ask_question": ask_question,
     "nothing_to_do": nothing_to_do,
@@ -746,11 +750,13 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
 #   ``control_parts.schemas`` -- every control descriptor and the two config reads that shape one.
 #   ``control_parts.directive`` -- the directive emitter and the tools whose effect is one directive.
 #   ``control_parts.mcp_wait`` -- waiting for one of the session's MCP servers to finish starting.
+#   ``control_parts.webhook`` -- the calling session's webhook connections to its own chat.
 #   ``control_parts.monitor`` -- the monitoring-loop tools: arm, inspect, update and stop a loop.
 _OWNERS = (
     "kiro_crew.mcp_tools.control_parts.schemas",
     "kiro_crew.mcp_tools.control_parts.directive",
     "kiro_crew.mcp_tools.control_parts.mcp_wait",
+    "kiro_crew.mcp_tools.control_parts.webhook",
     "kiro_crew.mcp_tools.control_parts.monitor",
 )
 for _owner in _OWNERS:
@@ -808,6 +814,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         schemas,
         smart_notification_on,
     )
+    from kiro_crew.mcp_tools.control_parts.webhook import (  # noqa: F401
+        _CONNECTIONS_PATH,
+        _TOKEN_NOTE,
+        _UNKNOWN_OUTCOME,
+        _connection_row,
+        _curl_line,
+    )
 if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still served here
     from kiro_crew import autonudge, session_directive  # noqa: F401
     from kiro_crew.agent_sdk.mcp_problems import MCP_SERVER_WAIT_SECS  # noqa: F401
@@ -862,6 +875,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         SECTION_MARKER_SCHEMA,
         SET_PROJECT_SCHEMA,
         SUGGEST_FOLLOWUP_SCHEMA,
+        WEBHOOK_CONNECTION_SCHEMA,
         validate_judge_spec,
     )
     from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING  # noqa: F401

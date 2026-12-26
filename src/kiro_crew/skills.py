@@ -306,6 +306,9 @@ _DIR_FD_SUPPORTED = pinned_fs.supports_pinned_walk() and {
 }.issubset(os.supports_dir_fd)
 
 
+_IS_WINDOWS = os.name == "nt"
+
+
 def _unlink_clearing_readonly(path: str, stuck: list[str]) -> bool:
     """Unlink *path*, clearing read-only as rmtree_force does; False (in *stuck*) if it stays."""
     try:
@@ -634,6 +637,8 @@ class SkillsLoader:
     _cached_frontmatter = _body_reads._cached_frontmatter
     _confined_frontmatter_and_size = _body_reads._confined_frontmatter_and_size
     load_skill = _body_reads.load_skill
+    load_selected_skill = _body_reads.load_selected_skill
+    load_visible_skill = _body_reads.load_visible_skill
     _read_global_skill_text = _body_reads._read_global_skill_text
     _emit_lazy_load_metric = staticmethod(_body_reads._emit_lazy_load_metric)
     read_scoped_skill = _body_reads.read_scoped_skill
@@ -861,6 +866,8 @@ class SkillsLoader:
             and not PurePosixPath(name).is_absolute()
             and not PureWindowsPath(name).is_absolute()
             and not PureWindowsPath(name).drive
+            # Windows drops a trailing dot or space, so "foo." would name skill "foo".
+            and not (_IS_WINDOWS and any(p.endswith((".", " ")) for p in PurePosixPath(name).parts))
         )
 
     def create_skill(self, name: str, content: str) -> bool:

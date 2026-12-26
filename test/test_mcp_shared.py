@@ -754,6 +754,7 @@ class TestCallToolWithLoggingRedaction:
             "spawn_sub_agents",
             "session_send",
             "register_hook",
+            "webhook_connection",
             "task_run",
             "workflow_author",
             "workflow_run",

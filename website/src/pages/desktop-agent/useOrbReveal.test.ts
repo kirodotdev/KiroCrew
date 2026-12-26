@@ -17,8 +17,8 @@ import type { DesktopAgentPanel } from './useDesktopAgentPanel'
 import type { IslandViewState } from './useIslandView'
 
 /** A face around two controls, with a control outside it. */
-function Face({ enabled = true }: { enabled?: boolean }) {
-  const reveal = useOrbReveal(enabled)
+function Face({ enabled = true, anyFocus }: { enabled?: boolean; anyFocus?: boolean }) {
+  const reveal = useOrbReveal(enabled, anyFocus)
   return createElement(
     'div',
     null,
@@ -191,6 +191,16 @@ describe('useOrbReveal: the keyboard', () => {
     leave()
     wait(REVEAL_OUT_MS)
     expect(shown()).toBe(true)
+  })
+
+  it('with anyFocus a focus reveals however it came, and leaving hides it', () => {
+    render(createElement(Face, { anyFocus: true }))
+    focusOn('first')
+    expect(shown()).toBe(true)
+    focusOn('second')
+    expect(shown()).toBe(true)
+    focusOn('outside')
+    expect(shown()).toBe(false)
   })
 
   it('never moves the focus', () => {

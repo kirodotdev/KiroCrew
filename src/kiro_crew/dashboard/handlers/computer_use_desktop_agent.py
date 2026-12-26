@@ -111,6 +111,14 @@ DESKTOP_AGENT_SESSIONS_ROUTING = (
     "For a closed chat use search_chat_history. Those tools answer in English: tell the "
     "person in their own language, with session titles unchanged."
 )
+#: The request entry's drawing line. Without it the model says that it cannot draw.
+DESKTOP_AGENT_DRAWING = (
+    "You can write and draw on the whole screen with screen_draw. Do it when the person asks "
+    "you to write, draw, mark or point, or asks where something is or how to find it on the "
+    "screen, and for no other answer. "
+    "Points are fractions of a display, or of an app's window. Clicks go through a drawing, "
+    "and screen_clear takes it away."
+)
 #: The pending-context source the request entry is seated under.
 CONTEXT_SOURCE = "desktop agent"
 #: How long the request entry stays seatable: one ask, answered soon after.
@@ -311,10 +319,21 @@ class DesktopAgent:
             "run": self.hold.snapshot().as_payload(),
         }
 
+    # ── the hold ──
+
+    def run_changed(self, run: Any) -> None:
+        """The run moved, on any thread: a drawing it ends goes, and the panel is told."""
+        from kiro_crew.computer_use import desktop_agent
+
+        drawn = desktop_agent.drawings()
+        if drawn is not None:
+            drawn.run_changed(run)
+        self.schedule_push(run)
+
     # ── the frame ──
 
     def schedule_push(self, _run: Any = None) -> None:
-        """Push a state frame from any thread. The hold's listener."""
+        """Push a state frame from any thread."""
         loop = self.loop
         if loop is None or loop.is_closed():
             return
@@ -464,6 +483,7 @@ def parent_lookup(state: Any) -> Callable[[str], "str | None"]:
 
 def bind_desktop_agent(app: web.Application, *, is_macos: Callable[[], bool] = _on_macos) -> None:
     """Create *app*'s desktop agent, install the identity lookups and the frame pusher."""
+    from kiro_crew.computer_use import desktop_agent
     from kiro_crew.computer_use.desktop_agent import identity
 
     state = app.get("state")
@@ -472,7 +492,7 @@ def bind_desktop_agent(app: web.Application, *, is_macos: Callable[[], bool] = _
     agent = DesktopAgent(state, is_macos=is_macos)
     app[_AGENT_KEY] = agent
     identity.install_lookups(slot_origin=slot_origin_lookup(state), parent_of=parent_lookup(state))
-    agent.hold.set_listener(agent.schedule_push)
+    agent.hold.set_listener(agent.run_changed)
 
     async def _capture_loop(_app: web.Application) -> None:
         agent.loop = asyncio.get_running_loop()
@@ -481,18 +501,25 @@ def bind_desktop_agent(app: web.Application, *, is_macos: Callable[[], bool] = _
         agent.loop = None
         agent.hold.set_listener(None)
         identity.clear_lookups()
+        drawn = desktop_agent.drawings()
+        if drawn is not None:
+            await drawn.shutdown()
 
     app.on_startup.append(_capture_loop)
     app.on_cleanup.append(_unbind)
 
 
 def computer_use_turned_off() -> None:
-    """On the loop. Computer Use was turned off: a running or paused run is stopped, and an
-    open voice session ends. Never raises."""
+    """On the loop. Computer Use was turned off: a running or paused run is stopped, a
+    drawing goes, and an open voice session ends. Never raises."""
     try:
+        from kiro_crew.computer_use import desktop_agent
         from kiro_crew.computer_use.desktop_agent import hold
 
         hold.get_hold().computer_use_off()
+        drawn = desktop_agent.drawings()
+        if drawn is not None:  # it may outlive its run
+            drawn.end("Computer Use off")
     except Exception:
         logger.debug("desktop agent stop on Computer Use off failed", exc_info=True)
     # Not loaded, no session is open.
@@ -780,7 +807,7 @@ def _push_slots(state: Any) -> None:
 
 def request_entry_text(front: "FrontApp | None", *, screenshots: bool) -> str:
     """The ``[Desktop agent request]`` entry: the front app, its window, the screen mode,
-    and the routing line for Kiro Crew's own sessions and places."""
+    the routing line for Kiro Crew's own sessions and places, and the drawing line."""
     from kiro_crew.computer_use import policy
 
     name = _one_line(front.name if front is not None else "") or "unknown"
@@ -795,6 +822,7 @@ def request_entry_text(front: "FrontApp | None", *, screenshots: bool) -> str:
         f"Front window: {policy.redact_result(title) if title else 'unknown'}",
         f"Screen: {SCREEN_SCREENSHOTS_ON if screenshots else SCREEN_TEXT_ONLY}",
         DESKTOP_AGENT_SESSIONS_ROUTING,
+        DESKTOP_AGENT_DRAWING,
     ]
     return "\n".join(lines)
 

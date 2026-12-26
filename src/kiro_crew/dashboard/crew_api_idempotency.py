@@ -27,7 +27,8 @@ the SHA-256 of the request (method, route, path values and body; never the body)
 first request's arrival, its status, and its result. A route's result is either its
 JSON body (:data:`BODY`, at most :data:`MAX_BODY_BYTES`) or, for ``POST
 /v1/responses`` (:data:`TURN`), the id of the turn, which the response records keep,
-so no reply text is written twice. Only a 2xx answer is kept: any other answer did
+so no reply text is written twice. A route whose answer holds a secret
+(:data:`SECRET`) keeps neither, and its retry is ``404``. Only a 2xx answer is kept: any other answer did
 nothing a retry would repeat, and a 5xx is retried with the same key by design.
 
 While the first request runs, its claim is held in memory with the request's hash.
@@ -68,6 +69,7 @@ from aiohttp import web
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
+from kiro_crew.dashboard.crew_api_owner_remote import REMOTE_KEY
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, JUDGE_AGAIN_KEY, LAST_CHECK_KEY
 from kiro_crew.sel import sel
 
@@ -100,6 +102,9 @@ SWEEP_EVERY_SECS: Final = 60 * 60
 #: What a route keeps as its result.
 BODY: Final = "body"
 TURN: Final = "turn"
+#: A route whose answer holds a secret: only that the key's request ran is kept, never the
+#: answer. It is a turn's record with no id, so a retry is ``404 idempotency_result_gone``.
+SECRET: Final = TURN
 #: What :func:`keep_first` keeps: the request began, and nothing says how it ended.
 UNFINISHED: Final = "unfinished"
 
@@ -418,8 +423,9 @@ async def keep_first(request: web.Request, result_id: str | None = None) -> None
 
 
 def _caller(request: web.Request) -> str:
-    """Whose keys the request's are: its grant for an app credential, else its person."""
-    credential = request.get(CREDENTIAL_KEY)
+    """Whose keys the request's are: its grant for an app credential or the owner's
+    ``owner_remote`` one, else its person."""
+    credential = request.get(CREDENTIAL_KEY) or request.get(REMOTE_KEY)
     if credential is not None:
         # nosemgrep: python.flask.security.audit.directly-returned-format-string.directly-returned-format-string -- an internal key, hashed before use, never a response body
         return f"grant:{credential.grant_id}"
@@ -504,7 +510,7 @@ async def run_once(
     """Answer the request once per key: run *work*, or answer the key's first result.
 
     *body* is the request's parsed body, checked by the route already. *result* is
-    :data:`BODY` or :data:`TURN`; a :data:`TURN` route passes *replay* and calls
+    :data:`BODY`, :data:`SECRET` or :data:`TURN`; a :data:`TURN` route passes *replay* and calls
     :func:`note_result` from its work. A route that names its effect to
     :func:`keep_first` passes *replay* too.
     """

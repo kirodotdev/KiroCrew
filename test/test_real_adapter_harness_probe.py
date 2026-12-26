@@ -233,6 +233,8 @@ def _run(
         # Windows reads the home from USERPROFILE, not HOME: without it,
         # Path.home() in the ACP client stack raises before the driver writes out.json.
         "USERPROFILE": str(home),
+        # The account's own home on Windows, which the driver refuses to write.
+        **{name: os.environ[name] for name in ("HOMEDRIVE", "HOMEPATH") if name in os.environ},
         "USER": "probe",
         "LANG": "C.UTF-8",
         "TERM": "dumb",

@@ -345,7 +345,8 @@ def test_ignore_list_matches_the_names_conftest_previously_inlined() -> None:
     ``test_pod_windows_boot.py`` is listed because it needs a built ``.venv`` the
     shards never create; its own ci.yml job names it on the command line. The two
     ``*_posix.py`` suites run real bash against stub files, which WSL bash and NTFS
-    ``chmod`` cannot support on Windows.
+    ``chmod`` cannot support on Windows. The host pod job suites import
+    ``cloud/host_pod_job.py``, which runs on POSIX hosts and imports ``fcntl``.
     """
     assert _ignore_names() == {
         "test_ci_fork_windows_scope_posix.py",
@@ -366,6 +367,16 @@ def test_ignore_list_matches_the_names_conftest_previously_inlined() -> None:
         "test_pid_lifecycle_teardown.py",
         "test_pid_lifecycle_tracking_integrity.py",
         "test_process_tree_kill.py",
+        "test_app_host_pods_sdk.py",
+        "test_app_host_pods_sdk_links.py",
+        "test_cloud_host_pod_job.py",
+        "test_cloud_host_pod_runner.py",
+        "test_host_pod_attached_sign_in_floor.py",
+        "test_host_pod_driver.py",
+        "test_host_pod_job_env.py",
+        "test_host_pod_key_rules.py",
+        "test_host_pod_overlap.py",
+        "test_host_pod_upstream.py",
         "test_source_providers.py",
         "test_source_providers_app_contributors.py",
         "test_source_providers_chip_status.py",

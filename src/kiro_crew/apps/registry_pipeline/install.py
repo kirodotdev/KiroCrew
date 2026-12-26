@@ -32,6 +32,7 @@ from kiro_crew.apps.execution import (
     trusted_app_repository,
 )
 from kiro_crew.apps.manager import (
+    AppResult,
     InstalledTreeRefused,
     get_app,
     install_app,
@@ -60,6 +61,7 @@ from kiro_crew.apps.registry_pipeline.checkout import (
     _STRICT_SSH_ROUTE_CODE,
     _STRICT_SSH_ROUTE_REGISTRY_ERROR,
     _kill_process_group,
+    _probe_settled,
     _resolved_clone_commit,
 )
 from kiro_crew.apps.registry_pipeline.git_targets import (
@@ -82,6 +84,7 @@ from kiro_crew.apps.registry_pipeline.install_desktop_gate import (
 )
 from kiro_crew.apps.registry_pipeline.install_rollback import (
     _desktop_layout_present,
+    _register_and_check,
     _roll_back_post_script_refusal,
     _unpoison_rejected_checkout,
 )
@@ -89,8 +92,9 @@ from kiro_crew.apps.registry_pipeline.manifests import _contained_join, _fetch_a
 from kiro_crew.apps.registry_pipeline.process_wait import _communicate_with_timeout
 from kiro_crew.apps.registry_pipeline.recovery import (
     _restorable_or_none,
-    _restore_moved_aside,
+    _slot_identity,
     _sweep_stale_checkouts,
+    _undo_unfinished_source,
     app_source_dir,
     checkout_write_carveout,
 )
@@ -362,7 +366,9 @@ async def install_from_registry(
             held ones the resolved row's card lists too (``builtin_owner_held``); an
             update records none. Its ``hosts`` entries approve ``permissions.hosts`` on a
             fresh install only where the resolved row's card listed them and the fetched
-            manifest declares the same (``hosts_grant.card_hosts_consent``).
+            manifest declares the same (``hosts_grant.card_hosts_consent``). Its
+            ``ownerActions`` entries approve, on a fresh install, the kinds the fetched
+            manifest declares the same way (``owner_actions_manifest.card_consent``).
 
     Steps:
     1. Validate the app exists in the trusted registry JSON
@@ -880,6 +886,7 @@ async def install_from_registry(
             pass
 
     build_result: dict[str, Any] = {}
+    slot_before = await asyncio.to_thread(_slot_identity, app_source_dir(name))
     # Cleared only after the transaction durably succeeds; the `finally` below reads it.
     durable_success = False
     # Every `return` below assigns here first (named `outcome`, not `result` —
@@ -1582,13 +1589,8 @@ async def install_from_registry(
 
             display = manifest_data.get("displayName", name)
             version = manifest_data.get("version", "0.0.0")
-            # On the loop, not in a worker: a worker keeps writing after this
-            # task is cancelled, while the `finally` would restore the old
-            # checkout beside the new record. The route holds this app's
-            # lifecycle lock, and a contended record lock refuses before the
-            # record is read, so the refusal path below stays consistent.
-            # The app_versions check reads the governance profile store, so it is
-            # asked here, off the loop, and register_external_app skips it.
+            # The app_versions check has its own refusal text, so it is asked
+            # here and register_external_app skips it.
             version_refusal = await asyncio.to_thread(
                 app_version_refusal, name, AppManifest.from_dict(manifest_data), str(version)
             )
@@ -1605,39 +1607,53 @@ async def install_from_registry(
                 await _roll_back_refused()
                 outcome = {"ok": False, "name": name, "message": "", "error": consent_refusal}
                 return outcome
-            # The apps activation check reads the same store, so it is asked off the
-            # loop too and its verdict passed in.
             activation_permitted = await asyncio.to_thread(_app_activation_denied, name) is None
-            # Agent-tool provenance scans shipped apps and installed records too, so the
-            # approval state of the record this registration writes is read off the loop.
             tools = await asyncio.to_thread(
                 lambda: app_agent_tools.tool_approval(
                     name, manifest_data, repository=persisted_git_url
                 ).resolve()
             )
-            # Function-local, so this facade owner gains no module name.
-            from kiro_crew.apps.hosts_grant import row_hosts_consent  # noqa: PLC0415
 
-            reg_result = register_external_app(
-                name=name,
-                version=version,
-                display_name=display,
-                source=f"{SOURCE_REGISTRY_PREFIX}{name}",
-                manifest_data=manifest_data,
-                origin="registry",
-                source_repository=persisted_git_url,
-                start_disabled=start_disabled,
-                version_checked=True,
-                activation_permitted=activation_permitted,
-                agent_tools_consent=agent_tools_consent,
-                tools=tools,
-                hosts_consent=row_hosts_consent(entry, grants_consent),
+            def register() -> AppResult:
+                # Function-local, so this facade owner gains no module name.
+                from kiro_crew.apps import owner_actions_manifest  # noqa: PLC0415
+                from kiro_crew.apps.hosts_grant import row_hosts_consent  # noqa: PLC0415
+
+                return register_external_app(
+                    name=name,
+                    version=version,
+                    display_name=display,
+                    source=f"{SOURCE_REGISTRY_PREFIX}{name}",
+                    manifest_data=manifest_data,
+                    origin="registry",
+                    source_repository=persisted_git_url,
+                    start_disabled=start_disabled,
+                    version_checked=True,
+                    activation_permitted=activation_permitted,
+                    agent_tools_consent=agent_tools_consent,
+                    tools=tools,
+                    hosts_consent=row_hosts_consent(entry, grants_consent),
+                    owner_actions_consent=owner_actions_manifest.card_consent(grants_consent),
+                )
+
+            # In a worker, so it can wait for a lock. A cancel is held until it has
+            # ended: only then is it known which version the record names, and so
+            # which checkout the `finally` keeps. `durable_success` says it from
+            # here on. This holds for a cancel, not for a killed process: a gateway
+            # killed between the clone and the record, or between two renames,
+            # leaves the new checkout beside the old record, or an empty slot with
+            # the old checkout in its `.stale-*` sibling, until the next update.
+            (reg_result, durable_success), cancelled = await _probe_settled(
+                lambda record: _register_and_check(register, record),
+                app_dir(name) / "installed.json",
             )
-            if not reg_result.ok:
+            if cancelled and not durable_success:
+                raise asyncio.CancelledError()
+            if not durable_success:
                 # A refused registration leaves the prior record as it was, so the
-                # install fails with the refusal and `durable_success` stays False:
-                # the `finally` puts the previous checkout back beside that record,
-                # and the caller sees the error that names the fix.
+                # install fails with the refusal and the `finally` puts the previous
+                # checkout back beside that record, and the caller sees the error
+                # that names the fix.
                 log_lines.append(reg_result.error or "registration failed")
                 await _roll_back_refused()
                 outcome = {
@@ -1647,25 +1663,45 @@ async def install_from_registry(
                     "error": reg_result.error or "registration failed",
                 }
                 return outcome
-            # Set BEFORE the provenance bookkeeping below, because the registration
-            # has landed: the clone is in place and the app updates its own
-            # registration on next launch. Leaving it False would report success to
-            # the caller while the `finally` rolled the source checkout back
-            # underneath it.
-            durable_success = True
-            await asyncio.to_thread(
-                set_app_provenance,
-                name,
-                source=f"{SOURCE_REGISTRY_PREFIX}{name}",
-                url=persisted_git_url,
-                registry=source_registry,
-                commit=source_commit,
-                signer=source_signer,
-            )
-            # The registration wrote a manifest that can declare config_keys;
-            # republish the snapshot config validation reads, as install_app
-            # does. A directory scan, so off the loop.
-            await asyncio.to_thread(refresh_app_config_keys)
+
+            def finish_record(_record: Path) -> None:
+                set_app_provenance(
+                    name,
+                    source=f"{SOURCE_REGISTRY_PREFIX}{name}",
+                    url=persisted_git_url,
+                    registry=source_registry,
+                    commit=source_commit,
+                    signer=source_signer,
+                )
+                # The registration wrote a manifest that can declare config_keys;
+                # republish the snapshot config validation reads, as install_app does.
+                refresh_app_config_keys()
+
+            # The record names the new version, so the commit it came from is written
+            # too before a cancel is passed on.
+            try:
+                _, cancelled_again = await _probe_settled(finish_record, app_dir(name))
+            except Exception as exc:
+                if cancelled:
+                    raise asyncio.CancelledError() from exc
+                if reg_result.ok:
+                    raise
+                # The registration's own error, returned below, is the one to show.
+                logger.warning("Could not record where app %s came from", name, exc_info=True)
+                cancelled_again = False
+            if cancelled or cancelled_again:
+                raise asyncio.CancelledError()
+
+            if not reg_result.ok:
+                # Failed after its record was written: the new checkout stays with it.
+                log_lines.append(reg_result.error or "registration failed")
+                outcome = {
+                    "ok": False,
+                    "name": name,
+                    "message": "",
+                    "error": reg_result.error or "registration failed",
+                }
+                return outcome
 
             log_lines.append("Pre-registered from cloned manifest (self-managed)")
             log_lines.append("App will update its own registration on next launch")
@@ -1724,6 +1760,7 @@ async def install_from_registry(
                 result = await asyncio.to_thread(update_app, str(app_source))
             else:
                 # Function-local, so this facade owner gains no module name.
+                from kiro_crew.apps import owner_actions_manifest
                 from kiro_crew.apps.builtin_owner_held import card_consent
                 from kiro_crew.apps.hosts_grant import row_hosts_consent
 
@@ -1733,6 +1770,7 @@ async def install_from_registry(
                     agent_tools_consent=agent_tools_consent,
                     held_consent=card_consent(name, entry, grants_consent),
                     hosts_consent=row_hosts_consent(entry, grants_consent),
+                    owner_actions_consent=owner_actions_manifest.card_consent(grants_consent),
                 )
         log_lines.append(result.message or result.error or "done")
         if not result.ok:
@@ -1820,39 +1858,33 @@ async def install_from_registry(
         # `onInstall` that exited non-zero returned early and left the user's only
         # edited copy as a `.stale-*` sibling for the retention sweep to delete.
         #
-        # One site, reached by every exit. It is a no-op unless a moved-aside
-        # checkout exists AND the transaction did not durably succeed, so the
-        # pre-clone exits and the happy path both pass through untouched.
+        # One site, reached by every exit. It acts only when the transaction did not
+        # durably succeed, and then on a moved-aside checkout, or on the new clone of
+        # a self-managed update that had none, so the pre-clone exits and the happy
+        # path both pass through untouched.
+        cancel_owed = False
         if not durable_success:
+            pending = build_result.get("_restorable_stale") or []
+
+            def undo(slot: Path) -> list[str]:
+                return _undo_unfinished_source(
+                    slot,
+                    Path(pending[0]) if pending else None,
+                    slot_before,
+                    set_aside_new=was_installed and is_self_managed,
+                )
+
+            # `app_source_dir(name)`, NOT `build_result["pkg_dir"]`: every post-clone
+            # FAILURE dict omits `pkg_dir`. It is the clone ROOT either way: a
+            # `subdirectory` entry points `app_source` inside the tree, while the
+            # moved-aside sibling replaces the whole checkout.
+            source_slot = app_source_dir(name)
             try:
-                pending = build_result.get("_restorable_stale") or []
-                if pending:
-                    _restore_moved_aside(
-                        Path(pending[0]),
-                        # `app_source_dir(name)`, NOT `build_result["pkg_dir"]`: every
-                        # post-clone FAILURE dict omits `pkg_dir`, so reading it raised a
-                        # KeyError that the broad catch below swallowed -- the
-                        # restoration silently did nothing on exactly the exits it
-                        # exists for. The destination is a function of the app name, so
-                        # derive it instead of depending on a key the failure paths do
-                        # not carry. It is the clone ROOT either way: a `subdirectory`
-                        # entry points `app_source` inside the tree, while the
-                        # moved-aside sibling replaces the whole checkout.
-                        app_source_dir(name),
-                        log_lines,
-                        "the install did not complete",
-                    )
-            except Exception:  # noqa: BLE001 - never mask the outcome being returned
-                # WARNING, not debug: a quiet catch here hides errors like the KeyError
-                # above. A restoration that could not run is a possible data loss, so
-                # it has to be visible in the log the user sees.
-                logger.warning(
-                    "could not restore the moved-aside checkout for %r", name, exc_info=True
-                )
-                log_lines.append(
-                    "WARNING: the previous checkout could not be restored; recover it "
-                    "from the .stale-* sibling directory"
-                )
+                messages, cancel_owed = await _probe_settled(undo, source_slot)
+            except RuntimeError:
+                # No loop or no executor left to run it in: the gateway is closing.
+                messages = undo(source_slot)
+            log_lines.extend(messages)
 
         # THE reporter, owned by this `finally` and nowhere else. Placed AFTER
         # the restore block above so it reports on-disk truth: a restorable stale
@@ -1895,3 +1927,5 @@ async def install_from_registry(
             # convention; a response field the caller needs is never named `_x`.
             for _internal_key in [k for k in outcome if k.startswith("_")]:
                 outcome.pop(_internal_key, None)
+        if cancel_owed:
+            raise asyncio.CancelledError()

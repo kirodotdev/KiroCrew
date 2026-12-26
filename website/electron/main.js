@@ -1133,6 +1133,7 @@ app.whenReady().then(async () => {
     ownsLocalListener: () => gateway.ownsLocalListener(),
     inputWatch: realInput,
     frontApp: () => readFrontApp(),
+    openPath: (target) => shell.openPath(target),
     parseRecordedHotkey,
     reservations: shellShortcutReservations,
     refreshTrayMenu: () => windows.refreshTrayMenu(),
@@ -1145,6 +1146,7 @@ app.whenReady().then(async () => {
       appName: app.name,
       log: glog,
     }),
+    hasTray: () => Boolean(windows.getTray()),
     openInApp: createOpenInApp({
       getWindow: () => dashboardWindowFor(windows, BACKEND_URL),
       base: BACKEND_URL,

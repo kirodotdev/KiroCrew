@@ -159,6 +159,7 @@ class TestDenyChannelAgentDispatch:
             "workflow_rerun_subtree",
             "task_run",
             "register_hook",
+            "webhook_connection",
             "pod_up",
         ],
     )

@@ -897,18 +897,31 @@ def test_regular_global_mapped_namespace_keeps_normal_reader(tmp_path, monkeypat
     key = "mapped/foo"
     _skill(tmp_path / "skills", key)
     loader = _loader(tmp_path, opened=opened)
+    selected = Mock(wraps=loader.load_selected_skill)
+    monkeypatch.setattr(loader, "load_selected_skill", selected)
     reader = Mock(wraps=loader.load_skill)
     monkeypatch.setattr(loader, "load_skill", reader)
     try:
         row = loader.scoped_skills()[0]
         assert row["confine_root"] is None and row["mapping_root"] is None
         assert _BODY_MARKER in loader.read_scoped_skill(key)
-        reader.assert_called_once_with(key, None, max_bytes=99_000, refusal_reasons=ANY)
+        selected.assert_called_once_with(
+            key,
+            Path(row["path"]),
+            None,
+            None,
+            project_dir=None,
+            max_bytes=99_000,
+            refusal_reasons=ANY,
+        )
         loader._search_index.close()
         loader._search_index = None
-        reader.reset_mock()
+        selected.reset_mock()
         assert loader.search_skills("instructions")[0]["key"] == key
-        reader.assert_called_once_with(key, None, max_bytes=None)
+        selected.assert_called_once_with(
+            key, row["path"], None, None, project_dir=None, max_bytes=None
+        )
+        reader.assert_not_called()
     finally:
         loader.close()
 
@@ -1006,7 +1019,7 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
         )
         # Enumerated and listed, then refused at the body read (a file swapped or
         # removed after the walk).
-        monkeypatch.setattr(loader, "load_skill", lambda *args, **kwargs: None)
+        monkeypatch.setattr(loader, "load_selected_skill", lambda *args, **kwargs: None)
         with caplog.at_level("WARNING", logger="kiro_crew.skills"):
             context = loader.get_context(
                 budget=4000, project_dir=project, project_body_budget=PROJECT_SKILL_BODY_CAP
@@ -1148,7 +1161,7 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
             "---\nname: scoped\ndescription: d\nalways: true\n"
             "repo_scope: somewhere/else\n---\nSCOPED BODY\n"
         )
-        monkeypatch.setattr(loader, "load_skill", lambda *args, **kwargs: rescoped)
+        monkeypatch.setattr(loader, "load_selected_skill", lambda *args, **kwargs: rescoped)
         required: list[str] = []
         with caplog.at_level("WARNING", logger="kiro_crew.skills"):
             loader.get_context(

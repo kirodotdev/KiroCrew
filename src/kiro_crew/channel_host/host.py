@@ -36,6 +36,7 @@ from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.routing import Delivery, Routes
 from kiro_crew.channel_host.settings import BotSpec, ServerSpec
 from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
+from kiro_crew.owner_only_files import ensure_directory
 
 logger = logging.getLogger(__name__)
 
@@ -203,8 +204,12 @@ class ServerProcess:
         permitted: Callable[[str], Awaitable[bool]] | None = None,
         bot_permitted: Callable[[str, str], Awaitable[bool]] | None = None,
         host_env: dict[str, str] | None = None,
+        builtin: bool = False,
     ):
         self.spec = spec
+        #: Kiro bot messaging's own server: no ``channels`` rule, its posture's
+        #: conversation list included, governs it, so its gate is told so.
+        self.builtin = builtin
         #: ``CHANNEL_*`` values the gateway sets for this server beside the host's own
         #: (the relay door's address and key, ``channel_host.slack_relay``).
         self.host_env = dict(host_env or {})
@@ -224,7 +229,7 @@ class ServerProcess:
         self.proc: asyncio.subprocess.Process | None = None
         self.ready = asyncio.Event()
         #: Counts this server's starts and stops: a poll answer is believed only
-        #: while the number it was asked under still stands (``EventsShim._vouched``).
+        #: while the number it was asked under still stands (``EventsShim._stream``).
         self.start = 0
         #: The secret the running start's server made and handed over
         #: (:meth:`_take_secret`), empty for none. Under it the server vouches for
@@ -419,6 +424,7 @@ class ServerProcess:
                             "posture",
                             "--member",
                             self.spec.policy_member,
+                            *(["--builtin"] if self.builtin else []),
                         ],
                         "env": gate_env,
                     }
@@ -434,7 +440,7 @@ class ServerProcess:
 
     def _open_log(self) -> BinaryIO:
         folder = server_dir(self.state_root, self.spec.name)
-        folder.mkdir(parents=True, exist_ok=True)
+        ensure_directory(folder)
         # Not followed through a link: the server runs outside the agents' sandbox,
         # and an agent can plant one at this path in the data home.
         flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
@@ -511,9 +517,7 @@ class ServerProcess:
         try:
             for b in self.spec.bots:
                 await asyncio.to_thread(
-                    runtime_file(self.state_root, self.spec.name, b.name).parent.mkdir,
-                    parents=True,
-                    exist_ok=True,
+                    ensure_directory, runtime_file(self.state_root, self.spec.name, b.name).parent
                 )
                 await asyncio.to_thread(
                     atomic_write,
@@ -734,6 +738,7 @@ class ChannelHost:
         pre_route: Callable[[str, dict[str, Any]], Awaitable[bool | str]] | None = None,
         turn: Callable[[str], asyncio.Future[Any] | None] | None = None,
         host_env: dict[str, dict[str, str]] | None = None,
+        builtin: bool = False,
     ):
         """*routed* names the servers whose events are routed per session, each with its routes.
 
@@ -746,6 +751,9 @@ class ChannelHost:
         again when that turn ends.
 
         *host_env* is ``{server name: CHANNEL_* values}`` set for that server too.
+
+        *builtin*: this host runs Kiro bot messaging's own server, which no
+        ``channels`` rule governs (:class:`ServerProcess`'s ``builtin``).
         """
         self.state_root = state_root
         self.deliver = deliver
@@ -754,7 +762,13 @@ class ChannelHost:
         #: Cancels the turn running in a session, for a chat app's Stop press.
         self.stop = stop
         self._server = lambda spec: ServerProcess(
-            spec, state_root, resolve_env, permitted, bot_permitted, (host_env or {}).get(spec.name)
+            spec,
+            state_root,
+            resolve_env,
+            permitted,
+            bot_permitted,
+            (host_env or {}).get(spec.name),
+            builtin,
         )
         self.servers = [self._server(s) for s in specs]
         #: ``{(server, bot): its shim's ``taking`` lock}``, held while it delivers a page.
@@ -861,6 +875,7 @@ class ChannelHost:
             take,
             proof=lambda: (server.start, server.secret),
             turn=lambda: self.turn(session_key) if self.turn is not None else None,
+            stops=server.spec.stops,
         )
 
     def _cursor_store(self, server: str) -> CursorStore:
@@ -971,9 +986,9 @@ class ChannelHost:
             return await client.call_tool(tool, args, timeout=30)
 
     async def run(self) -> None:
-        await asyncio.to_thread(self.state_root.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(ensure_directory, self.state_root)
         if self.routed:
-            await asyncio.to_thread((self.state_root / "queues").mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(ensure_directory, self.state_root / "queues")
         try:
             async with asyncio.TaskGroup() as tg:
                 self._tg = tg

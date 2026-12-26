@@ -385,6 +385,8 @@ class DashboardState:
         task_runner: TaskRunner | None = None,
         slack_client: Any = None,
         owner_id: str = "",
+        # The stored notes, loaded off the loop by a caller on one; None reads them here.
+        notifications: list[dict[str, Any]] | None = None,
     ):
         self.sessions = sessions
         # ``/api/session-keepalive`` looks a session up in this registry, so the
@@ -425,6 +427,9 @@ class DashboardState:
         # entry path is protected, including task/workflow continuations.
         self.kiro_prerequisite_service: Any = None
         self.subagents = subagents
+        if subagents is not None:
+            # A queued run a restart left reads its chat here (``_take_spawn_senders``).
+            subagents.spawn_dashboard_state = self
         self.channel_manager: Any = None  # lazy-init in server.py
         # A gateway launch defers legacy channel-agent relaunch until memory
         # preparation settles. Standalone dashboard callers keep the immediate
@@ -664,7 +669,9 @@ class DashboardState:
         # Per-instance (see the class-level frozenset baseline for why).
         self.unrestored_slot_keys: set[str] = set()
         self.deferred_member_slot_keys: set[str] = set()
-        self._notification_log: list[dict[str, Any]] = _load_notifications()
+        self._notification_log: list[dict[str, Any]] = (
+            _load_notifications() if notifications is None else notifications
+        )
         self._notification_coordinator = _new_notification_coordinator(
             web_push_fanout=lambda note: self._fan_out_web_push(note)
         )
@@ -1037,6 +1044,8 @@ class DashboardState:
         # Slack channel name resolver (lazy-initialized on first /api/slack/channels hit)
         self._channel_resolver: Any = None
         self._refine_input: str = ""
+        #: The session that started the refine above ("" for the owner): ``_foreign_refine_refusal``.
+        self._refine_origin: str = ""
         self._refine_task: asyncio.Task | None = None  # type: ignore[type-arg]
         self._refine_session_key: str = ""
         # slack_client is set via constructor param above; gateway may override later
@@ -1123,6 +1132,7 @@ class DashboardState:
         except Exception:
             logger.debug("eventlog attach_broadcast failed", exc_info=True)
         # Runtime services share the gateway's policy, never a model-supplied mode.
+        from kiro_crew.dashboard.external_turns import spawned_memory_mode
         from kiro_crew.dashboard.handlers._shared import (
             live_session_memory_mode,
             require_live_session_memory_mode,
@@ -1130,8 +1140,8 @@ class DashboardState:
         )
 
         if self.subagents is not None:
-            self.subagents._memory_mode_for_session = lambda key: require_live_session_memory_mode(
-                self, key
+            self.subagents._memory_mode_for_session = lambda key: spawned_memory_mode(
+                self, key, require_live_session_memory_mode(self, key)
             )
             # The spawn gate resolves a parent's project-scope agent spec in the
             # directory that parent's kiro-cli runs in.
@@ -1156,6 +1166,9 @@ class DashboardState:
         if self.context_builder is not None:
             self.context_builder.live_memory_mode_for_session = (
                 lambda key: live_session_memory_mode(self, key)
+            )
+            self.context_builder.child_memory_mode_for_session = lambda key: spawned_memory_mode(
+                self, key, live_session_memory_mode(self, key)
             )
             self.context_builder.memory_mode_for_session = lambda key: resolve_session_memory_mode(
                 self, key

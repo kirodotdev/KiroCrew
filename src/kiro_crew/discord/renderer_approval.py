@@ -412,7 +412,9 @@ class DiscordApprovalDecider:
                 if _APPROVAL_TIMEOUT_S is not None
                 else await asyncio.to_thread(tool_approval_timeout_secs)
             )
-            answer = bool(await asyncio.wait_for(fut, window))
+            from kiro_crew.late_approvals import card_answer
+
+            answer = await card_answer(fut, window)
             if not answer and k in DiscordApprovalDecider._UNDELIVERED:
                 self.last_deny_cause = DENY_CAUSE_APPROVAL_UNDELIVERABLE
                 return False

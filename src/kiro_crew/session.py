@@ -660,6 +660,7 @@ class SessionManager:
     touch = _claims.touch
     enqueue = _claims.enqueue
     has_queued = _claims.has_queued
+    turn_awaited = _claims.turn_awaited
     dequeue = _claims.dequeue
     cancel_queued = _claims.cancel_queued
     is_cancelled = _claims.is_cancelled

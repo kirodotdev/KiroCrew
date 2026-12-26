@@ -41,8 +41,11 @@ async def _deny_app_caller(request: web.Request, operation: str) -> web.Response
     never runs on this call site. Guarded because a FAILED warm leaves
     construction to retry on this thread and possibly raise.
     """
+    from kiro_crew.dashboard.crew_api_owner_remote import admitted
+
     request_app = request.get("app", "")
-    if not request_app:
+    # The owner's own remote credential is no app; the owner gate judges it next.
+    if not request_app or admitted(request) is not None:
         return None
     try:
         _sel().log_api_access(

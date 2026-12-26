@@ -1420,7 +1420,7 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
 
 # ── Self-protection subcommand floor (argv-structural) ──────────────────────
 # ``restart`` / ``update`` / ``gateway restart`` / ``cloud <destructive>`` /
-# ``grants approve|resume`` and the rest each run a privileged self-action. Shell
+# the ``grants`` verbs that give access, and the rest each run a privileged self-action. Shell
 # de-escaping defeats a raw-text match: ``kirocrew -\v restart`` (backslash escape
 # -> ``-v``), ``kirocrew \restart`` (escaped subcommand letter) and
 # ``kirocrew -\<newline>v restart`` (line continuation) all reach the shell as the

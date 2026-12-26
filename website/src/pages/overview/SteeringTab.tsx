@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useMemo, useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Cloud, Compass, Link2, RefreshCw } from 'lucide-react'
@@ -615,6 +616,7 @@ export default function SteeringTab() {
     },
   })
 
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const deleteFile = useMutation({
     mutationFn: ({ key, slotKey, projectKey }: { key: string; slotKey?: string; projectKey?: string }) =>
       api.deleteSteering(key, slotKey, projectKey),
@@ -1061,8 +1063,8 @@ export default function SteeringTab() {
                         setBaseMode(unrecognizedMode(selected) ? '' : (selected.inclusion || 'always')); setBasePattern(selected.file_match_pattern || ''); editSessionRef.current += 1; setEditing(true) }}>{staleSave ? i18nT('pages.overview.steeringTab.edit_loading') : i18nT('pages.overview.steeringTab.edit')}</Btn>
                       <Btn
                         danger
-                        disabled={selectedReadOnly}
-                        title={selectedReadOnly ? readOnlyReason(selected) : undefined}
+                        disabled={selectedReadOnly || deleteHeld}
+                        title={selectedReadOnly ? readOnlyReason(selected) : deleteHeld ? i18nT('sharedCrew.owner_only') : undefined}
                         onClick={async () => {
                           if (selectedReadOnly || deleteFile.isPending) return
                           const { key, rel } = selected
