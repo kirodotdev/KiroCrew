@@ -64,6 +64,34 @@ def test_distinct_command_arguments_keep_both_lessons(tmp_path, monkeypatch, mod
     )
 
 
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("Use C#", "Use C++"),
+        ("Use C", "Avoid C++"),
+        ("Use C", "Avoid C#"),
+        ("Use F#", "Avoid C#"),
+    ],
+)
+def test_languages_named_by_symbols_stay_two_topics(tmp_path, monkeypatch, mode, old, new):
+    result, before, after = _write_pair(tmp_path, monkeypatch, mode, old, new)
+    assert result.outcome is LessonWriteOutcome.INSERTED and after == before + 1
+    assert not _conflicting_preference(
+        Lesson(ts="t", rule=new, category="preference"),
+        Lesson(ts="t", rule=old, category="preference"),
+        None,
+    )
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("lang", ["C++", "C#"])
+def test_one_symbol_named_language_is_still_one_topic(tmp_path, monkeypatch, mode, lang):
+    result, before, after = _write_pair(tmp_path, monkeypatch, mode, f"Use {lang}", f"Avoid {lang}")
+    assert result.reason == "higher_authority_overlap"
+    assert after == before
+
+
 # Legit uses: unchanged.
 
 

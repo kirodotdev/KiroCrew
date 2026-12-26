@@ -106,8 +106,9 @@ def topic_keywords(text: str) -> set[str]:
 def subject_words(text: str) -> frozenset[str]:
     """A short rule's folded words and flags, excluding stop and directive words."""
     folded = fold_lesson_text(text)
-    # Keep flags intact, separate from operands (including single-letter operands).
-    parts = re.split(r"(?<![\w-])(--?\w+(?:-\w+)*)", folded)
+    # Keep flags intact, separate from operands (including single-letter operands),
+    # and names whose trailing ``#`` / ``+`` tell them apart (C, C#, C++, F#).
+    parts = re.split(r"(?<![\w-])(--?\w+(?:-\w+)*|\w+[#+]+(?![\w#+]))", folded)
     return frozenset(parts[1::2]).union(
         w
         for part in parts[::2]
