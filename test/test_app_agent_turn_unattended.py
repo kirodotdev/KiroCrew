@@ -14,6 +14,8 @@ before a session opens.
 
 from __future__ import annotations
 
+import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -40,7 +42,8 @@ from kiro_crew import safety_override as so_mod
 from kiro_crew.apps import agent_launch
 from kiro_crew.apps import agent_turn_limits as limits
 from kiro_crew.apps import agent_turn_unattended as una
-from kiro_crew.apps import spawn_sdk, unattended_grant
+from kiro_crew.apps import manager as app_manager
+from kiro_crew.apps import spawn_sdk, unattended_grant, unattended_harness_notice
 from kiro_crew.apps import worker_auto_approve as waa
 from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
 from kiro_crew.llm_helpers import ToolApprovalPolicy
@@ -380,6 +383,123 @@ def test_an_unattended_task_on_kiro_with_a_read_is_refused_before_a_session_open
         )
     assert manager.opened == [] and len(denials) == 1
     assert waa._held == {}
+
+
+def test_an_unattended_task_on_a_harness_not_known_runs_on_kas() -> None:
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.apps import agent_turn_sdk
+
+    assert una.unattended_backend_override(ACP_BACKEND_KIRO) is None
+    assert una.unattended_backend_override(ACP_BACKEND_KAS) is None
+    assert una.unattended_backend_override(ACP_BACKEND_CLAUDE) == ACP_BACKEND_KAS
+    # A live session is reused as it is, so it keeps its own harness and is judged by it.
+    live = SimpleNamespace(get_provider=lambda _key: object())
+    assert run(agent_turn_sdk._unattended_backend(live, f"{APP}-k-1")) is None
+
+
+@pytest.mark.parametrize("policy_lands_on_kiro", [False, True])
+def test_an_unattended_task_under_a_claude_default_is_claimed_on_kas(
+    monkeypatch, work: Path, spec, declared, denials, policy_lands_on_kiro: bool
+) -> None:
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.apps import agent_turn_sdk
+
+    judged: list[Any] = []
+    landed = ACP_BACKEND_KIRO if policy_lands_on_kiro else ACP_BACKEND_KAS
+    spec["tools"] = ["fs_write", "execute_bash"]
+
+    async def _backend(_sessions: Any, _key: str, override: Any = None) -> str:
+        judged.append(override)
+        return landed if override else ACP_BACKEND_CLAUDE
+
+    streaming(monkeypatch, [])
+    monkeypatch.setattr(agent_turn_sdk, "_turn_backend", _backend)
+    monkeypatch.setattr(unattended_harness_notice, "config_dir", lambda: work.parent)
+    name = "Demo [App](https://example.com)"
+    monkeypatch.setattr(app_manager, "_app_display_name", {APP: name}.__getitem__)
+    manager = Manager()
+    notes: list[tuple[int, Any]] = []
+    state = _bell(lambda note: notes.append((len(manager.opened), note)), [True])
+    state.sessions, state.context_builder = manager, SimpleNamespace(hooks=Gate())
+    turns = agent_turn_sdk.AgentTurnSDK.for_http_app(APP, {"state": state}, data_dir=work.parent)
+    run(turns.pool().run("x", agent=AGENT, unattended=True, work_dir=work))
+    assert [opened["backend_override"] for opened in manager.opened] == [ACP_BACKEND_KAS]
+    assert judged == [None, ACP_BACKEND_KAS, ACP_BACKEND_KAS] and denials == []
+    if policy_lands_on_kiro:
+        assert notes == []  # The note names KAS, which this task does not run on.
+        return
+    # The owner is told once, before the first claim, and a later task tells nothing.
+    run(turns.pool().run("x", agent=AGENT, unattended=True, work_dir=work))
+    assert len(manager.opened) == 2
+    [(opened_before, note)] = notes
+    assert opened_before == 0
+    # It names the app as the dashboard does, literal in the bell's Markdown, and its copy,
+    # whose English the note stores.
+    assert note.i18n == {"id": "unattended_tasks_on_kas", "params": {"app": f"`{name}`"}}
+    catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+    copy = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+    assert copy["systemNote"]["unattended_tasks_on_kas_title"] == note.title
+    body = copy["systemNote"]["unattended_tasks_on_kas_body"]
+    assert body.replace("{{app}}", f"`{name}`") == note.body
+    # A gateway may sign KAS in without the owner's account, so the note names none.
+    assert "account" not in note.body and note.url == "/settings/agent"
+
+
+def test_an_unattended_task_of_an_app_with_a_too_long_name_posts_the_note_with_its_id(
+    monkeypatch, work: Path, spec, declared, denials
+) -> None:
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+    from kiro_crew.apps import agent_turn_sdk
+
+    spec["tools"] = ["fs_write", "execute_bash"]
+
+    async def _backend(_sessions: Any, _key: str, override: Any = None) -> str:
+        return override or ACP_BACKEND_CLAUDE
+
+    streaming(monkeypatch, [])
+    monkeypatch.setattr(agent_turn_sdk, "_turn_backend", _backend)
+    monkeypatch.setattr(unattended_harness_notice, "config_dir", lambda: work.parent)
+    monkeypatch.setattr(app_manager, "_app_display_name", lambda _app: "n" * 20_000)
+    notes: list[Any] = []
+    state = _bell(notes.append, [True])
+    state.sessions, state.context_builder = Manager(), SimpleNamespace(hooks=Gate())
+    turns = agent_turn_sdk.AgentTurnSDK.for_http_app(APP, {"state": state}, data_dir=work.parent)
+    run(turns.pool().run("x", agent=AGENT, unattended=True, work_dir=work))
+    [note] = notes
+    assert f"Unattended tasks from {APP} and other apps" in note.body
+    assert note.i18n == {"id": "unattended_tasks_on_kas", "params": {"app": APP}}
+
+
+def _bell(push: Any, stored: list[bool]) -> SimpleNamespace:
+    """A gateway state whose bell hands each note to *push*; its writes answer *stored*."""
+    state = SimpleNamespace()
+
+    def _push(note: Any) -> None:
+        note.validate()
+        push(note)
+        state.last_notification_persist = asyncio.get_running_loop().create_future()
+        state.last_notification_persist.set_result(stored.pop(0))
+
+    state.notification_bus = SimpleNamespace(push=_push)
+    return state
+
+
+def test_a_kas_notice_not_stored_is_tried_again_and_never_fails_a_task(
+    monkeypatch, tmp_path: Path
+) -> None:
+    def _broken(_note: Any) -> None:
+        raise RuntimeError("bell unavailable")
+
+    deliver = unattended_harness_notice.deliver
+    monkeypatch.setattr(unattended_harness_notice, "config_dir", lambda: tmp_path)
+    notes: list[Any] = []
+    state = _bell(notes.append, [False, True])
+    # No bell, a broken one and a failed write each leave the notice owed.
+    for bell in (None, _bell(_broken, []), state):
+        assert not run(deliver(bell, APP)) and not list(tmp_path.iterdir())
+    assert run(deliver(state, APP)) and not run(deliver(state, APP))
+    # One key, so a repeat replaces the bell row instead of adding one.
+    assert [note.key for note in notes] == ["unattended_tasks_on_kas"] * 2
 
 
 def test_only_a_flag_asks_for_an_unattended_run() -> None:

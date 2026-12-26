@@ -54,6 +54,13 @@ store.dispatch(addNotification({
   kind: 'webhook', ts: '2026-09-01T08:12:00Z', acked: false, priority: 'passive',
   silenced: true, title: 'Deploy webhook fired', body: 'staging deploy accepted.',
 } as never))
+// `?note=unattended_tasks_on_kas` adds that gateway note, rendered from its catalog copy.
+if (params.get('note') === 'unattended_tasks_on_kas') {
+  store.dispatch(addNotification({
+    kind: 'agent', ts: '2026-09-01T09:05:00Z', acked: false, title: '', body: '',
+    i18n: { id: 'unattended_tasks_on_kas', params: { app: 'Code Review Sage' } },
+  } as never))
+}
 
 if (params.get('scene') === 'time-limit') {
   store.dispatch(addNotification({

@@ -39,6 +39,7 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.apps.agent_turn_limits import call_names
 
 logger = logging.getLogger(__name__)
@@ -73,8 +74,6 @@ def _asks_every_call() -> dict[str, frozenset[str]]:
     asks for a read, a grep, a write and a shell command. Only a tool here can be
     judged by an unattended task's floor; a built-in not captured asking is not here.
     """
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
-
     return {
         ACP_BACKEND_KIRO: frozenset(
             {
@@ -89,6 +88,18 @@ def _asks_every_call() -> dict[str, frozenset[str]]:
         ),
         ACP_BACKEND_KAS: frozenset({"fs_read", "grep", "fs_write", "execute_bash"}),
     }
+
+
+def unattended_backend_override(selected: str | None) -> str | None:
+    """The harness an unattended task's cold claim is sent to instead of *selected*, or None.
+
+    A task on a harness whose permission requests are not captured (:func:`_asks_every_call`)
+    runs on KAS, whose are, so the owner's chosen harness keeps every chat and an app's
+    unattended task still runs; one on a known harness keeps it (None).
+    """
+    if isinstance(selected, str) and selected in _asks_every_call():
+        return None
+    return ACP_BACKEND_KAS
 
 
 def unasked_tools_refusal(declared: object, harness: str | None) -> str:
@@ -377,6 +388,7 @@ __all__ = [
     "grant_ended",
     "hold_task_grant",
     "unasked_tools_refusal",
+    "unattended_backend_override",
     "unattended_refusal",
     "work_dir_refusal_for_call",
     "work_dir_root_refusal",
