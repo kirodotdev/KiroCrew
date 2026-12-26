@@ -40,9 +40,15 @@ def test_the_stand_in_writes_the_launchers_own_started_line() -> None:
     assert mask_launcher_stand_in.STARTED_LINE == launcher.STARTED_LINE
 
 
-def test_a_child_that_hangs_after_it_starts_is_still_stopped(masked_argv) -> None:
+def test_a_child_that_hangs_after_it_starts_is_still_stopped(monkeypatch, masked_argv) -> None:
+    killed: list[int] = []
+    kill = platform_compat.kill_popen_tree
+    monkeypatch.setattr(
+        platform_compat, "kill_popen_tree", lambda proc: (killed.append(proc.pid), kill(proc))
+    )
     with pytest.raises(subprocess.TimeoutExpired) as excinfo:
         _run(masked_argv("hang", labelling=_LABELLING_S))
+    assert len(killed) == 1
     assert _CHILD_LIMIT_S < excinfo.value.timeout < mask_child_run.WINDOWS_MASK_PREPARE_TIMEOUT_SECS
     assert (excinfo.value.output, excinfo.value.stderr) == ("", "child warning\n")
     assert excinfo.value.timeout == round(excinfo.value.timeout, 1)
@@ -72,6 +78,28 @@ def test_an_interrupted_wait_stops_the_tree_and_reraises(monkeypatch, masked_arg
     assert len(killed) == 1
 
 
+def test_a_reader_that_cannot_start_stops_the_tree(monkeypatch, masked_argv) -> None:
+    class NoThread(RuntimeError):
+        pass
+
+    start = mask_child_run.threading.Thread.start
+
+    def stderr_reader_fails(self):
+        if getattr(self, "_target", None) is mask_child_run._read_stderr:
+            raise NoThread
+        start(self)
+
+    killed: list[int] = []
+    kill = platform_compat.kill_popen_tree
+    monkeypatch.setattr(mask_child_run.threading.Thread, "start", stderr_reader_fails)
+    monkeypatch.setattr(
+        platform_compat, "kill_popen_tree", lambda proc: (killed.append(proc.pid), kill(proc))
+    )
+    with pytest.raises(NoThread):
+        _run(masked_argv("never-starts", labelling=0.0))
+    assert len(killed) == 1
+
+
 def test_only_an_argv_mask_argv_builds_runs_the_launcher() -> None:
     prefix = sandbox_windows._launcher_prefix()
     assert sandbox_windows.launches_mask([*prefix, "plan.json", "opencode", "--version"])
@@ -89,9 +117,15 @@ def test_a_launcher_that_never_starts_the_child_is_bounded(monkeypatch, masked_a
     monkeypatch.setattr(
         mask_child_run, "WINDOWS_MASK_PREPARE_TIMEOUT_SECS", _LABELLING_S
     )  # flake-ok: the labelling bound under test
+    killed: list[int] = []
+    kill = platform_compat.kill_popen_tree
+    monkeypatch.setattr(
+        platform_compat, "kill_popen_tree", lambda proc: (killed.append(proc.pid), kill(proc))
+    )
     with pytest.raises(subprocess.TimeoutExpired) as excinfo:
         _run(masked_argv("never-starts", labelling=0.0))
     assert excinfo.value.timeout == _LABELLING_S
+    assert len(killed) == 1
 
 
 def test_a_launcher_refusal_returns_its_exit_and_reason(masked_argv) -> None:
