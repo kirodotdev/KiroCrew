@@ -14,14 +14,13 @@ stored ``auto``: once with nobody to ask, once with an approver.
 from __future__ import annotations
 
 import functools
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from subagent_helpers import _mock_sessions
 
-from kiro_crew import execution_context, mate_held_rules
+from kiro_crew import execution_context, mate_config_migration, mate_held_rules
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
 
@@ -51,6 +50,14 @@ def _held(**bots: str) -> dict:
 
 
 BOTS = {"alice": "m-alice", "bob": "m-bob", "default": "", "mate": "m-mate"}
+#: A record with every key a save writes. A case that names it gets it saved by the
+#: product's own writer and then loses one comma: complete, ending in its brace, no JSON.
+LOST_COMMA = {
+    "migrated": ["alice", "bob"],
+    "migrated_ids": {"alice": "m-alice", "bob": "m-bob"},
+    "threads": {"alice": {"from": "kirocrew", "repointed": [], "done": True}},
+    **_held(alice="m-alice"),
+}
 _BUILT_IN = ("kirocrew", HELPER, "kirocrew-conductor", WORKER, "kirocrew-mate-conductor")
 _BUILT_IN += ("kirocrew-guest", "default", "mate")
 
@@ -75,9 +82,15 @@ def _install(case: SimpleNamespace, home, monkeypatch) -> None:
 
     (home / "mates" / "agents").mkdir(parents=True)
     monkeypatch.setattr(paths_mod, "kiro_home", lambda: home)
-    if case.ledger is not None:
-        text = case.ledger if isinstance(case.ledger, str) else json.dumps(case.ledger, indent=2)
-        (home / "mates" / "migrated.json").write_text(text, encoding="utf-8")
+    ledger = home / "mates" / "migrated.json"
+    if isinstance(case.ledger, str):
+        ledger.write_text(case.ledger, encoding="utf-8")
+    elif case.ledger is not None:
+        mate_config_migration._write_ledger(case.ledger)
+    if case.ledger is LOST_COMMA:
+        ledger.write_text(
+            ledger.read_text(encoding="utf-8").replace("],", "]", 1), encoding="utf-8"
+        )
     cfg = KiroCrewConfig.load()
     cfg.agents = {n: KiroCrewAgentConfig(member_id=m, kiro_agent=n) for n, m in case.agents.items()}
     monkeypatch.setattr(KiroCrewConfig, "load", staticmethod(lambda: cfg))
@@ -146,7 +159,8 @@ async def _answer(case: SimpleNamespace, home, monkeypatch, *, attended: bool) -
     """``approved`` (the parent's ``auto``), ``refused`` (nobody to ask) or ``asked`` (a person)."""
     provider, told = await _run(case, home, monkeypatch, attended=attended)
     if told:
-        limit = LIMIT if isinstance(case.ledger, dict) else mate_held_rules.UNREADABLE
+        unreadable = isinstance(case.ledger, str) or case.ledger is LOST_COMMA
+        limit = mate_held_rules.UNREADABLE if unreadable else LIMIT
         assert told == [[limit]]
         return "asked"
     answered = (provider.approve_tool.await_count, provider.reject_tool.await_count)
@@ -183,6 +197,7 @@ _UNNAMED = {
     "under a workflow's step": _alice(parent=STEP),
     "a cut-off record and no agent name": _case(BOTS, CUT_OFF, template=""),
     "a damaged record that names another Bot": _case(BOTS, NOT_JSON),
+    "a damaged save, run on another template": _case(BOTS, LOST_COMMA, named=HELPER),
     "a Bot named like a template, run on another": _kirocrew(named=HELPER),
     **{f"the built-in name {name}": _alice(named=name) for name in _BUILT_IN},
 }
@@ -199,9 +214,10 @@ _AS_ITS_PARENT = {
     "S9a a cut-off record holds every named session": _case(BOTS, CUT_OFF),
     "S9f an empty record holds every named session": _case(BOTS, ""),
     "S11a a held Bot named like a template": _kirocrew(),
-    "S5d another Bot's run on the held Bot's agent": _alice(
-        named="alice", template=WORKER, member="m-bob"
-    ),
+    "S5d a run on the held Bot's agent": _alice(named="alice", template=WORKER, member="m-bob"),
+    "S12a a damaged save: a plain run on kirocrew": _case(BOTS, LOST_COMMA),
+    "S12b a damaged save: a run on an unheld moved Bot's agent": _case(BOTS, LOST_COMMA, "bob"),
+    "S12e a record that is a list": _case(BOTS, "[]"),
 }
 _RUNS = [
     *((f"by name: {k}", c, HELD) for k, c in _BY_NAME.items()),
@@ -222,24 +238,14 @@ async def _parent_is_held(case: SimpleNamespace, home, monkeypatch) -> bool:
     from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission
 
     _install(case, home, monkeypatch)
-    provider = SimpleNamespace(
-        supports_steer=True,
-        supports_refusal_steer=True,
-        steer=AsyncMock(return_value=True),
-        approve_tool=AsyncMock(),
-        reject_tool=AsyncMock(),
-    )
+    steers = {"supports_steer": True, "supports_refusal_steer": True, "steer": AsyncMock()}
+    provider = SimpleNamespace(approve_tool=AsyncMock(), reject_tool=AsyncMock(), **steers)
     event = LLMEvent(
-        kind=EVENT_PERMISSION_REQUEST, title="a call", request_id="r1", tool_kind="execute"
+        kind=EVENT_PERMISSION_REQUEST, title="call", request_id="r1", tool_kind="execute"
     )
+    name, auto = case.named or case.template, ToolApprovalPolicy.AUTO_APPROVE
     with patch("kiro_crew.permission_floor.refusal_for", return_value=None):
-        await _resolve_permission(
-            provider,
-            event,
-            ToolApprovalPolicy.AUTO_APPROVE,
-            None,
-            agent=case.named or case.template,
-        )
+        await _resolve_permission(provider, event, auto, None, agent=name)
     answered = (provider.approve_tool.await_count, provider.reject_tool.await_count)
     assert answered in ((1, 0), (0, 1))
     return answered == (0, 1)
@@ -247,17 +253,13 @@ async def _parent_is_held(case: SimpleNamespace, home, monkeypatch) -> bool:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", list(_AS_ITS_PARENT.values()), ids=list(_AS_ITS_PARENT))
-async def test_a_name_that_holds_a_session_holds_its_sub_agent_the_same(
-    case, tmp_path, monkeypatch
-):
+async def test_a_name_that_holds_its_parent_holds_the_sub_agent(case, tmp_path, monkeypatch):
     assert await _parent_is_held(case, tmp_path / "parent", monkeypatch)
     assert await _both(case, tmp_path, monkeypatch) == HELD
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "named, column", [("kirocrew-worker", "kirocrew-worker"), ("", "kirocrew")]
-)
+@pytest.mark.parametrize("named, column", [(HELPER, HELPER), ("", "kirocrew")])
 async def test_the_unattended_cloud_audit_row_names_the_runs_agent(
     named, column, tmp_path, monkeypatch
 ):
