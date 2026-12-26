@@ -1726,8 +1726,11 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
     if op == "destroy":
         from kiro_crew.apps.hosts_sdk import note_owner_removal
 
+        # A lane's own teardown answers the place it ran in, the job's when the request
+        # left it out.
+        where = (str(result.get("profile") or profile), str(result.get("region") or region))
         try:
-            await _in_executor(note_owner_removal, store, jobs, tag, profile, region)
+            await _in_executor(note_owner_removal, store, jobs, tag, *where)
         except OSError as exc:
             # The delete is already under way: report it, and let the app's host wait for
             # its lifetime instead of failing the owner's delete.

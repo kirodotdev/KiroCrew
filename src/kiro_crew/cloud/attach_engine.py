@@ -38,25 +38,39 @@ ATTACH_REMOTE_PROVISIONER = RemoteProvisioner(
 #: The one line a page shows before an attach, with ``{user}`` the remote user ``ssh -G``
 #: resolves (the attach route answers it as ``remote_user``).
 ATTACH_NOTICE = "A pod there runs as {user} and can read and change that user's files."
+#: The same line while pods sign in with the Kiro API key saved for them (``api_key``):
+#: only an attach the owner acknowledged with it is ever given that key
+#: (``apps/host_pods_key.py``).
+ATTACH_KEY_NOTICE = (
+    "A pod there runs as {user}, can read and change that user's files, and receives "
+    "the pods' Kiro API key."
+)
 
 
-#: The stable id of the sentence. A page renders it in the owner's language from its own
-#: catalogue under this id, with :func:`notice_view`'s ``notice_params``; core answers the
-#: English sentence beside it.
+#: The stable id of each sentence. A page renders the sentence in the owner's language from
+#: its own catalogue under this id (``hosts.notices.<id>``), with :func:`notice_view`'s
+#: ``notice_params``; core answers the English sentence beside it. An acknowledgment is
+#: checked by id, never by comparing the sentence's words.
 ATTACH_NOTICE_ID = "attach_notice"
+ATTACH_KEY_NOTICE_ID = "attach_key_notice"
 
 
-def attach_notice(user: str) -> str:
-    """The attach sentence for remote *user*."""
-    return ATTACH_NOTICE.format(user=user or "the ssh user")
+def attach_notice(user: str, *, key: bool) -> str:
+    """The attach sentence for remote *user*: :data:`ATTACH_KEY_NOTICE` when *key*."""
+    return (ATTACH_KEY_NOTICE if key else ATTACH_NOTICE).format(user=user or "the ssh user")
 
 
-def notice_view(user: str) -> dict[str, Any]:
+def attach_notice_id(*, key: bool) -> str:
+    """The id of the attach sentence: :data:`ATTACH_KEY_NOTICE_ID` when *key*."""
+    return ATTACH_KEY_NOTICE_ID if key else ATTACH_NOTICE_ID
+
+
+def notice_view(user: str, *, key: bool) -> dict[str, Any]:
     """``{"notice", "notice_id", "notice_params"}``: the English sentence, its id and the
     values a page fills into its own translation (``{"user"}``)."""
     return {
-        "notice": attach_notice(user),
-        "notice_id": ATTACH_NOTICE_ID,
+        "notice": attach_notice(user, key=key),
+        "notice_id": attach_notice_id(key=key),
         "notice_params": {"user": user or "the ssh user"},
     }
 
@@ -106,12 +120,15 @@ def engine_for_job(job: Any) -> AttachEngine:
 
 
 __all__ = [
+    "ATTACH_KEY_NOTICE",
+    "ATTACH_KEY_NOTICE_ID",
     "ATTACH_NOTICE",
     "ATTACH_NOTICE_ID",
     "ATTACH_PROVISIONER_ID",
     "ATTACH_REMOTE_PROVISIONER",
     "AttachEngine",
     "attach_notice",
+    "attach_notice_id",
     "attach_port",
     "engine_for_job",
     "is_attached",

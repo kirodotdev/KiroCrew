@@ -239,6 +239,19 @@ class RemoteProvisioner:
     #: Whether this lane's hosts are attached by the owner rather than launched: such a
     #: lane cannot be launched, and removing one of its hosts detaches it.
     attaches: bool = False
+    #: What a machine of this lane is billed for, as plain words an app shows as it likes:
+    #: ``"instance"`` (by the hour), ``"run_command"`` and ``"session"`` (per call, as on a
+    #: hybrid-activated node). ``()`` when the lane does not say.
+    billing: Tuple[str, ...] = ()
+    #: The machine each size key launches, as ``(size_key, machine, vcpu, memory_gb)``.
+    #: When given, an app is offered only these keys, and of keys that launch the same
+    #: machine only the first the owner allows, with the shape beside each. ``()`` when the
+    #: lane does not say: the owner's sizes are offered as they are.
+    size_shapes: Tuple[Tuple[str, str, int, int], ...] = ()
+    #: Seconds a running pod's ``status`` answer may be reused on this lane's hosts (its
+    #: transport's ``status_cache_secs`` once the host's job ended), so an app can say how
+    #: long a pod's status may read stale. ``0`` for a lane that reads the host every time.
+    status_cache_secs: float = 0.0
 
 
 @dataclass(frozen=True)

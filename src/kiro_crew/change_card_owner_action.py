@@ -80,7 +80,8 @@ def clean_params(p: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(value, str) or not _NAME_RE.match(value):
             raise _fail("invalid_param", f"'{name}' must be a name")
     spec = kind_for(str(app), kind) if isinstance(kind, str) else None
-    if spec is None or not spec.question:
+    args = _small(p.get("args"), "args")
+    if spec is None or not spec.needs_answer(args):
         raise _fail("invalid_param", "'kind' must be an owner action that asks")
     if not isinstance(label, str) or not label or len(label) > 120:
         raise _fail("invalid_param", "'app_label' must be a short name")
@@ -90,7 +91,7 @@ def clean_params(p: dict[str, Any]) -> dict[str, Any]:
         "app": app,
         "app_label": label,
         "tool": tool,
-        "args": _small(p.get("args"), "args"),
+        "args": args,
         "facts": _small(p.get("facts"), "facts"),
     }
 

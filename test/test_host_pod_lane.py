@@ -140,6 +140,40 @@ def test_the_engine_is_asked_for_the_hosts_transport(tmp_path, rows, lane) -> No
     assert lane.scripts and rows[-1]["outcome"] == "allowed"
 
 
+@pytest.mark.parametrize("changed_pod", [POD, "other"])
+def test_only_an_up_of_the_same_pod_invalidates_an_inflight_status(
+    tmp_path, rows, lane, monkeypatch, changed_pod
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.apps import host_pods_sdk as pods
+
+    state = _state(tmp_path, _engine(lane))
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": state})
+    lane.status_cache_secs = lambda answer: 60
+    new_commit = "b" * 40
+    old_commit = "a" * 40
+    reads = 0
+
+    async def read(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            # The host answered before up, but that reply arrives after up's final invalidation.
+            await sdk.pod(
+                state.job_id, "up", changed_pod, checkout=str(tmp_path), commit=new_commit
+            )
+            return {"commit": old_commit}
+        return {"commit": new_commit}
+
+    monkeypatch.setattr(pods, "_verb", read)
+    monkeypatch.setattr(pods, "_answer", read)
+    monkeypatch.setattr(pods, "_up", AsyncMock(return_value={}))
+    assert _status(state)["commit"] == old_commit
+    assert _status(state)["commit"] == (new_commit if changed_pod == POD else old_commit)
+    assert reads == (2 if changed_pod == POD else 1)
+
+
 def test_a_lane_without_a_transport_is_refused(tmp_path, rows) -> None:
     state = _state(tmp_path, SimpleNamespace())
     with pytest.raises(hosts.AppHostRefused) as caught:
@@ -327,11 +361,20 @@ def test_a_query_is_not_sent_by_a_lane_with_no_forwards(tmp_path, rows, lane, mo
 
 
 def test_an_attaching_lane_row_says_attach_detach_and_no_sizes() -> None:
-    from kiro_crew.cloud.attach_engine import ATTACH_NOTICE, ATTACH_REMOTE_PROVISIONER
+    from kiro_crew.cloud.attach_engine import (
+        ATTACH_KEY_NOTICE,
+        ATTACH_NOTICE,
+        ATTACH_REMOTE_PROVISIONER,
+    )
 
     row = hosts.lane_row(ATTACH_REMOTE_PROVISIONER, ["light", "balanced"])
-    assert row["attach"] == {"notice": ATTACH_NOTICE, "notice_id": "attach_notice"}
-    assert "{user}" in ATTACH_NOTICE
+    assert row["attach"] == {
+        "notice": ATTACH_NOTICE,
+        "key_notice": ATTACH_KEY_NOTICE,
+        "notice_id": "attach_notice",
+        "key_notice_id": "attach_key_notice",
+    }
+    assert "{user}" in ATTACH_NOTICE and "{user}" in ATTACH_KEY_NOTICE
     assert row["removal"] == "detach" and row["bills"] is False
     assert row["sizes"] == [] and row["default_size"] == ""
     assert row["pods"] == {"send": True, "open": True}

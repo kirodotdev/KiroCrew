@@ -11,7 +11,9 @@ For each core kind this module holds:
   or a refusal before anything is asked (a host that is not the calling app's).
 * ``line(facts, app_label)``: the one line the owner reads, core's words with the facts in.
 * ``question``: ``False`` for a read the calling app may make on its own host with no
-  question (``host.check``, ``host.sign_in_code``).
+  question (``host.check``, ``host.sign_in_code``); ``asks(args)``, when given, says that
+  these arguments need the owner's answer after all (``host.check`` with
+  ``acknowledged: true``, whose card carries the key sentence).
 * ``secret``: for a value only the owner types (``pod_sign_in.set_key``), the argument
   the card's typed field fills at the press. It is never in the request, the card's
   parameters or any answer.
@@ -31,15 +33,28 @@ import re
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
 
-from kiro_crew.cloud.attach_engine import ATTACH_NOTICE, ATTACH_NOTICE_ID
+from kiro_crew.cloud.attach_engine import (
+    ATTACH_KEY_NOTICE_ID,
+    ATTACH_NOTICE,
+    attach_notice,
+    attach_notice_id,
+)
 
 INVALID_ARGUMENT = "invalid_argument"
 NOT_THIS_APP = "not_this_app"
 UNKNOWN_HOST = "unknown_host"
 
 #: The sentence that tells the owner what a pod on an attached machine can reach: the
-#: attach lane's own notice, which a page shows before an attach too.
+#: attach lane's own notice, which a page shows before an attach too. While pods sign in
+#: with the key saved for them the card reads ``attach_engine.ATTACH_KEY_NOTICE`` instead,
+#: the sentence the attach route answers then (:func:`attach_risk`).
 ATTACH_RISK = ATTACH_NOTICE
+
+
+def attach_risk(facts: dict[str, Any]) -> str:
+    """The attach sentence for *facts*: the remote user, and whether pods use the key."""
+    return attach_notice(str(facts.get("user") or ""), key=facts.get("key") is True)
+
 
 _JOB_ID_RE = re.compile(r"^[a-z0-9]{6,32}\Z")
 _MAX_LABEL = 64
@@ -130,6 +145,12 @@ class RequestKind:
     #: An app kind's perform, ``(state, request, actor) -> (status, body)``; ``None`` for
     #: core's, which the executor performs.
     run: Optional[Callable[[Any, Any, Any], Awaitable[tuple[int, dict[str, Any]]]]] = None
+    #: For a kind with ``question=False``, the cleaned arguments that ask the owner anyway.
+    asks: Optional[Callable[[dict[str, Any]], bool]] = None
+
+    def needs_answer(self, args: dict[str, Any]) -> bool:
+        """Whether a request with cleaned *args* waits for the owner's answer."""
+        return self.question or (self.asks is not None and self.asks(args))
 
 
 # ── host.attach ──
@@ -171,8 +192,13 @@ async def _resolve_attach(state: Any, args: dict[str, Any], app: str) -> dict[st
     extra: dict[str, Any] = {}
     if target != app:
         extra = {FOR_APP: target, "for_label": await asyncio.to_thread(_label_of, target)}
+    from kiro_crew.apps.host_pods_key import pods_use_key
+
+    # Whether the sentence names the pods' key: a fact, so a mode changed before a late
+    # yes refuses the attach as ``facts_changed`` instead of acknowledging the other line.
+    extra["key"] = await asyncio.to_thread(pods_use_key)
     # The sentence's id, which the owner action card renders in the owner's language.
-    extra["notice_id"] = ATTACH_NOTICE_ID
+    extra["notice_id"] = attach_notice_id(key=extra["key"])
     try:
         return {**await resolve_destination(args["destination"], args["port"]), **extra}
     except st.DestinationRefused as exc:
@@ -217,19 +243,20 @@ def _line_attach(facts: dict[str, Any], app_label: str) -> str:
         words.get(label, "{label} {value}").format(label=label, value=value)
         for label, value in attach_rows(facts)
     )
-    return f"{app_label} asks to attach {shown(name)}{target} ({rows}). " + ATTACH_RISK.format(
-        user=user
+    return f"{app_label} asks to attach {shown(name)}{target} ({rows}). " + attach_notice(
+        user, key=facts.get("key") is True
     )
 
 
 def _attach_args(args: dict[str, Any], facts: dict[str, Any], app: str) -> dict[str, Any]:
-    del facts
     return {
         "app": target_of(args, app),
         "destination": args["destination"],
         "port": args["port"],
         "label": args["label"],
         "acknowledged": True,
+        # The sentence the card showed, by id: the attach checks it is the one that applies.
+        "notice_id": attach_notice_id(key=facts.get("key") is True),
     }
 
 
@@ -250,8 +277,18 @@ def _clean_job(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _clean_check(args: dict[str, Any]) -> dict[str, Any]:
-    _only(args, {"job_id", FOR_APP})
-    return {"job_id": _job_id(args), **_for_app(args)}
+    _only(args, {"job_id", "acknowledged", FOR_APP})
+    acknowledged = args.get("acknowledged", False)
+    if not isinstance(acknowledged, bool):
+        raise BadRequest(INVALID_ARGUMENT, "acknowledged must be true or false")
+    out = {"job_id": _job_id(args), **_for_app(args)}
+    if acknowledged:
+        out["acknowledged"] = True
+    return out
+
+
+def _check_asks(args: dict[str, Any]) -> bool:
+    return args.get("acknowledged") is True
 
 
 async def _own_job(state: Any, job_id: str, app: str) -> Any:
@@ -305,9 +342,44 @@ def _detach_args(args: dict[str, Any], facts: dict[str, Any], app: str) -> dict[
     return {"job_id": args["job_id"], "app": target_of(args, app), "clean": args["clean"]}
 
 
+async def _resolve_check(state: Any, args: dict[str, Any], app: str) -> dict[str, Any]:
+    """The attached host's facts; with ``acknowledged``, its remote user and the key mode."""
+    from kiro_crew.apps.host_pods_key import pods_use_key
+    from kiro_crew.owner_actions.kinds_hosts import KEY_NOT_USED
+
+    facts = await _resolve_attached(state, args, app)
+    if args.get("acknowledged") is True:
+        if not await asyncio.to_thread(pods_use_key):
+            raise BadRequest(
+                KEY_NOT_USED,
+                "pods do not sign in with the Kiro API key saved for them; nothing to acknowledge",
+            )
+        job = await _own_job(state, args["job_id"], target_of(args, app))
+        facts.update(
+            {
+                "user": str((job.attach or {}).get("user") or ""),
+                "key": True,
+                "notice_id": ATTACH_KEY_NOTICE_ID,
+            }
+        )
+    return facts
+
+
+def _line_check(facts: dict[str, Any], app_label: str) -> str:
+    if facts.get("key") is not True:
+        return ""
+    where = f"{shown(facts.get('label'))} ({shown(facts.get('destination'))})"
+    return (
+        f"{app_label} asks to let {where} receive the Kiro API key saved for pods. "
+        + attach_risk(facts)
+    )
+
+
 def _check_args(args: dict[str, Any], facts: dict[str, Any], app: str) -> dict[str, Any]:
-    del facts
-    return {"job_id": args["job_id"], "app": target_of(args, app)}
+    out: dict[str, Any] = {"job_id": args["job_id"], "app": target_of(args, app)}
+    if args.get("acknowledged") is True:
+        out.update({"acknowledged": True, "notice_id": ATTACH_KEY_NOTICE_ID})
+    return out
 
 
 # ── host.forget ──
@@ -565,7 +637,13 @@ REQUEST_KINDS: dict[str, RequestKind] = {
         RequestKind("host.attach", _clean_attach, _resolve_attach, _line_attach, _attach_args),
         RequestKind("host.detach", _clean_detach, _resolve_attached, _line_detach, _detach_args),
         RequestKind(
-            "host.check", _clean_check, _resolve_attached, _no_line, _check_args, question=False
+            "host.check",
+            _clean_check,
+            _resolve_check,
+            _line_check,
+            _check_args,
+            question=False,
+            asks=_check_asks,
         ),
         RequestKind("host.forget", _clean_job, _resolve_forget, _line_forget, _forget_args),
         RequestKind(
@@ -635,6 +713,7 @@ async def spec_of(app: str, name: str) -> Optional[RequestKind]:
 
 __all__ = [
     "ATTACH_RISK",
+    "attach_risk",
     "BadRequest",
     "FOR_APP",
     "INVALID_ARGUMENT",

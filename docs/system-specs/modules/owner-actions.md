@@ -78,6 +78,7 @@ tools" answer every approval with no card and no limit, whatever its class.
 | `host.detach` (clean) | core | `high` | asks | answers | answers | as above, `clean: true` |
 | `host.forget` | core | `high` | asks | answers | answers | never |
 | `host.check`, `host.sign_in_code`, `host.attached_for_others` | core | `no_question` | no question | no question | no question | not needed |
+| `host.check` with `acknowledged: true` (the pods' key may go to the host) | core | `high` | asks | answers | answers | never |
 | `pod_sign_in.set_mode` (a switch) | core | `low` | asks | answers | answers | `modes` |
 | `pod_sign_in.set_mode` (the first lend) | core | `high` | asks | answers | answers | `modes` |
 | `pod_sign_in.remove_key` | core | `high` | asks | answers | answers | never |
@@ -228,6 +229,28 @@ The manifest block:
   signed as every proxied request plus `X-KiroCrew-Principal` of kind `owner-action`,
   which the proxy never signs for a request from outside. A disabled app is never called.
 
+## The pods' key on an attached host
+
+While pods sign in with the Kiro API key saved for them, the attach card's sentence is
+`attach_engine.ATTACH_KEY_NOTICE` ("A pod there runs as {user}, can read and change that
+user's files, and receives the pods' Kiro API key."), the fact `key` says so, and
+`_attach_args` passes the sentence's id as `notice_id` (`attach_key_notice`; the plain
+sentence is `attach_notice`, and the card's facts carry the id, so the `owner.action` card
+shows the sentence in the dashboard's language): the attach records `key_acknowledged`
+only when it is still the sentence that applies and the machine owner answered its question
+(`Actor.answered_for_this`: their page, card or channel answer, or `mode:trust` /
+`mode:yolo` on their own turn; a standing grant never). `host.check` with `acknowledged: true`
+(`RequestKind.asks`; class `high`, `modes.risk_of`) asks with the line "{app} asks to let
+{host} receive the Kiro API key saved for pods." and that sentence, and a mode answers it
+as it answers every approval; it is refused `pod_key_not_used` while pods do not use the
+key, and `owner_must_read` for a standing grant or a question-free read. An answer that is
+not the machine owner's (see "Shared Crew teammates") runs the check, records nothing and
+says `owner_must_read`. A plain check never sets it.
+A `pod_sign_in.set_mode` or `remove_key` that leaves no key to send, or a `set_key` that
+replaces the saved key, takes the key off the attached hosts once saved and names them in
+`attached_hosts` (`cloud.md`, **Sign-in**); an actor that is not the machine owner gets only
+their counts.
+
 ## Another app's host
 
 `host.attach`, `host.detach` and `host.check` take an optional `for_app`. The one approval
@@ -282,13 +305,17 @@ machine owner may take reads it, never the caller's name.
   names the teammate.
 - **Typing the pods' key** (`pod_sign_in.set_key`): the machine owner only. A teammate's
   press on its card is refused `key_needs_owner` and saves nothing.
+- **Acknowledging the pods' key** (`key_acknowledged`): only the machine owner's own answer
+  (page, card, channel) or a mode's answer on their own turn. A teammate's card press, and a
+  mode's answer on a teammate's turn, still attach or run the check, but record no
+  acknowledgment: the answer carries `key_acknowledged: false`, `owner_must_read` (one
+  sentence) and the `notice` to show the owner, and the row ends `key_acknowledged=no
+  owner_must_read`.
 
-The `owner_action.request` row of every request names the transport as its caller
-(`kirocrew-core`) and ends `sent_by=<who sent the asking turn> owner=yes|no`, by the same
-rule. A tool asking from a teammate's own turn is refused `not_owner_chat` before any decider
+The `owner_action.request` row of every request names the transport as its caller (`kirocrew-core`) and ends `sent_by=<who sent the asking turn> owner=yes|no`, by the same rule. A tool asking from a teammate's own turn is refused `not_owner_chat` before any decider
 runs, and which turns a mode answers is `grant_answers.owner_action_answered_by`'s alone:
-when that shared decider answers a teammate's turn, the attribution rules above already
-apply to it. `slot_is_owners` is unchanged.
+when that shared decider answers a teammate's turn, the attribution and acknowledgment rules
+above already apply to it. `slot_is_owners` is unchanged.
 
 ## Invariants
 

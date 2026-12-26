@@ -20,7 +20,8 @@ The class of a kind (:func:`risk_of`) is what the install card discloses:
 * :data:`LOW` and :data:`HIGH`: an approval; the class tells the owner how much is at
   stake (a detach that deletes the host-pods folder, the first lend of this computer's
   sign-in, a cutover, an attach and a forget are ``high``), and no mode reads it;
-* :data:`NO_QUESTION`: nobody is asked (``host.check``, ``host.sign_in_code``,
+* :data:`NO_QUESTION`: nobody is asked (``host.check`` without ``acknowledged``, which is
+  :data:`HIGH` with it, ``host.sign_in_code``,
   ``host.attached_for_others``, and the ``ctx.hosts`` calls ``host.launch`` and
   ``host.remove``);
 * :data:`OWNER_TYPES`: not an approval: the owner types a value (``pod_sign_in.set_key``),
@@ -69,9 +70,16 @@ def _fixed(risk: str) -> Callable[[dict[str, Any], dict[str, Any]], str]:
     return read
 
 
+def _check(args: dict[str, Any], facts: dict[str, Any]) -> str:
+    # ``acknowledged: true`` asks the owner to let the host receive the pods' Kiro API key:
+    # an approval, and a high one. A plain check asks nobody.
+    del facts
+    return HIGH if args.get("acknowledged") is True else NO_QUESTION
+
+
 #: The class of each core kind. A kind not listed here is :data:`HIGH`.
 CORE_RISK: dict[str, Callable[[dict[str, Any], dict[str, Any]], str]] = {
-    "host.check": _fixed(NO_QUESTION),
+    "host.check": _check,
     "host.sign_in_code": _fixed(NO_QUESTION),
     "host.attached_for_others": _fixed(NO_QUESTION),
     "host.launch": _fixed(NO_QUESTION),

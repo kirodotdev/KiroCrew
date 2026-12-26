@@ -1429,7 +1429,11 @@ AL2023-compatible image of the size tier's architecture), `--extra-packages`
 Settings or with `kirocrew cloud login`). `iam-boundary --ssm-kms` also creates
 the KMS-session boundary `--ssm-kms-key` uses, `iam-boundary --upgrade` upgrades
 an existing boundary an earlier build created, and `iam-policy --host-policies`
-prints the second policy for this build's host policies.
+prints the second policy for this build's host policies. `iam-policy --lane
+aws_lightsail` prints the Lightsail lane's launcher policy instead, and with
+`--part node-trust` or `--part node-policy` the trust and inline policy of the
+role its hosts' agents register under (`cloud/iam_lightsail.py`); the trust
+policy names the profile's account, so that part reads `sts get-caller-identity`.
 
 ## Config Command
 

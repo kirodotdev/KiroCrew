@@ -515,7 +515,7 @@ async def handle(
         turn_by=turn_by or callers.turn_sender(state, chat),
     )
     req.expires_at = req.created_at + REQUEST_TTL_SECS
-    if not spec.question:
+    if not spec.needs_answer(cleaned):
         return await run_now(state, req, VIA_TOOL)
     for decide in DECIDERS:
         via = await decide(state, req, chat)

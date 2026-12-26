@@ -4353,7 +4353,8 @@
       "kind_secret_save": "Secret",
       "kind_owner_action": "Owner action",
       "owner_action_notice": {
-        "attach_notice": "A pod there runs as {{user}} and can read and change that user's files."
+        "attach_notice": "A pod there runs as {{user}} and can read and change that user's files.",
+        "attach_key_notice": "A pod there runs as {{user}}, can read and change that user's files, and receives the pods' Kiro API key."
       },
       "owner_action_pod_hint": "A pod is a copy of {{productName}} that does this app's work. {{user}} is the account it uses on that machine.",
       "owner_action_undo_attach": "To take this back later, ask the app to detach this machine.",

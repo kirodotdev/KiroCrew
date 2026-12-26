@@ -7835,7 +7835,8 @@
       "kind_secret_save": "Secreto",
       "kind_owner_action": "Acción del propietario",
       "owner_action_notice": {
-        "attach_notice": "Un pod allí se ejecuta como {{user}} y puede leer y cambiar los archivos de ese usuario."
+        "attach_notice": "Un pod allí se ejecuta como {{user}} y puede leer y cambiar los archivos de ese usuario.",
+        "attach_key_notice": "Un pod allí se ejecuta como {{user}}, puede leer y cambiar los archivos de ese usuario y recibe la clave de API de Kiro de los pods."
       },
       "owner_action_pod_hint": "Un pod es una copia de {{productName}} que hace el trabajo de esta app; {{user}} es la cuenta que usa en esa máquina.",
       "owner_action_undo_attach": "Para deshacerlo más tarde, pide a la app que desconecte esta máquina.",

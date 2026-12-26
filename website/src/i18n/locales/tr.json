@@ -3012,7 +3012,8 @@
       "kind_secret_save": "Gizli bilgi",
       "kind_owner_action": "Sahip işlemi",
       "owner_action_notice": {
-        "attach_notice": "Oradaki bir pod {{user}} olarak çalışır ve o kullanıcının dosyalarını okuyup değiştirebilir."
+        "attach_notice": "Oradaki bir pod {{user}} olarak çalışır ve o kullanıcının dosyalarını okuyup değiştirebilir.",
+        "attach_key_notice": "Oradaki bir pod {{user}} olarak çalışır, o kullanıcının dosyalarını okuyup değiştirebilir ve pod'ların Kiro API anahtarını alır."
       },
       "owner_action_pod_hint": "Pod, bu uygulamanın işini yapan bir {{productName}} kopyasıdır; {{user}}, onun o makinede kullandığı hesaptır.",
       "owner_action_undo_attach": "Bunu daha sonra geri almak için uygulamadan bu makinenin bağlantısını kesmesini iste.",

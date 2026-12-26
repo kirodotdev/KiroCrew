@@ -15,8 +15,8 @@ describe('OwnerActionNoticeBody', () => {
 
   it('renders the attach sentence by its id in the dashboard language', async () => {
     await i18next.changeLanguage('zh-CN')
-    render(<OwnerActionNoticeBody card={card({ notice_id: 'attach_notice', user: 'builder' })} disabled={false} />)
-    const want = zh.components.changeCards.owner_action_notice.attach_notice.replace('{{user}}', 'builder')
+    render(<OwnerActionNoticeBody card={card({ notice_id: 'attach_key_notice', user: 'builder' })} disabled={false} />)
+    const want = zh.components.changeCards.owner_action_notice.attach_key_notice.replace('{{user}}', 'builder')
     expect(screen.getByTestId('owner-action-notice').textContent).toBe(want)
   })
 
