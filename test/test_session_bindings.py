@@ -83,6 +83,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_compacting": ("property", False, "67a56d539800", "state_views"),
     "_compaction_gate_decision": ("function", False, "5f19173cf83a", "turn_context"),
     "_companion_runtime_pids": ("function", False, "6e67e49bb5fd", "runtimes"),
+    "_companion_runtimes": ("function", False, "0177261cd0b3", "runtimes"),
     "_configured_bg_backend": ("function", False, "bb418bb7ece8", "runtimes"),
     "_configured_bg_backend_raw": ("function", False, "f21e39ec5ffb", "runtimes"),
     "_consume_persisted_replay_suppression": ("function", False, "bf6b61090441", "turn_context"),

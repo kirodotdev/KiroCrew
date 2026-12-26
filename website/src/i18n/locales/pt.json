@@ -11024,6 +11024,7 @@
         "terminal_output_not_queued_full": "Cole a saída do comando na sua mensagem se o agente precisar dela.",
         "terminal_output_not_queued_secret": "Cole você mesmo a saída se o agente precisar dela. Ela parecia uma senha ou chave.",
         "program_wake_failed": "Este bot não conseguiu concluir a solicitação do seu programa (ref: {{ref}}) e não vai tentar de novo. Verifique o que ele já fez e faça seu programa enviá-la novamente.",
+        "background_job_memory_stopped": "A memória está criticamente baixa, então o {{productName}} está interrompendo a tarefa em segundo plano \"{{description}}\" neste chat. Das tarefas em segundo plano que ele conseguiu medir e interromper, esta era a que usava mais memória ({{mb}} MB).",
         "webhook_message_waiting": "Uma mensagem de webhook está esperando porque não é possível ler as configurações de webhooks. Ela será executada quando puderem ser lidas de novo."
       },
       "turnBlock": {
