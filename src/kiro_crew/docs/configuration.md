@@ -1634,7 +1634,7 @@ The path must resolve to a regular file inside the models folder. A name with `.
 
 The file is hashed on every load and is not used unless it matches the digest, so a file replaced in the models folder is refused rather than run. If either setting is missing or malformed, `custom` falls back to the default model with a warning.
 
-Only whisper.cpp ggml weights work. This picks a different model for the bundled recognizer, not a different recognizer.
+Only whisper.cpp ggml weights work. Any other file is refused when you start dictating, with a message that names it. This picks a different model for the bundled recognizer, not a different recognizer.
 
 ## Environment Variables
 

@@ -471,8 +471,13 @@ async def _registered_clip(registered: Any, audio_path: str, stt_config: Any) ->
     return None
 
 
-async def transcribe_audio(audio_path: str, stt_config=None) -> str | None:  # type: ignore[no-untyped-def]
+async def transcribe_audio(  # type: ignore[no-untyped-def]
+    audio_path: str, stt_config=None, *, on_model_refused=None
+) -> str | None:
     """Transcribe an audio file. Returns the text, ``""``, or None.
+
+    *on_model_refused* is called with the ``stt.Availability`` that says why the
+    user's own model file was not loaded. The answer is None then too.
 
     None on every failure, and never an exception: eight channel adapters call
     this and turn None into a visible "transcription failed" note for the user,
@@ -534,7 +539,7 @@ async def transcribe_audio(audio_path: str, stt_config=None) -> str | None:  # t
         # ``local``. The config loader admits only the selectable providers: a
         # retired name has already become ``local``, an unknown one ``off``
         # (refused above), and a registered one was dispatched just above.
-        result = await _transcribe_local(audio_path, stt_config)
+        result = await _transcribe_local(audio_path, stt_config, on_model_refused=on_model_refused)
 
     if result:
         # Unconditional, on every provider's output, in one off-loop hop.

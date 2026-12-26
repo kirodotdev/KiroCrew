@@ -96,6 +96,17 @@ describe('ChatInput — dictation panel', () => {
     expect(document.activeElement).toBe(ta)
   })
 
+  it.each([['stt_model_invalid', 1], ['stt_decode_failed', 0]])('links Settings, Voice for a refused model file only (%s)', (voiceErrorCode, links) => {
+    renderWithProviders(
+      <ComposerVoiceSliceOverride inputProps={{ voiceError: 'notes.bin is not usable.', voiceErrorCode }}>
+        <ChatInput {...base} value="" />
+      </ComposerVoiceSliceOverride>,
+    )
+    expect(screen.getByTestId('voice-status-error')).toHaveTextContent('notes.bin is not usable.')
+    const found = screen.queryAllByRole('link', { name: 'Open settings' })
+    expect(found.map(a => a.getAttribute('href'))).toEqual(Array(links).fill('/settings/voice'))
+  })
+
   it('leaves the textarea visible when the panel is not showing', () => {
     renderWithProviders(<ChatInput {...base} value="hello" />)
     const ta = screen.getByLabelText('Message input')

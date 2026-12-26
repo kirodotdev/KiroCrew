@@ -1311,6 +1311,7 @@ export function composerVoiceInputProps(cv: ComposerVoice) {
     // The capture's own error wins: a microphone that never recorded outranks a
     // cleanup pass that did not run.
     voiceError: voice.error ?? polishError,
+    voiceErrorCode: voice.error ? voice.errorCode : '',
     /* Retry, Save and Discard for the audio of a failed transcription. Ungated,
        like the error it belongs to: every composer showing the notice offers
        them, and a retried transcript still lands in the session that spoke. */

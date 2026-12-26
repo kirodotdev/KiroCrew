@@ -454,6 +454,31 @@ class TestTranscribeAudio:
         assert await transcribe_audio(str(audio), cfg) is None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("code", "reported"),
+        [
+            (stt.CODE_MODEL_INVALID, True),
+            (stt.CODE_MODEL_UNCHECKED, True),
+            (stt.CODE_MODEL_MISSING, False),
+        ],
+    )
+    async def test_a_refused_custom_model_is_reported_beside_the_none(
+        self, tmp_path, monkeypatch, code, reported
+    ):
+        audio = tmp_path / "voice.wav"
+        _write_wav(audio, _ramp_int16(1600))
+        cfg = SttConfig(enabled=True, provider="local")
+        refusal = stt.Availability(False, code, "notes.bin")
+        monkeypatch.setattr(stt, "availability", lambda: stt.Availability(True))
+        monkeypatch.setattr(stt, "transcribe_pcm", AsyncMock(return_value=("", refusal)))
+        seen: list = []
+
+        assert await transcribe_audio(str(audio), cfg, on_model_refused=seen.append) is None
+        assert seen == ([refusal] if reported else [])
+        # A caller that does not ask, such as a channel adapter, still gets only None.
+        assert await transcribe_audio(str(audio), cfg) is None
+
+    @pytest.mark.asyncio
     async def test_boilerplate_only_transcript_is_an_empty_string_not_none(
         self, tmp_path, monkeypatch
     ):

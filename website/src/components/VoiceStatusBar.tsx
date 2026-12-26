@@ -7,6 +7,7 @@ import ErrorNotice from './ErrorNotice'
 import MicSourceMenu from './MicSourceMenu'
 import RecordingElapsed from './RecordingElapsed'
 import VoiceMuteButton from './VoiceMuteButton'
+import { settingsPath } from './settingsPath'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './ui/dropdown-menu'
 
 import { i18nT } from '../i18n/t'
@@ -32,6 +33,8 @@ interface Props {
   deviceId?: string
   /** Human-readable mic error, or null when none. */
   error?: string | null
+  /** The gateway's code for `error`. A refused speech model file gets a link to Settings, Voice. */
+  errorCode?: string
   /** Dismiss the error. */
   onDismissError?: () => void
   /**
@@ -153,7 +156,7 @@ function DelayedDrainNotice({ active, children }: { active: boolean; children: R
   )
 }
 
-export default function VoiceStatusBar({ recording, level, muted = false, onToggleMute, deviceLabel, deviceId, error, onDismissError, keptRecording, onSelectDevice, deviceSwitchIsLive, download, draining, onCancelDrain, notice, transcribing = false }: Props) {
+export default function VoiceStatusBar({ recording, level, muted = false, onToggleMute, deviceLabel, deviceId, error, errorCode, onDismissError, keptRecording, onSelectDevice, deviceSwitchIsLive, download, draining, onCancelDrain, notice, transcribing = false }: Props) {
   /* Addresses the one visible sentence that says what a discard costs, so the
      discard button can point at it. Above the early returns because it is a
      hook, and generated rather than fixed because two panes can each mount a
@@ -183,6 +186,12 @@ export default function VoiceStatusBar({ recording, level, muted = false, onTogg
           onDismiss={kept ? undefined : onDismissError}
           testId="voice-status-error"
         />
+        {errorCode === 'stt_model_invalid' && (
+          /* A new tab: this one holds the draft and the kept recording. */
+          <a href={settingsPath({ tab: 'voice' })} target="_blank" rel="noopener noreferrer" aria-describedby={errorId} className="shrink-0 underline hover:no-underline">
+            {i18nT('components.voiceDisabledModal.open_settings')}
+          </a>
+        )}
         {kept && (
           /* Two controls at most (AUTOSDE max-two-buttons-per-row). With Retry
              on offer it leads, since it is what recovers the words, and Save

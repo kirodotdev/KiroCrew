@@ -9,11 +9,13 @@ is ever downloaded for a custom model.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import os
 import sys
+import threading
 import unittest.mock
 from pathlib import Path
 
@@ -24,9 +26,10 @@ from kiro_crew.config.sections import (
     _validated_stt_custom_path,
     _validated_stt_custom_sha256,
 )
-from kiro_crew.stt import models
+from kiro_crew.stt import models, preflight
 from kiro_crew.stt import session as stt_session
 from kiro_crew.testing.links import make_dir_link
+from kiro_crew.testing.wait import default_timeout
 
 _PAYLOAD = b"custom weights" * 64
 _DIGEST = hashlib.sha256(_PAYLOAD).hexdigest()
@@ -460,9 +463,98 @@ async def test_the_engine_loads_the_file_ensure_vetted(monkeypatch, models_dir, 
 
     monkeypatch.setattr(engine_mod.WhisperEngine, "_build_model", staticmethod(_build))
     monkeypatch.setattr(models, "store", lambda: models.ModelStore())
+    monkeypatch.setattr(engine_mod.preflight, "model_loads", lambda _path, _timeout: True)
 
     eng = engine_mod.WhisperEngine(idle_evict_secs=600)
     result = await eng.ensure_loaded(models.CUSTOM_MODEL, "en")
 
     assert result.ok, result
     assert built == [str(placed.resolve())]
+
+
+@pytest.fixture
+def custom_engine(monkeypatch, placed, no_download):
+    """An engine set to the ``placed`` file, and the paths its native build was given."""
+    from kiro_crew.stt import engine as engine_mod
+
+    monkeypatch.setattr(engine_mod, "probe", lambda: engine_mod.Availability(True))
+    monkeypatch.setattr(models, "resolve", lambda _name: _custom())
+    monkeypatch.setattr(models, "store", lambda: models.ModelStore())
+    monkeypatch.setattr(engine_mod.preflight, "binary_identity", lambda: None)
+    built: list[str] = []
+    monkeypatch.setattr(
+        engine_mod.WhisperEngine,
+        "_build_model",
+        staticmethod(lambda key: built.append(key.model_path) or object()),
+    )
+    return engine_mod.WhisperEngine(idle_evict_secs=600), built
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_is_not_a_model_is_refused_by_name_before_the_load(custom_engine, placed):
+    """The binding returns an object for such a file, and the first decode on it ends
+    the process. ``placed`` holds no ggml magic and matches its own SHA-256."""
+    eng, built = custom_engine
+
+    result = await eng.ensure_loaded(models.CUSTOM_MODEL, "en")
+
+    assert (result.ok, result.code) == (False, "stt_model_invalid")
+    assert _NAME in result.detail
+    assert built == []
+    assert not eng.loaded
+    assert placed.read_bytes() == _PAYLOAD
+
+
+@pytest.mark.asyncio
+async def test_only_a_pass_is_kept_and_an_unfinished_check_loads_nothing(
+    custom_engine, monkeypatch
+):
+    eng, built = custom_engine
+    answers = [None, False, True]
+    allowed: list[float] = []
+    monkeypatch.setattr(
+        preflight, "model_loads", lambda _path, timeout: allowed.append(timeout) or answers.pop(0)
+    )
+
+    codes = [(await eng.ensure_loaded(models.CUSTOM_MODEL, "en")).code for _ in range(2)]
+    assert codes == ["stt_model_unchecked", "stt_model_invalid"]
+    assert built == []
+    # The check ends before the caller stops waiting, so its own answer arrives.
+    assert all(0 < timeout < eng._timeout_secs for timeout in allowed)
+
+    # The third attempt passes; the reload for another language asks nothing more.
+    assert (await eng.ensure_loaded(models.CUSTOM_MODEL, "en")).ok
+    assert (await eng.ensure_loaded(models.CUSTOM_MODEL, "fr")).ok
+    assert (answers, len(built)) == ([], 2)
+
+
+@pytest.mark.asyncio
+async def test_a_caller_that_leaves_during_the_check_lets_no_second_load_start(
+    custom_engine, monkeypatch
+):
+    """The child holds the weights until it exits, whoever is still waiting for it."""
+    eng, _built = custom_engine
+    started, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    asked: list[str] = []
+
+    def _loads(path, _timeout):
+        asked.append(path)
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(default_timeout()), "the test never released the check"
+        return True
+
+    monkeypatch.setattr(preflight, "model_loads", _loads)
+    first = asyncio.create_task(eng.ensure_loaded(models.CUSTOM_MODEL, "en"))
+    try:
+        await asyncio.wait_for(started.wait(), default_timeout())
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        second = await eng.ensure_loaded(models.CUSTOM_MODEL, "en")
+        assert (second.ok, second.detail) == (False, "a model load is already running")
+        assert len(asked) == 1
+    finally:
+        release.set()
+        if eng._load_future is not None:
+            await asyncio.wait_for(eng._load_future, default_timeout())
