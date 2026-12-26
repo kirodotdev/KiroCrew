@@ -135,7 +135,9 @@ class TestCli:
             lambda s, b, builtin, only: calls.append(("connect", s, b, builtin, only)) or 3,
         )
         monkeypatch.setattr(
-            posture_gate, "main", lambda m, serve: calls.append(("posture", m, serve)) or 4
+            posture_gate,
+            "main",
+            lambda m, serve, builtin: calls.append(("posture", m, serve, builtin)) or 4,
         )
         monkeypatch.setattr(file_gate, "main", lambda s: calls.append(("gate", s)) or 5)
         assert cli.main(["connect", "--server", "chat", "--bot", "momo"]) == 3
@@ -143,12 +145,14 @@ class TestCli:
         only = ["--only-conversation", "home-momo"]
         assert cli.main(["connect", "--server", "chat", "--bot", "momo", "--builtin", *only]) == 3
         assert cli.main(["posture", "--member", "chat", "--serve"]) == 4
+        assert cli.main(["posture", "--member", "bot-messaging", "--serve", "--builtin"]) == 4
         assert cli.main(["gate-file", "--server", "chat"]) == 5
         assert calls == [
             ("connect", "chat", "momo", False, ""),
             ("connect", "chat", "momo", True, ""),
             ("connect", "chat", "momo", True, "home-momo"),
-            ("posture", "chat", True),
+            ("posture", "chat", True, False),
+            ("posture", "bot-messaging", True, True),
             ("gate", "chat"),
         ]
 
@@ -192,6 +196,8 @@ class TestMcpHttpClient:
             {"result": {"structuredContent": {"a": 1}}},
             _text('{"b": 2}'),
             {"result": {"isError": True, "content": [{"text": "boom"}]}},
+            # The MCP SDK's prefix is dropped: the tool's own message is read.
+            {"result": {"isError": True, "content": [{"text": "Error executing tool t: no x"}]}},
             _text("not json"),
             _text("[1]"),
             {"error": {"message": "bad request"}},
@@ -201,7 +207,14 @@ class TestMcpHttpClient:
             async with McpHttpClient(str(srv.make_url("/mcp")), "k") as client:
                 assert await client.call_tool("t", {}, 30) == {"a": 1}
                 assert await client.call_tool("t", {}, 30) == {"b": 2}
-                for why in ("boom", "not JSON", "not an object", "bad request", "HTTP 503"):
+                for why in (
+                    "boom",
+                    "^no x$",
+                    "not JSON",
+                    "not an object",
+                    "bad request",
+                    "HTTP 503",
+                ):
                     with pytest.raises(ChannelServerError, match=why):
                         await client.call_tool("t", {}, 30)
         headers = seen[-1]["headers"]
@@ -1093,7 +1106,7 @@ class TestListenerOfAnotherUser:
                 server="channel-chat",
                 out=out,
                 err=io.StringIO(),
-                permitted=lambda: True,
+                refusal=lambda: None,
                 redact=lambda text: text,
             )
             call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"arguments": {}}}
@@ -1210,10 +1223,11 @@ class TestBootWiring:
         monkeypatch.setattr(deliver, "deliver_to_session", deliver_to_session)
         monkeypatch.setattr(deliver, "stop_session", stop_session)
         monkeypatch.setattr(
-            "kiro_crew.mcp_core_parts.governance._vet_messaging_governance", lambda s, k: None
+            "kiro_crew.mcp_core_parts.governance._vet_messaging_governance", lambda s, k, **kw: None
         )
         monkeypatch.setattr(
-            "kiro_crew.mcp_core_parts.governance._vet_channel_governance", lambda s, m, k: "no"
+            "kiro_crew.mcp_core_parts.governance._vet_channel_governance",
+            lambda s, m, k, **_: "no",
         )
         allow = {"chat": True}
         orch = self._orch()
@@ -1514,11 +1528,11 @@ class TestConnectServe:
         monkeypatch.setattr("kiro_crew.config.KiroCrewConfig.load", lambda *a, **k: None)
         monkeypatch.setattr(
             "kiro_crew.mcp_core_parts.governance._vet_messaging_governance",
-            lambda s, k: asked.append(("messaging", s)) or None,
+            lambda s, k, **kw: asked.append(("messaging", s)) or None,
         )
         monkeypatch.setattr(
             "kiro_crew.mcp_core_parts.governance._vet_channel_governance",
-            lambda s, m, k: asked.append(("channel", s, m)) or None,
+            lambda s, m, k, **_: asked.append(("channel", s, m)) or None,
         )
         key_file = host.runtime_file(tmp_path / boot.STATE_DIRNAME, "chat", "momo")
         key_file.parent.mkdir(parents=True)
@@ -1534,7 +1548,7 @@ class TestConnectServe:
         )
         assert connect.connect("chat", "momo") == 0
         assert built["headers"] == {"Authorization": "Bearer k"}
-        assert built["server"] == "channel-chat" and built["permitted"]()
+        assert built["server"] == "channel-chat" and built["refusal"]() is None
         assert asked == [("messaging", "dashboard:s"), ("channel", "dashboard:s", "chat")]
 
 

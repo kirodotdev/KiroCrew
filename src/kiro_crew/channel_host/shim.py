@@ -33,6 +33,7 @@ from typing import Any
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
+from kiro_crew.owner_only_files import ensure_directory
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +109,7 @@ class CursorStore:
             except (OSError, ValueError):
                 current = {}
             current[bot] = cursor
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            ensure_directory(self.path.parent)
             atomic_write(self.path, json.dumps(current), restrict_to_owner=True)
 
 
