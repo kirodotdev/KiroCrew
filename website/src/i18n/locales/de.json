@@ -4790,6 +4790,10 @@
       "schedule_body_while_running": "Ein Zeitplan führt eine Aufgabe zu festen Zeiten aus und meldet dir das Ergebnis, solange Crew läuft. Beispiel: jeden Werktag um 8:45 Uhr ein Überblick über deine Pull Requests.",
       "schedule_example_prompt": "Gib mir jeden Werktag um 8:45 Uhr einen Überblick über meine offenen Pull Requests",
       "set_up_in_chat": "Im Chat einrichten",
+      "discover_title": "Neu hier? Was Apps sind",
+      "discover_body": "Apps geben Crew neue Fähigkeiten, etwa gründliche Recherche oder eine Aufgabenwarteschlange.",
+      "discover_example_prompt": "Installiere Research Lab und recherchiere ein Thema",
+      "try_in_chat": "Im Chat ausprobieren",
       "turn_off": "Seitenanleitungen ausschalten",
       "close": "Diese Anleitung schließen",
       "save_failed": "Deine Auswahl konnte nicht gespeichert werden. Schließe die Seitenanleitung beim nächsten Besuch noch einmal."

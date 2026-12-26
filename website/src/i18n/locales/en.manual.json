@@ -2875,6 +2875,10 @@
       "schedule_body_while_running": "A schedule runs a task on a timer and reports back while Crew is running. Example: a brief on your pull requests every weekday at 8:45.",
       "schedule_example_prompt": "Every weekday at 8:45, brief me on my open pull requests",
       "set_up_in_chat": "Set one up in chat",
+      "discover_title": "New here? What apps are",
+      "discover_body": "Apps add new things Crew can do, like deep research or a task queue.",
+      "discover_example_prompt": "Install Research Lab and research a topic",
+      "try_in_chat": "Try one in chat",
       "turn_off": "Turn off page guides",
       "close": "Close this guide",
       "save_failed": "Couldn't save your choice. Close the page guide again on your next visit."

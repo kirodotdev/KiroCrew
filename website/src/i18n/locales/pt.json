@@ -4870,6 +4870,10 @@
       "schedule_body_while_running": "Um agendamento executa uma tarefa em horários definidos e informa o resultado enquanto o Crew está em execução. Exemplo: um resumo dos seus pull requests em cada dia útil às 8:45.",
       "schedule_example_prompt": "Em cada dia útil às 8:45, me dê um resumo dos meus pull requests abertos",
       "set_up_in_chat": "Criar um no chat",
+      "discover_title": "Primeira vez aqui? O que são apps",
+      "discover_body": "Os apps adicionam novas coisas que o Crew pode fazer, como uma pesquisa aprofundada ou uma fila de tarefas.",
+      "discover_example_prompt": "Instale o Research Lab e pesquise um tema",
+      "try_in_chat": "Experimentar um no chat",
       "turn_off": "Desativar os guias de página",
       "close": "Fechar este guia",
       "save_failed": "Não foi possível salvar sua escolha. Feche o guia da página de novo na próxima visita."

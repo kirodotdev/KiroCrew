@@ -4710,6 +4710,10 @@
       "schedule_body_while_running": "スケジュールは、Crew の実行中に、決まった時刻にタスクを実行して結果を報告します。例：平日の毎朝 8:45 に、プルリクエストの概要を報告します。",
       "schedule_example_prompt": "平日の毎朝 8:45 に、オープン中のプルリクエストの概要を報告してください",
       "set_up_in_chat": "チャットで設定する",
+      "discover_title": "はじめての方へ：アプリとは",
+      "discover_body": "アプリは、詳しい調査やタスクキューなど、Crew にできることを増やします。",
+      "discover_example_prompt": "Research Lab をインストールして、トピックを 1 つ調査してください",
+      "try_in_chat": "チャットで試す",
       "turn_off": "ページガイドをオフにする",
       "close": "このガイドを閉じる",
       "save_failed": "選択を保存できませんでした。次回開いたときに、ページガイドをもう一度閉じてください。"

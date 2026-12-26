@@ -6006,6 +6006,10 @@
       "schedule_body_while_running": "Zamanlama, Crew çalıştığı sürece bir görevi belirlenen saatlerde çalıştırır ve sonucu size bildirir. Örnek: her iş günü 8:45'te pull request'lerinizin özeti.",
       "schedule_example_prompt": "Her iş günü 8:45'te açık pull request'lerimin özetini ver",
       "set_up_in_chat": "Sohbette bir tane ayarlayın",
+      "discover_title": "Burada yeni misiniz? Uygulamalar nedir",
+      "discover_body": "Uygulamalar Crew'a yeni yetenekler ekler; örneğin derinlemesine araştırma veya bir görev kuyruğu.",
+      "discover_example_prompt": "Research Lab'i yükle ve bir konuyu araştır",
+      "try_in_chat": "Sohbette bir tane deneyin",
       "turn_off": "Sayfa kılavuzlarını kapat",
       "close": "Bu kılavuzu kapat",
       "save_failed": "Seçiminiz kaydedilemedi. Bir sonraki ziyaretinizde sayfa kılavuzunu yeniden kapatın."

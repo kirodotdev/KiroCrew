@@ -4710,6 +4710,10 @@
       "schedule_body_while_running": "计划会在 Crew 运行期间按设定的时间运行任务并向你汇报结果。例如：每个工作日 8:45 汇报你的拉取请求概况。",
       "schedule_example_prompt": "每个工作日 8:45 向我汇报我未关闭的拉取请求概况",
       "set_up_in_chat": "在聊天中设置一个",
+      "discover_title": "第一次来？了解什么是应用",
+      "discover_body": "应用为 Crew 增加新的能力，例如深度研究或任务队列。",
+      "discover_example_prompt": "安装 Research Lab 并研究一个主题",
+      "try_in_chat": "在聊天中试用一个",
       "turn_off": "关闭所有页面指南",
       "close": "关闭此指南",
       "save_failed": "无法保存你的选择。请在下次访问时再次关闭页面指南。"

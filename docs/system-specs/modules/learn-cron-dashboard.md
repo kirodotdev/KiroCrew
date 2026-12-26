@@ -3054,20 +3054,34 @@ Clicking any card (row or gallery) opens the **existing** create panel with thos
 
 With the default-off `dashboard.feature_previews.first_run_cards` preview on, a
 card under the Schedule page's header (`components/PageIntro.tsx`) says what a
-schedule is. It shows until the owner answers: ✕ closes this page's guide for
+schedule is, and one above Discover's tabs (`pages/apps/DiscoverPage.tsx`) says
+what an app is. It shows until the viewer answers: ✕ closes this page's guide for
 good, **Turn off page guides** those of every page, one added later included.
-**Set one up in chat** opens a new chat with a message in the message box, not
-sent, and leaves the guide as it is. With the preview off nothing is read or stored.
+The first button (**Set one up in chat** on Schedule, **Try one in chat** on
+Discover) opens a new chat with a message in the message box, not sent, and
+leaves the guide as it is. With the preview off nothing is read or stored.
 
-A visit is one mount of the page (`hooks/usePageIntro.ts`). Whether the guide
+A visit is one mount of the page (`hooks/usePageIntro.ts`); Discover's two tabs
+are one visit. Whether the guide
 shows is decided once, from the browser's own copy as the page opens, so the page
 waits for nothing and the guide never pushes it down later. An embedded pane has
-no page guide. A Shared Crew teammate (`useViewerIsNotOwner`) has none either: the
+no page guide. On Schedule a Shared Crew teammate (`useViewerIsNotOwner`) has none
+either: the
 viewer counts as the owner until the gateway says otherwise (an answer given before
-that is stored), and then the guide goes. A guide that went, also because the preview
+that is stored), and then the guide goes. On Discover a teammate sees the guide and
+can close it, and who the viewer is is not asked. A guide that went, also because the preview
 was switched off, stays away for the visit.
 
-The answers are the keys `kirocrew:page-intro-dismissed:schedule` and
+Discover's first button loses nothing typed in Sources. The install path is kept
+in memory (`components/appstore/SourcesPopover.tsx`) until it is installed or
+cleared, so it is there on the way back; a reload or another browser tab does not
+have it. When Sources is open as the new chat is ready, or the visit that asked
+for it is over, or the address is already another page's, the chat is created
+and the user stays where they are. A change of tab is no leaving. What is typed
+in the form for a source goes when Sources closes.
+
+The answers are the keys `kirocrew:page-intro-dismissed:schedule`,
+`kirocrew:page-intro-dismissed:discover` and
 `kirocrew:page-intro-dismissed:all`, `'1'` once given; any other value counts as
 not closed. They are in `DURABLE_PREF_KEYS`, so the host
 [backs them up](config.md#browser-ui-preferences-ui-prefsjson) and a new browser

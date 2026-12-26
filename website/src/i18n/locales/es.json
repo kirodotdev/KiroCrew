@@ -4870,6 +4870,10 @@
       "schedule_body_while_running": "Una programación ejecuta una tarea a las horas que elijas y te informa del resultado mientras Crew está en marcha. Ejemplo: un resumen de tus pull requests cada día laborable a las 8:45.",
       "schedule_example_prompt": "Cada día laborable a las 8:45, hazme un resumen de mis pull requests abiertas",
       "set_up_in_chat": "Crear una en el chat",
+      "discover_title": "¿Es tu primera vez aquí? Qué son las apps",
+      "discover_body": "Las apps añaden cosas nuevas que Crew puede hacer, como una investigación a fondo o una cola de tareas.",
+      "discover_example_prompt": "Instala Research Lab e investiga un tema",
+      "try_in_chat": "Probar una en el chat",
       "turn_off": "Desactivar las guías de página",
       "close": "Cerrar esta guía",
       "save_failed": "No se pudo guardar tu elección. Cierra la guía de página otra vez en tu próxima visita."

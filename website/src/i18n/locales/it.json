@@ -4870,6 +4870,10 @@
       "schedule_body_while_running": "Una pianificazione esegue un’attività a orari fissi e ti riferisce il risultato mentre Crew è in esecuzione. Esempio: un riepilogo delle tue pull request ogni giorno feriale alle 8:45.",
       "schedule_example_prompt": "Ogni giorno feriale alle 8:45 fammi un riepilogo delle mie pull request aperte",
       "set_up_in_chat": "Creane una nella chat",
+      "discover_title": "Prima volta qui? Che cosa sono le app",
+      "discover_body": "Le app aggiungono nuove cose che Crew può fare, come una ricerca approfondita o una coda di attività.",
+      "discover_example_prompt": "Installa Research Lab e fai una ricerca su un argomento",
+      "try_in_chat": "Provane una nella chat",
       "turn_off": "Disattiva le guide delle pagine",
       "close": "Chiudi questa guida",
       "save_failed": "Impossibile salvare la tua scelta. Chiudi di nuovo la guida della pagina alla prossima visita."

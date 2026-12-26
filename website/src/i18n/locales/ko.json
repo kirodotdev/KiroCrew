@@ -4710,6 +4710,10 @@
       "schedule_body_while_running": "스케줄은 Crew가 실행 중인 동안 정해진 시간에 작업을 실행하고 결과를 알려 줍니다. 예: 평일 오전 8:45마다 풀 리퀘스트 브리핑.",
       "schedule_example_prompt": "평일 오전 8:45마다 열려 있는 내 풀 리퀘스트를 브리핑해 줘",
       "set_up_in_chat": "채팅에서 설정하기",
+      "discover_title": "처음이신가요? 앱이란",
+      "discover_body": "앱은 심층 리서치나 작업 대기열처럼 Crew가 할 수 있는 새로운 일을 추가합니다.",
+      "discover_example_prompt": "Research Lab을 설치하고 주제 하나를 조사해 줘",
+      "try_in_chat": "채팅에서 사용해 보기",
       "turn_off": "페이지 가이드 끄기",
       "close": "이 가이드 닫기",
       "save_failed": "선택을 저장할 수 없습니다. 다음에 방문할 때 페이지 가이드를 다시 닫으세요."

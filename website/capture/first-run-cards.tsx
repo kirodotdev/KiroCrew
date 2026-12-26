@@ -9,6 +9,7 @@
  * - ?scene=failed  the suggestions request fails: three cards under the error line.
  * - ?scene=crew    Crew serves three suggestions, and "Show more ideas" is pressed.
  * - ?scene=settings  the preview's own row in Settings > Developer > Feature Previews.
+ * - ?scene=discover  the page guide on the REAL DiscoverPage, with three apps.
  * - ?scene=page  the whole chat page (the REAL ChatPage): sidebar, start screen and message box.
  * - ?scene=schedule  the page guide on the REAL SchedulePage, without jobs.
  * - ?scene=german  the whole chat page with German chosen, while Crew's answer is still the set written for English.
@@ -25,12 +26,13 @@ import { initI18n } from '../src/i18n/all'
 import { LanguageContext, type LanguageContextValue } from '../src/i18n/LanguageProvider'
 import { store, type RootState } from '../src/store'
 import chatReducer from '../src/store/chatSlice'
-import dashboardReducer from '../src/store/dashboardSlice'
+import dashboardReducer, { sseConnected } from '../src/store/dashboardSlice'
 import notificationsReducer from '../src/store/notificationsSlice'
 import { ThemeProvider } from '../src/hooks/useTheme'
 import { api } from '../src/api/client'
 import WelcomeView from '../src/components/WelcomeView'
 import SchedulePage from '../src/pages/SchedulePage'
+import DiscoverPage from '../src/pages/apps/DiscoverPage'
 import { FeaturePreviewsSection } from '../src/pages/settings/FeaturePreviewsSection'
 import { i18nT } from '../src/i18n/t'
 import { PREVIEW_FIRST_RUN_CARDS } from '../src/utils/previewFlags'
@@ -95,6 +97,18 @@ const pageStore = configureStore({
   },
 })
 
+if (scene === 'discover') {
+  // A guide closed in an earlier capture must not change this one.
+  for (const which of ['discover', 'all']) localStorage.removeItem(`kirocrew:page-intro-dismissed:${which}`)
+  const apps = [
+    { name: 'research-lab', displayName: 'Research Lab', description: 'Research a topic in depth and get a report.', tags: ['research'] },
+    { name: 'task-queue', displayName: 'Task Queue', description: 'Queue tasks and let Crew work through them.', tags: ['productivity'] },
+    { name: 'team-notes', displayName: 'Team Notes', description: 'Keep your project notes in one place.', tags: ['writing'] },
+  ].map(a => ({ ...a, version: '1.0.0', author: 'Example team', installed: false, provenance: 'official' }))
+  Object.assign(api, { listApps: async () => [], listRegistry: async () => ({ apps }), listRegistries: async () => ({ pinned: [], registries: [] }) })
+  store.dispatch(sseConnected())
+}
+
 createRoot(document.getElementById('root')!).render(
   <Provider store={ChatPage ? pageStore : store}><MemoryRouter><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
     <ThemeProvider><LanguageContext.Provider value={languageValue}>
@@ -102,6 +116,8 @@ createRoot(document.getElementById('root')!).render(
         <div id="page" style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}><ChatPage /></div>
       ) : scene === 'schedule' ? (
         <div className="h-screen flex flex-col bg-bg text-text" data-capture-root><SchedulePage /></div>
+      ) : scene === 'discover' ? (
+        <div className="h-screen flex flex-col bg-bg text-text" data-capture-root><DiscoverPage /></div>
       ) : scene === 'phone' ? (
         // A frame has its own viewport, so the page inside lays out at phone width.
         // Sized by style: a class named only under capture/ is not in the built CSS.
