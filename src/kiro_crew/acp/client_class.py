@@ -362,7 +362,7 @@ class AcpClient:
         # from the spawn until ``_reset_state``. It holds what its launch read back
         # (``_harness_read_back``). None for the kiro-cli arm and before a spawn.
         self._process_adapter: ProcessAdapter | None = None
-        self._mimocode_governed_stop: tuple[str, str] | None = None
+        self._governed_mcp_stop: tuple[str, str] | None = None
         # The per-session nonce a gate extension echoes in every dialog it raises;
         # minted by the pi, DeepSeek Harness or Strands launch, placed in the child's
         # environment there, and the only key under which a permission frame is read
@@ -1484,7 +1484,7 @@ class AcpClient:
     _drop_superseded_config_frames = _client_permissions._drop_superseded_config_frames
     _refuse_session_config_drift = _client_permissions._refuse_session_config_drift
     _tripwire_pi_gate = _client_permissions._tripwire_pi_gate
-    _tripwire_mimocode_governed_mcp = _client_permissions._tripwire_mimocode_governed_mcp
+    _tripwire_governed_mcp = _client_permissions._tripwire_governed_mcp
     # Answer an MCP server's elicitation on this client: ``kiro_crew.acp.client_elicitation``.
     _handle_elicitation_request = _client_elicitation._handle_elicitation_request
     _audit_elicitation_decision = _client_elicitation._audit_elicitation_decision

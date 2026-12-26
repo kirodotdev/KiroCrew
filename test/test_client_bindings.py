@@ -318,7 +318,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_track_prompt_usage": ("function", False, "c8d5c402278d", "client_usage"),
     "_track_tool_call": ("function", False, "87459833bc5c", "client_tool_events"),
     "_track_usage_update": ("function", False, "87459833bc5c", "client_usage"),
-    "_tripwire_mimocode_governed_mcp": ("function", True, "cdc60cf69a99", "client_permissions"),
+    "_tripwire_governed_mcp": ("function", True, "cdc60cf69a99", "client_permissions"),
     "_tripwire_permission_state": ("function", True, "87459833bc5c", "client_permissions"),
     "_tripwire_pi_gate": ("function", True, "87459833bc5c", "client_permissions"),
     "_tripwire_session_config": ("function", True, "87459833bc5c", "client_permissions"),

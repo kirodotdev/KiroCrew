@@ -545,7 +545,20 @@ def managed_mcp_spec_entry(name: str, *, include_opt_in: bool = False) -> dict[s
     return copy.deepcopy(entry)
 
 
-def _resolve_managed_mcp_spec_entry(name: str, *, include_opt_in: bool) -> dict[str, Any] | None:
+def managed_mcp_invocation_ignoring_gate(name: str) -> dict[str, Any] | None:
+    """:func:`managed_mcp_spec_entry` with ``include_opt_in``, whatever its ``spec_gate`` answers.
+
+    For a confined stub's routing check alone
+    (``mcp_gateway.stub._attested_control_plane``): inside a harness's credential
+    mask a gate that reads a withheld keystone answers closed, and that check only
+    decides whether the stub asks gatewayd, which re-runs the gated check at spawn.
+    """
+    return _resolve_managed_mcp_spec_entry(name, include_opt_in=True, ignore_spec_gate=True)
+
+
+def _resolve_managed_mcp_spec_entry(
+    name: str, *, include_opt_in: bool, ignore_spec_gate: bool = False
+) -> dict[str, Any] | None:
     """:func:`managed_mcp_spec_entry`, resolved live."""
     spec = agent_mod._MANAGED_MCP_SERVERS.get(name)
     if not isinstance(spec, dict):
@@ -559,7 +572,7 @@ def _resolve_managed_mcp_spec_entry(name: str, *, include_opt_in: bool) -> dict[
         # compare against; a CLOSED ``spec_gate`` means the opposite -- the gate
         # exists to keep that backend unspawned, so a spawn under its name is
         # anomalous and must not be handed a token. Skip the first, keep the second.
-        if not _mcp_spec_gate_open(name, spec):
+        if not ignore_spec_gate and not _mcp_spec_gate_open(name, spec):
             return None
     elif not _mcp_server_emission_eligible(name, spec):
         return None

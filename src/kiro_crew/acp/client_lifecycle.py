@@ -18,7 +18,7 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_mcp_report``,
 ``_mcp_report_frame_floor``,
 ``_mcp_spec_dropped``, ``_mcp_stub_lost``, ``_mcp_withheld``, ``_member_stub_allowlist``,
-``_mimocode_governed_stop``,
+``_governed_mcp_stop``,
 ``_oauth_emitted_servers``, ``_pending_oauth_requests``, ``_pi_mcp_handoff``,
 ``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_pi_switched_off_tools``,
 ``_pi_worker_stub_names``, ``_pid``,
@@ -789,7 +789,7 @@ def _reset_state(self: AcpClient) -> None:
     self._session_harness_deny_rules = ()
     # The adapter carries its launch's read-back, so dropping it drops that too.
     self._process_adapter = None
-    self._mimocode_governed_stop = None
+    self._governed_mcp_stop = None
     # Save PID state before clearing it. A root is confirmed exited only
     # when its own Process reports a reaped return code; a missing or
     # unreadable PID is not enough to reclaim its working directory.

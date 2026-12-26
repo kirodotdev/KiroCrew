@@ -12,7 +12,9 @@ import pytest
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CODEX,
+    ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
+    ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
 )
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
@@ -245,11 +247,23 @@ class TestDoctorCommand:
             # Saved but not yet restarted: the overlay holds no stub, so no session has it.
             ("codex", "saved", [(ACP_BACKEND_CODEX,)], _ROUTE_OR_KIRO.format("codex")),
             ("codex", "served", [], None),
-            ("opencode", "served", [(ACP_BACKEND_OPENCODE,)], _KIRO_ONLY.format("opencode")),
+            ("opencode", None, [(ACP_BACKEND_OPENCODE,)], _ROUTE_OR_KIRO.format("opencode")),
+            ("opencode", "served", [], None),
+            ("goose", "served", [(ACP_BACKEND_GOOSE,)], _KIRO_ONLY.format("goose")),
+            ("mimocode", "served", [(ACP_BACKEND_MIMOCODE,)], _KIRO_ONLY.format("mimocode")),
             # A stored "kiro" (the removed Kiro CLI harness) runs on KAS.
             ("kiro", None, [(ACP_BACKEND_KAS,)], None),
         ],
-        ids=["codex", "codex-saved", "codex-served", "opencode-served", "kiro-runs-on-kas"],
+        ids=[
+            "codex",
+            "codex-saved",
+            "codex-served",
+            "opencode",
+            "opencode-served",
+            "goose-served",
+            "mimocode-served",
+            "kiro-runs-on-kas",
+        ],
     )
     def test_a_backend_whose_projection_drops_the_server_is_named_with_the_remedy(
         self, home, enabled, monkeypatch, capsys, backend, routing, asked_for, line
@@ -291,6 +305,36 @@ class TestDoctorCommand:
             assert "Chat backend:" not in out
         else:
             assert line in out.splitlines()
+
+    def test_a_governed_mcp_scope_names_opencode_with_the_kiro_only_remedy(
+        self, home, enabled, monkeypatch, capsys
+    ):
+        from kiro_crew.platform import governance
+
+        config = {
+            "agent": {"acp_backend": "opencode"},
+            "mcp_gateway": {"stub_servers": ["kirocrew-computer"]},
+        }
+        (home / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        monkeypatch.setattr(
+            agent_mod, "gateway_routed_names", lambda: frozenset({"kirocrew-computer"})
+        )
+        monkeypatch.setattr(governance, "mcp_scope_governed_now", lambda: True)
+        monkeypatch.setattr(
+            acp_driver,
+            "agent_spec_mcp_refs",
+            lambda agent, *, backends=None: (
+                True,
+                [(b, ["@kirocrew-computer"], True) for b in backends],
+            ),
+        )
+        assert cu_cli.build_doctor_report().get("withheld_on_backend") == "opencode"
+        with pytest.raises(SystemExit):
+            cu_cli.run_computer(["doctor"])
+        assert _KIRO_ONLY.format("opencode") in capsys.readouterr().out.splitlines()
+
+    def test_the_routable_backends_are_codex_and_opencode_only(self):
+        assert cu_cli._ROUTABLE_BACKENDS == {ACP_BACKEND_CODEX, ACP_BACKEND_OPENCODE}
 
     def test_report_errors_go_to_stderr_and_exit_one(self, monkeypatch, capsys):
         _render(monkeypatch, errors=["the probe broke"])

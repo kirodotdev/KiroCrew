@@ -10,7 +10,7 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_drain_mode_reports``, ``_mcp_notifications``,
-``_mcp_report_frame_floor``, ``_mimocode_governed_stop``, ``_permission_gate_events``,
+``_mcp_report_frame_floor``, ``_governed_mcp_stop``, ``_permission_gate_events``,
 ``_permission_options``, ``_pi_gate_asked_ids``, ``_pi_gate_denied_ids``,
 ``_pi_gate_flushed_ids``, ``_pi_gate_request_tool``, ``_routing_answer_floor``,
 ``_turn_permission_denied``.
@@ -79,6 +79,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
     ACP_BACKENDS_DIRECT_CLIENT_CHILD_CALLS_MARKED,
+    ACP_BACKENDS_GOVERNED_MCP_TRIPWIRE,
     ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL,
     permission_value_for,
     session_config_drift_issue,
@@ -115,6 +116,18 @@ PI_ACP_VERIFIED_VERSION = "0.0.35"
 # Versions already named this process, so a gateway on a newer adapter says so
 # once, not on every session.
 _pi_adapter_versions_noted: set[str] = set()
+
+
+def _live_governed_mcp_issue(client: AcpClient) -> tuple[str, str]:
+    if client.backend == ACP_BACKEND_MIMOCODE:
+        from kiro_crew.acp.harness.mimocode import _mimocode_governed_mcp_issue
+
+        return _mimocode_governed_mcp_issue(client, live=True)
+    if client.backend == ACP_BACKEND_OPENCODE:
+        from kiro_crew.acp.harness.opencode import opencode_governed_stub_issue
+
+        return opencode_governed_stub_issue(client)
+    raise ValueError(f"no governed-MCP check for backend {client.backend!r}")
 
 
 def _scrub_observed(value: object) -> object:
@@ -273,26 +286,25 @@ async def approve_tool(
     capability = mediated_request_capability.ApprovalMint(
         getattr(self, "_session_key", "") or "", gate_event, self
     )
-    if self.backend == ACP_BACKEND_MIMOCODE and gate_event is not None:
-        from kiro_crew.acp.harness.mimocode import _mimocode_governed_mcp_issue
-
-        governed = await asyncio.to_thread(_mimocode_governed_mcp_issue, self, live=True)
+    if self.backend in ACP_BACKENDS_GOVERNED_MCP_TRIPWIRE and gate_event is not None:
+        governed = await asyncio.to_thread(_live_governed_mcp_issue, self)
         if governed[0]:
             # An ``mcp`` control installed since the request was read: the grant is
             # refused here, and the prompt loop stops the harness at its next frame
-            # (``_tripwire_mimocode_governed_mcp``), where the turn can carry the remedy.
-            self._mimocode_governed_stop = governed
+            # (``_tripwire_governed_mcp``), where the turn can carry the remedy.
+            self._governed_mcp_stop = governed
             mediated_request_capability.invalidate_for_gate_event(
                 getattr(self, "_session_key", "") or "", gate_event
             )
             logger.warning(
-                "approve_tool: mimocode mcp control refused req=%s",
+                "approve_tool: %s mcp control refused req=%s",
+                self.backend,
                 _loggable_request_id(request_id),
             )
             self._audit_spec_restriction(
                 tool_name=gate_event.title or "unknown",
                 outcome="denied",
-                reason="mimocode_governed_mcp",
+                reason=f"{self.backend}_governed_mcp",
             )
             await self.reject_tool(request_id)
             return False
@@ -1044,40 +1056,39 @@ async def _refuse_session_config_drift(self: AcpClient) -> None:
             )
 
 
-async def _tripwire_mimocode_governed_mcp(
+async def _tripwire_governed_mcp(
     self: AcpClient, msg: JsonRpcMessage, event: AcpEvent | None = None
 ) -> None:
-    """Stop a MiMo Code session whose MCP servers came under an ``mcp`` control mid-session.
+    """Stop a MiMo Code or opencode session whose MCP servers came under an ``mcp`` control.
 
-    The launch's refusal (``acp.harness.mimocode._mimocode_governed_mcp_issue``),
-    asked again because ``policy_distribution.apply_ceiling`` can install an ``mcp``
+    The launch's refusal (``acp.harness.mimocode._mimocode_governed_mcp_issue``, and
+    for opencode the projection's stub admission), asked again because ``policy_distribution.apply_ceiling`` can install an ``mcp``
     rule after the start: on every permission request (*event*, as the dispatch loop
     built it, so this answers at no site of its own) and before every approval
     (``approve_tool`` rejects and leaves the stop here, with *event* None). The
     request is refused, the harness stopped, and the turn fails with the remedy.
     """
-    if not (self.backend == ACP_BACKEND_MIMOCODE):
+    if self.backend not in ACP_BACKENDS_GOVERNED_MCP_TRIPWIRE:
         return
-    pending = getattr(self, "_mimocode_governed_stop", None)
+    pending = getattr(self, "_governed_mcp_stop", None)
     if pending is None:
         if event is None:
             return
-        from kiro_crew.acp.harness.mimocode import _mimocode_governed_mcp_issue
-
-        fresh = await asyncio.to_thread(_mimocode_governed_mcp_issue, self, live=True)
+        fresh = await asyncio.to_thread(_live_governed_mcp_issue, self)
         if not fresh[0]:
             return
         pending = fresh
         self._audit_spec_restriction(
             tool_name=event.title or "unknown",
             outcome="denied",
-            reason="mimocode_governed_mcp",
+            reason=f"{self.backend}_governed_mcp",
         )
         await self.reject_tool(event.request_id)
-    self._mimocode_governed_stop = None
+    self._governed_mcp_stop = None
     issue, remedy = pending
     logger.error(
-        "mimocode: %s; stopping the harness [session=%s]",
+        "%s: %s; stopping the harness [session=%s]",
+        self.backend,
         _scrub_observed(issue),
         self._session_id,
     )

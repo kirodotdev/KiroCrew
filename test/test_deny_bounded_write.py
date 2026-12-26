@@ -1627,7 +1627,7 @@ class TestEveryBackendIdLogSiteIsSanitized:
             "Permission requested for tool: %s (req=%s)",
             "approve_tool: security floor rejected req=%s: %s",
             "auto-approve identity gate rejected req=%s: %s",
-            "approve_tool: mimocode mcp control refused req=%s",
+            "approve_tool: %s mcp control refused req=%s",
             "approve_tool: req=%s offers no allow of the kind asked for; refusing",
         ],
         "src/kiro_crew/acp/client_claude.py": [],
@@ -1726,6 +1726,7 @@ class TestEveryBackendIdLogSiteIsSanitized:
         "ACP event: method=%s id=%s action=%s": 1,  # action
         "approve_tool: security floor rejected req=%s: %s": 1,  # reason
         "auto-approve identity gate rejected req=%s: %s": 1,  # reason
+        "approve_tool: %s mcp control refused req=%s": 1,
         "send_notification method=%s: %s; activity clock not refreshed": 1,  # outcome
         "Permission requested for tool: %s (req=%s)": 1,  # title (redacted upstream)
         # The stall warnings lead with the no-progress-window phrase (%s) and the

@@ -1,4 +1,4 @@
-"""What a claude or codex session on a spec will not be handed, for code outside the ACP layer.
+"""What a claude, codex or opencode session will not be handed, for code outside the ACP layer.
 
 The twin of :mod:`kiro_crew.agent_sdk.kas_withheld` for the harnesses that are handed
 a session array: a Bot's capability surfaces (``mate_capability_catalog.spec_unusable``)
@@ -24,3 +24,9 @@ def array_spec_withheld(
     from kiro_crew.acp.session_mcp_withheld import spec_withheld
 
     return spec_withheld(agent, spec, tool_limit_withheld=backend == ACP_BACKEND_CODEX)
+
+
+def opencode_admitted_stub_servers() -> frozenset[str]:
+    from kiro_crew.providers.mirrors.opencode import admitted_stub_servers
+
+    return admitted_stub_servers()

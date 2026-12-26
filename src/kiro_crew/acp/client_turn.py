@@ -135,6 +135,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_FORBIDDEN_MODES,
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
     ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR,
+    ACP_BACKENDS_GOVERNED_MCP_TRIPWIRE,
     ACP_BACKENDS_INLINE_COMPACTION,
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
     prompt_command_issue,
@@ -645,10 +646,11 @@ async def _prompt_loop(
                 continue
 
             action = self._process_message(msg, req_id)
-            if self.backend == ACP_BACKEND_MIMOCODE:
+            if self.backend in ACP_BACKENDS_GOVERNED_MCP_TRIPWIRE:
                 # A grant ``approve_tool`` refused under an ``mcp`` control installed
                 # mid-session: stopped here, where the turn can carry the remedy.
-                await self._tripwire_mimocode_governed_mcp(msg)
+                await self._tripwire_governed_mcp(msg)
+            if self.backend == ACP_BACKEND_MIMOCODE:
                 # A model call that returned nothing fails the turn.
                 mimo_answered = mimo_answered or client_mimocode_session.is_turn_content(msg)
                 if action == "complete" and not mimo_answered:
@@ -1265,9 +1267,9 @@ async def _dispatch_events(
                     if msg.id is not None:
                         await self._send_error(msg.id, -32600, "invalid request id")
                     continue
-                if self.backend == ACP_BACKEND_MIMOCODE:
+                if self.backend in ACP_BACKENDS_GOVERNED_MCP_TRIPWIRE:
                     # An ``mcp`` control installed since the start: refused and stopped.
-                    await self._tripwire_mimocode_governed_mcp(msg, permission_event)
+                    await self._tripwire_governed_mcp(msg, permission_event)
                 # Three refusals before the consumer's gate sees the request: a
                 # zero-tool spec, a switched-off tool, and a harness identity that is
                 # absent or names an unmounted server. The third matters HERE as much

@@ -914,6 +914,35 @@ def _native_mount_refusal(session: ProcessSession, native: Collection[str]) -> t
     )
 
 
+def opencode_governed_stub_issue(session: ProcessSession) -> tuple[str, str]:
+    from kiro_crew.providers.mirrors.opencode import _ADMITTED_STUB_SERVERS
+
+    mounted = sorted(
+        {
+            element["name"]
+            for element in session._session_mcp_servers()
+            if isinstance(element, dict)
+            and isinstance(element.get("name"), str)
+            and element["name"] in _ADMITTED_STUB_SERVERS
+        }
+    )
+    if not mounted:
+        return "", ""
+    from kiro_crew.platform.governance import mcp_scope_governed_now
+
+    if not mcp_scope_governed_now():
+        return "", ""
+    names = ", ".join(repr(name) for name in mounted)
+    return (
+        "the security policy or a profile on this host now restricts MCP tools, and Kiro "
+        "Crew cannot apply that restriction to opencode, which reports an MCP call only "
+        f"by its fused '<server>_<tool>' name, so this chat was stopped: it uses the MCP "
+        f"servers {names}",
+        "Start a new chat, which starts without those servers while the restriction is "
+        "in force, or pick another harness in Settings › Agent Harness.",
+    )
+
+
 def settle_opencode_denies(session: ProcessSession, config_content: str) -> frozenset[str]:
     """Record which deny rules are in force after the read-back; return the lost ones.
 

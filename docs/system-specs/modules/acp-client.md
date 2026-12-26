@@ -1754,11 +1754,13 @@ constrains `mcp` at all (`governance.mcp_scope_governed_now`), a session that wo
 mount any server, Crew's array or the harness's own config, is refused after the
 read-back with a remedy naming the servers (`_mimocode_governed_mcp_issue`), and a
 running session asks again at every permission request and before every approval,
-because a ceiling can be installed mid-process (`_tripwire_mimocode_governed_mcp`,
+because a ceiling can be installed mid-process (`_tripwire_governed_mcp`,
 `approve_tool`). That config (`mimocode.json`, `.mimocode/`) is the only source of
 servers besides Crew's array: `MIMOCODE_DISABLE_CLAUDE_CODE_MCP` is pinned on every
 child (`_MIMOCODE_PINNED_ENV`), so Claude Code's `~/.claude.json` or a checkout's
-`.claude.json` cannot start a server the read-back never named.
+`.claude.json` cannot start a server the read-back never named. An opencode session
+that mounted the computer or guide broker stub takes the same tripwire
+(`ACP_BACKENDS_GOVERNED_MCP_TRIPWIRE`, `opencode_governed_stub_issue`).
 
 When the opencode or MiMo Code config read-back cannot run, exits non-zero or prints
 nothing parsable, its remedy (`_opencode_readback_remedy`,
