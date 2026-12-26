@@ -1364,42 +1364,56 @@ def test_a_rotation_during_the_document_scan_hides_no_document(tmp_path, monkeyp
     assert sorted(e["path"] for e in h._collect_session_docs(log, {})) == ["/0.md", "/1.md"]
 
 
-def test_the_archive_file_change_cache_charges_what_it_keeps():
+# A fresh ``-I -S`` interpreter with one thread and no tracer of its own: the traced
+# delta holds only what the parse keeps, never another thread's allocations or the
+# frame depth an outer tracer set.
+_FILE_CHANGE_WEIGHT_PROBE = (
+    "import json, sys, threading, tracemalloc\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "from kiro_crew.history_projection_reads import _file_change_row, _segment_file_changes\n"
+    "raws = [\n"
+    "    json.dumps(\n"
+    "        {\n"
+    "            'ts': f'2026-12-22T00:00:{n % 60:02d}',\n"
+    "            'role': 'assistant',\n"
+    "            'meta': {'file_changes': [{'path': f'a{i}'} for i in range(40)]},\n"
+    "        }\n"
+    "    ).encode()\n"
+    "    for n in range(50)\n"
+    "]\n"
+    "assert threading.active_count() == 1, threading.enumerate()\n"
+    "tracemalloc.start()\n"
+    "before = tracemalloc.get_traced_memory()[0]\n"
+    "rows = [_file_change_row(raw) for raw in raws]\n"
+    "kept = tracemalloc.get_traced_memory()[0] - before\n"
+    "tracemalloc.stop()\n"
+    "assert all(rows)\n"
+    "print(json.dumps([_segment_file_changes._weigh(((1, 1), rows)), kept]))\n"
+)
+
+
+def test_the_archive_file_change_cache_charges_what_it_keeps(tmp_path):
     """An entry's weight covers the memory its rows hold, short paths included."""
-    import json
+    import subprocess
     import sys
-    import tracemalloc
 
-    from kiro_crew.history_projection_reads import _file_change_row, _segment_file_changes
+    from kiro_crew import history_projection_reads
+    from kiro_crew.subprocess_utf8 import UTF8_TEXT
+    from kiro_crew.testing.wait import default_timeout
 
-    raws = [
-        json.dumps(
-            {
-                "ts": f"2026-12-22T00:00:{n % 60:02d}",
-                "role": "assistant",
-                "meta": {"file_changes": [{"path": f"a{i}"} for i in range(40)]},
-            }
-        ).encode()
-        for n in range(50)
-    ]
-    here = sys._getframe()
-    # Deep enough tracebacks to reach this frame from any block the parse allocates.
-    tracemalloc.start(64)
-    try:
-        line = here.f_lineno + 1
-        rows = [_file_change_row(raw) for raw in raws]
-        snapshot = tracemalloc.take_snapshot()
-    finally:
-        tracemalloc.stop()
-    # Only the blocks allocated under the line above count: another thread's
-    # allocations in the same window are not memory the rows hold.
-    own = snapshot.filter_traces(
-        [tracemalloc.Filter(True, here.f_code.co_filename, line, all_frames=True)]
+    import_root = Path(history_projection_reads.__file__).resolve().parents[1]
+    done = subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", _FILE_CHANGE_WEIGHT_PROBE, str(import_root)],
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=default_timeout(),
+        check=False,
+        **UTF8_TEXT,
     )
-    kept = sum(stat.size for stat in own.statistics("filename"))
-    assert all(rows)
-    assert kept >= sys.getsizeof(rows)
-    assert _segment_file_changes._weigh(((1, 1), rows)) >= kept
+    assert done.returncode == 0, done.stderr[-4000:]
+    weight, kept = json.loads(done.stdout)
+    assert kept > 0
+    assert weight >= kept
 
 
 def test_an_apps_saved_transcript_after_a_rotation_returns_every_row(tmp_path, monkeypatch):
