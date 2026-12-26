@@ -14,6 +14,7 @@ import string
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from kiro_crew.acp._dispatch_parts.tool_call_provenance import MAX_ACTIVE_TOOL_CALLS
 from kiro_crew.acp.harness_tool_names import (
     claude_fused_mcp_tool,
     opencode_fused_mcp_tool,
@@ -34,7 +35,6 @@ from kiro_crew.acp.liveness_evidence import (
     WAIT_TOOL_SLACK_SECS,
 )
 from kiro_crew.acp.liveness_interactive import INTERACTIVE_NONE
-from kiro_crew.acp._dispatch_parts.tool_call_provenance import MAX_ACTIVE_TOOL_CALLS
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_OPENCODE, ACP_BACKEND_PI
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
 from kiro_crew.session_directive import CORE_MCP_SERVER
@@ -609,15 +609,19 @@ class InFlightToolTracker:
             return False
         return call_id == self._current_id
 
-    def spend(self, call_id: str) -> None:
+    def spend(self, call_id: str) -> bool:
         """Let *call_id* vouch for no request of its tool until the next prompt
         (``agent_sdk.open_calls``), also when the harness repeats a frame. Past the bound
-        on the calls of one turn no call of it vouches for any."""
-        if self._spent is not None and call_id not in self._spent:
-            if len(self._spent) < MAX_ACTIVE_TOOL_CALLS:
-                self._spent.add(call_id)
-            else:
-                self._spent = None
+        on the calls of one turn no call of it vouches for any. Returns whether this one
+        could."""
+        if self.is_spent(call_id):
+            return False
+        assert self._spent is not None
+        if len(self._spent) >= MAX_ACTIVE_TOOL_CALLS:
+            self._spent = None
+            return False
+        self._spent.add(call_id)
+        return True
 
     def is_spent(self, call_id: str) -> bool:
         return self._spent is None or call_id in self._spent

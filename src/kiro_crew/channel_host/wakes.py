@@ -45,12 +45,12 @@ _REMOTE = {"url", "token"}
 
 
 class Conversation(NamedTuple):
-    """Whose wakes these are. A tab is part of it, as two can run on one session, each with a
-    mode of its own, and so is the beginning, as a new chat can take a deleted one's name."""
+    """Whose wakes these are. It is the tab and not its session: two tabs can run on one
+    session, each with a mode of its own, and a tab gets another session when it is bound to
+    its channel. The beginning is part of it, as a new chat can take a deleted one's name."""
 
-    session: str
     tab: str
-    #: The key of its transcript, and the time that transcript began.
+    #: The file name of its transcript, and the time that transcript began.
     history: str
     born: str
 
@@ -63,12 +63,13 @@ class Conversation(NamedTuple):
 def conversation_of(slot: Any) -> Conversation | None:
     """The conversation in the tab *slot*. None before its transcript is saved: nothing
     tells it from a later one with the same names then."""
-    from kiro_crew.dashboard.chat_utils_slots import effective_session_key, slot_history_key
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+    from kiro_crew.history_files import transcript_stem
 
-    history = slot_history_key(slot)
-    if not slot._disk_meta_created_at or slot._disk_meta_key != history:
+    history = transcript_stem(slot_history_key(slot))
+    if not slot._disk_meta_created_at or transcript_stem(slot._disk_meta_key) != history:
         return None
-    return Conversation(effective_session_key(slot), slot.key, history, slot._disk_meta_created_at)
+    return Conversation(slot.key, history, slot._disk_meta_created_at)
 
 
 def _conversation_in(inbox: str) -> Conversation | None:
@@ -211,7 +212,13 @@ class Wakes:
 
         receive = functools.partial(self._receive, chat, audited={})
         await inbox_worker.pump(
-            self._orch, f"wake {chat.tab}", chat.session, address, self._open, receive, idle
+            self._orch,
+            f"wake {chat.tab}",
+            f"dashboard:{chat.tab}",
+            address,
+            self._open,
+            receive,
+            idle,
         )
 
     async def _receive(
@@ -229,7 +236,7 @@ class Wakes:
         left = await inbox_worker._receive(
             self._orch,
             "wake",
-            chat.session,
+            "",
             audited,
             message,
             own_text=wake_line(message, crew=crew, now=time.time()),

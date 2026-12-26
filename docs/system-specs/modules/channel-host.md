@@ -1312,8 +1312,8 @@ plain reminder and for work that needs no chat.
   ahead. One that is due and not taken yet counts too. Credentials and links that carry
   data out are redacted from the text before it is signed and stored.
 - **Wait.** `channel_host/wakes.py` gives each conversation an inbox of its own and sends the
-  wake to it with its time. The inbox is named by the session key, the tab, the transcript
-  and the time that transcript began (`wakes.Conversation`). So `list` and `cancel` reach only
+  wake to it with its time. The inbox is named by the tab, the transcript and the time that
+  transcript began (`wakes.Conversation`). So `list` and `cancel` reach only
   the wakes of the calling conversation, the limit of 20 is per conversation, two tabs on one
   session do not hold each other up, and a new chat with the name of a deleted one starts with
   none. A chat that is not saved yet is saved before its first wake, and without a saved
@@ -1339,7 +1339,8 @@ read from the turn, however the tool call was approved. The call names its sessi
 its turn, so the answer is yes only while the running turn itself has a `wake_me` call with
 these arguments open (`agent_sdk/open_calls.py`, looked at for up to 1 s). One open call
 vouches for one request. A late call of the turn before it gets a no, and so does any call
-whose frames do not all name the session, or do not name the server and the tool. Such calls
+whose frames do not all name the session, or do not name the server and the tool. With two
+tabs on the session a call that matches no open one is refused, `list` and `cancel` too. Such calls
 are remembered up to a bound, and past it no wake set in the rest of that turn follows. The key is derived from the
 token-signing key, which agents cannot read.
 

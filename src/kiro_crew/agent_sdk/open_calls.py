@@ -37,6 +37,5 @@ def take_open_call(provider: Any, tool: str, args: dict[str, Any]) -> bool:
             if isinstance(given, dict) and all(
                 name in given and given[name] == value for name, value in args.items()
             ):
-                tracker.spend(call_id)
-                return True
+                return tracker.spend(call_id)
     return False

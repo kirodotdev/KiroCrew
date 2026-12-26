@@ -120,11 +120,12 @@ async def _receive(
     is the line of a wake; with *signed* the chat set it itself, so no outside server's
     policy is asked.
     *crew* starts its turn as the chat's own background turn, else it is untrusted. *tab*
-    is the one tab that may take it, while *is_for* says yes to it.
+    is the one tab that may take it, whatever its session is, while *is_for* says yes to it.
     """
     from kiro_crew import crew_pause
     from kiro_crew.channel_host.auto_boot import _slot_binding, _slot_bound_as, mcp_server_permitted
     from kiro_crew.channel_host.deliver import _resolve_slot, _resolve_tab, deliver_to_session
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     text = own_text if own_text is not None else _message_text(name, message)
     try:
@@ -136,6 +137,8 @@ async def _receive(
             return NotNow(NOT_OPEN)
         if is_for is not None and not is_for(slot):
             return NotNow(NOT_OPEN)  # The name belongs to another chat now.
+        if tab:
+            session_key = effective_session_key(slot)
         # The chat's agent and app as they are now: a key can be used again by a chat
         # with another agent. *admit* asks the slot that takes the text, with no wait
         # before the turn starts, whether it still is what the ceiling judged.

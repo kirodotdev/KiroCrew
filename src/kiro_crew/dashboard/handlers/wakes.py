@@ -120,17 +120,14 @@ async def _conversation(state: Any, slot: Any, action: object) -> Conversation |
     return conversation_of(slot)
 
 
-def _calling_slot(state: Any, session_key: str) -> Any:
-    """The tab whose running turn is the caller's. None with no such turn, and with two:
-    tabs can share a session, and neither may lend the other its rights."""
+def _calling_slot(state: Any, session_key: str) -> tuple[Any, bool]:
+    """The tab whose running turn is the caller's, and whether another tab shares its session.
+    None with no such turn, and with two: neither may lend the other its rights."""
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-    running = [
-        slot
-        for slot in list(state._slots.values())
-        if slot.turn_running and effective_session_key(slot) == session_key
-    ]
-    return running[0] if len(running) == 1 else None
+    tabs = [s for s in list(state._slots.values()) if effective_session_key(s) == session_key]
+    running = [slot for slot in tabs if slot.turn_running]
+    return (running[0] if len(running) == 1 else None), len(tabs) > 1
 
 
 async def _is_its_call(state: Any, session_key: str, body: dict[str, Any]) -> bool:
@@ -144,7 +141,7 @@ async def _is_its_call(state: Any, session_key: str, body: dict[str, Any]) -> bo
         if take_open_call(state.sessions.get_provider(session_key), TOOL_NAME, body):
             return True
         await asyncio.sleep(_OPEN_CALL_LOOK_SECS)
-    logger.info("wakes: no open call of the running turn matches, so the wake will ask")
+    logger.info("wakes: no open call of the running turn matches")
     return False
 
 
@@ -157,7 +154,7 @@ async def api_wakes(request: web.Request) -> web.Response:
     state = request.app["state"]
     # The turn that calls, read before anything is awaited: another one, with other
     # rights, may run by the time the caller is proven.
-    slot = _calling_slot(state, session_key)
+    slot, shared = _calling_slot(state, session_key)
     turn = slot.task if slot is not None else None
     follows = slot is not None and wake_rights.setter_follows(slot)
     attested = (
@@ -174,8 +171,11 @@ async def api_wakes(request: web.Request) -> web.Response:
     if error is not None:
         return error
     wakes = getattr(state, "_wakes", None)
-    if follows and wakes is not None and body and body.get("action") == "set":
-        follows = await _is_its_call(state, session_key, body)
+    if wakes is not None and body and (shared or (follows and body.get("action") == "set")):
+        its_own = await _is_its_call(state, session_key, body)
+        follows = follows and its_own
+        if shared and not its_own:
+            slot = None  # The call may be a late one of the other tab.
     chat = None
     if slot is not None and wakes is not None and body:
         chat = await _conversation(state, slot, body.get("action"))

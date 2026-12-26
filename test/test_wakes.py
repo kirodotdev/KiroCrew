@@ -48,7 +48,7 @@ class Night(Crew):
         self.notes: list[str] = []
         self.wakes: Any = None
         #: The chat's conversation, once it is open. Before that one that is not there.
-        self.who = wakes.Conversation(KEY, "case", KEY, "2026-01-01T00:00:00+00:00")
+        self.who = wakes.Conversation("case", "dashboard_case", "2026-01-01T00:00:00+00:00")
         super().__init__(root, patch)
         self.store = SqliteStore(root / "wakes.db", clock=lambda: self.now)
 
@@ -540,6 +540,28 @@ async def test_a_chat_that_is_replaced_before_the_turn_starts_gets_no_wake(night
 
 
 @pytest.mark.asyncio
+async def test_a_channels_tab_keeps_its_wakes_when_it_is_bound_to_its_session(
+    night: Night,
+) -> None:
+    tab = night.state.get_or_create_slot("slack_1785370133.085469")
+    tab.agent, tab.channel_origin = "momo", True
+    who = night.saved(tab)
+    await night.wakes.set(who, "go on", night.now + 10, follows=True)
+    tab.linked_session_key = "slack:1785370133.085469"
+    assert wakes.conversation_of(tab) == who
+    night.later(10)
+    await night.came(1)
+    assert night.ran_in == [(tab.key, False)]
+
+
+@pytest.mark.asyncio
+async def test_a_chat_with_a_long_name_can_set_a_wake(night: Night) -> None:
+    tab = night.state.get_or_create_slot("x" * 180)
+    await night.wakes.set(night.saved(tab), "go on", night.now + 10, follows=True)
+    assert len(night.left()) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_wake_that_was_moved_or_changed_asks(night: Night) -> None:
     night.open()
     other = night.who._replace(tab="workflow-run").inbox
@@ -804,7 +826,7 @@ async def test_a_wake_whose_answers_were_lost_is_still_read(night: Night) -> Non
 
 @pytest.mark.parametrize(
     "key",
-    [KEY, *(f"wakes:{name}" for name in (KEY, "", "[1]", '["a","b","c",""]', '["a","b","c",1]'))],
+    [KEY, *(f"wakes:{name}" for name in (KEY, "", "[1]", '["a","b",""]', '["a","b",1]'))],
 )
 @pytest.mark.asyncio
 async def test_an_inbox_that_names_no_conversation_is_left_alone(night: Night, key: str) -> None:
@@ -916,8 +938,8 @@ class Kept:
         self.set_with: list[tuple[str, str, bool]] = []
 
     async def set(self, chat: Any, text: str, at: float, *, follows: bool) -> dict[str, Any]:
-        assert chat.history == chat.session == f"dashboard:{chat.tab}" and chat.born
-        self.set_with.append((chat.session, text, follows))
+        assert chat.history == f"dashboard_{chat.tab}" and chat.born
+        self.set_with.append((f"dashboard:{chat.tab}", text, follows))
         return {"wake_id": "w1", "due": at}
 
     async def list(self, chat: Any) -> list[dict[str, Any]]:
@@ -1202,7 +1224,8 @@ async def test_a_frame_with_no_session_id_vouches_for_nothing(
     [
         ({}, False, True),
         ({"others": 1}, False, True),
-        ({"others": 2}, False, False),
+        ({"others": 3}, False, False),
+        ({"others": 1, "room": 1}, False, False),
         ({"sessionId": None}, False, False),
         ({"sessionId": None, "child": True}, False, False),
         ({"sessionId": None}, True, False),
@@ -1211,6 +1234,7 @@ async def test_a_frame_with_no_session_id_vouches_for_nothing(
         "named",
         "after one other call",
         "after too many",
+        "with no room for its own",
         "not named",
         "not named, of a sub-agent",
         "not named, then the call again",
@@ -1230,7 +1254,7 @@ async def test_an_update_with_no_session_id_ends_what_its_call_vouches_for(
         changed["_meta"] = {"kiro": {**kiro, "agentSubtaskId": "sub1"}}
     frames = [_update(call), _update(changed)]
     # Calls of no session, whose ids are kept up to a bound: past it no wake follows.
-    monkeypatch.setattr(liveness_tool_state, "MAX_ACTIVE_TOOL_CALLS", 1)
+    monkeypatch.setattr(liveness_tool_state, "MAX_ACTIVE_TOOL_CALLS", update.get("room", 2))
     for number in range(update.get("others", 0)):
         frames.append(_update({**call, "toolCallId": f"other{number}"}))
         del frames[-1].params["sessionId"]
@@ -1283,7 +1307,8 @@ async def test_of_two_tabs_on_one_session_the_running_one_is_the_caller(
     chat.state._wakes = kept = Kept()
     session = f"dashboard:{chat.slot.key}"
     other = SimpleNamespace(turn_running=False, linked_session_key=session, key="aaa")
-    body = {"action": "set", "text": "go", "in_seconds": 60}
+    calls: list[dict[str, Any]] | None = None
+    bodies = [{"action": "set", "text": "go", "in_seconds": 60}]
 
     async def both() -> list[str]:
         said: list[str] = []
@@ -1292,7 +1317,8 @@ async def test_of_two_tabs_on_one_session_the_running_one_is_the_caller(
             slots = chat.state._slots
             with pytest.MonkeyPatch.context() as patch:
                 patch.setattr(chat.state, "_slots", {"aaa": other, **slots})
-                said.append(await _call(chat, body))
+                for body in bodies:
+                    said.append(await _call(chat, body, open_calls=calls))
             yield _complete_event()
 
         chat.client.stream = MagicMock(side_effect=stream)
@@ -1303,6 +1329,9 @@ async def test_of_two_tabs_on_one_session_the_running_one_is_the_caller(
         return said
 
     assert (await both())[0].startswith("Set. ") and kept.set_with == [(session, "go", True)]
+    # A late call of the other tab reads, cancels and sets nothing here.
+    calls, bodies = [], [*bodies, {"action": "list"}, {"action": "cancel", "wake_id": "w1"}]
+    assert set(await both()) == {route._NO_CHAT} and len(kept.set_with) == 1
     # With two running turns nobody can say which one calls.
     other.turn_running = True
     assert (await both())[0] == route._NO_CHAT and len(kept.set_with) == 1
