@@ -1572,7 +1572,11 @@ paused and revoked as an entry grant is. What differs:
    A yes it gives to a card whose turn went on without the answer is kept for the same call
    made again. When that call comes, the grant is read once more
    (`crew_api_owner_remote.yes_holds`): revoked, paused, renewed or ended by then, the yes is
-   not used and the call draws a new card. Pinned by `test_owner_remote_late_yes.py`.
+   not used and the call draws a new card. So does a call whose yes is past its own deadline;
+   a call whose desktop run was stopped is declined. A revoke does not take back a step that
+   has already begun. Pinned by `test_owner_remote_late_yes.py`.
+   A request refused before its turn starts leaves no conversation: one it
+   made is removed (`ConversationStore.discard_unused`), one its caller named stays.
    A request already let in is not judged again, as an App's is: after a revoke, a pause or
    the grant's end, a read, a replay or a retry that is already open may still be answered,
    with what its scopes let it read: the output of its own turns, and with those scopes the
@@ -1595,8 +1599,10 @@ paused and revoked as an entry grant is. What differs:
    record is kept and listed until the owner revokes it. A revoked one is 404.
 8. **Audit.** Making and renewing a grant write `local_auth.entry.create` and
    `local_auth.entry.renew` twice: `requested` before the record is written, then `created` or
-   `renewed` only after the write succeeded. A `requested` row with no second row means the
-   outcome is unknown: the write can fail after the file was already replaced. Each request writes the `crew_api.app_credential` row with the caller, the
+   `renewed` only once the record was replaced, as every other change of a grant does
+   (`local_authorization_audit.write_audited`). A `requested` row with no second row means the
+   change was not made, or that its second row was lost: that one is queued, so a busy log does
+   not hold up a revoke. Each request writes the `crew_api.app_credential` row with the caller, the
    method and path, the client id and the grant's name.
 
 Three limits the owner accepts by making one. `responses:write` alone reaches every tool the
