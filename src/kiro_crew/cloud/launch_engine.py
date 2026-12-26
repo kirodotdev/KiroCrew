@@ -74,10 +74,17 @@ def _end_deploy_on_cancel(
             if proc is None or proc.poll() is not None or not cancelled():
                 continue
             # Listed before the launcher dies: its children would lose the link to it.
-            tree = reversed(platform_compat.process_descendants(proc.pid))
-            platform_compat.terminate_pids_pinned(
-                [(pid, platform_compat.get_process_start_id(pid) or "") for pid in tree]
-            )
+            # pinned_descendants reads each child's parent and start id together, so a
+            # pid recycled since the listing is dropped, not signalled.
+            tree = list(reversed(platform_compat.pinned_descendants(proc.pid) or []))
+            if platform_compat.terminate_pids_pinned(tree) < len(tree):
+                # One the pidfd route could not end (no pidfd on this Linux host, and
+                # every one on macOS) still has its start id: it is killed by pid right
+                # after that id is read again. When the route ended every target, an
+                # unreaped one is left alone, as on main.
+                for pid, start_id in tree:
+                    if platform_compat.get_process_start_id(pid) == start_id:
+                        platform_compat._signal_pinned_pid(pid, start_id, platform_compat.SIGKILL)
             proc.kill()
 
     threading.Thread(target=watch, name="launch-deploy-cancel", daemon=True).start()
