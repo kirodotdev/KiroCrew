@@ -81,7 +81,9 @@ and capture work, and all audit happen here. That split is not stylistic:
 9. the driver call, made by ``service`` once it holds the pointer lane and has run step
    6c and the bounds floor again (``service._aimed``), so no wait splits check and send;
 10. the post-action re-walk;
-11. ``gate.apply_observation_ceiling`` + ``policy.redact_result`` on the way out.
+11. ``gate.apply_observation_ceiling`` + ``policy.redact_result`` on the way out;
+12. for ``computer_get_state`` with ``inline: true`` only, the inline-image decision
+    (:mod:`inline_image`), once the text is final.
 
 **Step 11 applies to REFUSALS too, not only to results.** A refusal is prose about
 the operator's desktop: a fingerprint-drift message names the element that moved
@@ -146,6 +148,7 @@ from kiro_crew.computer_use import (
     display_awake,
     enable_state,
     gate,
+    inline_image,
     keymap,
     overlay,
     point_click,
@@ -172,6 +175,7 @@ from kiro_crew.computer_use.tools_args import (
     ARG_TEXT,
     ARG_TEXT_LIMIT,
     ARG_VALUE,
+    _asks_inline,
     _build_click_request,
     _build_drag_request,
     _opt_bool,
@@ -181,6 +185,7 @@ from kiro_crew.computer_use.tools_shape import (
     _render_apps,
     _render_snapshot,
     _shape_desktop_sentence,
+    _shape_snapshot,
 )
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
@@ -213,6 +218,7 @@ from kiro_crew.computer_use.types import (
     LaunchIdentity,
     PolicyConfig,
     PolicyStateError,
+    Snapshot,
     SnapshotRequest,
     StaleIndex,
     with_resend_note,
@@ -253,6 +259,10 @@ ERR_INTERNAL = "computer use failed unexpectedly; see the gateway log for detail
 ERR_STOPPING = (
     "Kiro Crew is stopping, so this call was not started and nothing was sent to the "
     "app. Try it again once Kiro Crew is running."
+)
+ERR_INLINE_WITHOUT_SCREENSHOT = (
+    "`inline: true` asks for the screenshot as an image, and `screenshot: false` asks "
+    "for none. Pass one of them, not both."
 )
 
 # Tools that address one application and therefore need a resolved OS identity
@@ -574,7 +584,9 @@ def _dispatch(
     #      of the gate means no backend can re-decide it afterwards.
     #      A shape refusal is about the CALLER'S OWN ARGUMENTS and discloses nothing
     #      about the desktop, which is why it may precede authorization (the schema
-    #      validation at the top of this function already does).
+    #      validation at the top of this function already does). The one shape refusal
+    #      that is not a pointer request's, ``computer_get_state``'s ``inline: true``
+    #      beside ``screenshot: false``, is made here on the same terms.
     request: "ClickRequest | DragRequest | None" = None
     if tool_name == TOOL_CLICK:
         built = _build_click_request(clean)
@@ -588,6 +600,15 @@ def _dispatch(
                 built_drag, session_key=session_key, agent=agent, tool_name=tool_name
             )
         request = built_drag
+    elif _asks_inline(tool_name, clean) and clean.get(ARG_SCREENSHOT) is False:
+        # Contradictory, like an index and coordinates together on a click: refused
+        # rather than resolved, so neither argument is silently ignored.
+        return _static_refusal(
+            ERR_INLINE_WITHOUT_SCREENSHOT,
+            session_key=session_key,
+            agent=agent,
+            tool_name=tool_name,
+        )
 
     # (3e) THE DESKTOP AGENT'S POINTER RULE: a desktop agent caller's request whose
     #      resolved method moves the pointer waits for the person's hands to leave
@@ -874,35 +895,23 @@ def _run(
     assert target is not None  # every remaining tool is app-scoped (step 2)
 
     if tool_name == TOOL_GET_STATE:
-        req = service.snapshot_request(
-            max_nodes=_opt_int(clean, ARG_MAX_TREE_NODES),
-            max_depth=_opt_int(clean, ARG_MAX_TREE_DEPTH),
-            text_limit=_opt_int(clean, ARG_TEXT_LIMIT),
-            want_image=_opt_bool(clean, ARG_SCREENSHOT),
-        )
-        # Pixels a policy forbids are never CAPTURED, not merely stripped after
-        # the fact — and the omission is announced, because a model that asked for
-        # a screenshot and silently got none retries in a loop. The response
-        # shaper below is still the enforcement point (it holds even if this
-        # pre-check is bypassed); this is the "don't do the work" optimization.
-        channels = gate.permitted_observation_channels(
-            session_key=session_key, agent=agent, app=app
-        )
-        notes: list[str] = []
-        suppressed = bool(req.want_image and OBS_SCREENSHOT not in channels)
-        if suppressed:
-            req = replace(req, want_image=False)
-            notes.append(gate.withheld_screenshot_note(session_key=session_key))
-        notes.extend(window_change.held_notes(svc, target, cfg, verify_anchor))
-        return _render_snapshot(
-            svc.snapshot(target, req, session_key=session_key),
-            req,
+        inline = _asks_inline(tool_name, clean)
+        text, shown = _observe(
+            clean,
+            svc,
+            target,
+            cfg,
+            verify_anchor,
             session_key=session_key,
             agent=agent,
             app=app,
-            extra_notes=tuple(notes),
-            screenshot_suppressed=suppressed,
+            inline=inline,
         )
+        if not inline:
+            return text
+        # LAST, once the text is final, and decided from the snapshot that text was
+        # rendered from: the capture the floors and the ceiling passed.
+        return inline_image.attach(text, inline_image.decide(shown))
 
     # ── Mutating verbs ──
     # A refreshed structural view follows every action, but WITHOUT pixels: a
@@ -1023,6 +1032,51 @@ def _audit_focus_take(
         agent=agent,
         app_label=target.label,
         cause=service.reported_focus_cause(outcome),
+    )
+
+
+def _observe(
+    clean: Mapping[str, Any],
+    svc: service.ComputerUseService,
+    target: AppRef,
+    cfg: PolicyConfig,
+    verify_anchor: "app_identity.AnchorVerifier | None",
+    *,
+    session_key: str,
+    agent: str,
+    app: str,
+    inline: bool,
+) -> "tuple[str, Snapshot]":
+    """Walk and capture *target* for ``computer_get_state``: the text and its snapshot."""
+    req = service.snapshot_request(
+        max_nodes=_opt_int(clean, ARG_MAX_TREE_NODES),
+        max_depth=_opt_int(clean, ARG_MAX_TREE_DEPTH),
+        text_limit=_opt_int(clean, ARG_TEXT_LIMIT),
+        # ``inline: true`` takes a screenshot the way ``screenshot: true`` does,
+        # whatever the operator's ``attach_screenshot`` default says; its
+        # contradiction, ``screenshot: false``, was refused at step (3d).
+        want_image=True if inline else _opt_bool(clean, ARG_SCREENSHOT),
+    )
+    # Pixels a policy forbids are never CAPTURED, not merely stripped after
+    # the fact — and the omission is announced, because a model that asked for
+    # a screenshot and silently got none retries in a loop. The response
+    # shaper below is still the enforcement point (it holds even if this
+    # pre-check is bypassed); this is the "don't do the work" optimization.
+    channels = gate.permitted_observation_channels(session_key=session_key, agent=agent, app=app)
+    notes: list[str] = []
+    suppressed = bool(req.want_image and OBS_SCREENSHOT not in channels)
+    if suppressed:
+        req = replace(req, want_image=False)
+        notes.append(gate.withheld_screenshot_note(session_key=session_key))
+    notes.extend(window_change.held_notes(svc, target, cfg, verify_anchor))
+    return _shape_snapshot(
+        svc.snapshot(target, req, session_key=session_key),
+        req,
+        session_key=session_key,
+        agent=agent,
+        app=app,
+        extra_notes=tuple(notes),
+        screenshot_suppressed=suppressed,
     )
 
 
@@ -1444,6 +1498,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ARG_DRAG_STEPS,
         ARG_FROM_X,
         ARG_FROM_Y,
+        ARG_INLINE,
         ARG_MOUSE_BUTTON,
         ARG_TO_X,
         ARG_TO_Y,

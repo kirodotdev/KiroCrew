@@ -48,6 +48,9 @@
           },
           "screenshot": {
             "type": "boolean"
+          },
+          "inline": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -338,14 +341,15 @@
           }
         },
         "computer_get_state": {
-          "why": "the text main advertised when this pin was added",
+          "why": "inline is a new argument: accepted, and described as attaching no image in this release so a model leaves it out",
           "description": "Read one application's window as an indexed accessibility tree (roles, titles, values, available actions) plus, when permitted, the path to a compressed screenshot. CALL THIS FIRST every turn before any click/type/scroll: the other tools address elements by the index this returns and refuse a stale one. The tree is the primary channel \u2014 read the screenshot file only when the tree is insufficient. Password fields are reported as present but their contents are never readable, and a window containing one is not captured.",
           "arguments": {
             "app": "Application to target: a display name ('Finder', 'Preview') or a bundle id ('com.apple.finder'). Call computer_list_apps to see what is on screen.",
             "text_limit": "Max characters per title/value (default 500).",
             "max_tree_nodes": "Max elements to return (default 1200).",
             "max_tree_depth": "Max tree depth to walk (default 64).",
-            "screenshot": "Attach a screenshot path. Defaults to the user's setting; may be refused by policy."
+            "screenshot": "Attach a screenshot path. Defaults to the user's setting; may be refused by policy.",
+            "inline": "Reserved: asks for the screenshot itself as an image beside its path. No image is attached in this release (a later one attaches it on macOS only), so leave it out: true takes a screenshot and the reply ends with a warning saying why the image was left out. Do not combine with screenshot: false."
           }
         },
         "computer_click": {
@@ -447,14 +451,15 @@
           }
         },
         "computer_get_state": {
-          "why": "the text main advertised when this pin was added",
+          "why": "inline is a new argument: accepted, and described as attaching no image in this release so a model leaves it out",
           "description": "Read one application's window as an indexed accessibility tree (roles, titles, values, available actions) plus, when permitted, the path to a compressed screenshot. CALL THIS FIRST every turn before any click/type/scroll: the other tools address elements by the index this returns and refuse a stale one. The tree is the primary channel \u2014 read the screenshot file only when the tree is insufficient. Password fields are reported as present but their contents are never readable, and a window containing one is not captured.",
           "arguments": {
             "app": "Application to target: an app name ('Notepad') or an image name ('notepad.exe'). Call computer_list_apps to see what is on screen.",
             "text_limit": "Max characters per title/value (default 500).",
             "max_tree_nodes": "Max elements to return (default 1200).",
             "max_tree_depth": "Max tree depth to walk (default 64).",
-            "screenshot": "Attach a screenshot path. Defaults to the user's setting; may be refused by policy."
+            "screenshot": "Attach a screenshot path. Defaults to the user's setting; may be refused by policy.",
+            "inline": "Reserved: asks for the screenshot itself as an image beside its path. No image is attached in this release (a later one attaches it on macOS only), so leave it out: true takes a screenshot and the reply ends with a warning saying why the image was left out. Do not combine with screenshot: false."
           }
         },
         "computer_click": {

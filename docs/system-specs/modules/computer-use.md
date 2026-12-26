@@ -443,7 +443,7 @@ namespace-distinct from every other server's tools.
 |---|---|---|---|
 | `computer_list_apps` | — | — | observe |
 | `computer_launch_app` | `app` (≤128) | — | mutate |
-| `computer_get_state` | `app` | `text_limit` (1..20000, d=500), `max_tree_nodes` (1..5000, d=1200), `max_tree_depth` (1..128, d=64), `screenshot` (bool, d from config) | observe |
+| `computer_get_state` | `app` | `text_limit` (1..20000, d=500), `max_tree_nodes` (1..5000, d=1200), `max_tree_depth` (1..128, d=64), `screenshot` (bool, d from config), `inline` (bool, no default) | observe |
 | `computer_click` | `app` + **exactly one of** (`element_index` \| `x`+`y`) | `click_count` (1..3, d=1), `mouse_button` (`left`\|`right`\|`middle`, d=left), `click_method` (`auto`\|`accessibility`\|`app_post`\|`sky_click`\|`global`, d=auto) | mutate, pointer |
 | `computer_drag` | `app`, `from_x`, `from_y`, `to_x`, `to_y` | `mouse_button`, `click_method`, `steps` (1..512, d=1), `path` (`straight`\|`curved`, d=straight) | mutate, pointer |
 | `computer_type_text` | `app`, `text` (≤10000), `element_index` | — | mutate, keyboard, text_entry |
@@ -594,6 +594,23 @@ producer is the browser `screenshot` op with `inline: true`), so "tree-first,
 relay the screenshot as a path" holds for every computer-use result. An error is the literal string
 `"Error: …"`; `mcp_shared.call_tool_with_logging` classifies that prefix as SEL
 `outcome="failed"`, so the prefix is load-bearing.
+
+**`inline` on `computer_get_state`** (`computer_use/inline_image.py`). `inline: true`
+asks for the screenshot as an image beside its path, and no call gets one:
+`inline_image.decide` withholds every image, and `inline_image.attach` can only append
+``Warning: `inline` left out: <reason>`` to the text the call returns with
+`screenshot: true`. The argument takes a screenshot the way `screenshot: true` does,
+whatever `attach_screenshot` says, and `screenshot: false` beside it is refused as
+contradictory at the chokepoint's shape step (`ERR_INLINE_WITHOUT_SCREENSHOT`), before
+anything is read from the window. The decision is the last step of the dispatch, in
+band, and reads the snapshot the text was rendered from (`tools._observe`). Its reason
+is `floor` when that snapshot holds no image bytes (a secure field, a truncated walk, a
+failed spool write, or a desktop agent session whose screenshot switch is off),
+otherwise `session`: nothing the gateway verified about the calling session reaches
+the decision, so its warning says no image is attached in this release. A call without `inline: true` returns the reply it returns without the
+argument. The advertised argument text says no image is attached in this release, so
+a model leaves it out. The conditions an image is attached under are section 5.3 of the
+[inline screenshots RFC](../../request-for-change/rfc-computer-use-inline-screenshots.md).
 
 Rendered body:
 
@@ -870,7 +887,8 @@ measures again after redaction, which can lengthen a row, and adds
 `RESPONSE_CUT_NOTE` after the last row shown: how many of the walked elements are
 shown, and that a lower `text_limit` or `max_tree_nodes` fits more. It returns a
 `RenderedTree`, a `str` whose `shown` names the indices of the rows it shows, and
-`tools._render_snapshot` narrows the cached snapshot to those rows
+`tools._shape_snapshot` (whose text `_render_snapshot` returns) narrows the cached
+snapshot to those rows
 (`SnapshotIndex.keep_shown`, which leaves the entry alone when a later walk has
 replaced it), so an index past the cut is refused as not in the last state instead
 of acting on an element the model was never shown. What a reply writes ahead of a
@@ -1137,6 +1155,8 @@ order still matters:
    sensitive text.
 7. **Driver and egress** — perform the operation, re-snapshot after mutations, apply
    the observation shim, and redact model-facing text.
+8. **The inline image** — for `computer_get_state` with `inline: true` only, once the
+   text is final (`inline_image.decide` and `attach`; see "Result shape").
 
 `gate.require_computer_use` keeps the same signature at step 4, but it now only
 **audits**: there is no governance decision left to make.
@@ -2480,7 +2500,7 @@ and the three trailer slots: window origin, focus, selection), cut from the reda
 text it returns. A tree has none when the walk was cut by its node or depth budget,
 when the response cut it, when it has no records, and when redaction changed its line
 count (a credential match spanning a line break joins lines). `refresh_diff.keep`,
-called by `tools._render_snapshot` for every tree it renders, narrows the cache to a
+called by `tools._shape_snapshot` for every tree it renders, narrows the cache to a
 cut tree's rows as before, and with the key on keeps a whole tree's lines on the
 window's cache entry as `refresh_diff.Shown` (with the walk's node, depth and text
 budgets and each row's index, role, subrole and depth). `tools._refreshed` reads the
@@ -11531,8 +11551,8 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/enable_state.py` | The keystone primary enable + the operator's app allow/deny lists + the `keep_screen_awake` and `desktop_agent_screenshots` switches (read fail-soft to off) |
 | `computer_use/backend.py` | `ComputerUseBackend` ABC, `UnsupportedBackend`, registry, the one platform branch, the shared launch flow (`run_launch`), the one exception-to-refusal seam of the native drivers (`run_guarded`) and the live stream's `live_frame` seam (`unsupported` unless a driver answers it) |
 | `computer_use/gate.py` | The SEL audit of every call, every real-pointer gesture and every keyboard focus take, plus the observation shims (`apply_observation_ceiling`, `permitted_observation_channels`, `withheld_screenshot_note`) the renderers route through, which withhold the screenshot channel from a desktop agent session while its switch is off |
-| `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, the desktop agent's hold, audit, target/freshness/input checks, driver dispatch and response shaping; the import path and patch surface (a `_facade_mirror` facade) of `tools_args` and `tools_shape` |
-| `computer_use/tools_shape.py` | The result shaping `tools` hands out: the app list and snapshot renderers, the element and frame payload readers, the desktop sentence and its detail strip, and the notes appended to a result |
+| `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, the desktop agent's hold, audit, target/freshness/input checks, driver dispatch and response shaping (`_observe` is `computer_get_state`'s walk and capture, returning its text beside the shaped snapshot); the import path and patch surface (a `_facade_mirror` facade) of `tools_args` and `tools_shape` |
+| `computer_use/tools_shape.py` | The result shaping `tools` hands out: the app list and snapshot renderers (`_shape_snapshot` returns the shaped snapshot beside the text `_render_snapshot` returns), the element and frame payload readers, the desktop sentence and its detail strip, and the notes appended to a result |
 | `computer_use/desktop_agent/__init__.py` | The desktop agent's fail-closed entry points the chokepoint and the gate call: `desktop_caller`, `screenshots_withheld`, `hold_refusal`, `pointer_refusal`, `note_target`, `own_input`, and the per-thread call record (`calling`, `call_attested`) the observation ceiling reads |
 | `computer_use/desktop_agent/identity.py` | Whether a session key is a desktop agent session: the run's key, a slot of origin `desktop_agent`, or a sub-agent lineage reaching one, through lookups the dashboard installs; `desktop_caller` reads that with whether the key was attested (an unattested key never has a root, and is a desktop caller while a desktop turn is live) |
 | `computer_use/desktop_agent/addressed.py` | `voice.addressed`: the question, the request state clipped to `text_limit`, the realtime qualification, the thresholds, and `judge`, which fails closed to `none` and logs no text |
@@ -11540,6 +11560,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/hid_witness.py` | The seam that tells the desktop agent's hold, event by event, what a global click or drag posts to the HID event tap (`gesture`, `witnessing`), so only those events count as the gateway's own |
 | `computer_use/tools_args.py` | The tools' argument vocabulary (the `ARG_*` wire names) and the readers that turn a validated payload into values: the optional int, bool and coordinate arguments, and the click and drag requests with `auto` resolved to a concrete method |
 | `computer_use/dispatch_pool.py` | The bounded pool every dispatch runs on (`dispatch_executor`, four `mc-computer` workers), apart from the gateway's teardown pool and left out of the exit join; `run_dispatch`, the one entry, refuses a call the gateway's stop finds not yet started |
+| `computer_use/inline_image.py` | The decision on a `computer_get_state` call with `inline: true`: every image is withheld, with the reason and the warning line the reply carries |
 | `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend, the one place that says the real pointer moved or keyboard focus was taken, the one place that adds the Effect line, the process-wide pointer lane a pointer-moving gesture holds (`_pointer_lane`), the point checks a coordinate gesture gets inside it right before the driver call (`_aimed`), and `live_frame`, one live-stream frame under the model's screenshot floors; no policy decisions |
 | `computer_use/effect.py` | The Effect line's one owner, platform-free: the closed values and reasons, the downgrade rule (`resolve`), the line, the write-did-not-apply refusal and the bounded reread |
 | `computer_use/windows_driver.py` | `WindowsBackend`: observation + all seven input verbs — the UIA pattern ladder, pointer confinement, verified focus, and the closed `perform_action` vocabulary |
