@@ -300,11 +300,9 @@ async def _enable_app(name: str, app_info: dict[str, Any]) -> None:
 def _policy_refusal(name: str) -> str:
     """Why the governance ``apps`` scope or the admission policy keeps *name* from
     starting, or ``""``: what a start of its backend asks. Blocking."""
-    from kiro_crew.apps.backend_runtime.restart import _activation_denied
+    from kiro_crew.apps.backend_runtime.restart import boot_refusal
 
-    # ``boot`` is one of the activation actions, which read a version that the manifest
-    # leaves out from the installed record (``admission._ACTIVATION_ACTIONS``).
-    return _activation_denied(name, "boot").denied or ""
+    return boot_refusal(name)
 
 
 async def _reconcile_app(name: str, snapshot_info: dict[str, Any] | None) -> None:

@@ -2918,7 +2918,11 @@ read-your-writes should add it deliberately, with its own tests.
   not reach the store left them firing. Only a definite `enabled: true`
   authorizes: app metadata that cannot be READ is no licence to run an app's
   code either, the same closed reading `apps.backend` takes before it spawns
-  one, and the gate persists nothing so the next fire re-asks.
+  one, and the gate persists nothing so the next fire re-asks. The same check
+  asks whether the governance `apps` scope and the admission policy let that app
+  run (`backend_runtime.restart.boot_refusal`): a job of an app that the policy
+  excludes is refused and kept. A one-shot job that comes due then is switched off,
+  as one of a disabled app is.
 
   The ceiling and the composition scan are DISTINCT decisions and both are
   re-run: the ceiling authorizes who may run the command, while the scan judges
