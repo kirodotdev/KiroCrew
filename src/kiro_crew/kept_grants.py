@@ -94,6 +94,8 @@ _verdict_lock = threading.Lock()
 _verdict: str | None = None
 #: The records a user stop cleared at this boot, by name, for their owners' audits.
 _cleared: dict[str, dict[str, Any] | None] = {}
+#: Records a turn-off asked to delete that are still on disk (:func:`note_removal`).
+_kept_after_off: set[str] = set()
 
 
 def kept_dir(home: Path | None = None) -> Path:
@@ -240,7 +242,16 @@ async def settle() -> bool:
     except Exception:
         logger.warning("kept grants: could not sync the record directory", exc_info=True)
         return False
-    return True
+    # A turn-off's delete the disk refused leaves the record for a restart to bring back.
+    return not _kept_after_off
+
+
+def note_removal(name: str, removed: bool) -> None:
+    """Note whether a turn-off's delete of record *name* held, for :func:`settle`."""
+    if removed:
+        _kept_after_off.discard(name)
+    else:
+        _kept_after_off.add(name)
 
 
 def _envelope_text(key: bytes, kind: str, body: dict[str, Any]) -> str:
@@ -355,6 +366,8 @@ def commit_then_publish(
                     if tries <= 0:
                         raise
                 else:
+                    # The file a refused turn-off left is gone or replaced now.
+                    _kept_after_off.discard(name)
                     if on_rename is not None:
                         on_rename()
                     break
@@ -416,7 +429,11 @@ def remove_record(name: str, *, home: Path | None = None) -> bool:
         path = kept_dir(home) / name
         if path.is_symlink() or path.exists():
             _remove(path)
-        return not (path.is_symlink() or path.exists())
+        gone = not (path.is_symlink() or path.exists())
+        if gone:
+            # A record a refused turn-off left is gone now, whoever deleted it.
+            _kept_after_off.discard(name)
+        return gone
     except Exception:
         logger.warning("kept grants: could not remove %s", name, exc_info=True)
         return False
@@ -635,3 +652,4 @@ def _reset_for_tests() -> None:
     with _verdict_lock:
         _verdict = None
         _cleared.clear()
+    _kept_after_off.clear()

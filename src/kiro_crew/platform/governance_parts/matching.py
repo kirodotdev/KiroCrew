@@ -15,7 +15,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-from typing import Callable, Dict, Sequence, Tuple
+from typing import Callable, Dict, Optional, Sequence, Tuple
 
 from kiro_crew.platform.guest_paths import GuestPath, guest_norm
 
@@ -41,7 +41,26 @@ _ORDINAL_SCALES: Dict[str, Tuple[str, ...]] = {
 
 
 def _match_identifier(item: str, pattern: str) -> bool:
-    """Case-insensitive fnmatch for opaque identifiers (tools, apps, agents)."""
+    """Case-insensitive fnmatch for opaque identifiers (tools, apps, agents).
+
+    A non-ASCII character that would fold to ASCII is kept as written
+    (:func:`~kiro_crew.trust_patterns.lookalike_safe_fold`): an allow must not admit
+    a look-alike of the name it lists. A deny folds wide
+    (:func:`_match_denied_identifier`).
+    """
+    # Imported here so the facade need not bind it (``governance`` re-binds every
+    # project name this family imports at module level).
+    from kiro_crew.trust_patterns import lookalike_safe_fold as fold
+
+    # ``fnmatchcase``: ``fnmatch`` lowers both sides again on Windows (``normcase``),
+    # which would fold a kept KELVIN SIGN to ``k`` after all.
+    return fnmatch.fnmatchcase(
+        fold(item.strip(), str.casefold), fold(pattern.strip(), str.casefold)
+    )
+
+
+def _match_denied_identifier(item: str, pattern: str) -> bool:
+    """A deny's identifier match: the Unicode-wide fold, so a look-alike is denied too."""
     return fnmatch.fnmatch(item.strip().casefold(), pattern.strip().casefold())
 
 
@@ -326,7 +345,17 @@ def _match_host(item: str, pattern: str) -> bool:
     return fnmatch.fnmatch(item.strip().casefold(), pattern.strip().casefold())
 
 
-def _match_mcp(item: str, pattern: str) -> bool:
+def _match_denied_host(item: str, pattern: str) -> bool:
+    """A deny's host match: the host as written and without its trailing root dots.
+
+    ``example.test.`` is the fully qualified spelling of ``example.test`` and a fetch
+    to either reaches the same server, so a deny of one refuses both readings.
+    """
+    bare = item.strip().rstrip(".")
+    return _match_host(item, pattern) or (bare != item.strip() and _match_host(bare, pattern))
+
+
+def _match_mcp(item: str, pattern: str, fold: Optional[Callable[[str], str]] = None) -> bool:
     """Match an MCP reference where a server grant covers all its tools.
 
     ``item`` is the queried reference in canonical ``@server`` / ``@server/tool``
@@ -334,16 +363,30 @@ def _match_mcp(item: str, pattern: str) -> bool:
     first).  A ``@server`` pattern matches any ``@server/tool`` under it
     (server-level grant); ``@server/tool`` matches only itself.  A deny at either
     granularity is therefore final (handled by ``ScopedRuleset.permits`` in deny
-    mode).  Comparison is case-insensitive on the server/tool identifiers.
+    mode).  Comparison is case-insensitive on the server/tool identifiers, keeping a
+    non-ASCII character that would fold to ASCII as written
+    (``trust_patterns.lookalike_safe_fold``); a deny passes ``str.casefold`` as
+    *fold* (:func:`_match_denied_mcp`).
     """
-    it = item.strip().casefold()
-    pat = pattern.strip().casefold()
+    from kiro_crew.trust_patterns import lookalike_safe_fold
+
+    def safe(value: str) -> str:
+        return lookalike_safe_fold(value, str.casefold)
+
+    folded = fold or safe
+    it = folded(item.strip())
+    pat = folded(pattern.strip())
     if it == pat:
         return True
     # A whole-server pattern (no '/') covers every tool under that server.
     if "/" not in pat:
         return it.startswith(pat + "/")
     return False
+
+
+def _match_denied_mcp(item: str, pattern: str) -> bool:
+    """A deny's MCP match: the Unicode-wide fold, so a look-alike is denied too."""
+    return _match_mcp(item, pattern, fold=str.casefold)
 
 
 #: ``scheme://host[:port]`` and nothing else: no path, query, fragment or userinfo.
@@ -474,6 +517,9 @@ _DEFAULT_MATCHER = "identifier"
 _DENY_MATCHERS: Dict[str, Callable[[str, str], bool]] = {
     "command": _match_denied_command,
     "path": _match_denied_path,
+    "identifier": _match_denied_identifier,
+    "mcp": _match_denied_mcp,
+    "host": _match_denied_host,
 }
 
 

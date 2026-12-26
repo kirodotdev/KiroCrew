@@ -343,23 +343,30 @@ def commit_grant(
     return result if result is kept_grants.STALE else False
 
 
-def drop_record() -> None:
+def drop_record() -> bool:
     """Remove the kept YOLO record now: an off-switch, before it is acknowledged.
 
     Runs on the deactivating thread, armed or not, so a Normal picked while the boot
     has not restored the record yet survives a crash too. Bumps ``_gen`` so a queued
     write sampled earlier never lands after it, and ``_owners`` so an arm still
-    writing leaves the record to it. One unlink; never raises.
+    writing leaves the record to it. One unlink; never raises. Returns whether no
+    record is left; a refused unlink is noted so the off's answer (``settle``) says
+    the change may not be saved.
     """
     global _gen, _owners
+    removed = False
     try:
         with _io_lock:
             _gen += 1
             _owners += 1
             _forget()
-            kept_grants.remove_record(kept_grants.YOLO_RECORD)
+            removed = kept_grants.remove_record(kept_grants.YOLO_RECORD)
+            # Under the lock, so notes follow the deletes in order.
+            kept_grants.note_removal(kept_grants.YOLO_RECORD, removed)
     except Exception:
         logger.debug("kept YOLO: could not drop the record", exc_info=True)
+        kept_grants.note_removal(kept_grants.YOLO_RECORD, False)
+    return removed
 
 
 def _arm() -> None:

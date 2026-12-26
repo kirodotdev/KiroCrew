@@ -13,7 +13,10 @@ and patch; this module never imports it.
 
 from __future__ import annotations
 
+import fnmatch
 import logging
+import os
+import re
 from dataclasses import dataclass, field
 from typing import Dict, Mapping, Optional, Protocol, Tuple, runtime_checkable
 
@@ -31,6 +34,28 @@ from kiro_crew.platform.governance_parts.matching import (
 )
 
 logger = logging.getLogger("kiro_crew.platform.governance")
+
+
+def _names_bracket_folder(pattern: str) -> bool:
+    """Whether a path entry's ``[...]`` is a class that misses a folder named with brackets.
+
+    The matcher reads ``app[1]`` as ``app`` plus a class holding ``1``, so the entry
+    never meets a real folder spelled ``app[1]``. True when the entry's leading
+    wildcard-free part holds a ``[`` and that part, read as a literal path, exists
+    and is not matched by the entry itself. Stats the file system once.
+    """
+    parts = re.split(r"[/\\]" if _WINDOWS_PATHS else "/", _expand(pattern.strip()))
+    lead = []
+    for part in parts:
+        if "*" in part or "?" in part:
+            break
+        lead.append(part)
+    while lead and "[" not in lead[-1]:
+        lead.pop()
+    if not lead:
+        return False
+    literal = "/".join(lead)
+    return not fnmatch.fnmatchcase(literal, literal) and os.path.lexists(literal)
 
 
 # ScopedRuleset modes.
@@ -232,6 +257,21 @@ class ScopedRuleset:
                     index,
                     effect,
                 )
+        # ``[`` opens an fnmatch class, so an entry naming a real folder with
+        # brackets in its name meets nothing under it. Warn, naming the escape.
+        if matcher == "path":
+            for index, pattern in enumerate(live):
+                if "[" in pattern and _names_bracket_folder(pattern):
+                    logger.warning(
+                        "scope %r uses matcher=path and %s[%d] holds a '[...]' that is read "
+                        "as a character class, so it does not meet the folder on disk "
+                        "whose name holds those brackets, and the scope %s the path it "
+                        "names; write '[[]' for a literal '[' (app[[]1] for app[1])",
+                        scope,
+                        listed,
+                        index,
+                        effect,
+                    )
         return ScopedRuleset(mode=mode, allow=allow, deny=deny, matcher=matcher)
 
     def permits(self, item: str) -> Decision:

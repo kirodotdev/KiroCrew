@@ -87,17 +87,41 @@ def canonical_non_shell_tool(mcp_server_name: str, tool_name: str) -> str:
     return f"mcp__{mcp_server_name}__{tool_name}"
 
 
+def lookalike_safe_fold(value: str, fold: Callable[[str], str] = str.lower) -> str:
+    """*value* case-folded by *fold*, except where a non-ASCII character would fold to ASCII.
+
+    The case fold for a tool, server or app name that an allow or a grant matches.
+    A plain Unicode fold makes a look-alike the same name: KELVIN SIGN lowers to
+    ``k`` and ``ß`` casefolds to ``ss``, so a tool spelled with one would reach the
+    grant of another. Such a character is kept as written; every other one folds as
+    *fold* folds it (``Ü`` still matches ``ü``), so a name with no such character
+    keys and matches exactly as before.
+    """
+    out: list[str] = []
+    run: list[str] = []
+    for char in value:
+        if not char.isascii() and any(c.isascii() for c in fold(char)):
+            if run:
+                out.append(fold("".join(run)))
+                run = []
+            out.append(char)
+        else:
+            run.append(char)
+    if run:
+        out.append(fold("".join(run)))
+    return "".join(out)
+
+
 def _trust_identity_component(value: str) -> str:
     """Encode one identity component for case-insensitive durable matching.
 
-    ``matches_trusted_pattern`` compares with ``str.lower()``.
-    Normalize with that exact operation before encoding (not ``casefold()``,
-    which would silently widen the established equivalence classes), then use
-    UTF-8 ``surrogatepass`` + lowercase hex.  Hex contains no delimiter, shell
-    separator, or fnmatch metacharacter and remains stable under another
-    ``lower()`` in the matcher.
+    Folds with ``str.lower()`` as ``matches_trusted_pattern`` compares, except a
+    non-ASCII character that would lower to ASCII (:func:`lookalike_safe_fold`), so
+    a look-alike keeps a key of its own; then UTF-8 ``surrogatepass`` + lowercase hex.
+    Hex contains no delimiter, shell separator, or fnmatch metacharacter and
+    remains stable under another ``lower()`` in the matcher.
     """
-    return value.lower().encode("utf-8", "surrogatepass").hex()
+    return lookalike_safe_fold(value).encode("utf-8", "surrogatepass").hex()
 
 
 def canonical_non_shell_trust_key(mcp_server_name: str, tool_name: str) -> str:

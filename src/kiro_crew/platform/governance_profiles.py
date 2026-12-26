@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import logging
 import threading
 import time
@@ -45,7 +46,7 @@ from kiro_crew.platform.governance import (
     deny_all_profile,
     parse_profile,
 )
-from kiro_crew.user_json import loads_user_json
+from kiro_crew.user_json import loads_user_json, strip_utf8_bom
 
 
 @dataclass(frozen=True)
@@ -256,6 +257,44 @@ def _salvage_bind(data: object) -> Optional[Bind]:
     if btype not in ("surface", "app", "task"):
         return None
     return Bind(type=btype, id=str(raw_bind.get("id", "")))
+
+
+def _salvage_bind_text(raw: str) -> Optional[Bind]:
+    """The bind of a profile whose JSON does not parse, read from its text.
+
+    For a file cut short after its ``bind`` (a partial write, a full disk): only a
+    top-level ``"bind"`` key whose value parses on its own counts, judged by
+    :func:`_salvage_bind`, so a ``"bind"`` inside a string or a nested object is
+    never read. Nothing is guessed from the file name. None when no such bind is there.
+    """
+    text = strip_utf8_bom(raw)
+    decoder = json.JSONDecoder()
+    depth = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == '"':
+            try:
+                key, index = decoder.raw_decode(text, index)
+            except ValueError:
+                return None
+            if depth != 1 or key != "bind":
+                continue
+            after = text[index:].lstrip()
+            if not after.startswith(":"):
+                continue
+            value_at = len(text) - len(after[1:].lstrip())
+            try:
+                value, _ = decoder.raw_decode(text, value_at)
+            except ValueError:
+                return None
+            return _salvage_bind({"bind": value})
+        if char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth -= 1
+        index += 1
+    return None
 
 
 def _dir_fingerprint(directory: Path) -> Tuple:
@@ -876,7 +915,12 @@ class ProfileStore:
                 if salvaged is not None:
                     by_name[stem] = replace(fallback, bind=salvaged)
                 else:
-                    by_name[stem] = fallback
+                    # A file cut short after its bind still denies what it binds,
+                    # and stays unrecoverable: a governed fleet still aborts boot.
+                    from_text = _salvage_bind_text(raw) if data is None else None
+                    by_name[stem] = (
+                        fallback if from_text is None else replace(fallback, bind=from_text)
+                    )
                     unrecoverable.append(path.name)
                 fallback_stems.add(stem)
                 fallback_causes[stem] = f"it is not a valid profile: {exc}"

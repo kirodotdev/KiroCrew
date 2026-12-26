@@ -97,7 +97,7 @@ can reorder strictness or redefine matching):
 - `_ORDINAL_SCALES`: `approval = yolo < auto < interactive`;
   `sandbox = off < standard < cc < strict` (verified against `sandbox_tiers.py`);
   `command_chains = whole < each`.
-- `_MATCHERS` — exactly **seven**: `identifier` (case-insensitive), `command`
+- `_MATCHERS` — exactly **seven**: `identifier` (ASCII case-insensitive), `command`
   (case-sensitive `fnmatchcase`), `path`, `host`, `mcp` (a `@server` grant covers
   `@server/tool`), `origin` (a `scheme://host[:port]` origin in browser form, used by
   `dashboard_origins`) and `ip` (an IP literal compared in canonical form, used by
@@ -106,6 +106,7 @@ can reorder strictness or redefine matching):
   which under `boot.fail_closed` aborts governance boot — so this list is
   load-bearing, not descriptive. Extend it only through
   `register_matcher`/`register_scope`, which validate the name.
+  On the allow side the `identifier` and `mcp` matchers, and an MCP grant key (`canonical_non_shell_trust_key`), keep a non-ASCII character that would fold to ASCII as written and fold every other one as before (`trust_patterns.lookalike_safe_fold`; `Ü` still matches `ü`). A plain Unicode fold would make a look-alike the same name: KELVIN SIGN lowers to `k` and `ß` casefolds to `ss`, so a tool spelled with one would reach the allow or grant of another. A deny keeps the wide `casefold` (`_match_denied_identifier`, `_match_denied_mcp` in `_DENY_MATCHERS`), so a look-alike of a denied name is still denied. Enterprise-policy translation keys entries with the same fold as the allow matcher (`_key`), so it never merges two entries the matcher keeps apart. Only a name holding such a character changes: its grant or allow no longer reaches the ASCII spelling, and that tool asks once again.
   The `path` matcher normalizes **only the queried item** (`_norm_item`: expand
   `~`/`$VAR` → `os.path.abspath`, which anchors a relative path to the host CWD
   and collapses `.`/`..`) and matches it against the operator's pattern **expanded
@@ -2614,6 +2615,13 @@ four on-disk states:
   schema, yet the parsed dict carries a valid `bind`): deny-all, binding
   **salvaged from the parsed content** (`_salvage_bind`) so the bound surface
   still resolves to deny-all, not policy-only.
+- *File cut short after its bind* (the JSON does not parse, no prior entry, but
+  the text holds a complete top-level `"bind"` object, as a partial write or a
+  full disk leaves it): the bind is read from the text (`_salvage_bind_text`, a
+  top-level key only, never a `"bind"` inside a string or a nested object, never
+  a guess from the file name), so the bound task or surface resolves to deny-all
+  instead of a wider profile. The file still counts as unrecoverable, so a
+  governed fleet still aborts boot and a standalone host still starts.
 - *Present but unrecoverable* — an `OSError` on `read_text` (bad perms, IO error)
   OR a `UnicodeError`/`UnicodeDecodeError` (invalid encoding) OR a parse error
   with **no** salvageable bind. The file's intended permissions cannot be read, so
@@ -3201,6 +3209,8 @@ path on a drive letter, so the scope permits (deny mode) or refuses (allow mode)
 the local path it names, while a remote-workspace target still meets it ("Path
 matcher" above). A drive, a `//` or `\\` share prefix, a `~` or `$VAR`
 that expands to a drive, and an unrooted glob stay silent, and matching is unchanged.
+The loader also warns about a `path` entry, in the list the mode reads, whose `[...]` would be read as an fnmatch character class while a folder spelled with those brackets exists on disk. `<w>/app[1]/**` matches `app1`, not the folder `app[1]`, so the scope permits (deny mode) or refuses (allow mode) the path the operator named. The check (`archetypes._names_bracket_folder`) takes the entry's leading part before any `*` or `?` (an entry with a wildcard inside its bracketed segment is not checked), up to its last segment holding a `[`, and warns when that text exists as a literal path and the entry does not match it, at the cost of one `lstat` per such entry at load. The warning names the scope and position, never the pattern, and gives the escape: `[[]` for a literal `[` (`app[[]1]`). Matching is unchanged, and an entry with no such folder on disk (`app[0-9]`) stays silent.
+A `host` deny judges two readings of the extracted host: as written, and without its trailing root dots (`_match_denied_host`, served through `_DENY_MATCHERS`). `example.test.` is the fully qualified spelling of `example.test` and a fetch to either reaches the same server, so `deny: [example.test]` refuses `https://example.test./x`, and the same holds for `external_access.registry_hosts`. An allow still compares the host as written, so an allow entry spelled with the dot keeps admitting that spelling. `_url_host` stays the only source of the item, so a URL with no network host (`file:`, `mailto:`) still yields no egress pair.
 
 `on_tool_call(..., tool_kind=, raw_params=)` carries these from the ACP event
 (`AcpEvent.tool_kind` / `.raw_tool_params`); the call sites thread them
@@ -4576,7 +4586,14 @@ one scope here whose answer is materialised instead of resolved at each decision
 `agent_backend_governance.narrow_selectable_backends()` iterates the BASELINE
 (`registered_backends()`), asks the scope about every non-floor member (and,
 outside LTS, whether the floor is explicitly denied), and
-assigns `baseline - denied` whole via `apply_selectable_denials`. One call site,
+assigns `baseline - denied` whole via `apply_selectable_denials`. An error that
+stops the whole recompute leaves only the floor selectable when the ceiling or a
+loaded profile constrains `agent_backend` (`_scope_governed`, which counts an
+unreadable ceiling as governed, and so does any allow list, even `["*"]`), and
+leaves the registry as it was when none does (an explicitly denied floor stays
+denied, so its spawn still refuses, and each removal is audited under rule
+`recompute-error`),
+so an install with no such policy keeps every harness. One call site,
 **outside** `KiroCrewConfig.load()`:
 
 | Call site | When | Why it is needed |
