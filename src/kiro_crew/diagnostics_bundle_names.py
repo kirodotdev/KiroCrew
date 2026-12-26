@@ -72,7 +72,7 @@ _TAG = "[REDACTED"
 _REPLACEMENT = "[REDACTED]"
 _QUOTES = "\"'"
 _TAG_ONLY = re.compile(r"\[REDACTED[^\[\]\n]*\]")
-_URL_RULES = frozenset({"url.structure", "commit.permalink"})  # whole-URL rows; see _keeps
+_URL_RULES = frozenset({"url.structure", "commit.permalink"})  # whole-URL rows; see _Redactor.value
 #: A quote after 0, 1, 3 or 7 backslashes opens a string 0 to 3 serialisations deep.
 _MAX_ESCAPES = 7
 
@@ -89,16 +89,6 @@ def _identifiers(value: str) -> list[tuple[int, int]]:
     return [
         (s, e) for s, e, rule, tier in redact(value)[1] if tier == IDENTIFIER and rule not in beaten
     ]
-
-
-def _keeps(value: str) -> bool:
-    """Whether a value stays as written: an empty one, an earlier pass's tag, or a
-    one-line Identifier (see the module docstring)."""
-    if not value or _TAG_ONLY.fullmatch(value):
-        return True
-    if "\n" in value:
-        return False  # not one Identifier, so the classifier is not asked
-    return (0, len(value)) in _identifiers(value)
 
 
 class _Redactor:
@@ -120,7 +110,9 @@ class _Redactor:
         return found
 
     def value(self, start: int, end: int, quote: str = "") -> None:
-        """Replace ``text[start:end]``, inside *quote* when the value had none of its own."""
+        """Replace ``text[start:end]``, inside *quote* when the value had none of its own.
+        An empty value, an earlier pass's tag, or a one-line Identifier stays as written
+        (see the module docstring)."""
         span = self.text[start:end]
         if not span or _TAG_ONLY.fullmatch(span):
             return
@@ -145,7 +137,7 @@ class _Redactor:
     def _kept(self, start: int, end: int) -> list[tuple[int, int]]:
         """The Identifiers in ``text[start:end]`` that stay, each the whole of a quoted
         string. With no quote in the span, the only such string is the whole value, which
-        :func:`_keeps` already read."""
+        :meth:`value` already read."""
         text = self.text
         if not any(q in text[start:end] for q in _QUOTES):
             return []
