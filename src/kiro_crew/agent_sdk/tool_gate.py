@@ -67,6 +67,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CODEX,
     ACP_BACKEND_COPILOT,
     ACP_BACKEND_DEEPSEEK,
+    ACP_BACKEND_GOOSE,
     ACP_BACKEND_LAUNCH,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
@@ -610,6 +611,14 @@ WINDOWS_MASK_STATE_FOLDERS: dict = {
     # ~/.strands/cli.toml. Kiro Crew's KIROCREW_STRANDS_STATE_DIR sits under the
     # same root. A Low-integrity Strands CLI has to write there to start.
     ACP_BACKEND_STRANDS: ({"env": "USERPROFILE", "home": None, "leaf": ".strands"},),
+    # Every goose session runs on a home Crew builds in its scratch window
+    # (``acp.harness.goose.build_session_goose_root``), named by GOOSE_PATH_ROOT. Its
+    # ``data`` and ``state`` are junctions to %APPDATA%\Block\goose\kirocrew-data,
+    # Crew's own session store for goose. KIROCREW_GOOSE_STATE_DIR names that folder
+    # itself: the junctions sit in scratch, where a Low process could point one
+    # elsewhere before the launcher reads it. goose's own data folder is never
+    # labelled.
+    ACP_BACKEND_GOOSE: ({"env": "KIROCREW_GOOSE_STATE_DIR", "home": None, "leaf": ""},),
 }
 
 
@@ -629,6 +638,9 @@ WINDOWS_MASK_STATE_FOLDERS: dict = {
 #: hide the leaf, and a label stays after their session, so labelling it there
 #: would stop every later Strands session on the host.
 WINDOWS_MASK_UNHIDDEN_LEAVES = ("browser-harness", "pi-gate")
+
+
+WINDOWS_MASK_HIDDEN_OWN_LEAVES = frozenset({ACP_BACKEND_GOOSE})
 
 
 def windows_mask_hidden(hidden: tuple) -> tuple:
@@ -1441,6 +1453,7 @@ __all__ = [
     "ENFORCED_ROUTINGS",
     "HARNESS_SANDBOX_FLOORS",
     "UNENFORCED_CONTROLS",
+    "WINDOWS_MASK_HIDDEN_OWN_LEAVES",
     "WINDOWS_MASK_STATE_FOLDERS",
     "WINDOWS_MASK_UNHIDDEN_LEAVES",
     "ToolGateUnroutable",

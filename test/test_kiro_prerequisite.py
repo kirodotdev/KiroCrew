@@ -110,7 +110,7 @@ class TestHostSandboxReadiness:
         service = KiroPrerequisiteService(home=tmp_path, environ={}, audit_writer=_no_audit)
         status = await service.snapshot(force=True)
         assert not set(WINDOWS_MASK_STATE_FOLDERS) & set(status["sandbox_blocked_backends"])
-        assert "goose" in status["sandbox_blocked_backends"]
+        assert "pi" in status["sandbox_blocked_backends"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

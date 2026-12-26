@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_ACP_RUNTIME,
     ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
 )
+from kiro_crew.testing.links import make_dir_link
 
 _posix = pytest.mark.skipif(os.name == "nt", reason="a goose home is built on POSIX hosts only")
 _FRAMES = Path(__file__).parent / "fixtures" / "acp_frames" / "goose"
@@ -148,7 +150,15 @@ class _Session:
         return None
 
 
-async def _spawn_env(monkeypatch, tmp_path: Path, scratch: Path | None) -> dict[str, str]:
+async def _spawn_env(
+    monkeypatch,
+    tmp_path: Path,
+    scratch: Path | None,
+    *,
+    appdata: Path | None = None,
+    side: bool = False,
+    goose_root: Path | None = None,
+) -> dict[str, str]:
     from kiro_crew.acp.harness.base import SpawnContext
 
     async def _resolved(backend):
@@ -161,7 +171,9 @@ async def _spawn_env(monkeypatch, tmp_path: Path, scratch: Path | None) -> dict[
     monkeypatch.setattr(goose_mod.launch_mod, "_run_preflight_bounded", _no_mask)
     adapter = goose_mod.GooseLaunch()
     ctx = SpawnContext.__new__(SpawnContext)
-    object.__setattr__(ctx, "session", _Session(scratch))
+    session = _Session(scratch)
+    session._side_read_only = side
+    object.__setattr__(ctx, "session", session)
     object.__setattr__(ctx, "sandbox_mode", "off")
     await adapter.resolve_spawn(ctx)
 
@@ -169,6 +181,10 @@ async def _spawn_env(monkeypatch, tmp_path: Path, scratch: Path | None) -> dict[
         return fn(*args)
 
     env = _user_home(tmp_path)
+    if appdata is not None:
+        env["APPDATA"] = str(appdata)
+    if goose_root is not None:
+        env["GOOSE_PATH_ROOT"] = str(goose_root)
     await adapter.prepare_spawn_env(env, to_thread=_to_thread)
     return env
 
@@ -189,14 +205,160 @@ def test_a_chat_session_with_no_scratch_window_is_refused(monkeypatch, tmp_path)
         asyncio.run(_spawn_env(monkeypatch, tmp_path, None))
 
 
-def test_a_host_that_builds_no_home_refuses_the_session(monkeypatch, tmp_path) -> None:
-    """Windows: never started on the user's own home."""
-    monkeypatch.setattr(goose_mod, "side_home_supported", lambda: False)
+def test_goose_s_windows_folders_are_its_appdata_ones(monkeypatch, tmp_path) -> None:
+    """Config is goose's own under %APPDATA%; data and state are Crew's folder beside it."""
+    monkeypatch.setattr(goose_mod.platform_compat, "IS_WINDOWS", True)
+    appdata = tmp_path / "Roaming"
+    env = {"APPDATA": str(appdata)}
+    goose = appdata / "Block" / "goose"
+    assert goose_mod.goose_config_dir(env) == goose / "config"
+    assert goose_mod._goose_xdg_dir(env, "data") == goose / "kirocrew-data"
+    assert goose_mod._goose_xdg_dir(env, "state") == goose / "kirocrew-data"
+    profile = {"USERPROFILE": str(tmp_path / "me"), "APPDATA": ""}
+    assert goose_mod.goose_config_dir(profile) == (
+        tmp_path / "me" / "AppData" / "Roaming" / "Block" / "goose" / "config"
+    )
+    root = {"GOOSE_PATH_ROOT": str(tmp_path / "root"), **env}
+    assert goose_mod.goose_config_dir(root) == tmp_path / "root" / "config"
+    assert goose_mod._goose_xdg_dir(root, "data") == tmp_path / "root" / "kirocrew-data"
+    assert goose_mod._goose_xdg_dir(root, "state") == tmp_path / "root" / "kirocrew-data"
+
+
+def test_a_windows_chat_session_names_its_state_folder_to_the_mask(monkeypatch, tmp_path) -> None:
+    """The mask labels the folder the gateway names, never one reached through the
+    session home in scratch."""
+    monkeypatch.setattr(goose_mod.platform_compat, "IS_WINDOWS", True)
     scratch = tmp_path / "scratch"
     scratch.mkdir()
-    with pytest.raises(AcpError, match="Windows"):
-        asyncio.run(_spawn_env(monkeypatch, tmp_path, scratch))
-    assert list(scratch.iterdir()) == []
+    env = asyncio.run(_spawn_env(monkeypatch, tmp_path, scratch, appdata=tmp_path / "Roaming"))
+    unrooted = {key: value for key, value in env.items() if key != "GOOSE_PATH_ROOT"}
+    assert env["KIROCREW_GOOSE_STATE_DIR"] == str(goose_mod._goose_xdg_dir(unrooted, "data"))
+    assert env["KIROCREW_GOOSE_STATE_DIR"].endswith("kirocrew-data")
+    assert Path(env["GOOSE_PATH_ROOT"]).parent == scratch
+
+
+@pytest.mark.parametrize("rooted", [False, True], ids=["appdata", "path-root"])
+@pytest.mark.parametrize("side", [False, True], ids=["chat", "side"])
+def test_a_windows_goose_home_leaves_out_secrets_yaml_and_starts(
+    monkeypatch, tmp_path, side, rooted
+) -> None:
+    monkeypatch.setattr(goose_mod.platform_compat, "IS_WINDOWS", True)
+    appdata = tmp_path / "Roaming"
+    root = tmp_path / "goose-root"
+    config = root / "config" if rooted else appdata / "Block" / "goose" / "config"
+    config.mkdir(parents=True)
+    (config / "secrets.yaml").write_text("OPENAI_API_KEY: x\n", encoding="utf-8")
+    (config / "Secrets.yaml.lock").write_text("", encoding="utf-8")
+    (config / "custom.json").write_text("{}", encoding="utf-8")
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    env = asyncio.run(
+        _spawn_env(
+            monkeypatch,
+            tmp_path,
+            scratch,
+            appdata=appdata,
+            side=side,
+            goose_root=root if rooted else None,
+        )
+    )
+    built = Path(env["GOOSE_PATH_ROOT"]) / "config"
+    assert built.parent.parent == scratch
+    assert sorted(entry.name for entry in built.iterdir()) == ["config.yaml", "custom.json"]
+    assert (config / "secrets.yaml").read_text(encoding="utf-8") == "OPENAI_API_KEY: x\n"
+
+
+@_posix
+def test_a_posix_goose_keeping_its_key_in_secrets_yaml_runs(monkeypatch, tmp_path) -> None:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    env = asyncio.run(_spawn_env(monkeypatch, tmp_path, scratch))
+    assert (Path(env["GOOSE_PATH_ROOT"]) / "config" / "secrets.yaml").is_symlink()
+
+
+def test_a_windows_home_hard_links_files_and_links_folders(monkeypatch, tmp_path) -> None:
+    """No symlink privilege on Windows: a folder is a junction, a file a hard link."""
+    monkeypatch.setattr(goose_mod.platform_compat, "IS_POSIX", False)
+    linked: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        goose_mod.platform_compat,
+        "symlink_or_junction",
+        lambda target, link: linked.append((str(target), str(link))),
+    )
+    source = tmp_path / "config"
+    (source / "custom_providers").mkdir(parents=True)
+    (source / "custom.json").write_text("{}", encoding="utf-8")
+    (source / "permission.yaml").write_text("user: {}\n", encoding="utf-8")
+    root = goose_mod.build_side_goose_root(source, tmp_path / "scratch")
+    config = root / "config"
+    assert os.path.samefile(config / "custom.json", source / "custom.json")
+    assert not (config / "custom.json").is_symlink()
+    assert linked == [(str(source / "custom_providers"), str(config / "custom_providers"))]
+    assert not (config / "permission.yaml").exists()
+
+
+def test_a_windows_home_whose_file_link_fails_refuses_the_session(monkeypatch, tmp_path) -> None:
+    """A hard link needs both names on one volume; when it cannot be made the session is
+    refused rather than started on the user's own home."""
+    monkeypatch.setattr(goose_mod.platform_compat, "IS_POSIX", False)
+
+    def cross_volume(_target, _link):
+        raise OSError(17, "The system cannot move the file to a different disk drive")
+
+    monkeypatch.setattr(goose_mod.os, "link", cross_volume)
+    source = tmp_path / "config"
+    source.mkdir()
+    (source / "custom.json").write_text("{}", encoding="utf-8")
+    env = {"GOOSE_PATH_ROOT": str(tmp_path / "goose")}
+    monkeypatch.setattr(goose_mod, "goose_config_dir", lambda _env: source)
+    with pytest.raises(AcpError, match="different disk drive"):
+        build_session_goose_root(env, tmp_path / "scratch")
+
+
+def test_rebuilding_a_home_leaves_the_linked_folders_intact(tmp_path) -> None:
+    """The old home's links are unlinked before its tree is removed, so a rebuild
+    never deletes what a junction or symlink points at."""
+    source = tmp_path / "config"
+    providers = source / "custom_providers"
+    providers.mkdir(parents=True)
+    (providers / "sentinel").write_text("keep", encoding="utf-8")
+    (source / "custom.json").write_text('{"sentinel": "keep"}', encoding="utf-8")
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "sentinel").write_text("keep", encoding="utf-8")
+    parent = tmp_path / "scratch"
+    for _ in range(2):
+        root = goose_mod._build_goose_root(
+            source, parent / "goose-session-root", {"data": data, "state": data}
+        )
+        assert goose_mod.platform_compat.is_link_or_junction(root / "data")
+        assert goose_mod.platform_compat.is_link_or_junction(root / "config" / "custom_providers")
+        assert os.path.samefile(root / "config" / "custom.json", source / "custom.json")
+    assert (providers / "sentinel").read_text(encoding="utf-8") == "keep"
+    assert (data / "sentinel").read_text(encoding="utf-8") == "keep"
+    assert (source / "custom.json").read_text(encoding="utf-8") == '{"sentinel": "keep"}'
+
+
+def test_a_rebuild_removes_a_link_the_session_planted_without_following_it(tmp_path) -> None:
+    """The session can write its own home. A folder link it plants deeper than the
+    links the build makes, or in place of ``config``, is removed by the rebuild and
+    what it points at is left as it was."""
+    source = tmp_path / "config"
+    source.mkdir()
+    user = tmp_path / "user-folder"
+    user.mkdir()
+    (user / "sentinel").write_text("keep", encoding="utf-8")
+    parent = tmp_path / "scratch"
+    root = goose_mod._build_goose_root(source, parent / "goose-session-root", {})
+    (root / "nested").mkdir()
+    make_dir_link(root / "nested" / "planted", user)
+    goose_mod._build_goose_root(source, parent / "goose-session-root", {})
+    root = goose_mod._build_goose_root(source, parent / "goose-session-root", {})
+    shutil.rmtree(root / "config")
+    make_dir_link(root / "config", user)
+    goose_mod._build_goose_root(source, parent / "goose-session-root", {})
+    assert (user / "sentinel").read_text(encoding="utf-8") == "keep"
+    assert not goose_mod.platform_compat.is_link_or_junction(root / "config")
 
 
 def test_the_shared_goose_process_is_not_routed_to_yet() -> None:

@@ -17,6 +17,7 @@ Side Chat session's :func:`build_side_goose_root`), so goose's own
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import shutil
@@ -26,7 +27,7 @@ from typing import Any
 
 import yaml  # type: ignore[import-untyped]
 
-from kiro_crew import acp_tool_gate
+from kiro_crew import acp_tool_gate, platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.harness._common import MembershipHarness
 from kiro_crew.acp.harness.base import (
@@ -79,6 +80,10 @@ _GOOSE_BUILTIN_DEVELOPER = "developer"
 # goose roots its config, data and state directories at this variable when it is an
 # absolute path (``Paths::path_root``), above the XDG directories.
 _ENV_GOOSE_PATH_ROOT = "GOOSE_PATH_ROOT"
+#: Names a chat session's ``data`` and ``state`` folder to the Windows harness mask
+#: (``tool_gate.WINDOWS_MASK_STATE_FOLDERS``) by its own path, never through the
+#: session home, which Low processes can write.
+_ENV_GOOSE_STATE_DIR = "KIROCREW_GOOSE_STATE_DIR"
 # The homes' directory names inside the session's own scratch window.
 _SIDE_ROOT_DIRNAME = "goose-side-root"
 _SESSION_ROOT_DIRNAME = "goose-session-root"
@@ -90,6 +95,7 @@ _SESSION_ROOT_DIRNAME = "goose-session-root"
 _ROOT_UNLINKED = frozenset(
     {"permission.yaml", "permission.yaml.lock", "config.yaml", "config.yaml.lock"}
 )
+_WINDOWS_ROOT_UNLINKED = frozenset({"secrets.yaml", "secrets.yaml.lock"})
 # goose's platform extensions a Crew-built home switches off. ``summon`` serves
 # ``delegate``, whose sub-agent's tool calls reach the client with no tool identity
 # (measured on goose 1.61.1: the ``delegate`` call itself asked; the sub-agent's shell
@@ -103,23 +109,37 @@ _DISABLED_PLATFORM_EXTENSIONS = ("summon", "extensionmanager")
 def side_home_supported() -> bool:
     """Whether a goose session can be given a goose home of its own here.
 
-    POSIX only. On Windows goose keeps its config under ``%APPDATA%``, which
-    :func:`goose_config_dir` does not resolve, and linking the user's config
-    entries needs a symlink privilege; a goose side turn there keeps running
-    ``REJECT_ALL`` and a goose chat session is refused.
+    Every platform. On Windows the home links directories with a junction and files
+    with a hard link (:func:`_link_entry`), neither of which needs a privilege.
     """
-    return os.name != "nt"
+    return True
+
+
+def _goose_windows_dir(env: Mapping[str, str], kind: str) -> Path:
+    """goose's ``config`` or ``data`` directory on Windows (etcetera's ``Windows`` app strategy).
+
+    ``%APPDATA%\\Block\\goose\\<kind>``. etcetera takes any non-empty ``APPDATA`` as
+    it is and asks the shell for the roaming folder when it is unset; the default
+    spelling under the home stands in for that.
+    """
+    appdata = env.get("APPDATA", "")
+    if not appdata:
+        appdata = str(Path(env.get("USERPROFILE") or str(Path.home())) / "AppData" / "Roaming")
+    return Path(appdata) / "Block" / "goose" / kind
 
 
 def goose_config_dir(env: Mapping[str, str]) -> Path:
-    """The config directory goose resolves under *env* on POSIX (``Paths::config_dir``).
+    """The config directory goose resolves under *env* (``Paths::config_dir``).
 
-    ``GOOSE_PATH_ROOT`` first, when absolute; otherwise the XDG layout goose uses:
-    ``$XDG_CONFIG_HOME/goose`` when that is absolute, else ``~/.config/goose``.
+    ``GOOSE_PATH_ROOT`` first, when absolute. Otherwise ``%APPDATA%\\Block\\goose\\config``
+    on Windows, and on POSIX the XDG layout goose uses: ``$XDG_CONFIG_HOME/goose``
+    when that is absolute, else ``~/.config/goose``.
     """
     root = env.get(_ENV_GOOSE_PATH_ROOT, "")
     if root and os.path.isabs(root):
         return Path(root) / "config"
+    if platform_compat.IS_WINDOWS:
+        return _goose_windows_dir(env, "config")
     xdg = env.get("XDG_CONFIG_HOME", "")
     if xdg and os.path.isabs(xdg):
         return Path(xdg) / "goose"
@@ -127,9 +147,19 @@ def goose_config_dir(env: Mapping[str, str]) -> Path:
 
 
 def _goose_xdg_dir(env: Mapping[str, str], kind: str) -> Path:
-    """goose's ``data`` or ``state`` directory under *env* on POSIX."""
+    """The ``data`` or ``state`` directory a chat session's goose home links to.
+
+    goose's own on POSIX. On Windows a folder of Crew's own beside goose's
+    (``%APPDATA%\\Block\\goose\\kirocrew-data``, or ``kirocrew-data`` under an
+    absolute ``GOOSE_PATH_ROOT``) holds both: the Windows harness mask labels it
+    writable from Low integrity for good, which goose's own ``data`` must not be,
+    since the user's goose reads it.
+    """
     root = env.get(_ENV_GOOSE_PATH_ROOT, "")
-    if root and os.path.isabs(root):
+    rooted = bool(root) and os.path.isabs(root)
+    if platform_compat.IS_WINDOWS:
+        return Path(root) / "kirocrew-data" if rooted else _goose_windows_dir(env, "kirocrew-data")
+    if rooted:
         return Path(root) / kind
     variable, fallback = {
         "data": ("XDG_DATA_HOME", (".local", "share")),
@@ -146,8 +176,9 @@ def build_side_goose_root(source_config_dir: Path, parent: Path) -> Path:
 
     The new ``config`` directory links every entry of the user's own config
     directory (provider secrets, OAuth tokens, custom providers) except
-    ``permission.yaml``, and carries a copy of ``config.yaml`` whose ``extensions``
-    block only switches off :data:`_DISABLED_PLATFORM_EXTENSIONS`. ``data`` and
+    ``permission.yaml`` and, on Windows, ``secrets.yaml`` and its lock. It
+    carries a copy of ``config.yaml`` whose ``extensions`` block only switches
+    off :data:`_DISABLED_PLATFORM_EXTENSIONS`. ``data`` and
     ``state`` start empty. Any earlier home at the same path is removed first, so
     one spawn never inherits another's grants.
 
@@ -169,8 +200,9 @@ def build_session_goose_root(env: Mapping[str, str], parent: Path) -> Path:
 
     The ``config`` directory is built as :func:`build_side_goose_root` builds it, from
     the config directory goose resolves under *env*. ``data`` and ``state`` link to
-    the user's own (created when missing), so goose's session store, and with it
-    ``session/load``, is the one the user's goose keeps.
+    :func:`_goose_xdg_dir` (created when missing): on POSIX the user's own, so
+    goose's session store, and with it ``session/load``, is the one the user's goose
+    keeps; on Windows Crew's own, which ``session/load`` reads across spawns.
 
     Raises :class:`AcpError` when the home cannot be built; the session is then
     refused rather than started on the user's home, where ``permission.yaml`` can
@@ -186,25 +218,55 @@ def build_session_goose_root(env: Mapping[str, str], parent: Path) -> Path:
         ) from None
 
 
+def _link_entry(target: Path, link: Path) -> None:
+    """Link *link* to *target*: a symlink on POSIX.
+
+    On Windows a symlink needs a privilege, so a directory gets a junction
+    (``platform_compat.symlink_or_junction``) and a file a hard link. A hard link
+    shares the file's integrity label, so the Windows harness mask never makes it
+    writable (``sandbox_windows_launcher``), and it must sit on the same volume.
+    """
+    if platform_compat.IS_POSIX:
+        os.symlink(target, link)
+    elif target.is_dir():
+        platform_compat.symlink_or_junction(target, link)
+    else:
+        os.link(target, link)
+
+
 def _build_goose_root(source_config_dir: Path, root: Path, linked: Mapping[str, Path]) -> Path:
-    if root.is_symlink() or root.is_file():
-        root.unlink()
+    if platform_compat.is_link_or_junction(root) or root.is_file():
+        platform_compat.unlink_link_or_junction(root)
     elif root.exists():
-        # A link inside (``data``, ``state``) is removed, not followed.
+        # The links this build makes sit in the root and in ``config``. Each is
+        # unlinked first, so the rmtree never meets a junction into the user's data.
+        for level in (root, root / "config"):
+            if level.is_dir() and not platform_compat.is_link_or_junction(level):
+                for child in level.iterdir():
+                    if platform_compat.is_link_or_junction(child):
+                        platform_compat.unlink_link_or_junction(child)
         shutil.rmtree(root)
     config_dir = root / "config"
     mkdirs_owner_only(root)
-    config_dir.mkdir(mode=0o700)
+    # A fresh ``config`` or none: one already there was not built here. On Windows a
+    # mode would make a protected access list (``mkdirs_owner_only``).
+    if platform_compat.IS_POSIX:
+        config_dir.mkdir(mode=0o700)
+    else:
+        config_dir.mkdir()
     for name, target in linked.items():
         mkdirs_owner_only(target)
-        os.symlink(target, root / name)
+        _link_entry(target, root / name)
+    unlinked = (
+        _ROOT_UNLINKED | _WINDOWS_ROOT_UNLINKED if platform_compat.IS_WINDOWS else _ROOT_UNLINKED
+    )
     if source_config_dir.is_dir():
         for entry in sorted(source_config_dir.iterdir()):
             # Case-folded: on case-insensitive storage ``Permission.yaml`` is the
             # file goose opens as ``permission.yaml``.
-            if entry.name.casefold() in _ROOT_UNLINKED:
+            if entry.name.casefold() in unlinked:
                 continue
-            os.symlink(entry, config_dir / entry.name)
+            _link_entry(entry, config_dir / entry.name)
     data: Any = {}
     source_config = source_config_dir / "config.yaml"
     if source_config.is_file():
@@ -290,6 +352,7 @@ class GooseLaunch(ProcessAdapter):
             stderr_label=stderr_label,
             extra_hidden_dirs=hidden,
             extra_expose_files=acp_tool_gate.adapter_expose_files(self.backend, hidden),
+            wrap_child=functools.partial(launch_mod.wrap_harness_session, self.backend),
         )
 
     async def prepare_spawn_env(
@@ -314,12 +377,6 @@ class GooseLaunch(ProcessAdapter):
         scratch = self._session_scratch()
         what = "a goose Side Chat session" if self._side_read_only else "a goose session"
         refused = "the side turn is refused" if self._side_read_only else "it is refused"
-        if not side_home_supported():
-            raise AcpError(
-                f"{what} needs a separate goose home, which Crew builds on macOS and "
-                f"Linux only; {refused} on Windows. Run goose under WSL, or choose "
-                "another agent backend."
-            )
         if scratch is None:
             raise AcpError(
                 f"{what} needs its own scratch directory for a separate goose home, "
@@ -328,6 +385,8 @@ class GooseLaunch(ProcessAdapter):
         if self._side_read_only:
             root = await to_thread(build_side_goose_root, goose_config_dir(env), Path(scratch))
         else:
+            if platform_compat.IS_WINDOWS:
+                env[_ENV_GOOSE_STATE_DIR] = str(_goose_xdg_dir(env, "data"))
             root = await to_thread(build_session_goose_root, dict(env), Path(scratch))
         env[_ENV_GOOSE_PATH_ROOT] = str(root)
 
@@ -449,6 +508,7 @@ class GooseHarness(MembershipHarness):
             stderr_label=stderr_label,
             extra_hidden_dirs=hidden,
             extra_expose_files=acp_tool_gate.adapter_expose_files(self.backend, hidden),
+            wrap_child=functools.partial(launch_mod.wrap_harness_session, self.backend),
         )
 
     def apply_spawn_env(

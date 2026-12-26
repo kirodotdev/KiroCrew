@@ -30,9 +30,12 @@ from typing import Any
 
 from kiro_crew import windows_acl
 from kiro_crew.platform_compat_links import (
+    _WIN_DELETE,
+    _WIN_FILE_READ_ATTRIBUTES,
     _WIN_GENERIC_READ,
     _WIN_GENERIC_WRITE,
     _WIN_OPEN_EXISTING,
+    _win_open_without_following,
     is_link_or_junction,
     lstat_is_name_surrogate,
     unlink_link_or_junction,
@@ -575,7 +578,11 @@ def _clear_readonly_and_retry(
     cannot be unlinked on Windows even when its directory is writable.
 
     On Windows the chmod goes on the entry, and only on an entry that is not a
-    link. On POSIX the entry's own mode never decides whether it can be
+    link and has no other name: a file's read-only attribute belongs to every name
+    it has, so clearing it through a hard link in the tree (a goose session home
+    links the files in the user's goose config) would change the file at its other name too.
+    Such an entry is deleted through a handle that ignores the attribute, so the
+    file keeps it at its other names. On POSIX the entry's own mode never decides whether it can be
     removed, and ``os.chmod`` follows a symlink: a tree an agent wrote could aim
     one at any file this process can reach and have its mode rewritten. So on
     POSIX the write bit goes on the PARENT directory instead (a Go module cache
@@ -609,6 +616,9 @@ def _clear_readonly_and_retry(
         if not IS_POSIX:
             info = os.lstat(path)
             if not (stat.S_ISLNK(info.st_mode) or lstat_is_name_surrogate(info)):
+                if info.st_nlink > 1:
+                    _win_unlink_ignoring_readonly(path)
+                    return
                 os.chmod(path, stat.S_IMODE(info.st_mode) | stat.S_IWRITE)
         elif (
             root is not None
@@ -620,6 +630,33 @@ def _clear_readonly_and_retry(
         func(path)
     except OSError:
         _give_up()
+
+
+_WIN_FILE_DISPOSITION_INFO_EX = 21
+_WIN_DISPOSITION_DELETE_POSIX_IGNORING_READONLY = 0x00000001 | 0x00000002 | 0x00000010
+
+
+def _win_unlink_ignoring_readonly(path: str) -> None:
+    fd = _win_open_without_following(path, access=_WIN_FILE_READ_ATTRIBUTES | _WIN_DELETE)
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.SetFileInformationByHandle.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
+        flags = wintypes.DWORD(_WIN_DISPOSITION_DELETE_POSIX_IGNORING_READONLY)
+        if not kernel32.SetFileInformationByHandle(
+            wintypes.HANDLE(msvcrt.get_osfhandle(fd)),  # type: ignore[attr-defined]
+            _WIN_FILE_DISPOSITION_INFO_EX,
+            ctypes.byref(flags),
+            ctypes.sizeof(flags),
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
+    finally:
+        os.close(fd)
 
 
 def _retry_within_root(func: Any, path: str, root: str, root_fd: int) -> None:

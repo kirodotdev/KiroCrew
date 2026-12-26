@@ -159,7 +159,7 @@ def test_a_new_session_below_the_floor_gets_one_notice_row(monkeypatch):
     rows = _surface(monkeypatch, notice)
     assert len(rows) == 1
     assert rows[0][2] == "notice"
-    assert "1.38.0" in rows[0][3] and "download_cli.sh" in rows[0][3]
+    assert "1.38.0" in rows[0][3] and "download_cli" in rows[0][3]
 
 
 @pytest.mark.parametrize("notice", ["", None, MagicMock()])

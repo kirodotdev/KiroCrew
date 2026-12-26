@@ -20,6 +20,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import os
 from pathlib import Path
 
 import pytest
@@ -1225,6 +1226,38 @@ def test_the_install_command_and_the_resolved_binary_cannot_drift() -> None:
     assert record.spawn_label == "goose acp"
 
 
+def test_the_install_command_is_goose_s_installer_for_this_platform() -> None:
+    """Windows gets goose's PowerShell installer, every other host its shell one."""
+    from kiro_crew.agent_sdk.backends import GOOSE_TESTED_VERSION, launch_for
+    from kiro_crew.agent_sdk.backends_launch import GOOSE_WINDOWS_INSTALL_COMMAND
+
+    command = launch_for(sdk_backends.ACP_BACKEND_GOOSE).install_command
+    if os.name == "nt":
+        assert command == GOOSE_WINDOWS_INSTALL_COMMAND
+    else:
+        assert command.endswith(f"download_cli.sh | GOOSE_VERSION={GOOSE_TESTED_VERSION} bash")
+
+
+def test_the_windows_install_command_downloads_into_a_new_folder_and_removes_it() -> None:
+    from kiro_crew.agent_sdk.backends_launch import (
+        GOOSE_TESTED_VERSION,
+        GOOSE_WINDOWS_INSTALL_COMMAND,
+    )
+
+    steps = GOOSE_WINDOWS_INSTALL_COMMAND
+    assert steps.startswith(f'$env:GOOSE_VERSION="{GOOSE_TESTED_VERSION}"; ')
+    assert "Join-Path $env:TEMP ([guid]::NewGuid())" in steps
+    assert "'" not in steps
+    order = [
+        "New-Item -ItemType Directory -Path $gooseInstall -ErrorAction Stop | Out-Null; try { ",
+        "Push-Location -LiteralPath $gooseInstall -ErrorAction Stop; try { ",
+        "-OutFile download_cli.ps1 -ErrorAction Stop; .\\download_cli.ps1 } ",
+        "finally { Pop-Location } } ",
+        "finally { Remove-Item -Recurse -Force -LiteralPath $gooseInstall }",
+    ]
+    assert [steps.index(step) for step in order] == sorted(steps.index(step) for step in order)
+
+
 def test_the_argv_names_the_builtin_extension() -> None:
     """Supplying ``mcpServers`` REPLACES this harness's configured extensions.
 
@@ -1776,15 +1809,20 @@ def test_a_keyring_only_goose_is_told_how_to_store_its_key_where_it_can_read_it(
     """The one goose sign-in that ``goose configure`` alone cannot fix.
 
     The sandboxed child cannot reach the OS keyring (frame from goose 1.52.0), so the
-    message names the file-storage switch; ``goose configure`` alone keeps the keyring.
+    POSIX message names the file-storage switch; ``goose configure`` alone keeps the keyring.
     """
     from kiro_crew.acp.client import _format_acp_error
 
     text = _format_acp_error({"code": -32000, "message": "Authentication required"}, backend=GOOSE)
 
-    assert "GOOSE_DISABLE_KEYRING=true goose configure" in text
-    assert "keyring" in text
-    assert "secrets.yaml" in text
+    if os.name == "nt":
+        assert "`goose configure` in a PowerShell terminal" in text
+        assert "GOOSE_DISABLE_KEYRING unset" in text
+        assert "secrets.yaml" not in text
+    else:
+        assert "GOOSE_DISABLE_KEYRING=true goose configure` in a terminal" in text
+        assert "keyring" in text
+        assert "secrets.yaml" in text
 
 
 # ── Reasoning effort, per model ──────────────────────────────────────────────

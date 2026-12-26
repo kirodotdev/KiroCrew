@@ -33,8 +33,8 @@ HANDSHAKE = Path(__file__).resolve().parent / "fixtures/acp_frames/goose/handsha
 def test_outside_the_tested_range_warns_with_version_range_and_fix(version):
     issue = untested_version_issue(GOOSE, version)
     assert f"goose {version} is outside the tested range 1.63.x" in issue
-    assert f"GOOSE_VERSION={GOOSE_TESTED_VERSION} bash" in issue
-    assert "download_cli.sh" in issue
+    assert f"run '{sdk_backends.launch_for(GOOSE).install_command}'" in issue
+    assert GOOSE_TESTED_VERSION in issue
 
 
 @pytest.mark.parametrize(

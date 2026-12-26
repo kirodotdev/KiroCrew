@@ -86,7 +86,6 @@ from kiro_crew.agent_sdk.backends import (
 #   (``acp.harness_tool_names.GOOSE_READ_ONLY_BUILTINS``); a server named
 #   ``developer`` serving ``tree`` is stated ``developer__tree`` and is not proven.
 #   The shell stays refused, so a goose side turn lists folders and views images.
-#   POSIX hosts only (``acp.harness.goose.side_home_supported``).
 # * deepseek: not through ``DSH_PERMISSION_MODE``, which denies instead of asking
 #   and so leaves no READ_ONLY decision or SEL row. Crew's verified gate plugin
 #   turns every stock dsh ``tools/pre-execute`` allow into ``ask``.
@@ -105,7 +104,7 @@ from kiro_crew.agent_sdk.backends import (
 #   is named ``fs_read`` (``acp._dispatch.is_strands_side_read``), and every other
 #   call is refused before the gate (``side_read_only_refusal``).
 #
-# Off this set (and on goose off POSIX) the side turn runs ``REJECT_ALL`` and its
+# Off this set the side turn runs ``REJECT_ALL`` and its
 # footer says tools are unavailable:
 # * codex: no side session is measured to ask for every call it does not run as a
 #   read.
@@ -400,8 +399,7 @@ ACP_BACKENDS_CREW_FIRES_SPEC_OBSERVER_HOOKS = ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS
 #: ``session/request_permission``. A session restored from before still carries
 #: ``delegate``; its own request names the ``summon`` extension, which the client
 #: refuses as a server it never placed. goose's allow-always would stop it asking
-#: for the rest of the process, so the client answers it once only. Windows hosts
-#: refuse a goose chat session, since no such home is built there.
+#: for the rest of the process, so the client answers it once only.
 #:
 #: kiro-cli is NOT a member and must never become one: it reads ``toolsSettings``
 #: off disk and enforces it itself, and Crew's narrower pattern subset would refuse

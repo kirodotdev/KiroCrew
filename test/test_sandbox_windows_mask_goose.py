@@ -1,0 +1,138 @@
+"""goose behind the Windows harness mask: its state folder and its hidden key.
+
+goose's state is Kiro Crew's ``kirocrew-data`` folder, reached through the session
+home's ``data`` link, and its ``secrets.yaml`` sits outside it. These tests pin where
+the state resolves and that every masked plan, goose's included, hides that key and
+none exposes it.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from kiro_crew import platform_compat, sandbox, sandbox_windows
+from kiro_crew import sandbox_windows_launcher as launcher
+from kiro_crew import security
+from kiro_crew.acp import launch as launch_mod
+from kiro_crew.agent_sdk import tool_gate as gate
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_GOOSE
+from kiro_crew.testing.links import make_dir_link
+
+MASKED = sorted(gate.WINDOWS_MASK_STATE_FOLDERS)
+
+
+def _host(monkeypatch: pytest.MonkeyPatch, *, windows: bool, verdict: str | None) -> None:
+    """A host with no sandbox backend, and the Windows mask answering *verdict*."""
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
+    monkeypatch.setattr(sandbox, "detect_backend", lambda **_: "none")
+    monkeypatch.setattr(sandbox, "_inside_kirocrew_sandbox", lambda: False)
+    monkeypatch.setattr(sandbox, "_allow_unsandboxed_exec", lambda: False)
+    monkeypatch.setattr(sandbox_windows, "mask_refusal", lambda mode: verdict)
+
+
+def test_goose_state_is_crew_s_folder_named_directly_not_through_the_home(tmp_path) -> None:
+    """The launcher labels the folder the gateway names, whatever the session home's
+    ``data`` link in Low-writable scratch points at by then."""
+    home = tmp_path / "home"
+    data = home / "AppData" / "Roaming" / "Block" / "goose" / "kirocrew-data"
+    data.mkdir(parents=True)
+    elsewhere = tmp_path / "user-folder"
+    elsewhere.mkdir()
+    root = tmp_path / "scratch" / "goose-session-root"
+    root.mkdir(parents=True)
+    make_dir_link(root / "data", elsewhere)
+    recipes = gate.WINDOWS_MASK_STATE_FOLDERS[ACP_BACKEND_GOOSE]
+    environ = {"GOOSE_PATH_ROOT": str(root), "KIROCREW_GOOSE_STATE_DIR": str(data)}
+    assert launcher.state_folders(recipes, environ, str(home)) == [os.path.realpath(data)]
+    assert launcher.state_folders(recipes, {"GOOSE_PATH_ROOT": str(root)}, str(home)) == []
+
+
+_KEY = "AppData/Roaming/Block/goose/config/secrets.yaml"
+
+
+def _state_of(backend: str, home: Path) -> list[str]:
+    """*backend*'s state folders under *home*."""
+    environ = {"USERPROFILE": str(home)}
+    if backend == ACP_BACKEND_GOOSE:
+        store = home / "AppData" / "Roaming" / "Block" / "goose" / "kirocrew-data"
+        store.mkdir(parents=True)
+        environ["KIROCREW_GOOSE_STATE_DIR"] = str(store)
+    recipes = list(gate.WINDOWS_MASK_STATE_FOLDERS[backend])
+    state = launcher.state_folders(recipes, environ, str(home))
+    assert state, backend
+    return state
+
+
+def test_an_own_leaf_outside_the_state_folders_is_hidden_by_its_own_plan(tmp_path) -> None:
+    assert gate.WINDOWS_MASK_HIDDEN_OWN_LEAVES == {ACP_BACKEND_GOOSE}
+    for backend in MASKED:
+        home = tmp_path / backend
+        state = _state_of(backend, home)
+        for leaf in gate.ADAPTER_OWN_CREDENTIAL_LEAVES.get(backend, ()):
+            path = os.path.realpath(home.joinpath(*leaf.split("/")))
+            in_state = any(launcher.is_under(path, folder) for folder in state)
+            assert in_state != (backend in gate.WINDOWS_MASK_HIDDEN_OWN_LEAVES), (backend, leaf)
+
+
+def _plans(monkeypatch) -> dict:
+    seen: dict = {}
+
+    def mask_argv(argv, **options):
+        seen[argv[0]] = options
+        return ["launcher", *argv], "plan.json"
+
+    monkeypatch.setattr(sandbox_windows, "mask_argv", mask_argv)
+    for backend in MASKED:
+        hidden = gate.adapter_hidden_credential_dirs(backend)
+        launch_mod._windows_mask_argv(backend, [backend], "auto", hidden, (), (), (), "")
+    return seen
+
+
+@pytest.mark.parametrize("appdata", ["set", "unset", "relative"])
+def test_every_masked_plan_hides_goose_s_key_and_none_exposes_it(
+    monkeypatch, tmp_path, appdata
+) -> None:
+    _host(monkeypatch, windows=True, verdict="")
+    home, xdg = tmp_path / "home", tmp_path / "xdg"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    keys = {
+        str(home.joinpath(*_KEY.split("/"))),
+        str(home / ".config" / "goose" / "secrets.yaml"),
+        str(xdg / "goose" / "secrets.yaml"),
+        str(xdg / "Block" / "goose" / "config" / "secrets.yaml"),
+    }
+    if appdata == "set":
+        root = tmp_path / "appdata"
+        monkeypatch.setenv("APPDATA", str(root))
+        keys |= {
+            str(root / "Block" / "goose" / "config" / "secrets.yaml"),
+            str(root / "goose" / "secrets.yaml"),
+        }
+    elif appdata == "unset":
+        monkeypatch.delenv("APPDATA", raising=False)
+    else:
+        monkeypatch.setenv("APPDATA", "relative-appdata")
+    assert keys <= set(security.sandbox_credential_targets())
+    seen = _plans(monkeypatch)
+    for backend in MASKED:
+        assert keys <= set(seen[backend]["hidden"]), backend
+        assert not keys & set(seen[backend]["expose"]), backend
+
+
+def test_the_other_masked_plans_keep_their_own_sign_in_leaves_visible(
+    monkeypatch, tmp_path
+) -> None:
+    _host(monkeypatch, windows=True, verdict="")
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    seen = _plans(monkeypatch)
+    codex_auth = str(home / ".codex" / "auth.json")
+    assert codex_auth not in seen[ACP_BACKEND_CODEX]["hidden"]
+    assert codex_auth in seen[ACP_BACKEND_GOOSE]["hidden"]

@@ -4281,8 +4281,8 @@ under `(allow default)`, never an edition-resolved or user-writable executable.
 Native Windows has no sandbox backend: `detect_backend()` answers `none`,
 `credential_mask_applies` answers False and `wrap_argv` is unchanged, so every
 cron, hook, app backend and MCP probe keeps the Windows default described above.
-Four enforced harnesses are masked there by a narrower mechanism, so they can
-start: Codex, OpenCode, Copilot CLI and Strands, the keys of
+Five enforced harnesses are masked there by a narrower mechanism, so they can
+start: Codex, OpenCode, Copilot CLI, Strands and goose, the keys of
 `tool_gate.WINDOWS_MASK_STATE_FOLDERS`. Membership is a claim that the harness was
 driven live under the mask on a Windows host; an enforced harness that is not
 listed keeps the refusal.
@@ -4312,7 +4312,13 @@ stdlib-only and does four things:
    read from the plans of every live masked spawn in the run folder
    (`exposed_by_plans`), so one session does not hide another's hand-off file;
    a label already on a file exempts nothing, because an ordinary Medium label is
-   one any tool can leave on a credential. The gateway's run-folder sweep removes
+   one any tool can leave on a credential. A harness's own sign-in file that sits
+   outside its state folders (`tool_gate.WINDOWS_MASK_HIDDEN_OWN_LEAVES`: goose's
+   `%APPDATA%\Block\goose\config\secrets.yaml`) stays on its plan's hide list,
+   in every spelling the floor anchors, and no plan exposes it; the goose home a
+   session is built on leaves `secrets.yaml` out, so goose reads no key from it.
+   A sign-in file inside a state folder gets the Low label back from the state
+   folder's walk, unless it has a second name. The gateway's run-folder sweep removes
    a file an hour old whoever uses it, so a live launcher stamps its own plan
    every ten minutes (`PLAN_REFRESH_S`); the plan of a launcher that is gone is
    still reclaimed by age. The folders the harness writes

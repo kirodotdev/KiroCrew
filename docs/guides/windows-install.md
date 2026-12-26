@@ -416,8 +416,8 @@ default:
 - Turn on the built-in rule `credential-exfil-kirocrew-token` in **Settings →
   Security**. It is a command check on what the agent's shell runs, not a fence
   around the files, so it does not stop a read of either file.
-- Use Codex, OpenCode, Copilot CLI or Strands, behind the
-  [harness mask](#codex-opencode-copilot-cli-and-strands-the-harness-mask), which keeps
+- Use Codex, OpenCode, Copilot CLI, Strands or goose, behind the
+  [harness mask](#codex-opencode-copilot-cli-strands-and-goose-the-harness-mask), which keeps
   the data folder's secrets unreadable. The copy of the local secret that a
   script cron run puts in `%TEMP%` is unreadable to it too, unless its folder
   cannot be labelled; the gateway log then warns.
@@ -459,11 +459,11 @@ while the other 503s. Concretely:
   an explicit `"off"` logs a one-time `SECURITY` warning where no OS-level
   isolation ends up active.
 
-### Codex, OpenCode, Copilot CLI and Strands: the harness mask
+### Codex, OpenCode, Copilot CLI, Strands and goose: the harness mask
 
-These four harnesses approve some of their own file reads, so Kiro Crew starts
+These five harnesses approve some of their own file reads, so Kiro Crew starts
 them only where it can keep them away from your credential files. Windows still
-has no Kiro Crew sandbox backend. For these four, Kiro Crew uses a narrower
+has no Kiro Crew sandbox backend. For these five, Kiro Crew uses a narrower
 mechanism, the Windows harness mask:
 
 - The harness, and everything it starts, runs as a standard user at **Low
@@ -475,7 +475,8 @@ mechanism, the Windows harness mask:
   on a credential file is edited.
 - Kiro Crew prepares these folders for the harness to write: its project folder, its
   own state folder (`%USERPROFILE%\.codex`, `.copilot`, OpenCode's four folders,
-  `.strands`), its session scratch and its temp folder. Those folders get a Low label,
+  `.strands`, Kiro Crew's `%APPDATA%\Block\goose\kirocrew-data`), its session
+  scratch and its temp folder. Those folders get a Low label,
   which is not per chat: another chat's harness can write them too. Your approval
   cannot make a protected folder, such as your user folder, writable. The agent
   is told this when its session starts, and the chat says it once, before the first
@@ -503,7 +504,7 @@ What to know before you rely on it:
   keep the linked file inside a masked folder.
 - Once two of these harnesses have run, each can read the other's state folder,
   sign-in file included: one integrity level cannot keep them apart.
-- `agent.sandbox` must not be `"off"`. With `"off"` the four harnesses are
+- `agent.sandbox` must not be `"off"`. With `"off"` these harnesses are
   refused, and the message names the setting.
 - A session whose project folder is your user folder, the Kiro Crew data folder, a
   folder that contains either, or a drive root is refused. Start it in a folder
@@ -556,6 +557,17 @@ What to know before you rely on it:
   chat. OpenCode's own sign-in file stays readable to it. While a Codex session is
   running, `.aws\config` is readable to OpenCode too, because these sessions share
   one set of labels.
+- A goose chat on Windows does not read goose's
+  `%APPDATA%\Block\goose\config\secrets.yaml`: Kiro Crew leaves that file out of
+  the goose home it builds for each session. A locally served model needs no key. For
+  a hosted provider, run `goose configure` with `GOOSE_DISABLE_KEYRING` unset so goose
+  keeps the key in Windows Credential Manager. Kiro Crew has not checked whether a
+  masked goose session can read a key from there.
+  Each goose session reads the other files in goose's config folder through hard
+  links in its scratch folder, so that folder and `%APPDATA%` must be on one
+  drive, or the session is refused. A link a killed session left behind is removed
+  with its scratch folder, by the gateway's hourly scratch sweep once the folder
+  has been idle for an hour.
 - The sign-in of GitHub Copilot CLI lives in Windows Credential Manager, which a
   Low-integrity process of your account can read. The mask does not cover it.
 - A program that reads the Windows certificate store, such as a credential
@@ -596,7 +608,7 @@ What to know before you rely on it:
   `$json` first. A session started afterwards gets the variable. Run the
   export again when a root certificate changes.
 
-Every other enforced harness (goose, pi, MiMo Code and the rest) is still refused
+Every other enforced harness (pi, MiMo Code and the rest) is still refused
 on native Windows.
 
 ## Per-feature status on Windows
@@ -605,7 +617,7 @@ on native Windows.
 
 | Feature | Status on Windows |
 |---------|-------------------|
-| OpenAI Codex, OpenCode, GitHub Copilot CLI and Strands harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, project, state, scratch and temp folders prepared for writes (see [above](#codex-opencode-copilot-cli-and-strands-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
+| OpenAI Codex, OpenCode, GitHub Copilot CLI, Strands and goose harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, project, state, scratch and temp folders prepared for writes (see [above](#codex-opencode-copilot-cli-strands-and-goose-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
 | Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); a saved Kiro CLI pick runs on KAS too, unconfined or refused like any KAS chat, and no chat is confined by Kiro CLI's sandbox (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). An unconfined agent can also obtain an owner dashboard credential; the same section lists the opt-ins that narrow it. The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
 | Project skills (`<project>/.kiro/skills`) | not yet — Python on Windows does not expose handle-relative directory traversal that can reject every reparse point before resolving it. Catalog, consent and loading fail closed before canonicalizing the project path, preventing a raced junction to a UNC share from initiating SMB authentication. Global and installed skills continue to work. |
 | Theme-pack install, detail, assets, overlays, topbars, and removal | works — opened pack files are contained with `GetFinalPathNameByHandleW`; descriptor resolution fails closed instead of trusting a pathname-only check |

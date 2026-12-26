@@ -18,6 +18,7 @@ import json
 import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -318,6 +319,7 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
             # The goose home is built off the host's own goose config; the capture
             # pins that the child is pointed at one, on every platform.
             patch.object(goose_mod, "side_home_supported", return_value=True),
+            patch.object(goose_mod, "platform_compat", SimpleNamespace(IS_WINDOWS=False)),
             patch.object(
                 goose_mod,
                 "build_session_goose_root",

@@ -102,11 +102,12 @@ def test_the_block_names_this_harness_loader_and_no_other(label):
 
 @pytest.mark.parametrize("windows", [True, False])
 def test_only_a_harness_behind_the_windows_mask_reads_its_write_limit(monkeypatch, windows):
-    """Windows refuses these four a write to a protected folder, approved or not."""
+    """Windows refuses these five a write to a protected folder, approved or not."""
     monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", windows)
     masked = {
         PROVIDER_LABEL_CODEX,
         PROVIDER_LABEL_COPILOT,
+        PROVIDER_LABEL_GOOSE,
         PROVIDER_LABEL_OPENCODE,
         PROVIDER_LABEL_STRANDS,
     }

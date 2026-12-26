@@ -835,10 +835,17 @@ def _windows_mask_argv(
     state = tool_gate.windows_mask_state(backend, mode)
     if state is None:
         return None
+    own_spellings: tuple = ()
+    if backend in tool_gate.WINDOWS_MASK_HIDDEN_OWN_LEAVES:
+        from kiro_crew.security import sandbox_credential_targets
+
+        own = tool_gate.ADAPTER_OWN_CREDENTIAL_LEAVES.get(backend, ())
+        floor = set(sandbox_credential_targets())
+        own_spellings = tuple(sorted(floor - set(sandbox_credential_targets(own))))
     return sandbox_windows.mask_argv(
         argv,
         mode=mode,
-        hidden=tool_gate.windows_mask_hidden(hidden),
+        hidden=(*tool_gate.windows_mask_hidden(hidden), *own_spellings),
         expose=tool_gate.windows_mask_expose_files(backend, hidden, expose),
         state=state,
         other_state=tool_gate.windows_mask_other_state(backend),

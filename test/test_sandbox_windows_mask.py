@@ -1,6 +1,6 @@
-"""The Windows harness mask: Codex, OpenCode, Copilot CLI and Strands behind a credential mask.
+"""The Windows harness mask: Codex, OpenCode, Copilot CLI, Strands and goose behind a mask.
 
-Native Windows has no sandbox backend, so an enforced harness was refused there. Four
+Native Windows has no sandbox backend, so an enforced harness was refused there. Five
 harnesses now start through ``kiro_crew.sandbox_windows_launcher``: a standard user at
 Low integrity, with the credential mask labelled unreadable from below Medium. These
 tests pin the launcher's plan and label rules, the predicate every surface reads, the
@@ -32,7 +32,6 @@ import pytest
 from kiro_crew import platform_compat, sandbox, sandbox_run_dir, sandbox_spawn, sandbox_windows
 from kiro_crew import sandbox_windows_launcher as launcher
 from kiro_crew.acp import launch as launch_mod
-from kiro_crew.acp._dispatch_parts import permission_requests
 from kiro_crew.acp.harness import harness_for, process_adapter_for
 from kiro_crew.acp.harness.base import SpawnPlan
 from kiro_crew.agent_sdk import tool_gate as gate
@@ -42,6 +41,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KIRO,
     ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
 )
 from kiro_crew.mcp_gateway import session_confinement
@@ -65,9 +65,15 @@ def _host(monkeypatch: pytest.MonkeyPatch, *, windows: bool, verdict: str | None
 # ── Which harnesses, and the predicate every surface reads ──
 
 
-def test_the_four_harnesses_are_the_ones_driven_live() -> None:
+def test_the_five_harnesses_are_the_ones_driven_live() -> None:
     assert MASKED == sorted(
-        [ACP_BACKEND_CODEX, ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE, ACP_BACKEND_STRANDS]
+        [
+            ACP_BACKEND_CODEX,
+            ACP_BACKEND_COPILOT,
+            ACP_BACKEND_GOOSE,
+            ACP_BACKEND_OPENCODE,
+            ACP_BACKEND_STRANDS,
+        ]
     )
     assert all(gate.is_enforced(backend) for backend in MASKED)
 
@@ -92,11 +98,11 @@ def test_a_host_that_cannot_mask_refuses_with_its_reason(monkeypatch, backend) -
 
 
 def test_an_enforced_harness_off_the_list_keeps_the_refusal(monkeypatch) -> None:
-    """Membership is the claim of a live run: goose made none, whatever the host can do."""
+    """Membership is the claim of a live run: pi made none, whatever the host can do."""
     _host(monkeypatch, windows=True, verdict="")
-    refusal = gate.sandbox_floor_refusal(ACP_BACKEND_GOOSE, "auto")
+    refusal = gate.sandbox_floor_refusal(ACP_BACKEND_PI, "auto")
     assert "cannot run on native Windows" in refusal
-    assert gate.windows_mask_state(ACP_BACKEND_GOOSE, "auto") is None
+    assert gate.windows_mask_state(ACP_BACKEND_PI, "auto") is None
 
 
 @pytest.mark.parametrize(
@@ -104,7 +110,7 @@ def test_an_enforced_harness_off_the_list_keeps_the_refusal(monkeypatch) -> None
     [
         (ACP_BACKEND_OPENCODE, "", ""),
         (ACP_BACKEND_OPENCODE, "the volume keeps no access lists", "host"),
-        (ACP_BACKEND_GOOSE, "", "platform"),
+        (ACP_BACKEND_PI, "", "platform"),
     ],
 )
 def test_the_harness_row_names_native_windows_only_where_no_mask_runs_the_harness(
@@ -169,7 +175,12 @@ def test_the_program_folder_is_left_unlabelled(tmp_path) -> None:
 def test_other_state_is_every_masked_harness_but_this_one() -> None:
     other = gate.windows_mask_other_state(ACP_BACKEND_CODEX)
     assert not any(recipe in other for recipe in gate.WINDOWS_MASK_STATE_FOLDERS[ACP_BACKEND_CODEX])
-    for backend in (ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE, ACP_BACKEND_STRANDS):
+    for backend in (
+        ACP_BACKEND_COPILOT,
+        ACP_BACKEND_GOOSE,
+        ACP_BACKEND_OPENCODE,
+        ACP_BACKEND_STRANDS,
+    ):
         assert all(recipe in other for recipe in gate.WINDOWS_MASK_STATE_FOLDERS[backend])
 
 
@@ -229,7 +240,7 @@ def test_every_other_spawn_reaches_the_wrap_unchanged(monkeypatch) -> None:
     ]
 
 
-@pytest.mark.parametrize("backend", [ACP_BACKEND_GOOSE, ACP_BACKEND_KIRO])
+@pytest.mark.parametrize("backend", [ACP_BACKEND_PI, ACP_BACKEND_KIRO])
 def test_a_harness_off_the_list_is_never_sent_to_the_launcher(monkeypatch, backend) -> None:
     _host(monkeypatch, windows=True, verdict="")
     monkeypatch.setattr(sandbox_windows, "mask_argv", lambda *a, **k: pytest.fail("launcher used"))
@@ -406,7 +417,7 @@ def test_a_masked_session_runs_its_mcp_servers_per_chat(monkeypatch) -> None:
     _host(monkeypatch, windows=True, verdict="")
     monkeypatch.setattr(sandbox_spawn, "credential_mask_applies", lambda mode: False)
     assert session_confinement.uses_shared_backends(ACP_BACKEND_CODEX, "auto") is False
-    assert session_confinement.uses_shared_backends(ACP_BACKEND_GOOSE, "auto") is True
+    assert session_confinement.uses_shared_backends(ACP_BACKEND_PI, "auto") is True
     assert session_confinement.uses_shared_backends(ACP_BACKEND_KIRO, "auto") is True
 
 
@@ -749,6 +760,54 @@ def test_a_file_another_live_plan_exposes_stays_readable(monkeypatch, tmp_path) 
     assert written.wanted["home/.aws/credentials"] == launcher.HIDE
 
 
+def test_a_spared_file_another_session_hid_is_readable_at_start_and_on_every_tick(
+    monkeypatch, tmp_path
+) -> None:
+    """A hide label another session left stays. A file the plan both hides and exposes
+    is labelled readable at start, and again on the tick after anyone hides it."""
+    secrets = tmp_path / "home" / "config" / "secrets.yaml"
+    mask, written, home = _keeper(
+        monkeypatch,
+        tmp_path,
+        refuse=set(),
+        hide=[str(tmp_path / "home" / ".aws"), str(secrets)],
+        expose=[str(secrets)],
+    )
+    secrets.parent.mkdir()
+    secrets.write_text("key", encoding="utf-8")
+    written.wanted["home/config/secrets.yaml"] = launcher.HIDE
+    mask.apply(b"user")
+    assert written.wanted["home/config/secrets.yaml"] == launcher.EXPOSE
+    assert written.wanted["home/.aws/credentials"] == launcher.HIDE
+    written.wanted["home/config/secrets.yaml"] = launcher.HIDE
+    assert mask.keep() is False
+    assert written.wanted["home/config/secrets.yaml"] == launcher.EXPOSE
+
+
+def test_another_harness_hides_a_spared_file_again_once_no_live_plan_exposes_it(
+    monkeypatch, tmp_path
+) -> None:
+    """A session that does not read the file keeps it readable only while a live plan
+    exposes it, and hides it on the tick after that plan is gone."""
+    secrets = tmp_path / "home" / "config" / "secrets.yaml"
+    mask, written, _home = _keeper(
+        monkeypatch, tmp_path, refuse=set(), hide=[str(tmp_path / "home" / ".aws"), str(secrets)]
+    )
+    secrets.parent.mkdir()
+    secrets.write_text("key", encoding="utf-8")
+    assert mask.keep() is False
+    assert written.wanted["home/config/secrets.yaml"] == launcher.HIDE
+    run = tmp_path / "data" / "run"
+    run.mkdir(parents=True)
+    theirs = run / f"{launcher.PLAN_PREFIX}9_goose{launcher.PLAN_SUFFIX}"
+    theirs.write_text(json.dumps({"expose": [str(secrets)]}), encoding="utf-8")
+    assert mask.keep() is False
+    assert written.wanted["home/config/secrets.yaml"] == launcher.EXPOSE
+    theirs.unlink()
+    assert mask.keep() is False
+    assert written.wanted["home/config/secrets.yaml"] == launcher.HIDE
+
+
 def test_a_write_folder_is_walked_on_every_spawn(monkeypatch, tmp_path) -> None:
     """A file moved into the project since the last spawn kept its own label, so a
     folder that is already Low is no proof its entries are."""
@@ -1061,47 +1120,6 @@ def test_the_launcher_and_the_verdict_are_windows_only(capsys) -> None:
     assert sandbox_windows.mask_refusal("auto") is None
     assert launcher.main(["plan.json", "true"]) == launcher.EXIT_REFUSED
     assert launcher.REFUSAL_PREFIX in capsys.readouterr().err
-
-
-# ── Codex's approval on Windows names the PowerShell that runs the script ──
-
-_SCRIPT = "git status; Get-Content 'a b.txt'"
-_WRAPPED = (
-    '"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe" '
-    f'-Command "{_SCRIPT}"'
-)
-
-
-def test_the_measured_windows_approval_is_the_cached_call() -> None:
-    """Frames from codex-acp 2.12.1 on Windows: the tool_call carries the script, the
-    approval the PowerShell command line codex starts for it."""
-    cached = {"command": _SCRIPT, "cwd": "C:\\proj"}
-    own = {"command": _WRAPPED, "cwd": "C:\\proj"}
-    assert not permission_requests._args_name_another_call(own, cached)
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        _WRAPPED.replace("git status", "git push"),
-        _WRAPPED.replace("powershell.exe", "other.exe"),
-        _WRAPPED.replace("-Command", "-EncodedCommand"),
-        _WRAPPED.replace("-Command", "-File x -Command"),
-        f"{_WRAPPED} ; del x",
-        f'cmd /c "{_SCRIPT}"',
-    ],
-    ids=["other-script", "other-shell", "other-flag", "extra-flag", "trailing-words", "cmd"],
-)
-def test_a_reused_id_is_still_refused_under_the_powershell_spelling(command) -> None:
-    cached = {"command": _SCRIPT}
-    assert permission_requests._args_name_another_call({"command": command}, cached)
-
-
-def test_the_profile_flags_codex_may_add_are_accepted() -> None:
-    command = f'pwsh -NoLogo -NoProfile -Command "{_SCRIPT}"'
-    assert permission_requests._is_cached_command(command, _SCRIPT)
-    # The spelling every platform already accepted: the script as one quoted word.
-    assert permission_requests._is_cached_command("'git status'", "git status")
 
 
 # ── The launcher itself, on a Windows host ──
