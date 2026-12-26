@@ -207,7 +207,11 @@ different value (a source such as `gh auth token` can keep printing a revoked
 token), so that host goes direct until a fresh sign-in. The proxy keeps the list as `<port> <host>...` in `<port file>.lend`
 (`<port> * <host>...` for a partial one),
 removes it on exit, and `git_proxy_env` re-reads it for every command; a list
-that is unreadable routes nothing. A list that is missing, or names another
+that is unreadable routes nothing. On Windows `git_proxy_env` opens the list and
+the port file with read, write and delete sharing, so a handle with delete
+access (the proxy's own replace, just after its rename) does not make either
+unreadable. A replace onto a file a reader holds still fails there, so the proxy
+retries both writes for up to about half a second. A list that is missing, or names another
 port, means the gateway has not answered this proxy yet (the proxy removes the
 file before it asks): a command run then waits for the first answer, up to
 `GIT_PROXY_FIRST_LEND_WAIT_SECS` (20 s, above one credential CLI's 15 s limit),

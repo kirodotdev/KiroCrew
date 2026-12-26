@@ -23,7 +23,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import IO, Any, Callable, Dict, List, Optional, Tuple
 
 SERVER_NAME = "kirocrew-workspace"
 SERVER_VERSION = "1"
@@ -142,10 +142,54 @@ def _start_failed(port_file: str, starting: str) -> bool:
         return False
 
 
+_WIN_GENERIC_READ = 0x80000000
+_WIN_FILE_SHARE_READ_WRITE_DELETE = 0x7
+_WIN_OPEN_EXISTING = 3
+
+
+def _open_shared_read(path: str) -> IO[str]:
+    if sys.platform != "win32":
+        return open(path, encoding="ascii")
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    handle = kernel32.CreateFileW(
+        path,
+        _WIN_GENERIC_READ,
+        _WIN_FILE_SHARE_READ_WRITE_DELETE,
+        None,
+        _WIN_OPEN_EXISTING,
+        0,
+        None,
+    )
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    except BaseException:
+        kernel32.CloseHandle(handle)
+        raise
+    return open(fd, encoding="ascii")
+
+
 def _proxy_port(port_file: str) -> Optional[int]:
     """The port the proxy named in ``port_file``, when something listens there."""
     try:
-        with open(port_file, encoding="ascii") as handle:
+        with _open_shared_read(port_file) as handle:
             port = int(handle.read().strip())
     except (OSError, ValueError):
         return None
@@ -293,7 +337,7 @@ def _lendable_hosts(port_file: str, port: int) -> "tuple[Optional[frozenset[str]
     are still running. An unreadable file routes nothing and is final.
     """
     try:
-        with open(port_file + GIT_PROXY_LEND_SUFFIX, encoding="ascii") as handle:
+        with _open_shared_read(port_file + GIT_PROXY_LEND_SUFFIX) as handle:
             fields = handle.read(4096).split()
     except FileNotFoundError:
         return None, False
