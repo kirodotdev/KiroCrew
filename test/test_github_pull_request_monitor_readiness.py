@@ -865,18 +865,34 @@ def _reviews(*rows: tuple[str, str]) -> dict[str, object]:
             "ACTIONABLE",
             "changes_requested",
         ),
-        # A maintainer's approval does not lift a change request GitHub left out.
-        ("APPROVED", _reviews(("bob", "CHANGES_REQUESTED")), "ACTIONABLE", "changes_requested"),
+        # APPROVED and CHANGES_REQUESTED stay GitHub's decision, as before this read.
+        ("APPROVED", _reviews(("bob", "CHANGES_REQUESTED")), "SUCCESS", "review_ready"),
+        ("APPROVED", None, "SUCCESS", "review_ready"),
+        ("CHANGES_REQUESTED", _reviews(("bob", "APPROVED")), "ACTIONABLE", "changes_requested"),
         # No standing change request: unchanged.
         (None, _reviews(("ann", "APPROVED"), ("bob", "COMMENTED")), "SUCCESS", "review_ready"),
         ("APPROVED", _reviews(("ann", "APPROVED")), "SUCCESS", "review_ready"),
-        # A row with no author login cannot lift, or stand for, anyone.
+        # A review with no readable author is skipped; the readable rows still count.
         (
             None,
             {"nodes": [{"state": "CHANGES_REQUESTED", "author": None}]},
             "SUCCESS",
             "review_ready",
         ),
+        (
+            None,
+            {
+                "nodes": [
+                    {"state": "CHANGES_REQUESTED", "author": None},
+                    {"state": "CHANGES_REQUESTED", "author": {"login": "bob"}},
+                ]
+            },
+            "ACTIONABLE",
+            "changes_requested",
+        ),
+        # The reviews read failed on an empty decision: poll again, not ready.
+        (None, None, "PENDING", "review_state_unknown"),
+        ("REVIEW_REQUIRED", None, "PENDING", "review_required"),
         ("REVIEW_REQUIRED", _reviews(), "PENDING", "review_required"),
         # A shape this read cannot use changes nothing.
         (None, {"nodes": [{"state": 7}, "x"]}, "SUCCESS", "review_ready"),
@@ -894,3 +910,52 @@ def test_a_standing_change_request_missing_from_review_decision_is_actionable(
 
     assert result.observation.status is MonitorObservationStatus[status]
     assert result.observation.reason_code == reason
+
+
+def test_an_error_under_reviews_is_kept_off_the_subject() -> None:
+    """A merge or a failing check the node reports still stands beside a reviews error."""
+    from kiro_crew.monitoring import github_pull_request as gh
+
+    payload = {
+        "data": {"s0": {"pullRequest": {"state": "MERGED"}}, "s1": {"pullRequest": None}},
+        "errors": [
+            {"path": ["s0", "pullRequest", "reviews"], "type": "INTERNAL"},
+            {"path": ["s1", "pullRequest"], "type": "NOT_FOUND"},
+        ],
+    }
+
+    trimmed, unreadable = gh._without_review_errors(payload)
+
+    assert unreadable == {0: None}
+    assert trimmed["errors"] == [{"path": ["s1", "pullRequest"], "type": "NOT_FOUND"}]
+    assert payload["errors"][0]["path"][2] == "reviews"  # the input is left as it was
+    alone, whole = gh._without_review_errors({"data": {}, "errors": [payload["errors"][0]]})
+    assert whole == {0: None} and "errors" not in alone
+
+
+def test_an_error_on_one_reviews_author_drops_only_that_row() -> None:
+    """The readable rows still count, so a change request they establish wakes the author."""
+    from kiro_crew.monitoring import github_pull_request as gh
+
+    author_error = {"path": ["s0", "pullRequest", "reviews", "nodes", 0, "author"]}
+    node = {
+        "reviewDecision": None,
+        "reviews": {
+            "nodes": [
+                {"state": "APPROVED", "author": None},
+                {"state": "CHANGES_REQUESTED", "author": {"login": "bob"}},
+            ]
+        },
+    }
+
+    _, unreadable = gh._without_review_errors({"data": {}, "errors": [author_error]})
+    kept = gh._drop_review_rows(node, unreadable[0])
+
+    assert unreadable == {0: {0}}
+    assert kept == {"nodes": [{"state": "CHANGES_REQUESTED", "author": {"login": "bob"}}]}
+    assert gh._review_decision(None, kept) == "changes_requested"
+    # Any other error under reviews still makes the whole list unreadable.
+    state_error = {"path": ["s0", "pullRequest", "reviews", "nodes", 1, "state"]}
+    _, whole = gh._without_review_errors({"data": {}, "errors": [author_error, state_error]})
+    assert whole == {0: None}
+    assert gh._review_decision(None, gh._drop_review_rows(node, whole[0])) == "unknown"
