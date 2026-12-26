@@ -10,7 +10,7 @@ reads as down.
 
 A read timeout is injected where the tool opens its request (``http.client``
 raises ``TimeoutError`` there), so no test waits on a clock; a refusal goes to a
-real loopback port that is bound but not listening.
+real loopback port that no socket holds.
 """
 
 from __future__ import annotations
@@ -75,15 +75,23 @@ def timed_out(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def no_gateway(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """A port bound but not listening: every connect is refused.
+    """A loopback port no socket holds: every connect is refused.
+
+    The socket that picked the port is closed before the test runs. A port that is
+    bound but not listening is refused only on Linux: macOS (BSD) drops a SYN to a
+    bound socket in CLOSED state, so the connect waits and the tool reads it as a
+    lost answer. With no socket on the port, both answer with a reset.
 
     The tool's own budget stays: a refusal answers at once (Windows retries a refused
     loopback connect for about two seconds first, well inside it).
     """
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
-        held.bind(("127.0.0.1", 0))
-        _aim_at(monkeypatch, held.getsockname()[1])
-        yield
+    # shortcut: another process could take the freed port before the connect; the
+    # window is one test, and nothing in the suite listens on a random high port.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    _aim_at(monkeypatch, port)
+    yield
 
 
 @pytest.mark.parametrize("op", sorted(_CALLS))
