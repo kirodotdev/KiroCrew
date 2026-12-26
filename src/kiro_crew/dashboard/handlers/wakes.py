@@ -25,7 +25,7 @@ from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.member_memory_auth import session_key_is_attested
 
 if TYPE_CHECKING:
-    from kiro_crew.channel_host.wakes import Wakes
+    from kiro_crew.channel_host.wakes import Conversation, Wakes
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 _OPEN_CALL_LOOKS = 20
 _OPEN_CALL_LOOK_SECS = 0.05
 _OFF = "Wakes are off on this Kiro Crew."
+_NOT_SAVED = "This chat could not be saved, and a wake finds only a saved chat. Nothing was set."
 _NO_CHAT = "wake_me works only from the running turn of an open chat."
 #: The call may have worked: a wake may be gone from the list because it was cancelled or came.
 _UNCLEAR = (
@@ -43,6 +44,7 @@ _WHY = {
     "too_many": "20 wakes of this chat wait already, those that are due too. Cancel one first, or "
     "set this one after some have come.",
     "too_many_chats": "Wakes wait in 1,000 chats already. Try again when some have come.",
+    "invalid": "The name of this chat is too long for the store of wakes. Nothing was set.",
     "full": "The store for wakes is full. Nothing was set.",
 }
 
@@ -80,7 +82,7 @@ def _line(wake: dict[str, Any]) -> str:
 
 
 async def _answer(
-    wakes: Wakes, chat: str, follows: bool, history: str, tab: str, body: dict[str, Any]
+    wakes: Wakes, chat: Conversation | None, follows: bool, body: dict[str, Any]
 ) -> str:
     from kiro_crew.channel_host.wakes import TEXT_MAX, _utc
 
@@ -94,16 +96,28 @@ async def _answer(
         due = _when(body, time.time())
         if isinstance(due, str):
             return due
-        wake = await wakes.set(chat, text, due, follows=follows, history=history, tab=tab)
+        if chat is None:
+            return _NOT_SAVED
+        wake = await wakes.set(chat, text, due, follows=follows)
         return f"Set. This chat wakes at {_utc(due)}. wake_id: {wake['wake_id']}"
     if action == "list":
-        waiting = await wakes.list(chat)
+        waiting = await wakes.list(chat) if chat is not None else []
         return "\n".join(_line(wake) for wake in waiting) or "No wake waits for this chat."
     if action == "cancel":
-        if await wakes.cancel(chat, str(body.get("wake_id") or "")):
+        if chat is not None and await wakes.cancel(chat, str(body.get("wake_id") or "")):
             return "Cancelled."
         return "No such wake waits for this chat. It may have come already."
     return "action must be set, list or cancel."
+
+
+async def _conversation(state: Any, slot: Any, action: object) -> Conversation | None:
+    """The conversation of the calling tab, which a wake can be set for once it is saved."""
+    from kiro_crew.channel_host.wakes import conversation_of
+    from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
+
+    if conversation_of(slot) is None and action == "set":
+        await save_slot_off_loop(state, slot, expected_slot_name=slot.key)
+    return conversation_of(slot)
 
 
 def _calling_slot(state: Any, session_key: str) -> Any:
@@ -137,7 +151,7 @@ async def _is_its_call(state: Any, session_key: str, body: dict[str, Any]) -> bo
 async def api_wakes(request: web.Request) -> web.Response:
     """Answer one ``wake_me`` call for the caller's own, attested chat."""
     from kiro_crew.channel_host import wake_rights
-    from kiro_crew.dashboard.chat_utils_slots import effective_session_key, slot_history_key
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     session_key = request.headers.get("X-Session-Key", "").strip()
     state = request.app["state"]
@@ -145,7 +159,6 @@ async def api_wakes(request: web.Request) -> web.Response:
     # rights, may run by the time the caller is proven.
     slot = _calling_slot(state, session_key)
     turn = slot.task if slot is not None else None
-    history = slot_history_key(slot) if slot is not None else ""
     follows = slot is not None and wake_rights.setter_follows(slot)
     attested = (
         request.get("internal_auth") is True
@@ -163,6 +176,9 @@ async def api_wakes(request: web.Request) -> web.Response:
     wakes = getattr(state, "_wakes", None)
     if follows and wakes is not None and body and body.get("action") == "set":
         follows = await _is_its_call(state, session_key, body)
+    chat = None
+    if slot is not None and wakes is not None and body:
+        chat = await _conversation(state, slot, body.get("action"))
     if wakes is None:
         text = _OFF
     elif (
@@ -180,10 +196,8 @@ async def api_wakes(request: web.Request) -> web.Response:
         try:
             text = await _answer(
                 wakes,
-                session_key,
+                chat,
                 follows and wake_rights.setter_follows(slot),
-                history,
-                slot.key,
                 body or {},
             )
         except (Fault, OSError, sqlite3.Error) as exc:

@@ -29,7 +29,7 @@ __all__ = ["chat_of"]
 
 pytestmark = pytest.mark.usefixtures("key")
 
-CHAT = "dashboard:case"
+CHAT = 'wakes:["dashboard:case"]'
 #: A chat whose turns are opened only as each test says.
 CHAT_KIND = Kind("chat", {})
 DUE = 1_800_000_000.0
@@ -61,12 +61,6 @@ def test_a_signed_wake_follows() -> None:
         {"mac": "0" * 64},
         {"mac": "雪"},
         {"follows": "yes"},
-        {"history": "dashboard:other"},
-        {"history": None},
-        {"tab": "another"},
-        {"tab": None},
-        {"born": "2001-01-01"},
-        {"born": None},
     ],
 )
 def test_a_changed_wake_does_not_follow(changed: dict[str, Any]) -> None:
@@ -94,7 +88,7 @@ def test_with_no_key_on_disk_nothing_follows(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(wake_rights, "_key", lambda: None)
     assert wake_rights.wake_follows(CHAT, signed, DUE) is None
     made = wake_rights.wake_event(CHAT, "w1", DUE, "text", follows=True)
-    assert made["data"] == {"text": "text", "follows": False, "history": "", "tab": "", "born": ""}
+    assert made["data"] == {"text": "text", "follows": False}
 
 
 # -- a real chat turn for each row ------------------------------------------

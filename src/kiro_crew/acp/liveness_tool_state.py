@@ -34,6 +34,7 @@ from kiro_crew.acp.liveness_evidence import (
     WAIT_TOOL_SLACK_SECS,
 )
 from kiro_crew.acp.liveness_interactive import INTERACTIVE_NONE
+from kiro_crew.acp._dispatch_parts.tool_call_provenance import MAX_ACTIVE_TOOL_CALLS
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_OPENCODE, ACP_BACKEND_PI
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
 from kiro_crew.session_directive import CORE_MCP_SERVER
@@ -418,7 +419,7 @@ class InFlightToolTracker:
     classification, or ``None``).
     """
 
-    __slots__ = ("taken", "_calls", "_current_id", "_evicted_count", "_idless", "_max_calls")
+    __slots__ = ("_spent", "_calls", "_current_id", "_evicted_count", "_idless", "_max_calls")
 
     def __init__(self, max_calls: int | None = None) -> None:
         # Insertion order IS dispatch order, so the newest remaining call is
@@ -426,10 +427,8 @@ class InFlightToolTracker:
         # any order and the judged call must fall back to the most recent one
         # still open, not the oldest.
         self._calls: dict[str, tuple[ToolCallState, object]] = {}
-        #: The calls that vouch for no request of the tool (any more):
-        #: ``agent_sdk.open_calls.take_open_call`` gave them to one, or a frame of theirs
-        #: named no session. It stays so when the harness repeats a frame.
-        self.taken: set[str] = set()
+        # The calls that vouch for no request (:meth:`spend`). None: no call does.
+        self._spent: set[str] | None = set()
         self._current_id: str = ""
         # An id-less dispatch (a backend that omits a toolCallId, or a sub-agent
         # native-child call that will never get a terminal frame here) is the
@@ -610,11 +609,24 @@ class InFlightToolTracker:
             return False
         return call_id == self._current_id
 
+    def spend(self, call_id: str) -> None:
+        """Let *call_id* vouch for no request of its tool until the next prompt
+        (``agent_sdk.open_calls``), also when the harness repeats a frame. Past the bound
+        on the calls of one turn no call of it vouches for any."""
+        if self._spent is not None and call_id not in self._spent:
+            if len(self._spent) < MAX_ACTIVE_TOOL_CALLS:
+                self._spent.add(call_id)
+            else:
+                self._spent = None
+
+    def is_spent(self, call_id: str) -> bool:
+        return self._spent is None or call_id in self._spent
+
     def clear(self) -> bool:
         """Drop every call (prompt start). Returns whether a judged call existed."""
         had = bool(self._current_id) or bool(self._calls) or self._idless is not None
         self._calls.clear()
-        self.taken.clear()
+        self._spent = set()
         self._current_id = ""
         self._idless = None
         self._evicted_count = 0

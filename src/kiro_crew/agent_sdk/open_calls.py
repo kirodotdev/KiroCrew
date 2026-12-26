@@ -28,7 +28,7 @@ def take_open_call(provider: Any, tool: str, args: dict[str, Any]) -> bool:
     for call_id, state in tracker.states():
         if (state.mcp_server_name, state.tool_name) != (CORE_MCP_SERVER, tool):
             continue
-        if call_id in tracker.taken:
+        if tracker.is_spent(call_id):
             continue
         raw = handle._tool_call_raw_params.get(scoped_tool_cache_key(handle._session_id, call_id))
         # Tool Search and some harnesses wrap what the tool gets.
@@ -37,6 +37,6 @@ def take_open_call(provider: Any, tool: str, args: dict[str, Any]) -> bool:
             if isinstance(given, dict) and all(
                 name in given and given[name] == value for name, value in args.items()
             ):
-                tracker.taken.add(call_id)
+                tracker.spend(call_id)
                 return True
     return False

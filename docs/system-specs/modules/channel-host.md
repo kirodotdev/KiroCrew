@@ -1311,42 +1311,43 @@ plain reminder and for work that needs no chat.
   argument. A chat has at most 20 wakes of 2,000 characters each, 10 seconds to 365 days
   ahead. One that is due and not taken yet counts too. Credentials and links that carry
   data out are redacted from the text before it is signed and stored.
-- **Wait.** `channel_host/wakes.py` gives each chat an inbox named `wakes:<session key>` and
-  sends the wake to it with its time. One task reads a chat's inbox while something in it
-  waits: it sleeps until the next time, at most 30 s, as the store may be on a machine with
-  another clock. After a start `backlog` says which chats to read. A chat keeps
-  its inbox. The limit is 100,000 for the gateway's own wakes (`CHAT_INBOXES_MAX`) and 1,000
-  for every other user of an account. Whoever opens the account decides which: the gateway
-  for its file, and `--wakes-account NAME` of the service for a remote one. At most 1,000
-  chats can have a waiting wake at the same time.
-- **Come.** As an inbox message does (above): once, by the signed id of the wake, after the running
-  turn, never steered. The line says when it was due and how late it is. A closed chat
-  keeps its wake until it opens, with one bell note. Two tabs can run on one session, each with
-  a mode of its own (a workflow's result tab beside its chat): the wake comes only in the tab
-  that set it, and one whose tab is closed waits like that of a closed chat. A new chat with
-  the name of a deleted one does not get its wakes: the wake names when its conversation
-  began, and it is dropped once the saved transcript shows another beginning.
-  The wake names the transcript its chat
-  had when it was set. When that is gone a day after the wake was due, the chat was deleted
-  and the wake is dropped. Any doubt keeps the wake: no transcript named, no signature, a
-  folder with no other transcript or one that cannot be read. The store's clock counts, so a
-  remote one that is ahead brings a wake early by that much.
+- **Wait.** `channel_host/wakes.py` gives each conversation an inbox of its own and sends the
+  wake to it with its time. The inbox is named by the session key, the tab, the transcript
+  and the time that transcript began (`wakes.Conversation`). So `list` and `cancel` reach only
+  the wakes of the calling conversation, the limit of 20 is per conversation, two tabs on one
+  session do not hold each other up, and a new chat with the name of a deleted one starts with
+  none. A chat that is not saved yet is saved before its first wake, and without a saved
+  beginning the wake is refused. One task reads an inbox while something in it waits: it
+  sleeps until the next time, at most 30 s, as the store may be on a machine with another
+  clock. After a start `backlog` says which ones to read; one whose name is not of this build
+  is left alone. A conversation keeps its inbox. The limit is 100,000 for the gateway's own
+  wakes (`CHAT_INBOXES_MAX`) and 1,000 for every other user of an account. Whoever opens the
+  account decides which: the gateway for its file, and `--wakes-account NAME` of the service
+  for a remote one. At most 1,000 conversations can have a waiting wake at the same time.
+- **Come.** As an inbox message does (above): once, by the signed id of the wake, after the
+  running turn, never steered. The line says when it was due and how late it is. It comes only
+  to its conversation, asked again with no wait before the turn starts. While that one's tab is
+  closed the wake waits, with one bell note. It is dropped once another conversation has the
+  transcript's name, or a day after its time when the transcript is gone. Any doubt keeps the
+  wake: a folder with no other transcript or one that cannot be read. The store's clock counts,
+  so a remote one that is ahead brings a wake early by that much.
 
 **Rights.** What comes out of the store proves nothing by itself. When a turn sets a wake,
-the gateway signs the chat, its tab and its beginning, the id, the time, the text and one answer: whether that turn
+the gateway signs its inbox, the id, the time, the text and one answer: whether that turn
 itself followed the chat's mode (`setter_follows` in `channel_host/wake_rights.py`). It is
 read from the turn, however the tool call was approved. The call names its session and not
 its turn, so the answer is yes only while the running turn itself has a `wake_me` call with
 these arguments open (`agent_sdk/open_calls.py`, looked at for up to 1 s). One open call
 vouches for one request. A late call of the turn before it gets a no, and so does any call
-whose frame does not name the session, the server and the tool. The key is derived from the
+whose frames do not all name the session, or do not name the server and the tool. Such calls
+are remembered up to a bound, and past it no wake set in the rest of that turn follows. The key is derived from the
 token-signing key, which agents cannot read.
 
 | When the wake comes | Its turn |
 |---|---|
-| signed for this chat, and the answer is yes | as any other background turn of the chat, by the same rule (`deny_override.turn_opens_in_chat_mode`) |
+| signed for this conversation, and the answer is yes | as any other background turn of the chat, by the same rule (`deny_override.turn_opens_in_chat_mode`) |
 | the answer is no | untrusted |
-| not signed, changed, or moved from another chat | untrusted, and only when the policy permits `@crew-inbox` for the chat's agent, as for an inbox message |
+| not signed, changed, or moved from another conversation | untrusted, and only when the policy permits `@crew-inbox` for the chat's agent, as for an inbox message |
 
 A wake that this gateway signed is the chat's own text, whatever the answer, so `@crew-inbox`
 is not asked for it: a policy that forbids wakes names the tool `wake_me`.

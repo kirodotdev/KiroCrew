@@ -294,7 +294,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     frame_sid = str(params.get("sessionId") or "")
     if not frame_sid and update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
         # It may be another session's, and it can set what the call of this id asked for.
-        self._tool_tracker.taken.add(liveness_key(update.get("toolCallId")))
+        self._tool_tracker.spend(liveness_key(update.get("toolCallId")))
     # A claude child's tool frame, on its own session or stamped with its Agent
     # call, is no call of this turn's batch (``client_tool_events``'s rule).
     child_frame = (

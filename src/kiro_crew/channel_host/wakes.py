@@ -1,7 +1,7 @@
 """The wakes a chat sets for itself (``channel_servers.wakes``, the ``wake_me`` tool).
 
 A wake is an inbox message with a time (:mod:`kiro_crew.portable_events`), in an inbox of
-the chat's own. When it is due it starts a turn in that chat: as one of the chat's own
+the conversation's own (:class:`Conversation`). When it is due it starts a turn in that chat: as one of the chat's own
 background turns when :func:`.wake_rights.wake_follows` says so, else as an untrusted turn.
 """
 
@@ -10,12 +10,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import json
 import logging
 import secrets
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.channel_host import inbox_worker, wake_rights
 from kiro_crew.portable_events.api import Fault, Port
@@ -30,7 +31,7 @@ TEXT_MAX = 2000
 CHATS_MAX = 1000
 SOONEST_SECS = 10
 LATEST_SECS = 365 * 86400
-#: What names a chat's inbox of wakes, so the store's other inboxes are left alone.
+#: What names a conversation's inbox of wakes, so the store's other inboxes are left alone.
 _KEY_PREFIX = "wakes:"
 #: A chat with no transcript this long after its wake was due is a deleted one. Before
 #: that it may be one that is just being saved.
@@ -41,6 +42,44 @@ _LOOK_SECS = 30.0
 _STOP_SECS = 3.0
 _LOCAL = {"path", "account"}
 _REMOTE = {"url", "token"}
+
+
+class Conversation(NamedTuple):
+    """Whose wakes these are. A tab is part of it, as two can run on one session, each with a
+    mode of its own, and so is the beginning, as a new chat can take a deleted one's name."""
+
+    session: str
+    tab: str
+    #: The key of its transcript, and the time that transcript began.
+    history: str
+    born: str
+
+    @property
+    def inbox(self) -> str:
+        """The name of its inbox. What the signature of a wake covers, too."""
+        return _KEY_PREFIX + json.dumps(self, ensure_ascii=False, separators=(",", ":"))
+
+
+def conversation_of(slot: Any) -> Conversation | None:
+    """The conversation in the tab *slot*. None before its transcript is saved: nothing
+    tells it from a later one with the same names then."""
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key, slot_history_key
+
+    history = slot_history_key(slot)
+    if not slot._disk_meta_created_at or slot._disk_meta_key != history:
+        return None
+    return Conversation(effective_session_key(slot), slot.key, history, slot._disk_meta_created_at)
+
+
+def _conversation_in(inbox: str) -> Conversation | None:
+    """The conversation an inbox is named after. None when it is not one of this build's."""
+    try:
+        names = json.loads(inbox[len(_KEY_PREFIX) :])
+    except ValueError:
+        return None
+    if not isinstance(names, list) or len(names) != len(Conversation._fields):
+        return None
+    return Conversation(*names) if all(name and isinstance(name, str) for name in names) else None
 
 
 def _utc(at: float) -> str:
@@ -67,23 +106,23 @@ def _holds(box: dict[str, Any]) -> bool:
 
 
 class Wakes:
-    """One gateway's wakes. Each chat has an inbox of its own, named by its session key,
-    and one task that reads it while something in it waits."""
+    """One gateway's wakes. Each conversation has an inbox of its own, and one task that reads
+    it while something in it waits."""
 
     def __init__(self, orch: Any, entry: dict[str, Any]) -> None:
         self._orch = orch
         self._entry = entry
-        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._tasks: dict[Conversation, asyncio.Task[None]] = {}
         #: Set when a chat got a wake, so its task looks again before it sleeps or ends.
-        self._news: dict[str, asyncio.Event] = {}
+        self._news: dict[Conversation, asyncio.Event] = {}
         #: The inbox of each chat with a reader. Any other chat has no wake.
-        self._boxes: dict[str, str] = {}
+        self._boxes: dict[Conversation, str] = {}
         #: Two calls of one chat must not both find room for the last wake.
         self._lock = asyncio.Lock()
         self._sets: set[asyncio.Task[dict[str, Any]]] = set()
         self._stopping = False
         #: For each chat with a reader, the wake its closed tab was told about.
-        self._told: dict[str, str] = {}
+        self._told: dict[Conversation, str] = {}
         self._find = asyncio.create_task(self._find_waiting(), name="wakes-find")
 
     def _open(self) -> Port:
@@ -105,8 +144,11 @@ class Wakes:
                         if len(self._tasks) >= CHATS_MAX:
                             logger.warning("wakes: the store names too many chats")
                             return
-                        if _holds(box):
-                            self._watch(key[len(_KEY_PREFIX) :], box["address"])
+                        chat = _conversation_in(key)
+                        if chat is None:
+                            logger.warning("wakes: an inbox names no conversation, so it is left")
+                        elif _holds(box):
+                            self._watch(chat, box["address"])
                     after = page["next"]
                     if after is None:
                         return
@@ -121,7 +163,7 @@ class Wakes:
         if self._stopping or not self._find.done():
             raise Fault("unavailable")
 
-    def _watch(self, chat: str, address: str) -> None:
+    def _watch(self, chat: Conversation, address: str) -> None:
         if self._stopping:
             return  # What is stored is found at the next start.
         self._news.setdefault(chat, asyncio.Event()).set()
@@ -131,12 +173,12 @@ class Wakes:
             task.cancel()
             task = None
         if task is None or task.done():
-            name = f"wakes-{chat}"
+            name = f"wakes-{chat.tab}"
             work = self._read(chat, address)
             self._tasks[chat] = asyncio.create_task(work, name=name)
             self._boxes[chat] = address
 
-    async def _read(self, chat: str, address: str) -> None:
+    async def _read(self, chat: Conversation, address: str) -> None:
         news = self._news[chat]
         late = 0.2
 
@@ -169,51 +211,38 @@ class Wakes:
 
         receive = functools.partial(self._receive, chat, audited={})
         await inbox_worker.pump(
-            self._orch, f"wake {chat}", chat, address, self._open, receive, idle
+            self._orch, f"wake {chat.tab}", chat.session, address, self._open, receive, idle
         )
 
     async def _receive(
-        self, chat: str, message: Message, *, audited: dict[str, Any]
+        self, chat: Conversation, message: Message, *, audited: dict[str, Any]
     ) -> NotNow | None:
         state = self._orch.dashboard_state
-        signed = await asyncio.to_thread(wake_rights.wake_follows, chat, message.event, message.due)
+        signed = await asyncio.to_thread(
+            wake_rights.wake_follows, chat.inbox, message.event, message.due
+        )
         crew = signed is True
-        data = message.event["data"] if signed is not None else {}
-        tab = data.get("tab", "")
-        born = data.get("born", "")
-        now = await asyncio.to_thread(_born, state, data["history"]) if born else ""
-        if now and now != born:
-            logger.info("wakes: %s is another chat now, so an old wake is dropped", chat)
-            return None
         if signed is not None:
             # What the signature covers names the turn. A store that hands the same wake
             # over under another delivery id starts no second one.
             message = replace(message, delivery_id=f"wake-{message.event['id']}")
-        line = wake_line(message, crew=crew, now=time.time())
-        if born and not now:
-            # Its transcript is not there: deleted, or not to be read at the moment. A new
-            # chat may have the name already.
-            left: NotNow | None = NotNow(inbox_worker.NOT_OPEN)
-        else:
-            left = await inbox_worker._receive(
-                self._orch,
-                "wake",
-                chat,
-                audited,
-                message,
-                own_text=line,
-                signed=signed is not None,
-                crew=crew,
-                tab=tab,
-            )
+        left = await inbox_worker._receive(
+            self._orch,
+            "wake",
+            chat.session,
+            audited,
+            message,
+            own_text=wake_line(message, crew=crew, now=time.time()),
+            signed=signed is not None,
+            crew=crew,
+            tab=chat.tab,
+            is_for=lambda slot: conversation_of(slot) == chat,
+        )
         if left is None or left.reason != inbox_worker.NOT_OPEN or state is None:
             return left
-        history = data.get("history", "")
         late = time.time() - (message.due or time.time())
-        if late >= _GONE_SECS and await asyncio.to_thread(_was_deleted, state, history):
-            logger.info(
-                "wakes: %s was deleted, so its wake %s is dropped", chat, message.delivery_id
-            )
+        if await asyncio.to_thread(_is_gone, state, chat, late):
+            logger.info("wakes: %s is gone, so its wake %s is dropped", chat, message.delivery_id)
             return None
         if self._told.get(chat) != message.delivery_id:
             self._told[chat] = message.delivery_id
@@ -221,34 +250,22 @@ class Wakes:
                 "agent",
                 "A wake waits for a closed chat",
                 f"It was due {_utc(message.due or time.time())}. It comes when you open the chat.",
-                meta={"slot": tab or _slot_key(chat)},
+                meta={"slot": chat.tab},
             )
         return left
 
     async def set(
-        self,
-        chat: str,
-        text: str,
-        at: float,
-        *,
-        follows: bool,
-        history: str = "",
-        tab: str = "",
+        self, chat: Conversation, text: str, at: float, *, follows: bool
     ) -> dict[str, Any]:
         """Store a wake for *chat*: ``{wake_id, due}``. *follows* is ``wake_rights.setter_follows``
-        of the turn that asks, read before anything was awaited, *history* names the
-        transcript of its chat, and *tab* the tab it runs in."""
+        of the turn that asks, read before anything was awaited."""
         # A task of its own: when the call is cut off, what it stored still gets a reader.
-        work = asyncio.create_task(
-            self._set(chat, text, at, follows, history, tab), name=f"wakes-set-{chat}"
-        )
+        work = asyncio.create_task(self._set(chat, text, at, follows), name=f"wakes-set-{chat.tab}")
         self._sets.add(work)
         work.add_done_callback(self._sets.discard)
         return await asyncio.shield(work)
 
-    async def _set(
-        self, chat: str, text: str, at: float, follows: bool, history: str, tab: str
-    ) -> dict[str, Any]:
+    async def _set(self, chat: Conversation, text: str, at: float, follows: bool) -> dict[str, Any]:
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
         event_id = secrets.token_hex(16)
@@ -259,14 +276,7 @@ class Wakes:
                 raise Fault("too_many")
             # The store may be a service of somebody else.
             safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
-            log = self._orch.dashboard_state.conversation_log
-            saved = history if history and log is not None and log.has_log(history) else ""
-            if saved and not log.get_metadata_status(saved)[1]:
-                raise Fault("unavailable")  # Which conversation this is must be known.
-            born = _born(self._orch.dashboard_state, saved)
-            event = wake_rights.wake_event(
-                chat, event_id, at, safe, follows=follows, history=saved, tab=tab, born=born
-            )
+            event = wake_rights.wake_event(chat.inbox, event_id, at, safe, follows=follows)
             try:
                 sent = port.send(address=address, event=event, at=at)
             except Fault as exc:
@@ -281,7 +291,7 @@ class Wakes:
             if chat not in self._tasks and len(self._tasks) >= CHATS_MAX:
                 raise Fault("too_many_chats")
             port = await asyncio.to_thread(self._open)
-            box = await asyncio.to_thread(port.ensure, key=_KEY_PREFIX + chat)
+            box = await asyncio.to_thread(port.ensure, key=chat.inbox)
             try:
                 wake_id = await asyncio.to_thread(store, port, box["address"])
             finally:
@@ -289,7 +299,7 @@ class Wakes:
                 self._watch(chat, box["address"])
         return {"wake_id": wake_id, "due": at}
 
-    async def list(self, chat: str) -> list[dict[str, Any]]:
+    async def list(self, chat: Conversation) -> list[dict[str, Any]]:
         """The wakes of *chat* that wait for their time, the next one first."""
 
         # After a wake that is being stored now, also when its caller is gone.
@@ -308,7 +318,7 @@ class Wakes:
             for row in sorted(page["timers"], key=lambda row: row["due"])
         ]
 
-    async def cancel(self, chat: str, wake_id: str) -> bool:
+    async def cancel(self, chat: Conversation, wake_id: str) -> bool:
         """Whether *wake_id* was a waiting wake of *chat*, and is gone now."""
         if wake_id not in [row["wake_id"] for row in await self.list(chat)]:
             return False
@@ -332,18 +342,15 @@ class Wakes:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def _slot_key(chat: str) -> str:
-    from kiro_crew.dashboard.resource_wakes import slot_key_for
-
-    return slot_key_for(chat)
-
-
-def _born(state: Any, history: str) -> str:
-    """When the conversation of the transcript *history* began, by its own first line. ""
-    when there is none or it cannot be read. Blocking."""
-    if state is None or state.conversation_log is None or not history:
-        return ""
-    return str(state.conversation_log.get_metadata_status(history)[0].get("created_at") or "")
+def _is_gone(state: Any, chat: Conversation, late: float) -> bool:
+    """Whether *chat*, with a wake *late* seconds past its time, never comes back: another
+    conversation has its transcript's name, or that was deleted. Blocking."""
+    if state.conversation_log is None:
+        return False
+    born = state.conversation_log.get_metadata_status(chat.history)[0].get("created_at")
+    if born and born != chat.born:
+        return True
+    return late >= _GONE_SECS and _was_deleted(state, chat.history)
 
 
 def _was_deleted(state: Any, history: str) -> bool:
@@ -352,7 +359,7 @@ def _was_deleted(state: Any, history: str) -> bool:
     from kiro_crew.dashboard import chat_persistence
 
     log = state.conversation_log
-    if not history or log is None or chat_persistence._transcripts_may_be_remote_only():
+    if chat_persistence._transcripts_may_be_remote_only():
         return False
     try:
         path = log._path(history)
