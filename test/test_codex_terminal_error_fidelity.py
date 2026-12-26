@@ -404,6 +404,69 @@ class TestNothingElseIsReclassified:
         assert _texts(events) == [f"{_PROVIDER_MESSAGE}\n\n"]
 
 
+#: codex-acp 2.15.0 ``getTurnFailure`` for a failed turn whose error has no message.
+BARE_FAILURE = JsonRpcMessage(id=_REQ_ID, error={"code": -32603, "message": "Codex turn failed."})
+_EXPORT_TIMEOUT = "failed to load AWS credentials: AWS credential export command timed out"
+
+
+def _retry_error(message: str) -> JsonRpcMessage:
+    """A retried error of this turn: ``createCodexSessionInfoUpdate``, ``willRetry`` true."""
+    frame = json.loads(json.dumps(LATE_ERROR.params))
+    frame["update"]["_meta"]["codex"]["error"].update(message=message, willRetry=True)
+    return JsonRpcMessage(method="session/update", params=frame)
+
+
+class TestABareTurnFailureKeepsTheReason:
+    """codex-acp drops the reason from its answer; the turn's retry error kept it."""
+
+    @pytest.mark.asyncio
+    async def test_the_retry_errors_message_is_the_failures_reason(self):
+        _events, exc = await _run(_handle([_retry_error(_EXPORT_TIMEOUT), BARE_FAILURE]))
+
+        assert isinstance(exc, AcpError)
+        assert str(exc) == f"Codex turn failed.: {_EXPORT_TIMEOUT}"
+
+    @pytest.mark.asyncio
+    async def test_the_last_reason_of_the_turn_wins_and_its_envelope_is_unwrapped(self):
+        frames = [_retry_error("first"), LATE_ERROR, BARE_FAILURE]
+        _events, exc = await _run(_handle(frames))
+
+        assert str(exc) == f"Codex turn failed.: {_PROVIDER_MESSAGE} (HTTP 400)"
+
+    @pytest.mark.asyncio
+    async def test_with_no_reason_the_failure_is_unchanged(self):
+        _events, exc = await _run(_handle([BARE_FAILURE]))
+
+        assert "Codex turn failed." in str(exc)
+        assert "credential" not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_a_reason_from_an_earlier_turn_is_not_carried_over(self):
+        handle = _handle([_retry_error(_EXPORT_TIMEOUT), _chunk("ok", "msg_1"), END_TURN])
+        _events, first = await _run(handle)
+        assert first is None
+        handle._runtime._frames = [BARE_FAILURE]
+
+        _events, exc = await _run(handle)
+
+        assert isinstance(exc, AcpError)
+        assert _EXPORT_TIMEOUT not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_an_error_with_its_own_text_is_not_rewritten(self):
+        own = JsonRpcMessage(id=_REQ_ID, error={"code": -32603, "message": "model overloaded"})
+        _events, exc = await _run(_handle([_retry_error(_EXPORT_TIMEOUT), own]))
+
+        assert _EXPORT_TIMEOUT not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_other_harnesses_do_not_read_the_codex_meta(self):
+        frames = [_retry_error(_EXPORT_TIMEOUT), BARE_FAILURE]
+        _events, exc = await _run(_handle(frames, backend=ACP_BACKEND_CLAUDE))
+
+        assert _EXPORT_TIMEOUT not in str(exc)
+
+
 class TestTheVocabulary:
     def test_codex_is_the_only_member(self):
         assert ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR == frozenset({ACP_BACKEND_CODEX})

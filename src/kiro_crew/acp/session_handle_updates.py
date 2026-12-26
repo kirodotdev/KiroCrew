@@ -7,7 +7,7 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_counted_tool_call_ids``, ``_input_wait_emitted``,
+Instance fields written: ``_codex_turn_reason``, ``_counted_tool_call_ids``, ``_input_wait_emitted``,
 ``_native_child_tool_call_ids``, ``_prompt_or_tool_seen``, ``_stale_eligible``,
 ``_status_rejected``, ``_tool_dispatched``, ``_tool_output_seen``, ``last_infra_error``.
 
@@ -29,6 +29,7 @@ from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard, kas_approve_for_me
 from kiro_crew.acp._dispatch import (
     MAX_ACTIVE_TOOL_CALLS,
+    codex_reported_error,
     liveness_key,
     parse_session_update,
     parse_usage_cost,
@@ -404,6 +405,11 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     # usage included, which returns before the KAS branch below, and its
     # thinking, which that branch drops), is that sub-agent's activity.
     self.note_kas_subtask_frame(update)
+    if self._runtime.acp_backend == ACP_BACKEND_CODEX:
+        # A retried or late codex error: kept for a bare turn failure.
+        _codex_reason = codex_reported_error(update)
+        if _codex_reason is not None:
+            self._codex_turn_reason = _codex_reason
 
     # usage_update updates context stats only — it is not an AcpEvent.
     # parse_usage_update reconciles the flat (AcpClient) and nested shapes.

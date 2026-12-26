@@ -187,6 +187,48 @@ def unattributed_terminal_error(texts: list[str]) -> dict[str, Any] | None:
     return {"code": -32603, "message": "Internal error", "data": "; ".join(distinct)}
 
 
+#: codex-acp's answer to a failed turn whose error carries no message
+#: (``getTurnFailure``, 2.15.0): ``-32603`` with this text and no ``data``.
+CODEX_BARE_TURN_FAILURE = "Codex turn failed."
+
+#: The longest reason carried from a ``_meta.codex.error`` onto a bare failure.
+_CODEX_TURN_REASON_MAX = 2000
+
+
+def codex_reported_error(update: dict[str, Any]) -> str | None:
+    """The message of a ``session_info_update`` that carries ``_meta.codex.error``.
+
+    codex-acp sends an error that will be retried, or that names another turn,
+    this way (``createCodexSessionInfoUpdate``), never as the prompt's answer.
+    When the turn then fails with no message of its own, this frame is the only
+    place the reason was said. ``None`` for any other frame.
+    """
+    meta = update.get("_meta")
+    codex = meta.get("codex") if isinstance(meta, dict) else None
+    error = codex.get("error") if isinstance(codex, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return (message.strip() or None) if isinstance(message, str) else None
+
+
+def with_codex_turn_reason(error: object, reason: str | None) -> object:
+    """*error*, with *reason* as its ``data`` when it is codex-acp's bare failure.
+
+    Any other error, or no reason, is returned unchanged. The reason goes
+    through the same envelope unwrap as a failure written as text, redacted and
+    bounded, so ``_raise_acp_error`` renders ``Codex turn failed.: <reason>``
+    and the credential-mask note can match it.
+    """
+    if (
+        not reason
+        or not isinstance(error, dict)
+        or error.get("message") != CODEX_BARE_TURN_FAILURE
+        or error.get("data")
+    ):
+        return error
+    detail = redact_text(_service_error_detail(reason)[:_CODEX_TURN_REASON_MAX])
+    return {**error, "data": detail}
+
+
 #: How many launch labels one session's record keeps for the recycle notice. A
 #: session can launch any number of background tasks; the notice names the
 #: newest few, and the record stays bounded however many it saw.

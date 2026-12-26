@@ -170,7 +170,15 @@ def _is_transient_resume_lock_error(exc: BaseException) -> bool:
 # What codex writes on stderr when the AWS SDK finds no credential it can read. The
 # ACP answer itself is the SDK's generic -32000 ``Authentication required``, which a
 # codex signed out of a non-AWS provider gives too, so it alone names no AWS cause.
-_MASKED_CREDENTIAL_AUTH_RE = re.compile(r"failed to load aws credentials", re.IGNORECASE)
+# The second form is codex's own text when its ``credential_export`` command (the
+# provider's ``aws.credential_export`` in ~/.codex/config.toml) fails: it runs
+# under the same mask. A turn that fails on it is answered with the bare
+# ``Codex turn failed.``, so the turn path reads it from the turn's
+# ``_meta.codex.error`` (``with_codex_turn_reason``).
+_MASKED_CREDENTIAL_AUTH_RE = re.compile(
+    r"failed to load aws credentials|aws credential export command (?:timed out|exited)",
+    re.IGNORECASE,
+)
 
 
 def credential_mask_auth_note(backend: str, hidden: tuple) -> str:
@@ -193,8 +201,9 @@ def credential_mask_auth_note(backend: str, hidden: tuple) -> str:
         f"{', '.join(f'~/{name}' for name in stores)}; of ~/.aws only ~/.aws/config "
         f"is readable. Bedrock via {label} needs a credential_process in that file "
         "that reads nothing under these paths, so SSO, static keys, and a "
-        "credential_process that needs a sign-in cookie or key kept in one of them "
-        "cannot work. Keep static keys in ~/.aws/credentials, not ~/.aws/config, "
+        "credential_process or credential export command that needs a sign-in "
+        "cookie or key kept in one of them cannot work. Keep static keys in "
+        "~/.aws/credentials, not ~/.aws/config, "
         "and do not make ~/.aws/config a symlink."
     )
 

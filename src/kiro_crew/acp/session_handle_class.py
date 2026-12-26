@@ -746,6 +746,9 @@ class AcpSessionHandle:
         # EVENT_SUBAGENT_ACTIVITY at the next dispatch so the rejection shows
         # on the child's crew card instead of vanishing into the log.
         self._pending_reject_notices: list[tuple[str, str]] = []
+        # The last ``_meta.codex.error`` message of this turn: the reason a
+        # bare ``Codex turn failed.`` answer leaves out (``with_codex_turn_reason``).
+        self._codex_turn_reason: str | None = None
         # In-flight SEL audit tasks for handle-owned permission rejections
         # (fail-close gate, pre-turn drain) — retained so they cannot be
         # garbage-collected mid-flight. Mirrors AcpRuntime._audit_tasks.
