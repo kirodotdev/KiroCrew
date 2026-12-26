@@ -334,3 +334,53 @@ export function watchText(root: Element, onChange: () => void): () => void {
   attach()
   return () => { cancelAnimationFrame(frame); detach() }
 }
+
+/** A row showing less than this much of itself at the top edge (and under half its height) is a sliver the reader is past. */
+const SLIVER_PX = 12
+
+/**
+ * The 1-based line of the first code row under `root` that shows at the top edge
+ * of the scroll boxes `viewports` (the visible edge is the largest of their tops):
+ * the row nearest the top whose bottom is below the edge, skipping a sliver left
+ * over from the row above. Rows are Pierre's `[data-line]` elements in each shown
+ * block's shadow root; a soft-wrapped line is one tall row, so an edge inside it
+ * reads that line. Undefined when no row is laid out below the edge.
+ */
+export function topVisibleCodeLine(root: Element, ...viewports: Element[]): number | undefined {
+  const edge = Math.max(...viewports.map(v => v.getBoundingClientRect().top))
+  let best: { line: number; top: number } | undefined
+  for (const shadowRoot of codeShadowRoots(root)) {
+    for (const row of shadowRoot.querySelectorAll(CODE_LINE)) {
+      const rect = row.getBoundingClientRect()
+      const line = Number(row.getAttribute('data-line'))
+      if (rect.height === 0 || !Number.isInteger(line) || line < 1) continue
+      const shown = rect.bottom - edge
+      if (shown <= 0 || (shown < rect.height / 2 && shown < SLIVER_PX)) continue
+      if (!best || rect.top < best.top) best = { line, top: rect.top }
+    }
+  }
+  return best?.line
+}
+
+/** A built code row's extent, measured down from a scroll box's top edge. */
+export interface CodeRowSpan { top: number; bottom: number }
+
+/**
+ * The built, laid-out code rows under `root`, keyed by their 1-based `data-line`,
+ * measured from the top edge of `viewports` as in `topVisibleCodeLine`. Pierre
+ * builds only the rows near the view, so a line far from it has no entry. Where a
+ * line has rows in several blocks (a diff's files), the first one counts.
+ */
+export function codeRowSpans(root: Element, ...viewports: Element[]): Map<number, CodeRowSpan> {
+  const edge = Math.max(...viewports.map(v => v.getBoundingClientRect().top))
+  const spans = new Map<number, CodeRowSpan>()
+  for (const shadowRoot of codeShadowRoots(root)) {
+    for (const row of shadowRoot.querySelectorAll(CODE_LINE)) {
+      const rect = row.getBoundingClientRect()
+      const line = Number(row.getAttribute('data-line'))
+      if (rect.height === 0 || !Number.isInteger(line) || line < 1 || spans.has(line)) continue
+      spans.set(line, { top: rect.top - edge, bottom: rect.bottom - edge })
+    }
+  }
+  return spans
+}

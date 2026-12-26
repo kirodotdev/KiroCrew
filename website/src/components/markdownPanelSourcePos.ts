@@ -266,34 +266,91 @@ export function selectedMarkdownSource(root: HTMLElement, content: string, saved
 }
 
 /**
- * The 1-based source line of the block at the top edge of `viewport`, read from
- * the rendered preview under `root`: the deepest stamped element that crosses the
- * top edge, else the first one below it. With nested scroll boxes, pass each one
- * that can clip the preview: the visible top edge is the largest of their tops. Prose carries `data-sourcepos` (shifted
- * by its `[data-block-start]` group) and a fenced code block `data-source-lines`.
- *
- * The line is a block's FIRST line, not the exact row the reader sees: the
- * preview only knows where each block starts, and soft wrapping breaks any finer
- * correspondence. That is close enough to open the editor where the reader was.
+ * The largest share of a block the reader is recorded as past. It stays below 1
+ * so the block still crosses the top edge after the move, and a switch back
+ * reads the same block.
  */
-export function topVisibleSourceLine(root: HTMLElement, ...viewports: HTMLElement[]): number | undefined {
+const MAX_BLOCK_FRACTION = 0.999
+
+/** `fraction` limited to `[0, MAX_BLOCK_FRACTION]`; 0 for anything not a positive finite number. */
+export function clampBlockFraction(fraction: number): number {
+  return Number.isFinite(fraction) && fraction > 0 ? Math.min(fraction, MAX_BLOCK_FRACTION) : 0
+}
+
+/** The 1-based `[first, last]` source lines a stamped preview element renders: a fenced code block's `data-source-lines`, else its shifted `data-sourcepos`. */
+export function elementSourceLines(el: Element, root: HTMLElement): [number, number] | undefined {
+  return el.hasAttribute('data-source-lines') ? fenceLines(el) : sourceLines(el, root)
+}
+
+/** The block at the top edge of a preview: its first and last source lines, and how far down it the edge sits. */
+export interface TopVisibleBlock { line: number; last: number; fraction: number }
+
+/**
+ * The block at the top edge of `viewport`, read from the rendered preview under
+ * `root`: the deepest stamped element that crosses the top edge, else the first
+ * one below it. With nested scroll boxes, pass each one that can clip the
+ * preview: the visible top edge is the largest of their tops. Prose carries
+ * `data-sourcepos` (shifted by its `[data-block-start]` group) and a fenced code
+ * block `data-source-lines`.
+ *
+ * `line` and `last` are the block's first and last source lines, not the exact
+ * row the reader sees: the preview only knows where each block starts and ends,
+ * and soft wrapping breaks any finer correspondence. `fraction` carries the rest:
+ * how far down the block the edge sits, as a share of its rendered height, for a
+ * crossing block, and 0 for one below the edge, so the editor can open the same
+ * share of the way into those lines.
+ */
+export function topVisibleSourceBlock(root: HTMLElement, ...viewports: HTMLElement[]): TopVisibleBlock | undefined {
   const top = Math.max(...viewports.map(v => v.getBoundingClientRect().top))
-  let crossing: number | undefined
+  let crossing: TopVisibleBlock | undefined
   let crossingEl: Element | undefined
   for (const el of root.querySelectorAll('[data-sourcepos], [data-source-lines]')) {
     const rect = el.getBoundingClientRect()
     if (rect.height === 0 && rect.width === 0) continue
-    const lines = el.hasAttribute('data-source-lines') ? fenceLines(el) : sourceLines(el, root)
+    const lines = elementSourceLines(el, root)
     if (!lines) continue
     if (rect.top <= top && rect.bottom > top) {
-      crossing = lines[0]
+      crossing = { line: lines[0], last: lines[1], fraction: clampBlockFraction((top - rect.top) / rect.height) }
       crossingEl = el
     } else if (rect.top > top) {
+      const below = { line: lines[0], last: lines[1], fraction: 0 }
       // The edge sits in the gap between two items of a list no item crosses: the
       // next item is where the reader is, not the list's first line.
-      if (crossingEl && /^(UL|OL)$/.test(crossingEl.tagName) && crossingEl.contains(el)) return lines[0]
-      return crossing ?? lines[0]
+      if (crossingEl && /^(UL|OL)$/.test(crossingEl.tagName) && crossingEl.contains(el)) return below
+      return crossing ?? below
     }
   }
   return crossing
+}
+
+/** The first source line of the block `topVisibleSourceBlock` reads. */
+export function topVisibleSourceLine(root: HTMLElement, ...viewports: HTMLElement[]): number | undefined {
+  return topVisibleSourceBlock(root, ...viewports)?.line
+}
+
+/**
+ * The rendered preview element under `root` that holds source `line`, the inverse
+ * of `topVisibleSourceLine`: the deepest laid-out `data-sourcepos` element (shifted
+ * by its `[data-block-start]` group) or fenced code block (`data-source-lines`)
+ * whose lines take in `line`, else, for a line between blocks, the one starting
+ * nearest before it. Undefined while nothing is rendered at or past `line`: the
+ * preview mounts its blocks over several frames, and a block that only starts
+ * before `line` is not the answer until a later one shows the preview got that far.
+ */
+export function sourceLineElement(root: HTMLElement, line: number): HTMLElement | undefined {
+  let holder: HTMLElement | undefined
+  let before: { el: HTMLElement; start: number } | undefined
+  let reached = false
+  for (const el of root.querySelectorAll<HTMLElement>('[data-sourcepos], [data-source-lines]')) {
+    const rect = el.getBoundingClientRect()
+    if (rect.height === 0 && rect.width === 0) continue
+    const lines = elementSourceLines(el, root)
+    if (!lines) continue
+    if (lines[1] >= line) reached = true
+    if (lines[0] <= line && line <= lines[1]) {
+      // Document order puts a descendant after its ancestor, so a later holder inside the current one is deeper.
+      if (!holder || holder.contains(el)) holder = el
+    } else if (lines[0] < line && (!before || lines[0] >= before.start)) before = { el, start: lines[0] }
+  }
+  return holder ?? (reached ? before?.el : undefined)
 }
