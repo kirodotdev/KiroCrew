@@ -1664,7 +1664,8 @@ it before step 1, and no other request is affected: loopback, the unix socket an
    failure or a different node key closes it.
 
 The CSRF origin check still applies: the listener's own origins
-(`http://<magicdns-name>:<port>` and `http://<tailnet-ip>:<port>`) join
+(`http://<magicdns-name>:<port>` and `http://<tailnet-ip>:<port>`, and
+`https://<magicdns-name>:<https-port>` when `tailnet_direct_https_port` is set) join
 `allowed_origins` after the listener binds, so the `Host` barrier and `Origin`
 check accept exactly those. Rules and platform status are in
 [shared-crew.md](shared-crew.md) section 2.

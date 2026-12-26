@@ -559,6 +559,7 @@ from kiro_crew.config.sections_shared_crew import (  # noqa: F401
     SHARED_CREW_NEEDS_PREVIEW_HELP,
     EffectiveLimits,
     SharedCrewConfig,
+    _listener_port,
     effective_limits,
     load_shared_crew_config,
     shared_crew_config_from,

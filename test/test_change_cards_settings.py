@@ -220,6 +220,20 @@ def test_check_setting_value_takes_auto_where_the_route_does():
         cards.check_setting_value(_EDITABLE_CONFIG["session.pool_size"], "auto")
 
 
+def test_check_setting_value_takes_the_off_value_outside_the_range():
+    """The direct HTTPS port is off at 0, below its range, as the settings route reads it."""
+    from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+
+    spec = _EDITABLE_CONFIG["dashboard.shared_crew.tailnet_direct_https_port"]
+    cards.check_setting_value(spec, 0)
+    cards.check_setting_value(spec, 8443)
+    for bad in (1, 1023, 70000):
+        with pytest.raises(catalog.CardCatalogError) as exc:
+            cards.check_setting_value(spec, bad)
+        assert exc.value.code == "invalid_value", bad
+        assert "or 0" in str(exc.value)
+
+
 def test_check_setting_value_runs_a_normalized_settings_own_normalizer():
     # The route's spec for these keys, so a card is refused with the same reason
     # the PATCH route would give, before anyone is asked to approve it.

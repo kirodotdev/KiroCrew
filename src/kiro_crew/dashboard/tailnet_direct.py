@@ -47,7 +47,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable
 
 from kiro_crew.dashboard import tailnet_localapi
 from kiro_crew.dashboard.tailnet import (
@@ -61,6 +61,8 @@ from kiro_crew.dashboard.tailnet import (
 from kiro_crew.executors import subprocess_executor
 
 if TYPE_CHECKING:
+    import ssl
+
     from aiohttp import web
 
 logger = logging.getLogger(__name__)
@@ -427,6 +429,8 @@ class DirectGate:
     identity_unknown: bool = False
     whois_fn: Callable[[str], tailnet_localapi.Answer] = tailnet_localapi.whois
     clock: Callable[[], float] = time.monotonic
+    #: The task that serves the HTTPS sites and renews their certificate, while one runs.
+    tls_renewal: asyncio.Task[None] | None = None
     _cache: OrderedDict[tuple[str, int], _CacheEntry] = field(default_factory=OrderedDict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -662,59 +666,117 @@ def resolve(
     return DirectResolution(STATE_ACTIVE, gate=gate, method=answer.method)
 
 
-def direct_origins(gate: DirectGate, port: int) -> set[str]:
+def direct_origins(gate: DirectGate, port: int, *, https: bool = False) -> set[str]:
     """The browser origins the direct listener serves, for the CSRF and ``Host`` allowlists.
 
     Each goes through :func:`urls.dashboard_origin`, which drops a default port
-    the way a browser's ``Origin`` header does (no ``:80``).
+    the way a browser's ``Origin`` header does (no ``:80``). The HTTPS listener's
+    certificate names the MagicDNS name only, so that is its one origin.
     """
     from kiro_crew.dashboard.urls import dashboard_origin
 
+    if https:
+        name = gate.owner.dns_name
+        origin = dashboard_origin(f"https://{name}:{port}") if name else ""
+        return {origin} if origin else set()
     hosts = [_host_for_whois(a) for a in gate.owner.addresses]
     if gate.owner.dns_name:
         hosts.append(gate.owner.dns_name)
     return {o for o in (dashboard_origin(f"http://{h}:{port}") for h in hosts) if o}
 
 
-def direct_urls(gate: DirectGate, port: int) -> list[str]:
-    """The plain share links: IPv4 first, then the MagicDNS name, then IPv6.
+def direct_urls(
+    gate: DirectGate, port: int, *, https_port: int = 0, omit_plain_name: bool = False
+) -> list[str]:
+    """The share links: the HTTPS name first when it runs, then IPv4, the name, IPv6.
 
-    The IPv4 tailnet address opens with no MagicDNS dependency, so it leads.
+    The IPv4 tailnet address opens with no MagicDNS dependency, so it leads the
+    plain ones. While the HTTPS sites run, or with *omit_plain_name* once they have
+    served in this process, the plain MagicDNS link is left out: the dashboard's HSTS
+    header makes a browser that opened the HTTPS link rewrite every ``http`` URL on
+    that name to ``https``, a handshake the plain listener cannot answer.
     """
     ipv4 = [a for a in gate.owner.addresses if ":" not in a]
     ipv6 = [a for a in gate.owner.addresses if ":" in a]
-    urls = [f"http://{_host_for_whois(a)}:{port}/" for a in ipv4]
-    if gate.owner.dns_name:
+    urls = []
+    if https_port and gate.owner.dns_name:
+        urls.append(f"https://{gate.owner.dns_name}:{https_port}/")
+    urls.extend(f"http://{_host_for_whois(a)}:{port}/" for a in ipv4)
+    if gate.owner.dns_name and not https_port and not omit_plain_name:
         urls.append(f"http://{gate.owner.dns_name}:{port}/")
     urls.extend(f"http://{_host_for_whois(a)}:{port}/" for a in ipv6)
     return urls
 
 
-async def start_sites(runner: web.AppRunner, port: int, gate: DirectGate) -> list[web.BaseSite]:
+async def start_sites(
+    runner: web.AppRunner,
+    port: int,
+    gate: DirectGate,
+    ssl_context: ssl.SSLContext | None = None,
+    *,
+    require_all: bool = False,
+) -> list[web.BaseSite]:
     """Bind one site per tailnet address of this machine on *port*. Nothing else is bound.
 
     An address that will not bind is skipped and logged; the caller reports the
-    capability from what actually started.
+    capability from what actually started. With *require_all* one such address
+    releases the sites already bound and returns ``[]``, so a link is published only
+    for a port every address serves. A cancellation or any other error mid-bind
+    releases the sites bound so far before it propagates. With *ssl_context* the
+    sites speak TLS.
     """
     from aiohttp import web
 
+    scheme = "HTTPS" if ssl_context is not None else "HTTP"
     sites: list[web.BaseSite] = []
-    for address in gate.owner.addresses:
-        if not _tailnet_ip(address):
-            continue
-        # Bound and listening in one call, as the main listener binds: on POSIX
-        # SO_REUSEADDR lets a restart rebind through the last run's TIME_WAIT
-        # connections; Windows keeps it off, where it would let another process
-        # bind over a live listener.
-        site = web.TCPSite(runner, address, port, reuse_address=os.name == "posix")
-        try:
-            await site.start()
-        except OSError as exc:
-            logger.warning("tailnet direct listener could not bind %s:%d: %s", address, port, exc)
-            continue
-        sites.append(site)
-        logger.info("tailnet direct listener on %s:%d (whois-verified, token-free)", address, port)
+    try:
+        for address in gate.owner.addresses:
+            if not _tailnet_ip(address):
+                continue
+            # Bound and listening in one call, as the main listener binds: on POSIX
+            # SO_REUSEADDR lets a restart rebind through the last run's TIME_WAIT
+            # connections; Windows keeps it off, where it would let another process
+            # bind over a live listener.
+            site = web.TCPSite(
+                runner,
+                address,
+                port,
+                ssl_context=ssl_context,
+                reuse_address=os.name == "posix",
+            )
+            try:
+                await site.start()
+            except OSError as exc:
+                logger.warning(
+                    "tailnet direct listener could not bind %s:%d: %s", address, port, exc
+                )
+                if require_all:
+                    release_sites([*sites, site])
+                    return []
+                continue
+            sites.append(site)
+            logger.info(
+                "tailnet direct %s listener on %s:%d (whois-verified, token-free)",
+                scheme,
+                address,
+                port,
+            )
+    except BaseException:
+        release_sites(sites)
+        raise
     return sites
+
+
+def release_sites(sites: Iterable[web.BaseSite]) -> None:
+    """Close each site's listening socket and take it off its runner.
+
+    :func:`~kiro_crew.dashboard.listener_guard.release_site`, not ``site.stop()``:
+    on some aiohttp versions ``stop()`` also runs the application's shutdown signals.
+    """
+    from kiro_crew.dashboard.listener_guard import release_site
+
+    for site in sites:
+        release_site(site)  # type: ignore[arg-type]
 
 
 __all__ = [
@@ -733,6 +795,7 @@ __all__ = [
     "parse_tailnet_users",
     "parse_whois",
     "refusal_response",
+    "release_sites",
     "resolve",
     "run_with_reverify",
     "start_sites",

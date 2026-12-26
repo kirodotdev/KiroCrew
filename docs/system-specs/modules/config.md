@@ -2323,10 +2323,10 @@ made; the dashboard's Replace confirmation says so.
 `config/sections_shared_crew.py` owns the section. Every integer is clamped to
 `SHARED_CREW_BOUNDS` and a wrong-typed value reads as its default, so an edit can
 narrow or widen a limit but never remove one. The exposure switches `tailnet_direct` and `ssm`
-read fail-narrow: each turns on only for a literal `true`. `ssm_port` is 1024 to 65535. Its one runtime reader, `load_shared_crew_config`, answers every
+read fail-narrow: each turns on only for a literal `true`. `ssm_port` is 1024 to 65535. `tailnet_direct_https_port` is `0` (off) or 1024 to 65535; any other value leaves the HTTPS listener off at start, with a warning. Its one runtime reader, `load_shared_crew_config`, answers every
 value as its default until Shared Crew is turned on in Feature Previews
 (`shared_crew.preview`), and every help text says so; the listener fields
-(`tailnet_direct`, `ssm`, `ssm_port`) and `typing_idle_seconds` are marked
+(`tailnet_direct`, `tailnet_direct_https_port`, `ssm`, `ssm_port`) and `typing_idle_seconds` are marked
 `restart=True`. `effective_limits`
 resolves `0` (auto) values against a caller-supplied automatic Crew width and caps
 per-person limits at the Crew's. Every switch that changes behaviour is off by

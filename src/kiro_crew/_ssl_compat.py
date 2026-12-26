@@ -207,6 +207,21 @@ def system_trust_context() -> ssl.SSLContext:
     return ssl.create_default_context()
 
 
+def server_context() -> ssl.SSLContext:
+    """A TLS server context built from the interpreter's own ``ssl.SSLContext``.
+
+    :func:`_inject_system_trust` replaces ``ssl.SSLContext`` with truststore's
+    client-side class, whose handshake fails for a listener. A server certificate
+    is checked by nobody here, so the class the platform verification wraps is the
+    right one: the first ``ssl.SSLContext`` in the replacement's bases, or
+    ``ssl.SSLContext`` itself when nothing replaced it.
+    """
+    for base in ssl.SSLContext.__mro__:
+        if base.__module__ == "ssl" and base.__name__ == "SSLContext":
+            return base(ssl.PROTOCOL_TLS_SERVER)  # type: ignore[no-any-return]
+    return ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+
+
 def requests_trust_file() -> str | None:
     """The CA file to pass as ``requests``' ``verify``, or ``None`` to leave it to ``requests``.
 

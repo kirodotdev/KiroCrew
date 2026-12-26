@@ -701,8 +701,12 @@ def check_setting_value(spec: dict[str, Any], value: Any) -> None:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise err("invalid_value", "value must be a number")
         lo, hi = spec.get("min", 0), spec.get("max", 999999)
+        # ``off_value`` turns the setting off and lies outside the range, as the route reads it.
+        if "off_value" in spec and value == spec["off_value"]:
+            return
         if value < lo or value > hi:
-            raise err("invalid_value", f"value must be between {lo} and {hi}")
+            off = f", or {spec['off_value']}" if "off_value" in spec else ""
+            raise err("invalid_value", f"value must be between {lo} and {hi}{off}")
     elif kind == "str":
         if not isinstance(value, str) or len(value) > spec.get("max_len", 256):
             raise err("invalid_value", "value must be a short string")
