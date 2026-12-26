@@ -308,10 +308,10 @@ def test_a_windows_home_whose_file_link_fails_refuses_the_session(monkeypatch, t
     monkeypatch.setattr(goose_mod.os, "link", cross_volume)
     source = tmp_path / "config"
     source.mkdir()
-    (source / "secrets.yaml").write_text("KEY: x\n", encoding="utf-8")
+    (source / "custom.json").write_text("{}", encoding="utf-8")
     env = {"GOOSE_PATH_ROOT": str(tmp_path / "goose")}
     monkeypatch.setattr(goose_mod, "goose_config_dir", lambda _env: source)
-    with pytest.raises(AcpError, match="could not be built"):
+    with pytest.raises(AcpError, match="different disk drive"):
         build_session_goose_root(env, tmp_path / "scratch")
 
 
@@ -322,7 +322,7 @@ def test_rebuilding_a_home_leaves_the_linked_folders_intact(tmp_path) -> None:
     providers = source / "custom_providers"
     providers.mkdir(parents=True)
     (providers / "sentinel").write_text("keep", encoding="utf-8")
-    (source / "secrets.yaml").write_text("KC_SENTINEL: keep\n", encoding="utf-8")
+    (source / "custom.json").write_text('{"sentinel": "keep"}', encoding="utf-8")
     data = tmp_path / "data"
     data.mkdir()
     (data / "sentinel").write_text("keep", encoding="utf-8")
@@ -333,10 +333,10 @@ def test_rebuilding_a_home_leaves_the_linked_folders_intact(tmp_path) -> None:
         )
         assert goose_mod.platform_compat.is_link_or_junction(root / "data")
         assert goose_mod.platform_compat.is_link_or_junction(root / "config" / "custom_providers")
-        assert os.path.samefile(root / "config" / "secrets.yaml", source / "secrets.yaml")
+        assert os.path.samefile(root / "config" / "custom.json", source / "custom.json")
     assert (providers / "sentinel").read_text(encoding="utf-8") == "keep"
     assert (data / "sentinel").read_text(encoding="utf-8") == "keep"
-    assert (source / "secrets.yaml").read_text(encoding="utf-8") == "KC_SENTINEL: keep\n"
+    assert (source / "custom.json").read_text(encoding="utf-8") == '{"sentinel": "keep"}'
 
 
 def test_a_rebuild_removes_a_link_the_session_planted_without_following_it(tmp_path) -> None:
