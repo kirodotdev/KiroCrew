@@ -806,18 +806,27 @@ class TestPerToolDenyIsDeclaredAndTrue:
         assert "narrowed" not in names(codex)
 
     def test_a_settled_non_mirror_kind_may_not_declare_it(self):
-        """Only a mirror can answer, so only a mirror may claim to.
+        """Only a mirror or a broker-only launch can answer, so only those may claim to.
 
         A ``native`` backend reads the spec itself and an ``external`` projection's
         answer belongs with its own module when it moves here, so a value on either
-        would be a claim this record cannot stand behind.
+        would be a claim this record cannot stand behind. A ``broker-only`` launch
+        composes the server set itself, so it can withhold whole -- pi's reach.
         """
-        with pytest.raises(ValueError, match="only meaningful for a mirror"):
+        with pytest.raises(ValueError, match="only meaningful for a mirror or broker-only"):
             McpProjection(
                 kind=ProjectionKind.NATIVE,
                 reason="this harness is handed the agent spec and reads it itself",
                 per_tool_deny=PerToolDeny.SETTINGS_FILE,
             )
+
+        broker_only = McpProjection(
+            kind=ProjectionKind.BROKER_ONLY,
+            reason="the launch composes the server set and withholds a narrowed server whole",
+            tracking="docs/request-for-change/rfc-agent-config-mirror.md#5-migration",
+            per_tool_deny=PerToolDeny.WHOLE_SERVER,
+        )
+        assert broker_only.per_tool_deny is PerToolDeny.WHOLE_SERVER
 
     def test_a_mirror_that_leaves_it_unsaid_is_refused(self):
         """The completeness ratchet, in the constructor rather than in a reviewer."""
