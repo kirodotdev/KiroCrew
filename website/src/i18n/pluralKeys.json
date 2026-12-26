@@ -1,4 +1,8 @@
 [
+  "components.notifications.systemNote.bots_missing_body",
+  "pages.settings.securityPanel.botsMissing.keep",
+  "pages.settings.securityPanel.botsMissing.restored",
+  "pages.settings.securityPanel.botsMissing.version",
   "pages.chat.quickAsk.vault_more",
   "components.gitPanel.repos_omitted",
   "components.queueStack.queued_count",

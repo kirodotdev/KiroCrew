@@ -1101,9 +1101,10 @@ lookups. Both are needed and neither substitutes for the other.
 still ship inside the package, and no new name joins it: a new app, first-party
 included, reaches people from a dedicated GitHub repository listed in the official
 registry (`kirodotdev/KiroCrewApps`), and is installed
-like any other non-built-in app. Each built-in that still ships moves out with its
-user's record, data and enablement kept, so everything this document says about
-`origin: builtin` holds for those apps until each one's move lands. A capability an
+like any other non-built-in app. The 20 former built-ins moved out with their
+user's record, data and enablement kept; `workflows` is the one left. Everything this
+document says about `origin: builtin` holds for it, and for a record that an older Kiro
+Crew wrote, until the adoption has moved that record. A capability an
 app could only get by being built in is a seam gap in these contracts, and the fix
 is a seam every app can use ([decision](../../decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md);
 gated by `no-new-builtin-apps` in `AUTOSDE.yaml`, and the per-app directories and
@@ -6163,11 +6164,12 @@ because on Windows the copy fails while it holds a file open under the tree. A
 self-managed app (`resources: "app"`) is never taken down: it replaces no installed
 file, and it owns the registrations a deregister would delete. A gateway-managed app
 whose registry entry declares `resources: "app"` takes that path too: once the install has
-written its record self-managed, even if a later step fails, its backend is stopped and
+written its record self-managed, even if a later step fails or the update is cancelled, its backend is stopped and
 `deregister_app` runs in full, since from then on it registers its own. Pinned by
 `test_an_update_takes_the_app_down_only_to_copy_its_files`,
-`test_reinstall_over_an_installed_app_takes_it_down_to_replace_its_files` and
-`test_registry_update_to_self_managed_cleans_up_only_gateway_owned_resources`.
+`test_reinstall_over_an_installed_app_takes_it_down_to_replace_its_files`,
+`test_registry_update_to_self_managed_cleans_up_only_gateway_owned_resources` and
+`test_a_cancelled_registry_update_to_self_managed_still_cleans_up`.
 
 `backend_status.running` on `/api/apps` is likewise read off the record
 (`AppProcess.is_running`) rather than asserted from the record merely existing.
@@ -7873,19 +7875,19 @@ change lands in its owner.
 | `registry_pipeline/gh_credential.py` | The second attempt at a private `https://github.com/<owner>/<repo>` source: the URL check that is the only repository text reaching a `gh` argv (`_github_https_repo`), the output shape that reads like a private repository (`_private_github_shaped`), the argv-only access check through the hardened `github_runner` (`_gh_access`, causes `gh_missing`, `gh_signed_out`, `gh_no_access`, and `gh_strict_mode` when strict provider-binary mode is on), the network-step env that makes `gh` git's only credential helper (`_gh_credential_env`), and the install banner sentence. Kiro Crew never reads the token; an index-originated fetch never reaches it. Store art retries through it too: the blob proxy (`routes_art._fetch_git_blob`) for an owner-designated, credential-free URL, and the owner-tier prewarm (`store_art._fetch_owner_tier_store_assets`) for a row whose clone URL is the configured registry repo itself |
 | `registry_pipeline/caches.py` | Everything under `cache/app-manifests`: manifest-cache and index-cache identity, paths, TTLs, reads and writes, expiry, garbage collection, and the legacy-filename migration |
 | `registry_pipeline/sources.py` | Which registries are in force: the bundled seed and edition rows, pinned and effective registries, identity keys, trust tiers, clone-host trust and sandbox mode, and the owner-designated same-repo carve-out with its SEL records |
-| `registry_pipeline/recovery.py` | The checkout slot (`app_source_dir`), move-aside with a refreshed retention clock, restore, the restorable subset, and the sweep of `.stale-*` / `.partial-*` siblings |
+| `registry_pipeline/recovery.py` | The checkout slot (`app_source_dir`), move-aside with a refreshed retention clock, restore, the restorable subset, the set-aside of a new clone an update that did not complete left with nothing to restore (`_set_aside_unrecorded_clone`), and the sweep of `.stale-*` / `.partial-*` siblings |
 | `registry_pipeline/clone_metadata.py` | The bounded, sensitive-path-gated reads of an existing checkout's git metadata (`.git/HEAD`, loose refs, `packed-refs`): `_read_git_metadata_bounded`, `_read_clone_branch`, `_clone_branch_matches` and their size limits |
 | `registry_pipeline/process_wait.py` | How the registry waits on a child it spawned: `_communicate_with_timeout` gives it a fixed time and kills its process tree when that runs out; `_communicate_while_progressing` reads the `git --progress` clone or fetch an app install or update runs (its manifest read and its checkout) until it ends, and raises the timeout the caller kills on once git has been quiet for the caller's limit (`_CLONE_TIMEOUT`) or after `_CLONE_CEILING` in all, keeping only the output's tail (`_TRANSFER_OUTPUT_TAIL`) with each progress line reduced to its last state |
-| `registry_pipeline/checkout.py` | The git processes that fill a checkout: fetch by branch or pinned commit, clone-or-pull with origin and branch re-convergence, the origin read, the timeouts, the process-group kill, and the scratch dir a throwaway clone fills: `_mkdtemp_settled` makes it off the loop and removes it when a cancel lands during that hop, and `_rmtree_force_settled` removes it whole before a cancel propagates, waiting up to about three seconds while a file in it is still held open by another process (`_rmtree_force_waiting`). Every probe of the destination and the mkdir of its parent run off the loop, no probe runs between a move-aside and the `try` whose `finally` restores it, and a cancel landing on that `finally`'s probe (`_probe_settled`) is held until the restore has run |
+| `registry_pipeline/checkout.py` | The git processes that fill a checkout: fetch by branch or pinned commit, clone-or-pull with origin and branch re-convergence, the origin read, the timeouts, the process-group kill, and the scratch dir a throwaway clone fills: `_mkdtemp_settled` makes it off the loop and removes it when a cancel lands during that hop, and `_rmtree_force_settled` removes it whole before a cancel propagates, waiting up to about three seconds while a file in it is still held open by another process (`_rmtree_force_waiting`). Every probe of the destination and the mkdir of its parent run off the loop, no probe runs between a move-aside and the `try` whose `finally` restores it, and that `finally` removes the failed clone and renames the old checkout back in one worker (`_put_checkout_back`), through `_probe_settled`, which holds a cancel, and any further one, until the worker has ended |
 | `registry_pipeline/prewarm_batch.py` | How the store-art prewarm waits on its batch: the listing wait, the batch budget and its bounded cleanup, and the one background batch per registry (`_PREWARM_BACKGROUND`) |
 | `registry_pipeline/store_art.py` | Store art for a not-installed app: the manifest paths that name it, and the owner-tier prewarm that writes its manifest and image bytes into the caches the blob proxy serves from, right after a fresh index fetch |
 | `registry_pipeline/indexes.py` | External index fetch, the configured-branch rule, fetch-then-swap caching, load with stale fallback, and the install-time owner-tier confirmation (`_owner_tier_confirmed`). A failed index clone that carries no URL or proxy credential logs git's exit code beside its redacted stderr tail, since the tail of a silent ssh failure is only git's generic `fatal` line |
 | `registry_pipeline/manifests.py` | An app's `app.json` for the store: subdirectory containment, fetch from the verified checkout or a throwaway clone, resolution through the cache, and the merge with its blob-proxy asset paths |
 | `registry_pipeline/catalog.py` | The store listing and lookups: seed, catalog and external precedence, install status, trust fields, refresh, and the row and candidate resolution install and consent go through |
 | `registry_pipeline/install_desktop_gate.py` | The desktop build-step verdict (`_desktop_build_refusal`) and its code `DESKTOP_BUILD_STEP_UNSUPPORTED`, judged on the copy the install would produce (`_installed_tree_preview`) with the runtime's own provisioning predicates, and the build step's probe of it (`_desktop_gate_probe`) |
-| `registry_pipeline/install_rollback.py` | Putting a refused checkout back: the rejected-checkout rollback (`_unpoison_rejected_checkout`), the layout snapshot taken before `onInstall` (`_desktop_layout_present`), and the post-script removal or set-aside of the layout files the script created (`_roll_back_post_script_refusal`) |
+| `registry_pipeline/install_rollback.py` | Putting a refused checkout back: the rejected-checkout rollback (`_unpoison_rejected_checkout`), the layout snapshot taken before `onInstall` (`_desktop_layout_present`), and the post-script removal or set-aside of the layout files the script created (`_roll_back_post_script_refusal`), and the self-managed registration with its check of whether the record was written (`_register_and_check`) |
 | `registry_pipeline/install_clone.py` | Clone and build under the per-app lock: clone or pull, the identity, admission and downgrade gates before the build (`_refuse_identity_mismatch`, `_downgrade_refusal`), the facade's build step, the restore of a same-origin previous checkout when the build fails, the verb-named refusal lines (`_refusal_line`), and the report of the move-asides the install's exits leave retained (`_report_retained_stale_checkouts`) |
-| `registry_pipeline/install.py` | The install transaction: every gate before repository bytes run, the clone and build through `install_clone`, the sandboxed `setup.onInstall` run, the checks after the build and after the script, registration, provenance, and the single restore-and-report `finally` |
+| `registry_pipeline/install.py` | The install transaction: every gate before repository bytes run, the clone and build through `install_clone`, the sandboxed `setup.onInstall` run, the checks after the build and after the script, registration, provenance, and the single restore-and-report `finally`. A self-managed App registers in a worker, which can wait for the record lock, and a cancel is held until it has ended: the checkout that stays is then the one `installed.json` names, also when the registration fails after its record is written. A gateway process killed in the middle gives no such guarantee |
 | `registry_git_preflight.py` | Outside the pipeline order, importing nothing from it: whether the registry has a `git` to run, on the `PATH` every registry git spawn inherits or, on Windows, in an install folder (`git_unavailable_refusal`, code `git_unavailable`). `install.py` asks it once the row's clone URL is known, before the trust gate, and the registry branch of the update route asks it before it stops the backend |
 
 Imports only point down this order: `subprocess_env`, `git_targets`, `gh_credential`, `caches`,
@@ -9101,8 +9103,8 @@ re-registration that changes nothing else logs no `grants_widened` and its messa
 for nothing, because the page offers nothing.
 The widening check asks provenance only when agent tools are held back. The self-managed
 registry install computes that provenance off the event loop and passes it through
-`register_external_app(third_party=...)`, so registration does not scan shipped apps
-on the loop. Synchronous callers may omit it and compute it in the widening check.
+`register_external_app(tools=...)`; the registration itself runs in a worker too.
+Synchronous callers may omit it and compute it in the widening check.
 
 A dashboard user can also turn a tool off. The detail page's agent tools card
 (`AppDetailAgentTools`) has a switch for each approved tool (on) and each revoked one
@@ -15946,7 +15948,10 @@ restored sidebar row's window in with `load_window_off_loop`, and `send` raises
 `PermissionError`, for any other slot, before touching it. The ones the gateway carries
 out by key (`send`, `reserve`, `set_title`, `stop_turn`, `arm_nudge`) also require the
 object to be the live slot under its key (`_require_live`): an object the app kept
-after archiving still carries its stamp, while the key may hold another app's slot. `get`, `restore` and
+after archiving still carries its stamp, while the key may hold another app's slot.
+`start_now` (level 116) runs the same `_require_live` check and answers the Start now
+route's `slot_not_found` body instead of raising; on the app's own slot it runs Shared
+Crew's Start now with the caller `app` ([shared-crew](shared-crew.md#start-now)). `get`, `restore` and
 `transcript` answer only the app's own slot: a restored transcript another owner holds
 is not returned, a foreign live slot's transcript is `[]`, and a saved transcript is
 read (off the loop) only when its metadata's `app` is `ctx.name`. `slots` (level 24)
@@ -15985,7 +15990,7 @@ back puts it back (`chat_api/slot_model.py`), the runtime's respelling of a pin 
 and the gateway's own model write stamps `_model_runtime_pick_gen` with the generation it
 produced. A writer added later keeps that rule;
 `test/test_app_chat_slot_status_model_pick.py` pins the status's reading of it.
-Level 116 lets an app set a chat's sandbox floor **once, at creation**, before
+Level 117 lets an app set a chat's sandbox floor **once, at creation**, before
 publishing its slot (`chat_sandbox_floor`). `open(sandbox=...)` accepts `auto`,
 `standard`, `cc`, `strict` or `off`, ordered by governance's sandbox scale
 (`off < standard < cc < strict`, `auto` read as `standard`). Unknown requests raise
@@ -16016,7 +16021,7 @@ record or a transcript is there: only "not found" means no, and any other error 
 may not be searched, a file or a dangling link in the folder's place) keeps the chat closed or
 the record kept. Transcript edits,
 compaction and vouch withdrawal leave floors intact. An open that asks for no
-floor on a live slot reads no record and takes no lock: it answers as before level 116.
+floor on a live slot reads no record and takes no lock: it answers as before level 117.
 
 SDK opens of one chat serialize disk judgment and slot publication (`open_lock`),
 and a start reads the chat's floor, and a delete retires it, under the same lock,

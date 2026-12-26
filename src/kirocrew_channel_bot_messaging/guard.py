@@ -4,8 +4,8 @@ The Slack server's guard (``kirocrew_channel_kit.guard``) with one more caller
 kind. Three keys, told apart by the bearer key on each HTTP request:
 
 * a bot's action key: the model tools (send, read, react, list);
-* a bot's events key: the SEP-3415 ``events/*`` methods, ``events_poll`` and
-  ``set_posting``, held by Kiro Crew's channel host, never by the model;
+* a bot's events key: the SEP-3415 ``events/*`` methods and ``set_posting``,
+  held by Kiro Crew's channel host, never by the model;
 * a UI key: the Crew API's own routes (make a channel, add or remove a member,
   post or react as a person, read a channel's status);
 * anything else: nothing.

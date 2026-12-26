@@ -563,6 +563,32 @@ class TestTheRoundLimit:
         assert "[BLOCK-MERGE]" in text
 
 
+class TestWhenABlockingRuleIsWeighed:
+    def _line(self, lane: Lane) -> str:
+        return run_rounds("weigh", "--out", str(lane.out))
+
+    def test_the_flag_decides_until_the_third_review(self, lane: Lane) -> None:
+        lines = []
+        for number in range(1, rr.WEIGH_RULES_FROM + 1):
+            lane.plan(V1.replace("+one", f"+one {number}"), f"{number}" * 40)
+            lines.append(self._line(lane))
+            lane.finish(_review(_item("src/a.py:11", "the second save is dropped")))
+        assert not any(lines[:-1])
+        assert f"RULE FLAGS: WEIGH (review {rr.WEIGH_RULES_FROM} " in lines[-1]
+
+    def test_a_rebase_uses_up_no_review(self, lane: Lane) -> None:
+        for number in range(1, rr.WEIGH_RULES_FROM + 3):
+            lane.plan(V1, f"{number}" * 40)
+            lane.finish(f"No findings.\n[GPT-REVIEWED] {lane.head}\n")
+        lane.plan(V2)
+        assert self._line(lane) == "", "this is the second review that reads code"
+
+    def test_the_contract_waits_for_the_line_the_script_writes(self) -> None:
+        contract = (PROMPTS / "gpt-block-adjudication.md").read_text(encoding="utf-8")
+        assert "`RULE FLAGS: WEIGH`" in contract
+        assert "reason=security-class" in contract.partition("RULE FLAGS: WEIGH")[2]
+
+
 class TestThePlacesInAPatch:
     def test_each_line_is_placed_in_the_new_file(self) -> None:
         patch = _patch((10, [" a", "+b", "-c", " d", "-e"]), (90, ["+f"]))

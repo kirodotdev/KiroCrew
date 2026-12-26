@@ -52,6 +52,9 @@ class _Carrier:
         self.asked.append(req)
         return True
 
+    async def standing(self, state: Any, req: Any) -> Any:
+        return None
+
     async def still_open(self, state: Any, req: Any) -> Any:
         return None
 

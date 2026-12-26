@@ -34,7 +34,7 @@ from typing import Any, BinaryIO
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.routing import Delivery, Routes
-from kiro_crew.channel_host.settings import BotSpec, ServerSpec, speaks_events
+from kiro_crew.channel_host.settings import BotSpec, ServerSpec
 from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
 from kiro_crew.owner_only_files import ensure_directory
 
@@ -229,7 +229,7 @@ class ServerProcess:
         self.proc: asyncio.subprocess.Process | None = None
         self.ready = asyncio.Event()
         #: Counts this server's starts and stops: a poll answer is believed only
-        #: while the number it was asked under still stands (``EventsShim._vouched``).
+        #: while the number it was asked under still stands (``EventsShim._stream``).
         self.start = 0
         #: The secret the running start's server made and handed over
         #: (:meth:`_take_secret`), empty for none. Under it the server vouches for
@@ -875,9 +875,7 @@ class ChannelHost:
             take,
             proof=lambda: (server.start, server.secret),
             turn=lambda: self.turn(session_key) if self.turn is not None else None,
-            push=speaks_events(server.spec),
-            # Bot messaging has no Stop button; every Slack server answers ``message.stop``.
-            stops=not server.spec.push_events,
+            stops=server.spec.stops,
         )
 
     def _cursor_store(self, server: str) -> CursorStore:

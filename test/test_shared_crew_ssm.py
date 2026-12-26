@@ -900,7 +900,9 @@ def test_the_gate_owns_only_the_loopback_ssm_port() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_owner_makes_and_revokes_invites(servers: Servers) -> None:
+async def test_the_owner_makes_and_revokes_invites(servers: Servers, monkeypatch) -> None:
+    dropped: list[object] = []
+    monkeypatch.setattr(routes_ssm, "drop_revoked_grants", dropped.append)
     token = _owner_token()
     async with _jar() as client:
         base = f"http://127.0.0.1:{servers.main}"
@@ -925,6 +927,8 @@ async def test_the_owner_makes_and_revokes_invites(servers: Servers) -> None:
             f"{base}/api/shared-crew/ssm/invites/{invite_id}", params={"token": token}
         ) as resp:
             assert (await resp.json())["revoked"] is True
+        # The stored policy a revoked teammate's sub-agents inherit is re-derived.
+        assert len(dropped) == 1
         async with client.delete(
             f"{base}/api/shared-crew/ssm/invites/{invite_id}", params={"token": token}
         ) as resp:

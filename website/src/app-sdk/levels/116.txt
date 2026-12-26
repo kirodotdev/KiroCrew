@@ -1,2 +1,2 @@
-#55519
-The chat slots' open takes sandbox, a creation-time immutable floor at least as strict as the gateway; an existing chat only accepts a request covered by its saved floor. Status reports sandbox_level, the live process's recorded tier (empty before launch, after exit or when unknown).
+#55496
+`ctx.chat_slots.start_now(state, slot)`: Shared Crew's Start now on the app's own queued chat slot, through the same service path as `POST /api/chat/slots/{slot}/start-now` and answering its JSON body; all apps together hold at most 1 of the host-wide 2 forced turns (a second answers `start_now_limit`), and a slot that is not the app's own live slot answers `slot_not_found`.

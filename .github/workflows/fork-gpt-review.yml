@@ -1930,6 +1930,10 @@ jobs:
 
           cp .github/review-prompts/gpt-block-adjudication.md .review-adjudication/prompt.md
           sed -i "s/__HEAD_SHA__/$HEAD/g" .review-adjudication/prompt.md
+          # From the third review on the adjudicator weighs a rule's `blocking: true`. The script
+          # says when. A base without this command prints nothing, and the flag still decides.
+          python3 -I "$RUNNER_TEMP/review-round/review_rounds.py" weigh --lane gpt \
+            --out "$RUNNER_TEMP/review-round" >> .review-adjudication/prompt.md 2> /dev/null || true
           memory="$RUNNER_TEMP/review-round/memory.md"
           if [ -s "$memory" ]; then
             cat "$memory" >> .review-adjudication/prompt.md
