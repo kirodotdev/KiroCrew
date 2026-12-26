@@ -25,7 +25,7 @@ import urllib.request
 
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.dashboard.origin import dashboard_socket_path
-from kiro_crew.loopback_http import loopback_urlopen
+from kiro_crew.loopback_http import loopback_urlopen, nothing_sent
 from kiro_crew.mcp_caller import current_caller
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key
 from kiro_crew.mcp_shared import internal_caller
@@ -492,6 +492,22 @@ def _transport_failure(message: str, mark: bool) -> dict:
     return out
 
 
+def _nothing_sent(exc: BaseException) -> bool:
+    """Whether *exc* proves no byte reached a gateway (definite rejection).
+
+    :func:`kiro_crew.loopback_http.nothing_sent` plus the agent socket's
+    wrong-listener refusal, which that stdlib-only leaf cannot name. Such a
+    failure must not carry ``transport_error``: acceptance is not unknown,
+    the request never left this process.
+    """
+    if nothing_sent(exc):
+        return True
+    from kiro_crew.agent_ipc_client import ListenerNotGateway
+
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    return isinstance(reason, ListenerNotGateway)
+
+
 # Pause before each extra attempt a REFUSED target gets. A refusal means nothing
 # reached the gateway, so re-dialling cannot double-execute a verb (see
 # ``_retry_refused`` in :func:`_send`). The pauses cover a restarting gateway
@@ -721,10 +737,12 @@ def _send(
                 return _http_error_body(exc)
             except urllib.error.URLError as exc:
                 if not isinstance(exc.reason, (ConnectionRefusedError, socket.gaierror)):
-                    return _transport_failure(str(exc), mark_transport_error)
+                    return _transport_failure(
+                        str(exc), mark_transport_error and not _nothing_sent(exc)
+                    )
                 refusal = exc
             except Exception as exc:
-                return _transport_failure(str(exc), mark_transport_error)
+                return _transport_failure(str(exc), mark_transport_error and not _nothing_sent(exc))
         # ``refused`` is the one failure that proves nothing reached a gateway,
         # so a caller may fall back to a local path without risking a replay.
         return {"error": _refused_message(refused[0], refusal), "refused": True}
@@ -741,7 +759,7 @@ def _send(
         return _http_error_body(e)
     except urllib.error.URLError as e:
         if not isinstance(e.reason, (ConnectionRefusedError, socket.gaierror)):
-            return _transport_failure(str(e), mark_transport_error)
+            return _transport_failure(str(e), mark_transport_error and not _nothing_sent(e))
         # The replay rule is _replay_target, shared with mcp_computer._invoke.
         # None means "do not replay" (no evidence, or the same dead base came
         # back). Nothing reached a live gateway, so a refusal below is a
@@ -760,17 +778,21 @@ def _send(
                 # Both refused; retry the re-resolved base, the fresher
                 # evidence of where the gateway lives.
                 return _retry_refused(retry_target, retry_exc)
-            return _transport_failure(str(retry_exc), mark_transport_error)
+            return _transport_failure(
+                str(retry_exc), mark_transport_error and not _nothing_sent(retry_exc)
+            )
         except Exception as retry_exc:
             # The replay reached the gateway, then failed (e.g. a read timeout
             # after spawn acceptance). Acceptance is unknown, so flag it like a
             # first-attempt failure, or spawn_run orphans a running member.
-            return _transport_failure(str(retry_exc), mark_transport_error)
+            return _transport_failure(
+                str(retry_exc), mark_transport_error and not _nothing_sent(retry_exc)
+            )
     except Exception as e:
         # The request may have reached the gateway before the response failed
         # (for example, a read timeout after spawn acceptance). Callers must
         # not present this as a definite rejection or retry automatically.
-        return _transport_failure(str(e), mark_transport_error)
+        return _transport_failure(str(e), mark_transport_error and not _nothing_sent(e))
 
 
 def _verb_headers(
