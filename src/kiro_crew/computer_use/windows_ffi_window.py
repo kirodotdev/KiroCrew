@@ -215,14 +215,30 @@ def _image_path(pid: int) -> str:
 
 def window_text(hwnd: int) -> str:
     """The window's title, or ``""``."""
+    return window_text_read(hwnd)[0]
+
+
+def window_text_read(hwnd: int) -> "tuple[str, bool]":
+    """The window's title as ``(text, read)``.
+
+    *text* is what :func:`window_text` returns: at most the ``length`` units the length
+    call answered, up to the first NUL. *read* is false when *text* came back shorter
+    than what ``GetWindowTextW`` copied: a title with a NUL in it is cut there, and a
+    title that grew between the two calls copies more than the ``length`` units *text*
+    keeps. Both are counted in UTF-16 units, as the copy counts them, so a surrogate pair
+    and a lone surrogate are read in full.
+    """
     libs = _libraries()
     handle = ctypes.c_void_p(int(hwnd))
     length = int(libs["user32"].GetWindowTextLengthW(handle))
     if length <= 0:
-        return ""
-    buf = ctypes.create_unicode_buffer(length + 1)
-    libs["user32"].GetWindowTextW(handle, buf, length + 1)
-    return buf.value or ""
+        return "", True
+    # One slot past the title and its terminator: a title that grew in between fills it,
+    # so the copy answers more units than the ``length`` the text keeps, and reads as cut.
+    buf = ctypes.create_unicode_buffer(length + 2)
+    copied = int(libs["user32"].GetWindowTextW(handle, buf, length + 2) or 0)
+    text = ctypes.wstring_at(ctypes.addressof(buf), length).split("\0", 1)[0]
+    return text, len(text.encode("utf-16-le", "surrogatepass")) // 2 >= copied
 
 
 def window_class(hwnd: int) -> str:
@@ -666,7 +682,7 @@ def window_list(*, include_parked: bool = False) -> list[WindowInfo]:
             handle = int(hwnd or 0)
             if not handle or not libs["user32"].IsWindowVisible(ctypes.c_void_p(handle)):
                 return True
-            title = window_text(handle)
+            title, title_read = window_text_read(handle)
             # An untitled top-level window is shell furniture, not an application
             # window: the desktop's own thumbnail helpers, the tray, and the XAML
             # islands all pass IsWindowVisible. Dropping them here mirrors how
@@ -692,6 +708,7 @@ def window_list(*, include_parked: bool = False) -> list[WindowInfo]:
                     bounds=window_bounds(handle),
                     image_path=_image_path(pid),
                     parked=parked,
+                    title_read=title_read,
                 )
             )
         except BaseException as exc:  # noqa: BLE001 - see the comment above

@@ -246,9 +246,9 @@ MAX_SCROLL_PAGES = 20.0
 class WindowRef:
     """One on-screen window of an application, for ``computer_list_windows``.
 
-    ``window_id`` is an opaque handle: the CoreGraphics window number on macOS. It is
-    only meaningful together with the app it was listed for, because the window server
-    recycles the numbers.
+    ``window_id`` is an opaque handle: the CoreGraphics window number on macOS, the
+    top-level HWND on Windows. It is only meaningful together with the app it was
+    listed for, because both platforms recycle the numbers.
 
     ``bounds`` is the screen rect in the package's top-left convention, or ``None``
     when the window server did not report one. A small rect is worth showing: a

@@ -322,6 +322,11 @@ class WindowInfo:
     #: :data:`~kiro_crew.computer_use.windows_ffi_window.PARKED_CLOAKED`). ``""`` for a
     #: window on screen, the only kind ``window_list`` yields unless asked for parked ones.
     parked: str = ""
+    #: ``False`` when ``title`` is shorter than the title the window holds: the read
+    #: stops at a NUL (:func:`~kiro_crew.computer_use.windows_ffi_window.window_text_read`).
+    #: ``title`` is then the text before the NUL, which is what every reader but the
+    #: window listing judges.
+    title_read: bool = True
 
 
 # ── Flat Win32 function table ──

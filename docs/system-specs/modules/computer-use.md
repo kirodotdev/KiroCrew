@@ -598,6 +598,21 @@ back. The agent otherwise sees one window per app:
 the agent the document window exists. The `window_id` only identifies a window in
 the listing: no tool accepts it as an argument.
 
+Windows already lists one entry per top-level HWND, and its `resolve_app` also
+matches a title fragment, so there a listed title passed as `app` can reach that
+window. `apps_windows.resolve_app` tries the name and bundle id first (an exact
+match, then the `.exe` stem, then a substring of either) and window titles only
+after that, so a short title can resolve to a DIFFERENT APPLICATION whose name or
+bundle id contains it: `Window` resolves to `WindowsTerminal.exe` before any window
+titled "Window". Among titles, the fragment tier returns the frontmost window whose
+title CONTAINS the query, so a title contained in another window's title
+(`a.txt - Notepad` inside `data.txt - Notepad`) or shared by two windows can resolve
+to the other window, and a title longer than 200 characters is clipped in the
+listing (`render._clip`). The skill therefore tells the model to check both the
+`App=` line and the `Window:` line of the tree it gets back before it acts. Pinned
+by `test_windows_a_short_title_can_resolve_to_another_application` and
+`test_windows_a_title_inside_another_or_shared_can_reach_the_other_window`.
+
 - **macOS** (`apps_macos.list_windows`): every layer-0 window of the pid in
   `point_guard_macos.on_screen_windows`, titled or not and however small, the same
   filter `list_apps` applies before it collapses, so an app-modal dialog on the
@@ -620,6 +635,21 @@ the listing: no tool accepts it as an argument.
   ("A window on another Space (macOS)" below) is not listed: the listing reads the
   on-screen window list only, so an app whose windows are all there gets an empty
   listing.
+- **Windows** (`apps_windows.list_windows`): the `list_apps` entries with the same
+  pid AND published identity (`_same_app`), because `ApplicationFrameHost.exe`
+  fronts unrelated packaged apps under one pid. Each rect is read inside the DPI
+  scope. A minimized window and one on another virtual desktop are not listed:
+  `windows_ffi.window_list` keeps on-screen windows only. No listed window is
+  untitled: `windows_ffi.window_list` drops every window
+  whose title reads "", and `window_text` reads "" for a copy that fails and for text
+  that begins with a NUL too. A title with a NUL later on reads as the text before it,
+  shorter than the copy in UTF-16 units (`WindowInfo.title_read` false, from
+  `window_text_read`), and the listing leaves that window out too
+  (`apps_windows._apps_read_in_full`), while `list_apps` keeps it with that text. A
+  title that grew between `GetWindowTextLengthW` and the copy is not read either: the
+  buffer has one slot past the length, the copy then answers more than the length, and
+  the text is the first `length` units, as `window_text` read it with no spare slot. So
+  a title that could not be read in full is never listed.
 - **The target policy runs twice.** `tools._dispatch` runs `policy.check_app` on the
   resolved app before anything is listed; on macOS that resolution already surfaces
   a denied window of the process (the `list_apps` collapse rule), so a process
@@ -633,7 +663,8 @@ the listing: no tool accepts it as an argument.
   `extra_denied_apps` pattern or the built-in floor denies is left out, as
   `computer_list_apps` leaves it out, and an `allowed_apps` entry covers the same
   windows it covers there (without the verifier, every anchored window would be
-  refused as unchecked). Every listing
+  refused as unchecked; pinned on the Windows driver, whose refs are anchored, by
+  `test_list_windows_keeps_the_windows_an_allowed_entry_covers`). Every listing
   ends with `UNLISTED_WINDOWS_NOTE`, so neither a short listing nor an empty one
   reads as every window the app has; the note says that denied windows and windows
   whose title could not be read are never listed, and that a window that is not on
@@ -673,9 +704,9 @@ the listing: no tool accepts it as an argument.
   `backend.driver_lists_windows()` is true: the platform is one of
   `backend.WINDOW_LISTING_PLATFORMS`, those whose driver overrides `list_windows`,
   read without building a driver as `platform_could_be_supported` is. Elsewhere
-  every call would refuse, after an approval where the gate asks for one. The macOS driver overrides it,
-  so the tool is listed on macOS; a call that still arrives elsewhere is refused in
-  band. Pinned by
+  every call would refuse, after an approval where the gate asks for one. The macOS
+  and Windows drivers override it, so the tool is listed there; a call that still
+  arrives elsewhere is refused in band. Pinned by
   `test_tools_list_leaves_out_list_windows_where_the_driver_cannot_list_windows` and
   `test_the_window_listing_platforms_are_the_ones_whose_driver_overrides_list_windows`.
 
