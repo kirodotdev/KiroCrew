@@ -1133,6 +1133,7 @@ app.whenReady().then(async () => {
     ownsLocalListener: () => gateway.ownsLocalListener(),
     inputWatch: realInput,
     frontApp: () => readFrontApp(),
+    openPath: (target) => shell.openPath(target),
     parseRecordedHotkey,
     reservations: shellShortcutReservations,
     refreshTrayMenu: () => windows.refreshTrayMenu(),
