@@ -352,6 +352,13 @@ def _register_config_watch(
         # go stale on their own, and the sampled share, the judge and the provider under
         # ``decisions`` decide them. A change from the CLI, $EDITOR, an agent's shell or
         # another dashboard reaches every open one only through this frame.
+        if change.touched(
+            *(f"decisions.provider.{key}" for key in ("endpoint", "model", "api_key"))
+        ):
+            # Another address, model or key reference may put a failure right.
+            from kiro_crew.decisions import pause
+
+            pause.clear()
         if change.touched("decisions"):
             state.push_refresh("decisions")
 
