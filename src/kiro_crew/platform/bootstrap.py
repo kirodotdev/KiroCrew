@@ -57,6 +57,7 @@ from kiro_crew.platform.defaults import (
     DefaultPromptSourceProvider,
     DefaultProviderRegistry,
     DefaultPublishRegistry,
+    DefaultRemoteSignInProvider,
     DefaultSandboxPolicy,
     DefaultSkillDiscoveryProvider,
     DefaultSlackEnterpriseGate,
@@ -699,6 +700,7 @@ def build_default_context(
         speech=DefaultSpeechProviderRegistry(),
         acceptance_checks=DefaultAcceptanceCheckProvider(),
         decision_models=DefaultDecisionModelRegistry(),
+        remote_sign_in=DefaultRemoteSignInProvider(),
         feature_apps=(),
         governance=governance,
     )

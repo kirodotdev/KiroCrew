@@ -727,6 +727,7 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
             enabled=subscriptions_data.get("enabled") is True,
             max_pinned_backends=subscriptions.read("max_pinned_backends", _safe_int, 0),
             event_service=subscriptions_data.get("event_service") is True,
+            remote_enabled=subscriptions_data.get("remote_enabled") is True,
         ),
     )
 
