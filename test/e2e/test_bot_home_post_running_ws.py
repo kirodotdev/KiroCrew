@@ -24,6 +24,7 @@ import json
 import os
 import time
 import urllib.parse
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -43,7 +44,6 @@ pytestmark = pytest.mark.skipif(
     reason="Boots a real gateway. Set KIROCREW_E2E=1 to run.",
 )
 
-_TOKEN = "home-post-running"
 #: How long the held turn is watched for a running row before the test fails.
 _RUNNING_WAIT_SECS = 10.0
 
@@ -127,10 +127,11 @@ async def test_a_home_post_s_turn_shows_running_on_the_socket_before_it_ends(
     frames: list[dict[str, Any]] = []
     ready = asyncio.Event()
     recorder = asyncio.create_task(_record_frames(gateway, frames, ready))
-    release = Path(slow_hold_path(str(hold_dir), _TOKEN))
+    token = f"home-post-running-{uuid.uuid4().hex}"
+    release = Path(slow_hold_path(str(hold_dir), token))
     try:
         await asyncio.wait_for(ready.wait(), FALLBACK_TIMEOUT_SECS)
-        await _post_and_see_running(gateway, conversation, frames, release)
+        await _post_and_see_running(gateway, conversation, frames, release, token)
         deadline = time.monotonic() + FALLBACK_TIMEOUT_SECS
         while not any(_turn_ended(f) for f in frames):
             assert time.monotonic() < deadline, "the Bot's turn end frame never came"
@@ -142,7 +143,7 @@ async def test_a_home_post_s_turn_shows_running_on_the_socket_before_it_ends(
 
 
 async def _post_and_see_running(
-    gateway: Gateway, conversation: str, frames: list[dict[str, Any]], release: Path
+    gateway: Gateway, conversation: str, frames: list[dict[str, Any]], release: Path, token: str
 ) -> None:
     """Post the held prompt, then wait for a slot list after the connect snapshot that
     shows the Bot's chat running; release the turn on every exit."""
@@ -156,7 +157,7 @@ async def _post_and_see_running(
                 gateway,
                 "POST",
                 f"/v1/crew/bot-messaging/conversations/{conversation}/messages",
-                {"text": f"[[SLOW_HOLD:{_TOKEN}]] summarise the open issues"},
+                {"text": f"[[SLOW_HOLD:{token}]] summarise the open issues"},
             ),
             201,
             "the owner's home post",
