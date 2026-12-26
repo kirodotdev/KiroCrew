@@ -1,1 +1,1 @@
-"""The first minutes of a new user."""
+"""The first start, my own MCP server, the first scheduled job."""

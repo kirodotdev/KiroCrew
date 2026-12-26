@@ -33,21 +33,46 @@ class OnlyRead(pytest.File):
 
 
 class Form(pytest.Item):
-    """A story is a docstring and its tests, and in them only sentences for the tester."""
+    """A story is a docstring and one test, and in it only sentences for the tester."""
 
     def runtest(self):
         tree = ast.parse(self.path.read_bytes(), self.path.name)
-        nodes = list(ast.walk(tree))
-        other = [ast.unparse(n)[:80] for n in nodes if not is_story(n)]
+        other = [n for n in ast.walk(tree) if not is_story(n)]
+        other += [n for n in tree.body[1:] if not isinstance(n, (ast.ImportFrom, ast.FunctionDef))]
+        tests = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
+        imports = [ast.unparse(n) for n in tree.body if isinstance(n, ast.ImportFrom)]
         assert ast.get_docstring(tree), "a story starts with a docstring"
-        assert any(isinstance(n, ast.FunctionDef) for n in nodes), "there is no test in it"
-        assert not other, f"a story holds no other code: {other[0]}"
+        assert imports == ["from kiroagentic import agentic"], "a story imports agentic only"
+        assert len(tests) == 1, "a file holds one story"
+        assert not other, f"a story holds no other code: {ast.unparse(other[0])[:80]}"
+        test = tests[0]
+        marks = [ast.unparse(m) for m in test.decorator_list]
+        bare = [m for m in marks if not m.endswith(")")]
+        assert not bare, f"a mark is called, with brackets: {bare[0]}"
+        assert any(m.startswith("agentic.story(") for m in marks), "agentic.story is missing"
+        varied = any(m.startswith("agentic.variant(") for m in marks)
+        assert varied or not any("variants_only" in m for m in marks), "there is no variant to play"
+        assert ast.unparse(test.args) == "tester", "a story takes the tester and nothing else"
+        lines = test.body[1:] if ast.get_docstring(test) else test.body
+        words = {spoken(line): ast.unparse(line)[:80] for line in lines}
+        assert None not in words, f'not a whole tester.play("a sentence"): {words[None]}'
+        assert {"play", "check"} <= set(words), "a story plays something and checks something"
 
     def reportinfo(self):
         return self.path, 0, f"{self.path.name}: the form of a story"
 
 
-PLAIN = "Module Expr Constant alias arguments arg keyword Attribute Name Load List Dict".split()
+def spoken(line):
+    """play, check or look_for, when the line is a whole tester.play("a sentence"). Else None."""
+    match line:
+        case ast.Expr(ast.Call(ast.Attribute(ast.Name("tester"), word), [ast.Constant(said)], [])):
+            return word if isinstance(said, str) and said.strip() else None
+    return None
+
+
+PLAIN = (
+    "Module ImportFrom alias Expr Constant arguments arg keyword Attribute Name Load List Dict"
+).split()
 CALLS = {
     "agentic": ("story", "machines", "budget", "variant"),
     "tester": ("play", "check", "look_for"),
@@ -58,16 +83,18 @@ def is_story(node):
     if isinstance(node, ast.Call):
         owner = getattr(node.func, "value", None)  # the "tester" of tester.play(...)
         return getattr(node.func, "attr", None) in CALLS.get(getattr(owner, "id", None), ())
-    if isinstance(node, ast.ImportFrom):
-        return node.module in ("kiroagentic", "presets")
     if isinstance(node, ast.FunctionDef):
         return node.name.startswith("test_")
     return type(node).__name__ in PLAIN
 
 
+# What holds for each story that says nothing else.
 agentic_defaults = {
-    "preconditions": {"machine": "crew-signed-in", "kiro_cli": "absent", "network": "open"},
-    "also": {"tier": "manual", "persona": "kiro-user", "placement": "local"},
+    "sign_in": "builder_id",
+    "machines": ["ubuntu-24.04-desktop", "macos-arm64", "windows-11"],
+    "minutes": 45,
+    "preconditions": {"machine": "clean", "kiro_cli": "absent", "network": "open"},
+    "operator_steps": ["Approve the sign-in with the test identity."],
 }
 
 
@@ -81,6 +108,13 @@ def agentic_product():
         "rules": [
             "Use only what this user sees: the terminal, the dashboard, the app's window and its docs.",
             "Do each step as it is written. Do not read the source to find a way forward.",
+            "Where a story does not name the first-run screens, go through them with the defaults.",
+            "Windows: opening the desktop app starts Kiro Crew, and there is no service install.",
+            "Windows: the desktop app puts no kirocrew on PATH. Its guide names the kirocrew.cmd.",
+            "Ubuntu 24.04: agents run only after the command in the installer's NOTE has run once.",
+            "Linux and macOS: sudo asks for no password on these machines.",
+            "Never print a key or a password, and never type one into a command.",
+            "The dashboard's sign-in link is a secret too: open it, and never report it.",
         ],
     }
 
@@ -88,52 +122,19 @@ def agentic_product():
 @pytest.fixture(scope="session")
 def agentic_sign_ins():
     return {
-        "any": "any of the sign-ins below",
-        "api_key": "an API key of a test user",
         "builder_id": "a test user with an AWS Builder ID",
         "external_idp": "a test user of an organization with its own identity provider",
         "github": "a test user of GitHub",
         "google": "a test user of Google",
-        "idc": "a test user of an organization in IAM Identity Center",
-        "kiro_cli": "the sign-in that Kiro CLI already has on the machine",
     }
 
 
 @pytest.fixture(scope="session")
 def agentic_machines():
-    laptop_aws = "with a browser and the AWS CLI, without the Session Manager plugin"
-    teammate_aws = "with a browser, the AWS CLI and the Session Manager plugin"
     return {
-        "al2023": "Amazon Linux 2023",
-        "debian-12": "Debian 12",
-        "fedora-41": "Fedora 41 workstation",
-        "laptop-linux": "Ubuntu 24.04 desktop with a browser",
-        "laptop-linux-aws": f"Ubuntu 24.04 desktop {laptop_aws}",
-        "laptop-linux-teammate-aws": f"Ubuntu 24.04 desktop {teammate_aws}",
-        "laptop-macos": "macOS with a browser",
-        "laptop-macos-aws": f"macOS 15 {laptop_aws}",
-        "laptop-windows": "Windows 11 with a browser and the built-in OpenSSH client",
-        "laptop-windows-aws": f"Windows 11 {laptop_aws}",
-        "laptop-windows-teammate-aws": f"Windows 11 {teammate_aws}",
         "macos-arm64": "macOS 15, Apple silicon",
-        "macos-x64": "macOS 14 or 15, Intel",
-        "old-glibc": "a Linux with a glibc below 2.34",
-        "phone": "a phone's browser, iOS or Android",
-        "remote-ec2-asg": "Amazon Linux 2023 on EC2, in an Auto Scaling group of one",
-        "remote-ec2-graviton-ssm": "Amazon Linux 2023 on EC2, arm64, reached through Session Manager",
-        "remote-ec2-no-instance-role": "Amazon Linux 2023 on EC2 without an instance profile",
-        "remote-ec2-no-ssm-agent": "Linux on EC2 without the SSM agent",
-        "remote-ec2-no-userns": "Amazon Linux 2023 on EC2 without unprivileged user namespaces",
-        "remote-ec2-ssh": "Linux on EC2 with a public address, reached over SSH",
-        "remote-ec2-ubuntu-ssm": "Ubuntu 24.04 on EC2, reached through Session Manager",
-        "remote-linux-ssh": "Linux without a display, reached over SSH",
-        "remote-linux-ssm": "Amazon Linux 2023, reached through Session Manager",
-        "ubuntu-22.04": "Ubuntu 22.04 server",
-        "ubuntu-24.04-desktop": "Ubuntu 24.04 desktop",
-        "ubuntu-24.04-desktop-ssm": "Ubuntu 24.04 desktop on EC2, reached through Session Manager",
-        "ubuntu-24.04-min": "Ubuntu 24.04 with only curl and its certificates",
-        "ubuntu-24.04-server": "Ubuntu 24.04 server",
+        "remote-linux-ssh": "Linux without a display, and a laptop with a browser and SSH to it",
+        "ubuntu-24.04-desktop": "Ubuntu 24.04 desktop, with curl, git, make and python3-venv",
         "windows-11": "Windows 11 x64, a fresh user profile",
-        "windows-11-arm64": "Windows 11 on ARM",
         "windows-11-wsl2": "Windows 11 x64 with WSL2 and Ubuntu 24.04",
     }

@@ -1,1 +1,1 @@
-"""Update, upgrade, move the data, uninstall."""
+"""Update from the last stable release, uninstall."""

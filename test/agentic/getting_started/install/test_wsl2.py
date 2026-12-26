@@ -1,22 +1,10 @@
-"""Story install-wsl2, for an AI tester. It has no gate, so it only reports. ../../README.md says how to read it.
-
-A program made this file. Edit it here when it is wrong: the program stops at a file that somebody
-changed, and the change goes into its source first.
-"""
+"""Story install-wsl2, for an AI tester. ../../README.md says how to read it."""
 
 from kiroagentic import agentic
 
 
-@agentic.story(
-    priority="P2",
-    sign_in="builder_id",
-    preconditions={"machine": "clean"},
-    operator_steps=["Approve the sign-in with the test identity."],
-    known_issues="#21928",
-    also={"persona": "new-user"},
-)
+@agentic.story(priority="P2", known_issues="#21928")
 @agentic.machines("windows-11-wsl2")
-@agentic.budget(minutes=30)
 def test_install_wsl2(tester):
     """Install inside WSL2, use it from the Windows browser
 
@@ -24,20 +12,19 @@ def test_install_wsl2(tester):
     use it from my Windows browser, so that my agent works on the same files I do.
     """
     tester.play("Open the WSL Ubuntu terminal and run the README's one-line install.")
-    tester.play("Follow its next steps. Open the dashboard link in the Windows browser.")
-    tester.play('Sign in when asked and send "Say hello and tell me one thing you can do for me."')
     tester.play("""
-        Try the installer's suggestion for keeping Kiro Crew running (service install), if any.
+        Follow its next steps. Open the dashboard address that the gateway prints in the Windows
+        browser.
     """)
+    tester.play('Sign in when asked and send "Say hello and tell me one thing you can do for me."')
+    tester.play("Stop the gateway and run `kirocrew service install`.")
 
-    tester.check("The install guide says whether WSL is supported and how.")
-    tester.check("The dashboard link printed in WSL opens in the Windows browser without changes.")
-    tester.check("Sign-in works from the Windows browser.")
+    tester.check("The Windows guide says how to install Kiro Crew inside WSL.")
+    tester.check("The address printed in WSL opens in the Windows browser without changes.")
+    tester.check("Sign-in works from the Windows browser, and the message gets a reply.")
     tester.check("""
-        If a background service is not possible (systemd off in WSL), the message says so and what
-        to do instead.
+        Where systemd is off in WSL, the service install refuses, says so, and writes nothing. Where
+        it is on, the service starts.
     """)
 
-    tester.look_for("""
-        Seconds from the end of the install to the dashboard showing in the Windows browser.
-    """)
+    tester.look_for("The time from the end of the install to the dashboard in the Windows browser.")

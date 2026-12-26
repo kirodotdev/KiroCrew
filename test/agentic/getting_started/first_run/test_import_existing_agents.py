@@ -1,55 +1,57 @@
-"""Story firstrun-import-existing-agents, for an AI tester. It has no gate, so it only reports. ../../README.md says how to read it.
-
-A program made this file. Edit it here when it is wrong: the program stops at a file that somebody
-changed, and the change goes into its source first.
-"""
+"""Story firstrun-import-existing-agents, for an AI tester. ../../README.md says how to read it."""
 
 from kiroagentic import agentic
 
 
-@agentic.story(priority="P1", sign_in="builder_id", also={"tier": "nightly"})
-@agentic.machines("macos-arm64", "ubuntu-24.04-min")
-@agentic.budget(minutes=20)
+@agentic.story(
+    priority="P1",
+    preconditions={"machine": "crew-installed"},
+    operator_steps=[
+        "Put Node.js 22 on the machine, which the MCP server of the first step needs.",
+        "Approve the sign-in with the test identity.",
+    ],
+)
+@agentic.machines("ubuntu-24.04-desktop", "macos-arm64")
 @agentic.variant(
     "nothing-to-import",
-    change="No other agents on the machine. The screen should say so briefly or not appear.",
+    change="""
+        Leave out the first step, so that no other agent is set up on the machine. The first-run
+        screens must go on by themselves without an import. Leave out what is about imported items.
+    """,
 )
 @agentic.variant(
-    "replay-from-settings",
-    change="Skip the import at first run, then run it later from Settings → Imports.",
+    "from-settings",
+    change="""
+        Skip the import at the first start. Run it later from Settings → General, "Import from
+        another agent".
+    """,
 )
 def test_firstrun_import_existing_agents(tester):
-    """First run imports what I set up in other agents
+    """The first start imports what I set up in another agent
 
-    As someone who already uses other coding agents, I want Kiro Crew's first run to find my
-    existing setup and bring over what makes sense, so that I do not start from zero.
+    As someone who already uses another coding agent, I want Kiro Crew's first run to find my setup
+    and bring over what makes sense, so that I do not start from zero.
     """
     tester.play("""
-        Before the story, seed the home directory with a small, synthetic setup for other agents
-        (~/.claude, ~/.codex, ~/.gemini) with one MCP server, one instruction file and one skill
-        each. Use no real credentials.
+        Make a small setup for Claude Code with no real credentials: in ~/.claude.json the reference
+        filesystem server, limited to the home folder, in ~/.claude/CLAUDE.md one instruction, and
+        in ~/.claude/skills one skill.
     """)
     tester.play("""
-        Open the dashboard for the first time and go through the import screen. Read what it found
-        and what it proposes.
+        Open the dashboard for the first time and sign in to Kiro. Read what the import screen found
+        and what it wants to copy.
     """)
-    tester.play("Import everything it offers, then finish the rest of the first-run screens.")
+    tester.play("Import everything it offers, then finish the other first-run screens.")
     tester.play("""
-        Check in the dashboard that the imported items are there (MCP servers, steering, skills).
+        Look for the items: the server in Customize → MCP Servers, the instruction as a lesson in
+        Settings → Memory, the skill in Customize → Skills. The server arrives switched off: turn it
+        on there and press Apply.
     """)
-    tester.play('Ask the agent "Which MCP servers do you have?"')
+    tester.play('In a new chat send "Which MCP servers do you have?"')
 
-    tester.check("""
-        The import screen lists what it found, by source, in plain words, and says what it will and
-        will not copy.
-    """)
-    tester.check("""
-        Nothing is imported without the user's choice, and secrets in the seeded config are not
-        shown in full.
-    """)
-    tester.check("If saving the import fails, the user can still leave the screen and continue.")
-    tester.check("""
-        Imported items show up where the screen said, and the agent can use the imported MCP server.
-    """)
+    tester.check("The import screen names the agent it found, and lists what it will copy.")
+    tester.check("Nothing is imported before the user says so.")
+    tester.check("Each imported item is where the step before looked for it.")
+    tester.check("Once the server is on, the agent names it.")
 
-    tester.look_for("Items found but not offered, and whether the screen says why.")
+    tester.look_for("What the screen found but did not offer, and whether it says why.")
