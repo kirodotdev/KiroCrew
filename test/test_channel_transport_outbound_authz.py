@@ -1383,7 +1383,7 @@ class TestMirrorAdmission:
                 )
                 sites.add((path.relative_to(pkg).as_posix(), fn))
         assert sites == {
-            ("dashboard/chat_mirror.py", "api_chat_slot_mirror_link"),
+            ("dashboard/chat_mirror.py", "_resolve_and_claim"),
             ("messaging/session_resume.py", "commit_binding"),
             # A key-named session's own conversation binding itself from inside.
             ("messaging/link.py", "_resign_own_location"),

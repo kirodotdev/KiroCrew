@@ -143,6 +143,20 @@ describe('catalog parity', () => {
     expect(EN_KEYS.length).toBeGreaterThan(0)
   })
 
+  it('ships the Conductor refusal copy in every locale', () => {
+    const required = [
+      'components.linkedSurfacesSection.conductor_unattended',
+      'components.linkedSurfacesSection.conductor_already_mirrored',
+      'pages.chatPage.slack_link_conductor_unattended',
+    ]
+    for (const code of Object.keys(CATALOGS)) {
+      const keys = flatten(CATALOGS[code])
+      for (const key of required) {
+        expect(keys[key], `${code} missing ${key}`).toBeTruthy()
+      }
+    }
+  })
+
   for (const { code } of SUPPORTED_LANGUAGES.filter(l => l.code !== DEFAULT_LANGUAGE)) {
     describe(`${code}`, () => {
       const keys = Object.keys(flatten(CATALOGS[code])).sort()
