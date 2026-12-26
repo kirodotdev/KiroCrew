@@ -19,7 +19,7 @@ superseded-by: []
 > `memory` component, and local artifact/upload components. The AWS Control backup
 > path owns the hardened S3 drive, snapshot and transcript uploads, nightly runs,
 > retention, and download-to-staging restore; see
-> [`../system-specs/modules/aws-control.md`](../system-specs/modules/aws-control.md).
+> the app's repository, <https://github.com/KiroCrewCaptain/kirocrew-app-aws-control>.
 > The proposed `kirocrew backup setup`, `snapshot --to-s3`, and direct
 > `kirocrew restore s3://…` commands did not ship: the CLI explicitly directs
 > those operations to the app. Read the milestones below as the original design,
@@ -61,8 +61,8 @@ SSH, no reboot — taking every conversation and every learned memory with it.
 
 This section and *Three problems* describe the repository at this RFC's creation
 (2026-08-11). The off-host destination has since shipped in the AWS Control app,
-which uploads snapshot and sessions backups off-host; its contract is
-[aws-control.md](../system-specs/modules/aws-control.md).
+which uploads snapshot and sessions backups off-host; its contract is in the
+app's repository, <https://github.com/KiroCrewCaptain/kirocrew-app-aws-control>.
 
 | Mechanism | Code | Destination |
 |---|---|---|

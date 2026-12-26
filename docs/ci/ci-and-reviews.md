@@ -1637,7 +1637,7 @@ extrapolation from shard count. Full-run coverage combines ordinary shards with
 the required IPv6 artifact.
 
 The Linux coverage command retains the `kiro_crew` package-name boundary. It
-additionally selects only the AWS Control crew packaging directory: it contains
+additionally selects only the crew packaging directory: it contains
 source already included in that boundary's reports, but synthetic builder module
 names can otherwise lose executed lines depending on import order. Selecting
 all of `src/kiro_crew` instead also admits vendored libraries, standalone skill
@@ -4332,8 +4332,7 @@ AL2023 repositories, PyPI and the pinned kiro-cli tarball. Measured cold: ~100 s
 build for a 1.5 GB image. Like `docker-smoke.yml` it is absent from `pr-readiness.yml`'s lane list: that file
 resolves lanes by workflow file and a lane reading "(not started)" freezes the verdict at
 pending, which a paths-filtered lane would do on most PRs. Everything the lane builds and
-runs belongs to the aws-control app, so the workflow leaves the repository with that app;
-Kiro Crew core does not depend on it.
+runs is core's own `src/kiro_crew/crew_image/`.
 
 **`helm-chart-ci.yml`** is paths-filtered to `deploy/helm/**`, its CI inputs in
 `.github/helm-ci/` and itself. It lints and renders the kiro-crew chart, then

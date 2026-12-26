@@ -910,8 +910,8 @@ class TestCredentialsAreStagedUnderTheMaskedRoot:
         return (data_home() / STAGING_DIR_LEAF).resolve()
 
     def test_the_staging_leafs_other_name_stays_masked_and_unused(self, monkeypatch):
-        """The leaf the AWS Control app's own copies stage under keeps its mask, and core
-        never stages under it."""
+        """The leaf earlier releases of the AWS Control app stage under keeps its mask,
+        and core never stages under it."""
         from kiro_crew import sandbox_leaves
         from kiro_crew.config.paths import data_home
 
