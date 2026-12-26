@@ -11,7 +11,7 @@ Writes: ``_channel_window_mtime``, ``_dirty_flag``, ``_dirty_gen``,
 ``_disk_older_rebases``, ``_disk_tail_ts``, ``_disk_window_len``, ``_foreign_reported``, ``_frozen_prefix_cache``,
 ``_guarded_history_writes``, ``_lazy_tail``, ``_lazy_window``, ``_messages``,
 ``_metadata_persist_inflight``, ``_pending_rewrite``, ``_question_pending``,
-``_resumed_count``, ``_rotation_owed``, ``_row_links_memo``, ``_row_redacted_memo``,
+``_resumed_count``, ``_rotation_owed``, ``_rotation_retry_at``, ``_row_links_memo``, ``_row_redacted_memo``,
 ``_row_summary_memo``, ``_slot_links_memo``, ``_unknown_row_fields_bytes``,
 ``_window_loader_thread``, ``total_messages``.
 Reads only: ``_buffers``, ``_coordinator_approvals``, ``_full_chat_waits``, ``_on_card_event``,
@@ -278,6 +278,8 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # The transcript is due for a size rotation that the last save left to the
     # periodic flush, because a turn or a request was waiting for that save.
     self._rotation_owed = False
+    # Not before this ``time.monotonic()``: a rotation that could not write waits.
+    self._rotation_retry_at = 0.0
     # Count of in-memory window messages the LAST save persisted to disk
     # (the on-disk window region). Trimming may only fold a leading window
     # message into the frozen prefix once it is known to be on disk; this
