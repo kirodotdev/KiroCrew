@@ -1,8 +1,9 @@
 """A chat schedules a wake-up for itself, the gateway restarts, and the wake-up comes once.
 
 One real gateway (the packaged fake ACP backend as its engine, as the other real-gateway
-modules boot it), with ``channel_servers.wakes`` set and the ``minimal`` fixture's own cron
-jobs beside it. While a turn of the chat holds, the schedule tools' route is called for that
+modules boot it), with ``channel_servers.wakes`` left empty, so the schedules use the local
+default inbox, and the ``minimal`` fixture's own cron jobs beside it. Nothing of it is on disk
+until the first schedule. While a turn of the chat holds, the schedule tools' route is called for that
 chat's attested session, as the ``schedule`` tool's MCP leg calls it. The gateway then
 restarts before the time. After the time, the chat has exactly one wake-up turn with the
 text, nothing is left that could bring a second, and every old job in
@@ -50,13 +51,6 @@ _TEXT = "SCHEDULED-WAKE check the release build"
 _AHEAD_SECS = 60
 
 
-def _with_wakes(env: dict[str, str], _cwd: Path) -> None:
-    config = Path(env["KIROCREW_HOME"]) / "config.json"
-    data = json.loads(config.read_text()) if config.exists() else {}
-    data.setdefault("channel_servers", {})["wakes"] = {"path": "wakes.db", "account": "crew"}
-    config.write_text(json.dumps(data, indent=2))
-
-
 @contextmanager
 def _booted() -> Iterator[tuple[Any, _Client]]:
     from kiro_crew.testing.fake_kas_engine import seed_placeholder_sign_in
@@ -68,7 +62,6 @@ def _booted() -> Iterator[tuple[Any, _Client]]:
             approval="reads",
             crons=True,
             kas_backend=fake_acp_backend_launcher(Path(launcher_dir)),
-            before_spawn=_with_wakes,
         ) as handle:
             client = _Client(handle.port, handle.token)
             client.diagnostics = handle.diagnostics
@@ -140,14 +133,16 @@ def _settled(home: Path) -> bool:
     jobs = home / "channel-host" / "scheduling-store" / "cron-store" / "crons.json"
     if jobs.exists() and json.loads(jobs.read_text()).get("jobs"):
         return False
-    port = SqliteStore(home / "channel-host" / "wakes.db").for_account("crew")
+    port = SqliteStore(home / "channel-host" / "schedule-wakes.db").for_account("crew")
     return not any(box["waiting"] or box["parked"] for box in port.backlog()["inboxes"])
 
 
 def _wakes_in(gateway: Gateway, chat: str) -> int:
-    items = _json(
-        gateway._owner_call("GET", f"/v1/crew/chats/{chat}/items?order=asc"), 200, "items"
-    )["data"]
+    """The wake-up turns in *chat*, or -1 while a turn holds it (the read answers 409)."""
+    reply = gateway._owner_call("GET", f"/v1/crew/chats/{chat}/items?order=asc")
+    if reply.status == 409:
+        return -1
+    items = _json(reply, 200, "items")["data"]
     return sum(
         1
         for item in items
@@ -155,6 +150,18 @@ def _wakes_in(gateway: Gateway, chat: str) -> int:
         and "Wake-up" in json.dumps(item)
         and _TEXT in json.dumps(item)
     )
+
+
+def _wakes_once_idle(gateway: Gateway, chat: str) -> int:
+    """:func:`_wakes_in` once no turn holds *chat*."""
+    counts: list[int] = []
+
+    def readable() -> bool:
+        counts.append(_wakes_in(gateway, chat))
+        return counts[-1] >= 0
+
+    wait_until(readable, timeout=FALLBACK_TIMEOUT_SECS)
+    return counts[-1]
 
 
 #: What the old engine itself stamps on its own jobs when one of them runs. A control run
@@ -183,17 +190,52 @@ def _old_store(home: Path) -> tuple[bytes, list[dict[str, Any]]]:
     return raw, [{k: v for k, v in job.items() if k not in _RUN_RECORD} for job in jobs]
 
 
+def _same_jobs(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> bool:
+    """Whether *new* holds *old*'s jobs unchanged. The old engine writes every field of a
+    job when it saves it, so a field *old* lacks may appear, holding its default; a control
+    run on plain main, with schedules off, showed it does that at a restart."""
+    import dataclasses
+
+    from kiro_crew.cron_service.model import CronJob
+
+    defaults: dict[str, Any] = {}
+    for f in dataclasses.fields(CronJob):
+        if f.default is not dataclasses.MISSING:
+            defaults[f.name] = f.default
+        elif f.default_factory is not dataclasses.MISSING:
+            defaults[f.name] = f.default_factory()
+    if [job.get("id") for job in old] != [job.get("id") for job in new]:
+        return False
+    for was, now in zip(old, new):
+        if any(now.get(k) != v for k, v in was.items()):
+            return False
+        if any(
+            k not in was and v != defaults.get(k, v if not v else object()) for k, v in now.items()
+        ):
+            return False
+    return True
+
+
 @pytest.mark.timeout(600)
 def test_a_wake_up_comes_once_after_a_restart_beside_the_old_cron_jobs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from kiro_crew.dashboard.chat_utils_slots import session_key_for
 
+    from kiro_crew.scheduling.default_store import OFF_ENV
+
     monkeypatch.setenv(SLOW_HOLD_DIR_ENV, str(tmp_path))
+    monkeypatch.delenv(OFF_ENV, raising=False)  # both launches run the default
     with _booted() as (handle, client):
         gateway = _served(handle, client)
         old_jobs = sorted(job["name"] for job in client.get("/api/crons")["jobs"])
         old_bytes, old_defined = _old_store(handle.home)
+        unused = [
+            p
+            for p in ("schedule-wakes.db", "scheduling-store")
+            if (handle.home / "channel-host" / p).exists()
+        ]
+        assert unused == []
         before = gateway._chat_ids()
         key = _dash(gateway, "POST", "/api/chat/slots", {"agent": "default"})["key"]
         (chat,) = gateway._chat_ids() - before
@@ -217,7 +259,8 @@ def test_a_wake_up_comes_once_after_a_restart_beside_the_old_cron_jobs(
 
         # The old gateway stops with the wake-up still pending; the new one delivers it,
         # however long its start takes.
-        assert _wakes_in(gateway, chat) == 0
+        # The held turn may still be ending.
+        assert _wakes_once_idle(gateway, chat) == 0
         later = handle.restart()
         client = _Client(later.port, later.token)
         client.diagnostics = later.diagnostics
@@ -230,9 +273,9 @@ def test_a_wake_up_comes_once_after_a_restart_beside_the_old_cron_jobs(
         )
         came_after = time.time() - set_at
         wait_until(lambda: _settled(later.home), timeout=FALLBACK_TIMEOUT_SECS)
-        assert _wakes_in(gateway, chat) == 1
+        assert _wakes_once_idle(gateway, chat) == 1
         new_bytes, new_defined = _old_store(later.home)
-        assert new_defined == old_defined
+        assert _same_jobs(old_defined, new_defined)
         assert sorted(job["name"] for job in client.get("/api/crons")["jobs"]) == old_jobs
         print(
             json.dumps(

@@ -1,8 +1,9 @@
 """Tool declarations of the ``automation`` domain of ``kirocrew-core``.
 
-The handlers are in :mod:`kiro_crew.mcp_tools.automation`. The tools are listed only while
-``channel_servers.wakes`` names a store; without one the tool list is the one built without
-this domain, and the gateway refuses the tools' calls whatever is listed.
+The handlers are in :mod:`kiro_crew.mcp_tools.automation`. The tools are listed for every
+chat unless ``KIROCREW_SCHEDULES`` turns schedules off or ``channel_servers.wakes`` names an
+inbox this build cannot use (``scheduling.default_store``); then the tool list is the one
+built without this domain, and the gateway refuses the tools' calls whatever is listed.
 """
 
 from __future__ import annotations
@@ -94,13 +95,14 @@ def schemas() -> list[dict[str, Any]]:
 
 
 def _store_is_set() -> bool:
-    """Whether ``channel_servers.wakes`` names a store the gateway can use, by the check it
+    """Whether schedules are on and their inbox is one the gateway can use, by the check it
     makes at its start. Anything unreadable is a no."""
     try:
         from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.scheduling.default_store import effective_entry
 
-        entry = KiroCrewConfig.load().channel_servers.wakes
-        if not entry:
+        entry = effective_entry(KiroCrewConfig.load().channel_servers.wakes)
+        if entry is None:
             return False
         from kiro_crew.scheduling.chat_wakes import entry_error
 

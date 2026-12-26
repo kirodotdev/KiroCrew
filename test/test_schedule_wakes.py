@@ -529,7 +529,7 @@ async def test_a_schedule_is_refused_when_its_inbox_cannot_be_made(
     wakes = await _wakes()
     try:
         wakes._open = lambda: Full()  # type: ignore[method-assign]
-        with pytest.raises(chat_wakes.Fault):
+        with pytest.raises(ValueError, match="Nothing was set"):
             await wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
         assert wakes.cron.list_jobs(include_disabled=True) == []
     finally:
