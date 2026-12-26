@@ -89,19 +89,35 @@ def _inside_a_checkout(binary: str) -> bool:
     return False
 
 
+def _wrapped_python(second: bytes) -> str | None:
+    """The Python that pip's and uv's ``/bin/sh`` console script hands itself to, from the
+    script's *second* line (``'''exec' "<python>" "$0" "$@"``), or ``None`` for any
+    other line and for a Python named by a path relative to the script."""
+    try:
+        words = shlex.split(second.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    if len(words) < 4 or words[0] != "exec" or words[-2:] != ["$0", "$@"]:
+        return None
+    return words[1] if os.path.isabs(words[1]) else None
+
+
 def program_runs(program: str) -> bool:
     """Whether *program* can be exec'd: an executable file and, for a ``#!`` script,
-    an interpreter that is one too (with ``env X``, X found on this PATH).
+    an interpreter that is one too (with ``env X``, X found on this PATH). pip and uv
+    write a Python whose path is long or holds a space on the second line of a
+    ``/bin/sh`` script; that Python counts as the interpreter.
 
-    shortcut: reads only the first line's first word, and the first argument after
-    ``env`` that is not an option; enough for the console scripts pip and the
-    installer write, not a general shebang parser. Blocking: it reads the file.
+    shortcut: reads only the first line's first word, the first argument after ``env``
+    that is not an option, and that second line; enough for the console scripts pip, uv
+    and the installer write, not a general shebang parser. Blocking: it reads the file.
     """
     if not (os.path.isfile(program) and os.access(program, os.X_OK)):
         return False
     try:
         with open(program, "rb") as fh:
             first = fh.readline(512)
+            second = fh.readline(8192)
     except OSError:
         return False
     if not first.startswith(b"#!"):
@@ -113,7 +129,8 @@ def program_runs(program: str) -> bool:
     if not (os.path.isfile(interpreter) and os.access(interpreter, os.X_OK)):
         return False
     if os.path.basename(interpreter) != "env":
-        return True
+        python = _wrapped_python(second)
+        return python is None or (os.path.isfile(python) and os.access(python, os.X_OK))
     target = next((w for w in words[1:] if not w.startswith("-")), None)
     if target is None:
         return False

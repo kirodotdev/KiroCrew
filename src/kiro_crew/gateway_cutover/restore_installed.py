@@ -64,6 +64,16 @@ def _missing_installed(program: str) -> dict:
     }
 
 
+def _unwound(refusal: dict, rolled_back: bool) -> dict:
+    """*refusal* after its undo: it says that the old state is back only when it is."""
+    ended = (
+        "the live target was left as it was"
+        if rolled_back
+        else "the live target and the service definition could not all be put back"
+    )
+    return {**refusal, "rolled_back": rolled_back, "error": f"{refusal['error']}; {ended}"}
+
+
 def _is_executable(program: str) -> bool:
     # A script whose interpreter is gone is executable and still cannot start.
     return installer_launcher.program_runs(program)
@@ -193,7 +203,7 @@ async def _restore_installed(dry_run: bool = False) -> dict:
                 "error": (
                     "refusing restore-installed: the service manager did not say which "
                     "program the installed unit runs, so the restart might not bring "
-                    "the gateway back; the live target was left as it was"
+                    "the gateway back"
                 ),
             }
         program = m.group(1)
@@ -207,8 +217,7 @@ async def _restore_installed(dry_run: bool = False) -> dict:
                 "error": (
                     f"refusing restore-installed: the service's own unit runs {program}, "
                     "which is inside a Kiro Crew checkout, not an installed build. Run "
-                    "`kirocrew service install` from the installed build (not a worktree); "
-                    "the live target was left as it was"
+                    "`kirocrew service install` from the installed build (not a worktree)"
                 ),
             }
         return None
@@ -410,25 +419,19 @@ async def _restore_installed(dry_run: bool = False) -> dict:
             # restart here, a refused reload changes nothing and is not fatal.
             reloaded = await definer.reload()
             if not reloaded and (can_restart or (systemd and prior_definition is not None)):
-                rolled_back = await _unwind()
-                return {
+                refused = {
                     "ok": False,
                     "code": "write_failed",
-                    "rolled_back": rolled_back,
-                    "error": (
-                        "the service manager did not reload; the live target was left as it was"
-                        if rolled_back
-                        else "the service manager did not reload, and the live target and "
-                        "service definition could not all be put back"
-                    ),
+                    "error": "the service manager did not reload",
                 }
+                return _unwound(refused, await _unwind())
         # A restart is needed only when this process runs the checkout; the manager
         # decides only whether it is the service's restart or the owner's.
         restart_here = can_restart and runs_checkout
         if restart_here and systemd:
             refusal = await _unit_program_refusal()
             if refusal is not None:
-                return {**refusal, "rolled_back": await _unwind()}
+                return _unwound(refusal, await _unwind())
         cutover._LIVE_WORKTREE = None
         cutover._LIVE_CHECK_AT = 0.0
 

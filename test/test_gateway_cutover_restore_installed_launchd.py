@@ -335,6 +335,23 @@ def test_a_program_runs_only_when_its_first_line_interpreter_does(tmp_path, firs
     assert installer_launcher.program_runs(str(script)) is False
 
 
+@pytest.mark.parametrize("quote", ['"', "'"], ids=["pip", "uv"])
+def test_a_shell_wrapped_console_script_runs_only_when_its_python_does(tmp_path, quote):
+    """pip and uv write a Python whose path holds a space on the script's second line."""
+    python = tmp_path / "Application Support" / "bin" / "python3"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/sh\n")
+    python.chmod(0o755)
+    script = tmp_path / "kirocrew"
+    # Filled in, not an f-string: *quote* is the installer's own quoting of the path.
+    text = "#!/bin/sh\n'''exec' @PYTHON@ \"$0\" \"$@\"\n' '''\n"
+    script.write_text(text.replace("@PYTHON@", quote + str(python) + quote))
+    script.chmod(0o755)
+    assert installer_launcher.program_runs(str(script)) is True
+    python.unlink()
+    assert installer_launcher.program_runs(str(script)) is False
+
+
 @pytest.mark.asyncio
 async def test_a_worktree_service_install_launcher_is_restored_from_the_record(monkeypatch, host):
     # Make Live recorded the installer's launcher; the owner then ran `service install`

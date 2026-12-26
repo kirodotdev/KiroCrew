@@ -373,7 +373,7 @@ def test_the_restore_keeps_its_action_and_is_owner_only_for_teammates() -> None:
     assert is_owner_only_for_teammates(request)
 
 
-def test_the_pin_tool_counts_the_restore_entry_at_level_104(monkeypatch, tmp_path) -> None:
+def test_the_pin_tool_counts_the_restore_entry_at_level_117(monkeypatch, tmp_path) -> None:
     from builtin_adoption_helpers import repository_manifest, write_tree
     from test_builtin_adoption_pins import _pin_tool
 
@@ -381,7 +381,7 @@ def test_the_pin_tool_counts_the_restore_entry_at_level_104(monkeypatch, tmp_pat
     base = repository_manifest()
     manifest = repository_manifest(permissions={**base["permissions"], "api": [f"={RESTORE}"]})
     uses = tool._seam_level_uses(write_tree(tmp_path / "tree", manifest))
-    assert {level for key, level in uses.items() if "/api/gateway/" in key} == {104}
+    assert {level for key, level in uses.items() if "/api/gateway/" in key} == {117}
 
 
 # ── the pointer read and the lease: an app token holding the exact entry ──────
@@ -638,8 +638,8 @@ def test_the_pin_tool_counts_a_live_target_entry_at_level_thirty_four(
     base = repository_manifest()
     manifest = repository_manifest(permissions={**base["permissions"], "api": [entry]})
     uses = tool._seam_level_uses(write_tree(tmp_path / "tree", manifest))
-    # A prefix entry grants the restore too, which level 104 publishes.
-    expected = {34, 104} if entry == "/api/gateway/live-target" else {34}
+    # A prefix entry grants the restore too, which level 117 publishes.
+    expected = {34, 117} if entry == "/api/gateway/live-target" else {34}
     assert {level for key, level in uses.items() if "/api/gateway/" in key} == expected
 
 

@@ -4580,7 +4580,7 @@ workflows your app ships through [`ctx.workflows`](#workflows-ctxworkflows) inst
 
 #### Live-target routes
 
-Level 104 adds `POST /api/gateway/live-target/restore`, the owner's way back from a
+Level 117 adds `POST /api/gateway/live-target/restore`, the owner's way back from a
 cutover to the installed build (body `{dry_run?}`; an app's page calls it with the owner's
 session, as it does the cutover, and no app token reaches it).
 
@@ -4597,7 +4597,7 @@ route all the same.
   whether that stage can be cancelled without a restart, the one-level undo target,
   `false` in `live_verified` when the Gateway cannot confirm the checkout it runs, and,
   from level 78, the Gateway as a service. Add `?fresh=1` to skip the pointer caches.
-  From level 104, `pinned` is `true` while the pointer names any checkout, usable or not,
+  From level 117, `pinned` is `true` while the pointer names any checkout, usable or not,
   and `restore_restart_pending` is `true` after a restore that could not restart the Gateway
   itself, until it restarts. An older host answers neither key: read a missing key as
   `false`. Paths and service facts only. `service` is `{manager, active, start_id, reason,

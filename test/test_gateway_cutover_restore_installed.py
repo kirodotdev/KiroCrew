@@ -237,6 +237,35 @@ async def test_a_refused_compensating_reload_is_not_reported_as_rolled_back(monk
 
 @pytest.mark.asyncio
 @_POSIX_ONLY
+@pytest.mark.parametrize("undone", [True, False])
+@pytest.mark.parametrize("shown", ["", "ExecStart={{ path={gone} ; argv[]={gone} gateway ; }}\n"])
+async def test_a_refused_program_says_the_old_state_is_back_only_when_it_is(
+    monkeypatch, tmp_path, undone, shown
+):
+    await _make_live_first(monkeypatch, tmp_path)
+
+    async def fake_run_cmd(cmd, **kw):
+        show = cmd[:3] == ["systemctl", "--user", "show"]
+        return (0, shown.format(gone=tmp_path / "removed" / "kirocrew") if show else "", "")
+
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
+    reloads = iter([True, undone])
+    monkeypatch.setattr(
+        live_mod.gateway_service.SystemdBackend,
+        "reload",
+        AsyncMock(side_effect=lambda: next(reloads)),
+    )
+
+    res = await restore_installed._restore_installed()
+
+    assert res["code"] == ("restore_installed_missing" if shown else "restore_installed_unverified")
+    assert res["rolled_back"] is undone
+    assert ("was left as it was" in res["error"]) is undone
+    assert ("could not all be put back" in res["error"]) is not undone
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
 async def test_a_base_unit_whose_program_is_gone_is_unwound_before_the_restart(
     monkeypatch, tmp_path
 ):
