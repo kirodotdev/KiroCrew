@@ -124,6 +124,7 @@ ACP_BACKENDS_SIDE_READONLY = frozenset(
         ACP_BACKEND_GOOSE,
         ACP_BACKEND_DEEPSEEK,
         ACP_BACKEND_STRANDS,
+        ACP_BACKEND_NIM,
     }
 )
 
@@ -554,6 +555,9 @@ ACP_BACKEND_ROUTING: dict = {
     # ``session/request_permission`` (``test/fixtures/acp_frames/mimocode``).
     ACP_BACKEND_MIMOCODE: Routing.VERIFIED_SEEDED_SETTINGS,
     ACP_BACKEND_ANTIGRAVITY: Routing.SESSION_CONFIG,
+    # NVIDIA NIM: an OpenAI-compatible endpoint. Uses ACP v1 session config option
+    # for model selection and permission control (like Codex/Copilot).
+    ACP_BACKEND_NIM: Routing.SESSION_CONFIG,
 }
 
 
@@ -580,6 +584,8 @@ ACP_BACKEND_PERMISSION_CONFIG: dict = {
     # has and the same OS credential mask compensates for.
     ACP_BACKEND_COPILOT: ("allow_all", "off"),
     ACP_BACKEND_ANTIGRAVITY: ("mode", "default"),
+    # NIM uses the same ``mode`` option as Codex for permission control.
+    ACP_BACKEND_NIM: ("mode", "read-only"),
 }
 
 

@@ -75,6 +75,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
     ACP_BACKEND_MIMOCODE,
+    ACP_BACKEND_NIM,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
@@ -834,6 +835,42 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # ``session/prompt`` with -32603 ``... no API key for provider route
         # "deepseek-official"; store DEEPSEEK_API_KEY ...``.
         signed_out_signature="no API key for provider route",
+    ),
+    AgentAuthDeclaration(
+        backend=ACP_BACKEND_NIM,
+        # NVIDIA NIM is an OpenAI-compatible inference endpoint. It authenticates
+        # via an API key passed in the Authorization header. The key is provided
+        # through the environment (agent.nim_env -> NIM_API_KEY) and the harness
+        # resolves it from the inherited process environment. No credential files
+        # are written by the harness itself.
+        credential_leaves=(),
+        # No home override: NIM is a stateless endpoint, not a CLI with a home dir.
+        home_override_env_vars=(),
+        override_relative_leaves=(),
+        # The harness authenticates via the API key in the environment, so the
+        # mask spares the key to its child process.
+        adapter_own_leaves=(),
+        # Action only, no state: a model served locally on this machine needs no key.
+        sign_in_remedy=(
+            "NVIDIA NIM reaches a hosted model with an API key Kiro Crew holds for "
+            "it. Save the key under Settings → Agent Harness → NIM → Provider key, "
+            "which keeps it in Settings → Secrets. A model served locally on this "
+            "machine needs no key: point the NIM endpoint at it instead."
+        ),
+        signed_out_message=(
+            "NVIDIA NIM has no API key. Save one under Settings > Agent Harness > "
+            "NIM > Provider key, which keeps it in Settings > Secrets, or point the "
+            "NIM endpoint at a model served locally on this machine, then start a "
+            "new chat."
+        ),
+        # Excluded deliberately: it authenticates with an API key from Crew's vault,
+        # so a ``kiro-cli logout`` says nothing about whether a running NIM session
+        # can still reach its model.
+        host_logout_retires_children=False,
+        entitlement_source=ENTITLEMENT_HOST_VAULT,
+        # NIM endpoint, driven live with no key in its environment, answers the
+        # first ``session/prompt`` with -32603 ``... no API key ...``.
+        signed_out_signature="no API key",
     ),
     AgentAuthDeclaration(
         backend=ACP_BACKEND_COPILOT,
