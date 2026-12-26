@@ -276,13 +276,14 @@ def test_an_index_pass_that_read_an_expired_segment_cannot_restore_it_after_the_
     # the row, or the row keeps the deleted text and the live stat vouches for it.
     import threading
 
+    from kiro_crew import history_archive_text
     from kiro_crew.history import ConversationLog as Log
 
     log = _rotated_log(tmp_path)
     _index_all(log)
     _expire_archive(tmp_path, "alpha")
     read_done, go, progress = threading.Event(), threading.Event(), threading.Event()
-    real_iter = history_search.iter_rotated_texts
+    real_iter = history_archive_text.iter_rotated_texts
 
     def paused_iter(base_dir, key, **kwargs):
         texts = list(real_iter(base_dir, key, **kwargs))
@@ -304,7 +305,7 @@ def test_an_index_pass_that_read_an_expired_segment_cannot_restore_it_after_the_
         finally:
             progress.set()
 
-    monkeypatch.setattr(history_search, "iter_rotated_texts", paused_iter)
+    monkeypatch.setattr(history_archive_text, "iter_rotated_texts", paused_iter)
     monkeypatch.setattr(Log, "_locked", spied_locked)
     monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
     worker = threading.Thread(target=log._catalog_projection.index_session, args=("alpha",))
@@ -318,7 +319,7 @@ def test_an_index_pass_that_read_an_expired_segment_cannot_restore_it_after_the_
     worker.join(FALLBACK_TIMEOUT_SECS)
     sweeper.join(FALLBACK_TIMEOUT_SECS)
     assert not worker.is_alive() and not sweeper.is_alive()
-    monkeypatch.setattr(history_search, "iter_rotated_texts", real_iter)
+    monkeypatch.setattr(history_archive_text, "iter_rotated_texts", real_iter)
 
     assert not list((tmp_path / "archive").glob("alpha__*.jsonl"))
     assert _keys(log, "tamarind") == []

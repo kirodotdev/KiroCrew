@@ -384,8 +384,6 @@
    "kiro_crew.github_runner",
    "kiro_crew.history",
    "kiro_crew.history_append",
-   "kiro_crew.history_archive_tail",
-   "kiro_crew.history_archive_text",
    "kiro_crew.history_cache",
    "kiro_crew.history_derivation",
    "kiro_crew.history_files",

@@ -27,11 +27,6 @@ from urllib.parse import urlencode
 from kiro_crew import mcp_core
 from kiro_crew.context_assembly.replay import REPLAY_ROLES
 from kiro_crew.history import ConversationLog, TranscriptBusy, TranscriptWithheld
-from kiro_crew.history_archive_tail import (
-    ArchivedRowsUnreadable,
-    forget_parsed_rows,
-    has_archive,
-)
 from kiro_crew.history_files import _sessions_dir
 from kiro_crew.history_search import (
     _searchable,
@@ -340,6 +335,8 @@ def _release_search_log(cl: ConversationLog) -> None:
     connection. Only stores already opened are closed: reading the projection's
     properties would open one just to close it.
     """
+    from kiro_crew.history_archive_tail import forget_parsed_rows
+
     cl._folded_cache.clear()
     cl._snippet_cache.clear()
     forget_parsed_rows(cl)
@@ -433,6 +430,8 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
         # was searched for the text after it, so the excerpt looks for that text too.
         scope = split_title_scope(query)
         snippet_query = query if scope is None else scope.rest
+        # Loaded here, not with this module: the core helper imports it at start.
+        from kiro_crew.history_archive_tail import has_archive
 
         results: list[dict] = []
         for meta in ranked:
@@ -635,6 +634,8 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
     # Through the derivation seam: the line checked above is a snapshot, and a
     # writer can tighten it before the rows are read; the seam validates the
     # line with the rows under one lock. Same refusal as above.
+    from kiro_crew.history_archive_tail import ArchivedRowsUnreadable, forget_parsed_rows
+
     whole = True
     try:
         messages = cl.derive_recent(key, max_messages=max_messages, roles=REPLAY_ROLES)

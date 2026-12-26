@@ -40,7 +40,6 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 from kiro_crew import platform_compat  # noqa: F401 - facade re-export
 from kiro_crew import _facade_mirror
 from kiro_crew import history_append as _history_append
-from kiro_crew import history_archive_tail
 from kiro_crew import history_derivation as _history_derivation
 from kiro_crew import history_locks as _history_locks
 from kiro_crew import history_marker as _history_marker
@@ -730,6 +729,9 @@ class ConversationLog:
         exclude_last_n: int = 0,
     ) -> list[dict]:
         """The newest messages, the rows size rotation archived included when the live file is short."""
+        # Loaded here, not with this module: every chat's core helper imports history.
+        from kiro_crew import history_archive_tail
+
         rows, _whole = history_archive_tail.recent(self, key, max_messages, roles, exclude_last_n)
         return rows
 
