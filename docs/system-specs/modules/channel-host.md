@@ -810,6 +810,119 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   While Kiro Workflows can run (off by default, its switch hidden), an untrusted
   message waits under Trust or YOLO, as it did before; a listed sender's live
   message does not (Delivery, below; #55103, #53194).
+
+  In code, `deliver.listed_message` says so: the event is a plain message
+  (`kind` is `message`), its `data.live` is `"true"`, its `vouched` call answers
+  yes, and its `user_id` is one the bot's list admits (`boot.proven_listed`):
+  named in `allow_senders`, or, under `*`, any sender's post in a conversation
+  `BotSpec.lists_channel` answers yes for. `deliver.owner_message` also needs
+  `person_message` (`sender_is_bot` is `false`), so an app's post under the owner's id is headed `allowed
+  sender`, and the people record is read for a person's own post only. The shim
+  (`EventsShim._take`) writes `live`, `workspace` and `vouched` itself, over
+  whatever the event holds, from what the server answers beside the events, and
+  only for an answer the server it started vouched for:
+  - **Secret.** Linux only. Each start, the host makes a socket pair and passes
+    one end to the server (`CHANNEL_PROOF_FD`, `pass_fds`). The Python Slack
+    server's first act (`kirocrew_channel_kit.owner.host_secret`) is to make itself non-dumpable and
+    read that back from the kernel; only then does it make a 32-byte secret,
+    write it once to that end and close it. The host reads exactly 32 bytes and
+    then the end of the stream (`ServerProcess._take_secret`), within the start
+    wait, and keeps the secret for that start only. A sandboxed chat shares the
+    process table and the data home: it can read a dumpable same-user process's
+    `/proc/<pid>/environ` and open its pipes and files, but not its sockets, and
+    nothing of a non-dumpable one. So the secret is never in an environment, a
+    file, a pipe or an answer, and it does not exist before the server is closed
+    to such a reader. A server that fails either `prctl`, a short or long write,
+    an end left open, another platform, and the Rust build (the descriptor is
+    closed before the `exec`) leave the start without a secret.
+  - **MAC.** A poll to a server that handed over a secret carries a fresh
+    32-hex `nonce` (`EventsShim._poll_vouched`). The server answers
+    `mac = HMAC-SHA256(secret, text)` (`shim.answer_mac`), where `text` is the
+    JSON of `[nonce, answer without mac]`: every event record, the `live` list,
+    the `workspace` and the cursor, passed once through JSON, keys sorted, no
+    spaces, ASCII. The shim builds the same text from the answer it parsed and
+    compares in constant time (`EventsShim._vouched`). Whatever else answers on
+    the server's port holds no secret; a MAC for another poll names another
+    nonce; a changed record is another text.
+  - **Start number.** `ServerProcess.start` moves on before each start and when
+    a server is stopped or seen gone (`_retire`), and the secret is dropped with
+    it. A poll reads the number first; `vouched` answers whether it still
+    stands when the message is taken. The proof is of where the message came
+    from, so it is read once: when `boot.deliver` takes the message
+    (`proven_listed`; the label's `owner_message` reads it again with no wait
+    between). That answer holds until the turn's mark is set, when
+    `session_deliver.deliver` starts the turn or queues the entry with its mark;
+    from then on the mark decides (Delivery, below). The waits in between (the
+    line built off the event loop, `deliver._resolve_slot`) add nothing to the
+    answer: a server that exits or restarts during them does not change who
+    sent a message it already proved, and a second read at the mark would close
+    nothing, since the server could as well exit just after it while the turn
+    runs on. A message the session cannot take yet is held, and the shim takes
+    it again from a new poll under the start then running.
+  - **`live: [bool, ...]`**, one per event in the page's order: the server read
+    that message from the chat app itself in this process. No
+    list, one of another length, or a value that is not `true` marks none; a Stop
+    press is never marked. The Python Slack server keeps the mark in memory only:
+    `SocketFeed._live` holds, by `update_id`, the message of each row
+    `SocketFeed.take` journaled in this process (a socket envelope, one Slack
+    sent again whose first delivery was not journaled, a message a backfill read
+    from Slack's history), and `Inbox._live` holds each event object
+    built from one with its record as built. A row or an event whose record
+    differs from the kept one is not live. Nothing is saved, and nothing is read
+    from `inbox.json` or the journal, which a chat outside Kiro Crew's own sandbox
+    can still write. Such a chat can also write the backfill marks
+    (`socket-journal.jsonl.marks`) and the journal: with both changed and the
+    server restarted, a backfill reads an old message again from Slack and marks
+    it. That replays a listed sender's own earlier words to the Bot once more; it
+    names no sender Slack did not. No time limit guards it: a message sent while
+    the server was down must follow the Bot's Trust too. The host's
+    events shim drops an event id among the last 2,000 it handed on
+    (`EventsShim._seen`, kept in memory only).
+  - **`workspace`**: the organization, else the workspace, the server's token
+    signed in to (its own `auth.test`).
+
+  So a message read back from the journal or `inbox.json` after a server
+  restart, and every event of a server that
+  hands over no secret (the Rust build, any server off Linux) starts an
+  untrusted turn. So does an entry that does not talk to the chat app itself
+  (no `CHANNEL_REAL=1`): one pointed at a loopback stand-in hears whatever
+  answers on that port. A post an app made under a person's own id is a bot's
+  post (`socket_feed.message_update` reads the event's `bot_id`, `app_id` and
+  `bot_profile`).
+
+  The owner's id only picks the label on the line the model reads
+  (`deliver.owner_message`, `event_text(owner=...)`): it never decides what a
+  turn may take. The gateway hands the host the owner check at
+  start (`start_channel_host(orch, permitted, is_owner)`), asked with the entry's
+  `channel_type`, the sender id and the vouched workspace for each message: it
+  answers yes only for `slack`, the built-in Slack's own owner check
+  (`slack.handler.is_owner`: the id `KIROCREW_OWNER_ID` holds, or the same
+  member under Slack's other prefix, where only the leading `U` or `W` differs
+  and the rest is equal), and the workspace the built-in Slack itself signed in
+  to (`slack.enterprise.validated_workspace`). That function answers a workspace
+  only while the built-in Slack's own connection is up
+  (`note_workspace_connected`): its socket connect path says yes after the
+  connect returned and no before each attempt, and `reconnect._close_socket`
+  says no. So a workspace that passed `auth.test` at startup names nobody when
+  the Socket Mode connect then fails, is refused by the `channels` policy or
+  never runs, and none after a disconnect or a reconnect that fails. Slack
+  through the relay door never says yes.
+  The check is also handed the entry's own owner id (`bots.<bot>.owner_id`, which
+  only the owner writes, on the Bot's Slack card), for a Bot that has its own
+  Slack app and no built-in Slack: the sender is the owner when that id is a
+  Slack member id (`config.sections_slack.is_slack_user_id`), the sender is the
+  same member (`shared_access.is_owner_id`, the same `U`/`W` rule) and the server
+  proved a workspace. That workspace is the organization, else the team, the
+  entry's own token signed in to (`server.py`, MAC-vouched by the shim), and the
+  server drops every envelope from another team (`socket_feed`), so the id is
+  matched only in the one workspace the owner's own token named. An unset or
+  malformed id, another chat app, or a page that proved no workspace names
+  nobody; an entry that names no owner id answers exactly as before.
+  The host asks it only for a message whose turn already follows the grants. No
+  saved owner id, another chat app, another workspace, or a built-in Slack that
+  is not connected (on an entry with no owner id of its own) heads the line
+  `allowed sender` instead. A display name and
+  the text are never read for either answer. The default check names nobody.
 - **A reply goes free.** A text reply into a conversation the turn's channel
   messages came from runs with no approval card, in a trusted or an untrusted
   turn alike, so a chat never waits on a yes to answer (`reply_grant`). The host
