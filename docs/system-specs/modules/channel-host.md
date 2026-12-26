@@ -7,7 +7,8 @@ this is a second, opt-in path beside them.
 A channel server is a process that serves one chat app account over MCP. It runs
 as its own process, never inside the gateway or the core MCP server, and imports
 nothing from `kiro_crew`. The host below is generic and names no chat app. What a server must do is the contract on this page: the
-`CHANNEL_*` environment the host sets, the per-key tool list, and `events_poll`.
+`CHANNEL_*` environment the host sets, the per-key tool list, and the SEP-3415 Events
+extension (`events/*`; the Rust Slack build serves the `events_poll` tool until it moves).
 
 ## The channel kit (`kirocrew_channel_kit`)
 
@@ -201,7 +202,7 @@ own (`channel_host/slack_relay.py`; RFC
   the door answers a poll only once the workspace gate has passed, so the answer is
   the verdict: `RelayFeed.pump` passes it to `Inbox.admit`, and a relay server's
   `Inbox` starts held (`held=True`; Socket Mode's and the fake Slack's never are). While
-  held, `events_poll` returns no event, restored or new, and no Stop press, and leaves
+  held, `events/poll` and `events/stream` return no event, restored or new, and no Stop press, and leave
   the cursor where it was, so no Bot turn starts while the gate's verdict is `None`
   (not run yet) or `False` (the workspace is refused). A held message is parked, not
   dropped, for either verdict: it stays in `inbox.json` and is shown after the first
@@ -721,9 +722,21 @@ keeps both directions under the `CHANNEL_FILE_MAX_BYTES` cap (20 MB by default):
   (created `O_EXCL|O_NOFOLLOW`, path kept inside it), and reads a relative upload
   path from it, so a received file can be sent back through the gate.
 
-On the Slack servers, `events_poll` is marked `_meta["io.kirocrew/audience"] = "harness"` and is
-listed and callable only with the bot's events key, which the host holds and the
-bot never sees. A `tools/call` naming an argument the tool does not declare is
+The Python Slack server speaks the SEP-3415 Events extension through the kit's helper
+(`kirocrew_channel_slack/events.py`), with no `events_poll` tool, offered to the bot's
+events key only, which the host holds and the bot never sees (`kirocrew_channel_kit.guard`
+refuses `events/*` from any other key with `Forbidden` and takes the extension out of its
+`server/discover`). `events/list` names `message.received` (`delivery: ["poll", "push"]`,
+every kind as before) and `message.stop` (`delivery: ["poll"]`; a stream on it is
+`Unsupported`, -32026): the host's side query while a message is held, this bot's Stop
+presses after the cursor sent, which acks nothing. Each occurrence's `_meta` carries
+`io.kirocrew/live` (from the server's memory, `Inbox.is_live`; never true for a Stop
+press) and `io.kirocrew/workspace`,
+outside `payloadSchema`, and each stream event `io.kirocrew/read` (which of the stream's
+reads of the queue brought it). `truncated` is true when the start moved past the cursor
+sent: the bot's ack floor, the queue's 10,000 cap (`Inbox.overflowed`) or `maxAgeMs`. The
+Rust build's `events_poll` is marked `_meta["io.kirocrew/audience"] = "harness"` and is
+listed and callable only with the events key. A `tools/call` naming an argument the tool does not declare is
 refused with the list of arguments it takes; the SDK would otherwise drop the
 argument and run the call.
 
@@ -735,7 +748,7 @@ host, is gone (on Windows by waiting on a handle to it), so a gateway killed wit
 ## Inbound
 
 ```
-chat app -> server queue (cursor, sender allow list) --events_poll--> events shim -> session
+chat app -> server queue (cursor, sender allow list) --events/stream--> events shim -> session
 ```
 
 - **Queue.** The server keeps every message it fetched in its state file
@@ -822,16 +835,28 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   where it may post, and like the rest of the entry it is read at start. On a
   server several entries share, each conversation goes to one bot instead
   (`ServerSpec.takes`; see One connection per chat app below).
-- **Shim.** `channel_host/shim.py`, one per (server, bot). For a server whose
-  `ServerSpec.push_events` is set (Bot messaging; set by name, never probed) it
+- **Shim.** `channel_host/shim.py`, one per (server, bot). For a server that speaks
+  the extension (`settings.speaks_events`: Bot messaging's `ServerSpec.push_events`,
+  and a `-m kirocrew_channel_slack` command unless that module execs the bundled Rust
+  build for the entry's environment, `__main__.bundled_binary`; read from what the
+  host starts, never probed) it
   opens `events/stream` for `message.received` on the `MODERN_PROTOCOL` era
   (`mcp_http.McpHttpClient.stream`, with `Mcp-Method` and `Mcp-Name`) and takes
   each pushed event as it comes; a heartbeat's cursor is saved only after every
   event before it was taken, a held event closes the stream so no later frame is
   read, and any end of a stream (its final result, none, or a drop) leads to a new
-  open from the saved cursor. Only Kiro Crew's own servers are supported: the two
-  Slack servers keep the tool path below until they move to the extension, and the
-  last of those changes deletes it and every `events_poll` left. On the tool path it
+  open from the saved cursor. While a message is held it asks `events/poll` for
+  `message.stop` from the held cursor, with no nonce (a Stop is never believed), on
+  every server but Bot messaging, which has no Stop button. One read of the server's
+  queue (`io.kirocrew/read`) is one page, so a Stop behind a message on it stops
+  nothing, as on a poll page; the server reads a whole page each time, never what is
+  left of a stream's quota, so a read never splits them. One Stop press stops at most
+  the turn it was pressed for: a press answered while a message was held is recorded
+  in `<data home>/channel-host/cursors/<server>.stops.json` (the newest 200 per bot),
+  so a shim that replaces this one does not answer it again, and when the main stream
+  meets it again the cursor is saved past it. Only Kiro Crew's own servers are supported: the Rust
+  Slack build keeps the tool path below until it moves to the extension, and that
+  change deletes it and every `events_poll` left. On the tool path it
   long-polls `events_poll` (`{name, cursor, timeoutMs}` in, `{events, cursor, hasMore,
   nextPollMs}` out, the SEP-3415 `events/poll` shape) with a 20 s wait. It stores
   the bot's cursor in `<data home>/channel-host/cursors/<server>.json` only after
@@ -913,7 +938,18 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
     spaces, ASCII. The shim builds the same text from the answer it parsed and
     compares in constant time (`EventsShim._vouched`). Whatever else answers on
     the server's port holds no secret; a MAC for another poll names another
-    nonce; a changed record is another text.
+    nonce; a changed record is another text. On a stream the nonce rides in the
+    request's `params._meta["io.kirocrew/nonce"]` and every notification carries
+    `_meta["io.kirocrew/mac"]` = `shim.frame_mac(secret, nonce, n, method, params)`:
+    the JSON of `[nonce, n, method, params]`, where `n` counts the stream's
+    notifications from 1 and `params` keeps of its `_meta` only the server's own
+    `io.kirocrew/` keys but the MAC (the SDK adds envelope keys after the server
+    signed). So a frame from another stream, a replayed, reordered or relabelled
+    one, or one whose record or marks changed fails, and with a secret held the
+    shim ends the stream at such a frame before acting on it and opens again from
+    the saved cursor. `live` and `workspace` are read from each occurrence's
+    `_meta` under that MAC only. A start without a secret is sent no nonce and
+    believed nothing.
   - **Start number.** `ServerProcess.start` moves on before each start and when
     a server is stopped or seen gone (`_retire`), and the secret is dropped with
     it. A poll reads the number first; `vouched` answers whether it still

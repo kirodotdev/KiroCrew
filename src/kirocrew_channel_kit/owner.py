@@ -90,7 +90,7 @@ def host_secret() -> bytes:
     Only when the kernel confirms that does it make a secret, write it once and
     close the descriptor, so nothing it starts later inherits it. The secret stays
     in memory: never logged, saved or put in an answer. Under it the server
-    vouches for each poll answer the host asks it to (``server.events_poll``).
+    vouches for each events answer the host asks it to (``kirocrew_channel_kit.events``).
     """
     raw = os.environ.pop(PROOF_FD_ENV, "")
     if not raw.isdigit():
