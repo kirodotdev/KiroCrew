@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Collection, Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.context_assembly import agent_spec as _agent_spec
@@ -88,6 +89,39 @@ def approval_mode_part(
     if (session_key or "").startswith("subagent:"):
         return ""
     return APPROVAL_MODE_NOTE
+
+
+#: The opener of :data:`NO_WORK_ITEM_NOTE` (``context_blocks`` books it as
+#: ``work_item``; ``markers`` scrubs a copy from every untrusted source).
+NO_WORK_ITEM_HEADER = "[WORK ITEM]"
+
+#: Said to a worker agent running as a sub-agent. Its prompt opens with "Start by
+#: calling ``work_brief``", but a bind needs a session ``session_create`` opened, so
+#: no conductor can bind a ``subagent:`` session and that call always answers
+#: ``not_bound``. Both worker prompts name this line (``no_item_note`` in
+#: ``_LEDGER_WORKER_RULES``) as that answer given in advance.
+NO_WORK_ITEM_NOTE = (
+    f"{NO_WORK_ITEM_HEADER} None. Kiro Crew started this session as a sub-agent, and no "
+    "conductor can bind a sub-agent's session to a work item.\n\n"
+)
+
+
+def no_work_item_part(*, session_key: str | None, agent: str | None) -> str:
+    """The ``[WORK ITEM]`` note for this turn, or ``""``.
+
+    Only a ``subagent:`` session running one of the two worker agents, the ones whose
+    prompt opens with the ``work_brief`` call. A worker a conductor bound runs in a
+    session ``session_create`` opened, never a ``subagent:`` one, so it gets nothing
+    and calls ``work_brief`` first as before.
+    """
+    if not (session_key or "").startswith("subagent:"):
+        return ""
+    # Read at call time: a context owner imports no other Kiro Crew module at module
+    # scope (test_context_composition_contract_facade, TestPlacement).
+    from kiro_crew.agent_files import MATE_WORKER_AGENT_FILENAME, WORKER_AGENT_FILENAME
+
+    workers = {Path(name).stem for name in (WORKER_AGENT_FILENAME, MATE_WORKER_AGENT_FILENAME)}
+    return NO_WORK_ITEM_NOTE if agent in workers else ""
 
 
 _LESSONS_FRAME = "[REINJECTED AFTER COMPACTION — learned corrections]\n"

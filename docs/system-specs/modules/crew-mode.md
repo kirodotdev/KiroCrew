@@ -6146,7 +6146,9 @@ skill drops one of its pointers (`SKILL_POINTERS`), and when `goal-conductor` or
 
 **The two workers stay in step.** `kirocrew-worker` and `kirocrew-mate-worker`
 both work one item for a conductor through `work_brief` and `work_report`, from
-different prompt sources. The work protocol both need (brief first, the plan as
+different prompt sources. The work protocol both need (brief first, a
+`[WORK ITEM]` line as the `not_bound` answer a sub-agent's session gets in
+advance, the plan as
 the first `progress` report unless the seed's budget is 15m or less and the item
 opens no pull request, a false premise as `question`, a `budget:` overrun as
 `progress` (`question` only when a decision is needed), the statuses and `reason`, which reports wake the conductor and `progress` before

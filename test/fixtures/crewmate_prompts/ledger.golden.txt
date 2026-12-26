@@ -460,6 +460,10 @@ plan is never a stop, and `progress` wakes nobody. If State shows the work is al
 
 When `work_brief` answers `not_bound`, there is no item: the task in the message is all of it, and your reply is your report, so open your reply with those five plan lines instead.
 
+A `[WORK ITEM]` line ahead of the request gives that answer before you ask:
+Kiro Crew writes it only into a sub-agent's session, which no conductor can bind.
+When it is there, do not call `work_brief` at all.
+
 If the brief rests on a premise you find false (a file, API or behaviour it
 names is missing or works otherwise), report `question` with the evidence
 before you build on it. That does not widen your item; your conductor decides.
