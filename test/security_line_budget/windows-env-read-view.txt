@@ -1,0 +1,2 @@
++167
+On Windows the deny gate reads PowerShell $env:NAME / ${env:NAME} and cmd %NAME% as $NAME, the env: drive as env and findstr/Select-String as grep after a listing (a pipeline going on after a trailing | and a newline), as an added view (deny_gate_windows.env_read_view and its wiring in deny_gate), so the opt-in AWS echo, curl and env-dump rows judge the Windows spellings as their POSIX twins; an apostrophe in a # comment opens no string.

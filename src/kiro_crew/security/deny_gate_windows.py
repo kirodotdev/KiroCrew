@@ -126,8 +126,26 @@ def _set_prefix_lists_a_secret(prefix: "str | None") -> bool:
     return any(head.startswith(prefix) or prefix.startswith(head) for head in _AWS_SECRET_HEADS)
 
 
-# Where the listing's pipeline ends: the next statement or command list separator.
+# Where the listing's pipeline ends: the next statement or command list separator. A
+# newline right after ``|`` (blanks between) goes on with the pipeline, as PowerShell does.
 _STATEMENT_END_RE = re.compile(r"[;&\n]")
+
+
+def _pipeline_end(lower: str, start: int) -> int:
+    """Where the pipeline that goes on at *start* ends in *lower*."""
+    for end in _STATEMENT_END_RE.finditer(lower, start):
+        if end.group() != "\n":
+            return end.start()
+        j = end.start() - 1
+        while j >= 0 and lower[j] in " \t":
+            j -= 1
+        if j < 0 or lower[j] != "|":
+            return end.start()
+    return len(lower)
+
+
+# A ``#`` that starts a word starts a PowerShell line comment.
+_COMMENT_START_BEFORE = " \t\n;|&({"
 
 
 def _literal(lower: str) -> list[bool]:
@@ -135,12 +153,16 @@ def _literal(lower: str) -> list[bool]:
 
     True inside a ``'...'`` string (``''`` is a quote inside it) and for the character a
     backtick escapes outside one (`` `$env:X `` is text); a ``'`` inside a ``"..."``
-    string, and one a backtick escapes, opens no string.
+    string, and one a backtick escapes, opens no string. A ``'`` in a ``#`` line comment
+    opens no string either; the comment itself is not marked, as the POSIX views read it.
     """
     inside, state, i, n = [False] * len(lower), "", 0, len(lower)
     while i < n:
         ch = lower[i]
-        if state == "'":
+        if state == "#":
+            if ch == "\n":
+                state = ""
+        elif state == "'":
             inside[i] = True
             if ch == "'":
                 if lower.startswith("''", i):
@@ -156,6 +178,8 @@ def _literal(lower: str) -> list[bool]:
             state = "" if state == '"' else '"'
         elif ch == "'" and state == "":
             inside[i], state = True, "'"
+        elif ch == "#" and state == "" and (i == 0 or lower[i - 1] in _COMMENT_START_BEFORE):
+            state = "#"
         i += 1
     return inside
 
@@ -186,8 +210,7 @@ def env_read_view(lower: str) -> str:
             or not _set_prefix_lists_a_secret(listing.group(1))
         ):
             continue
-        end = _STATEMENT_END_RE.search(lower, listing.end())
-        stop = end.start() if end else len(lower)
+        stop = _pipeline_end(lower, listing.end())
         view += lower[at : listing.end()] + _WIN_FILTER_RE.sub("grep", lower[listing.end() : stop])
         at = stop
     view += lower[at:]
