@@ -53,10 +53,10 @@ def run_harness_child(
         threading.Thread(target=_read_all, args=(proc.stdout, stdout), daemon=True),
         threading.Thread(target=_read_stderr, args=(proc.stderr, stderr, started), daemon=True),
     ]
-    for reader in readers:
-        reader.start()
     bound = WINDOWS_MASK_PREPARE_TIMEOUT_SECS
     try:
+        for reader in readers:
+            reader.start()
         spawned = time.monotonic()
         while not started.wait(_STARTED_POLL_SECS) and proc.poll() is None:
             if time.monotonic() - spawned >= bound:
@@ -100,7 +100,8 @@ def _read_stderr(stream: IO[str] | None, into: list[str], started: threading.Eve
 def _drain(proc: subprocess.Popen[str], readers: list[threading.Thread]) -> None:
     deadline = time.monotonic() + _DRAIN_SECS
     for reader in readers:
-        reader.join(max(0.0, deadline - time.monotonic()))
+        if reader.ident is not None:
+            reader.join(max(0.0, deadline - time.monotonic()))
     try:
         proc.wait(timeout=max(0.0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:

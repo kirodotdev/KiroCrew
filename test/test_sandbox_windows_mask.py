@@ -433,6 +433,7 @@ def test_mask_argv_writes_a_plan_the_launcher_accepts(monkeypatch, tmp_path) -> 
     assert argv[:3] == [sys.executable, "-I", "-S"]
     assert argv[3] == str(Path(launcher.__file__).resolve())
     assert argv[4] == plan_path and argv[5:] == ["codex-acp", "--flag"]
+    assert sandbox_windows.launches_mask(argv)
     name = os.path.basename(plan_path)
     assert name.startswith(f"kirocrew_sandbox_{os.getpid()}_")
     assert any(
