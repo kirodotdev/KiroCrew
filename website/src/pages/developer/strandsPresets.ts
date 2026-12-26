@@ -51,6 +51,14 @@ export const STRANDS_RELEASES: readonly string[] = ['0.6.0', '0.7.0']
 /** Custom first, then the vendors in the order the picker lists them. */
 export const STRANDS_PRESETS: readonly StrandsPreset[] = [
   { id: CUSTOM_PRESET_ID, name: '', wire: 'openai-chat', baseUrls: [], models: [], lastVerified: null },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    wire: 'openai-responses',
+    baseUrls: ['https://api.deepseek.com'],
+    models: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-flash', 'deepseek-v4-pro'],
+    lastVerified: { date: '2026-12-25', crewVersion: '0.18.0', strandsVersion: '0.7.0' },
+  },
 ]
 
 /** The preset *id* names, or Custom for an unknown one. */

@@ -73,7 +73,9 @@ They never follow a redirect.
 
 ## Presets
 
-Until a vendor's live check has run, the list offers **Custom** only.
+**DeepSeek** is available as a verified preset (`openai-responses` at
+`https://api.deepseek.com`). Other vendors remain reachable through **Custom**
+until their live checks have passed.
 
 A preset fills in the API format, the base URL and suggested models, so a vendor takes
 only a key. Some presets offer a second base URL (for example a vendor's
