@@ -700,9 +700,12 @@ def test_the_edited_launcher_with_a_held_system_temp_takes_the_own_window(
     argv = _argv("pass", [], "standard", (str(own_a), str(tree)))
     (script,) = [Path(a) for a in argv if os.path.basename(a).startswith("kirocrew_sandbox_")]
     script.write_text(_system_temp_only(held)(script.read_text(encoding="utf-8")))
-    assert rendered_payload(script.read_text(encoding="utf-8"))["operator_readonly_dirs"] == [
-        str(held)
-    ]
+    # Besides the app seal's update staging folder (``sandbox_app_seal``).
+    assert [
+        d
+        for d in rendered_payload(script.read_text(encoding="utf-8"))["operator_readonly_dirs"]
+        if os.path.basename(d) != ".kirocrew-update"
+    ] == [str(held)]
     probe = tmp_path / "stand_in_probe.py"
     probe.write_text(_STAND_IN_PROBE, encoding="utf-8")
     proc = subprocess.run(

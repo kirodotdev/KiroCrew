@@ -32,6 +32,7 @@ from kiro_crew.apps.manager import (
     staged_app_grants,
     update_app,
 )
+from kiro_crew.apps.manager_records import UPDATE_STAGING_DIRNAME
 from kiro_crew.dashboard import token_auth, ws_event_scope
 
 APP = "test-app"
@@ -639,7 +640,8 @@ def test_the_set_stays_in_the_store_while_the_tree_moves(tmp_path, app_home, mon
     real_move_in = manager_mod._move_in_new_entries
 
     def _probe_then_move_in(new, dest, moved_in):
-        assert any("-update-old-" in p.name for p in app_dir(APP).parent.iterdir())
+        stage = app_dir(APP).parent / UPDATE_STAGING_DIRNAME
+        assert any("-update-old-" in p.name for p in stage.iterdir())
         seen.append(json.loads(_grants_path().read_text(encoding="utf-8"))["api"] == [OLD_API])
         real_move_in(new, dest, moved_in)
 

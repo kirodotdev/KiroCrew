@@ -307,6 +307,52 @@ def isolated_git_home():
 
 
 @contextlib.contextmanager
+def isolated_user_config(app_root: str):
+    """Yield env keys that keep a spawn off user-level config and caches a shell can write.
+
+    For a spawn that may write its own app folder *app_root* (``npm install``, a
+    lifecycle script, pip provisioning): a sandboxed shell can write ``~/.npmrc``, the
+    user ``pip.conf``, ``~/.gitconfig``, a user-site ``.pth``, the npm and pip caches
+    and the system temp folder, and that spawn would run what they hold. The real
+    ``HOME`` stays, so what a postinstall saves there (a puppeteer browser) is still
+    there for the backend. Only the config moves, by env: npm's user config, pip's
+    config file and git's global config are empty files, and Python skips the user
+    site; the npm and pip caches are fresh empty folders. All sit in one dot-folder
+    INSIDE *app_root* (removed after the block): this spawn may write there, while
+    every other sandboxed spawn sees the app folder read-only (``sandbox_app_seal``).
+    An existing ``PIP_CONFIG_FILE`` skips only the user ``pip.conf``: pip still reads
+    ``/etc/pip.conf`` and its other global and site files, and npm its global npmrc.
+
+    Native Windows yields no keys: the app seal is a POSIX sandbox layer, so there
+    is no app-folder exemption to protect, and the operator's npm user config (a
+    private registry) keeps working there.
+    """
+    if platform_compat.IS_WINDOWS:
+        yield {}
+        return
+    base = mkdtemp(prefix=".kirocrew-spawn-", dir=app_root)
+    try:
+        fresh = {"PYTHONNOUSERSITE": "1"}
+        for key, leaf in (("npm_config_cache", "npm-cache"), ("PIP_CACHE_DIR", "pip-cache")):
+            fresh[key] = os.path.join(base, leaf)
+            os.mkdir(fresh[key], 0o700)
+        for keys, leaf in (
+            (("NPM_CONFIG_USERCONFIG", "npm_config_userconfig"), "npmrc"),
+            (("PIP_CONFIG_FILE",), "pip.conf"),
+            (("GIT_CONFIG_GLOBAL",), "gitconfig"),
+        ):
+            path = os.path.join(base, leaf)
+            with open(path, "x", encoding="utf-8"):
+                pass
+            fresh.update(dict.fromkeys(keys, path))
+        yield fresh
+    finally:
+        # shortcut: a gateway killed mid-spawn leaves this dot-folder behind in the app
+        # folder; it is empty of secrets and the next update replaces the tree.
+        platform_compat.rmtree_force(base)
+
+
+@contextlib.contextmanager
 def transfer_home(owner_designated: bool):
     """The HOME/XDG overlay for a network TRANSFER, by credential posture.
 

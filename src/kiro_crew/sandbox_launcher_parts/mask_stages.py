@@ -579,6 +579,15 @@ def seal_operator_readonly(launch):
         with open(_MOUNTINFO, "rb") as _info:
             _mountinfo = _info.read()
         _points = _mount_points_below(_path_bytes(d), _mountinfo)
+        # A mount below an installed app's ``data/`` keeps the flags it had: the app
+        # backend writes there, and the exception below re-opens only its own mount.
+        _own = _path_bytes(d).rstrip(b"/") + b"/"
+        _open = tuple(
+            _o
+            for _o in (_path_bytes(o).rstrip(b"/") + b"/" for o in launch.app_data_open)
+            if not _own.startswith(_o)
+        )
+        _points = [p for p in _points if not p.startswith(_open)]
         _ids = _mount_ids_at(_points, _mountinfo)
         for _point in _points:
             # A mount this namespace cannot reach is skipped. Outside write exceptions,
