@@ -1,11 +1,10 @@
-"""Regression tests for chat event reset fixtures waiting on in-flight imports (#59898)."""
+"""Tests that chat event reset fixtures wait on in-flight imports."""
 
 from __future__ import annotations
 
 import importlib._bootstrap as _import_bootstrap
 import sys
 import threading
-import time
 import types
 
 import conftest_resets_dashboard as crd
@@ -78,7 +77,10 @@ def test_chat_event_reset_waits_for_in_flight_import(monkeypatch, fixture_fn, mo
     monkeypatch.delitem(sys.modules, mod_name, raising=False)
     lock = _import_bootstrap._get_module_lock(mod_name)
     started = threading.Event()
+    release_loader = threading.Event()
+    reset_waiting = threading.Event()
     finished = threading.Event()
+    reset_error: list[Exception] = []
     module = types.ModuleType(mod_name)
 
     def loader():
@@ -86,18 +88,40 @@ def test_chat_event_reset_waits_for_in_flight_import(monkeypatch, fixture_fn, mo
         try:
             sys.modules[mod_name] = module
             started.set()
-            time.sleep(0.15)
+            assert release_loader.wait(timeout=30)
             for attr, factory in attrs.items():
                 setattr(module, attr, factory())
             finished.set()
         finally:
             lock.release()
 
+    def run_reset():
+        try:
+            _run_reset(fixture_fn)
+        except Exception as exc:
+            reset_error.append(exc)
+
+    real_acquire = lock.acquire
+    reset_thread = threading.Thread(target=run_reset)
+
+    def signaling_acquire(*args, **kwargs):
+        if threading.get_ident() == reset_thread.ident:
+            reset_waiting.set()
+        return real_acquire(*args, **kwargs)
+
+    monkeypatch.setattr(lock, "acquire", signaling_acquire)
     worker = threading.Thread(target=loader)
     worker.start()
     try:
-        assert started.wait(timeout=5)
-        _run_reset(fixture_fn)
+        assert started.wait(timeout=30)
+        reset_thread.start()
+        assert reset_waiting.wait(timeout=30)
+        assert not finished.is_set()
+        assert reset_thread.is_alive()
+        release_loader.set()
+        reset_thread.join(timeout=30)
+        assert not reset_thread.is_alive()
+        assert not reset_error
         assert finished.is_set()
         for attr in attrs:
             value = getattr(module, attr)
@@ -106,7 +130,10 @@ def test_chat_event_reset_waits_for_in_flight_import(monkeypatch, fixture_fn, mo
             elif attr == "_gateway":
                 assert value is None
     finally:
-        worker.join(timeout=5)
+        release_loader.set()
+        if reset_thread.ident is not None:
+            reset_thread.join(timeout=30)
+        worker.join(timeout=30)
 
 
 def test_chat_event_reset_does_not_import_unloaded_modules(monkeypatch):
