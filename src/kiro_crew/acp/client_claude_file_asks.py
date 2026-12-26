@@ -322,3 +322,37 @@ def _note_own_asks_past_budget(
         log_credential_over=log_credential_over,
     )
     client._claude_own_asks_past_budget = not fits(settings) and fits(least)
+
+
+def _refuse_settings_past_arg_limit(
+    client: ClaudeAcpClient, options: dict[str, Any], version: str, within_limit: _Fits
+) -> None:
+    """Raise ``AcpError`` where *options*' ``settings`` would fail the spawn.
+
+    That is past the argument limit (*within_limit*), where the spawn fails (``E2BIG`` on
+    Linux), on an adapter whose *version* is plain x.y.z below 0.114.0, for a CLI that a
+    per-session launch (``_claude_restarts_on_stdin_refusal``, False on the shared
+    runtime) names in ``CLAUDE_CODE_EXECUTABLE`` (``_claude_cli_named``): there Crew
+    never names stdin, and
+    the adapter's own choice is ``--settings``. A version that is not plain x.y.z, the
+    shared runtime and the adapter's own bundled CLI, for which it picks stdin
+    (``cliDelivery`` in 0.113.0), keep the delivery left to the adapter.
+    """
+    from kiro_crew.acp.harness.claude import settings_go_over_stdin
+    from kiro_crew.acp.transport_errors import AcpError
+
+    settings = options.get("settings")
+    if (
+        isinstance(settings, dict)
+        and getattr(client, "_claude_cli_named", False)
+        and getattr(client, "_claude_restarts_on_stdin_refusal", False)
+        and re.fullmatch(r"\d{1,9}\.\d{1,9}\.\d{1,9}", version)
+        and not settings_go_over_stdin(version)
+        and not within_limit(settings)
+    ):
+        raise AcpError(
+            "this claude session's settings are too long for the command line, where "
+            "claude-agent-acp below 0.114.0 puts them; the session was not started. To "
+            "start it, upgrade claude-agent-acp to 0.114.0 or later, which takes the "
+            "settings over stdin, or shorten the project's .claude settings files"
+        )

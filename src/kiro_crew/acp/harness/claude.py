@@ -583,6 +583,7 @@ class ClaudeProcessSession(ProcessSession, Protocol):
     _claude_config_dir: Path | None
     _claude_keeps_commands_in_own_sandbox: bool
     _claude_process_loads_user_memory: bool
+    _claude_cli_named: bool
 
     async def _seed_session_settings(self) -> None:
         """Seed the session's own settings file, best-effort."""
@@ -753,13 +754,15 @@ class ClaudeLaunch(ProcessAdapter):
         and records on the session whether a settings file keeps its commands in
         Claude Code's own sandbox (:func:`_settings_keep_commands_in_own_sandbox`):
         Crew's sandbox wrap is already decided when this runs. Whether this environment
-        lets Claude Code load the user's memory files is recorded beside it.
+        lets Claude Code load the user's memory files, and whether it names the CLI
+        (``_claude_cli_named``), are recorded beside it.
         """
         _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=self._serves_chat)
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
         loads_user_memory = _name_claude_code(env, self._pinned_claude_code)
         if self._session is not None:
             self._session._claude_process_loads_user_memory = loads_user_memory
+            self._session._claude_cli_named = bool(env.get("CLAUDE_CODE_EXECUTABLE"))
             self._session._claude_keeps_commands_in_own_sandbox = (
                 _settings_keep_commands_in_own_sandbox(
                     self._session, self._work_dir, claude_config_dir(env, work_dir=self._work_dir)

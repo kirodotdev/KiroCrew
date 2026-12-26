@@ -238,7 +238,9 @@ class TestCredentialAskRules:
         self, tmp_path, monkeypatch, caplog, case
     ):
         """A session with no tools, or whose project file keeps every ask, starts as
-        before. One that cannot take stdin on a new adapter is not told to upgrade."""
+        before: the first warns that its options go without them, the second keeps them
+        all as the folder's rules and logs nothing. One that cannot take stdin on a new
+        adapter is not told to upgrade."""
         monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 400)
         padding = [f"Read(//project/secret-{n}/**)" for n in range(20)]
         if case == "kept":
@@ -277,7 +279,8 @@ class TestCredentialAskRules:
             options = client._claude_session_meta()["claudeCode"]["options"]
         ask = ((options.get("settings") or {}).get("permissions") or {}).get("ask") or []
         assert set(padding) <= set(ask)
-        assert len(_logged(caplog, _CREDENTIAL_BUDGET_WARNING)) == 1
+        warned = 0 if case in ("kept", "kept-envelope") else 1
+        assert len(_logged(caplog, _CREDENTIAL_BUDGET_WARNING)) == warned
 
     def test_a_read_only_agent_keeps_the_read_asks_its_tools_use(self, tmp_path, monkeypatch):
         """A named agent that mounts only Read and Glob: past the budget its Edit asks,
@@ -1013,3 +1016,167 @@ class TestResavedSeedOnABareRequest:
 
         assert _CREDENTIAL_ASKS[0] in ask
         assert not set(_CREDENTIAL_ASKS[1:]) & set(ask)
+
+    @pytest.mark.parametrize("kind", ["ask", "deny"])
+    def test_no_warning_when_another_held_file_carries_every_credential_ask(
+        self, tmp_path, monkeypatch, caplog, kind
+    ):
+        project = {"env": {"A": "1"}, "permissions": {kind: list(_CREDENTIAL_ASKS)}}
+        (tmp_path / ".claude" / "settings.json").write_text(json.dumps(project), encoding="utf-8")
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        with caplog.at_level(logging.WARNING):
+            permissions = _aux_settings(tmp_path, "0.113.0")["permissions"]
+
+        assert set(_CREDENTIAL_ASKS) <= set(permissions[kind])
+        assert not set(_FAKE_WRITE_ASKS) & set(permissions["ask"])
+        assert not _logged(caplog, _CREDENTIAL_BUDGET_WARNING)
+        assert len(_logged(caplog, _WRITE_BUDGET_WARNING)) == 1
+
+    def test_no_warning_when_another_held_file_denies_every_own_ask(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        denied = [*_CREDENTIAL_ASKS, *_FAKE_WRITE_ASKS]
+        project = {"env": {"A": "1"}, "permissions": {"deny": denied}}
+        (tmp_path / ".claude" / "settings.json").write_text(json.dumps(project), encoding="utf-8")
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        with caplog.at_level(logging.WARNING):
+            permissions = _aux_settings(tmp_path, "0.113.0")["permissions"]
+
+        assert set(denied) <= set(permissions["deny"])
+        assert not _logged(caplog, _CREDENTIAL_BUDGET_WARNING)
+        assert not _logged(caplog, _WRITE_BUDGET_WARNING)
+
+
+_ARG_LIMIT_REFUSAL = "too long for the command line, where claude-agent-acp below 0.114.0"
+
+
+def _orphaned_seed(tmp_path, monkeypatch, targets=_FAKE_TARGETS):
+    """A project file with no provenance record whose rules are Crew's own credential
+    asks, as a seed whose record is gone leaves, and a session excluding it."""
+    monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: targets)
+    rules = [
+        f"{tool}(/{path})" for tool in ("Read", "Edit") for t in targets for path in (t, f"{t}/**")
+    ]
+    _project_owned(tmp_path, {"permissions": {"ask": rules}})
+    client = _client(tmp_path)
+    client._claude_adapter_disk_version = "0.113.0"
+    client._claude_cli_named = True
+    _seeded(client)
+    assert client._claude_local_settings_excluded is True
+    assert set(rules) == set(client._claude_credential_asks)
+    return client, rules
+
+
+class TestOrphanedSeedInTheFlag:
+    """In the flag, a project file that holds every one of Crew's credential asks keeps
+    them all as its own rules: no warning says they were left out, and past one spawn's
+    argument limit an adapter that puts the settings on the command line is refused
+    before the spawn fails (``E2BIG`` on Linux)."""
+
+    def test_its_asks_all_ride_with_no_warning(self, tmp_path, monkeypatch, caplog):
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        client, rules = _orphaned_seed(tmp_path, monkeypatch)
+        with caplog.at_level(logging.WARNING):
+            options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert set(rules) <= set(options["settings"]["permissions"]["ask"])
+        assert "settingsDelivery" not in options
+        assert not _logged(caplog, _CREDENTIAL_BUDGET_WARNING)
+
+    def test_a_write_protected_ask_it_drops_is_still_logged(self, tmp_path, monkeypatch, caplog):
+        write_asks = ("Edit(//fake-home/.kiro/crew/config.json)",)
+        monkeypatch.setattr(client_claude_file_asks, "_claude_write_ask_rules", lambda: write_asks)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        client, _ = _orphaned_seed(tmp_path, monkeypatch)
+        with caplog.at_level(logging.WARNING):
+            ask = client._claude_session_meta()["claudeCode"]["options"]["settings"]["permissions"]
+
+        assert not set(write_asks) & set(ask["ask"])
+        assert len(_logged(caplog, _WRITE_BUDGET_WARNING)) == 1
+        assert not _logged(caplog, _CREDENTIAL_BUDGET_WARNING)
+
+    def test_past_the_argument_limit_an_old_adapter_is_refused(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_SETTINGS_ARG_LIMIT", 300)
+        client, _ = _orphaned_seed(tmp_path, monkeypatch)
+
+        with pytest.raises(client_mod.AcpError, match=_ARG_LIMIT_REFUSAL) as refused:
+            client._claude_session_meta()
+        assert "upgrade claude-agent-acp to 0.114.0" in str(refused.value)
+
+    @pytest.mark.parametrize(
+        "arm", ["unversioned", "unparsed", "suffixed", "bundled-cli", "shared"]
+    )
+    def test_past_the_argument_limit_an_adapter_that_may_take_stdin_starts(
+        self, tmp_path, monkeypatch, arm
+    ):
+        """An adapter whose version is unknown or not plain x.y.z, one below 0.114.0 that
+        starts its own bundled CLI, and a session on the shared runtime
+        (``_claude_restarts_on_stdin_refusal`` False) keep the delivery main leaves to the
+        adapter."""
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_SETTINGS_ARG_LIMIT", 300)
+        client, rules = _orphaned_seed(tmp_path, monkeypatch)
+        if arm in ("unversioned", "unparsed", "suffixed"):
+            client._agent_version_read = True
+            client._agent_version = {
+                "unversioned": "",
+                "unparsed": "dev-build",
+                "suffixed": "0.113.0-dev",
+            }[arm]
+        elif arm == "bundled-cli":
+            client._claude_cli_named = False
+        else:
+            client._claude_restarts_on_stdin_refusal = False
+        options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert "settingsDelivery" not in options
+        assert set(rules) <= set(options["settings"]["permissions"]["ask"])
+
+    @pytest.mark.parametrize(
+        ("shared", "delivery"), [(False, "initialize"), (True, None)], ids=["session", "shared"]
+    )
+    def test_past_the_argument_limit_a_new_adapter_starts(
+        self, tmp_path, monkeypatch, shared, delivery
+    ):
+        """Over stdin, or on the shared runtime where the adapter's own choice is stdin."""
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_SETTINGS_ARG_LIMIT", 300)
+        client, rules = _orphaned_seed(tmp_path, monkeypatch)
+        client._agent_version_read, client._agent_version = True, "0.115.0"
+        if shared:
+            client._claude_restarts_on_stdin_refusal = False
+        options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert options.get("settingsDelivery") == delivery
+        assert set(rules) <= set(options["settings"]["permissions"]["ask"])
+
+    @pytest.mark.parametrize(("count", "refused"), [(950, False), (1100, True)])
+    def test_linux_limit_at_real_sizes(self, tmp_path, monkeypatch, count, refused):
+        """As compact JSON, 950 targets' settings pass the 120,000-byte budget and fit
+        Linux's 131,071-byte argument limit; 1,100 targets' do not fit it."""
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_SETTINGS_ARG_LIMIT", 131_071)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 120_000)
+        targets = tuple(f"/fake-home/cred-{i:05d}" for i in range(count))
+        client, rules = _orphaned_seed(tmp_path, monkeypatch, targets)
+        if refused:
+            with pytest.raises(client_mod.AcpError, match=_ARG_LIMIT_REFUSAL):
+                client._claude_session_meta()
+            return
+        options = client._claude_session_meta()["claudeCode"]["options"]
+        assert 120_000 < _compact_bytes(options["settings"]) <= 131_071
+        assert set(rules) <= set(options["settings"]["permissions"]["ask"])
+
+    @pytest.mark.parametrize("named", [True, False])
+    def test_the_launch_records_whether_it_names_the_cli(self, tmp_path, monkeypatch, named):
+        from kiro_crew.acp.harness import claude as claude_mod
+
+        monkeypatch.setattr(claude_mod, "_resolve_claude_code_executable", lambda: None)
+        monkeypatch.setattr(claude_mod, "_sdk_bundles_native_binary", lambda _argv: True)
+        client = _client(tmp_path)
+        launch = claude_mod.ClaudeLaunch()
+        launch._session = client
+        launch._work_dir = tmp_path
+        launch.apply_spawn_env({"CLAUDE_CODE_EXECUTABLE": "/opt/claude"} if named else {})
+
+        assert client._claude_cli_named is named

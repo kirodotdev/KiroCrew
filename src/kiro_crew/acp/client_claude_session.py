@@ -81,10 +81,12 @@ from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surfa
     _carry_own_file_asks,
     _claude_root_pattern,
     _fit_inline_own_file_asks,
+    _log_write_asks_over_argv_budget,
     _note_own_asks_past_budget,
     _own_ask_sets,
     _own_claude_file_asks,
     _OwnAsks,
+    _refuse_settings_past_arg_limit,
 )
 from kiro_crew.acp.client_claude_session_name import takes_crew_name
 from kiro_crew.acp.client_permissions import _scrub_observed
@@ -524,11 +526,17 @@ def _credential_asks_over_argv_budget(
     refuses to start only when it still needs an ask and the asks it needs would fit
     the budget alone: then something else in the settings, such as a project's own
     rules, is what pushes them out. Otherwise (no ask needed, or Windows' 12,000 bytes,
-    below the set itself) it starts without them, with the warning, as before.
+    below the set itself) it starts without them, with the warning, as before, unless
+    *surviving* holds every one, as an ask or a deny rule: then the folder's rules keep
+    each, and the only warning logged is for a write-protected ask that was cut.
     """
 
     def over() -> None:
         credential = set(getattr(client, "_claude_credential_asks", ()))
+        if credential <= set(surviving):
+            if set(getattr(client, "_claude_write_asks", ())) - set(surviving):
+                _log_write_asks_over_argv_budget()
+            return
         needed = credential - set(_cut_ask_sets(client, surviving)[2])
         alone = {"permissions": {"ask": sorted(needed)}}
         if not needed or not _fits_credential_ask_argv_budget(alone):
@@ -1715,6 +1723,9 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     self._claude_sent_settings_fit_argv = fit
     whole = fit and getattr(self, "_claude_whole_settings_in_flag", False)
     self._claude_sent_settings_over_stdin = stdin and not whole
+    _refuse_settings_past_arg_limit(
+        self, options, _claude_adapter_version(self), _within_settings_arg_limit
+    )
     claude_mod.name_settings_delivery(options, over_stdin=self._claude_sent_settings_over_stdin)
     # What this envelope ships, recorded as it is built: the session freezes
     # these deny and ask rules at creation, and a later re-seed (``_reseed_after_capture``)
