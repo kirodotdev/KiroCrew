@@ -210,9 +210,6 @@ test("shell handlers preserve sender, argument, and return shapes", async () => 
   h.listeners.get("memory-sample")(event, sample);
   assert.deepEqual(lastCall(h.windowCalls, "diagnostics.memorySample").slice(1), [sender, sample]);
 
-  assert.equal(h.handlers.get("local-gateway:get")(event), true);
-  assert.equal(h.handlers.get("local-gateway:set")(event, false), false);
-  assert.equal(h.store.data.runLocalGateway, false);
   assert.deepEqual(h.handlers.get("global-hotkey:get")(event), {
     accelerator: "",
     requested: "",
@@ -1625,6 +1622,8 @@ const MAIN_WINDOW_SETTING_CHANNELS = [
   ["minimize-to-tray:set", [true]],
   ["pet-content-protection:get", []],
   ["pet-content-protection:set", [false]],
+  ["local-gateway:get", []],
+  ["local-gateway:set", [false]],
 ];
 const MAIN_WINDOW_ONLY = (channel) => ({
   message: `${channel} is restricted to the main window's dashboard`,
@@ -1652,6 +1651,11 @@ function assertCloseActionRefused(h, channel) {
     h.windowCalls.some(([name]) => ["closeAction.", "trayIcon.", "petContentProtection."].some((p) => name.startsWith(p))),
     false,
     `${channel}: a refused sender must not read or write the setting`,
+  );
+  assert.equal(
+    h.store.writes.some(([key]) => key === "runLocalGateway"),
+    false,
+    `${channel}: a refused sender must not write the local-gateway choice`,
   );
 }
 
@@ -1709,6 +1713,13 @@ test("main-window setting channels refuse when there is no main window", async (
     await assert.rejects(() => h.handlers.get(channel)(mainFrameEvent(), ...args), MAIN_WINDOW_ONLY(channel));
     assertCloseActionRefused(h, channel);
   }
+});
+
+test("local-gateway channels answer the main window's dashboard, including on a remote gateway", async () => {
+  const h = closeActionHarness({ wslGatewayLocal: false, primaryPortOwner: "foreign" });
+  assert.equal(await h.handlers.get("local-gateway:get")(mainFrameEvent()), true);
+  assert.equal(await h.handlers.get("local-gateway:set")(mainFrameEvent(), false), false);
+  assert.equal(h.store.data.runLocalGateway, false);
 });
 
 test("tray-icon channels answer the main window's dashboard, including on a remote gateway", async () => {

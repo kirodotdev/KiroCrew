@@ -693,9 +693,14 @@ function registerShell(deps) {
 
     // This setting deliberately has next-launch semantics. Toggling it never
     // starts or stops the gateway which owns the current session.
-    deps.ipcMain.handle("local-gateway:get", () => (0, deps.isLocalGatewayEnabled)(deps.store));
-    deps.ipcMain.handle("local-gateway:set", (_event, enabled) =>
-      (0, deps.setLocalGatewayEnabled)(deps.store, enabled));
+    deps.ipcMain.handle("local-gateway:get", async (event) => {
+      assertMainWindowDashboard(event, "local-gateway:get");
+      return (0, deps.isLocalGatewayEnabled)(deps.store);
+    });
+    deps.ipcMain.handle("local-gateway:set", async (event, enabled) => {
+      assertMainWindowDashboard(event, "local-gateway:set");
+      return (0, deps.setLocalGatewayEnabled)(deps.store, enabled);
+    });
 
     // THE local-dashboard gate. Every channel whose answer is a fact about the
     // machine in front of the user — rather than about the gateway a window
