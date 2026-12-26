@@ -18,7 +18,7 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_mcp_report``,
 ``_mcp_report_frame_floor``,
 ``_mcp_spec_dropped``, ``_mcp_stub_lost``, ``_mcp_withheld``, ``_member_stub_allowlist``,
-``_mimocode_governed_stop``,
+``_mimocode_governed_stop``, ``_mimocode_repeats``,
 ``_oauth_emitted_servers``, ``_pending_oauth_requests``, ``_pi_mcp_handoff``,
 ``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_pi_switched_off_tools``,
 ``_pi_worker_stub_names``, ``_pid``,
@@ -59,6 +59,7 @@ from kiro_crew.acp.client_timeouts import (
 )
 from kiro_crew.acp.liveness import LivenessOracle, _consume_future_exception
 from kiro_crew.acp.mcp_session_report import McpSessionReport
+from kiro_crew.acp.mimocode_repeated_result import RepeatedResults
 from kiro_crew.acp.runtime_process_tree import ChildRecord
 from kiro_crew.acp.runtime_tree_kill import kill_ending_session_leftovers
 from kiro_crew.acp.stale_compaction import clear_stale_compaction_state
@@ -790,6 +791,7 @@ def _reset_state(self: AcpClient) -> None:
     # The adapter carries its launch's read-back, so dropping it drops that too.
     self._process_adapter = None
     self._mimocode_governed_stop = None
+    self._mimocode_repeats = RepeatedResults()
     # Save PID state before clearing it. A root is confirmed exited only
     # when its own Process reports a reaped return code; a missing or
     # unreadable PID is not enough to reclaim its working directory.
