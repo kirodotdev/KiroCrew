@@ -1702,6 +1702,21 @@ It also pins the other real host paths a test must not reach: the subagent regis
 running gateway sweeps stray entries there as orphans), the 610MB embedding-model
 download, and the agent-state sidecar.
 
+The floor holds only in a run that loads that `conftest.py`. A shared helper can also be
+imported by a file outside the checkout, a `--noconftest` run or a plain script, where
+`config.json` is the developer's live one. So a helper that saves a config or writes under
+`config_dir()`, `kiro_agents_dir()` or `mate_agents_dir()` calls `refuse_real_home()` from
+`test/real_data_home.py` before its first write, and before `config_dir()` or
+`config_path()`, which create the data home. A plain call judges a config save; any other
+write passes the files or folders it writes. Each path must resolve to a place strictly
+inside the system temp folder, `$KIROCREW_SCRATCH` or a folder the run registered (the
+rootdir `conftest.py` registers pytest's basetemp); anywhere else raises. A home, its
+`.kiro`, `.kiro/crew` and `.kiro/crew/scratch` folders, the `KIROCREW_HOME` data home and
+its `scratch` folder, `KIROCREW_SCRATCH_ROOT`, a file system root and a relative path permit nothing. A registered folder is resolved when it is registered. On Windows `USERPROFILE` and `HOMEDRIVE` + `HOMEPATH`, read when the module loads, name the account's home; with neither set, only the temp folder permits. This stops a mistaken write, not a deliberate bypass. A file swapped between the
+check and the write is out of scope, a hard link inside a temporary folder to a live file
+is not detected, and a data home kept inside a permitted folder counts as temporary.
+`test/test_real_data_home.py` fails a helper that writes without the call.
+
 It also carries the [Determinism contract](#determinism-contract-read-this-first)'s
 floors. Two of them act: `_kiro_crew_package_attr_floor` puts back every `kiro_crew.*`
 module, parent-package attribute and root-package global a test replaced, evicted or

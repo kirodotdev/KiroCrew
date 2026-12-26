@@ -30,7 +30,7 @@ CREW_ANSWERED_PATHS_KEY = "_crewAnsweredPaths"
 READ_SETTINGS_KEYS = ("fs_read", "read")
 
 #: The same for the read tool's ``allowedPaths``: the gate answers a covered
-#: read's permission request (``gate_tiers._spec_read_granted``).
+#: read's permission request (``gate_spec_tiers._spec_read_granted``).
 CREW_ANSWERED_READ_PATHS_KEY = "_crewAnsweredReadPaths"
 
 #: The key a projected entry carries ``True`` under when its spec sets the shell's

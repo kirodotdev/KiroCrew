@@ -2521,6 +2521,9 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   Cleanup of a leftover legacy staging file is best-effort: an `OSError` is logged
   at debug level and does not fail a save whose replacement already published.
   A missing legacy file is the normal case and is not logged.
+  A `create` or `create_image` whose write fails removes the folder it made, so
+  the slug is free for a retry; a removal that fails too is logged as a warning,
+  and the write's own error is the one raised.
 - **Tolerant load** — `ArtifactStore._read_meta_file()` hands the parsed file to
   `decode_meta` in `kiro_crew.artifact_store.records`, which ignores unknown keys
   and supplies defaults for missing keys, so future schema additions don't break

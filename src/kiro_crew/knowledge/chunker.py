@@ -28,7 +28,8 @@ def _merge_plan(count: int) -> tuple[int, int]:
 
     Neighbours merge so a document up to MAX_CHUNKS_PER_FILE x MAX_MERGE_WIDTH
     pieces is stored whole within the cap. shortcut: past that the rest is dropped,
-    with a warning; raise the cap once the per-file bounds that read it allow more.
+    with a warning and a mark on each kept chunk (``_mark_partial``); raise the cap
+    once the per-file bounds that read it allow more.
     """
     width = min(MAX_MERGE_WIDTH, max(1, -(-count // MAX_CHUNKS_PER_FILE)))
     kept = min(count, width * MAX_CHUNKS_PER_FILE)
@@ -44,11 +45,23 @@ def _merge_plan(count: int) -> tuple[int, int]:
     return width, kept
 
 
+def _mark_partial(chunks: list[dict], cut_start: int, document_lines: int) -> None:
+    """Set ``partial`` on every chunk of a document whose tail was dropped.
+
+    It is ``(whole lines kept, the document's last line)``. A cut inside a line
+    does not count that line, so a one-line document reads 0 of 1.
+    """
+    partial = (min(chunks[-1]["line_end"], cut_start - 1), document_lines)
+    for chunk in chunks:
+        chunk["partial"] = partial
+
+
 def _fit_cap(chunks: list[dict]) -> list[dict]:
     """Merge neighbouring chunks so at most MAX_CHUNKS_PER_FILE remain."""
     per, kept = _merge_plan(len(chunks))
     if per == 1:
-        return chunks[:kept]
+        return chunks
+    dropped = chunks[kept:]
     chunks = chunks[:kept]
     merged: list[dict] = []
     for g in range(0, len(chunks), per):
@@ -64,6 +77,8 @@ def _fit_cap(chunks: list[dict]) -> list[dict]:
                 "line_end": group[-1]["line_end"],
             }
         )
+    if dropped:
+        _mark_partial(merged, dropped[0]["line_start"], dropped[-1]["line_end"])
     return merged
 
 
@@ -197,6 +212,7 @@ class HeadingAwareChunker:
         # (see _merge_plan for the bound). A merged chunk is the source text it
         # spans, when every piece in it was located.
         per, kept = _merge_plan(len(located))
+        dropped = located[kept:]
         located = located[:kept]
         raw_chunks: list[str] = []
         lines: list[tuple[int, int]] = []
@@ -237,6 +253,8 @@ class HeadingAwareChunker:
                     "line_end": line_end,
                 }
             )
+        if dropped:
+            _mark_partial(result, dropped[0][3], dropped[-1][4])
         return result
 
     def _recursive_split(self, text: str, separators: list[str]) -> list[str]:
