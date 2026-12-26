@@ -47,7 +47,8 @@ def audit_teammate_default(request: Any, stored: str) -> None:
         sel().log_api_access(
             caller=teammate_caller("dashboard:default_approval_mode", request),
             operation=f"default_approval_mode:{stored}",
-            outcome="enabled",
+            # As the All chats press records it: Off (new chats on Normal) is a narrowing.
+            outcome="disabled" if stored in ("off", "normal") else "enabled",
             resources="",
         )
     except Exception:  # noqa: BLE001 -- the save stands; the audit failure is logged

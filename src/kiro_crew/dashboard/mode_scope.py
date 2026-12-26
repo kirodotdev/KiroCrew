@@ -812,10 +812,16 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
             if shown != current:
                 return await _changed_response(current)
         expected = shown if isinstance(shown, str) else None
+        from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
+
         try:
+            # Whole, from the drop through the chats: a cancel waits for it, so the
+            # saved default, the record and the live chats never part.
             if mode == ALL_CHATS_OFF:
-                return await _press_off(state, pressed, expected, press)
-            return await _press_all_chats(state, mode, pressed, seen, expected, press)
+                return await run_to_completion(_press_off(state, pressed, expected, press))
+            return await run_to_completion(
+                _press_all_chats(state, mode, pressed, seen, expected, press)
+            )
         finally:
             if press.undo and not press.landed:
                 # A drop of the old-YOLO move whose default never landed is put back.
@@ -830,17 +836,32 @@ def _access_ended() -> web.Response:
 
 
 class _Press:
-    """Who pressed All chats and what the press dropped: *still* rechecks a teammate's
-    admission at each write, *caller* names them in the audit, *undo* is what the drop of
-    the old-YOLO move changed, and *landed* is filled once the default is written."""
+    """Who pressed All chats and what the press dropped: :meth:`check` rechecks a
+    teammate's admission at each write, *caller* names them in the audit, *undo* is what
+    the drop of the old-YOLO move changed, and *landed* is filled once the default is
+    written."""
 
     def __init__(self, still: Callable[[], bool] | None = None, caller: str = _SEL_CALLER) -> None:
-        self.still, self.caller = still, caller
+        self._still, self.caller = still, caller
         self.undo: list[Any] = []
         self.landed: list[bool] = []
+        self._ended = False
+
+    @property
+    def still(self) -> Callable[[], bool] | None:
+        """The check each write asks, or ``None`` for the owner's press."""
+        return None if self._still is None else self.check
+
+    def check(self) -> bool:
+        """The teammate's admission now; a no is kept, so the write it refused reads as
+        refused for lost access even if they are admitted again a moment later."""
+        if self._still is not None and not self._still():
+            self._ended = True
+        return not self._ended
 
     def ended(self) -> bool:
-        return self.still is not None and not self.still()
+        """Whether a write of this press was refused because the teammate's access ended."""
+        return self._ended
 
     def audit(self, operation: str, outcome: str, pressed: Any) -> Callable[[], None]:
         """The press's SEL record, made by the worker once the default is written."""
@@ -862,17 +883,32 @@ class _Press:
         return record
 
 
+_MOVE_RERUN_ATTR = "_yolo_move_reruns"
+
+
 async def _restore_move(state: Any, undo: list[Any]) -> None:
-    """Put back an old-YOLO move dropped for a write that did not land. Never raises."""
+    """Put back an old-YOLO move dropped for a write that did not land. Never raises.
+
+    A move put back after the boot already looked for one still runs this boot: its
+    run is started here and waits for the All chats lock the caller holds."""
     from kiro_crew import kept_grants
     from kiro_crew.dashboard import yolo_migration
     from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 
     try:
-        if await drained_to_thread(yolo_migration.restore, undo) is False:  # None: superseded
+        back = await drained_to_thread(yolo_migration.restore, undo)
+        if back is False:  # None: superseded
             state.notify(
                 "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
             )
+        elif back and await drained_to_thread(yolo_migration.pending):
+            runs = getattr(state, _MOVE_RERUN_ATTR, None)
+            if not isinstance(runs, set):
+                runs = set()
+                setattr(state, _MOVE_RERUN_ATTR, runs)
+            run = asyncio.ensure_future(yolo_migration.apply_pending(state))
+            runs.add(run)
+            run.add_done_callback(runs.discard)
     except Exception:
         logger.warning("Could not put the old YOLO's move back", exc_info=True)
 
@@ -981,7 +1017,7 @@ async def _press_all_chats(
         # Only the chats that can hold it: every other one falls back to Normal.
         keeps = [slot for slot in keeps if await approve_for_me_eligible(state, slot)]
     if not await save_widening(state, keeps, mode, owner_set=True, pick=saved, own_pick=False):
-        if press.ended():
+        if press.still is not None and not press.check():
             return _access_ended()
         # Saved before it takes effect: nothing is written while the disk refuses.
         return not_saved_response()
@@ -990,7 +1026,8 @@ async def _press_all_chats(
             state, mode, pressed, plan, saved, {slot.key for slot in keeps}, expected, press
         )
     finally:
-        saved.release()
+        # Off the loop: a release that narrows the record unlinks it.
+        await drained_to_thread(saved.release)
 
 
 async def _press_saved(
@@ -1003,6 +1040,8 @@ async def _press_saved(
     expected: str | None = None,
     press: _Press | None = None,
 ) -> web.Response:
+    from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
+
     press = press or _Press()
     try:
         # False: the mode is in force but its directory sync was refused.
@@ -1013,13 +1052,13 @@ async def _press_saved(
             audit=press.audit(f"all_chats_mode:{mode}", "enabled", pressed),
         )
         if wrote is None and press.ended():
-            saved.release()
+            await drained_to_thread(saved.release)
             await record_or_notify(state)
             return _access_ended()
         if wrote is None and expected is not None:
             # A Settings save changed All chats after the press read it: no chat
             # takes this press, and the record drops the entries it saved now.
-            saved.release()
+            await drained_to_thread(saved.release)
             await record_or_notify(state)
             return await _changed_response()
         written = bool(wrote)

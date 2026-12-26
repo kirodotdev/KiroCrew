@@ -1326,7 +1326,7 @@ def test_a_reads_change_rechecks_its_fence_after_ending_trust_scopes(
 
     live = [True]
 
-    async def ending(_slots: Any, _caller: Any) -> None:
+    async def ending(_slots: Any, _caller: Any, _still: Any = None) -> None:
         live[0] = False  # the card's prompt was answered while this awaited
 
     monkeypatch.setattr(chat_handlers, "_end_trust_scopes", ending)

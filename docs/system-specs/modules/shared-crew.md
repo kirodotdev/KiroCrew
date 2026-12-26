@@ -1017,7 +1017,10 @@ under the config lock, the audit names the teammate (`dashboard:all_chats:<subje
 `dashboard:default_approval_mode:<subject>`, recorded by the worker that wrote the file),
 and a drop of the old-YOLO move whose default never landed is put back under the All
 chats lock unless something changed it since, with a boot mark it turned away
-meanwhile (`yolo_migration.restore`).
+meanwhile (`yolo_migration.restore`), and run this boot if it is owed. A press runs whole
+once begun (a cancel waits for it), keeps the first no its admission check gives
+(`_Press.check`), and each scoped or gateway grant clear it reaches asks that check in
+its worker right before the grant ends.
 A session a Bot opened loses that mark once a person picks its mode by hand (Trust,
 Trust reads or Normal from its own pane, or a card's Trust: `slot_approval`,
 `slot_approve`, `permission_prompt` among others), and from then on both presses reach it as they

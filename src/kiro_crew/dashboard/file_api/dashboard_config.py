@@ -752,10 +752,27 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             from kiro_crew.dashboard import mode_scope, yolo_migration
 
             move_lock = mode_scope._all_chats_lock(request.app["state"])
-            await move_lock.acquire()
+            try:
+                await move_lock.acquire()
+            except asyncio.CancelledError:
+                # Cancelled while it queued behind a press: nothing was changed.
+                _sel().log_tool_invocation(
+                    session_key="dashboard",
+                    tool_name="dashboard_config_write",
+                    outcome="failure",
+                    error="request_cancelled",
+                )
+                raise
             try:
                 move_dropped = await drained_to_thread(yolo_migration.cancel, move_undo)
-            except BaseException:
+            except BaseException as exc:
+                if isinstance(exc, asyncio.CancelledError):
+                    _sel().log_tool_invocation(
+                        session_key="dashboard",
+                        tool_name="dashboard_config_write",
+                        outcome="failure",
+                        error="request_cancelled",
+                    )
                 try:
                     await mode_scope._restore_move(request.app["state"], move_undo)
                 finally:
@@ -882,7 +899,11 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 session_key="dashboard",
                 tool_name="dashboard_config_write",
                 outcome="success" if committed else "failure",
-                error="request_cancelled_sync_unconfirmed" if committed else "request_cancelled",
+                error=(
+                    "request_cancelled_sync_unconfirmed"
+                    if committed and not synced
+                    else "request_cancelled"
+                ),
             )
             raise
         except PendingEditBlocksSave:

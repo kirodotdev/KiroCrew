@@ -180,7 +180,8 @@ async def test_a_save_cancelled_while_its_worker_writes_still_lands_whole(
 
     def slow_write(*args: Any, **kwargs: Any) -> Any:
         started.set()
-        release.wait(10)
+        if not release.wait(10):
+            raise TimeoutError("the test never released the write")
         return real(*args, **kwargs)
 
     monkeypatch.setattr(loader, "update_config_locked", slow_write)
@@ -188,10 +189,16 @@ async def test_a_save_cancelled_while_its_worker_writes_still_lands_whole(
 
     async def cancelled_mid_write(request: web.Request) -> web.Response:
         task = asyncio.ensure_future(files_mod.api_dashboard_config(request))
-        while not started.is_set():
-            await asyncio.sleep(0.01)
-        task.cancel()
-        release.set()
+        try:
+            # The worker's entry, or the handler's own early answer, within 10 s.
+            for _ in range(1000):
+                if started.is_set() or task.done():
+                    break
+                await asyncio.sleep(0.01)
+            assert started.is_set(), (await task) if task.done() else "the write never began"
+            task.cancel()
+        finally:
+            release.set()
         with pytest.raises(asyncio.CancelledError):
             await task
         return web.json_response({"cancelled": True})
@@ -206,7 +213,7 @@ async def test_a_save_cancelled_while_its_worker_writes_still_lands_whole(
     assert synced == [True]
     assert [a for a in sel.access if a["operation"] == "default_approval_mode:trust"]
     (logged,) = [t for t in sel.tools if str(t.get("error", "")).startswith("request_cancelled")]
-    assert logged["outcome"] == "success"
+    assert (logged["outcome"], logged["error"]) == ("success", "request_cancelled")
     assert yolo_migration.pending() is False
 
 
@@ -361,3 +368,157 @@ async def test_a_cancel_inside_the_put_back_still_releases_the_all_chats_lock(
     async with TestClient(TestServer(app)) as client:
         resp = await client.put("/save", json={"default_approval_mode": "trust"})
         assert (await resp.json()) == {"locked": False}
+
+
+# -- cancels, lost access and the audit at each step --------------------------------
+
+
+@pytest.fixture
+def stub_press(monkeypatch) -> Any:
+    """A press whose writes are doubles: the default write asks the press's check."""
+    from unittest.mock import AsyncMock
+
+    from kiro_crew import approval_mode_policy
+    from kiro_crew.dashboard import chat_handlers
+
+    async def _read(request):
+        return request.body, None
+
+    monkeypatch.setattr(chat_handlers, "read_bounded_json", _read)
+    monkeypatch.setattr(mode_scope.chat_yolo, "scope", lambda: mode_scope.chat_yolo.SCOPE_OFF)
+    monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: True)
+    monkeypatch.setattr("kiro_crew.config.loader.overlay_pins", lambda *_a: False)
+    monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
+    monkeypatch.setattr(mode_scope, "apply_all_chats", AsyncMock(return_value=0))
+    monkeypatch.setattr(yolo_migration, "cancel", lambda *_a, **_k: True)
+    gate = asyncio.Event()
+    seen: dict[str, Any] = {"gate": gate, "hold": False}
+
+    async def _write_default(mode, **kw):
+        if seen["hold"]:
+            await gate.wait()
+        still = kw.get("still")
+        return None if still is not None and not still() else True
+
+    monkeypatch.setattr(mode_scope, "_write_default", _write_default)
+    return seen
+
+
+class _Req(dict):
+    def __init__(self, state: Any, body: dict) -> None:
+        super().__init__()
+        self.headers: dict = {}
+        self.app = {"state": state}
+        self.body = body
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_press_still_reaches_its_chats(stub_press) -> None:
+    """Cancelled while the default writes: the press finishes whole, chats included."""
+    stub_press["hold"] = True
+    state = type("S", (), {"_slots": {}})()
+    task = asyncio.ensure_future(mode_scope.api_all_chats_mode(_Req(state, {"mode": "normal"})))
+    for _ in range(100):
+        await asyncio.sleep(0)
+    task.cancel()
+    stub_press["gate"].set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    mode_scope.apply_all_chats.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_press_refused_for_lost_access_stays_refused_when_they_are_back(
+    monkeypatch, stub_press
+) -> None:
+    """The write's no is the answer: a re-admission before the press reads it neither
+    turns the refusal into a commit nor sends the chats the press."""
+    answers = iter([False, True, True, True])
+    monkeypatch.setattr(mode_scope, "teammate_admission", lambda _r: lambda: next(answers))
+    state = type("S", (), {"_slots": {}})()
+
+    resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "off"}))
+
+    assert resp.status == 403 and b"teammate_access_ended" in resp.body
+    mode_scope.apply_all_chats.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_scoped_grant_clear_asks_the_fence_before_each_grant(monkeypatch) -> None:
+    from kiro_crew.dashboard import chat_handlers as slot_approval  # its functions' globals
+
+    ended: list[str] = []
+    so = type("SO", (), {"deactivate_scope": lambda _s, scope: ended.append(scope)})()
+    monkeypatch.setattr(slot_approval, "safety_override", lambda: so)
+    monkeypatch.setattr(
+        slot_approval, "sel", lambda: type("L", (), {"log_api_access": lambda *_a, **_k: None})()
+    )
+    slots = [type("Slot", (), {"_trust_scope": f"s{i}", "key": f"k{i}"})() for i in range(3)]
+    answers = iter([True, False, True])
+
+    await slot_approval._end_trust_scopes(slots, lambda label: label, lambda: next(answers))
+
+    assert ended == ["s0"]
+
+
+@pytest.mark.asyncio
+async def test_a_save_cancelled_while_it_waits_behind_a_press_is_audited(
+    tmp_path, sel, invites, config
+) -> None:
+    from kiro_crew.dashboard.handlers import files as files_mod
+
+    state = _make_state(tmp_path)
+
+    async def cancelled_in_the_queue(request: web.Request) -> web.Response:
+        lock = mode_scope._all_chats_lock(state)
+        async with lock:
+            task = asyncio.ensure_future(files_mod.api_dashboard_config(request))
+            for _ in range(1000):  # until the save waits in the lock's queue, within 10 s
+                if lock._waiters or task.done():
+                    break
+                await asyncio.sleep(0.01)
+            assert lock._waiters, "the save never queued behind the press"
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        return web.json_response({"cancelled": True})
+
+    app = _teammates_app(state)
+    app.router.add_put("/queued", cancelled_in_the_queue)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.put("/queued", json={"default_approval_mode": "trust"})
+        assert (await resp.json()) == {"cancelled": True}
+
+    assert "default_approval_mode" not in config.read_text(encoding="utf-8")
+    (row,) = [t for t in sel.tools if t.get("error") == "request_cancelled"]
+    assert row["outcome"] == "failure"
+
+
+@pytest.mark.asyncio
+async def test_a_teammates_save_of_normal_is_audited_as_a_narrowing(
+    tmp_path, sel, invites, config
+) -> None:
+    status, body = await _put_default(_make_state(tmp_path), "off")
+
+    assert status == 200, body
+    (audit,) = [a for a in sel.access if a["operation"] == "default_approval_mode:off"]
+    assert audit["outcome"] == "disabled"
+
+
+@pytest.mark.asyncio
+async def test_a_move_put_back_after_the_boot_looked_still_runs_this_boot(
+    monkeypatch, pending_move
+) -> None:
+    from unittest.mock import AsyncMock
+
+    run = AsyncMock(return_value=True)
+    monkeypatch.setattr(yolo_migration, "apply_pending", run)
+    undo: list = []
+    assert yolo_migration.cancel(undo) is True
+    state = type("S", (), {"notify": lambda *_a: None})()
+
+    await mode_scope._restore_move(state, undo)
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+    run.assert_awaited_once_with(state)
