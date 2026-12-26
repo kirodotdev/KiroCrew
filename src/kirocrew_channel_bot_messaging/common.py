@@ -34,6 +34,11 @@ HISTORY_MAX = 200
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 _EMOJI = re.compile(r"[a-z0-9_+-]{1,64}")
 KINDS = frozenset({"bot", "person"})
+#: A Bot's home channel is ``home-<bot>``: an ordinary channel whose one Bot is that
+#: Bot, with the people who reach the Bot's chat. Only ``open_home`` makes one; no
+#: other channel takes the prefix.
+HOME_PREFIX = "home-"
+MAX_NAME = 120
 LISTEN_MODES = frozenset({"all", "mentions"})
 READ_ONLY = ToolAnnotations(read_only_hint=True)
 
@@ -44,6 +49,16 @@ def valid_id(value: str, what: str) -> str:
     if not _ID.fullmatch(value):
         raise ToolError(f"{what} must be 1-80 letters, digits, '.', '_' or '-'")
     return value
+
+
+def home_id(bot: str) -> str:
+    """The home channel of Bot *bot*: the prefix and the Bot's whole id, so every valid
+    Bot id (up to 80 characters) has one, a few characters past a channel id's own cap."""
+    return HOME_PREFIX + valid_id(bot, "bot")
+
+
+def is_home(conversation: str) -> bool:
+    return conversation.startswith(HOME_PREFIX)
 
 
 def valid_emoji(value: str) -> str:
@@ -118,7 +133,14 @@ class Writer:
         if not text.strip():
             raise ToolError("text is empty")
         data = {"text": checked_text(text), "thread": ""}
-        seq = self.append(
-            conversation, "message.posted", member, data, self.must_be(conversation, member, kind)
-        )
+        member_check = self.must_be(conversation, member, kind)
+
+        def check() -> None:
+            member_check()
+            # A home channel whose Bot left (deleted) takes no post: nobody would hear it.
+            home = self.store.home_of(conversation)
+            if home and self.store.member_kind(conversation, home) != "bot":
+                raise StoreError(f"no Bot in {conversation} to hear it")
+
+        seq = self.append(conversation, "message.posted", member, data, check)
         return {"message_id": str(seq), "conversation": conversation}

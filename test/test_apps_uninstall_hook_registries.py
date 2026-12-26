@@ -16,6 +16,7 @@ import pytest
 from dashboard_owner_helpers import owner_claims
 
 import kiro_crew.apps.teardown as teardown
+from kiro_crew.apps.bridges import RegistrationResult
 
 APP = "test-app"
 
@@ -117,7 +118,7 @@ class TestUninstallDropsTheHooks:
                 return_value=MagicMock(ok=True, to_dict=lambda: {"ok": True}),
             ),
             patch("kiro_crew.apps.routes.stop_app_backend", return_value=None),
-            patch("kiro_crew.apps.routes.deregister_app", return_value=None),
+            patch("kiro_crew.apps.routes.deregister_app", return_value=RegistrationResult()),
             patch(
                 "kiro_crew.apps.teardown.on_app_disable",
                 new_callable=AsyncMock,

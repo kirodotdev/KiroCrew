@@ -100,7 +100,7 @@ def _workspace_call_arguments(
     if not isinstance(params, dict) or "tool_id" not in params:
         return params, True
     inner = session_directive.deferred_call_arguments(params)
-    if inner is not None and params["tool_id"] == f"{server}::{tool}":
+    if inner is not None and params["tool_id"] in session_directive.deferred_tool_ids(server, tool):
         return inner, True
     return params, False
 
@@ -1007,6 +1007,7 @@ def build_permission_event(
     # values "allow_once"/"allow_always". Accept both shapes and remember the
     # actual optionIds keyed by kind so approve/reject can echo the exact id.
     options: list[dict[str, str]] = []
+    engine_options: list[dict[str, str | None]] = []
     kind_to_id: dict[str, str] = {}
     raw_options = params.get("options", [])
     for o in raw_options if isinstance(raw_options, list) else []:
@@ -1024,6 +1025,12 @@ def build_permission_event(
         if not isinstance(opt_kind, str):
             opt_kind = ""
         options.append({"id": opt_id, "label": opt_label})
+        offered: dict[str, str | None] = {
+            "id": opt_id,
+            "kind": opt_kind or None,
+            "label": opt_label or None,
+        }
+        engine_options.append(offered)
         if not opt_kind:
             opt_kind = _LEGACY_OPTION_KIND.get(opt_id.lower(), "")
         if not opt_kind:
@@ -1036,6 +1043,8 @@ def build_permission_event(
                 opt_kind = "reject_once"
         if opt_kind:
             kind_to_id.setdefault(opt_kind, opt_id)
+            if offered["kind"] is None:
+                offered["read_as"] = opt_kind
     if not options:
         options = [
             {"id": OPTION_ALLOW_ONCE, "label": "Allow once"},
@@ -1657,6 +1666,28 @@ def build_permission_event(
     if _purpose:
         _purpose = _redact(_purpose)
 
+    # codex-acp's read/search command frames carry no params; its approval request
+    # states the command. Picked out here as an untrusted candidate only; the
+    # session handle rebuilds a child's request from it as that child's unknown
+    # command (``codex_child_reads.rebuild_as_unknown_command``).
+    # Imported at the one call, so the dispatch facade re-binds no name for it.
+    from kiro_crew.acp.codex_child_reads import codex_read_command_candidate
+
+    _codex_read_command = codex_read_command_candidate(
+        harness_backend=harness_backend,
+        tool_call=tool_call,
+        cached_shell=cached_shell,
+        cached_params=_resolved_raw_params,
+        harness_tool_name=(
+            harness_tool_name_cache.get(_ck, "")
+            if harness_tool_name_cache is not None and tool_call_id
+            else ""
+        ),
+        mcp_server_name=_mcp_server_name,
+        envelope_present=envelope is not None,
+        tool_call_id_reused=_tool_call_id_reused,
+    )
+
     event = AcpEvent(
         kind=EVENT_PERMISSION_REQUEST,
         request_id=request_id,
@@ -1664,12 +1695,14 @@ def build_permission_event(
         tool_kind=tool_kind,
         raw_params_trusted=_raw_params_trusted,
         tool_call_id_reused=_tool_call_id_reused,
+        codex_read_command=_codex_read_command,
         connection_mcp_identity=_pi_connection_identity(
             harness_backend, envelope, harness_mcp_servers
         )
         or _connection_identity,
         shell_classified=cached_shell is not None,
         options=options,
+        engine_options=engine_options or None,
         offered_allow={
             slot: kind_to_id[kind]
             for slot, kind in (("once", "allow_once"), ("always", "allow_always"))

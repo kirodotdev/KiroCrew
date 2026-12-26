@@ -139,6 +139,66 @@ def _is_link_unsupported(exc: OSError) -> bool:
     return getattr(exc, "winerror", None) in _LINK_UNSUPPORTED_WINERRORS
 
 
+def publish_staged_once(staged: str | os.PathLike[str], dest: str | os.PathLike[str]) -> bool:
+    """Publish the fully written *staged* file at *dest*, never replacing one already there.
+
+    The publish step of the small stage-then-link writers (the beacon install
+    id, the telemetry salt, the app receipt secret, the trace namespace). Both
+    names share one directory. ``os.link`` never replaces *dest*, so racing
+    first writers converge on one value.
+
+    On a filesystem that cannot hard-link (FAT/exFAT), and only then, the
+    staged file is moved into place by an atomic no-replace rename instead,
+    once it is proven owner-only (:func:`_require_owner_only`). Any other link
+    error, a host without that rename, and Windows raise ``OSError``, so the
+    caller degrades as it would without this fallback. shortcut: Windows has
+    no fallback because the volumes there without hard links keep no access
+    lists, so a secret on one cannot be owner-only; probe FILE_PERSISTENT_ACLS
+    if such a volume with access lists becomes a supported home.
+
+    Returns True when *dest* now holds the staged bytes, False when another
+    writer published first and the caller must adopt what is on disk.
+    """
+    try:
+        os.link(staged, dest)
+        return True
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        if not _is_link_unsupported(exc) or not platform_compat.IS_POSIX:
+            raise
+    staged_path, dest_path = Path(staged), Path(dest)
+    if staged_path.parent != dest_path.parent:
+        raise OSError(errno.EXDEV, "staged file is not beside its destination", str(dest))
+    _require_owner_only(staged_path)
+    # Follows a symlinked parent (a data home linked onto the mount): the staged
+    # file was written through the same path, so both names resolve alike.
+    dir_fd = os.open(dest_path.parent, os.O_RDONLY | _O_DIRECTORY | _O_CLOEXEC)
+    try:
+        platform_compat.rename_noreplace(
+            staged_path.name, dest_path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd
+        )
+    except FileExistsError:
+        return False
+    except NotImplementedError as exc:
+        raise OSError(errno.ENOTSUP, "no atomic no-replace rename here", str(dest)) from exc
+    finally:
+        os.close(dir_fd)
+    return True
+
+
+def _require_owner_only(path: Path) -> None:
+    """Raise ``OSError`` unless *path* is now restricted to its owner (POSIX).
+
+    The callers apply their lockdown best-effort. On a FAT or exFAT mount the
+    mode comes from the mount options, so a ``chmod`` can fail or not take; a
+    secret published there anyway would be readable by other accounts.
+    """
+    platform_compat.restrict_to_owner(path)
+    if os.stat(path).st_mode & GROUP_OTHER_BITS:
+        raise PermissionError(errno.EPERM, "the mount keeps the file readable by others")
+
+
 def owner_only_opener(path: str, flags: int) -> int:
     """An ``opener=`` for :func:`open` that creates the file ``0600``.
 
@@ -291,7 +351,9 @@ def open_log_for_append_owner_only(path: str | os.PathLike[str]) -> TextIO:
     return handle
 
 
-def open_append_only_fd(path: str | os.PathLike[str], *, text: bool = False) -> int | None:
+def open_append_only_fd(
+    path: str | os.PathLike[str], *, text: bool = False, share_delete: bool = False
+) -> int | None:
     """On Windows, a descriptor on *path* with append-only access; else None.
 
     The Windows C runtime emulates ``O_APPEND`` and ``open(path, "a")`` with a
@@ -303,6 +365,12 @@ def open_append_only_fd(path: str | os.PathLike[str], *, text: bool = False) -> 
     when absent; release the descriptor with ``os.close``. The descriptor is in
     binary mode, as Python's own ``open`` gives; *text* puts it in the C runtime's
     text mode instead, as ``os.open`` without ``O_BINARY`` gives.
+
+    *share_delete* opens it sharing delete as well, so another open may rename
+    the file while this descriptor lives and the descriptor's writes follow it.
+    A log rotated by rename (``gateway.log``) asks for it: without it, Windows
+    refuses that rename for as long as the descriptor lives, and a detached
+    gateway holds one on its own stdout and stderr for its whole run.
 
     None off Windows, where ``O_APPEND`` is already one kernel step, and when the
     append-only open fails for any reason (a link or anything but a regular file
@@ -319,7 +387,7 @@ def open_append_only_fd(path: str | os.PathLike[str], *, text: bool = False) -> 
         if not platform_compat.IS_WINDOWS:
             return None
         fd = platform_compat.win_open_no_reparse(
-            path, directory=False, links_only=True, append=True
+            path, directory=False, links_only=True, append=True, share_delete=share_delete
         )
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(errno.EINVAL, "not a regular file", os.fspath(path))
@@ -342,6 +410,7 @@ def open_append_only(
     mode: str,
     *,
     open_func: Callable[..., Any] = open,
+    share_delete: bool = False,
     **kwargs: object,
 ) -> Any:
     """``open_func(path, mode, opener=..., **kwargs)`` on :func:`open_append_only_fd`'s descriptor.
@@ -350,9 +419,10 @@ def open_append_only(
     then opens *path* the way it always did. The descriptor reaches ``open_func``
     through its ``opener``: once the opener has handed it over, ``io.open`` closes
     it on any later failure, and before that this helper does, so it is closed
-    exactly once. Like :func:`open_append_only_fd`, it never logs.
+    exactly once. *share_delete* is :func:`open_append_only_fd`'s. Like
+    :func:`open_append_only_fd`, it never logs.
     """
-    fd = open_append_only_fd(path)
+    fd = open_append_only_fd(path, share_delete=share_delete)
     if fd is None:
         return None
     handed = False
@@ -402,6 +472,10 @@ def _file_chmod_supported(*, with_dir_fd: bool) -> bool:
     return not with_dir_fd or os.chmod in os.supports_dir_fd
 
 
+class _ModeKept(OSError):
+    """The filesystem accepted a ``chmod`` and the file still has a group or other bit."""
+
+
 def _chmod_file_to_owner(name: str, expected: os.stat_result, *, dir_fd: int | None = None) -> bool:
     """Drop group/other bits from the regular file *name*, without opening it for I/O.
 
@@ -411,6 +485,11 @@ def _chmod_file_to_owner(name: str, expected: os.stat_result, *, dir_fd: int | N
     names a different inode from the one the caller checked). Raises the ``chmod``'s own
     ``OSError`` -- ``EPERM``, ``EROFS`` -- so a refusal is never mistaken for a
     success.
+
+    "Changed" is read back, not taken from the ``chmod`` returning: a filesystem
+    that takes its modes from its mount options (FAT, exFAT) accepts the call and
+    keeps the mode it had. A file that still has a group or other bit afterwards
+    raises :class:`_ModeKept`, an ``OSError`` like a refusal.
 
     It does not ``open`` + ``fchmod`` + ``close``, because closing any descriptor on
     a file releases every POSIX record lock this process holds on it (the
@@ -435,6 +514,8 @@ def _chmod_file_to_owner(name: str, expected: os.stat_result, *, dir_fd: int | N
             if not _tightenable(st) or (st.st_dev, st.st_ino) != (expected.st_dev, expected.st_ino):
                 return False
             os.chmod(f"/proc/self/fd/{fd}", stat.S_IMODE(st.st_mode) & ~GROUP_OTHER_BITS)
+            if stat.S_IMODE(os.fstat(fd).st_mode) & GROUP_OTHER_BITS:
+                raise _ModeKept(name)
         finally:
             os.close(fd)  # an O_PATH descriptor: closing it releases no lock
         return True
@@ -446,6 +527,13 @@ def _chmod_file_to_owner(name: str, expected: os.stat_result, *, dir_fd: int | N
         dir_fd=dir_fd,
         follow_symlinks=False,
     )
+    after = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    if (after.st_dev, after.st_ino) != (expected.st_dev, expected.st_ino):
+        # Renamed over meanwhile (a log rolled over, a save replaced it): the file
+        # the caller checked is gone from this name, and this mode is another file's.
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
+    if stat.S_IMODE(after.st_mode) & GROUP_OTHER_BITS:
+        raise _ModeKept(name)
     return True
 
 
@@ -642,6 +730,10 @@ class TightenReport:
     errors: int = 0
     complete: bool = False
     stopped: str = ""
+    #: Entries with group or other bits that the sweep reaches but cannot narrow,
+    #: whether the change raises or the filesystem accepts it without applying it.
+    #: Each one is counted under ``errors`` as well.
+    mode_kept: int = 0
 
 
 #: Deepest directory level the sweep descends to below a store. Bounds the
@@ -752,9 +844,17 @@ class _Sweep:
         if self._should_stop is not None and self._should_stop():
             self._stop(SWEEP_STOPPED_FOR_SHUTDOWN)
 
-    def _failed(self, exc: OSError) -> None:
-        """Count one refused change; stop on ``EROFS`` or a run of permission refusals."""
+    def _failed(self, exc: OSError, *, loose: bool) -> None:
+        """Count one refused change; stop on ``EROFS`` or a run of permission refusals.
+
+        *loose* says the entry had a group or other bit when the sweep reached it.
+        An entry removed meanwhile is not counted: nothing is left to narrow.
+        """
+        if isinstance(exc, FileNotFoundError):
+            return
         self.report.errors += 1
+        if loose:
+            self.report.mode_kept += 1
         if exc.errno == errno.EROFS:
             self._stop("read-only filesystem")
         self._refusals = self._refusals + 1 if exc.errno in (errno.EACCES, errno.EPERM) else 0
@@ -862,14 +962,21 @@ class _Sweep:
             else:
                 report.errors += 1  # the name names a different inode from the lstat's
             self._refusals = 0
+        except _ModeKept:
+            # Not a refusal: the walk goes on, and the entry is counted as one the
+            # sweep reached and could not narrow.
+            report.errors += 1
+            report.mode_kept += 1
+            self._refusals = 0
         except OSError as exc:
-            self._failed(exc)
+            self._failed(exc, loose=True)
 
     def _directory(self, dir_fd: int, name: str, st: os.stat_result, depth: int) -> None:
+        loose = bool(stat.S_IMODE(st.st_mode) & GROUP_OTHER_BITS)
         try:
             fd = os.open(name, _DIR_OPEN_FLAGS, dir_fd=dir_fd)
         except OSError as exc:
-            self._failed(exc)
+            self._failed(exc, loose=loose)
             return
         handed_over = False
         try:
@@ -879,13 +986,19 @@ class _Sweep:
                 return
             if stat.S_IMODE(fst.st_mode) & GROUP_OTHER_BITS:
                 os.fchmod(fd, stat.S_IMODE(fst.st_mode) & ~GROUP_OTHER_BITS)
-                self.report.tightened += 1
+                # Read back, as _chmod_file_to_owner does: a mount that fixes its
+                # modes accepts the fchmod and changes nothing.
+                if stat.S_IMODE(os.fstat(fd).st_mode) & GROUP_OTHER_BITS:
+                    self.report.mode_kept += 1
+                    self.report.errors += 1
+                else:
+                    self.report.tightened += 1
             self._refusals = 0
             if depth + 1 < MAX_SWEEP_DEPTH:
                 handed_over = True  # _push owns the descriptor from here, listed or not
                 self._push(fd, depth + 1)
         except OSError as exc:
-            self._failed(exc)
+            self._failed(exc, loose=loose)
         finally:
             if not handed_over:
                 os.close(fd)
@@ -976,7 +1089,11 @@ def tighten_stores_to_owner(
     :data:`MAX_SWEEP_DEPTH` below each store. The sweep stops early on ``EROFS``,
     a run of permission refusals, or *should_stop* answering True (also checked
     per entry). Whatever the filesystem answers, it never raises and logs
-    nothing per entry; the report says how far it got. Entries already
+    nothing per entry; the report says how far it got. An entry with group or
+    other bits that the sweep reaches but cannot narrow counts under both
+    ``mode_kept`` and ``errors``, never under ``tightened``, whether the change
+    raises or the filesystem accepts it without applying it (a FAT or exFAT
+    mount). Entries already
     owner-only cost one ``lstat`` and nothing else. A store list that is not
     made of relative paths raises ``ValueError`` (:func:`_store_groups`). A no-op
     on Windows, where the mode bits carry no access control.
@@ -1139,11 +1256,16 @@ def tighten_data_home(
             report.stopped,
             report.visited,
         )
-    elif report.errors:
+        # The stop reason above says what ended the sweep, and ``errors`` may hold
+        # only that. The entries it reached and could not narrow are still reported.
+        could_not_tighten = report.mode_kept
+    else:
+        could_not_tighten = report.errors
+    if could_not_tighten:
         logger.warning(
             "SECURITY: Owner-only sweep of the data home could not tighten %d entr(ies); "
             "they keep their current permissions",
-            report.errors,
+            could_not_tighten,
         )
     if report.unsupported:
         logger.warning(

@@ -76,7 +76,7 @@ OFFICIAL_CATALOG_URL = f"{OFFICIAL_CATALOG_BASE}official-registry.json"
 #: contract it does not know.
 SUPPORTED_SCHEMA_VERSION = 1
 
-CACHE_TTL = 3600  # 1 hour
+CACHE_TTL = 60 * 60
 #: How long a FAILED fetch is remembered. Without this, an outage at
 #: ``apps.crew.kiro.dev`` costs every ``GET /api/apps/registry`` a fresh attempt
 #: and up to ``FETCH_TIMEOUT`` seconds of wall clock, for as long as the outage
@@ -564,10 +564,32 @@ _DISCLOSED_PERMISSIONS = (
     "slack",
     "pods",
     "pullRequests",
+    "hosts",
+    "webhookConnections",
 )
 
 
 def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """:func:`_disclosed_grants`, plus the ``ownerActions`` rows the trust prompt lists.
+
+    Each row is ``{kind, performer, words, risk, entry}``
+    (``owner_actions_manifest.disclosed``): who does it, what it does and its class,
+    which says whether "Trust all tools" answers it.
+    """
+    disclosed = _disclosed_grants(entry)
+    try:
+        from kiro_crew.apps.owner_actions_manifest import disclosed as owner_action_rows
+
+        rows = owner_action_rows(entry)
+    except (TypeError, ValueError, AttributeError):
+        logger.debug("app %s: invalid ownerActions omitted", entry.get("name"), exc_info=True)
+        rows = []
+    if not rows:
+        return disclosed
+    return {**(disclosed or {}), "ownerActions": rows}
+
+
+def _disclosed_grants(entry: dict[str, Any]) -> dict[str, Any] | None:
     """Project the explicit grants the trust prompt discloses before install.
 
     ``memberThreads`` rides along only with ``sessionApproval``, the grant it scopes.

@@ -2,8 +2,8 @@
 
 Its gate plugin turns each tool decision into an ACP permission request, and a
 load-marker read verifies that routing before it is offered. The restore verb, spawn,
-effort, provider-key and enforcement pins live in the ``test_acp_deepseek_backend_*``
-siblings.
+effort, provider-key, enforcement and gate-plugin Node-run pins live in the
+``test_acp_deepseek_backend_*`` siblings.
 """
 
 from __future__ import annotations
@@ -953,7 +953,7 @@ def test_the_patch_pins_the_tool_presentation_to_native() -> None:
     assert "tool-executor" not in body
 
 
-@pytest.mark.parametrize("version", ["0.2.2-rc.1", "0.2.2", "0.3.0"])
+@pytest.mark.parametrize("version", ["0.2.2-rc.1", "0.2.2", "0.2.2-rc.5"])
 def test_from_dsh_0_2_2_the_patch_pins_native_through_the_executor_rows(version) -> None:
     """dsh-tools 0.2.2 refuses a ``mode`` row, which fails every plugin at boot.
 
@@ -970,6 +970,29 @@ def test_from_dsh_0_2_2_the_patch_pins_native_through_the_executor_rows(version)
         "  disabled: false\n"
     ) in body
     assert "- id: tool-executor-ptc\n  disabled: true\n" in body
+    assert "policy: ask" in body
+
+
+@pytest.mark.parametrize("version", ["0.3.0-rc.2", "0.3.0-rc.4", "0.3.0"])
+def test_on_dsh_0_3_the_patch_pins_the_registry_rows(version) -> None:
+    """dsh 0.3 renamed the executor rows to ``tool-registry-native`` and ``tool-registry-ptc``.
+
+    So from that release the pin is the native registry mounted behind the name guard
+    and the PTC one off; the plugin's own run on that release is in
+    ``test_acp_deepseek_backend_gate_plugin``.
+    """
+    from kiro_crew.acp import client as client_module
+
+    sealed = client_module._seal_deepseek_gate_extension()
+    body = open(client_module._write_deepseek_gate_patch(sealed, version), encoding="utf-8").read()
+    assert "mode:" not in body
+    assert "tool-executor" not in body
+    assert (
+        "- id: tool-registry-native\n"
+        "  name: '@deepseek-ai/dsh-tool-registry-native'\n"
+        "  disabled: false\n"
+    ) in body
+    assert "- id: tool-registry-ptc\n  disabled: true\n" in body
     assert "policy: ask" in body
 
 

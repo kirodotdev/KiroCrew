@@ -324,19 +324,26 @@ class TestBundledFfmpeg:
         assert probe.authentic is False
         assert probe.code == transcribe.DECODER_UNAUTHENTIC
 
-    def test_windows_loader_statuses_are_named_in_the_detail(self):
-        """0xC0000135 is the observed Server Core refusal, and a bare signed
-        integer in a build log is not something a reader can act on."""
+    @pytest.mark.parametrize(
+        ("returncode", "hex_code", "name"),
+        [
+            # subprocess on Windows reports the unsigned DWORD.
+            (0xC0000135, "0xC0000135", "STATUS_DLL_NOT_FOUND"),
+            (0xC0000139, "0xC0000139", "STATUS_ENTRYPOINT_NOT_FOUND"),
+            # A signed spelling of the same status names it too.
+            (-1073741515, "0xC0000135", "STATUS_DLL_NOT_FOUND"),
+        ],
+    )
+    def test_windows_loader_statuses_are_named_in_the_detail(self, returncode, hex_code, name):
+        """0xC0000135 is the observed Server Core refusal, and a bare integer in a
+        build log is not something a reader can act on."""
 
-        class _Refused:
-            returncode = -1073741515
-            stdout = b""
-            stderr = b""
+        refused = subprocess.CompletedProcess(
+            args=[], returncode=returncode, stdout=b"", stderr=b""
+        )
+        detail = transcribe._decoder_exit_detail("/x/ffmpeg", refused)
 
-        detail = transcribe._decoder_exit_detail("/x/ffmpeg", _Refused())
-
-        assert "0xC0000135" in detail
-        assert "STATUS_DLL_NOT_FOUND" in detail
+        assert f"({hex_code}, {name})" in detail
 
     def test_probe_detail_is_bounded(self):
         """A decoder can emit unbounded output; the report stays log-sized."""

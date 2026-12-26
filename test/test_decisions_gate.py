@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -789,6 +790,26 @@ class TestScrub:
         assert oracle.entered is False
         assert log_home()[0]["error"] == gate_mod.ERROR_SCRUBBED_CREDENTIAL
 
+    def test_the_key_check_runs_off_the_event_loop(self, install_impl, log_home, monkeypatch):
+        """Its cost grows with the text, and the loop answers nothing else while it runs."""
+        threads: list[int] = []
+        real = gate_mod._text_scrub_reason
+
+        def scan(text: str) -> str | None:
+            threads.append(threading.get_ident())
+            return real(text)
+
+        async def run() -> tuple[object, int]:
+            answer = await decide(POINT, "token sk-" + "a" * 32, QUESTIONS, config=_config())
+            return answer, threading.get_ident()
+
+        monkeypatch.setattr(gate_mod, "_text_scrub_reason", scan)
+        install_impl(_ExplodingOracle())
+        answer, loop_thread = asyncio.run(run())
+        assert answer is None
+        assert log_home()[0]["error"] == gate_mod.ERROR_SCRUBBED_CREDENTIAL
+        assert threads and loop_thread not in threads
+
     def test_unclipped_text_past_the_scan_bound_refuses(self):
         """A JWT whose second dot falls past the bound is a fragment to any cut scan."""
         jwt = "ey" + "J" + "a" * 20 + "." + "ey" + "J" + "b" * 7000 + "." + "c" * 40
@@ -900,6 +921,7 @@ class TestScrub:
         sees, the same credential-bearing question reaches the provider. So the
         green of the test above is load-bearing on the criteria line, not incidental
         to the prompt or options -- which are clean here."""
+        from kiro_crew.decisions import scan_text as scan_text_mod
         from kiro_crew.decisions import types as types_mod
 
         real_question_texts = types_mod.question_texts
@@ -911,8 +933,8 @@ class TestScrub:
                 return [t for t in texts if t not in dropped]
             return texts
 
-        # ``gate`` imports ``question_texts`` by name, so patch where it is bound.
-        monkeypatch.setattr(gate_mod, "question_texts", _without_criteria)
+        # ``scan_text`` imports ``question_texts`` by name, so patch where it is bound.
+        monkeypatch.setattr(scan_text_mod, "question_texts", _without_criteria)
         oracle = install_impl(_RecordingOracle(value="fine"))
         questions = [
             Choice(

@@ -47,6 +47,7 @@ from kiro_crew.apps.host_exports_sdk import HostExportsSDK
 from kiro_crew.apps.job_sdk import JobSDK
 from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
 from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
+from kiro_crew.apps.owner_actions_sdk import AppOwnerActionsSDK
 from kiro_crew.apps.scrub_sdk import ScrubSDK
 from kiro_crew.apps.sealed_record_sdk import SealedRecordSDK
 from kiro_crew.apps.seams_sdk import SeamsSDK
@@ -59,9 +60,11 @@ if TYPE_CHECKING:
     from kiro_crew.apps.app_members_sdk import AppMembersSDK
     from kiro_crew.apps.backend_sdk.children import SandboxedChild
     from kiro_crew.apps.github_cli_sdk import GithubCliSDK
+    from kiro_crew.apps.hosts_sdk import AppHostsSDK
     from kiro_crew.apps.pods_sdk import AppPodsSDK
     from kiro_crew.apps.slack_sdk import AppSlackSDK
     from kiro_crew.apps.source_sdk import AppSourceSDK
+    from kiro_crew.apps.webhook_connections_sdk import AppWebhookConnectionsSDK
     from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
 
 
@@ -238,6 +241,16 @@ class AppContext:
     # ``permissions.pullRequests``; every call re-reads that declaration, the owner's
     # approval and the owner's enable.
     source: AppSourceSDK | None = None
+    # The app's own remote hosts, launched and removed through core's cloud launcher
+    # inside the owner's ``app_hosts`` limits (seam level 105, ``hosts_sdk``). None unless
+    # the manifest declares ``permissions.hosts``; every call re-reads that declaration,
+    # the owner's approval and the owner's enable.
+    hosts: AppHostsSDK | None = None
+    # Webhook connections to this app's own Bots and chats, only the ones it made (seam
+    # level 112, ``webhook_connections_sdk``). None unless the manifest declares
+    # ``permissions.webhookConnections``; every call re-reads that declaration, the
+    # owner's approval and the owner's enable.
+    webhook_connections: AppWebhookConnectionsSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -252,6 +265,10 @@ class AppContext:
     # reads and writes that app's own record and no other, from code that already runs
     # in the gateway.
     sealed_record: SealedRecordSDK = field(init=False)
+    # How this app's agent tools ask core for an owner action (seam level 113,
+    # ``owner_actions_sdk``): it builds the answer a tool returns, and calls nothing.
+    # Unconditional, like `untrusted`: core checks the app's declared kinds per request.
+    owner_actions: AppOwnerActionsSDK = field(init=False)
     # This app's provider for a seam core declares and asks (seam level 66,
     # ``seams_sdk``), under its own id and for this load only. Unconditional, like
     # `sealed_record`: built from `name`, it narrows what in-process code can already
@@ -262,6 +279,7 @@ class AppContext:
         self.untrusted = UntrustedTextSDK(self.name)
         self.appearance_packs = AppearancePacks(self.data_dir)
         self.sealed_record = SealedRecordSDK(self.name)
+        self.owner_actions = AppOwnerActionsSDK(self.name, http_app=self.http_app)
         self.seams = SeamsSDK(self.name)
 
     @property
@@ -780,6 +798,21 @@ def build_app_context(
 
         source = AppSourceSDK(app_name)
 
+    hosts = None
+    if perms.get("hosts") is True:
+        # Deferred: only an app that declares the grant imports the hosts seam. The
+        # gateway's Application carries the dashboard state the launcher runs on.
+        from kiro_crew.apps.hosts_sdk import AppHostsSDK
+
+        hosts = AppHostsSDK(app_name, http_app=turn_host or http_app)
+
+    webhook_connections = None
+    if perms.get("webhookConnections") is True:
+        # Deferred: only an app that declares the grant imports the connections seam.
+        from kiro_crew.apps.webhook_connections_sdk import AppWebhookConnectionsSDK
+
+        webhook_connections = AppWebhookConnectionsSDK(app_name, http_app=turn_host or http_app)
+
     return AppContext(
         name=app_name,
         data_dir=data_dir,
@@ -813,4 +846,6 @@ def build_app_context(
         slack=slack,
         pods=pods,
         source=source,
+        hosts=hosts,
+        webhook_connections=webhook_connections,
     )

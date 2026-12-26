@@ -2,8 +2,8 @@
 
 The pin row stays, so adoption keeps working from it alone. A host that adopted keeps
 running the app from the data home; a host that never adopted stages the pin and
-adopts at the next restart, keeping the record's data, secret, grants and enabled
-state; and until then the builtin-owned record is neither an orphan nor cleaned up.
+adopts at the next restart, or at once in the gateway's background fetch, keeping the
+record's data, secret, grants and enabled state; and until then the builtin-owned record is neither an orphan nor cleaned up.
 Only the fixture app's wheel package is deleted (``drop_wheel_copy``, which also freezes
 the copy into the row as a deletion release does); no real app is touched. With no copy
 left, E9 and the swap compare with the row's frozen copy, not the record a host's last
@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import json
 import urllib.error
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import git_repo_templates
+import governance_chokepoints_helpers as governance
 import pytest
 from builtin_adoption_helpers import (
     NAME,
@@ -32,11 +34,13 @@ from builtin_adoption_helpers import (
     write_builtin_record,
 )
 
+from kiro_crew import bot_chat_app_tools
 from kiro_crew.apps import builtin_adoption as adoption
 from kiro_crew.apps import builtin_adoption_apply as apply_mod
 from kiro_crew.apps import builtin_adoption_pins as pins_mod
 from kiro_crew.apps import execution as exec_mod
-from kiro_crew.apps import manager
+from kiro_crew.apps import frame_sources, hook_load_backoff, hook_reconcile, manager, seams
+from kiro_crew.apps.bridges import register_app_crons_with_service
 from kiro_crew.apps.bridges_sources import _app_resource_root, _registration_source
 from kiro_crew.apps.builtin_adoption_baseline import (
     deleted_copy_baseline,
@@ -47,14 +51,17 @@ from kiro_crew.apps.builtin_adoption_state import read_adoption_markers, read_le
 from kiro_crew.apps.hooks_integration import _app_hook_root
 from kiro_crew.apps.point_grants import grant_source
 from kiro_crew.config.loader import _invalidate_config_cache
+from kiro_crew.cron import CronService
 
 pytestmark = [requires_git, pytest.mark.asyncio]
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 NAV = {"route": f"/{NAME}", "icon": "Box"}
+REFRESH_FRAMES = "refresh_frame_sources"
 APPROVED = [f"/api/apps/{NAME}", f"/api/apps/{NAME}/*"]
 
 repo_templates = git_repo_templates.repo_templates  # the fixture, bound for this module
+_isolate = governance._isolate  # the same: no policy of another test
 
 
 class _Audit:
@@ -184,6 +191,223 @@ async def test_a_host_that_never_adopted_stages_then_adopts_at_the_next_restart(
     assert audit.outcomes() == ["staged", "applied"]
 
 
+@pytest.fixture
+def started(monkeypatch):
+    """What the swap without a restart registers and starts, in order."""
+    from kiro_crew.apps import routes
+
+    calls: list[tuple[str, str]] = []
+
+    def record(step):
+        async def run(name):
+            calls.append((step, name))
+
+        return run
+
+    async def no_bot_chats(_state):
+        return None
+
+    monkeypatch.setattr(bot_chat_app_tools, "after_app_change", no_bot_chats)
+    monkeypatch.setattr(routes, "_register_app_off_loop", record("register"))
+    monkeypatch.setattr(routes, "_start_backend_after_install", record("backend"))
+    return calls
+
+
+async def _background(world, *, online_after: int = 0, crons=None) -> list[float]:
+    """The gateway's background fetch, offline until it has slept *online_after* times."""
+    clock, sleeps = [T0], []
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        clock[0] += timedelta(seconds=seconds)
+        if len(sleeps) == online_after:
+            world.git_outcome, world.archive_error = "", None
+
+    if online_after:
+        world.git_outcome = "network"
+        world.archive_error = urllib.error.URLError(OSError("offline"))
+    state = SimpleNamespace(
+        broadcast_ws=lambda kind, data: world.frames.append((kind, data)), crons=crons
+    )
+    world.frames = []
+    await adoption.stage_builtin_adoptions(state=state, now=lambda: clock[0], sleep=sleep)
+    return sleeps
+
+
+@pytest.mark.parametrize("online_after", [0, 7], ids=["online", "offline-then-back"])
+async def test_an_app_with_no_copy_comes_back_without_a_restart(
+    world, audit, started, online_after
+):
+    drop_wheel_copy(world)
+    assert (await _boot())[NAME] == "not_staged"
+    waits = await _background(world, online_after=online_after)
+    assert waits == [300, 600, 1200, 2400, 3600, 3600, 3600][:online_after]
+    assert (_record().origin, _record().sourceCommit) == ("registry", world.commit)
+    _assert_kept(enabled=True)
+    assert _row()["adoption"] == {"state": "adopted", "legacyNav": NAV}
+    assert started == [("register", NAME), ("backend", NAME)]
+    ((kind, frame),) = world.frames
+    assert (kind, frame["app"], frame["enabled"]) == ("app_state", NAME, True)
+    assert read_adoption_markers()[NAME]["state"] == "adopted"
+    # The next restart has nothing left to do.
+    assert NAME not in await _boot()
+    assert audit.outcomes()[-2:] == ["staged", "applied"]
+
+
+@pytest.mark.parametrize("excluded", [False, True])
+async def test_the_jobs_of_an_app_without_hooks_run_after_the_swap(
+    tmp_path, monkeypatch, audit, repo_templates, excluded
+):
+    """The hook reconciler registers no job of an app that has no backend hooks, so the
+    swap does. The gateway's scheduler and the registration are the real ones."""
+    job = {
+        "crons": [{"name": "nightly", "every": 86400, "script": "job.py:run"}],
+        "permissions": {**shipped_manifest()["permissions"], "cron": True},
+    }
+    world = build_world(
+        tmp_path,
+        monkeypatch,
+        wheel_manifest=shipped_manifest(**job),
+        tree_files={"job.py": "def run(ctx):\n    return None\n"},
+        templates=repo_templates,
+        **job,
+    )
+    monkeypatch.setattr(manager, "discover_builtin_apps", lambda: [])
+    write_builtin_record(enabled=True, manifest=shipped_manifest(**job))
+    drop_wheel_copy(world)
+    if excluded:
+        policy = {"version": 1, "boot": {"fail_closed": True}}
+        governance._install({**policy, "apps": {"mode": "deny", "deny": [NAME]}})
+    read_again: list[str] = []
+    for owner, step in ((manager, "refresh_app_config_keys"), (frame_sources, REFRESH_FRAMES)):
+        monkeypatch.setattr(owner, step, lambda step=step: read_again.append(step))
+    caught_up: list[object] = []
+
+    async def after_app_change(state):
+        caught_up.append(state.crons)
+
+    monkeypatch.setattr(bot_chat_app_tools, "after_app_change", after_app_change)
+    crons = CronService(base_dir=tmp_path / "crons")
+    await crons.start()
+    try:
+        await _background(world, crons=crons)
+        assert _record().origin == "registry"
+        jobs = [each.name for each in crons.list_jobs(include_disabled=True)]
+        assert jobs == ([] if excluded else [f"{NAME}/nightly"])
+        assert read_again == ["refresh_app_config_keys", REFRESH_FRAMES]
+        assert caught_up == [crons]
+        # The next start registers it again, and there is still one.
+        if not excluded:
+            assert await register_app_crons_with_service(NAME, crons) == []
+            assert [each.name for each in crons.list_jobs(include_disabled=True)] == jobs
+    finally:
+        await crons.stop()
+
+
+async def test_an_app_that_is_off_comes_back_off(world, started):
+    write_builtin_record(enabled=False, data="user data", secret=b"keep-this")
+    drop_wheel_copy(world)
+    await _background(world)
+    assert _record().origin == "registry" and started == [] and world.frames == []
+    _assert_kept(enabled=False)
+
+
+async def test_an_app_the_hosts_policy_excludes_is_swapped_in_and_not_started(world, started):
+    """As at a boot, which starts no app that the policy excludes."""
+    drop_wheel_copy(world)
+    policy = {"version": 1, "boot": {"fail_closed": True}}
+    governance._install({**policy, "apps": {"mode": "deny", "deny": [NAME]}})
+    await _background(world)
+    assert _record().origin == "registry" and started == [] and world.frames == []
+    _assert_kept(enabled=True)
+
+
+async def test_the_reconciler_loads_no_hooks_of_an_app_the_policy_excludes(
+    tmp_path, monkeypatch, audit, repo_templates, started
+):
+    hooks = {"backend": {"hooks": {"routes": "backend.routes:register"}}}
+    world = build_world(tmp_path, monkeypatch, templates=repo_templates, **hooks)
+    monkeypatch.setattr(manager, "discover_builtin_apps", lambda: [])
+    write_builtin_record(enabled=True)
+    drop_wheel_copy(world)
+    providers: list[str] = []
+    monkeypatch.setattr(seams, "load_adopted_app", providers.append)
+    loaded: list[str] = []
+
+    async def on_app_enable(name, _info, **_kwargs):
+        loaded.append(name)
+
+    monkeypatch.setattr(hook_reconcile, "on_app_enable", on_app_enable)
+    policy = {"version": 1, "boot": {"fail_closed": True}}
+    governance._install({**policy, "apps": {"mode": "deny", "deny": [NAME]}})
+    await _background(world)
+    assert _record().origin == "registry" and providers == [NAME]
+    await hook_reconcile.reconcile_once(manager.list_apps())
+    assert loaded == []
+    governance._install({**policy, "apps": {"mode": "deny", "deny": ["another-app"]}})
+    hook_load_backoff.forget_all()
+    await hook_reconcile.reconcile_once(manager.list_apps())
+    assert loaded == [NAME]
+
+
+async def test_an_app_with_frozen_host_grants_waits_for_the_restart(world, started):
+    """The gateway builds its check of the strict paths once, at the start."""
+    paths = [f"/api/apps/{NAME}/pod/up"]
+    drop_wheel_copy(world, hostGrants={"app": NAME, "strict_internal_paths": paths})
+    await _background(world)
+    assert manager.builtin_owns_installed(NAME) and started == []
+    assert _row()["adoption"] == {"state": "staged"}
+    assert (await _boot())[NAME] == "applied"
+
+
+async def test_a_days_wait_an_earlier_release_saved_is_not_waited_out(world, started, monkeypatch):
+    world.git_outcome = "network"
+    world.archive_error = urllib.error.URLError(OSError("offline"))
+    monkeypatch.setattr(apply_mod, "backoff_after", lambda _attempts: timedelta(hours=20))
+    assert await _stage() == {NAME: "pending"}
+    assert await _stage() == {NAME: "skipped"}, "its copy runs until then"
+    drop_wheel_copy(world)
+    world.git_outcome, world.archive_error = "", None
+    assert await _background(world) == []
+    assert _record().origin == "registry" and started != []
+
+
+async def test_an_app_is_back_before_the_next_one_is_fetched(monkeypatch):
+    order: list[str] = []
+
+    async def fetch(pin, _now):
+        order.append(f"fetch {pin}")
+        return "staged" if pin != "b" else "pending"
+
+    async def back(name):
+        order.append(f"back {name}")
+
+    monkeypatch.setattr(apply_mod, "load_adoption_pins", lambda: {n: n for n in "cab"})
+    monkeypatch.setattr(apply_mod, "_stage_one", fetch)
+    assert len(await apply_mod.staging_pass(now=lambda: T0, staged=back)) == 3
+    assert order == ["fetch a", "back a", "fetch b", "fetch c", "back c"]
+
+
+async def test_an_app_whose_copy_ships_waits_for_the_restart(world, started):
+    await _background(world)
+    assert manager.builtin_owns_installed(NAME) and started == []
+    assert _row()["adoption"] == {"state": "staged"}
+    assert (await _boot())[NAME] == "applied"
+
+
+async def test_a_swap_that_fails_is_left_for_the_next_restart(world, started, monkeypatch):
+    drop_wheel_copy(world)
+    swap = manager.adopt_builtin_record
+    monkeypatch.setattr(
+        manager, "adopt_builtin_record", lambda *_a, **_k: manager.AppResult(ok=False, error="disk")
+    )
+    assert await _background(world) == [], "it is tried once, not on every tick"
+    assert manager.builtin_owns_installed(NAME) and started == []
+    _assert_kept(enabled=True)
+    monkeypatch.setattr(manager, "adopt_builtin_record", swap)
+    assert (await _boot())[NAME] == "applied"
+
+
 async def test_a_disabled_record_adopts_disabled(world):
     write_builtin_record(enabled=False, data="user data", secret=b"keep-this")
     drop_wheel_copy(world)
@@ -207,7 +431,11 @@ async def test_a_pending_record_is_never_orphaned_or_cleaned_up_while_pinned(
     assert (refused.ok, refused.error_code) == (False, "not_orphaned")
     assert not manager.cleanup_migrated_builtin(NAME).ok
     assert "orphaned" not in _row()
-    assert _row()["adoption"]["state"] == "pending"
+    assert _row()["adoption"] == {
+        "state": "pending",
+        "reason": "network_unreachable",
+        "copyGone": True,
+    }
     assert manager.builtin_owns_installed(NAME)
     _assert_kept(enabled=True)
     # It holds no first-party status: with no wheel copy there is no shipped code.

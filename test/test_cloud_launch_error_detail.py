@@ -12,6 +12,7 @@ import pytest
 from kiro_crew.cloud import aws, ec2, ec2_failure
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.cloud import sizes, source
+from kiro_crew.cloud.launch_failure_log import CLIP_MARK
 
 _ACCT = "123456789012"
 _DENIAL = (
@@ -59,6 +60,18 @@ class TestAWSErrorSplit:
         )
         assert "iam:PassRole" in exc.summary and _ACCT not in exc.summary
         assert exc.detail.endswith(f"root cause: Instance: {reason}")
+
+    def test_a_deploy_an_event_deny_refused_names_the_deny(self):
+        reason = (
+            f"User: arn:aws:sts::{_ACCT}:assumed-role/r/s is not authorized to perform: "
+            "iam:PassRole on resource: x with an explicit deny in an identity-based policy"
+        )
+        exc = _deploy_error(
+            "aws: [ERROR]: Failed",
+            [{"resource": "Instance", "status": "CREATE_FAILED", "reason": reason}],
+        )
+        assert "a Deny statement refused `iam:PassRole`" in exc.summary
+        assert "grant `" not in exc.summary and _ACCT not in exc.summary
 
     def test_checked_splits_a_denial(self, monkeypatch):
         monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (255, "", _DENIAL))
@@ -218,11 +231,12 @@ class TestLaunchJobError:
         assert back.error_detail.endswith(" END-OF-ROOT-CAUSE")
         assert out.error.startswith(exc.summary)
 
-    def test_an_error_with_no_summary_keeps_its_head_as_before(self, tmp_path):
+    def test_an_error_with_no_summary_keeps_a_marked_head_and_its_whole_text(self, tmp_path):
         store = lj.LaunchJobStore(root=tmp_path / "launch-jobs")
         job = store.create(profile="dev", region="us-east-1", size_key="balanced")
         out = lj.run_launch(job, store, _DeniedEngine(RuntimeError("x" * 500)))
-        assert out.error[:400] == "x" * 400
+        head = "x" * (400 - len(CLIP_MARK)) + CLIP_MARK
+        assert out.error.startswith(head)
         assert "x" * 401 not in out.error
-        assert out.error_detail == ""
-        assert out.step(lj.STEP_PROVISION).detail == "x" * 400
+        assert out.error_detail == "x" * 500
+        assert out.step(lj.STEP_PROVISION).detail == head

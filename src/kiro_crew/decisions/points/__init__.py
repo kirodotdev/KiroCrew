@@ -38,6 +38,9 @@ import logging
 from typing import Any, Callable, Mapping, Sequence
 
 from kiro_crew import decisions as core
+from kiro_crew.credential_cut import MARK, cut_head, cut_tail, without_unread_keys
+from kiro_crew.decisions.gate import MAX_UNCLIPPED_SCAN_CHARS
+from kiro_crew.decisions.scan_text import readable
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +60,42 @@ MAX_HISTORY_MESSAGES = 20
 #: not sent: it is the largest and least selective text in a transcript, and it
 #: routinely quotes files the message itself never mentioned.
 HISTORY_ROLES = frozenset({"user", "assistant"})
+
+#: Of a message cut to its cap, the share kept from its start; the rest is its end. A
+#: message that opens with a paste (a log, a diff) puts the ask after it, and a cut that
+#: keeps only the start sends the paste and drops the ask.
+MESSAGE_HEAD_SHARE = 0.75
+
+#: Stands between the start and the end of a cut message, so the model reads that text
+#: was left out there. The same join ``compaction_keep.head_tail`` puts in a turn.
+MESSAGE_JOIN = " " + MARK + " "
+
+
+def clip_message(text: str | None, limit: int) -> str:
+    """*text* in at most *limit* characters: itself when it fits, else its start and its
+    end with :data:`MESSAGE_JOIN` between them.
+
+    Both cuts are ``credential_cut``'s, so neither keeps part of a key: the start is
+    ``cut_head`` and the end ``cut_tail``. The end gets whatever room the start leaves,
+    so a start cut short before a key gives its room to the end. A *limit* with no room
+    for the join keeps the start alone.
+
+    A run escaped too deep to read is left out first (``scan_text.readable``), so neither
+    cut can end inside one.
+
+    ``cut_tail`` reads all the text it is given. A message longer than the gate reads
+    (``gate.MAX_UNCLIPPED_SCAN_CHARS``) is refused unsent, so only that much of its end is
+    read.
+    """
+    text = readable(text or "")
+    if len(text) <= limit:
+        return text
+    if limit <= len(MESSAGE_JOIN):
+        return cut_head(text, limit)
+    room = min(int(limit * MESSAGE_HEAD_SHARE), limit - len(MESSAGE_JOIN))
+    head = cut_head(text, room).removesuffix(MARK)
+    end = text[-MAX_UNCLIPPED_SCAN_CHARS:]
+    return head + MESSAGE_JOIN + cut_tail(end, limit - len(head) - len(MESSAGE_JOIN))
 
 
 def as_text(text: object) -> str:
@@ -138,9 +177,14 @@ def build_history(
 
     *trace* receives ``history_chars`` (the characters actually admitted) and
     ``truncated`` (how many entries were clipped to fit -- at most one, since the
-    budget stops the walk). Both are filled even when nothing is admitted, which
+    clip stops the walk). Both are filled even when nothing is admitted, which
     is what makes "no history was reachable" a row that says ``history_chars=0``
     rather than a row missing a field.
+
+    The clip is ``credential_cut.cut_head``: a user turn is stored unredacted, so a key
+    in it is sent whole, and the gate refuses the request, or not at all. One the gate
+    would not read behind the quotes of a JSON field (a command that starts the turn) is
+    replaced (``without_unread_keys``).
     """
     budget = history_budget() if history_budget_chars is None else max(0, int(history_budget_chars))
     rows: list[dict[str, str]] = []
@@ -161,10 +205,14 @@ def build_history(
             continue
         room = budget - spent
         if len(content) > room:
-            content = content[:room]
+            # The cut can end short of the budget (before a key), and the walk still
+            # stops here, so no older turn is cut as well.
+            rows.append({"role": role, "text": without_unread_keys(cut_head(content, room))})
+            spent += len(rows[-1]["text"])
             truncated += 1
-        rows.append({"role": role, "text": content})
-        spent += len(content)
+            break
+        rows.append({"role": role, "text": without_unread_keys(content)})
+        spent += len(rows[-1]["text"])
     if trace is not None:
         trace["history_chars"] = spent
         trace["truncated"] = truncated

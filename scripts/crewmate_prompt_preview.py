@@ -41,6 +41,7 @@ PIECES = (
     "conductor",
     "operating_mode",
     "worker",
+    "worker_identity",
     "heartbeat",
     "daily",
     "weekly",
@@ -105,10 +106,13 @@ def assemble(fx: dict[str, Any], member: str) -> dict[str, str]:
         triggers="",
         kiro_agent="",
         workspace="",
-        member_id="",
+        # "" is a config row from before member ids: that Bot has no library of its own.
+        member_id=fx.get("member_id", slug),
     )
     cfg = ctx.KiroCrewConfig()
     cfg.agents[member] = binding
+    # The section takes a member id, and a name only from a Bot that has none.
+    who = binding.member_id or member
     ctx.KiroCrewConfig.load = staticmethod(lambda *a, **k: cfg)  # type: ignore[method-assign]
     import kiro_crew.member_mate_tools as mmt
 
@@ -124,9 +128,13 @@ def assemble(fx: dict[str, Any], member: str) -> dict[str, str]:
     entry = SimpleNamespace(display_name=member, description=fx.get("description", ""))
     gid = rec["goals"][0]["id"]
     out = {
-        "conductor": cm.build_member_section(member),
+        "conductor": cm.build_member_section(who),
         "operating_mode": cm.operating_mode_block(member, ledger=ledger),
         "worker": mate_worker.mate_worker_prompt(),
+        # What the gateway tells that worker at its session start, beside its template.
+        "worker_identity": cm.build_member_section(
+            who, desk_withheld=True, own_worker=bool(binding.member_id)
+        ),
         "heartbeat": goal_reminder.heartbeat_prompt(
             rec,
             has_session_tools=fx.get("has_session_tools", True),

@@ -638,7 +638,6 @@ def test_the_whole_census_holds_the_known_rebinds_and_an_owner_s_definitions() -
         "KiroCrewConfig",
         "DashboardState",
         "_bind_once",
-        "_start_site",
         "_reserve_dashboard_port",
         "_start_unix_site",
         "_extra_frame_ancestors",
@@ -672,6 +671,7 @@ _DASHBOARD_CHAIN = (
     ("route_latency_middleware", "make_route_latency_middleware.<locals>."),
     ("card_turn_arrival_middleware", "card_turn_arrival_middleware"),
     ("shared_turn_arrival_middleware", "shared_turn_arrival_middleware"),
+    ("contract_refusals_middleware", "contract_refusals_middleware"),
     ("_relay_ingress", "relay_ingress_middleware.<locals>."),
     ("relay_header_strip_middleware", "relay_header_strip_middleware"),
     ("entry_gate_middleware", "entry_gate_middleware"),
@@ -783,15 +783,16 @@ _API_HOOKS = {
 #: a record that boot adopts already has its frozen strict paths in the chain.
 _DASHBOARD_BOOT = tuple("""
     consume_managed_service_launch_environment set_pending_staged_hook
-    set_pending_consumed_hook _register_lesson_change_hook set_lessons_changed_hook
+    set_pending_consumed_hook set_skill_drafting_hook _register_lesson_change_hook set_lessons_changed_hook
     set_global_hook_store register_skill_read_observer
     wire_session_subagent_probe _wire_tunnel_shutdown install_acquire_identity_check
     _wire_status_delta_sink register_status_delta_sink _precompute_telemetry
     current_context
     _apply_builtin_adoptions
     _register_mcp_routes _deferred _deferred setup_spawn_resume_routes _deferred
-    _deferred _deferred _deferred _deferred _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
     _deferred_work_ledger _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
@@ -807,7 +808,7 @@ _DASHBOARD_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred
     _deferred
     _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
@@ -844,7 +845,7 @@ _DASHBOARD_BOOT = tuple("""
     _reconcile_listener_publication _kick_workflow_initialization
     _kick_connections_warm_scavenge _kick_session_search_index _kick_config_watch
     _kick_local_decision_model _kick_knowledge_orphan_reclaim _kick_owner_only_sweep
-    _kick_display_verdicts _kick_otel_crew_log_subscriber
+    _kick_display_verdicts _kick_driver_removal _kick_kiro_cli_carry_over _kick_otel_crew_log_subscriber
     load_loop_stall_exit_after hosted_by_desktop register_pre_exec_stop
     _arm_prevent_sleep_poll register_pre_exec_stop register_pre_exec_stop
     safety_override safety_override safety_override
@@ -853,16 +854,17 @@ _DASHBOARD_BOOT = tuple("""
     record_boot_to_ready _dispatch_healthy_boot_marker
     """.split())
 _DASHBOARD_TEARDOWN = tuple("""
-    unregister_status_delta_sink stop_hook_reconciler
-    on_gateway_shutdown async_safe_context_call current_context _release_sleep_block
+    unregister_status_delta_sink
+    async_safe_context_call current_context _release_sleep_block
     """.split())
 _DASHBOARD_ELSEWHERE = tuple("""
     S:_initialize_workflow_service S:_install_kas_workflow_hooks
     S:_prebuild_memory_after_preparation
     S:_retake_hops_then_revive S:_revive_intended_instances
     S:_stt_idle_sweep
-    S:_stt_startup_prewarm S:_sweep_remote_closes T:_apply_startup_yolo T:_claimed_dashboard_slots
-    T:_live_sibling_port T:_register_deploy_skills
+    S:_stt_startup_prewarm S:_sweep_remote_closes S:on_gateway_shutdown S:stop_hook_reconciler
+    T:_apply_startup_yolo T:_claimed_dashboard_slots
+    T:_live_sibling_port T:_load_notifications T:_register_deploy_skills
     T:_take_prior_dropped_grant
     T:_write_instance_credentials T:_write_secret_file T:_write_secret_file
     T:_write_secret_file T:apply_config_duration T:cleanup_migrated_builtin
@@ -886,8 +888,9 @@ _API_BOOT = tuple("""
     _mixed_internal_api_paths safe_context_call current_context token_auth_middleware
     _insert_lts_gate _register_mcp_routes _deferred _deferred setup_spawn_resume_routes
     _deferred _deferred _deferred _deferred _deferred
-    _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
+    _deferred _deferred _deferred _deferred _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
     _deferred_work_ledger _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
@@ -903,7 +906,7 @@ _API_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred
     _deferred
     _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
@@ -913,22 +916,22 @@ _API_BOOT = tuple("""
     _register_listener_guard_shutdown
     _register_browser_harness_lifecycle _register_connections_warm_lifecycle _register_workflow_lifecycle
     _register_unix_socket_cleanup register_agent_site_cleanup build_hardened_runner
-    register_pre_exec_stop register_pre_exec_stop bind_address_for _start_site
+    register_pre_exec_stop register_pre_exec_stop bind_address_for _reserve_dashboard_port
     _arm_listener_guard _kick_pinned_order_load _export_bound_port _resolved_bound_port
     _resolved_bound_port _start_unix_site _resolved_bound_host _start_secondary_loopback_site
     subprocess_executor _resolved_bound_host _resolved_bound_host _note_listener_sidecar
     _resolved_bound_host _reconcile_listener_publication _kick_workflow_initialization
     _kick_connections_warm_scavenge _kick_session_search_index _kick_config_watch
     _kick_local_decision_model _kick_owner_only_sweep _kick_display_verdicts
-    _arm_prevent_sleep_poll
+    _kick_driver_removal _kick_kiro_cli_carry_over _arm_prevent_sleep_poll
     register_pre_exec_stop record_boot_to_ready _dispatch_healthy_boot_marker
     """.split())
 _API_TEARDOWN: tuple[str, ...] = ("_release_sleep_block",)
 _API_ELSEWHERE = tuple("""
     S:_initialize_workflow_service S:_install_kas_workflow_hooks S:_stt_idle_sweep
     S:_stt_startup_prewarm
-    T:_live_sibling_port T:_write_instance_credentials T:_write_secret_file
-    T:_write_secret_file T:_write_secret_file T:record_healthy_boot T:tighten_data_home
+    T:_live_sibling_port T:_load_notifications T:_write_instance_credentials
+    T:_write_secret_file T:_write_secret_file T:_write_secret_file T:record_healthy_boot T:tighten_data_home
     T:warm_own_host_names
     """.split())
 

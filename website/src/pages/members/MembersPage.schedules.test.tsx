@@ -721,7 +721,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     // remount destroys typed work, the switch asks first.
     await openDraft('oncall', ['scribe'])
     const pickScribe = async () => {
-      fireEvent.click(screen.getByTestId('crewmate-switcher'))
+      fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
       const list = await screen.findByTestId('crewmate-switcher-list')
       fireEvent.click(within(list).getByRole('option', { name: /scribe/ }))
     }
@@ -836,7 +836,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     }))
     fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
     await waitFor(() => expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.stem))
-    fireEvent.click(screen.getByTestId('crewmate-switcher'))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
     fireEvent.click(within(await screen.findByTestId('crewmate-switcher-list')).getByRole('option', { name: /scribe/ }))
     await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-scribe'))
 
@@ -858,7 +858,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     }))
     fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
     await waitFor(() => expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.stem))
-    fireEvent.click(screen.getByTestId('crewmate-switcher'))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
     fireEvent.click(within(await screen.findByTestId('crewmate-switcher-list')).getByRole('option', { name: /scribe/ }))
     await screen.findByRole('dialog')
 
@@ -1285,7 +1285,7 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
 
   it.each(['goal', 'milestone'] as const)('keeps the %s draft on a declined member switch', async kind => {
     const input = await openGoalsDraft(kind)
-    fireEvent.click(screen.getByTestId('crewmate-switcher'))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
     fireEvent.click(await screen.findByRole('option', { name: /scout/i }))
     await answer('Cancel')
     expect(input).toHaveValue(draftText)

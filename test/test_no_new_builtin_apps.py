@@ -19,17 +19,13 @@ import source_corpus
 
 #: Per-app directories that still ship, keyed by the directory that holds them.
 SHIPPED_APP_DIRS: dict[str, frozenset[str]] = {
-    "src/kiro_crew/apps/builtins": frozenset({"auto_improvement", "aws_control", "workflows"}),
-    "website/src/apps": frozenset(
-        {"auto-improvement", "aws-control", "crew-companion", "mochi", "workflows"}
-    ),
+    "src/kiro_crew/apps/builtins": frozenset({"aws_control", "workflows"}),
+    "website/src/apps": frozenset({"aws-control", "crew-companion", "mochi", "workflows"}),
     "website/public/app-assets": frozenset(
         {
             "app-store",
-            "auto-improvement",
             "aws-control",
             "channels",
-            "feature-previews",
             "projects",
             "workflows",
         }
@@ -40,7 +36,6 @@ SHIPPED_APP_DIRS: dict[str, frozenset[str]] = {
 #: ``app.json`` manifests outside the examples and the test fixtures.
 SHIPPED_MANIFESTS: frozenset[str] = frozenset(
     {
-        "src/kiro_crew/apps/builtins/auto_improvement/app.json",
         "src/kiro_crew/apps/builtins/aws_control/app.json",
         "src/kiro_crew/apps/builtins/workflows/app.json",
         "website/public/apps/demo-app/app.json",

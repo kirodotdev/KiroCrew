@@ -82,7 +82,7 @@ from kiro_crew.atomic_write import (
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.crew_api_approval_records import set_aside
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, refused_again
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_event_records import EventLog
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
@@ -104,7 +104,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     is_conversation_id,
     is_response_id,
 )
-from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -248,6 +248,8 @@ class ConversationStore:
     _swept_at: float | None = None
     #: The instance streams a test's directory keeps; ``None``: the gateway's own.
     _instance: InstanceLog | None = None
+    #: Each caller's newest ``created_at``, keyed by grant: read once, then kept per create.
+    _newest_created: dict[str | None, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         # A test's directory keeps its streams inside it; the gateway's own are the
@@ -355,12 +357,40 @@ class ConversationStore:
         if workspace is not None:
             record[WORKSPACE_FIELD] = session_mounts.to_record(workspace)
         instance = self.instance
+        newest = self._newest_created_of(caller)
         with RETENTION_LOCK, instance.change():
+            # Read under the lock, so a create that waited for it is not taken as behind.
+            now = int(self.clock())
+            newest = self._newest_created.get(caller.grant, newest)
+            # After a backward clock step the clock's stamp would land behind every
+            # conversation a client holds, and the list, which pages after an id, would
+            # never return it: one second after the newest instead. A clock that reads
+            # the newest second is not behind; equal ages keep id order.
+            # shortcut: created_at is whole seconds, so a burst after a step runs ahead of
+            # the clock by a second per create; move to a finer stamp if bursts matter.
+            # With records that could not be read, the clock stamps as on main.
+            stamp = now if newest is None or now >= newest else newest + 1
+            record["created_at"] = stamp
+            record["updated_at"] = now
             # Written first: a record that is not written is announced to nobody.
             self._write(record)
+            if newest is not None:
+                self._newest_created[caller.grant] = max(newest, stamp)
             instance.announce(CONVERSATION_CREATED, str(record["id"]))
         self.sweep()
         return record
+
+    def _newest_created_of(self, caller: Caller) -> int | None:
+        """*caller*'s newest ``created_at`` (0 with none), read from the records once and
+        kept after, or ``None`` when a record cannot be read: nothing is kept then, so
+        the next create reads them again."""
+        if caller.grant in self._newest_created:
+            return self._newest_created[caller.grant]
+        try:
+            newest = max((record["created_at"] for record in self.listed(caller)), default=0)
+        except OSError:
+            return None
+        return self._newest_created.setdefault(caller.grant, newest)
 
     def load(self, conversation_id: str, caller: Caller) -> dict[str, Any] | None:
         """*caller*'s conversation *conversation_id*, or ``None``.
@@ -978,6 +1008,20 @@ def _inside_app_trees(folder: str, home: Path) -> bool:
     return False
 
 
+def _owner_workspace_roots() -> tuple[str, ...]:
+    """The machine owner's work folder: the workspace root, where the Bots' projects
+    are, when it is a real directory; else none. The owner's turn runs at the owner's
+    own tier, so the folder only says where it starts."""
+    from kiro_crew.config.loader_locations import workspace_root
+
+    try:
+        # The root the gateway works in, its fallback included: ``create=False`` only
+        # resolves the saved path and would miss a fallback.
+        return session_mounts.checked_roots((str(workspace_root()),))
+    except (OSError, ValueError):
+        return ()
+
+
 def workspace_roots(credential: Any) -> tuple[str, ...]:
     """The folders *credential*'s grant gives a conversation to work in; ``()`` for none.
 
@@ -985,12 +1029,32 @@ def workspace_roots(credential: Any) -> tuple[str, ...]:
     which the gateway makes for it: outside the Kiro Crew data home, where a Bot's
     project may live, and given to no other App. The owner approved the App; the folder
     holds only what that App puts there, so a working directory in it starts its session
-    in nothing another App or the owner keeps. No other caller has a folder yet. Blocking; makes
-    the folder when it is missing, and ``GET /v1/crew/grant`` reports it.
-    """
-    from kiro_crew.dashboard.local_authorization import KIND_INSTALLED
+    in nothing another App or the owner keeps. Blocking; makes the folder when it is
+    missing, and ``GET /v1/crew/grant`` reports it.
 
-    if credential is None or getattr(credential, "kind", "") != KIND_INSTALLED:
+    A local grant gives the folders the owner gave it on the consent decision, each
+    while it is still the real directory the owner gave (``local_authorization_roots``).
+    The machine owner (*credential* ``None``) has the workspace root, the folder that
+    holds the Bots' projects.
+    """
+    from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.dashboard.local_authorization import KIND_INSTALLED, KIND_LOCAL
+
+    if credential is None:
+        return _owner_workspace_roots()
+    if getattr(credential, "kind", "") == KIND_LOCAL:
+        try:
+            return la.gateway_local_authorization().workspace_roots(
+                str(getattr(credential, "grant_id", "") or "")
+            )
+        except Exception:  # unreadable or malformed: the grant gives no folder
+            logger.warning(
+                "grant %s: its work folders cannot be read", getattr(credential, "grant_id", "")
+            )
+            raise session_mounts.WorkspaceRefused(
+                "workspace_not_granted", "this grant's work folders cannot be read now"
+            ) from None
+    if getattr(credential, "kind", "") != KIND_INSTALLED:
         return ()
     app = str(getattr(credential, "app", "") or "")
     if not app or os.sep in app or app in (".", ".."):
@@ -1135,7 +1199,26 @@ def workspace_requested(crew: Any, credential: Any) -> session_mounts.SessionWor
     # A field that is given is judged, a null included: nothing given is dropped.
     if not isinstance(crew["workdir"], str):
         raise session_mounts.WorkspaceRefused("invalid_request", "crew.workdir must be a path")
-    return session_mounts.check_workspace(crew["workdir"], workspace_roots(credential))
+    return still_granted(
+        session_mounts.check_workspace(crew["workdir"], workspace_roots(credential)), credential
+    )
+
+
+def still_granted(
+    workspace: session_mounts.SessionWorkspace, credential: Any
+) -> session_mounts.SessionWorkspace:
+    """*workspace*, admitted, once its roots are read again after its working directory
+    was pinned. Blocking.
+
+    A granted folder replaced between the first read and the pin would otherwise give a
+    working directory in a folder the owner did not give; read after the pin, the
+    replacement is caught and the working directory pinned before it is the one kept.
+    """
+    if not set(workspace.roots) <= set(workspace_roots(credential)):
+        raise session_mounts.WorkspaceRefused(
+            "workspace_not_granted", "this grant does not give the conversation's folder now"
+        )
+    return workspace
 
 
 def _at_limit(store: ConversationStore, caller: Caller) -> bool:
@@ -1166,6 +1249,20 @@ def _create_within_limit(
     return store.create(metadata, caller, workspace=workspace)
 
 
+#: The refusals of a folder the grant does not give.
+_FOLDER_NOT_GIVEN: Final = ("workspace_not_granted", "mount_outside_grant")
+
+
+async def _folder_refusal(request: web.Request, crew: Any) -> web.Response | None:
+    """The refusal of a create in a folder the app's grant does not give now, else ``None``."""
+    try:
+        await asyncio.to_thread(workspace_requested, crew, request[CREDENTIAL_KEY])
+    except session_mounts.WorkspaceRefused as refused_ws:
+        if refused_ws.code in _FOLDER_NOT_GIVEN:
+            return await refused_again(request, 403, refused_ws.code, refused_ws.message)
+    return None
+
+
 async def _created(
     request: web.Request, metadata: dict[str, Any], crew: Any = None, given: bool = False
 ) -> web.Response:
@@ -1180,12 +1277,17 @@ async def _created(
             return unavailable(request)
         if full:
             return await _limit_reached(request)
+        if request.get(CREDENTIAL_KEY) is not None:
+            # What is wrong with a folder is not told once the grant does not give it.
+            request[LAST_CHECK_KEY] = lambda: _folder_refusal(request, crew)
         try:
             # Off the loop: each folder is read from disk.
             workspace = await asyncio.to_thread(
                 workspace_requested, crew, request.get(CREDENTIAL_KEY)
             )
         except session_mounts.WorkspaceRefused as refused_ws:
+            if refused_ws.code in _FOLDER_NOT_GIVEN:
+                request.pop(LAST_CHECK_KEY, None)  # Already that refusal.
             await audit(request, CREATE_OPERATION, "status=refused", refused_ws.code)
             return contract_error(
                 _WORKSPACE_STATUS.get(refused_ws.code, 400),

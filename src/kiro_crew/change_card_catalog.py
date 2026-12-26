@@ -65,6 +65,7 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_MCP_ADD_CUSTOM,
     KIND_MCP_INSTALL,
     KIND_MCP_TOGGLE,
+    KIND_OWNER_ACTION,
     KIND_SCHEDULE_CREATE,
     KIND_SECRET_SAVE,
     KIND_SETTING_CHANGE,
@@ -181,7 +182,11 @@ def extract_evidence(
         )
     if kind == KIND_CONNECTION_CONNECT:
         # ``reason`` is a code word: the mint's own, or a provider OAuth code cut to code characters.
-        return pick("state", "reason")
+        # ``not_saved`` marks a sign-in nothing kept (``mint_kas``), so the card did not connect.
+        picked = pick("state", "reason")
+        if data.get("not_saved") is True:
+            picked["not_saved"] = True
+        return picked
     if kind == KIND_SECRET_SAVE:
         return pick("name", "revision")
     if kind == KIND_DENIED_COMMAND and op == OP_APPLY:
@@ -194,7 +199,8 @@ def poll_outcome(kind: str, evidence: dict[str, Any]) -> str | None:
     if kind == KIND_CONNECTION_CONNECT:
         state = evidence.get("state")
         if state == "granted":
-            return "done"
+            # A sign-in that was not saved leaves the account not connected.
+            return "failed" if evidence.get("not_saved") is True else "done"
         if state in ("failed", "expired", "idle"):
             return "failed"
     return None
@@ -464,6 +470,15 @@ def undo_label(kind: str) -> str:
     return "undo"
 
 
+def card_ttl_seconds(kind: str, default: float) -> float:
+    """How long a pending card of *kind* stays answerable: *default*, or its kind's own."""
+    if kind == KIND_OWNER_ACTION:
+        from kiro_crew.change_card_owner_action import TTL_SECONDS
+
+        return float(TTL_SECONDS)
+    return default
+
+
 def result_summary(
     kind: str,
     params: dict[str, Any],
@@ -472,10 +487,12 @@ def result_summary(
     *,
     failed_step: int | None = None,
     context: dict[str, Any] | None = None,
+    result: dict[str, Any] | None = None,
 ) -> str:
     """One line for the collapsed card and the agent's results block.
 
-    *failed_step* is the apply step a ``partial`` card stopped at, when known.
+    *failed_step* is the apply step a ``partial`` card stopped at, when known; *result* the
+    data a step added under the card's ``result`` (an ``owner.action`` card's presser).
     *context* is the preview's read-only facts, for a kind whose outcome names
     something the gateway resolved (a theme's installed slug and level).
     """
@@ -506,6 +523,11 @@ def result_summary(
         if status == "applied":
             return f"Yes: “{name}” is building its Dashboard page"
         return f"Not now: “{name}” keeps its current Dashboard page"
+    if kind == KIND_OWNER_ACTION:
+        from kiro_crew.change_card_owner_action import ANSWERED_BY, OUTCOME, summary
+
+        kept = result or {}
+        return summary(params, status, kept.get(ANSWERED_BY), title, kept.get(OUTCOME))
     if status == "applied":
         return f"Done: {title}"
     if status == "partial":
@@ -744,6 +766,11 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", _memory_kind.PREVIEW_ROUTE),
         ("POST", _memory_kind.APPLY_ROUTE),
         ("POST", "/api/hooks"),
+        # An owner action card's one step (``change_card_owner_action``).
+        ("POST", "/api/owner-actions/perform"),
+        # A standing grant's card, made or ended (``change_card_owner_action_grant``).
+        ("POST", "/api/owner-actions/grants"),
+        ("POST", "/api/owner-actions/grants/revoke"),
         ("POST", _memory_send_kind.START_ROUTE),
         ("POST", _memory_send_kind.UNDO_ROUTE),
     }
@@ -775,6 +802,10 @@ MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
     ("POST", "/api/agents/detail/{name}/mcp-additions"),
     ("DELETE", "/api/agents/detail/{name}/mcp-additions/{server}"),
     ("POST", "/api/mcp/project-servers/approve"),
+    # An owner action and a grant are their own audit rows; the card is the record.
+    ("POST", "/api/owner-actions/perform"),
+    ("POST", "/api/owner-actions/grants"),
+    ("POST", "/api/owner-actions/grants/revoke"),
     # Hooked only so an ``mcp.server`` card records these steps; they write no
     # memory line, so a save from the MCP page behaves as before.
     ("PUT", "/api/mcp/custom/{name}"),
@@ -868,6 +899,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         KIND_HOOK_CREATE,
         KIND_MCP_SERVER,
         KIND_MEMORY_SEND,
+        KIND_OWNER_ACTION_GRANT,
+        KIND_OWNER_ACTION_REVOKE,
         KIND_PROJECT_MCP_SERVER,
         KIND_SCHEDULE_UPDATE,
         KIND_TRUST_APP,
@@ -972,6 +1005,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import change_card_hook as _hook_kind  # noqa: F401
+    from kiro_crew import change_card_owner_kinds as _owner_kinds  # noqa: F401
     from kiro_crew import change_card_project_mcp as _project_mcp_kind  # noqa: F401
     from kiro_crew import change_card_theme_install as _theme_install_kind  # noqa: F401
     from kiro_crew import mate_capability_catalog as _mate_catalog  # noqa: F401

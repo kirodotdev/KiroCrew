@@ -14,12 +14,14 @@ The store transaction around them -- lock, reload, save -- is the service's.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import time
 import uuid
 from typing import Any
 
 from kiro_crew import cron_script
+from kiro_crew.cron_service import approval_modes as job_modes
 from kiro_crew.cron_service.execution import _SUBPROC_CLEANUP_ALLOWANCE_SECS
 from kiro_crew.cron_service.identity import agent_sequence_dispatches
 from kiro_crew.cron_service.model import (
@@ -45,6 +47,28 @@ from kiro_crew.cron_service.zone_default_migration import release_legacy_zone
 from kiro_crew.validation import CHANNEL_MAX_LEN, MAX_CRON_MESSAGE, MAX_SHORT_STRING
 
 _MIN_INTERVAL_SECS = 60
+#: The longest ``every`` interval, 30 days: the MCP ``cron_add`` and ``cron_update``
+#: schemas' ``max_val`` for ``every`` (``validation_parts/cron_schemas.py``).
+_MAX_INTERVAL_SECS = 86400 * 30
+
+
+def refuse_every_past_ceiling(every_secs: float | None) -> None:
+    """Refuse a new ``every`` interval above :data:`_MAX_INTERVAL_SECS`.
+
+    The doors a person uses call it: ``kirocrew cron add`` and ``cron update``
+    (``--every``), ``POST /api/crons`` and the dashboard's update route. The MCP
+    tools have the same bound in their schemas. The store itself (``add_job``,
+    :func:`apply_job_update`) does not, so an app, the Crew API and an import
+    keep the intervals they were given.
+    """
+    # A value that is not a finite number is left to build_job's own refusal.
+    if (
+        every_secs is not None
+        and _is_representable_number(every_secs)
+        and every_secs > _MAX_INTERVAL_SECS
+    ):
+        raise ValueError(f"every: must be <= {_MAX_INTERVAL_SECS}")
+
 
 _PROJECT_PATH_AGENT_ONLY = (
     "project_path applies only to agent (message) jobs: a --script or "
@@ -59,8 +83,9 @@ def resolve_project_path(raw: str) -> str:
     through the chat folder's own project-directory validator
     (``_validate_project_dir``: absolute or ``~``, ``realpath``, no
     ``canonical_path_refusal``, an existing directory), so the two fences cannot
-    drift. A UNC-shaped path, raw or resolved, is refused before and after it,
-    so a share is never probed. Raises ``ValueError`` naming the rule. Called on
+    drift. A UNC-shaped path is refused after it, and on Windows also before
+    it, so a share is never probed; elsewhere a raw ``//`` names no host.
+    Raises ``ValueError`` naming the rule. Called on
     every write AND at every fire, so a directory that was removed, or that a
     symlink now points somewhere sensitive, fails the run loudly instead of
     running it with no project rules.
@@ -72,7 +97,7 @@ def resolve_project_path(raw: str) -> str:
         return ""
     if not isinstance(raw, str):
         raise ValueError("project_path must be a string")
-    if is_unc_shape(raw):
+    if os.name == "nt" and is_unc_shape(raw):
         raise ValueError("project_path must be a local directory, not a network share")
     resolved, err = _validate_project_dir(raw)
     if err:
@@ -113,24 +138,29 @@ def cron_session_cwd(job: CronJob, resolved_cwd: str | None) -> str | None:
 
 
 # Shown verbatim under the Schedule form's Save button, so it names the rule
-# and the next step rather than only the refusal.
+# and the next step rather than only the refusal. A switch is named by the
+# form's label, with the field the CLI and the tools take in parentheses.
 _CHAT_FOLDER_NEEDS_PERSISTENT = (
-    "Filing runs into a chat folder needs a chat tab to file: a stateless job "
-    "has one only when it starts each run in a new chat. Clear the chat folder, "
-    "keep the session, or turn new_chat_per_run on."
+    "Filing runs into a chat folder needs a chat tab to file: a job on a fresh "
+    "session each run has one only when it starts each run in a new chat. Clear "
+    'the chat folder, turn off "Fresh session each run" (persistent_session true), '
+    'or turn on "Start each run in a new chat" (new_chat_per_run).'
 )
 
 _NEW_CHAT_PER_RUN_NEEDS_STATELESS = (
-    "A new chat per run needs a fresh session per run: set persistent_session "
-    "to false, or turn new_chat_per_run off."
+    '"Start each run in a new chat" (new_chat_per_run) needs a fresh session '
+    'per run: turn on "Fresh session each run" (persistent_session false), or '
+    "turn the new chat per run off."
 )
 
 # Each run keeps a tab, and every tab counts against the dashboard's live-tab
 # ceiling, so the switch is held to jobs that run at most once a day.
 _NEW_CHAT_PER_RUN_TOO_OFTEN = (
-    "A new chat per run is for jobs that run at most once a day: every run "
-    "keeps a chat tab. Use a schedule with at least 24 hours between runs, "
-    "or turn new_chat_per_run off."
+    '"Start each run in a new chat" (new_chat_per_run) is for jobs that run at '
+    "most once a day: every run keeps a chat tab. Use a schedule with at least "
+    "24 hours between runs, or turn it off. For a job that runs more often, "
+    '"Fresh session each run" (persistent_session false) gives each run a '
+    "fresh session without a chat tab."
 )
 
 _NOTIFY_ONLY_MESSAGE_ONLY = (
@@ -441,9 +471,7 @@ def build_job(
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
-    valid_approval_modes = ("", "auto")
-    if approval_mode not in valid_approval_modes:
-        raise ValueError(f"Invalid approval_mode: {approval_mode!r}")
+    approval_mode = job_modes.normalize(approval_mode)
     refuse_policy_denied_auto(approval_mode)
     # Writer mirror of _job_from_record's representable-number type-shape
     # check: the reader may skip a record with a non-representable
@@ -600,11 +628,9 @@ def apply_job_update(
         raise ValueError(_APP_JOB_RENAME_REFUSED)
     # Validate approval_mode if provided
     if "approval_mode" in kwargs:
-        valid_approval_modes = ("", "auto")
-        if kwargs["approval_mode"] not in valid_approval_modes:
-            raise ValueError(f"Invalid approval_mode: {kwargs['approval_mode']!r}")
-        if job.approval_mode != "auto":
-            # Refuse only a NEW ``auto``: an edit that resends the stored value must
+        kwargs["approval_mode"] = job_modes.normalize(kwargs["approval_mode"])
+        if job.approval_mode != kwargs["approval_mode"]:
+            # Refuse only a NEW grant: an edit that resends the stored value must
             # still save; the fire path already runs it as asking.
             refuse_policy_denied_auto(kwargs["approval_mode"])
     # Validate before any mutations
@@ -827,10 +853,13 @@ def apply_job_update(
         job.target_id = kwargs["target_id"] or ""
     if "approval_mode" in kwargs:
         job.approval_mode = kwargs["approval_mode"] or ""
-        from kiro_crew.cron_service.auto_vouch import STRIPPED_NOTE
+        from kiro_crew.cron_service.auto_vouch import LEGACY_STRIPPED_NOTE, STRIPPED_NOTE
 
-        # The owner turned auto back on: the "auto was turned off" note is answered.
-        if job.approval_mode == "auto" and job.last_error == STRIPPED_NOTE:
+        # The owner turned a grant back on: the "auto was turned off" note is answered.
+        if job_modes.is_grant(job.approval_mode) and job.last_error in (
+            STRIPPED_NOTE,
+            LEGACY_STRIPPED_NOTE,
+        ):
             job.last_error = None
     if "silent" in kwargs:
         job.silent = bool(kwargs["silent"])
@@ -953,18 +982,19 @@ def apply_job_update(
 
 
 def refuse_policy_denied_auto(approval_mode: str) -> None:
-    """Refuse a job's ``auto`` when the ``permission_mode`` policy denies ``trust``.
+    """Refuse a job's grant when the ``permission_mode`` policy denies its session mode.
 
     ``auto`` approves every tool of the job's own session without asking, which is a
-    session Trust. The fire path re-checks (:func:`effective_job_approval_mode`), so a
-    job saved before the policy landed asks instead of auto-approving.
+    session Trust; ``trust_reads`` approves its read-only calls, a session Reads
+    (``approval_modes``). The fire path re-checks (:func:`effective_job_approval_mode`),
+    so a job saved before the policy landed asks instead of auto-approving.
 
     The refusal is a governance decision, not input validation, so it is audited
     here, once, for every writer (CLI, apps SDK, dashboard, import). The audit is
     best-effort: the refusal outranks it, as in ``mcp_cron._log_cron_denial``.
     """
-    if approval_mode == "auto" and not cron_job_auto_permitted():
-        msg = "approval_mode 'auto' is disabled by your organization's policy"
+    if job_modes.is_grant(approval_mode) and not job_mode_permitted(approval_mode):
+        msg = f"approval_mode {approval_mode!r} is disabled by your organization's policy"
         try:
             from kiro_crew import cron as seams  # the facade holds the patched names
 
@@ -973,7 +1003,7 @@ def refuse_policy_denied_auto(approval_mode: str) -> None:
                 operation="cron.approval_mode",
                 outcome="denied",
                 source="cron",
-                resources="approval_mode=auto",
+                resources=f"approval_mode={approval_mode}",
                 error=msg,
             )
         except Exception:
@@ -985,19 +1015,70 @@ def refuse_policy_denied_auto(approval_mode: str) -> None:
 
 def cron_job_auto_permitted() -> bool:
     """Whether a job's ``approval_mode="auto"`` may auto-approve now. From memory."""
+    return job_mode_permitted(job_modes.TRUST)
+
+
+def job_mode_permitted(approval_mode: str) -> bool:
+    """Whether the policy lets a job's stored grant *approval_mode* hold now. From memory."""
     from kiro_crew.approval_mode_policy import session_mode_permitted
 
-    return session_mode_permitted("trust")
+    return session_mode_permitted(job_modes.session_mode(approval_mode))
 
 
 def effective_job_approval_mode(approval_mode: str) -> str:
-    """The mode a job fires with: its own, minus an ``auto`` the policy now denies,
+    """The mode a job fires with: its own, minus a grant the policy now denies,
     or one the host cannot check against its approval record (``auto_vouch``)."""
     from kiro_crew.cron_service.auto_vouch import auto_withheld
 
-    if approval_mode == "auto" and (not cron_job_auto_permitted() or auto_withheld()):
+    if job_modes.is_grant(approval_mode) and (
+        not job_mode_permitted(approval_mode) or auto_withheld()
+    ):
         return ""
     return approval_mode
+
+
+def job_session_approval_policy(approval_mode: str) -> str:
+    """The run session's stored policy: ``"auto"`` for the job's Trust, else ``""``.
+
+    A session's ``approval_policy`` knows only ``"auto"`` (its sub-agents inherit
+    it), so a Reads job's session keeps ``""``.
+    shortcut: a Reads job's spawn_run children ask for every call; carry Reads to
+    children once a session's stored policy can name it.
+    """
+    return "auto" if effective_job_approval_mode(approval_mode) == job_modes.TRUST else ""
+
+
+def settle_job_session_policy(sessions: Any, key: str, approval_mode: str) -> None:
+    """Give the run session *key* the stored policy the job's mode means now.
+
+    ``get_or_create`` writes a policy onto a retained session only when it is
+    non-empty, so a persistent job switched off Trust would keep the ``"auto"`` an
+    earlier fire stored, and children this run starts would inherit it. This
+    clears it for any job not on Trust (``set_approval_policy`` also stamps the
+    revocation a starting sub-agent reads); a Trust job's acquire already wrote it.
+    """
+    # Cleared unconditionally: the getter masks an "auto" the policy denies now,
+    # which a compare would miss and a later policy would show again.
+    if job_session_approval_policy(approval_mode) != job_modes.TRUST:
+        sessions.set_approval_policy(key, job_modes.NORMAL)
+
+
+def reads_job_holds(job: Any) -> bool:
+    """Whether *job*'s Reads still holds for the call being asked about. From memory."""
+    return effective_job_approval_mode(getattr(job, "approval_mode", "")) == job_modes.READS
+
+
+def current_job(cron_svc: Any, job: Any) -> Any:
+    """The scheduler's current record of *job*'s id, else None. From memory.
+
+    A run keeps the job object it fired with, and an edit swaps a new object into
+    the scheduler's snapshot, so a per-request grant check reads this record: a
+    job switched off its mode, or removed, stops approving at its next call.
+    """
+    try:
+        return cron_svc.get_job(job.id) if cron_svc is not None else None
+    except Exception:  # noqa: BLE001 - an unreadable record grants nothing
+        return None
 
 
 def auto_job_approver(fallback: Any, holds: Any = None) -> Any:
@@ -1013,11 +1094,13 @@ def auto_job_approver(fallback: Any, holds: Any = None) -> Any:
 
     async def _approve(event: Any) -> bool:
         from kiro_crew.mate_held_rules import current_held
-        from kiro_crew.person_ask import held_past_trust
+        from kiro_crew.person_ask import answered_by_mode, held_past_trust
 
-        # A call under a Bot limit held for a person always goes to the person; a
-        # plan approval held for nothing else is approved as any other call.
+        # A call under a Bot limit held for a person always goes to the person; a plan
+        # approval and a first AWS use, held for nothing else, are approved as any other
+        # call is.
         if still() and not held_past_trust(current_held()):
+            answered_by_mode(event, "trust")
             return True
         return bool(await fallback(event))
 

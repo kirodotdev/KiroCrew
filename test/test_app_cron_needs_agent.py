@@ -684,7 +684,12 @@ async def test_an_apps_stored_reminder_with_no_agent_still_delivers() -> None:
     turn.assert_not_awaited()
     orch._alert_cron_failure.assert_not_awaited()
     orch.dashboard_state.notify.assert_called_once_with(
-        "cron", "Reminder: app reminder", "remember this", meta={"job_id": "jn3"}
+        "cron",
+        "Reminder: app reminder",
+        "remember this",
+        meta={"job_id": "jn3"},
+        # A reminder the person asked for waits on them (Smart notification).
+        waits_on_person=True,
     )
     orch.slack.post_message.assert_awaited_once()
     assert "remember this" in orch.slack.post_message.call_args.args[1]

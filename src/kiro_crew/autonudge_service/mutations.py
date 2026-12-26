@@ -44,6 +44,7 @@ from kiro_crew.autonudge_service.model import (
     MANUAL_STOP_REASON,
     RUNTIME_BUDGET_REASON,
     SERVICE_SHUTTING_DOWN_MESSAGE,
+    SLOT_TAKEN,
     STOP_SENTINEL_REASON,
     UNVERIFIED_ROW_HOLD_DETAIL,
     UNVERIFIED_ROW_REASON,
@@ -168,11 +169,25 @@ async def add(
 
     def _finish(t: "asyncio.Task[NudgeLoop]") -> None:
         self._inflight_adds.discard(t)
-        if not t.cancelled() and t.exception() is not None:
-            logger.warning("AutoNudge: detached add() failed", exc_info=t.exception())
+        if t.cancelled():
+            return
+        exc = t.exception()
+        # An occupied slot is the 409 a waiting caller already holds, so it is an
+        # answer rather than a fault. A cancelled caller never sees it, so it is logged.
+        answered = (
+            isinstance(exc, MonitorUpdateConflict)
+            and str(exc) == SLOT_TAKEN
+            and not outer.cancelled()
+        )
+        if exc is None or answered:
+            return
+        logger.warning("AutoNudge: detached add() failed", exc_info=exc)
 
+    # Registered before the shield's own callback, so it runs while ``outer`` still
+    # shows whether the caller was cancelled.
     inner.add_done_callback(_finish)
-    return await asyncio.shield(inner)
+    outer = asyncio.shield(inner)
+    return await outer
 
 
 def _mint_loop_id(self: AutoNudgeService, requested: str | None) -> str:
@@ -384,7 +399,7 @@ async def _add_unserialized(
                 and not displaces_default
                 and (existing.active or not replace_stopped)
             ):
-                raise MonitorUpdateConflict("session already has an automation")
+                raise MonitorUpdateConflict(SLOT_TAKEN)
             existing_monitor = existing.monitor
             if (
                 not replace_existing
@@ -1310,6 +1325,7 @@ def remove_sync(
     self._pushed_ticks.discard(loop_id)
     self._pushed_running.discard(loop_id)
     self._boot_replays.discard(loop_id)
+    self._remote_patrols.discard(loop_id)
     self._ledger_wake_streak.pop(loop_id, None)
     self._ledger_tick_fp.pop(loop_id, None)
     self._subject_wake_fp.pop(loop_id, None)

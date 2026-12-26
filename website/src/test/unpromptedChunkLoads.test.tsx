@@ -1,13 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, screen } from '@testing-library/react'
 import '../i18n/all'
-import { renderWithProviders } from './helpers'
-import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 
-// The computer-use live view and the composer's app boxes are mounted by an
-// agent's frame or a startup app, not by a click. A chunk of theirs that fails
-// to load must not reload the page (main.tsx asks isUnpromptedChunkError); the
-// part shows its own failure notice instead.
+// The composer's app boxes are mounted by a startup app, not by a click. A
+// chunk of theirs that fails to load must not reload the page (main.tsx asks
+// isUnpromptedChunkError); the part shows its own failure notice instead.
 const chunk = vi.hoisted(() => {
   const state = {
     fail: false,
@@ -20,7 +16,6 @@ const chunk = vi.hoisted(() => {
   }
   return state
 })
-vi.mock('../components/ComputerUseLiveView', () => chunk.factory({ default: () => <div>live view</div> }))
 vi.mock('../components/chat-input/AppComposerSpots', () => chunk.factory({ default: () => <div>app boxes</div> }))
 
 // The real loader, with the options each chunk is registered with kept for a test below.
@@ -41,52 +36,34 @@ let load: Load
 beforeEach(async () => {
   vi.resetModules()
   registered.length = 0
-  vi.doMock('../components/ComputerUseLiveView', () => chunk.factory({ default: () => <div>live view</div> }))
   vi.doMock('../components/chat-input/AppComposerSpots', () => chunk.factory({ default: () => <div>app boxes</div> }))
   chunk.fail = false
   chunk.onFail = null
   load = await import('../components/unpromptedChunkLoads')
 })
 
-const viewError = new Error('Failed to fetch dynamically imported module: http://x/assets/ComputerUseLiveView-AbC123.js')
 const spotsError = new Error('Failed to fetch dynamically imported module: http://x/assets/AppComposerSpots-AbC123.js')
 const otherError = new Error('Failed to fetch dynamically imported module: http://x/assets/AppPage-Zz9.js')
 
 describe('parts mounted unasked', () => {
-  it('a failed chunk of either is one main.tsx does not reload for', async () => {
+  it('a failed chunk of it is one main.tsx does not reload for', async () => {
     chunk.fail = true
     const seen: boolean[] = []
-    chunk.onFail = () => { seen.push(load.isUnpromptedChunkError(viewError), load.isUnpromptedChunkError(spotsError), load.isUnpromptedChunkError(otherError)) }
-    await expect(load.loadComputerUseLiveView()).rejects.toThrow()
-    expect(seen).toEqual([true, false, false])
-    seen.length = 0
+    chunk.onFail = () => { seen.push(load.isUnpromptedChunkError(spotsError), load.isUnpromptedChunkError(otherError)) }
     await expect(load.loadAppComposerSpots()).rejects.toThrow()
-    expect(seen).toEqual([false, true, false])
-    expect(load.isUnpromptedChunkError(viewError)).toBe(false) // settled
+    expect(seen).toEqual([true, false])
+    expect(load.isUnpromptedChunkError(spotsError)).toBe(false) // settled
   })
 
-  it('registers each chunk by its own file name, with an error that names it', () => {
-    const [view, spots] = registered
-    expect(view.chunk.test(viewError.message)).toBe(true)
-    expect(view.chunk.test(spotsError.message)).toBe(false)
-    expect(spots.chunk.test(spotsError.message)).toBe(true)
-    expect(view.loadError().message).toMatch(/computer-use/)
-    expect(spots.loadError().message).toMatch(/composer/)
+  it('registers the chunk by its own file name, with an error that names it', () => {
+    expect(registered.length).toBeGreaterThan(0)
+    const spots = registered.find(opts => opts.chunk.test(spotsError.message))
+    expect(spots).toBeDefined()
+    expect(spots?.chunk.test(otherError.message)).toBe(false)
+    expect(spots?.loadError().message).toMatch(/composer/)
   })
 
-  it('loads each part once it is asked for', async () => {
-    await expect(load.loadComputerUseLiveView()).resolves.toHaveProperty('default')
+  it('loads the part once it is asked for', async () => {
     await expect(load.loadAppComposerSpots()).resolves.toHaveProperty('default')
-  })
-
-  it('a computer-use frame whose view fails to load shows the view\'s own notice, with Try Again', async () => {
-    chunk.fail = true
-    const { default: LazyComputerUseLiveView } = await import('../components/LazyComputerUseLiveView')
-    renderWithProviders(<LazyComputerUseLiveView />)
-    await act(async () => {
-      window.dispatchEvent(new CustomEvent('kirocrew-computer-use-frame', { detail: { data: 'QUJD', format: 'jpeg' } }))
-    })
-    expect(await screen.findByText("Couldn't load this preview.", {}, LAZY_ROUTE_CHUNK)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument()
   })
 })

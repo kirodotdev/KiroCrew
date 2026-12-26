@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 # (ReadInternalWebsites can return 1-5 MiB pages). Asyncio's stdlib default is
 # 64 KiB which is too small, and even a 1 MiB limit silently drops legitimate
 # large responses.
-_DEFAULT_READ_BUFFER_LIMIT = 64 * 1024 * 1024  # 64 MiB
+_DEFAULT_READ_BUFFER_LIMIT = 64 * 1024 * 1024
 
 
 def _env_read_buffer_limit() -> Optional[int]:

@@ -16,6 +16,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew.agent_sdk.elicitation import ELICITATION_CANCEL
+from kiro_crew.dashboard.deferred_approvals import is_deferred
 from kiro_crew.dashboard.interaction_coordinator import native_resolution_target
 
 if TYPE_CHECKING:
@@ -58,7 +59,8 @@ def reject_approvals_superseded_by_steer(state: "DashboardState", slot: "_ChatSl
     settled = False
     pending_questions = _pending_elicitation_ids(slot)
     for request_id, fut in list(slot._approval_futures.items()):
-        if fut.done():
+        if fut.done() or is_deferred(slot, request_id, fut):
+            # A card the turn went on from is not what the steer moved past.
             continue
         # Read while still pending: names the row the frame below settles.
         resolved_mid = slot.approval_instance(request_id) or ""

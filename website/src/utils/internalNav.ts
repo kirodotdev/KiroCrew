@@ -209,6 +209,24 @@ export function __resetInternalNavForTests(): void {
 }
 registerModuleStateReset(__resetInternalNavForTests)
 
+/**
+ * Whether `href`, resolved as `resolveInternalNav` resolves it, names this
+ * dashboard: the page's own origin, or one the installed navigator counts as
+ * this dashboard, whatever page it names.
+ */
+export function isThisDashboardUrl(href: string | null | undefined): boolean {
+  const own = globalThis.location?.origin
+  if (!href || !own || own === 'null') return false
+  let url: URL
+  try {
+    url = new URL(href.trim(), own)
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+  return url.origin === own || (handler?.origins.includes(url.origin) ?? false)
+}
+
 /** Whether `openInternalLink(href)` would open it in place, without opening it. */
 export function wouldOpenInternalLink(href: string | null | undefined): boolean {
   return handler !== null && resolveInternalNav(href, handler.origins) !== null

@@ -322,6 +322,7 @@ class AutoEvents:
         app: str = "",
         agent_kind: str = "",
     ) -> Any:
+        from kiro_crew.channel_host.boot import running_turn
         from kiro_crew.channel_host.deliver import deliver_to_session, mcp_event_text
         from kiro_crew.channel_host.mcp_stdio import McpStdioClient
         from kiro_crew.channel_host.shim import SPEC_CURSOR, CursorStore, SpecEventsShim, SpecPage
@@ -361,6 +362,7 @@ class AutoEvents:
             cursors,
             take,
             page=self._pages.setdefault(tag, SpecPage()),
+            turn=lambda: running_turn(self.orch, session_key),
         )
 
     def _bound_as(self, session_key: str, binding: tuple[str, str, str, str]) -> bool:

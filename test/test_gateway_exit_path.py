@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import io
+import logging
 import signal
 import sys
 import threading
@@ -568,7 +569,7 @@ async def test_the_exit_path_runs_every_drain_and_exits_once(
     seams.cleanup.assert_called_once_with()
     gw.flush_audit_queue_before_hard_exit.assert_awaited_once_with()
     cli_mod.drain_log_queue_before_hard_exit.assert_awaited_once_with()
-    assert "Graceful shutdown timed out — force exiting" in caplog.text
+    assert "Graceful shutdown failed after" in caplog.text
     if drain_fails == "returns-false":
         assert "the session's log did not fully drain before exit" in caplog.text
         assert "the member event log did not fully drain before exit" in caplog.text
@@ -588,6 +589,180 @@ def _bare_orchestrator() -> Any:
     orch._sign_in_refresher_task = None
     orch._shutdown = AsyncMock()
     return orch
+
+
+def _deadline_lines(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        r
+        for r in caplog.records
+        if r.name == gw.logger.name and r.getMessage().startswith("Graceful shutdown")
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", [RuntimeError, TimeoutError])
+async def test_a_shutdown_step_that_raises_is_named_and_not_worded_as_a_timeout(
+    monkeypatch, seams, caplog, error_type
+) -> None:
+    """An error in ``_shutdown()`` names the step it came from and keeps its traceback,
+    even a ``TimeoutError`` of the step's own: only the stop's deadline is a timeout."""
+    from slack_gateway_helpers import _make_orchestrator, _mock_sessions
+
+    _graceful_exit_seams(monkeypatch)
+    # A safety net, never a race: the broker stop raises on its first call.
+    monkeypatch.setattr(gw, "GRACEFUL_SHUTDOWN_SECS", FALLBACK_TIMEOUT_SECS)
+    orch = _make_orchestrator(test_mode=True)
+    orch.sessions = _mock_sessions()
+    orch._stop_mcp_broker_for_exit = AsyncMock(side_effect=error_type("broker stop failed"))
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.slack.gateway"):
+        await orch._shutdown_and_exit()
+
+    (line,) = _deadline_lines(caplog)
+    assert line.getMessage().startswith("Graceful shutdown failed after ")
+    assert "in step 'stopping the MCP broker' — force exiting" in line.getMessage()
+    assert line.exc_info is not None and isinstance(line.exc_info[1], error_type)
+    # The broker stop runs beside the closes; its error surfaces at the last wait.
+    orch.sessions.close_all.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raised_before_the_wait", [None, RuntimeError])
+async def test_a_shutdown_held_past_its_deadline_names_the_step_and_the_time(
+    monkeypatch, seams, caplog, raised_before_the_wait
+) -> None:
+    """The deadline line says how long the stop ran and which step the budget ended in.
+    Its traceback is the cut's, and holds an error the held wait was cleaning up after."""
+    _graceful_exit_seams(monkeypatch)
+    # The held step never finishes, so this budget always runs out.
+    monkeypatch.setattr(gw, "GRACEFUL_SHUTDOWN_SECS", 0.05)  # flake-ok: held step never ends
+    orch = _bare_orchestrator()
+
+    async def _held_in_a_step() -> None:
+        orch._shutdown_step = "closing sessions, channels and the dashboard"
+        try:
+            if raised_before_the_wait is not None:
+                raise raised_before_the_wait("session close failed")
+        finally:
+            await asyncio.Event().wait()
+
+    orch._shutdown = _held_in_a_step
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.slack.gateway"):
+        await orch._shutdown_and_exit()
+
+    (line,) = _deadline_lines(caplog)
+    assert line.getMessage().startswith("Graceful shutdown timed out after ")
+    assert line.getMessage().endswith(
+        "s in step 'closing sessions, channels and the dashboard' — force exiting"
+    )
+    assert line.exc_info is not None and isinstance(line.exc_info[1], TimeoutError)
+    traceback_text = logging.Formatter().formatException(line.exc_info)
+    if raised_before_the_wait is None:
+        assert "session close failed" not in traceback_text
+    else:
+        assert "RuntimeError: session close failed" in traceback_text
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_in_the_broker_wait_is_no_warning(monkeypatch, seams, caplog) -> None:
+    """The broker's own bound outlasts the graceful one and its stop is shielded, so a
+    deadline in that last wait is an expected exit: one plain line, no traceback."""
+    _graceful_exit_seams(monkeypatch)
+    # A zero budget cuts at the stop's first wait, which is the broker's here.
+    monkeypatch.setattr(gw, "GRACEFUL_SHUTDOWN_SECS", 0)
+    orch = _bare_orchestrator()
+
+    async def _only_the_broker_is_left() -> None:
+        orch._shutdown_step = "stopping the MCP broker"
+        await asyncio.Event().wait()
+
+    orch._shutdown = _only_the_broker_is_left
+
+    with caplog.at_level(logging.INFO, logger="kiro_crew.slack.gateway"):
+        await orch._shutdown_and_exit()
+
+    assert _deadline_lines(caplog) == []
+    (line,) = [r for r in caplog.records if r.getMessage().startswith("MCP broker still stopping")]
+    assert line.levelno == logging.INFO and line.exc_info is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raised_after_the_cut", [None, RuntimeError])
+async def test_a_step_that_absorbs_the_deadline_still_gets_the_timeout_line(
+    monkeypatch, seams, caplog, raised_after_the_cut
+) -> None:
+    """A step that catches the deadline's cut (cron's stop can) lets later steps run
+    and rename the step; the one line still names the step the deadline came in,
+    whether the stop then returns or raises."""
+    _graceful_exit_seams(monkeypatch)
+    # A zero budget cuts at the stop's first wait, inside the step set before it.
+    monkeypatch.setattr(gw, "GRACEFUL_SHUTDOWN_SECS", 0)
+    orch = _bare_orchestrator()
+
+    async def _absorbs_the_cut() -> None:
+        orch._shutdown_step = "stopping cron"
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            pass
+        orch._shutdown_step = "stopping the heartbeat"
+        if raised_after_the_cut is not None:
+            raise raised_after_the_cut("heartbeat stop failed")
+
+    orch._shutdown = _absorbs_the_cut
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.slack.gateway"):
+        await orch._shutdown_and_exit()
+
+    (line,) = _deadline_lines(caplog)
+    assert line.getMessage().startswith("Graceful shutdown timed out after ")
+    assert line.getMessage().endswith("s in step 'stopping cron' — force exiting")
+    if raised_after_the_cut is None:
+        assert line.exc_info is None
+    else:
+        assert line.exc_info is not None and isinstance(line.exc_info[1], raised_after_the_cut)
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_in_the_autonudge_drain_names_the_drain_after_the_cut_teardown(
+    monkeypatch, seams, caplog
+) -> None:
+    """The deadline's cut in the AutoNudge drain runs the rest of the teardown, which
+    names its own steps; the one timeout line still names the drain."""
+    from slack_gateway_helpers import _make_orchestrator, _mock_sessions
+
+    from kiro_crew.dashboard import restart_resume
+    from kiro_crew.platform import policy_distribution
+
+    _graceful_exit_seams(monkeypatch)
+    # A zero budget cuts at the stop's first wait. With the resume record stubbed and
+    # the policy refresher's stop failing at import, nothing before the drain waits.
+    monkeypatch.setattr(gw, "GRACEFUL_SHUTDOWN_SECS", 0)
+    monkeypatch.setattr(restart_resume, "record_running_slots", AsyncMock())
+    monkeypatch.delattr(policy_distribution, "stop_refresher")
+    orch = _make_orchestrator(test_mode=True)
+    orch.sessions = _mock_sessions()
+
+    async def _drain_held_until_cut() -> None:
+        await asyncio.Event().wait()
+
+    async def _teardown_names_its_own_step(**_kw: Any) -> None:
+        orch._shutdown_step = "stopping cron"
+
+    orch.autonudge_svc = MagicMock()
+    orch.autonudge_svc.shutdown = _drain_held_until_cut
+    orch._stop_services_and_sessions = _teardown_names_its_own_step
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.slack.gateway"):
+        await orch._shutdown_and_exit()
+
+    (line,) = _deadline_lines(caplog)
+    assert line.getMessage().startswith("Graceful shutdown timed out after ")
+    assert line.getMessage().endswith("s in step 'draining AutoNudge' — force exiting")
+    assert line.exc_info is not None and isinstance(line.exc_info[1], TimeoutError)
+    # The cut teardown ran after the deadline and renamed the step.
+    assert orch._shutdown_step == "stopping cron"
 
 
 @pytest.mark.asyncio
@@ -850,6 +1025,29 @@ def _graceful_exit_seams(monkeypatch: pytest.MonkeyPatch) -> _NoExitOs:
 
 
 @pytest.mark.asyncio
+async def test_the_graceful_exit_saves_who_wrote_in_each_chat_with_nothing_after_it(
+    monkeypatch, seams
+) -> None:
+    """A turn that opened after the save would come back as if nobody had written it."""
+    from kiro_crew.dashboard import kept_wake_marks
+
+    order: list[str] = []
+    no_exit = _graceful_exit_seams(monkeypatch)
+    no_exit._exit.side_effect = lambda _code: order.append("exit")
+    orch = _bare_orchestrator()
+    orch.dashboard_state = SimpleNamespace(_bind_refused_stop=False)
+
+    async def _save(state: object) -> None:
+        assert state is orch.dashboard_state
+        order.append("marks saved")
+        asyncio.get_running_loop().call_soon(order.append, "the loop ran")
+
+    monkeypatch.setattr(kept_wake_marks, "save_at_exit", _save)
+    await orch._shutdown_and_exit()
+    assert order[:2] == ["marks saved", "exit"]
+
+
+@pytest.mark.asyncio
 async def test_a_claimed_force_exit_parks_the_graceful_exit_before_its_drains(
     monkeypatch, seams
 ) -> None:
@@ -952,25 +1150,34 @@ async def test_the_exit_path_marks_the_clean_exit_last_before_its_hard_exit(
 
 
 @pytest.mark.asyncio
-async def test_a_force_exit_claimed_during_the_clean_exit_mark_still_owns_the_exit(
-    monkeypatch, seams
+@pytest.mark.parametrize("written", ["clean-exit-mark", "who-wrote-in-each-chat"])
+async def test_a_force_exit_claimed_during_a_last_write_still_owns_the_exit(
+    monkeypatch, seams, written
 ) -> None:
-    # The mark is awaited off the loop, so a second signal can land while it is
+    # Each is awaited off the loop, so a second signal can land while it is
     # written; the graceful exit must then park instead of exiting over the force
     # thread's drains.
-    from kiro_crew.dashboard import crash_dump_store
+    from kiro_crew.dashboard import crash_dump_store, kept_wake_marks
 
     no_exit = _graceful_exit_seams(monkeypatch)
     orch = _bare_orchestrator()
     orch._force_exit_claimed = threading.Event()
-    monkeypatch.setattr(
-        crash_dump_store, "record_clean_exit", lambda *_: orch._force_exit_claimed.set()
-    )
+
+    async def _save(_state) -> None:
+        orch._force_exit_claimed.set()
+
+    if written == "clean-exit-mark":
+        monkeypatch.setattr(
+            crash_dump_store, "record_clean_exit", lambda *_: orch._force_exit_claimed.set()
+        )
+    else:
+        orch.dashboard_state = SimpleNamespace(_bind_refused_stop=False)
+        monkeypatch.setattr(kept_wake_marks, "save_at_exit", _save)
     parked = asyncio.Event()
     real_park = orch._park_if_force_exit_claimed
 
     async def _park() -> None:
-        # The mark is the only thing that claims, so a claimed park comes after it.
+        # The write is the only thing that claims, so a claimed park comes after it.
         if orch._force_exit_claimed.is_set():
             parked.set()
         await real_park()

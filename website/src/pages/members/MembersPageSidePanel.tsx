@@ -9,10 +9,6 @@
  * the page's hook order: the Sessions tab's driving list (its committed order
  * and fold) and the Schedules draft's retention flags.
  *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of the
- * Crewmates page in its "See what it looks like" dialog. A visible change here
- * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
- *
  * The `MembersPage` facade calls each hook here at the point its code sits in
  * the page's hook order, which `MembersPage.owners.test.tsx` pins: React runs
  * a component's effects in registration order, so moving one is a behaviour
@@ -36,9 +32,7 @@ import BotSessionListSwitches from './BotSessionListSwitches'
 import { memberCapabilitiesLink, type CapabilityFix } from '../chat/ErrorCard'
 import { isDashboardPreview, withoutDashboardPreview } from './dashboardPreview'
 import { claimDashboardOnLoad } from './dashboardOnLoad'
-import { appendPaneDraftReply, suggestPaneDraft } from '../../utils/chatPaneDrafts'
 import { sendCardReply } from './sendCardReply'
-import { revealComposer } from '../chat/composerFocus'
 import { sessionTitleRoster } from '../../utils/sessionRoster'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
@@ -74,6 +68,7 @@ import { lookupClosedSession, noLaterPick, openClosedSession } from '../../lib/o
 import type { ClosedSessionActions } from '../../components/markdown/contexts'
 import { hearConfirms } from '../../components/ConfirmDialog'
 import { useAppDispatch, type RootState } from '../../store'
+import { stageDashboardDraft } from './crewDashboardStage'
 
 /** The chat side panel's right-dock mount preset — module-pure, so one
  *  constant serves every render. */
@@ -710,12 +705,13 @@ interface MembersPageSidePanelProps {
   active: MemberRosterRow
   activeSlug: string
   activeMemberName: string
+  appStartSlot: string
 }
 
 /** The side panel, docked beside the thread or as an overlay, with the open reply thread over its tabs. */
 export function MembersPageSidePanel({
   layout, profileCard, drawers, rosterView, thread, sidePanel, profileFlight, navigation, activeName, active,
-  activeSlug, activeMemberName,
+  activeSlug, activeMemberName, appStartSlot,
 }: MembersPageSidePanelProps) {
   const { t } = useTranslation()
   // Files is the mate's own directory here, which its profile card already
@@ -782,9 +778,11 @@ export function MembersPageSidePanel({
           // box; the person sends it. The composer is revealed (focused on
           // desktop) so the result of the click is where the reader looks. A
           // suggested prompt replaces the one before it while untouched...
-          onAct={activeSlot ? (text: string) => { suggestPaneDraft(activeSlot, text); revealComposer() } : undefined}
+          // With the Bot's home channel on its page, the click shows the Bot's
+          // own chat, where the draft is (stageDashboardDraft).
+          onAct={activeSlot ? (text: string) => stageDashboardDraft(activeSlot, activeSlug, text, false) : undefined}
           // ...while a page's reply is added after the others, so several cards are answered in one message.
-          onActKeep={activeSlot ? (text: string) => { appendPaneDraftReply(activeSlot, text); revealComposer() } : undefined}
+          onActKeep={activeSlot ? (text: string) => stageDashboardDraft(activeSlot, activeSlug, text, true) : undefined}
           // One click sends it into THIS crewmate's thread, only when the person turned
           // "Send replies in one click" on for it (off, the default: no send is offered,
           // so a page's `send` fills the composer exactly as `act` does and nothing
@@ -902,6 +900,7 @@ export function MembersPageSidePanel({
     // its last good key through a refusal, and that key now belongs to
     // another session, whose remembered size a drag here must not take.
     persistSlot: confirmedSlot,
+    appStartSlot,
     // The width, though, is the page's own, whatever thread the bot is on: a
     // wake or a check-in starts a new thread, and a drag in a Sessions chat
     // must not resize this panel.
@@ -989,22 +988,22 @@ export function MembersPageSidePanel({
                       transition={instantPlacement ? { duration: 0 } : { duration: 0.18, ease: [0.2, 0, 0, 1] }}
                       className={panelSlides
                         ? isMobile
-                          ? `fixed ${historySearchOnScreen ? 'top-safe z-[60]' : 'top-safe-offset-[42px] z-40'} bottom-safe left-safe right-safe flex justify-end`
+                          ? `fixed ${historySearchOnScreen ? 'top-safe z-[60]' : 'top-safe-offset-[42px] z-40'} bottom-safe inset-x-safe-shell flex justify-end`
                           // Desktop drag: no scrim, and the uncovered chat keeps its pointer.
-                          : 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-40 flex justify-end pointer-events-none [&>*]:pointer-events-auto'
+                          : 'fixed top-safe-offset-[42px] bottom-safe inset-x-safe-shell z-40 flex justify-end pointer-events-none [&>*]:pointer-events-auto'
                         : beside
                         ? 'h-full overflow-visible flex justify-end shrink-0'
                         /* Both placements are dismissable, and the overlay carries a
                            second dismiss on top of the strip's close: the scrim,
                            the drawer convention. On a phone the panel is
-                           handed the window width (`fillWidth`) so it fills the
-                           scrim; on a tablet-width window the panel keeps its own
+                           given a `fillWidth` that accounts for the side insets;
+                           on a tablet-width window the panel keeps its own
                            (resizable, persisted) width against the dimmed chat. */
                         // The history search in front covers the topbar too on a
                         // phone, so only its own field and Cancel are at the top.
                         : isMobile && historySearchOnScreen
-                        ? 'fixed top-safe bottom-safe left-safe right-safe z-[60] flex justify-end bg-bg'
-                        : 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-40 flex justify-end bg-bg/60 backdrop-blur-xs'}
+                        ? 'fixed top-safe bottom-safe inset-x-safe-shell z-[60] flex justify-end bg-bg'
+                        : 'fixed top-safe-offset-[42px] bottom-safe inset-x-safe-shell z-40 flex justify-end bg-bg/60 backdrop-blur-xs'}
                       style={sidePanelHiddenNow ? { display: 'none' } : undefined}
                       // The scrim dismisses only the side panel. The Profile card is a
                       // sibling and stays mounted, including any schedule draft it holds.
@@ -1028,7 +1027,7 @@ export function MembersPageSidePanel({
                           ? { style: { x: sidePanelX } }
                           : { initial: innerMotion.initial, animate: innerMotion.animate, exit: innerMotion.exit })}
                         transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
-                        className={beside && !panelSlides ? 'h-full flex justify-end relative' : 'h-full flex justify-end max-w-full relative'}
+                        className={`h-full flex justify-end relative${beside && !panelSlides ? '' : ' max-w-full'}${isMobile ? ' bg-bg' : ''}`}
                         data-testid="member-side-panel-slide"
                       >
                         {/* The open reply thread covers the panel's tabs while it is on
@@ -1073,9 +1072,8 @@ export function MembersPageSidePanel({
                              reserve. */
                           onClose={beside ? closeDocked : closeOverlay}
                           extraReserveW={beside && rosterShown ? roster.width + PANEL_GAPS_W : 0}
-                          /* Phone only (see panelFillWidth): the overlay fills the
-                             window. Off the phone this is undefined and the panel
-                             sizes itself. */
+                          /* Phone only: the panel fills the space inside the side
+                             insets. Off the phone it sizes itself. */
                           fillWidth={panelFillWidth}
                           // The Dashboard chip is a guide target (`members.dashboard-tab`).
                           segments={[{ key: CREW_DASHBOARD_TAB_ID, label: t('pages.membersPage.dashboard_tab'), ...uiLocation('members.dashboard-tab') }]}

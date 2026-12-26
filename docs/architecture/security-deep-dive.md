@@ -720,21 +720,18 @@ kept across an exit the user did not choose"). There are deliberately no per-sur
 different lifetime depending on which surface enabled it is unpredictable for the
 operator without buying any security.
 
-The duration is the one limit on a live grant's reach. On an owner-sent dashboard
-turn, YOLO and an owner-set "Trust all tools" answer confirm-only MCP asks with
-no card and no count limit, and a mode above a deny rule's scope stop answers its
-override card the same way; a rule turned on with no stop stops at Trust, so by
-default only a live YOLO answers it
-([2026-12-15](../decisions/2026-12-15-each-deny-rule-has-a-scope-stop-and-trust-shows-its-card-by-default.md)).
-A live YOLO also answers the override card for the chat's sub-agents and its
-background turns, while Trust leaves those cards to a person
-([2026-12-13](../decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md));
-a new limit beyond what the decisions name (a held rule id, held under Trust
-only, in a category they already hold, or a scope check that closes a leak to a
-caller they do not name, is within them) needs a decision entry that supersedes
-[2026-12-08](../decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)
-([security](../system-specs/modules/security.md), "What YOLO and Trust may not
-gain"; AUTOSDE rule `yolo-and-trust-stay-unbound`).
+The duration is the one limit on a live grant's reach. In every kind of session (the
+owner's chat, a conductor, a worker, a Bot, a job's wake, a loop, a sub-agent, a
+workflow's step, a cron run) neither YOLO nor Trust shows a card for an ordinary tool, a browser operation or
+the AWS access tool. Trust shows one card a session for a dangerous cloud command (per
+CLI and service), a kind of denied command and a held Bot limit; YOLO shows none for
+these. A deny rule held for a person (a disk or home wipe, a refused protected-branch
+push, a reverse shell) shows its card on every call under both; a new limit beyond that
+(a held rule id in a category already held, or a scope check that closes a leak to a
+caller the decision does not name, is within it) needs a decision entry that supersedes
+[2026-12-21](../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)
+([security](../system-specs/modules/security.md), "What Trust and YOLO ask, in every
+kind of session"; AUTOSDE rule `yolo-and-trust-stay-unbound`).
 
 The duration is resolved from live config at activation time, so a value saved in
 Settings applies to the next activation without a restart. A 5-minute grace
@@ -801,10 +798,13 @@ configured, but there is no default-on egress boundary. A network namespace
 it. On Windows, opening a network share (`\\host\share`) signs in to that host,
 so a read of a share outside the usual places (the session's project folder, the
 home folder, a mapped drive's share, a WSL distro, the gateway's own folders)
-asks first rather than running as a read. Redaction does not cover the sign-in
-Windows sends, an approved read still opens the share, and a share named through
-a variable is not followed; the OS controls (blocking outbound TCP 445, restricting
-outgoing NTLM to a list of servers) are what cover every program.
+asks first rather than running as a read where someone can answer the card; a
+turn with nobody to answer runs it with no card. Redaction does not cover the
+sign-in Windows sends, an approved read still opens the share, and a share named
+through a variable is not followed. Outside Kiro Crew, restricting outgoing NTLM
+to a list of servers limits where the NTLM sign-in goes, and blocking outbound
+TCP 445 and 139 with the WebClient service off blocks SMB over TCP and WebDAV,
+not SMB over QUIC (UDP 443).
 
 **Regex and tokenizer command matching is not a shell parser.** The command gate
 normalizes aggressively (quoting, empty-string concatenation, `$HOME`/tilde,
@@ -847,10 +847,11 @@ commands cannot reach the user service manager or the session and accessibility
 buses, because their sockets are masked when the sandbox starts. A host process
 that removes the session bus socket and binds a new one at the same name makes
 the new one reachable to a sandbox started earlier (the manager's own socket sits
-in a directory masked whole, which that does not undo), and a session bus on an
-abstract socket has no name to mask. Scoping the sandbox's abstract sockets and
-signals with Landlock (kernel 6.12+) would close both; the macOS backend is not
-covered by this control.
+in a directory masked whole, which that does not undo). A session bus or an
+accessibility bus on an abstract socket has no name to mask, and the sandbox
+shares the host's network namespace, so either stays reachable. Scoping the
+sandbox's abstract sockets and signals with Landlock (kernel 6.12+) would close
+both abstract-socket cases; the macOS backend is not covered by this control.
 
 **Windows interop stays on inside the sandbox under WSL 2.** WSL 2 lets a Linux
 program start a Windows program (`explorer.exe`, `clip.exe`, `code`, any `.exe`
@@ -909,7 +910,7 @@ default install: an adopted former built-in runs from `apps/<name>/`, and 17 of
 the 20 apps pinned in `src/kiro_crew/apps/adoption-pins.json` no longer ship a
 copy in the package, so once adopted that tree is their only code. What holds
 it today is the tool approval prompt, which a new dashboard chat shows by
-default (`dashboard.default_approval_mode` `normal`) and an auto-approving mode
+default (`dashboard.default_approval_mode` `off`, which opens it on Normal) and an auto-approving mode
 does not; the built-in denied-command rules ship off, and none of them covers a
 write into this tree. An operator can make the tree read-only to a
 sandboxed shell with `agent.sandbox_readonly_paths` set to `~/.kiro/crew/apps`
@@ -1095,7 +1096,9 @@ open-ended. Stopping the daemon from outside the sandbox (`gradle --stop`,
 server,
 `tmux -S /tmp/kirocrew-<uid>/tmux-<uid>/<socket-name> display -p '#{pid}'`
 prints a tmux server's pid (the socket names are the files in that directory;
-where the gateway could not make the directory, it is tmux's own choice,
+where `/tmp/kirocrew-<uid>` could not be made private again, the gateway's warning
+names the `/tmp/kirocrew-<uid>-<random>/` directory it used instead; only where no
+private directory could be made is it tmux's own choice,
 `$TMUX_TMPDIR/tmux-<uid>/` when the command was handed one and
 `/tmp/tmux-<uid>/` otherwise, and `-L <socket-name>` reaches it) and
 `screen -ls` lists screen's sessions. On Linux with systemd,

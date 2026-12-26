@@ -10,6 +10,7 @@ import { Fragment, useId, useLayoutEffect, useRef } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { X, ArrowUpDown, TextSearch, EyeOff, ZapOff, ChevronRight, Clock, Check, List, ListTree, Pin, RotateCcw, Rows3, Server, Pause, Play, WifiOff, Loader2 } from 'lucide-react'
 import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
+import { NewChatNoticeBanner } from './NewChatNoticeBanner'
 import FolderGlyph from '../../components/FolderGlyph'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
@@ -255,10 +256,10 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
     folderFilterRows, folderOfflineNotice, gatewayConnecting, folderReorderHint, folderReorderHintRef, folderRowsDrawn, folderSortMode,
     folderSortMut, folderSortRead, folders, foldersError, foldersFailed, foldersShelved,
     hasRemoteExecutedRow, hiddenFilters, hiddenFolderCount, instanceSessions, isMobile, lane,
-    laneSwitchLabel, listNarrowed, manualOrderError, modelFilterInverted, modelFilterRows, newChatError, nextLane, pinnedOrderError, prStatusRefreshError,
+    laneSwitchLabel, listNarrowed, manualOrderError, modelFilterInverted, modelFilterRows, newChatError, newChatNotice, nextLane, pinnedOrderError, prStatusRefreshError,
     recentAmountDraft, recentUnitDraft, recentWindowMs, refetchColumns, refetchFolders, remoteSessionsError,
     renameError, searchRanked, seedError, seedStateLanesMutation, selectRecentPreset, setAllFiltersPaused, toggleFilterPaused,
-    setAutoTitleError, setFilterSortOpen, setFolderActionError, setFolderOfflineNotice, setManualOrderError, setModelFilterExcluded, setNewChatError,
+    setAutoTitleError, setFilterSortOpen, setFolderActionError, setFolderOfflineNotice, setManualOrderError, setModelFilterExcluded, setNewChatError, setNewChatNotice,
     setPinnedOrderError, setPrStatusRefreshError, setRecentAmountDraft, setRenameError, setSeedError, setSlotFilter, setSortKey, setStaleCollapseMs,
     setToggleSaveFailed, showAllFolders, slotFilter, slotSearchActive, sortError, sortKey, staleCollapseMs, tagFilterRows, toggleFilter,
     toggleFolderFilter, toggleFoldersShelved, toggleFoldersUnreadFirst, foldersUnreadFirst, toggleHideFilter, toggleModelFilter, toggleSaveFailed,
@@ -1398,14 +1399,15 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
        *  not a failed read: this caller is not given the list, a Retry cannot
        *  change that, and the chats still list unfiled, so no notice (#32031). */}
       {foldersFailed && !isPermissionRefusal(foldersError) && (
-        <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0">
+        <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0 empty:hidden">
           <ErrorNotice
             title={i18nT('pages.chatSidebar.folders_load_failed')}
             message={foldersNotice}
+            read
             askAgent
             testId="chat-folders-error"
           />
-          <HiddenWhileWaiting message={foldersNotice}>
+          <HiddenWhileWaiting message={foldersNotice} read>
             <div>
               <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchFolders()}>
                 {i18nT('pages.chatSidebar.retry')}
@@ -1415,14 +1417,15 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         </div>
       )}
       {columnsFailed && !isPermissionRefusal(columnsError) && (
-        <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0">
+        <div className="mx-2 mt-2 flex flex-col gap-1 shrink-0 empty:hidden">
           <ErrorNotice
             title={i18nT('pages.chatSidebar.columns_load_failed')}
             message={columnsNotice}
+            read
             askAgent
             testId="tag-columns-error"
           />
-          <HiddenWhileWaiting message={columnsNotice}>
+          <HiddenWhileWaiting message={columnsNotice} read>
             <div>
               <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchColumns()}>
                 {i18nT('pages.chatSidebar.retry')}
@@ -1523,6 +1526,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         <ErrorNotice
           title={i18nT('pages.chatSidebar.folder_order_unavailable')}
           message={folderSortRead.error}
+          read
           // The server's own words ("config store", "gateway") stay the message --
           // they are the journal key the hand-off reads -- but under the title as
           // a smaller line, not as the lead: the title says what happened.
@@ -1601,6 +1605,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         className="mx-2 mt-2 shrink-0"
         testId="new-chat-error"
       />
+      <NewChatNoticeBanner notice={newChatNotice} onDismiss={() => setNewChatNotice(null)} />
       <ErrorNotice
         title={i18nT('pages.chatSidebar.refresh_pr_status_failed')}
         message={prStatusRefreshError}

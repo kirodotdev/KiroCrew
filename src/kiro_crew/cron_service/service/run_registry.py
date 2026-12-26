@@ -9,8 +9,9 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_active_session_keys``, ``_finished_session_keys``,
-``_interrupt_alert``, ``_push_refresh``, ``_run_ending_alert``, ``_timeout_alert``.
+Instance fields written: ``_active_session_keys``, ``_changed_script_alert``,
+``_finished_session_keys``, ``_interrupt_alert``, ``_push_refresh``, ``_run_ending_alert``,
+``_timeout_alert``.
 
 Instance fields read: ``_active_session_lock``, ``_history``, ``_runs``.
 """
@@ -158,6 +159,11 @@ def claimed_run_count(self: CronService) -> int:
     return len(self._claims)
 
 
+def claimed_job_ids(self: CronService) -> frozenset[str]:
+    """The jobs with a claimed run now, from the claim to its end, a jitter wait included."""
+    return frozenset(self._claims)
+
+
 def hold_claims(self: CronService, held: bool) -> None:
     """Hold back, or let through again, every new run claim. Loop-only.
 
@@ -178,13 +184,13 @@ def claims_held(self: CronService) -> bool:
     return self._claims_held
 
 
-def _claim_run(self: CronService, job_id: str, trigger: str) -> _RunClaim:
+def _claim_run(self: CronService, job_id: str, trigger: str, initiator: str = "") -> _RunClaim:
     """Claim ``job_id`` for a new run and return the claim (:meth:`RunClaims.claim`).
 
     The dispatchers' one door: :meth:`run_job` and the due-scan call it in
     the loop step that found the job idle.
     """
-    return self._runs.claim(job_id, trigger)
+    return self._runs.claim(job_id, trigger, initiator)
 
 
 def attach_run_task(self: CronService, job_id: str, task: asyncio.Task[Any]) -> None:
@@ -258,6 +264,12 @@ def set_refresh_callback(self: CronService, cb: Any) -> None:
     self._push_refresh = cb
 
 
+def set_changed_script_alert(self: CronService, cb: Any) -> None:
+    """Set the coroutine function ``cb(job, reason)`` that tells the owner a page
+    refresh script changed, for a change found outside a run (``report_changed_script_async``)."""
+    self._changed_script_alert = cb
+
+
 def set_timeout_alert(self: CronService, cb: Any) -> None:
     """Set the coroutine function ``cb(job, detail)`` that tells the user a run timed out.
 
@@ -289,16 +301,32 @@ def set_interrupt_alert(self: CronService, cb: Any) -> None:
     self._interrupt_alert = cb
 
 
+#: ``trigger_run(refusal=)``: a run of the job holds its claim.
+RUN_REFUSED_RUNNING = "running"
+#: ``trigger_run(refusal=)``: a restart's committed hold refuses every new claim.
+RUN_REFUSED_HELD = "held"
+
+
 def trigger_run(
     self: CronService,
     job_id: str,
     *,
     expected_owner: str | None = None,
     on_done: Callable[[], None] | None = None,
+    initiator: str = "",
+    refusal: list[str] | None = None,
 ) -> bool:
     """Start a manual run of ``job_id`` now; False when one is in flight or claims are held.
 
+    *refusal*, when given, gets the reason of a False: :data:`RUN_REFUSED_RUNNING` (a
+    claim is held, ``is_running``, a run being torn down included) or
+    :data:`RUN_REFUSED_HELD` (a restart holds every claim), so a caller that says why
+    reads it from the decision itself.
+
     Claims are held while a restart's committed hold stands (:meth:`hold_claims`).
+
+    *initiator*, the fair-admission budget key the request that asked for the run is
+    charged to, is kept on its claim, so fair admission charges the run to it.
 
     *on_done*, when given, is called once that run's task ends, however it ends
     (finished, refused before dispatch, cancelled).
@@ -310,8 +338,12 @@ def trigger_run(
     """
     self.discard_finished_run(job_id)
     if self.is_running(job_id) or self._claims_held is True:
+        if refusal is not None:
+            refusal.append(RUN_REFUSED_RUNNING if self.is_running(job_id) else RUN_REFUSED_HELD)
         return False
-    task = asyncio.create_task(self.run_job(job_id, expected_owner=expected_owner))
+    task = asyncio.create_task(
+        self.run_job(job_id, expected_owner=expected_owner, initiator=initiator)
+    )
     self.attach_run_task(job_id, task)
     if on_done is not None:
         task.add_done_callback(lambda _task: on_done())
@@ -319,7 +351,7 @@ def trigger_run(
 
 
 def run_job(
-    self: CronService, job_id: str, *, expected_owner: str | None = None
+    self: CronService, job_id: str, *, expected_owner: str | None = None, initiator: str = ""
 ) -> Coroutine[Any, Any, bool]:
     """Manually trigger a job via _run_job_isolated (records history).
 
@@ -346,7 +378,7 @@ def run_job(
     """
     if job_id in self._claims or self._claims_held:
         return _manual_run_refused()
-    claim = self._claim_run(job_id, "manual")
+    claim = self._claim_run(job_id, "manual", initiator)
     return self._run_claimed_manual(job_id, claim, expected_owner)
 
 

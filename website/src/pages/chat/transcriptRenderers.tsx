@@ -113,6 +113,9 @@ export interface TranscriptRendererOptions {
   /** The transcript is scrolling / streaming hard; tool rows defer their
    *  heavier work. */
   transcriptHot?: boolean
+  /** The Crew API items overlay the host draws these rows with; the tool line
+   *  builds its row indexes from the same rows. */
+  crewItemsOverlay?: React.ComponentProps<typeof ToolCallLine>['crewItemsOverlay']
   /** What to draw for a `file` row whose content is not a file record (see
    *  lib/fileRecord.ts: not JSON, or no non-empty `filename`, or malformed
    *  metadata). Default: nothing (a pane); the single-chat surface falls
@@ -526,6 +529,7 @@ export function createTranscriptRenderers(
         appInPanel={o.appInPanel}
         onOpenApp={o.onOpenApp}
         transcriptHot={o.transcriptHot}
+        crewItemsOverlay={o.crewItemsOverlay}
       />,
       true,
     )

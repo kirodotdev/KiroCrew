@@ -56,6 +56,7 @@ if TYPE_CHECKING:
         current_context,
         deepseek_policy_alias,
         edit_target_candidates,
+        engine_path_refusal,
         is_edit_call,
         is_read_only_bash,
         is_sensitive_bash_command,
@@ -63,9 +64,11 @@ if TYPE_CHECKING:
         logger,
         mcp_deny_refs,
         mcp_identity_ref,
+        opening_process_refusal,
         policy_alias_split,
         policy_aliases,
         raw_shell_commands,
+        read_only_builtin_paths_proven,
         security,
         sensitive_path_refusal,
         sensitive_write_path_refusal,
@@ -606,8 +609,17 @@ def _rule_sensitive_path(facts: GateFacts, target: str) -> str | None:
     path. Only an exact verified-identity match is spared; any other title, and
     every argument, stays gated. A proven fetch's URL title is spared too (``names_fetch_url``).
     """
+    call = facts.call
+    # A host-trusted search built-in's title is the text it searches for (see _rule_exfil),
+    # not a path the harness opens: judged in the gateway's frame, as before.
+    searches = call.identity_trusted and not call.mcp_server
+    searches = searches and call.mcp_tool in _HOST_SEARCH_BUILTIN_TOOLS
     return (
-        sensitive_path_refusal(target)
+        (
+            sensitive_path_refusal(target)
+            if searches
+            else engine_path_refusal(target, call.session_cwd)
+        )
         if target not in (facts.exempt_command, facts.exempt_identity)
         and not (target == facts.judged_normalized and facts.call.names_fetch_url(target))
         else None
@@ -676,7 +688,7 @@ def _tier_param_paths(facts: GateFacts, tier: GateTier) -> ToolHookResult | None
                 "Blocked: tool arguments too large to verify for sensitive paths (deny-by-default)"
             )
         for real_path in real_paths:
-            reason = sensitive_path_refusal(real_path)
+            reason = engine_path_refusal(real_path, facts.call.session_cwd)
             if reason:
                 return ToolHookResult.deny(reason)
     return None
@@ -752,11 +764,13 @@ def _tier_write_protected(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
             )
         for wpath in candidates:
             # Same decision as ``is_sensitive_write_path`` (a stall still refuses);
-            # a stall gets the timed-out wording instead of naming a config file.
-            reason = sensitive_write_path_refusal(wpath)
+            # a stall gets the timed-out wording instead of naming a config file, and
+            # a process-relative path keeps its own reason (it is not a config file).
+            config = sensitive_write_path_refusal(wpath)
+            reason = config or opening_process_refusal(wpath)
             if reason is None:
                 continue
-            if is_unverifiable_path_refusal(reason):
+            if config is None or is_unverifiable_path_refusal(reason):
                 return ToolHookResult.deny(reason)
             return ToolHookResult.deny(
                 f"Blocked: modification of write-protected config path: {wpath}"
@@ -1042,7 +1056,11 @@ def _tier_governance(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
         shell_command=shell_command,
     )
     if gov_reason:
-        return ToolHookResult.deny_policy(gov_reason)
+        return ToolHookResult.deny_policy(
+            gov_reason,
+            layer=getattr(gov_reason, "layer", ""),
+            bind=getattr(gov_reason, "bind", ""),
+        )
     return None
 
 
@@ -1453,7 +1471,7 @@ def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> s
     Resolution is bounded: one that does not complete, or fails, leaves the
     target uncovered. On Windows a local-drive alias (``\\?\C:\...``) is judged as its plain
     spelling only when Win32 reads that spelling as written, so both open one file; UNC never."""
-    from kiro_crew.platform import allowed_paths
+    from kiro_crew.platform import allowed_paths, spec_denied_gate
     from kiro_crew.security.paths_resolver import (
         PathResolutionStalled,
         _fold_same_file_alias,
@@ -1461,6 +1479,8 @@ def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> s
     )
 
     expanded = _fold_same_file_alias(os.path.expanduser(target), loopback=False)
+    if spec_denied_gate.drive_relative(expanded):
+        return "it is relative to its drive's current directory, not the session directory"
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return "it is a relative path and the session directory is unknown"
@@ -1867,7 +1887,7 @@ def _tier_read_only(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
             or _is_deepseek_read_only_builtin(
                 call.deepseek_tool_name, call.mcp_server, call.raw_params
             )
-        ):
+        ) and read_only_builtin_paths_proven(call):
             return ToolHookResult.auto_approve(read_only=True)
         return ToolHookResult.allow()
     if share_read_asks(call):

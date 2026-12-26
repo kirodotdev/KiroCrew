@@ -55,11 +55,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.browser_harness import decide as _decide
+from kiro_crew.browser_harness import frame_check
 from kiro_crew.browser_harness import judge as _judge
 from kiro_crew.browser_harness import ops as _ops
 from kiro_crew.browser_harness import reflex_space as _space
+from kiro_crew.browser_harness.frames import cut_text, shown_text, whole_text
 from kiro_crew.browser_harness.keys import NAMED_KEYS, unknown_key_error
 from kiro_crew.browser_harness.reflex_space import Move, Space
+from kiro_crew.credential_cut import MARK, cut_head, without_unread_keys
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +107,10 @@ RISK_PER_REQUEST = 8
 RISK_STOP = 0.5
 #: The grid sent as state is cut to this size.
 GRID_CELL_CAP = 64
+#: The characters of one cell a request holds, and the walker's own cap on a cell
+#: (``cells`` in ``snapshot_walker.js``), in the UTF-16 units it counts.
+CELL_SENT_CAP = 16
+CELL_READ_CAP = 40
 #: Moves kept in the result, and declarative reads per call.
 RECENT_MOVES = 20
 MAX_READS = 16
@@ -156,6 +163,8 @@ def not_available(why: str) -> dict[str, Any]:
 class Plan:
     goal: str
     facts: list[str]
+    #: The goal and the facts as the agent gave them, never sent (:func:`values_sourced`).
+    given: list[str]
     mode: str
     moves: list[Move]
     targets: tuple[str, ...]
@@ -199,6 +208,12 @@ def _text(value: Any, cap: int) -> str | None:
     return value.strip()[:cap] if isinstance(value, str) and value.strip() else None
 
 
+def _sent(value: Any, cap: int) -> str | None:
+    """:func:`_text` for a field a request sends, cut with ``credential_cut.cut_head``."""
+    text = value.strip() if isinstance(value, str) else ""
+    return cut_head(text, cap) if text else None
+
+
 def _strings(value: Any) -> list[str]:
     if isinstance(value, str):
         value = [value]
@@ -234,7 +249,7 @@ def _number_text(raw: str) -> float | None:
 
 def parse(args: dict[str, Any]) -> Plan | dict[str, Any]:
     """The call's plan, or a refusal. Checks shapes only; values are checked later."""
-    goal = _text(args.get("goal"), 500)
+    goal = _sent(args.get("goal"), 500)
     if goal is None:
         return _ops.refusal("bad_goal", "reflex needs a `goal` string")
     mode = args.get("mode", "step")
@@ -284,7 +299,15 @@ def parse(args: dict[str, Any]) -> Plan | dict[str, Any]:
             return _ops.refusal("bad_ref", f"not a valid ref in `click`: {ref!r}")
     if refs and "click" not in targets:
         targets = ("click", *targets)
-    values = [v[:_VALUE_CAP] for v in _strings(args.get("values"))][:MAX_VALUES]
+    values = _strings(args.get("values"))
+    if any(len(v) > _VALUE_CAP for v in values):
+        # Never cut: a cut value is not the value meant, and its ellipsis can be on
+        # the page (the walker ends a long text with one), so it would be typed.
+        return _ops.refusal(
+            "bad_value",
+            f"each of `values` is at most {_VALUE_CAP} characters; a longer one is refused, not cut",
+        )
+    values = values[:MAX_VALUES]
     if "type" in targets and not values:
         return _ops.refusal("bad_value", "`targets` with type needs `values` to type")
     reads = _reads(args.get("read"))
@@ -303,9 +326,12 @@ def parse(args: dict[str, Any]) -> Plan | dict[str, Any]:
     if supersede not in ("action", "change"):
         return _ops.refusal("bad_supersede", "`supersede` is 'action' or 'change'")
     text = args.get("text")
+    until = _sent(args.get("until_noul"), 300)
+    facts = _strings(args.get("facts"))[:20]
     return Plan(
         goal=goal,
-        facts=[f[:_FACT_CAP] for f in _strings(args.get("facts"))][:20],
+        facts=[cut_head(f, _FACT_CAP) for f in facts],
+        given=[str(args["goal"]), *facts],
         mode=mode,
         moves=moves,
         targets=targets,
@@ -319,7 +345,8 @@ def parse(args: dict[str, Any]) -> Plan | dict[str, Any]:
         see=args.get("see") is True,
         until_text=_text(args.get("until_text"), 200),
         until_url=_text(args.get("until_url"), 500),
-        until_noul=_text(args.get("until_noul"), 300),
+        # A question puts words before it.
+        until_noul=until and without_unread_keys(until, quoted=True),
         max_steps=_int(args.get("max_steps"), DEFAULT_STEPS, 1, MAX_STEPS),
         max_seconds=DEFAULT_SECONDS if seconds is None else max(1.0, min(MAX_SECONDS, seconds)),
         max_decisions=_int(args.get("max_decisions"), DEFAULT_DECISIONS, 1, MAX_DECISIONS),
@@ -333,7 +360,8 @@ def parse(args: dict[str, Any]) -> Plan | dict[str, Any]:
     )
 
 
-_READ_NAME = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]{0,39})=(.+)\Z", re.DOTALL)
+#: A name of any length: :func:`_reads` judges it once the selector is split off.
+_READ_NAME = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)=(.+)\Z", re.DOTALL)
 
 
 def _read_entry(item: Any) -> dict[str, Any] | None:
@@ -359,7 +387,7 @@ def _reads(raw: Any) -> list[dict[str, str]] | dict[str, Any]:
     if not isinstance(raw, list) or len(raw) > MAX_READS:
         return _ops.refusal("bad_read", f"`read` is a list of at most {MAX_READS} entries")
     out = []
-    for i, entry in enumerate(raw):
+    for entry in raw:
         item = _read_entry(entry) or {}
         sel = _text(item.get("sel"), _SELECTOR_CAP)
         prop = item.get("prop", "text")
@@ -367,14 +395,25 @@ def _reads(raw: Any) -> list[dict[str, str]] | dict[str, Any]:
             return _ops.refusal(
                 "bad_read", "each `read` entry is 'name=css@text|value|checked|box|count|attr:NAME'"
             )
-        name = _text(item.get("name"), 40) or f"r{i}"
-        out.append({"name": name, "sel": sel, "prop": prop})
+        # A name past 40 characters is not cut: two cut names can be the same, and
+        # the second would overwrite the first.
+        given = item.get("name")
+        name = given.strip() if isinstance(given, str) else ""
+        out.append({"name": name if len(name) <= 40 else "", "sel": sel, "prop": prop})
+    taken = {read["name"] for read in out}
+    for i, read in enumerate(out):
+        if not read["name"]:
+            free = (f"r{n}" for n in range(i, i + MAX_READS + 1))
+            read["name"] = next(name for name in free if name not in taken)
+            taken.add(read["name"])
     return out
 
 
 def values_sourced(plan: Plan, page_text: str) -> str | None:
-    """The first value to type found in neither the goal, a fact nor the page, or ``None``."""
-    sources = [plan.goal, *plan.facts, page_text]
+    """The first value to type found in neither the goal, a fact nor the page, or ``None``.
+
+    Read in the whole goal and facts: a cut can leave out the long run a value is in."""
+    sources = [*plan.given, page_text]
     wanted = [str(m.args["text"]) for m in plan.moves if m.kind == "type"] + plan.values
     for value in wanted:
         if not any(value in source for source in sources):
@@ -411,7 +450,23 @@ def arrange(slots: list[dict[str, Any]], items: list[dict[str, Any]] | None) -> 
         else:
             tops.append(y)
             rows.append([(float(slots[i]["x"]), values[i])])
-    return [[v[:16] for _x, v in sorted(row)][:GRID_CELL_CAP] for row in rows][:GRID_CELL_CAP]
+    grid = [[v for _x, v in sorted(row)] for row in rows]
+    return [row[:GRID_CELL_CAP] for row in grid][:GRID_CELL_CAP]
+
+
+def sent_grid(grid: list[list[str]]) -> list[list[str]]:
+    """*grid* as a request carries it: a cell over :data:`CELL_SENT_CAP` characters is
+    its first words (``credential_cut.cut_head``). One the walker may have cut itself is
+    the ellipsis alone: the rest of a key in it is not there to read. Never ``""``, which
+    is an empty slot."""
+    return [[_sent_cell(v) for v in row] for row in grid]
+
+
+def _sent_cell(text: str) -> str:
+    if len(text) <= CELL_SENT_CAP:
+        return text
+    whole = len(text.encode("utf-16-le", "surrogatepass")) // 2 < CELL_READ_CAP
+    return cut_head(text, CELL_SENT_CAP) if whole else MARK
 
 
 def _higher(a: str, b: str) -> str:
@@ -462,6 +517,8 @@ class Loop:
         #: ``browser.task_judge``: the run's last moves for the judge, and the notes
         #: earlier runs kept for this site (``browser_harness.judge``).
         self.trace: list[_judge.Step] = []
+        #: The last page state as the agent's result shows it, never sent (``summary``).
+        self.shown: dict[str, Any] = {}
         self.site_notes: list[str] = []
         #: The site *site_notes* were kept for, and the site the page is on now:
         #: notes ride the state only while the two are the same site.
@@ -484,7 +541,9 @@ class Loop:
         if plan.until_text:
             opts["until"] = plan.until_text
         try:
-            seen = await _ops._page(self.ctx, "observe", opts)
+            page = await _ops._page(self.ctx, "observe", opts, long=True)
+            # What a request holds is built from *seen*; *shown* is the agent's result.
+            seen, shown = await cut_text(page), shown_text(page)
         except Exception:  # noqa: BLE001 - mid-navigation; the caller judges a None
             logger.debug("reflex: observe failed", exc_info=True)
             return None
@@ -500,10 +559,13 @@ class Loop:
         rows = seen.get("elements") if isinstance(seen.get("elements"), list) else None
         if rows is not None:
             state["elements"] = _space.element_state(rows)
+            # The words the agent reads, beside the cut ones: ``element_state`` leaves them.
+            rows = [{**row, "shown": words} for row, words in zip(rows, shown["elements"])]
         if plan.text:
             state["text"] = str(seen.get("text", ""))
         if plan.read:
             state["read"] = seen.get("read") or {}
+        own: dict[str, Any] = {"read": shown.get("read") or {}, "text": str(shown.get("text", ""))}
         fp = str(seen.get("fp", ""))
         if plan.grid:
             slots = await _cells(self.ctx, plan.grid)
@@ -511,8 +573,13 @@ class Loop:
             if slots is None or (plan.grid_items and items is None):
                 return None
             grid = arrange(slots, items)
-            state["grid"] = grid
-            fp += repr(grid)
+            # Off the event loop: each long cell is scanned.
+            state["grid"] = await asyncio.to_thread(sent_grid, grid)
+            own["grid"] = [[v[:CELL_SENT_CAP] for v in row] for row in grid]
+            # Of the cells as read: a press that changes a cell past its cut is a change.
+            fp += hashlib.sha256(repr(grid).encode("utf-8", "surrogatepass")).hexdigest()
+        # Only now is the read whole: a grid that fails keeps what the last one showed.
+        self.shown = own
         frame = None
         if self.image and frames:
             # The masked-frame rules of every screenshot the seam sends: none while a
@@ -586,6 +653,7 @@ class Loop:
         self.decisions += 1
         # The words each risk question asks about, as this request sends them.
         asked = [m.label for m in risk]
+        words = [m.words for m in risk]
         started = time.monotonic()
         verdict = await _decide.reflex_step(
             self.session_key,
@@ -607,8 +675,8 @@ class Loop:
         self.answered += 1
         self.decision_ms += int(elapsed * 1000)
         self.rtts.append(elapsed)
-        for move, label, value in zip(risk, asked, verdict["risk"]):
-            if move.label != label:
+        for move, label, word, value in zip(risk, asked, words, verdict["risk"]):
+            if (move.label, move.words) != (label, word):
                 # The element reads differently now: this verdict was about its old
                 # words, so it waits for a question about the new ones.
                 continue
@@ -670,8 +738,8 @@ class Loop:
         outcome = "ok" if result.get("ok") else str(result.get("code") or "failed")
         self._trace(move.note or move.label, outcome)
         if result.get("ok"):
-            self.moves.append(move.label)
-            self.counts[move.label] = self.counts.get(move.label, 0) + 1
+            self.moves.append(move.said)
+            self.counts[move.said] = self.counts.get(move.said, 0) + 1
         else:
             self.step_no -= 1
         self.report(None)
@@ -702,6 +770,8 @@ class Loop:
         ref = move.args["ref"]
         kind = "click" if move.kind == "hover" else move.kind
         seen = guard if guard is not None else move.guard
+        if refused := await frame_check.refuse_refs(self.ctx, ref):
+            return refused
         found = await _ops._page(
             self.ctx, "check", ref, kind, seen or None, move.args.get("index", -1)
         )
@@ -711,8 +781,11 @@ class Loop:
                 return _ops._password_refusal(ref)
             return _ops.refusal(str(code or "gone"), f"{ref} changed before the answer was used")
         if move.kind in ("click", "hover"):
-            x, y = float(found["x"]), float(found["y"])
-            await _ops._step(inner, move.label)
+            aimed = await frame_check.aim(self.ctx, (float(found["x"]), float(found["y"])))
+            if isinstance(aimed, dict):
+                return aimed
+            ((x, y),) = aimed
+            await _ops._step(inner, move.said)
             if move.kind == "click":
                 await self.ctx.helper("click", x=x, y=y, button="left", clicks=1)
             else:
@@ -793,11 +866,11 @@ class Loop:
             out["notes"] = list(self.notes)
         if state is not None:
             if "grid" in state:
-                out["state"] = state.get("grid")
+                out["state"] = self.shown.get("grid")
             elif "read" in state:
-                out["state"] = state.get("read")
+                out["state"] = self.shown.get("read")
             else:
-                out["state"] = str(state.get("text", ""))[:1500]
+                out["state"] = self.shown.get("text", "")[:1500]
         out.update(more)
         return out
 
@@ -863,7 +936,7 @@ class Loop:
                 self.pending_risk.append(move)
                 continue
             if move.risky >= RISK_STOP:
-                return await self.finish(STOP_RISK, state, handoff=_handoff(move.label))
+                return await self.finish(STOP_RISK, state, handoff=_handoff(move.said))
             if self.out_of_time_or_steps():
                 # The answer came back past the deadline: it is not acted on.
                 return await self.finish(STOP_BUDGET, state)
@@ -884,7 +957,7 @@ class Loop:
             await self.settle(move, seen.rows)
 
     async def _nothing_left(self, state: dict[str, Any] | None) -> dict[str, Any]:
-        risky = [m.label for m in self.known.values() if (m.risky or 0.0) >= RISK_STOP]
+        risky = [m.said for m in self.known.values() if (m.risky or 0.0) >= RISK_STOP]
         if risky and not any(self.offer(m) for m in self.plan.moves) and not self.plan.targets:
             return await self.finish(STOP_RISK, state, handoff=_handoff(risky[0]))
         return await self.finish(STOP_NO_ACTIONS, state)
@@ -942,7 +1015,8 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         if refused is not None:
             return refused
         try:
-            seen = await _ops._page(ctx, "observe", {"table": True, "text": True})
+            seen = await _ops._page(ctx, "observe", {"table": True, "text": True}, long=True)
+            seen = whole_text(seen)
         except Exception:  # noqa: BLE001 - unreadable page: nothing can be pointed to
             seen = None
         page = ""

@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         _background_agent_model,
         _background_cc_model,
         _claim_propagated_model,
+        _config_settings_unknown,
         _decline_shared_agent_home,
         _first_main_spec_warning,
         _install_sibling_specs,
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
         _main_spec_episode_revision,
         _main_spec_unreadable,
         _make_held_sibling_pass_due,
+        _model_kept_while_torn,
         _note_main_spec_readable,
         _read_existing_spec,
         _read_spec_capped,
@@ -62,6 +64,7 @@ if TYPE_CHECKING:
         default_spec_commit,
         fork_refresh,
         guide_platform,
+        heartbeat_tools,
         kiro_agents_dir_path,
         loads_user_json,
         logger,
@@ -689,12 +692,15 @@ def rebuild_agent_config(
 
     # The bytes the base copy was parsed from, compared again under the spec lock.
     base_raw_out: list[bytes | None] = []
+    # Set when the base was copied aside as ``.damaged`` (it did not parse, or its
+    # refresh raised): a later edit to the file must then hold the write.
+    set_aside_out: list[bool] = []
     if not clean and path.exists():
         # Existing config — preserve user customizations, only refresh
         # security-critical and dynamic fields.
         try:
             config, fresh_install = _load_existing_config(
-                path, gated_off=gated_off, _raw_out=base_raw_out
+                path, gated_off=gated_off, _raw_out=base_raw_out, _set_aside_out=set_aside_out
             )
         except (_AgentSpecUnreadable, CrewConfigUnreadable) as exc:
             # A config.json that cannot be read keeps the spec too: rebuilt without
@@ -900,8 +906,13 @@ def rebuild_agent_config(
             if _held_out is not None:
                 _held_out.append(False)
             return declined if declined is not None else path
-        _carry_concurrent_spec_edits(path, config, base_raw_out[0] if base_raw_out else None)
         try:
+            _carry_concurrent_spec_edits(
+                path,
+                config,
+                base_raw_out[0] if base_raw_out else None,
+                set_aside=bool(set_aside_out),
+            )
             default_spec_commit.write_default_spec(
                 path,
                 config,
@@ -965,7 +976,9 @@ def rebuild_agent_config(
     return path
 
 
-def _carry_concurrent_spec_edits(path: Path, config: dict, base_raw: bytes | None) -> None:
+def _carry_concurrent_spec_edits(
+    path: Path, config: dict, base_raw: bytes | None, *, set_aside: bool = False
+) -> None:
     """Carry into *config* what another writer committed to *path* since the base read.
 
     The rebuild reads its base copy long before it takes ``agents_spec_lock``, so
@@ -977,7 +990,11 @@ def _carry_concurrent_spec_edits(path: Path, config: dict, base_raw: bytes | Non
     the rebuild derived itself, or one every rebuild derives afresh, stays as
     derived. A carried ``allowedTools`` goes through the ceiling pass again and a
     carried ``toolsSettings`` loses the retired ``deniedCommands`` /
-    ``autoAllowReadonly`` again, so carrying can never widen a grant.
+    ``autoAllowReadonly`` again, so carrying can never widen a grant. A base that did
+    not parse as an object or that this rebuild set aside (*set_aside*), with the file
+    changed since, raises
+    :class:`_AgentSpecUnreadable`: the rebuild holds instead of writing defaults over
+    a save that finished after the base was set aside.
     """
     if base_raw is None:
         return
@@ -989,10 +1006,19 @@ def _carry_concurrent_spec_edits(path: Path, config: dict, base_raw: bytes | Non
         return
     try:
         base = loads_user_json(base_raw.decode("utf-8"))
+    except ValueError:
+        base = None
+    if not isinstance(base, dict) or set_aside:
+        # The base was damaged or could not be refreshed, and was set aside, and the
+        # file changed since: a save or a fix that finished after the copy. Writing
+        # the repair now would replace it, so the rebuild holds and the next one
+        # starts from what is there.
+        raise _AgentSpecUnreadable(f"{path} changed while the rebuild set it aside")
+    try:
         fresh = loads_user_json(fresh_raw.decode("utf-8"))
     except ValueError:
         return
-    if not isinstance(base, dict) or not isinstance(fresh, dict):
+    if not isinstance(fresh, dict):
         return
     # Every rebuild derives these afresh (the PreToolUse hooks, the prompt URI, the
     # managed server commands, the mcp.json merge it pins off), so another writer's
@@ -1250,32 +1276,40 @@ def rebuild_agent_config_reporting(*, _held_out: list[bool] | None = None) -> tu
 install_agent = rebuild_agent_config
 
 
-def _set_aside_damaged_main_spec(agent_file: Path) -> Path | None:
+def _set_aside_damaged_main_spec(
+    agent_file: Path, *, even_if_it_parses: bool = False, expected: bytes | None = None
+) -> Path | None:
     """Copy a main spec that was read but does not parse to ``<file>.damaged``.
 
     Returns the copy's path, or ``None`` when the spec parses or cannot be read
-    at all. Every session start reads this one file, so a damaged copy failed
+    at all. *even_if_it_parses* copies a spec that parses too: the rebuild passes
+    it for a spec it cannot refresh (a wrongly typed field) before writing
+    anything over it. Every session start reads this one file, so a damaged copy failed
     each of them until something else ran the rebuild, which already starts
     such a file from defaults (:func:`_load_existing_config`). The copy keeps
     what the user had; its name ends in ``.damaged``, which no agent scan reads.
     An unreadable file (a permission, a lock) is left alone: its contents are
-    unknown, and the start reports the read error. So is a spec that is not a
-    plain file inside the agents directory (a symlink, for one) and one the
-    hardened, size-capped reader refuses: copying either out would launder a
-    file the agent may not open into one it can.
+    unknown, and the start reports the read error. So is a spec that is neither a
+    plain file inside the agents directory nor a symlink, and one the hardened,
+    size-capped reader refuses (for a symlink, a target on a sensitive path):
+    copying either out would launder a file the agent may not open into one it
+    can. A symlink (a dotfiles link) is copied from its target, which the rebuild
+    then leaves as it is: it replaces the link, not the file it points to.
+    *expected*, when given, is the bytes the caller read: a file whose bytes
+    differ from them (a swapped target) is left alone too.
     """
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes
 
-    if not _spec_path_is_safe(agent_file, agent_file.parent):
+    if not agent_file.is_symlink() and not _spec_path_is_safe(agent_file, agent_file.parent):
         return None
     try:
         raw = safe_read_file_bytes(str(agent_file))
     except (OSError, FileTooLargeError):
         return None
-    if raw is None:
+    if raw is None or (expected is not None and raw != expected):
         return None
     try:
-        if isinstance(loads_user_json(raw.decode("utf-8")), dict):
+        if not even_if_it_parses and isinstance(loads_user_json(raw.decode("utf-8")), dict):
             return None
     except ValueError:
         pass
@@ -1402,9 +1436,9 @@ def _install_aim_capabilities() -> None:
 def _install_heartbeat_agent() -> None:
     """Generate and install the kirocrew-heartbeat agent config.
 
-    A dedicated agent for HeartbeatService.  Minimal MCP surface: the default
-    spec's ``kirocrew-core`` entry (learn/spawn list and status, artifact
-    reads, local_knowledge_search) plus the default-spec servers behind the
+    A dedicated agent for HeartbeatService.  Minimal MCP surface: the callable
+    reads of the default spec's ``kirocrew-core`` entry
+    (``heartbeat_tools.heartbeat_tool_refs``) plus the default-spec servers behind the
     edition's ``heartbeat_safe_tools()`` pins (none on a standalone install).  Tool approval is enforced gateway-side by
     ``_heartbeat_approval``'s read-only allowlist regardless; the per-agent MCP narrowing here
     keeps cold-start cost low and reduces the surface the gateway has to
@@ -1416,7 +1450,7 @@ def _install_heartbeat_agent() -> None:
     agents_dir = kiro_agents_dir_path()
     agents_dir.mkdir(parents=True, exist_ok=True)
     path = agents_dir / _HEARTBEAT_AGENT_FILENAME
-    model = _background_agent_model()
+    model = _model_kept_while_torn(path, _background_agent_model())
     # The read of the main spec and the write of the copy are one critical section under
     # both writer locks, in the order ``_install_worker_agent`` establishes: the agents
     # lock outermost, ``kirocrew.json``'s own writer lock innermost. Without it a copy
@@ -1426,8 +1460,10 @@ def _install_heartbeat_agent() -> None:
 
     with agents_spec_lock(agents_dir), _mcp_lock():
         _write_heartbeat_spec(path, agents_dir / AGENT_FILENAME, model)
-    # CC model for the heartbeat agent lives in the sidecar, not the kiro spec.
-    agent_state.set_cc_model("kirocrew-heartbeat", _background_cc_model())
+    # CC model for the heartbeat agent lives in the sidecar, not the kiro spec; it is
+    # left as it is while the settings are unknown, like the spec's model.
+    if not _config_settings_unknown():
+        agent_state.set_cc_model("kirocrew-heartbeat", _background_cc_model())
     logger.info("Installed heartbeat agent config: %s", path)
 
 
@@ -1437,7 +1473,7 @@ def _write_heartbeat_spec(path: Path, main_path: Path, model: str) -> None:
     # resolved command + skill-paths match the main agent (write-denied
     # commands and security still come from bundled hooks). Strip the main
     # agent's ``--include-tools``/``--include-tool-tags``/``--exclude-tools``
-    # filters so all read tools surface to the heartbeat agent — security is
+    # filters so every read ``tools`` names below is served — security is
     # enforced gateway-side by ``_heartbeat_approval``'s read-only
     # allowlist, not by per-agent MCP filtering. Read through the
     # capped reader: a refused main spec degrades as absent, but with an
@@ -1474,7 +1510,7 @@ def _write_heartbeat_spec(path: Path, main_path: Path, model: str) -> None:
         # Build from the servers actually resolved so we never reference a
         # tool namespace without a matching mcpServers entry — the
         # rebuild_agent_config flow may run before either main entry exists.
-        "tools": [f"@{name}" for name in mcp],
+        "tools": heartbeat_tools.heartbeat_tool_refs(mcp),
     }
 
     _atomic_json_write(path, config)

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         _STREAM_HOLDBACK_MAX,
         _UNC_PATH_REFUSED_ERROR,
         SNIFF_BYTES,
+        _diff_disposition,
         _drive_spelling,
         _file_view_redactor,
         _file_write_blocking,
@@ -417,10 +418,13 @@ async def api_file_write(request: web.Request) -> web.Response:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
 
+    # Optional: the text the editor read or last saved. Without it, the save overwrites.
+    expected = body.get("expected")
+    args = {"path": body.get("path", ""), "content": body.get("content", "")}
+    if expected is not None:
+        args["expected"] = expected
     try:
-        validate_tool_args(
-            {"path": body.get("path", ""), "content": body.get("content", "")}, FILE_WRITE_SCHEMA
-        )
+        validate_tool_args(args, FILE_WRITE_SCHEMA)
     except ValidationError:
         _sel().log_tool_invocation(
             session_key="dashboard",
@@ -453,7 +457,21 @@ async def api_file_write(request: web.Request) -> web.Response:
     try:
         # Off the event loop: see _file_write_blocking's own note on why the
         # whole transaction is offloaded rather than each call individually.
-        outcome = await asyncio.to_thread(_file_write_blocking, path, body.get("content", ""))
+        outcome = await asyncio.to_thread(
+            _file_write_blocking, path, body.get("content", ""), expected
+        )
+        if outcome == "changed":
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="file_write",
+                outcome="failure",
+                resources=path,
+                error="file_changed",
+            )
+            return web.json_response(
+                {"error": "the file changed on disk since it was opened", "code": "file_changed"},
+                status=409,
+            )
         if outcome == "notfound":
             _sel().log_tool_invocation(
                 session_key="dashboard",
@@ -578,6 +596,9 @@ async def api_file_diff(request: web.Request) -> web.Response:
     # Filled in by `_run_redacted`, which runs in a worker thread: building the
     # env can shell out to git (safe-directory read), so it stays off the loop.
     _env: dict[str, str] = {}
+    # The private key a refused open's code travels under to the audit; popped before
+    # sending. Local: this body runs on the ``files`` facade's globals.
+    refused_open_key = "_refused_open"
 
     def _run() -> dict:
         # Each git call's timeout ends git's whole tree: on Windows `git` is often
@@ -961,7 +982,11 @@ async def api_file_diff(request: web.Request) -> web.Response:
                     raw_path, tool_name="file_diff", log_open_failure=False
                 )
                 if isinstance(checked, _OpenDenied):
-                    raise OSError(checked.code)
+                    # Fail closed like any failed read, and keep the code for the
+                    # audit: a sensitive target or a swapped-in link is a denial.
+                    result["status"] = "error"
+                    result[refused_open_key] = checked.code
+                    return result
                 # The size preflight in ``_run`` held the pair under the bytes
                 # bound; a file that grew past it since is too large, never cut.
                 bound = _FILE_DIFF_PAIR_MAX_BYTES
@@ -995,10 +1020,18 @@ async def api_file_diff(request: web.Request) -> web.Response:
     # every open of a tracked file, and the paged view asks ``/summary`` itself.
     result = await asyncio.to_thread(_run_redacted)
     result.pop(_LOSSY, None)
+    disposition = _diff_disposition
+    # The same table the paged summary's audit reads: a repository-named driver or a
+    # refused open is a denial, every other answer an allowed request.
+    refused_open = str(result.pop(refused_open_key, "") or "")
+    reason = "unreadable" if refused_open else str(result.get("reason", "") or "")
+    detail = refused_open
+    error = disposition.audit_error(reason, detail) if reason else ""
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="file_diff",
-        outcome="allowed",
+        outcome=disposition.sel_outcome(reason, detail),
         resources=f"path={raw_path}",
+        **({"error": error} if error else {}),
     )
     return web.json_response(result)

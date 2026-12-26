@@ -1,10 +1,10 @@
 """``GET /v1/crew/chats/{chat_id}/items``: one chat's messages, as output items.
 
-Who it serves: the machine owner alone. An app credential is refused ``403
-owner_only`` before the handler (no row of ``crew_api_auth.APP_SERVED_ROUTES`` names
-the route), and so is a Shared Crew teammate (``_host_owner_refusal``).
+Who it serves: the machine owner and a Shared Crew teammate (``crew_api_teammate``). An
+app credential is refused ``403 owner_only`` before the handler (no row of
+``crew_api_auth.APP_SERVED_ROUTES`` names the route), and any other caller in it.
 
-Which chats: exactly the ids ``GET /v1/crew/chats`` lists to the owner now. Each
+Which chats: exactly the ids ``GET /v1/crew/chats`` lists to the caller now. Each
 request walks the live slots, asks :func:`crew_api_chat_rows.listed` of each and
 compares the id it would list with ``hmac.compare_digest``; no id is kept between
 requests. An id no listed chat has, an incognito or temporary chat's included, is
@@ -13,10 +13,18 @@ requests. An id no listed chat has, an incognito or temporary chat's included, i
 What it answers: the list envelope of ``message`` items, oldest first with ``order=asc``
 and newest first with ``desc`` (the default), paged by ``after`` (an item id of
 this chat), ``limit`` (1 to 100, default 20) and ``order``, with the 400s of
-``GET /v1/conversations/{conversation_id}/items``. The rows are the transcript the
-dashboard's whole read gets for the chat: every chained file, the rows a size rotation
-archived included (``derive_messages_chained_full_with_keys``, the derivation seam), then the window rows not saved yet,
-without the rows behind a cron tab's display floor. A page is first read from the
+``GET /v1/conversations/{conversation_id}/items``. A page is then cut before the item,
+after its first, that would take its serialized items past the slot detail page's byte
+budget (``SLOT_DETAIL_PAGE_BYTE_BUDGET``), or at its end. ``after`` reads on after the
+first item with the id it names in the page's order, so when items follow the cut the
+page ends on an item whose id no item before it has: the last one up to the cut, else
+the first one past it, where the page passes the budget; a page none of whose items has
+such an id is not cut. A page cut short says ``has_more``, with ``last_id`` on its last
+item. The cut does not count ``crew_tool_data.FIELDS``.
+The rows are the transcript the dashboard's whole read gets for the chat: every
+chained file, the rows a size rotation archived included
+(``derive_messages_chained_full_with_keys``, the derivation seam), then the window rows
+not saved yet, without the rows behind a cron tab's display floor. A page is first read from the
 newest rows alone (the dashboard's own bounded page, under the same derivation fence,
 cut at a turn opener), and from the whole transcript only when those rows cannot give
 the page the whole read gives (:func:`_window_items`): the newest page of a long chat
@@ -50,8 +58,8 @@ session, not an ``Authorization`` credential, and not a request the pane relay
 forwarded) every text gets the dashboard's own pass for the same field
 (``chat_utils_display._redact_for_display``) and nothing else, so the texts follow the
 owner's redaction setting as the slot detail's do, and a user's own words get none, as
-there. Every other caller gets ``redact_exfiltration_urls``, then ``redact_credentials``
-in full, whatever the setting. An item's id is a keyed hash of the chat and of its row's own identity
+there. Every other caller, a teammate too, gets ``redact_exfiltration_urls``, then
+``redact_credentials`` in full, whatever the setting. An item's id is a keyed hash of the chat and of its row's own identity
 (``meta.mid``), never of its place, so it stays the same across reads.
 
 Every item carries a ``crew`` object, which only this route gives: ``crew.ts`` is its
@@ -59,7 +67,13 @@ row's ``ts`` as the dashboard's chat rows carry it, copied unchanged (``null`` w
 row has none), so a reader can place the item among the rows it reads from ``/api``; a
 call's is the ``ts`` of the row that opened it. An ``mcp_call``'s ``crew.tool_call_id``
 is the call's ``meta.tool_call_id`` (``null`` when it names none), the key the
-dashboard gives a tool row's live state.
+dashboard gives a tool row's live state, redacted whatever the owner's setting. Beside
+it are the ``kind`` and the ``status`` word (``failed`` included, which the top-level
+fields do not tell) the engine gave the call, each ``null`` when it gave none and for a
+row saved before they were kept. A call that never ended keeps the last status the engine
+gave. The other ``crew_tool_data.FIELDS`` are always ``null`` here: no row keeps them, and
+only the live stream gives them. A teammate is given none of ``crew_tool_data.FIELDS``
+and no ``arguments`` or ``output`` (``crew_api_teammate.for_teammate``).
 
 Logs and audit rows carry ids, counts and ``found=yes/no/busy``; never a text.
 """
@@ -69,22 +83,24 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import logging
 from typing import Any, Final
 
 from aiohttp import web
 
-from kiro_crew.dashboard import crew_api_chat_rows
+from kiro_crew.dashboard import crew_api_chat_rows, crew_api_teammate
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_chat_names import ID_PREFIX, ITEMS_PATH
 from kiro_crew.dashboard.crew_api_conversation_lists import _page, _paging
 from kiro_crew.dashboard.crew_api_conversations import audit
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
-from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _bad, _Invalid
+from kiro_crew.dashboard.crew_tool_data import FIELDS, META_KEY, SAVED, saved_fields, shown_id
 from kiro_crew.history import TranscriptBusy, TranscriptWithheld
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.superseded_steer_rows import hidden_superseded_steers
 
 logger = logging.getLogger(__name__)
 
@@ -150,11 +166,16 @@ def _is_chat_id(value: str) -> bool:
 
 
 def _find(
-    rows: list[dict[str, Any]], slots: dict[str, Any], wanted: str, owner_id: str
+    rows: list[dict[str, Any]],
+    slots: dict[str, Any],
+    wanted: str,
+    owner_id: str,
+    *,
+    any_creator: bool = False,
 ) -> tuple[Any, bytes, str] | None:
     """The live slot, the id key and the history key of the listed chat whose id is
-    *wanted*, else ``None``. Blocks: it reads the gateway secret and the owner's
-    principal ids."""
+    *wanted*, else ``None``. *any_creator* for a teammate's read. Blocks: it reads the
+    gateway secret and the owner's principal ids."""
     from kiro_crew.dashboard.crew_api_chats import owner_test
     from kiro_crew.dashboard.token_secret import _get_secret
     from kiro_crew.shared_crew.owner import owner_principal_ids
@@ -169,7 +190,9 @@ def _find(
     found = None
     for row in rows:
         slot = slots.get(str(row.get("key") or ""))
-        if not crew_api_chat_rows.listed(row, slot, is_owner, shared=shared):
+        if not crew_api_chat_rows.listed(
+            row, slot, is_owner, shared=shared, any_creator=any_creator
+        ):
             continue
         # Every listed chat is compared, so the time taken does not say which one matched.
         if hmac.compare_digest(crew_api_chat_rows.chat_id(key, row["history_key"]), wanted):
@@ -305,13 +328,16 @@ def _tool_text(value: object, owner: bool) -> str | None:
     return _redacted(value, owner=owner) if isinstance(value, str) else None
 
 
-def _tool_item(row: dict[str, Any], owner: bool) -> dict[str, Any]:
+def _tool_item(row: dict[str, Any], owner: bool, teammate: bool = False) -> dict[str, Any]:
     from kiro_crew.tool_row_prefix import strip_tool_row_lead
 
     raw = row.get("meta")
     meta: dict[str, Any] = raw if isinstance(raw, dict) else {}
     server, name = meta.get("mcp_server"), meta.get("tool_name")
     title = strip_tool_row_lead(str(row.get("content") or ""))
+    if teammate:
+        # A shell call's title is its command; a teammate is not given arguments.
+        title = crew_api_teammate.NO_NAME
     return {
         "type": "mcp_call",
         "server_label": (
@@ -321,12 +347,14 @@ def _tool_item(row: dict[str, Any], owner: bool) -> dict[str, Any]:
         "arguments": _tool_text(meta.get("input"), owner) or "",
         "output": _tool_text(meta.get("output"), owner),
         "error": None,
-        # The opening row's: a later row of the call changes only arguments and output.
-        # Redacted like every other meta string the dashboard sends; the raw id still
-        # groups the call's rows in ``_items``.
+        # The opening row's: a later row of the call changes only arguments, output and
+        # what the engine said of it.
+        # The id is redacted whatever the owner's setting, as the stream and an approval
+        # give it; the raw id still groups the call's rows in ``_items``.
         "crew": {
             "ts": _ts(row, owner),
-            "tool_call_id": _redacted(_call_id(row), owner=owner) or None,
+            "tool_call_id": shown_id(_call_id(row)),
+            **saved_fields(meta.get(META_KEY)),
         },
     }
 
@@ -338,7 +366,11 @@ def _call_id(row: dict[str, Any]) -> str:
 
 
 def _items(
-    rows: list[dict[str, Any]], key: bytes, history_key: str, owner: bool = False
+    rows: list[dict[str, Any]],
+    key: bytes,
+    history_key: str,
+    owner: bool = False,
+    teammate: bool = False,
 ) -> list[dict[str, Any]]:
     """The message and tool call items of *rows*, oldest first, their texts redacted for
     the owner's own dashboard session when *owner* (:func:`_redacted`). Blocks: it
@@ -348,12 +380,18 @@ def _items(
 
     items: list[dict[str, Any]] = []
     calls: dict[str, dict[str, Any]] = {}
+    superseded = hidden_superseded_steers(rows)
 
     def _id(prefix: str, row: dict[str, Any]) -> str:
         identity = f"{history_key}\n{_identity(row)}".encode("utf-8", "surrogatepass")
         return prefix + hmac.new(key, identity, hashlib.sha256).hexdigest()[:_ID_HEX]
 
-    for row in rows:
+    for index, row in enumerate(rows):
+        if index in superseded:
+            # The dashboard draws its text once, on the row of the turn that ran it.
+            # The mark keeps the id a page could already have ended on (:func:`_visible`).
+            items.append({"id": _id("msg_", row), "type": _HIDDEN})
+            continue
         role = row.get("role")
         meta = row.get("meta")
         # shortcut: a drained queued send's turn has no opener row, so an id it reuses
@@ -373,14 +411,16 @@ def _items(
                 if call in calls:
                     calls[call]["error"] = error
                     continue
-                item = {"id": _id("mcp_", row), **_tool_item(row, owner), "error": error}
+                item = {"id": _id("mcp_", row), **_tool_item(row, owner, teammate), "error": error}
             elif call in calls:
                 # The same call again (its result landed): what the newer row holds wins.
-                newer = _tool_item(row, owner)
+                newer = _tool_item(row, owner, teammate)
                 calls[call].update({k: newer[k] for k in ("arguments", "output") if newer[k]})
+                said = {k: newer["crew"][k] for k in SAVED if newer["crew"][k]}
+                calls[call]["crew"].update(said)
                 continue
             else:
-                item = {"id": _id("mcp_", row), **_tool_item(row, owner)}
+                item = {"id": _id("mcp_", row), **_tool_item(row, owner, teammate)}
             if call:
                 calls[call] = item
             items.append(item)
@@ -393,13 +433,93 @@ def _items(
     return items
 
 
+#: The ``type`` of the mark :func:`_items` leaves where a superseded steer row was.
+_HIDDEN: Final = "superseded_steer"
+
+
+def _visible(
+    items: list[dict[str, Any]], newest_first: bool, after: str | None
+) -> tuple[list[dict[str, Any]], str | None]:
+    """*items* without the marks of superseded steer rows, and the cursor to read on
+    from. A cursor naming a listed item stays, even when a mark has its id too. A
+    cursor naming only a mark reads on from the nearest item before it in page order,
+    or from the start: a page that ended on that row before its text ran again loses
+    no item and repeats none. Only the whole list moves a cursor onto another item:
+    a window :func:`_settles` accepts already lists the item the cursor names."""
+    shown = [item for item in items if item.get("type") != _HIDDEN]
+    if after is not None and all(item["id"] != after for item in shown):
+        ordered = items[::-1] if newest_first else items
+        ids = [item["id"] for item in ordered]
+        # The oldest item first, the newest first: as ``_page`` picks among equal ids.
+        at = ids.index(after) if after in ids else None
+        if at is not None and ordered[at].get("type") == _HIDDEN:
+            before = [item for item in ordered[:at] if item.get("type") != _HIDDEN]
+            after = before[-1]["id"] if before else None
+    return shown, after
+
+
+def _within_budget(
+    items: list[dict[str, Any]], limit: int, newest_first: bool, after: str | None
+) -> dict[str, Any]:
+    """The page of *items* :func:`_page` gives, cut to the slot detail page's byte budget.
+
+    The cut falls before the item, after the first, that takes the page's serialized
+    items past the budget, else at the page's end. ``after`` reads on after the first item
+    with the id it names in page order, so when items follow the cut the page ends on an
+    item whose id no item before it has: the last one up to the cut, else the first one
+    past it, where the page passes the budget; a page none of whose items has such an id
+    is not cut. An item is counted without ``crew_tool_data.FIELDS``, so what the engine
+    said of a call never changes which items a page holds."""
+    from kiro_crew.dashboard.chat_handlers import SLOT_DETAIL_PAGE_BYTE_BUDGET
+
+    items, after = _visible(items, newest_first, after)
+    page = _page(items, limit, newest_first, after)
+    data = page["data"]
+    ids = [item["id"] for item in (items[::-1] if newest_first else items)]
+    seen = set(ids[: ids.index(after) + 1] if after is not None else [])
+    cut, used = len(data), 0
+    ends: list[int] = []
+    for index, item in enumerate(data):
+        if cut == len(data):
+            crew = {k: v for k, v in item["crew"].items() if k not in FIELDS}
+            used += len(json.dumps({**item, "crew": crew})) + 2
+            if index and used > SLOT_DETAIL_PAGE_BYTE_BUDGET:
+                cut = index
+        # A page that ends on this item reads on right after it.
+        if item["id"] not in seen:
+            ends.append(index + 1)
+        seen.add(item["id"])
+    if cut == len(data) and not page["has_more"]:
+        return page
+    kept = max([n for n in ends if n <= cut] or ends[:1] or [len(data)])
+    more = kept < len(data) or page["has_more"]
+    return {**page, "data": data[:kept], "last_id": data[kept - 1]["id"], "has_more": more}
+
+
+def _answer(
+    items: list[dict[str, Any]],
+    limit: int,
+    newest_first: bool,
+    after: str | None,
+    *,
+    teammate: bool,
+) -> dict[str, Any]:
+    """The page of *items* (:func:`_within_budget`), as a teammate is given it when
+    *teammate*."""
+    if teammate:
+        items = crew_api_teammate.for_teammate(items)
+    return _within_budget(items, limit, newest_first, after)
+
+
 def _not_found(request: web.Request) -> web.Response:
     return contract_error(404, "not_found", "no such chat", request_id_for(request))
 
 
 async def _list_items(request: web.Request) -> web.Response:
-    if (denied := await _host_owner_refusal(request, OPERATION)) is not None:
+    denied = await crew_api_teammate.chat_reader_refusal(request, OPERATION)
+    if denied is not None:
         return denied
+    teammate = crew_api_teammate.is_teammate(request)
     try:
         limit, newest_first, after = _paging(request)
     except _Invalid as invalid:
@@ -415,7 +535,9 @@ async def _list_items(request: web.Request) -> web.Response:
         # The app audience's rows, as the chat list reads them.
         source = await shared_slot_list(state, include_check_status=False, dashboard_user=False)
         owner_id = str(getattr(state, "owner_id", "") or "")
-        found = await asyncio.to_thread(_find, source, dict(state._slots), wanted, owner_id)
+        found = await asyncio.to_thread(
+            _find, source, dict(state._slots), wanted, owner_id, any_creator=teammate
+        )
         items: list[dict[str, Any]] | str | None = None
         if found is not None:
             items = await _read(
@@ -423,6 +545,7 @@ async def _list_items(request: web.Request) -> web.Response:
                 *found,
                 owner=_owner_own_dashboard(request),
                 page=(limit, newest_first, after),
+                teammate=teammate,
             )
     except TranscriptBusy:
         items = BUSY
@@ -449,7 +572,11 @@ async def _list_items(request: web.Request) -> web.Response:
         )
     logger.debug("Crew API chat items: chat=%s items=%d", named, len(items))
     try:
-        return web.json_response(_page(items, limit, newest_first, after))
+        # Off the loop: both pass over every item, and only this request holds them.
+        body = await asyncio.to_thread(
+            _answer, items, limit, newest_first, after, teammate=teammate
+        )
+        return web.json_response(body)
     except _Invalid as invalid:
         return _bad(request, str(invalid))
 
@@ -540,6 +667,9 @@ def _settles(items: list[dict[str, Any]], page: Paging) -> bool:
     """Whether *page* of *items* (the newest items of a longer list, oldest first) is
     the page the whole list gives: the same items and the same ``has_more``."""
     limit, newest_first, after = page
+    # The cursor as sent: one that names only a mark is not in ``ids`` below, so the
+    # read widens until it is whole (:func:`_visible`).
+    items = [item for item in items if item.get("type") != _HIDDEN]
     ordered = items[::-1] if newest_first else items
     if after is None:
         # Oldest first from the start needs the oldest item; newest first needs one
@@ -564,6 +694,8 @@ async def _window_items(
     owner: bool,
     start: tuple[int, str] | None,
     page: Paging,
+    *,
+    teammate: bool = False,
 ) -> list[dict[str, Any]] | None:
     """Items whose *page* is the page of the whole transcript's items, read from its
     newest rows only, or ``None`` when no window settles it.
@@ -606,7 +738,7 @@ async def _window_items(
             if all_rows:
                 return None
             continue
-        items = await asyncio.to_thread(_items, finished, key, history_key, owner)
+        items = await asyncio.to_thread(_items, finished, key, history_key, owner, teammate)
         if all_rows or _settles(items, page):
             return items
     return None
@@ -620,6 +752,7 @@ async def _read(
     *,
     owner: bool = False,
     page: Paging | None = None,
+    teammate: bool = False,
 ) -> list[dict[str, Any]] | str:
     """The items of *slot*'s finished turns, or :data:`BUSY` when the running turn's
     rows cannot be told apart. With *page*, the newest rows are read first
@@ -631,7 +764,7 @@ async def _read(
     start = _turn_start(state, slot)
     # Oldest first, the page starts at the chat's first item: only the whole read has it.
     items = (
-        await _window_items(state, slot, key, history_key, owner, start, page)
+        await _window_items(state, slot, key, history_key, owner, start, page, teammate=teammate)
         if page is not None and page[1]
         else None
     )
@@ -648,9 +781,9 @@ async def _read(
     finished = _finished(rows, start)
     if finished is None:
         return BUSY
-    return await asyncio.to_thread(_items, finished, key, history_key, owner)
+    return await asyncio.to_thread(_items, finished, key, history_key, owner, teammate)
 
 
 #: GET /v1/crew/chats/{chat_id}/items. The owner gate judges every caller, and refuses
-#: an app credential; the handler then asks for the machine owner.
+#: an app credential; the handler then asks for the machine owner or a teammate.
 api_chat_items = owner_route(_list_items, OPERATION)

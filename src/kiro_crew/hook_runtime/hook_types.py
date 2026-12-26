@@ -104,6 +104,12 @@ class ToolHookResult:
     #: anywhere else. Not part of equality: it says WHERE a verdict came from, not
     #: what it is.
     tier: str = field(default="", compare=False)
+    #: For a governance refusal: the evaluator layer that refused (``policy``,
+    #: ``profile``, ``both``) and the bind type of the active profile (``surface``,
+    #: ``app``, ``task``). ``""`` when the refusal did not say, and for every other
+    #: result. Not part of equality, like ``tier``.
+    governance_layer: str = field(default="", compare=False)
+    governance_bind: str = field(default="", compare=False)
 
     @staticmethod
     def _count(action: str, security_deny: bool) -> None:
@@ -168,15 +174,22 @@ class ToolHookResult:
         return ToolHookResult(action=TOOL_DENY, reason=reason, security_deny=True)
 
     @staticmethod
-    def deny_policy(reason: str) -> ToolHookResult:
+    def deny_policy(reason: str, *, layer: str = "", bind: str = "") -> ToolHookResult:
         """Deny on policy STATE, which the same attempt can outlive.
 
         Kept distinct from :meth:`deny` so a caller counting refusals against a
         durable budget (cron auto-pause) does not treat a governance ceiling as
-        a defect in what it attempted.
+        a defect in what it attempted. *layer* and *bind* fill
+        ``governance_layer`` and ``governance_bind``.
         """
         ToolHookResult._count(TOOL_DENY, False)
-        return ToolHookResult(action=TOOL_DENY, reason=reason, security_deny=False)
+        return ToolHookResult(
+            action=TOOL_DENY,
+            reason=reason,
+            security_deny=False,
+            governance_layer=layer,
+            governance_bind=bind,
+        )
 
 
 # ── Config Types ──

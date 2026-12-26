@@ -1,6 +1,6 @@
 ---
 name: goal-conductor
-description: Own a goal too large for one session ('clear the flaky-test backlog', 'push N PRs green') end to end via the work ledger — decompose into items, one session per item, read worker status as data, verify claims with the acceptance evaluator, decide each round until done. Use when handed such a goal.
+description: "Use when handed a goal too large for one session (clear a flaky-test backlog, push N PRs green): own it end to end via the work ledger: decompose, a session per item, verify acceptance, until done."
 ---
 
 # Goal Conductor
@@ -213,7 +213,7 @@ reasoning, for one independent attempt to break it.
 | the item | `agent` |
 |---|---|
 | a leaf: one thing, or steps that follow one another | `kirocrew-worker` |
-| a line whose independent parts all land in one PR | `kirocrew-worker`; it fans them out with `spawn_run` |
+| a line whose independent parts all land in one PR | `kirocrew-worker`; it hands them to sub-agents side by side |
 | Parts that each need their own PR or acceptance | `kirocrew-conductor` (a worker opens no sessions) |
 | `select_crew` names a specialist crew that fits | that crew |
 

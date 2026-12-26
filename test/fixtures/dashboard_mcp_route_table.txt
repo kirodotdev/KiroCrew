@@ -39,6 +39,11 @@ GET /api/resource-subscriptions api_resource_subscriptions_list
 POST /api/resource-subscriptions api_resource_subscribe
 POST /api/resource-subscriptions/remove api_resource_unsubscribe
 POST /api/resource-subscriptions/operator api_resource_subscriptions_operator
+HEAD /api/webhook-connections api_webhook_connections_list
+GET /api/webhook-connections api_webhook_connections_list
+POST /api/webhook-connections api_webhook_connection_create
+POST /api/webhook-connections/rotate api_webhook_connection_rotate
+POST /api/webhook-connections/remove api_webhook_connection_remove
 HEAD /api/session-ledger api_session_ledger_get
 GET /api/session-ledger api_session_ledger_get
 POST /api/session-ledger/record api_session_ledger_record
@@ -60,6 +65,11 @@ POST /api/slack/permissions api_slack_permissions
 POST /api/pinned-memory api_pinned_memory
 POST /api/memory/rate api_memory_rate
 POST /api/crew-api/turn-result api_crew_api_turn_result
+HEAD /api/desktop-agent-sessions/overview api_desktop_agent_sessions_overview
+GET /api/desktop-agent-sessions/overview api_desktop_agent_sessions_overview
+HEAD /api/desktop-agent-sessions/find api_desktop_agent_sessions_find
+GET /api/desktop-agent-sessions/find api_desktop_agent_sessions_find
+POST /api/desktop-agent-sessions/open api_desktop_agent_open_in_app
 HEAD /api/crew-board api_work_ledger_board
 GET /api/crew-board api_work_ledger_board
 POST /api/crew-board/action api_work_ledger_board_action
@@ -102,6 +112,9 @@ HEAD /api/members/{slug}/dashboard api_member_dashboard
 GET /api/members/{slug}/dashboard api_member_dashboard
 POST /api/members/{slug}/dashboard/refetch api_member_dashboard_refetch
 POST /api/members/{slug}/dashboard/preview/apply api_member_dashboard_preview_apply
+HEAD /api/members/{slug}/dashboard/refresh api_member_dashboard_refresh_read
+GET /api/members/{slug}/dashboard/refresh api_member_dashboard_refresh_read
+POST /api/members/{slug}/dashboard/refresh api_member_dashboard_refresh
 POST /api/members/{slug}/dashboard/preview/discard api_member_dashboard_preview_discard
 GET /api/guide/agent/actions api_guide_agent_actions
 POST /api/guide/agent/start api_guide_agent_start
@@ -260,6 +273,7 @@ POST /api/browser/disconnect api_browser_harness_disconnect
 POST /api/computer-use/invoke api_computer_use_invoke
 POST /api/browser/op api_browser_op
 POST /api/app-tools/call api_app_agent_tool_call
+POST /api/owner-actions/agent/request api_owner_action_request
 HEAD /api/app-tools/list api_app_agent_tool_list
 GET /api/app-tools/list api_app_agent_tool_list
 POST /api/browser/handback api_browser_handback

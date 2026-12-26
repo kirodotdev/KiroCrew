@@ -77,9 +77,7 @@ async def door():
 
 
 def _relay(url: str, *, token: str = HOST_TOKEN, gate: str = "C0GATE") -> None:
-    web_api.use_relay(
-        RelayRoute(api_url=lambda: url, host_token=lambda: token, gate_channel=lambda: gate)
-    )
+    web_api.use_relay(RelayRoute(door=lambda: (url, token), gate_channel=lambda: gate))
 
 
 @pytest.mark.parametrize(
@@ -148,6 +146,30 @@ async def test_what_relay_mode_turns_off_fails_here_in_slacks_shape(door, call) 
 
 
 @pytest.mark.asyncio
+async def test_agent_session_calls_go_out_with_their_channel_id(door) -> None:
+    _relay(door.url)
+    client = async_web_client("")
+    status = {"channel_id": "C0CHAN", "thread_ts": "1.1", "status": "processing"}
+    await client.api_call("agents.sessions.setStatus", params=status)
+    rename = {"channel_id": "C0CHAN", "thread_ts": "1.1", "title": "t"}
+    await client.api_call("agents.sessions.rename", params=rename)
+    assert [(c["method"], c["args"]) for c in door.calls] == [
+        ("agents.sessions.setStatus", status),
+        ("agents.sessions.rename", rename),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["agents.sessions.setStatus", "agents.sessions.rename"])
+@pytest.mark.parametrize("channel", [{}, {"channel_id": ""}])
+async def test_an_agent_session_call_with_no_channel_id_is_not_sent(door, method, channel) -> None:
+    _relay(door.url)
+    with pytest.raises(SlackApiError) as caught:
+        await async_web_client("").api_call(method, params={**channel, "thread_ts": "1.1"})
+    assert caught.value.response["error"] == RELAY_MODE_OFF and door.calls == []
+
+
+@pytest.mark.asyncio
 async def test_a_call_before_the_relay_connects_is_not_sent(door) -> None:
     _relay(door.url, token="")
     with pytest.raises(SlackApiError) as caught:
@@ -159,8 +181,7 @@ async def test_a_call_before_the_relay_connects_is_not_sent(door) -> None:
 async def test_nothing_but_auth_test_goes_out_before_the_workspace_is_admitted(door) -> None:
     web_api.use_relay(
         RelayRoute(
-            api_url=lambda: door.url,
-            host_token=lambda: HOST_TOKEN,
+            door=lambda: (door.url, HOST_TOKEN),
             gate_channel=lambda: "C0GATE",
             workspace_admitted=lambda: False,
         )
@@ -189,6 +210,23 @@ async def test_the_blocking_client_follows_the_same_rules(door) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("blocking", [False, True], ids=["async", "blocking"])
+async def test_a_connection_lost_during_a_call_leaves_the_door_it_checked(door, blocking) -> None:
+    serving = [(door.url, HOST_TOKEN)]
+
+    def gate() -> str:  # runs after the call's check and before its dispatch
+        serving[0] = ("", "")
+        return "C0GATE"
+
+    web_api.use_relay(RelayRoute(door=lambda: serving[0], gate_channel=gate))
+    if blocking:
+        await asyncio.to_thread(lambda: sync_web_client("").auth_test())
+    else:
+        await async_web_client("").auth_test()
+    assert [c["auth"] for c in door.calls] == [f"Bearer {HOST_TOKEN}"]
+
+
+@pytest.mark.asyncio
 async def test_a_file_download_never_carries_the_host_token(door, tmp_path) -> None:
     _relay(door.url)
     client = RealSlackClient("")
@@ -206,7 +244,7 @@ def test_the_route_reads_the_serving_connection_and_a_bound_channel(monkeypatch)
     from kiro_crew.relay_client.token_source import HostCredential
     from kiro_crew.slack.relay_inbound import install_relay_route
 
-    monkeypatch.setattr(services, "_host_credential", None)
+    monkeypatch.setattr(services, "_host_credentials", {})
     orch = SimpleNamespace(
         _cfg=SimpleNamespace(slack_channels={"C0CONF": object()}),
         _tracking_channels=set(),
@@ -214,13 +252,13 @@ def test_the_route_reads_the_serving_connection_and_a_bound_channel(monkeypatch)
     )
     install_relay_route(orch)  # type: ignore[arg-type]
     route = web_api._route
-    assert route is not None and (route.api_url(), route.host_token()) == ("", "")
+    assert route is not None and route.door() == ("", "")
     assert route.gate_channel() == "C0CONF"
     services.note_host_credential(
-        HostCredential(token=HOST_TOKEN, host_url="wss://host-r1.relay.example.dev/v1/host")
+        object(),
+        HostCredential(token=HOST_TOKEN, host_url="wss://host-r1.relay.example.dev/v1/host"),
     )
-    assert route.api_url() == "https://slack.r1.relay.example.dev/api/"
-    assert route.host_token() == HOST_TOKEN
+    assert route.door() == ("https://slack.r1.relay.example.dev/api/", HOST_TOKEN)
     assert not route.workspace_admitted()
     orch._slack_relay_door = SimpleNamespace(last_channel="C0LIVE", workspace_ok=None)
     assert route.gate_channel() == "C0LIVE"

@@ -1,8 +1,8 @@
-name: Fork GPT 6.1 Review
+name: Fork GPT 6.2 Review
 # The Fast Gate run it serves, for rerun_stranded_fork_lanes.py to find it.
-run-name: "Fork GPT 6.1 Review [fast-gate ${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}]"
+run-name: "Fork GPT 6.2 Review [fast-gate ${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}]"
 
-# STAGE 2 (privileged) of the fork AI-review pipeline — the GPT 6.1 reviewer.
+# STAGE 2 (privileged) of the fork AI-review pipeline — the GPT 6.2 reviewer.
 # Triggered by the completion of "Fork AI Review (collect)" (Stage 1). Runs from
 # the DEFAULT branch with secrets + OIDC. It NEVER checks out or executes the
 # fork's code.
@@ -25,7 +25,7 @@ run-name: "Fork GPT 6.1 Review [fast-gate ${{ github.event.workflow_run.id }}-${
 # Mirrors codex-review.yml's contract (model, [GPT-REVIEWED]/[BLOCK-MERGE]
 # markers, fail-closed gate) and its two-pass design (discovery + falsification).
 # codex-review.yml is UNCHANGED and owns same-repo PRs. The fork check-run is
-# named exactly "GPT 6.1 Review" so branch protection is satisfied on either
+# named exactly "GPT 6.2 Review" so branch protection is satisfied on either
 # path. The prompt blocks shared with codex-review.yml live in
 # .github/review-prompts/gpt-*.md so the two lanes cannot drift apart; this
 # lane reads them from the checked-out tree, which is the trusted BASE.
@@ -61,7 +61,7 @@ concurrency:
 
 jobs:
   fork-gpt-review:
-    name: Fork GPT 6.1 Review
+    name: Fork GPT 6.2 Review
     # `kirocrew-runners` larger-runner group, targeted by GROUP not label; see
     # "Larger runners for the review lanes and CodeQL" in
     # docs/ci/ci-and-reviews.md.
@@ -417,10 +417,10 @@ jobs:
         run: |
           set -uo pipefail
           id="$(gh api --method POST "repos/$REPO/check-runs" \
-            -f name="GPT 6.1 Review" -f head_sha="$HEAD" -f status="in_progress" \
+            -f name="GPT 6.2 Review" -f head_sha="$HEAD" -f status="in_progress" \
             -f external_id="gpt-pr-$PR-$WR_RUN_ID-$WR_RUN_ATTEMPT" \
             -f details_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID" \
-            -f "output[title]=GPT 6.1 Review — in progress" \
+            -f "output[title]=GPT 6.2 Review — in progress" \
             -f "output[summary]=Fork review running for $HEAD." \
             -f "output[text]=$(printf 'Lane run: %s/%s/actions/runs/%s\n\n<!-- ai-review-fork-lane run=%s -->' \
               "${GITHUB_SERVER_URL:-}" "$REPO" "${GITHUB_RUN_ID:-}" "${GITHUB_RUN_ID:-}")" \
@@ -669,6 +669,46 @@ jobs:
           fi
           echo "Captured PR intent ($(wc -c < "$INTENT_FILE") bytes) for the scope check."
 
+      # What this lane remembers between pushes, and so what this run reads: the whole
+      # diff on a first review, only what the author changed on a later one, nothing on
+      # a rebase. review_rounds.py decides; the scripts and prompts come from the BASE
+      # commit, and a base without them gets one pass over the whole diff, as before.
+      # See docs/ci/ci-and-reviews.md, "Review rounds".
+      - name: Plan the review round
+        id: round
+        if: steps.pr.outputs.obsolete != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.pr }}
+          HEAD: ${{ steps.pr.outputs.head_sha }}
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          RANGE: ${{ steps.authentic.outputs.merge_base }}..${{ steps.pr.outputs.head_sha }}
+          HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
+          INTENT_FILE: ${{ runner.temp }}/pr-intent.txt
+        run: |
+          set -uo pipefail
+          round="$RUNNER_TEMP/review-round"
+          rm -rf "$round"
+          mkdir "$round"
+          if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- .github/scripts/review-round.sh)"; then
+            echo "::error::Could not read the base commit's tree ($BASE_SHA) for the review-round scripts; failing closed."
+            exit 1
+          elif [ -z "$listed" ]; then
+            echo "::warning::.github/scripts/review-round.sh is absent on the base commit ($BASE_SHA); this run reads the whole diff in one pass and remembers nothing."
+            exit 0
+          fi
+          for f in scripts/review-round.sh scripts/review_rounds.py scripts/gpt-discovery.sh \
+            scripts/review-merge-base.sh review-prompts/gpt-first-review.md \
+            review-prompts/gpt-re-review.md review-prompts/gpt-review-lenses.md; do
+            git show "$BASE_SHA:.github/$f" > "$round/${f##*/}" \
+              || { echo "::error::Could not read .github/$f from the base commit ($BASE_SHA); failing closed."; exit 1; }
+          done
+          git show "$BASE_SHA:scripts/scope_redact.py" > "$round/scope_redact.py" \
+            || { echo "::error::Could not read scripts/scope_redact.py from the base commit ($BASE_SHA); failing closed."; exit 1; }
+          . "$round/review-round.sh"
+          round_plan "$round" gpt "<!-- codex-ai-review -->" "$INTENT_FILE"
+
       - name: Install review CLI
         if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
         env:
@@ -756,7 +796,7 @@ jobs:
           mkdir -p "$HOME/.codex"
           cat > "$HOME/.codex/config.toml" <<'EOF'
           model_provider = "bedrock-signer"
-          model = "openai.gpt-6.2-sol"
+          model = "openai.gpt-6.2-astra"
           model_reasoning_effort = "medium"
 
           # Pin the sandbox mode HERE rather than on the `codex exec` command
@@ -809,6 +849,83 @@ jobs:
           ignore_default_excludes = false
           filters = { "AWS_ACCESS_KEY_ID" = "exclude", "AWS_SECRET_ACCESS_KEY" = "exclude", "AWS_SESSION_TOKEN" = "exclude", "AWS_*" = "exclude" }
           EOF
+          # The capacity fallback every GPT call in this job uses. Written here, from
+          # this workflow's own text, and sourced by each model step; the read-only
+          # review sandbox cannot rewrite it. Pinned byte-identical across the GPT
+          # lanes and exercised by test_gpt_model_fallback.py.
+          cat > "$HOME/.codex/gpt-model-fallback.sh" <<'GPT_FALLBACK_EOF'
+          # --- gpt model fallback (one copy per GPT lane; pinned by test_gpt_model_fallback.py) ---
+          # Primary review model, and the one a call falls back to when the primary
+          # fails for capacity or throttling. Any other failure keeps today's
+          # behaviour: no second call, and the pass fails closed.
+          GPT_PRIMARY_MODEL="openai.gpt-6.2-astra"
+          GPT_FALLBACK_MODEL="openai.gpt-6.2-sol"
+          GPT_CODEX_CONFIG="$HOME/.codex/config.toml"
+          GPT_MODELS_USED="$HOME/.codex/gpt-models-used"
+
+          gpt_current_model() {
+            sed -n 's/^model = "\(.*\)"$/\1/p' "$GPT_CODEX_CONFIG"
+          }
+
+          # The CLI's final line-leading ERROR in the log tail decides the retry.
+          gpt_capacity_failure() {
+            tail -c 4000 "$1" 2>/dev/null \
+              | grep -E '^ERROR: ' | tail -n 1 \
+              | grep -Eiq '(\b429\b|too many requests|too many tokens|throttl|rate limit|\b503\b|service ?unavailable|model ?not ?ready|at capacity|overloaded|insufficient capacity)'
+          }
+
+          # Point the CLI config at the fallback model. Returns 1 when the config is
+          # not on the primary, so a job falls back at most once.
+          gpt_use_fallback_model() {
+            [ "$(gpt_current_model)" = "$GPT_PRIMARY_MODEL" ] || return 1
+            rm -f "$GPT_CODEX_CONFIG.tmp" || return 1
+            sed "s/^model = \"${GPT_PRIMARY_MODEL//./\\.}\"\$/model = \"$GPT_FALLBACK_MODEL\"/" "$GPT_CODEX_CONFIG" > "$GPT_CODEX_CONFIG.tmp" || return 1
+            mv "$GPT_CODEX_CONFIG.tmp" "$GPT_CODEX_CONFIG" || return 1
+            [ "$(gpt_current_model)" = "$GPT_FALLBACK_MODEL" ]
+          }
+
+          # Which model answered a call, for the job summary and the review comment.
+          gpt_record_model() {
+            local label="$1" fell="$2" answered="$3" line
+            line="$label: \`$(gpt_current_model)\`"
+            [ -n "$fell" ] && line="$line (fallback: \`$GPT_PRIMARY_MODEL\` hit a capacity or throttling error)"
+            [ "$answered" = "yes" ] || line="$line, no answer"
+            printf '%s\n' "$line" >> "$GPT_MODELS_USED"
+            printf -- '- GPT model, %s\n' "$line" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          }
+
+          # gpt_call LABEL OUTPUT LOG WALL COMMAND... shares one deadline across attempts.
+          gpt_call() {
+            local label="$1" out="$2" log="$3" wall="$4" rc fell="" answered="no"
+            local remaining deadline
+            shift 4
+            [[ "$wall" =~ ^([0-9]+)([ms]?)$ ]] || return 2
+            remaining=$((10#${BASH_REMATCH[1]}))
+            if [[ "${BASH_REMATCH[2]}" = m ]]; then remaining=$((remaining * 60)); fi
+            (( remaining > 0 )) || return 2
+            deadline=$(( $(date +%s) + remaining ))
+            while :; do
+              rm -f "$out"
+              rc=0
+              timeout "${remaining}s" "$@" 2>&1 | tee "$log" || rc=$?
+              if [ "$rc" -eq 0 ] && [ -s "$out" ]; then
+                answered="yes"
+                break
+              fi
+              [ "$rc" -ne 124 ] && gpt_capacity_failure "$log" || break
+              remaining=$(( deadline - $(date +%s) ))
+              if (( remaining >= 60 )) && gpt_use_fallback_model; then
+                echo "::warning::GPT $label: $GPT_PRIMARY_MODEL hit a capacity or throttling error (exit ${rc}); retrying once on $GPT_FALLBACK_MODEL."
+                fell="yes"
+                continue
+              fi
+              break
+            done
+            gpt_record_model "$label" "$fell" "$answered"
+            return "$rc"
+          }
+          # --- end gpt model fallback ---
+          GPT_FALLBACK_EOF
 
       # Mint short-lived, Bedrock-only creds immediately before the model call,
       # via the SAME dedicated least-privilege role the same-repo GPT reviewer uses.
@@ -1014,8 +1131,8 @@ jobs:
           echo "sandbox cannot read another process's environment (expected)."
           echo "review sandbox fail-closed contract holds: no escalation, no credential read."
 
-      - name: GPT 6.1 review (discovery pass)
-        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
+      - name: GPT 6.2 review (discovery pass)
+        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true' && steps.round.outputs.mode != 'carry')
         id: review
         env:
           AWS_REGION: us-east-1
@@ -1028,6 +1145,7 @@ jobs:
           # away dies on a named timeout instead of mid-call on an expired
           # token, which reads as a model failure and buries the real cause.
           PASS_WALL: 55m
+          ROUND_WIDE: ${{ steps.round.outputs.wide }}
           # The provider's own refusal line, verbatim from the CLI's error
           # output including its line-leading "ERROR: " prefix. A refusal and
           # a crash both arrive as rc != 0 or an empty pass file, but they
@@ -1292,11 +1410,16 @@ jobs:
           rm -f codex-failed-passes
           : > codex-failed-passes
           rm -f "$RUNNER_TEMP/codex-refused-passes"
+          round="$RUNNER_TEMP/review-round"
+          if [ -f "$round/plan.json" ]; then
+            python3 -I "$round/review_rounds.py" prompt --lane gpt --out "$round" \
+              --delta "$round/delta.diff" >> /tmp/fork-codex-prompt.md
+          fi
           BASE_PROMPT="$(cat /tmp/fork-codex-prompt.md)"
           PROMPT=$(printf '%s\n\n%s\n' "$BASE_PROMPT" \
             "DISCOVERY PASS: inspect the full current diff and report every candidate that meets the BLOCK BAR. This is candidate generation, not the final verdict.")
 
-          rm -f codex-pass-1.md
+          . "$HOME/.codex/gpt-model-fallback.sh"
           rc=0
           # Called by path, not from PATH: exporting the bin directory
           # through $GITHUB_PATH is a run-step write to an environment
@@ -1308,10 +1431,20 @@ jobs:
           # checkout, so a PR cannot plant a symlink at its name) because a
           # failed pass is classified below by the words of the provider --
           # only the captured output can tell a refusal from a crash.
-          timeout "$PASS_WALL" \
-            "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec \
-            --output-last-message "codex-pass-1.md" \
-            "$PROMPT" 2>&1 | tee "$RUNNER_TEMP/codex-pass-1-log.txt" || rc=$?
+          # gpt_call removes codex-pass-1.md first and retries once on the
+          # fallback model after a capacity or throttling error.
+          # A review of much new code runs eight passes with different lenses, because
+          # one pass finds only part of the defects; see gpt-discovery.sh.
+          if [ "$ROUND_WIDE" = "true" ]; then
+            . "$round/gpt-discovery.sh"
+            gpt_discover "$round" codex-pass-1.md "$RUNNER_TEMP/codex-pass-1-log.txt" /tmp/fork-codex-prompt.md \
+              "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec || rc=$?
+          else
+            gpt_call "pass 1" codex-pass-1.md "$RUNNER_TEMP/codex-pass-1-log.txt" "$PASS_WALL" \
+              "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec \
+              --output-last-message "codex-pass-1.md" \
+              "$PROMPT" || rc=$?
+          fi
           if [ "$rc" -ne 0 ] || [ ! -s codex-pass-1.md ]; then
             # Anchored + tail-scoped on purpose: the provider emits the
             # refusal line at column 0 as the final act of the stream, while an
@@ -1319,10 +1452,10 @@ jobs:
             # neither line-leading nor reliably last. The 4000-byte tail fits
             # a single pipe buffer, so the grep cannot SIGPIPE the tail.
             if tail -c 4000 "$RUNNER_TEMP/codex-pass-1-log.txt" | grep -q "^$REFUSAL_SIGNATURE"; then
-              echo "::warning::GPT 6.1 fork review pass 1 was refused by the provider (exit ${rc}); the verdict will name the refusal instead of advising a re-run."
+              echo "::warning::GPT 6.2 fork review pass 1 was refused by the provider (exit ${rc}); the verdict will name the refusal instead of advising a re-run."
               printf ' 1' >> "$RUNNER_TEMP/codex-refused-passes"
             else
-              echo "::warning::GPT 6.1 fork review pass 1 did not complete (exit ${rc}); the verdict will fail closed."
+              echo "::warning::GPT 6.2 fork review pass 1 did not complete (exit ${rc}); the verdict will fail closed."
             fi
             # <pass>:<exit code>, so the verdict can name why the pass failed.
             printf ' 1:%s' "$rc" >> codex-failed-passes
@@ -1390,8 +1523,8 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "signer credentials refreshed; removed from the job env."
 
-      - name: GPT 6.1 review (falsification pass)
-        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
+      - name: GPT 6.2 review (falsification pass)
+        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true' && steps.round.outputs.mode != 'carry')
         id: gpt_pass2
         env:
           AWS_REGION: us-east-1
@@ -1447,20 +1580,22 @@ jobs:
               "DISCOVERY_1_END::${review_nonce}"
           )"
 
-          rm -f codex-pass-2.md
+          . "$HOME/.codex/gpt-model-fallback.sh"
           rc=0
           # Copied by tee into RUNNER_TEMP for the same reason as pass 1: the captured
           # stream is what classifies a failed pass as refused vs crashed.
-          timeout "$PASS_WALL" \
+          # gpt_call removes codex-pass-2.md first and retries once on the
+          # fallback model after a capacity or throttling error.
+          gpt_call "pass 2" codex-pass-2.md "$RUNNER_TEMP/codex-pass-2-log.txt" "$PASS_WALL" \
             "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec \
             --output-last-message "codex-pass-2.md" \
-            "$PROMPT" 2>&1 | tee "$RUNNER_TEMP/codex-pass-2-log.txt" || rc=$?
+            "$PROMPT" || rc=$?
           if [ "$rc" -ne 0 ] || [ ! -s codex-pass-2.md ]; then
             if tail -c 4000 "$RUNNER_TEMP/codex-pass-2-log.txt" | grep -q "^$REFUSAL_SIGNATURE"; then
-              echo "::warning::GPT 6.1 fork review pass 2 was refused by the provider (exit ${rc}); the verdict will name the refusal instead of advising a re-run."
+              echo "::warning::GPT 6.2 fork review pass 2 was refused by the provider (exit ${rc}); the verdict will name the refusal instead of advising a re-run."
               printf ' 2' >> "$RUNNER_TEMP/codex-refused-passes"
             else
-              echo "::warning::GPT 6.1 fork review pass 2 did not complete (exit ${rc}); the verdict will fail closed."
+              echo "::warning::GPT 6.2 fork review pass 2 did not complete (exit ${rc}); the verdict will fail closed."
             fi
             failed_passes="${failed_passes} 2:${rc}"
           fi
@@ -1508,6 +1643,19 @@ jobs:
             fi
           else
             cp codex-pass-2.md codex-review-output.md
+            # On a later round a new item on code the author did not change moves to the
+            # comment's Later list; the script decides, not the model. That list is
+            # published, so the text is scrubbed first. When either step fails, every
+            # item keeps blocking and this run is not remembered.
+            round="$RUNNER_TEMP/review-round"
+            if [ -f "$round/plan.json" ]; then
+              if ! python3 -I "$round/scope_redact.py" --mode text --redact-env AWS_SECRET_ACCESS_KEY --redact-env AWS_SESSION_TOKEN --redact-env AWS_ACCESS_KEY_ID codex-review-output.md \
+                || ! python3 -I "$round/review_rounds.py" classify --lane gpt \
+                  --review codex-review-output.md --out "$round"; then
+                echo "::warning::The items could not be scrubbed and sorted; every one keeps blocking."
+                rm -f "$round/plan.json" "$round/moved.json"
+              fi
+            fi
             # A BLOCK states a trigger and an observable wrong outcome, or it is
             # a PASS. Mirrors codex-review.yml.
             # --- block substantiation (copied into every lane; pinned by test_block_substantiation.py) ---
@@ -1529,7 +1677,7 @@ jobs:
             }
             # --- end block substantiation ---
             if [ -n "$(drop_unsubstantiated_block_marker codex-review-output.md "$HEAD")" ]; then
-              echo "::warning title=Unsubstantiated BLOCK::GPT 6.1 emitted [BLOCK-MERGE] for $HEAD without a Trigger: line and an Outcome: line, so the BLOCK is treated as PASS."
+              echo "::warning title=Unsubstantiated BLOCK::GPT 6.2 emitted [BLOCK-MERGE] for $HEAD without a Trigger: line and an Outcome: line, so the BLOCK is treated as PASS."
             fi
           fi
           # The refusal classification travels as a step OUTPUT, never by
@@ -1545,6 +1693,18 @@ jobs:
           else
             echo "blocking=false" >> "$GITHUB_OUTPUT"
           fi
+
+      # The author changed nothing since a review that left nothing open: the verdict
+      # stands for this head too, and a script says so instead of a model.
+      - name: Carry the earlier verdict over (nothing new to read)
+        if: steps.pr.outputs.obsolete != 'true' && steps.round.outputs.mode == 'carry'
+        env:
+          HEAD: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          rm -f codex-review-output.md
+          python3 -I "$RUNNER_TEMP/review-round/review_rounds.py" carry --lane gpt \
+            --head "$HEAD" --out "$RUNNER_TEMP/review-round" > codex-review-output.md
 
       # Both shell-bearing passes are done. Stop the signer and delete the
       # credential file so nothing holds a Bedrock credential past the window
@@ -1973,6 +2133,7 @@ jobs:
           vline='^(UPHOLD|DOWNGRADE) F[0-9]+ [^[:space:]]+ reason=('"$REASONS"')$'
 
           decision="uphold"
+          downgraded=""
           if [ "$count" -eq 0 ]; then
             note="GPT emitted [BLOCK-MERGE] but no parseable BLOCKING finding, so there was nothing to adjudicate and the blocking verdict stands."
           elif ! grep -Fq "[GPT-ADJUDICATED] $HEAD" "$parse" \
@@ -2019,6 +2180,9 @@ jobs:
                 decision="cleared"
                 note="Adjudication downgraded all $total blocking finding(s): the remedy each one requires is disproportionate to the harm it prevents."
               fi
+              # Only a ruling that adds up settles an item for the next round.
+              [ "$actual_uph" -ne "$uph" ] \
+                || downgraded="$(sed -nE 's/^DOWNGRADE (F[0-9]+) .*/\1/p' "$parse" | tr '\n' ' ')"
             fi
           fi
           # ── FENCED ANNOTATIONS (advisory to a human; never touch `decision`) ─
@@ -2053,6 +2217,7 @@ jobs:
           fi
           {
             echo "decision=$decision"
+            echo "downgraded=${downgraded% }"
             echo "note=$note"
           } >> "$GITHUB_OUTPUT"
           echo "adjudication decision=$decision -- $note"
@@ -2074,6 +2239,7 @@ jobs:
           OVERRIDE_SOURCE: ${{ steps.human_override.outputs.source }}
           ADJ_DECISION: ${{ steps.adj.outputs.decision }}
           ADJ_NOTE: ${{ steps.adj.outputs.note }}
+          ADJ_DOWNGRADED: ${{ steps.adj.outputs.downgraded }}
           REFUSED: ${{ steps.gpt_pass2.outputs.refused }}
         run: |
           set -uo pipefail
@@ -2106,12 +2272,33 @@ jobs:
               kind="clear"; verdict="✅ no blocking findings"
             fi
           fi
+          # This lane's memory for the next push, one line under the marker. Without it
+          # the next push is reviewed as a first one, so a failure here only warns.
+          round="${RUNNER_TEMP:-/tmp}/review-round"
+          state=""
+          if [ -f "$round/review_rounds.py" ]; then
+            outcome="none"
+            case "$kind" in
+              blocked) outcome="blocked" ;;
+              clear) outcome="clear"; [ "${ADJ_DECISION:-}" != "cleared" ] || outcome="cleared" ;;
+            esac
+            [ "${HUMAN_OVERRIDE:-}" != "true" ] || outcome="override"
+            state="$(python3 -I "$round/review_rounds.py" record --lane gpt --marker "$MARKER" \
+              --head "$HEAD" --comments "$round/comments.json" --review codex-review-output.md \
+              --out "$round" --outcome "$outcome" --cleared "${ADJ_DOWNGRADED:-}")" \
+              || echo "::warning::The lane's memory could not be written; the next push gets a first review."
+          fi
           {
             echo "$MARKER"
-            echo "## GPT 6.1 Review (fork) — $verdict"
+            [ -z "$state" ] || echo "$state"
+            echo "## GPT 6.2 Review (fork) — $verdict"
             echo
             echo "_Reviewed \`$HEAD\` via the fork AI-review pipeline; updated in place on each push._"
             echo
+            if [ -s "$HOME/.codex/gpt-models-used" ]; then
+              echo "_Model: $(paste -sd ';' "$HOME/.codex/gpt-models-used" | sed 's/;/; /g')_"
+              echo
+            fi
             if [ -n "$note" ]; then
               echo "$note"
               echo
@@ -2135,7 +2322,7 @@ jobs:
               echo
               echo "</details>"
             else
-              echo "_No completed GPT verdict for this commit; see the Fork GPT 6.1 Review job logs._"
+              echo "_No completed GPT verdict for this commit; see the Fork GPT 6.2 Review job logs._"
               # REPORTING ONLY. Without this, a review that ran to completion but
               # whose `[GPT-REVIEWED] <sha>` stamp is absent or SHA-corrupted put
               # its entire body in the job logs and posted only the line above --
@@ -2190,7 +2377,7 @@ jobs:
                 # session token has no distinctive prefix.
                 if grep -Eq '(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(AKIA|ASIA)[A-Z2-7]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|[A-Za-z0-9/+=]{200,})' codex-review-output.md; then
                   echo
-                  echo "_The captured output matched a credential shape after redaction, so it is withheld; read it in the Fork GPT 6.1 Review job logs._"
+                  echo "_The captured output matched a credential shape after redaction, so it is withheld; read it in the Fork GPT 6.2 Review job logs._"
                 else
                   echo
                   echo "<details>"
@@ -2227,6 +2414,7 @@ jobs:
                 echo "- **$rid** \`$rloc\` — $rtxt"
               done < "${RUNNER_TEMP:-/tmp}/codex-adjudication-flags.md"
             fi
+            [ -z "$state" ] || python3 -I "$round/review_rounds.py" footer --lane gpt --out "$round" <<< "$state" || true
           } > "${RUNNER_TEMP:-/tmp}/fork-codex-comment.md"
           # ONE publication primitive for every marker-comment write in this
           # lane; test_ai_review_workflows_comment_writes.py pins it byte-identical across all
@@ -2896,19 +3084,20 @@ jobs:
           if [ "${HUMAN_OVERRIDE:-}" = "true" ]; then
             {
               echo "$MARKER"
-              echo "## GPT 6.1 Review (fork) — ✅ human override accepted"
+              [ -z "$state" ] || echo "$state"
+              echo "## GPT 6.2 Review (fork) — ✅ human override accepted"
               echo
               echo "_@$OVERRIDE_ACTOR overrode this lane for \`$HEAD\` ([the recorded decision](https://github.com/$REPO/pull/$PR#issuecomment-$OVERRIDE_SOURCE), this commit only); the model review was skipped._"
               echo
               echo "[GPT-OVERRIDE] $HEAD"
             } > "${RUNNER_TEMP:-/tmp}/fork-codex-comment.md"
             echo "verdict=OVERRIDE" >> "$GITHUB_OUTPUT"
-            guarded_comment_upsert "$MARKER" "[GPT-OVERRIDE]" "Fork GPT 6.1 Review" "${RUNNER_TEMP:-/tmp}/fork-codex-comment.md"
+            guarded_comment_upsert "$MARKER" "[GPT-OVERRIDE]" "Fork GPT 6.2 Review" "${RUNNER_TEMP:-/tmp}/fork-codex-comment.md"
             exit 0
           fi
-          guarded_comment_upsert "$MARKER" "[GPT-REVIEWED]" "Fork GPT 6.1 Review" "${RUNNER_TEMP:-/tmp}/fork-codex-comment.md"
+          guarded_comment_upsert "$MARKER" "[GPT-REVIEWED]" "Fork GPT 6.2 Review" "${RUNNER_TEMP:-/tmp}/fork-codex-comment.md"
 
-      # Fail-CLOSED finalize of the required "GPT 6.1 Review" check-run, keyed to
+      # Fail-CLOSED finalize of the required "GPT 6.2 Review" check-run, keyed to
       # head_sha; posts a failing check-run if the job died before opening one.
       # Where a withheld verdict goes, so that it outlives the job that computed
       # it. The step above reports a withheld verdict in an annotation, and an
@@ -2994,7 +3183,7 @@ jobs:
           # A run that reached no verdict names why here: its comment is
           # withheld whenever an earlier head's comment exists.
           if [ "$title" = "review incomplete" ] && [ -n "${INCOMPLETE_CAUSE:-}" ]; then
-            summary="GPT 6.1 could not finish reviewing $HEAD: ${INCOMPLETE_CAUSE}. No verdict was published, so this check fails closed. Re-run this lane for a complete review."
+            summary="GPT 6.2 could not finish reviewing $HEAD: ${INCOMPLETE_CAUSE}. No verdict was published, so this check fails closed. Re-run this lane for a complete review."
           fi
           # A refusal is its own terminal state, distinct from a crash. The
           # refused comment body carries no [GPT-REVIEWED] stamp, so the stale-
@@ -3006,7 +3195,7 @@ jobs:
           # a grep of model prose.
           if [ "${REFUSED:-}" = "true" ] && [ "$title" = "review incomplete" ]; then
             conclusion="failure"; title="reviewer refused this diff"
-            summary="GPT 6.1 REFUSED to review $HEAD: the provider declined the request because of the content of the diff itself, and re-runs have not been observed to clear this class of refusal. Failing closed -- a declined review is not an approval. This needs human adjudication: a repository writer can comment '/ai-review override gpt $HEAD <class>: <one-sentence reason>'."
+            summary="GPT 6.2 REFUSED to review $HEAD: the provider declined the request because of the content of the diff itself, and re-runs have not been observed to clear this class of refusal. Failing closed -- a declined review is not an approval. This needs human adjudication: a repository writer can comment '/ai-review override gpt $HEAD <class>: <one-sentence reason>'."
           fi
           # The output file proves a verdict was COMPUTED, never that it reached
           # the PR. A slot still holding another head's verdict, or an earlier
@@ -3042,7 +3231,7 @@ jobs:
             for attempt in 1 2; do
               if gh api --method PATCH "repos/$REPO/check-runs/$1" \
                 -f status="completed" -f conclusion="$2" \
-                -f "output[title]=GPT 6.1 Review — $3" \
+                -f "output[title]=GPT 6.2 Review — $3" \
                 -f "output[summary]=$summary" \
                 -f "output[text]=$lane_text" >/dev/null; then
                 return 0
@@ -3079,13 +3268,13 @@ jobs:
               [ -n "${INCOMPLETE_CAUSE:-}" ] || fb_summary="The fork GPT review job failed before producing a verdict; re-run it."
             fi
             gh api --method POST "repos/$REPO/check-runs" \
-              -f name="GPT 6.1 Review" -f head_sha="$HEAD" \
+              -f name="GPT 6.2 Review" -f head_sha="$HEAD" \
               -f status="completed" -f conclusion="$conclusion" ${ext_args[@]+"${ext_args[@]}"} \
               -f details_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID" \
-              -f "output[title]=GPT 6.1 Review — $fb_title" \
+              -f "output[title]=GPT 6.2 Review — $fb_title" \
               -f "output[summary]=$fb_summary" \
               -f "output[text]=$lane_text" >/dev/null \
-              || echo "::warning::could not post the GPT 6.1 Review check-run for $HEAD"
+              || echo "::warning::could not post the GPT 6.2 Review check-run for $HEAD"
           fi
           # Sweep any still-incomplete run of this name that THIS pull request
           # created (ours, if the PATCH above lost both attempts, or one stranded
@@ -3116,7 +3305,7 @@ jobs:
           # later trigger and is left alone; rows from this run or an older one
           # are still swept, so stranded-run cleanup is unchanged.
           if [ -n "${HEAD:-}" ] && [ -n "${PR:-}" ]; then
-            enc="$(jq -rn '"GPT 6.1 Review" | @uri')"
+            enc="$(jq -rn '"GPT 6.2 Review" | @uri')"
             # No `filter=all` needed: the default can drop only completed rows,
             # never a non-completed one (measured in #10116).
             if ! stranded="$(gh api --method GET \
@@ -3130,7 +3319,7 @@ jobs:
               # a list of check-run ids: building URLs from it completes nothing.
               # Leave every row as it is (PR Readiness reads it as pending) and
               # fail the step so the miss is visible.
-              echo "::error::could not list the incomplete GPT 6.1 Review check-runs for $HEAD (PR #$PR); completed none of them"
+              echo "::error::could not list the incomplete GPT 6.2 Review check-runs for $HEAD (PR #$PR); completed none of them"
               exit 1
             fi
             while IFS=' ' read -r id ext; do

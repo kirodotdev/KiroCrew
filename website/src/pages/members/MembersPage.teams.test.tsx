@@ -6,13 +6,14 @@
  * src/test/MembersPageTestUtils.tsx (their shared fixtures) carry the same api
  * mock and module stubs below, word for word: change them together. */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
+import { screen, fireEvent, waitFor, act, within, renderHook } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import { NavigationLeaveGuardProvider } from '../../components/NavigationLeaveGuard'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { sseConnected, sseDisconnected, sseSlots } from '../../store/dashboardSlice'
 import { sseSubagentQueued } from '../../store/chatSlice'
 import { __resetPaneDraftsForTests, readPaneDraft, writePaneDraft } from '../../utils/chatPaneDrafts'
+import { botMessagingView, useBotMessagingView } from './botMessaging/useBotMessaging'
 import { _resetViewedThreadForTests } from '../../lib/viewedThread'
 import {
   __resetErrorJournalForTests,
@@ -342,6 +343,8 @@ beforeEach(() => {
 // reaches its finally, so the next case would otherwise inherit fake timers (or
 // React Query's microtask scheduler).
 afterEach(realCreateClock)
+// A team inbox click can show a Bot's own chat: the next test starts on none.
+afterEach(() => { act(() => { botMessagingView.endVisit() }) })
 
 describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and edit jump', () => {
 
@@ -444,6 +447,8 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       files: ['/workspace/note.txt'],
       pastes: [],
     })
+    // With the Bot's home channel on, its page opens on its own chat, where the draft is.
+    expect(renderHook(() => useBotMessagingView()).result.current.ownChat).toBe('oncall')
   })
 
   it('two answers render as two chips with no overflow menu', async () => {
@@ -683,6 +688,9 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(within(card).queryByTestId('team-inbox-bubble')).toBeNull()
     expect(within(card).getByTestId('team-inbox-open')).toBeInTheDocument()
     expect(within(view).queryByTestId('team-inbox-empty')).toBeNull()
+    // The question waits in the Bot's own chat: Open chat shows that chat.
+    fireEvent.click(within(card).getByTestId('team-inbox-open'))
+    expect(renderHook(() => useBotMessagingView()).result.current.ownChat).toBeTruthy()
   })
 
   it('the inbox reads a chat only through the thread endpoint, never the roster binding', async () => {
@@ -840,7 +848,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // Pinning lives on the thread header's switcher: open a thread, pin, then
     // open the team from the roster the pin brought back.
     fireEvent.click(await rosterRow('oncall'))
-    fireEvent.click(await screen.findByTestId('crewmate-switcher'))
+    fireEvent.keyDown(await screen.findByTestId('crewmate-switcher'), { key: 'ArrowDown' })
     fireEvent.click(await screen.findByTestId('crewmate-switcher-roster'))
     await waitFor(() => expect(screen.getByTestId('member-roster').className.split(/\s+/)).toContain('md:flex'))
     fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])

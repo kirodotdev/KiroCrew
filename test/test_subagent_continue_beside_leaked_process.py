@@ -20,11 +20,14 @@ import pytest
 from subagent_continuable_helpers import _manager, _mock_sessions
 from subagent_persistence_helpers import proc_inode_built_late
 
+from kiro_crew import platform_compat
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_manager import continuation
+from kiro_crew.subagent_manager.pid_record import pid_incarnation
 from kiro_crew.subagent_persistence import (
     _agent_dir,
     create_agent_folder,
+    read_tombstone,
     update_state,
     write_tombstone,
 )
@@ -130,6 +133,139 @@ async def test_a_proc_entry_first_looked_up_late_still_holds_the_conversation(li
         info, spawn = await _continue(_manager(_mock_sessions(resumed=True)), "leaked-i")
     assert _refused(info, "leaked-i"), info and info.error
     spawn.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not _LINUX_PROC, reason="the identity check reads /proc")
+@pytest.mark.parametrize("boot_now", ["boot-a", None], ids=["readable", "boot-id-hidden"])
+async def test_a_wall_clock_step_forward_does_not_free_the_conversation(
+    live_proc, monkeypatch, boot_now
+) -> None:
+    # An hour's step after the record leaves its wall-clock stamp an hour behind.
+    monkeypatch.setattr(platform_compat, "_linux_boot_id", lambda: "boot-a")
+    await asyncio.to_thread(
+        _leaked_run,
+        "leaked-j",
+        live_proc.pid,
+        pid_recorded_at=time.time() - 3600,
+        pid_incarnation=platform_compat.process_incarnation_id(live_proc.pid),
+    )
+    monkeypatch.setattr(platform_compat, "_linux_boot_id", lambda: boot_now)
+    info, spawn = await _continue(_manager(_mock_sessions(resumed=True)), "leaked-j")
+    assert _refused(info, "leaked-j"), info and info.error
+    spawn.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not _LINUX_PROC, reason="the identity check reads /proc")
+@pytest.mark.parametrize("boot_now", ["boot-a", None], ids=["readable", "boot-id-hidden"])
+async def test_a_wall_clock_step_back_does_not_hold_for_a_reused_pid(
+    live_proc, monkeypatch, boot_now
+) -> None:
+    monkeypatch.setattr(platform_compat, "_linux_boot_id", lambda: boot_now)
+    await asyncio.to_thread(
+        _leaked_run,
+        "leaked-k",
+        live_proc.pid,
+        pid_recorded_at=time.time() + 3600,
+        pid_incarnation="1:an-earlier-process",
+    )
+    info, spawn = await _continue(_manager(_mock_sessions(resumed=True)), "leaked-k")
+    assert info is spawn.return_value
+    spawn.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", ["PermissionError", None], ids=["kill-failed", "killed"])
+async def test_an_orphans_failed_kill_holds_while_its_notice_is_pending(
+    live_proc, monkeypatch, error
+) -> None:
+    await asyncio.to_thread(create_agent_folder, "orphan-m", memory_mode="persistent")
+    await asyncio.to_thread(
+        update_state, "orphan-m", pid=live_proc.pid, session_id="s", provider="acp"
+    )
+    manager = _manager(_mock_sessions(resumed=True))
+    monkeypatch.setattr(manager, "_is_orphan_process", lambda _pid, _at: True)
+    monkeypatch.setattr(manager, "_kill_orphan_pid", AsyncMock(return_value=error))
+    seen = []
+
+    async def notice(agent_id, _state, _has_result):
+        assert read_tombstone(agent_id) is None
+        if error:  # The hold needs no second read of the record, here or below.
+            (_agent_dir(agent_id) / "state.json").write_text("{not json", encoding="utf-8")
+        info, spawn = await _continue(manager, agent_id)
+        seen.append((_refused(info, agent_id), spawn.await_count))
+
+    monkeypatch.setattr(manager, "_notify_orphan", notice)
+    manager._orphan_notice_gate = asyncio.Event()
+    manager.start_reaper()
+    # Asked for before the sweep has judged the orphan: it waits for the answer.
+    early, spawn = await asyncio.wait_for(_continue(manager, "orphan-m"), timeout=30)
+    assert (_refused(early, "orphan-m"), spawn.await_count) == ((True, 0) if error else (False, 1))
+    manager.release_orphan_notices()
+    await asyncio.wait_for(manager._reconcile_task, timeout=30)
+    assert seen == [(True, 0) if error else (False, 1)]
+    assert (read_tombstone("orphan-m") or {}).get("leaked_process", False) is bool(error)
+    info, _spawn = await _continue(manager, "orphan-m")
+    assert _refused(info, "orphan-m") is bool(error)
+    assert list(manager._held_orphans) == (["orphan-m"] if error else [])
+    monkeypatch.setattr(manager, "_is_pid_alive", lambda _pid: False)
+    await _continue(manager, "orphan-m")
+    assert manager._held_orphans == {}
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_sweep_refuses_a_continuation_instead_of_keeping_it(monkeypatch) -> None:
+    monkeypatch.setattr(continuation, "_ORPHANS_JUDGED_WAIT_SECS", 0)
+    manager = _manager(_mock_sessions(resumed=True))
+    manager._orphans_judged.clear()
+    info, spawn = await asyncio.wait_for(_continue(manager, "any-run"), timeout=30)
+    assert info is not None and info.error.startswith("conversation_busy: the restart cleanup")
+    spawn.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_that_fails_part_way_holds_every_orphan_it_did_not_judge(
+    live_proc, monkeypatch
+) -> None:
+    runs = ("orphan-1", "orphan-2", "orphan-3")
+    for run in runs:
+        await asyncio.to_thread(create_agent_folder, run, memory_mode="persistent")
+        await asyncio.to_thread(update_state, run, pid=live_proc.pid)
+    manager = _manager(_mock_sessions(resumed=True))
+    monkeypatch.setattr(manager, "_is_orphan_process", lambda _pid, _at: True)
+    # The first orphan's check fails, and the sweep ends at the second.
+    end = AsyncMock(side_effect=[RuntimeError("boom"), asyncio.CancelledError()])
+    monkeypatch.setattr(manager, "_end_orphan_process", end)
+    manager.start_reaper()
+    for run in runs:
+        info, spawn = await asyncio.wait_for(_continue(manager, run), timeout=30)
+        assert _refused(info, run), info and info.error
+        spawn.assert_not_awaited()
+    assert end.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not _LINUX_PROC, reason="the identity check reads /proc")
+@pytest.mark.parametrize("now", ["own", "reused-pid", "exited"])
+async def test_a_record_made_without_the_boot_id_holds_only_for_its_running_process(
+    live_proc, monkeypatch, now
+) -> None:
+    monkeypatch.setattr(platform_compat, "_linux_boot_id", lambda: None)
+    identity = pid_incarnation(live_proc.pid)
+    assert identity == f"{platform_compat.process_start_time(live_proc.pid)}:"
+    record = {"pid_recorded_at": time.time(), "pid_incarnation": identity}
+    await asyncio.to_thread(_leaked_run, "leaked-p", live_proc.pid, **record)
+    if now == "reused-pid":
+        monkeypatch.setattr(platform_compat, "process_start_time", lambda _pid: "1")
+    # An exited process keeps its pid and start ticks until it is reaped.
+    monkeypatch.setattr(platform_compat, "pid_is_zombie", lambda _pid: now == "exited")
+    manager = _manager(_mock_sessions(resumed=True))
+    info, _spawn = await _continue(manager, "leaked-p")
+    assert _refused(info, "leaked-p") is (now == "own")
+    # The sweep keeps the mark only for the same answer.
+    await manager._reconcile_orphans()
+    assert (read_tombstone("leaked-p") or {}).get("leaked_process", False) is (now == "own")
 
 
 @pytest.mark.asyncio

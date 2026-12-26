@@ -45,7 +45,7 @@ export interface BackgroundTaskActions {
 
 export interface BackgroundTaskList {
   slot: string
-  /** The preview is on. Off: `tasks` is empty and every action is false. */
+  /** Jobs are on for this chat. Off: `tasks` is empty and every action is false. */
   enabled: boolean
   backend: string | null
   actions: BackgroundTaskActions

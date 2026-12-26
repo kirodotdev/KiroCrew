@@ -23,8 +23,10 @@ import sys
 from kiro_crew.channel_host.settings import valid_bot_id, valid_name
 
 
-def connect(server: str, bot: str, builtin: bool = False) -> int:
-    """*builtin*: the server is Kiro bot messaging, whose state has its own folder."""
+def connect(server: str, bot: str, builtin: bool = False, only: str = "") -> int:
+    """*builtin*: the server is Kiro bot messaging, whose state has its own folder.
+    *only*: every tool call must name this conversation (a Bot's own chat, which
+    answers its home channel alone)."""
     from kiro_crew.channel_host.boot import BUILTIN_DIRNAME, STATE_DIRNAME
     from kiro_crew.channel_host.host import runtime_file
     from kiro_crew.config.paths import config_dir
@@ -60,10 +62,10 @@ def connect(server: str, bot: str, builtin: bool = False) -> int:
     ):
         print("channel connect: the key file is not one this host wrote", file=sys.stderr)
         return 2
-    return _serve(url, key, server, member, session)
+    return _serve(url, key, server, member, session, only)
 
 
-def _serve(url: str, key: str, server: str, member: str, session: str) -> int:
+def _serve(url: str, key: str, server: str, member: str, session: str, only: str = "") -> int:
     from kiro_crew.channel_host.facade_bridge import ChannelBridge
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.mcp_core_parts.governance import (
@@ -93,5 +95,6 @@ def _serve(url: str, key: str, server: str, member: str, session: str) -> int:
         err=sys.stderr,
         permitted=permitted,
         redact=redact_exfiltration_urls_then_credentials,
+        only_conversation=only,
     )
     return bridge.serve(sys.stdin.buffer)

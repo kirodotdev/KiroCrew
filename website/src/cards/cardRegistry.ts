@@ -11,7 +11,7 @@ import { AlarmClock, Anchor, Brain,
 import { i18nT } from '../i18n/t'
 import { fmtNumber } from '../i18n/format'
 import type { Card, CardChange, CardKind } from '../api/cards'
-import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, HOOK_SCOPE_OFFER_FIELD, HookRiskNote, HookScopeOptions, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, ScheduleBody, type KindBodyProps } from './kindBodies'
+import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, HOOK_SCOPE_OFFER_FIELD, HookRiskNote, HookScopeOptions, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, OwnerActionNoticeBody, ScheduleBody, type KindBodyProps } from './kindBodies'
 import { ConnectionConnectBody } from './ConnectionAppSetup'
 import { ImportFilesBody } from './ImportFilesBody'
 import { MEMORY_ROW_FIELD, MemoryChangesBody, memoryCounts, memorySendCount } from './MemoryChangesBody'
@@ -42,6 +42,11 @@ export interface CardKindSpec {
 
 /** The switches a check-ins card can turn on or off; its other fields are timing. */
 const CHECK_IN_SWITCHES: ReadonlySet<string> = new Set(['daily', 'weekly', 'monthly', 'heartbeat'])
+/** Owner actions whose yes keeps working after the press: a host stays attached and every
+ * new pod signs in the way the owner set (and keeps the saved key on its machine). */
+function isLastingOwnerAction(kind: string): boolean {
+  return kind === 'host.attach' || kind === 'pod_sign_in.set_mode' || kind === 'pod_sign_in.set_key'
+}
 
 /**
  * A check-ins card's primary names what the press does, read from the rows the
@@ -168,6 +173,33 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
       : i18nT('components.changeCards.primary_mcp_project_server'),
     decline: () => i18nT('components.changeCards.decline_mcp_project_server'),
     reasonLabel: () => i18nT('components.changeCards.reason_why'),
+    Body: NoBody,
+  },
+  'owner.action': {
+    // The title is the gateway's line for the action; the press is the owner's yes. A yes
+    // whose effect lasts (an attached host, the pods' sign-in) is not "once".
+    icon: ShieldCheck, label: () => i18nT('components.changeCards.kind_owner_action'),
+    primary: card => i18nT(isLastingOwnerAction(String(card?.params.kind ?? ''))
+      ? 'components.changeCards.primary_owner_action_lasting'
+      : 'components.changeCards.primary_owner_action'),
+    decline: () => i18nT('components.changeCards.decline_owner_action'),
+    // The attach sentence in the owner's language, by its id (`facts.notice_id`).
+    Body: OwnerActionNoticeBody,
+  },
+  'owner.grant': {
+    // The heading asks (the card is a question, not a grant already made), and the no is
+    // the owner action card's own word.
+    icon: ShieldCheck, label: () => i18nT('components.changeCards.kind_owner_action_grant'),
+    primary: () => i18nT('components.changeCards.primary_owner_action_grant'),
+    decline: () => i18nT('components.changeCards.decline_owner_action'),
+    Body: NoBody,
+  },
+  'owner.revoke': {
+    // Its own header and decline: "Decline" on a card that stops a grant reads as a
+    // double negative, so the no says what it keeps.
+    icon: ShieldOff, label: () => i18nT('components.changeCards.kind_owner_action_revoke'),
+    primary: () => i18nT('components.changeCards.primary_owner_action_revoke'),
+    decline: () => i18nT('components.changeCards.decline_owner_action_revoke'),
     Body: NoBody,
   },
   'connection.connect': {

@@ -46,6 +46,7 @@ repository -- silent data loss the user never asked for. Creating a
 from __future__ import annotations
 
 import codecs
+import hashlib
 import logging
 import os
 import re
@@ -221,13 +222,42 @@ def _read_rule_file(path: Path, root: str | os.PathLike[str]) -> bytes | None:
     stays stdlib-only, and the heavy module is pulled in only when a rule file
     actually exists.
     """
-    from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
+    from kiro_crew.hooks import safe_read_file_bytes_nolink
 
-    try:
-        return safe_read_file_bytes_nolink(str(path), str(root), max_bytes=MAX_FILE_BYTES)
-    except FileTooLargeError:
-        logger.warning("Ignoring %s: larger than %d bytes", path, MAX_FILE_BYTES)
-        return None
+    # A file over MAX_FILE_BYTES raises ``FileTooLargeError``, which :func:`load`
+    # reports on its own, apart from a refused read.
+    return safe_read_file_bytes_nolink(str(path), str(root), max_bytes=MAX_FILE_BYTES)
+
+
+#: Digests of rule files whose refused read has been logged: a sweep reads the file
+#: again every pass, and one warning per file says all there is to say. Bounded by
+#: :data:`_REFUSAL_REPORTED_MAX`; past it the set starts over (a file warns again).
+_REFUSAL_REPORTED: set[bytes] = set()
+_REFUSAL_REPORTED_MAX = 256
+
+
+def _first_report(path: Path, kind: str) -> bool:
+    """Record that *path* was warned about for *kind*; whether this is the first time.
+
+    Each kind (``size``, ``refused``) is its own record, so a file that warned once
+    for its size still warns when a later read of it is refused.
+    """
+    key = hashlib.sha256(f"{kind}\0{path}".encode("utf-8", "surrogatepass")).digest()[:16]
+    if key in _REFUSAL_REPORTED:
+        return False
+    if len(_REFUSAL_REPORTED) >= _REFUSAL_REPORTED_MAX:
+        _REFUSAL_REPORTED.clear()
+    _REFUSAL_REPORTED.add(key)
+    return True
+
+
+def _report_refused(path: Path) -> None:
+    """Log once that *path* exists but its read was refused, so its rules do not apply."""
+    if not _first_report(path, "refused"):
+        return
+    logger.warning(
+        "%r exists but could not be read safely (a link, a file outside the folder, "
+        "or a protected file), so its rules are not applied", path)
 
 
 def load(root: str | os.PathLike[str]) -> KiroIgnore | None:
@@ -246,8 +276,16 @@ def load(root: str | os.PathLike[str]) -> KiroIgnore | None:
         # guarded read below.
         if not path.is_file():
             return None
-        raw = _read_rule_file(path, root)
+        from kiro_crew.hooks import FileTooLargeError
+
+        try:
+            raw = _read_rule_file(path, root)
+        except FileTooLargeError:
+            if _first_report(path, "size"):
+                logger.warning("Ignoring %s: larger than %d bytes", path, MAX_FILE_BYTES)
+            return None
         if raw is None:
+            _report_refused(path)
             return None
         # errors="replace" so a stray non-UTF-8 byte costs one pattern, not the
         # file; utf-8-sig so a BOM (Notepad) does not spoil the first pattern.

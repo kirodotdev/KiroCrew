@@ -25,6 +25,7 @@ vi.mock('../../api/client', () => ({
 
 import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
+import { PREVIEW_ASK_KIRO_CREW } from '../../utils/previewFlags'
 import { ComputerUsePanel } from './ComputerUsePanel'
 import { setupDoc } from '../../test/computerUseSetupFixtures'
 
@@ -52,12 +53,14 @@ function installBridge({
   enabled = true,
   hotkey = enabled ? 'Alt+Space' : '',
   suggested = 'Alt+Space',
+  config = { askApp: true } as Pick<DesktopAgentConfig, 'askApp'>,
   openAskApp = vi.fn(async () => true) as DesktopAgentAPI['openAskApp'],
 } = {}) {
+  localStorage.setItem(PREVIEW_ASK_KIRO_CREW, '1')
   // The app's config, which an accepted setConfig changes as the app does.
   const held = { enabled, hotkey }
   window.desktopAgentAPI = {
-    getConfig: vi.fn(async () => ({ ...held, suggested, offered })),
+    getConfig: vi.fn(async () => ({ ...held, suggested, offered, ...config })),
     setConfig: vi.fn(async (cfg: { enabled?: boolean; hotkey?: string }) => {
       Object.assign(held, cfg)
       return { ok: true, error: '' as const }
@@ -94,11 +97,14 @@ describe('ComputerUsePanel: the Ask app Open', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     ;(api.getDesktopAgentState as ReturnType<typeof vi.fn>).mockResolvedValue({
-      available: true, reason: '', screenshots: false, speak_replies: false, slot: '', session_key: '',
+      available: true, reason: '', screenshots: false, speak_replies: false, preview: true, slot: '', session_key: '',
       run: { state: 'idle', reason: '', target_app: '' },
     })
   })
-  afterEach(() => { delete window.desktopAgentAPI })
+  afterEach(() => {
+    delete window.desktopAgentAPI
+    localStorage.removeItem(PREVIEW_ASK_KIRO_CREW)
+  })
 
   it('sits in the heading of the section that names the app, not in the Computer Use card, and starts the Ask app with no argument', async () => {
     const openAskApp = installBridge()
@@ -179,6 +185,15 @@ describe('ComputerUsePanel: the Ask app Open', () => {
     await waitFor(() => expect(window.desktopAgentAPI!.getConfig).toHaveBeenCalled())
     expect(shown()).toBeNull()
   })
+
+  it.each([['does not carry the Ask app', { askApp: false }], ['predates the answer', {}]])(
+    'is not shown by a build that %s', async (_case, config) => {
+      installBridge({ config })
+      await renderPanel(true)
+      // The row waits for the shell's config and the lazy DesktopAgentCard.
+      expect(await screen.findByTestId('desktop-agent-shortcut-row', undefined, { timeout: 10_000 })).toBeInTheDocument()
+      expect(shown()).toBeNull()
+    })
 
   it('is not shown before the app answers with its config', async () => {
     installBridge()

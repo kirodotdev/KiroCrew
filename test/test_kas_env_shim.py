@@ -512,7 +512,7 @@ def test_a_launcher_behind_a_venv_redirector_watches_the_engine_above_it(
     monkeypatch, hops, above, watched
 ):
     """The redirector waits on the launcher, so the engine is the process one hop up."""
-    from kiro_crew import platform_compat_identity, platform_compat_runtime
+    from kiro_crew import platform_compat, platform_compat_runtime
 
     def _get_ppid(pid):
         if isinstance(above, Exception):
@@ -520,7 +520,8 @@ def test_a_launcher_behind_a_venv_redirector_watches_the_engine_above_it(
         return above
 
     monkeypatch.setattr(platform_compat_runtime, "python_launcher_hops", lambda: hops)
-    monkeypatch.setattr(platform_compat_identity, "get_ppid", _get_ppid)
+    # Through the facade, which writes every owner that binds the name.
+    monkeypatch.setattr(platform_compat, "get_ppid", _get_ppid)
     assert kas_env_shim._engine_pid() == (os.getppid() if watched is None else watched)
 
 

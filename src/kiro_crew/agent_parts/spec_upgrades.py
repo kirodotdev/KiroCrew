@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         _read_agent_spec,
         _read_spec_capped,
         _refresh_dynamic_fields,
+        _set_aside_damaged_main_spec,
         _spec_path_is_safe,
         agent_spec_path,
         agent_state,
@@ -100,11 +101,15 @@ def _load_existing_config(
     *,
     gated_off: "frozenset[str] | None" = None,
     _raw_out: "list[bytes | None] | None" = None,
+    _set_aside_out: "list[bool] | None" = None,
 ) -> tuple[dict, bool]:
     """Load and refresh an existing kirocrew.json.
 
     Returns (config, fresh_install).  Falls back to build_agent_config()
-    when the file is missing, invalid JSON, or refresh fails. The read goes
+    when the file is missing or invalid JSON; a file that was read is first copied
+    to ``kirocrew.json.damaged``. When the refresh fails, the file is copied the
+    same way, its wrongly typed top-level fields take their defaults and the rest
+    is kept; only a spec that still cannot be refreshed is rebuilt from defaults. The read goes
     through :func:`read_bytes_with_retry`, so a Windows sharing violation while
     another writer replaces the file is retried first; a read that still fails
     on a present file raises :class:`_AgentSpecUnreadable`, because defaults
@@ -116,7 +121,14 @@ def _load_existing_config(
     *_raw_out*, when given, receives the exact bytes that were parsed (``None``
     for no file), so a caller comparing the file later compares against this
     read and not a second one a concurrent write could land before.
+
+    *_set_aside_out*, when given, receives ``True`` once the file is copied aside, so
+    the caller holds the write if the file changes before it lands.
     """
+    # ``agent.json`` is read only where a spec is built from defaults
+    # (:func:`build_agent_config`), which raises :class:`CrewConfigUnreadable` when it
+    # cannot be read, before any copy is kept, so that rebuild holds. The refresh of a
+    # spec that parses never reads it, so a torn ``agent.json`` does not hold it.
     raw = _read_existing_spec(path)
     if _raw_out is not None:
         _raw_out.append(raw)
@@ -124,16 +136,113 @@ def _load_existing_config(
         config = None if raw is None else loads_user_json(raw.decode("utf-8"))
     except ValueError:
         # Invalid UTF-8 (UnicodeDecodeError) or invalid JSON: the file was
-        # read and is damaged, so the rebuild starts from defaults as before.
+        # read and is damaged, so the rebuild starts from defaults once it is kept.
         config = None
     if not isinstance(config, dict):
-        return build_agent_config(gated_off=gated_off), True
+        fresh = build_agent_config(gated_off=gated_off)
+        if raw is not None:
+            damaged = _keep_damaged_copy(path, even_if_it_parses=False, raw=raw)
+            if _set_aside_out is not None:
+                _set_aside_out.append(True)
+            logger.warning(
+                "Agent config %s is not a JSON object; kept it as %s and rebuilding "
+                "it from defaults",
+                path,
+                damaged,
+            )
+        return fresh, True
     try:
         _refresh_dynamic_fields(config, gated_off=gated_off)
     except (AttributeError, TypeError, RuntimeError) as exc:
-        logger.error("Refresh failed, rebuilding from defaults: %s", exc)
-        return build_agent_config(gated_off=gated_off), True
+        fresh = build_agent_config(gated_off=gated_off)
+        kept = _keep_damaged_copy(path, even_if_it_parses=True, raw=raw)
+        if _set_aside_out is not None:
+            _set_aside_out.append(True)
+        # The refresh may have changed *config* before it raised: start again from
+        # the bytes that were read (they parsed as an object above).
+        original = loads_user_json(raw.decode("utf-8")) if raw is not None else {}
+        # A field whose type is not the one the defaults give it (``"model": [...]``,
+        # ``"mcpServers": null``, a ``tools`` list holding an object) takes the default; every other field is kept as
+        # the person wrote it, and a field they left out stays out. A spec that
+        # still cannot be refreshed -- a malformed always-on Kiro Crew server, say --
+        # is rebuilt from defaults, which is what restores that server.
+        salvaged = {
+            key: fresh[key] if key in fresh and not _same_shape(key, value, fresh[key]) else value
+            for key, value in original.items()
+        }
+        for key in _TOOL_NAME_LISTS:
+            # The refresh and the shared-server sync treat these as lists of names: a
+            # kept ``"*"`` becomes ``["*"]``, and an item that is not a name is dropped
+            # rather than trading the person's narrowed list for the default.
+            names = salvaged.get(key)
+            if names == "*":
+                salvaged[key] = ["*"]
+            elif isinstance(names, list):
+                salvaged[key] = [item for item in names if isinstance(item, str)]
+        try:
+            _refresh_dynamic_fields(salvaged, gated_off=gated_off)
+        except (AttributeError, TypeError, RuntimeError):
+            logger.error(
+                "Refresh failed, rebuilding from defaults: %s; the old file is kept as %s",
+                exc,
+                kept,
+            )
+            # Built again: the refresh above may have changed what *fresh* holds.
+            return build_agent_config(gated_off=gated_off), True
+        logger.error(
+            "Refresh failed: %s; reset the wrongly typed fields of %s to their defaults "
+            "and kept the old file as %s",
+            exc,
+            path,
+            kept,
+        )
+        return salvaged, False
     return config, False
+
+
+#: The fields whose items are tool names, so every item must be a string. Other lists
+#: hold mixed items by design (``resources`` takes URI strings and ``knowledgeBase``
+#: objects), so only their outer type is compared.
+_TOOL_NAME_LISTS = frozenset({"tools", "allowedTools"})
+
+
+def _same_shape(key: str, value: object, default: object) -> bool:
+    """Whether *value* is a form its field takes: *default*'s type, or for a tool-name
+    field a list (its non-string items are dropped by the caller) whatever *default* is,
+    and for ``tools`` the scalar ``"*"`` (every tool).
+    """
+    if key in _TOOL_NAME_LISTS:
+        return isinstance(value, list) or (key == "tools" and value == "*")
+    return type(value) is type(default)
+
+
+def _keep_damaged_copy(path: Path, *, even_if_it_parses: bool, raw: bytes | None = None) -> Path:
+    """Copy the main spec at *path* aside before the rebuild writes over it.
+
+    A symlink (a dotfiles link) is copied from its target like a plain spec, and
+    only when its target still holds *raw*, the bytes the rebuild read
+    (:func:`_set_aside_damaged_main_spec`). What the link held is then carried
+    into the new spec as a plain file's would be, as every refresh of a linked
+    spec that parses already does.
+
+    Raises :class:`_AgentSpecUnreadable` when no copy can be made (a spec that is
+    not a plain file in the agents directory, one the hardened reader refuses):
+    the rebuild then holds and leaves the file as it is, because writing over a
+    file nobody kept would lose it.
+    """
+    try:
+        kept = _set_aside_damaged_main_spec(
+            # A link can be repointed between reads; a plain file is checked later
+            # (``_carry_concurrent_spec_edits``).
+            path,
+            even_if_it_parses=even_if_it_parses,
+            expected=raw if path.is_symlink() else None,
+        )
+    except OSError as exc:
+        raise _AgentSpecUnreadable(f"no copy of {path} could be written: {exc}") from exc
+    if kept is None:
+        raise _AgentSpecUnreadable(f"no copy of {path} could be kept before rebuilding it")
+    return kept
 
 
 def migrate_agent_specs() -> int:

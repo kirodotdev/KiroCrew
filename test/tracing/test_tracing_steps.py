@@ -270,7 +270,7 @@ async def test_a_child_tool_approval_sits_under_the_childs_own_turn(spans, by, e
         _record_crew_log_tool_approval_requested=lambda info, **kw: ("", 0),
         _record_crew_log_approval_decided=lambda origin, **kw: None,
     )
-    info = SimpleNamespace(id="sa2", _awaiting_approval=False)
+    info = SimpleNamespace(id="sa2", _awaiting_approval=False, _late_approvals=None)
     ask = SimpleNamespace(
         request_id=1, event=SimpleNamespace(tool_name="shell", title="t", tool_call_id="tc-9")
     )
@@ -324,7 +324,7 @@ async def test_a_held_steer_dropped_at_turn_end_emits_no_span(spans, monkeypatch
     turn = turns.start_turn(_source(client._session_id))
     try:
         assert await client.steer("private held steer") is True
-        assert client._steers_held == [(1, "private held steer")]
+        assert client._steers_held == [(1, "private held steer", "user")]
         assert client._release_accepted_steers(1, "end_turn", None) == []
         await client._send_held_steers()
         assert client._steers_held == []
@@ -371,9 +371,7 @@ async def test_an_injected_steer_emits_exactly_one_span(spans, monkeypatch, held
             client._active_tool_calls.discard("tc-1")
             await client._send_held_steers()
         send.assert_awaited_once()
-        assert client._steers_accepted == [
-            (1, acp_types.wrap_user_message("private injected steer"))
-        ]
+        assert client._steers_accepted == [acp_types.wrap_user_message("private injected steer")]
     finally:
         turn.finish(None)
     (steer,) = _named(spans, steps.SPAN_STEER)

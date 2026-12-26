@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
-from kiro_crew import tips_context
+from kiro_crew import tips_context, tips_rotation
 from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.background_failure_log import log_background_failure
@@ -322,8 +322,16 @@ def _load_state() -> TipsState:
             pool_id=_typed("pool_id", str, PUBLIC_POOL_ID) or PUBLIC_POOL_ID,
             last_generated=_finite(data.get("last_generated")) or 0.0,
             last_shown_ts=_finite(data.get("last_shown_ts")) or 0.0,
+            # Saved generated tips: an older version kept a model-written
+            # http(s) doc_link, which the card would render as an off-site
+            # link. A .md doc_link (the relink migration's shape) stays: it
+            # resolves only to the shipped docs.
             tips=[
-                st_t
+                (
+                    {**st_t, "doc_link": ""}
+                    if re.match(r"^https?://", st_t.get("doc_link", ""))
+                    else st_t
+                )
                 for t in _typed("tips", list, [])
                 if (st_t := _sanitize_persisted_tip(t)) is not None
             ],
@@ -1088,6 +1096,11 @@ def _parse_tips(
                 # LLM (including nested dicts) would bypass _redact_tips's
                 # string-only redaction and reach persistence + the dashboard.
                 t = {k: t[k] for k in _TIP_ALLOWED_FIELDS}
+                # The dashboard renders an http(s) doc_link as an off-site
+                # "Learn more" link, so only hand-authored tips may carry one: a
+                # generated tip keeps a docs-filename doc_link and loses a URL.
+                if re.match(r"^https?://", t["doc_link"]):
+                    t["doc_link"] = ""
                 _sanitize_tip_links(t)
                 # Applied AFTER link sanitization, so a doc this rejects cannot
                 # be smuggled past in a shape the sanitizer would have blanked.
@@ -1310,6 +1323,57 @@ def _is_eligible(
     return True
 
 
+def _offer_to_replay(
+    cache: TipsCache,
+    offered: dict,  # type: ignore[type-arg]
+    generated_on: bool,
+) -> dict | None:  # type: ignore[type-arg]
+    """The tip to serve again for a saved offer, or None to drop the offer.
+
+    A hand-written offer is replayed from the current hand-written entry, so a saved
+    copy never shows older text or lacks a button the entry now has. A saved catalog
+    fallback tip is replayed when it equals what the catalog builds for its id. Any
+    other saved offer is replayed only with ``dashboard.tips_generated`` on; with it
+    off it is dropped and a new tip is picked, since it may be model-written (its id
+    can be one a catalog fallback tip also uses). An offer with no hand-written
+    match is replayed without an http(s) ``doc_link``, which only a hand-written tip
+    may set.
+    """
+    offered_id = offered.get("id", "")
+    for t in cache.curated:
+        if isinstance(t, dict) and t.get("id") == offered_id:
+            return t
+    if generated_on:
+        if re.match(r"^https?://", str(offered.get("doc_link", ""))):
+            return {**offered, "doc_link": ""}
+        return offered
+    for fallback in _redact_tips(_fallback_tips(cache.catalog, cache.state)):
+        if fallback == offered:
+            return fallback
+    return None
+
+
+def _pick_counts(st: TipsState, tips: list[dict]) -> dict[str, int]:  # type: ignore[type-arg]
+    """How often each of *tips* was picked in the active pool, by tip id.
+
+    ``shown`` keys follow :func:`_scoped`, so a tip id two pools both use keeps one
+    count per pool, and the public pool's keys stay bare.
+    """
+    return {
+        tid: st.shown.get(_scoped(st, tid), 0)
+        for t in tips
+        if isinstance(tid := t.get("id", ""), str)
+    }
+
+
+def _active_pool_shown(st: TipsState) -> list[str]:
+    """The active pool's picked tip ids, with the pool scope stripped (generator prompt only)."""
+    prefix = "" if st.pool_id == PUBLIC_POOL_ID else f"{st.pool_id}{_SCOPE_SEP}"
+    if prefix:
+        return [k[len(prefix) :] for k in st.shown if k.startswith(prefix)]
+    return [k for k in st.shown if _SCOPE_SEP not in k]
+
+
 def _active_pool_dismissals(st: TipsState) -> list[str]:
     """The active pool's dismissed tip ids, with the pool scope stripped.
 
@@ -1346,7 +1410,7 @@ async def generate_tips(state: DashboardState) -> list[dict]:  # type: ignore[ty
         max_tips=_MAX_GENERATED_TIPS,
         catalog=catalog_text,
         context=context or "(no user context available)",
-        shown_ids=", ".join(st.shown.keys()) or "none",
+        shown_ids=", ".join(_active_pool_shown(st)) or "none",
         dismissed_ids=", ".join(_active_pool_dismissals(st)) or "none",
         language=_LANGUAGE_TEMPLATE.format(lang=ui_language) if ui_language else "",
     )
@@ -1416,8 +1480,14 @@ async def maybe_refresh(state: DashboardState, cache: TipsCache) -> None:
 async def api_tips_next(request: web.Request) -> web.Response:
     """GET /api/tips/next — return the next tip + glow flag.
 
-    Returns JSON: {"tip": <tip-or-null>, "glow": <bool>}
+    Returns JSON: {"tip": <tip-or-null>, "glow": <bool>}, plus
+    "doc_link_urls": true whenever a tip is served.
     - glow=true ONLY when cadence gate is open AND eligible tip exists.
+    - doc_link_urls=true says this gateway serves an http(s) doc_link only
+      from a hand-authored pool (generated tips have theirs cleared), so the
+      dashboard may render it as a URL. Without it (an older gateway, during
+      an update that stages the new dashboard first) the dashboard resolves
+      doc_link as a docs filename only.
     - 204 only for flag-off / optout.
 
     Offered-tip persistence: once a tip is selected, it is persisted as state["offered"]
@@ -1440,8 +1510,11 @@ async def api_tips_next(request: web.Request) -> web.Response:
         # until a read succeeds.
         return web.Response(status=204)
 
-    # Trigger background refresh if stale
-    await maybe_refresh(state, cache)
+    # Trigger background refresh if stale. Only with model-written tips on: the
+    # refresh reads recent activity and spends a model call on tips the card
+    # would not pick.
+    if cfg.dashboard.tips_generated is True:
+        await maybe_refresh(state, cache)
 
     now = time.time()
     cadence_hours = cfg.dashboard.tips_cadence_hours
@@ -1467,18 +1540,31 @@ async def api_tips_next(request: web.Request) -> web.Response:
             None, tips_context.read_signals, explore_visible, getattr(state, "sessions", None)
         )
 
+    # Which arm of the rotation this install is in (see tips_rotation): read off
+    # the loop, and whenever the cadence is open: a saved offer found ineligible
+    # under the lock is replaced by a fresh pick, which needs the arm too.
+    arm = tips_rotation.ARM_OTHER
+    if now - st.last_shown_ts >= cadence_hours * 3600:
+        arm = await loop.run_in_executor(
+            None, tips_rotation.current_arm, cfg.dashboard.tips_rotation is True
+        )
+
     # Hold the lock across the whole inspect→select→persist transaction so two
     # concurrent tabs cannot both observe "no offered tip + cadence open" and
     # overwrite each other's selection (single-offer contract). Everything under
     # the lock is fast (list filters + one small file write) — the long LLM
     # generation path lives in maybe_refresh's background task, NOT here.
     async with cache._lock:
+        # An opt-out saved while the arm was being read wins over a pick made after it.
+        if st.opted_out:
+            return web.Response(status=204)
         # If there is an outstanding offered tip, re-serve it (unless it became ineligible)
         if st.offered and isinstance(st.offered, dict):
             offered_id = st.offered.get("id", "")
-            if offered_id and _is_eligible(st.offered, st, now, snooze_hours):
-                offered_tip = _redact_tips([st.offered])[0]
-                return web.json_response({"tip": offered_tip, "glow": True})
+            replay = _offer_to_replay(cache, st.offered, cfg.dashboard.tips_generated is True)
+            if replay is not None and offered_id and _is_eligible(replay, st, now, snooze_hours):
+                offered_tip = _redact_tips([replay])[0]
+                return web.json_response({"tip": offered_tip, "glow": True, "doc_link_urls": True})
             # Offered tip became ineligible (dismissed/snoozed externally) — clear it
             st.offered = None
             await loop.run_in_executor(None, _save_state, st)
@@ -1494,11 +1580,18 @@ async def api_tips_next(request: web.Request) -> web.Response:
         # them. Dedupe by id — curated wins.
         curated_candidates = [t for t in cache.curated if _is_eligible(t, st, now, snooze_hours)]
         curated_ids = {t.get("id", "") for t in curated_candidates}
-        generated_candidates = [
-            t
-            for t in st.tips
-            if _is_eligible(t, st, now, snooze_hours) and t.get("id", "") not in curated_ids
-        ]
+        # Model-written tips join the pool only with dashboard.tips_generated on
+        # (off by default), and then the background generator runs too; with it
+        # off, st.tips keeps whatever it last held and nothing here reads it.
+        generated_candidates = (
+            [
+                t
+                for t in st.tips
+                if _is_eligible(t, st, now, snooze_hours) and t.get("id", "") not in curated_ids
+            ]
+            if cfg.dashboard.tips_generated is True
+            else []
+        )
         candidates = curated_candidates + generated_candidates
         if not candidates:
             # Last resort: doc-scan catalog fallback (descriptive, not action-first)
@@ -1514,13 +1607,24 @@ async def api_tips_next(request: web.Request) -> web.Response:
         # Contextual pick (setting on): a curated tip whose trigger matches wins.
         # A tip that introduces a feature whose Explore row is open is held back.
         # No match leaves the blend below as it was.
-        match = None
         if signals is not None:
             held = tips_context.held_ids(cache.context_rules, signals)
             kept = [t for t in candidates if t.get("id") not in held]
             if kept:  # never hold back every tip
                 candidates = kept
                 curated_candidates = [t for t in curated_candidates if t.get("id") not in held]
+
+        # Rotation (treatment arm): a tip already picked twice waits while any
+        # other tip is eligible. It follows the Explore holdback, and the curated
+        # subset follows the merged list, so a contextual match cannot bring a
+        # held or capped tip back.
+        if arm == tips_rotation.ARM_TREATMENT:
+            candidates = tips_rotation.under_cap(candidates, _pick_counts(st, candidates))
+            kept_ids = {t.get("id", "") for t in candidates}
+            curated_candidates = [t for t in curated_candidates if t.get("id", "") in kept_ids]
+
+        match = None
+        if signals is not None:
             match = tips_context.best_match(curated_candidates, cache.context_rules, signals)
 
         # Exploration blend: with probability explore_ratio, pick uniformly at
@@ -1533,6 +1637,11 @@ async def api_tips_next(request: web.Request) -> web.Response:
         if match is not None:
             tip = _select_tip(
                 match[0], cache.catalog, recency_decay=recency_decay, pick_weights=cache.weights
+            )
+        elif arm == tips_rotation.ARM_TREATMENT:
+            # Unseen tips first, best first-showing click rate first; no random blend.
+            tip = tips_rotation.pick_unseen_first(
+                candidates, _pick_counts(st, candidates), rng, curated_ids
             )
         elif rng.random() < explore_ratio:
             explore_pool = curated_candidates or [
@@ -1568,11 +1677,11 @@ async def api_tips_next(request: web.Request) -> web.Response:
         tip_id = tip.get("id", "")
         if tip_id:
             st.offered = tip
-            st.shown[tip_id] = st.shown.get(tip_id, 0) + 1
+            st.shown[_scoped(st, tip_id)] = st.shown.get(_scoped(st, tip_id), 0) + 1
             await loop.run_in_executor(None, _save_state, st)
             record_context_pick(cache, tip_id, signals is not None, match)
 
-    return web.json_response({"tip": tip, "glow": True})
+    return web.json_response({"tip": tip, "glow": True, "doc_link_urls": True})
 
 
 async def api_tips_status(request: web.Request) -> web.Response:
@@ -1666,7 +1775,7 @@ _TIP_ID_MAX_CHARS = 100
 async def api_tips_feedback(request: web.Request) -> web.Response:
     """POST /api/tips/feedback — record user feedback on a tip.
 
-    Body: {"id": "tip-id", "action": "shown|ack|dismiss|snooze|helpful|optout|optin"}
+    Body: {"id": "tip-id", "action": "shown|ack|dismiss|snooze|helpful|expanded|optout|optin"}
     - shown: tip was actually displayed — start the cadence gate and clear the
       outstanding offered tip WITHOUT dismissing it (stays eligible for future
       weighted-random re-selection). Prevents the same offered tip from being
@@ -1674,6 +1783,7 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
     - ack / dismiss: permanent dismiss (add to acknowledged list)
     - snooze: temporarily hide (eligible again after snooze_hours)
     - helpful: engagement signal (no state change beyond logging)
+    - expanded: the user opened the tip card from its pill (counter only, no state change)
     - optout: disable tips entirely
     - optin: re-enable tips
 
@@ -1720,7 +1830,16 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
             status=400,
         )
 
-    valid_actions = ("shown", "ack", "dismiss", "snooze", "helpful", "optout", "optin")
+    valid_actions = (
+        "shown",
+        "ack",
+        "dismiss",
+        "snooze",
+        "helpful",
+        "expanded",
+        "optout",
+        "optin",
+    )
     if action not in valid_actions:
         return web.json_response({"error": "invalid action", "code": "invalid_action"}, status=400)
 
@@ -1743,11 +1862,24 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
         if cfg.dashboard.tips_contextual is not True:
             client_pick = None
 
+    # A card tip's reaction from an install in the rotation's holdout arm reads
+    # ``pick=holdout``. The arm comes from the install id, so the label survives a
+    # gateway restart between the pick and the reaction.
+    reaction_arm = tips_rotation.ARM_OTHER
+    if tip_id and action not in ("optout", "optin"):
+        reaction_arm = await asyncio.get_running_loop().run_in_executor(
+            None, tips_rotation.feedback_arm
+        )
+
     async with cache._lock:
         # Labelled BEFORE the action mutates state: "shown" and "ack" clear the
         # offered tip, which is one of the places the doc is read from.
         tip_source, tip_doc = tip_metric_labels(cache, st, tip_id)
         tip_pick = tip_metric_pick(cache, tip_source, tip_id, client_pick)
+        if tip_source == "exploratory":
+            reaction_arm = tips_rotation.ARM_OTHER
+        elif reaction_arm == tips_rotation.ARM_HOLDOUT and tip_pick != "context":
+            tip_pick = "holdout"
         # An exploratory dismissal that could not be saved is taken back out,
         # so the route never serves state the file does not hold.
         unsaved_dismissal: str | None = None
@@ -1824,7 +1956,7 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
                     st.snoozed_docs[_scoped(st, doc)] = now
             st.last_shown_ts = now
             st.offered = None
-        elif action == "helpful":
+        elif action in ("helpful", "expanded"):
             pass
         elif action == "optout":
             st.opted_out = True
@@ -1839,7 +1971,9 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
             if unsaved_dismissal is not None:
                 st.dismissed.remove(unsaved_dismissal)
             raise
-    record_tip_feedback_metric(action, tip_source, tip_doc, tip_id, cache.metric_tip_ids, tip_pick)
+    record_tip_feedback_metric(
+        action, tip_source, tip_doc, tip_id, cache.metric_tip_ids, tip_pick, reaction_arm
+    )
     if tip_source == "exploratory" and action == "shown" and tip_pick != "other":
         tips_context.note_thinking_pick(tip_pick)
     return web.json_response({"ok": True})

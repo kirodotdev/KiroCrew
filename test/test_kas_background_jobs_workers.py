@@ -1,12 +1,12 @@
 """KAS background jobs in a dispatched worker's and a conductor's chat.
 
-With the ``kas_background_jobs`` Feature Preview on, a worker (``kirocrew-worker``) and
-a conductor get jobs as a plain dashboard chat does (``kas_background_jobs.chat_kind``).
+A worker (``kirocrew-worker``) and a conductor get jobs as a plain dashboard chat does (``kas_background_jobs.chat_kind``).
 Pinned here: which kinds of chat get jobs; a worker parked on a running job is not
 stale on any surface; closing a worker names the jobs it stops; the gateway-wide wake
 cap; a gateway restart while a worker's job runs; a work-ledger wake beside a job's
-wake on a conductor; the job rule each one's contract gets; and that with the preview
-off every kind keeps today's settings, prompt and warm-pool choice byte for byte.
+wake on a conductor; the job rule each one's contract gets; and that with
+``agent.agent_started_turns`` off every kind keeps today's settings, prompt and
+warm-pool choice byte for byte.
 """
 
 from __future__ import annotations
@@ -56,10 +56,8 @@ def _off_windows(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def setting(monkeypatch):
-    def _set(preview: bool) -> None:
-        monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: preview)
-        monkeypatch.setattr(bt, "preview_on", lambda cfg=None: preview)
-        monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
+    def _set(on: bool) -> None:
+        monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: on)
 
     return _set
 
@@ -98,7 +96,7 @@ def test_each_kind_of_chat_is_named_and_only_plain_worker_and_conductor_get_jobs
     gets = kind in {jobs.CHAT_PLAIN, jobs.CHAT_WORKER, jobs.CHAT_CONDUCTOR}
     assert jobs.chat_gets_jobs(key, agent) is gets
     assert bt.chat_gets_jobs(key, agent) is gets
-    assert jobs.session_gets_jobs(key, agent, _CAPS) is (gets and jobs.preview_on())
+    assert jobs.session_gets_jobs(key, agent, _CAPS) is (gets and jobs.started_turns_on())
 
 
 def test_a_worker_another_crew_dispatched_here_gets_no_jobs(conductors, setting, monkeypatch):
@@ -309,6 +307,28 @@ def test_ten_workers_reach_the_gateway_wake_cap_before_their_own(monkeypatch, co
     assert len(notices) == 1
 
 
+def test_a_gateway_pause_past_a_thread_overshoot_ends_once_the_window_is_under_the_cap(
+    monkeypatch, manual_clock
+):
+    manual_clock.install(monkeypatch, dash_bt)
+    monkeypatch.setattr(dash_bt, "_notice", lambda *_a: None)
+    keys = [f"chat-w{n}" for n in range(10)]
+    state = _State([*keys, "chat-x"])
+    assert dash_bt.GATEWAY_WAKE_CAP // len(keys) < dash_bt.WAKE_CAP
+    for n in range(dash_bt.GATEWAY_WAKE_CAP):
+        assert dash_bt.wake_allowed(state, keys[n % len(keys)]) is True
+        manual_clock.advance(10)
+    # A thread's admitted wake counts with no second check: one past the cap.
+    dash_bt.count_thread_wake(state, "slack:1700000000.000100")
+    reg = dash_bt._registry(state)
+    assert len(reg["gateway_wakes"]) == dash_bt.GATEWAY_WAKE_CAP + 1
+    assert dash_bt.wake_allowed(state, "chat-x") is False
+    ends = reg["paused_until"]["chat-x"][0]
+    manual_clock.advance(ends - manual_clock.monotonic() + 1)
+    # The announced end is when the window is under the cap, not when its oldest left.
+    assert dash_bt.wake_allowed(state, "chat-x") is True
+
+
 def test_ten_workers_reach_the_running_job_cap(monkeypatch, conductors):
     stopped: list[str] = []
     monkeypatch.setattr(
@@ -470,7 +490,7 @@ def test_the_worker_rule_says_what_the_ledger_does():
     assert "goes stale" in rule and "goes stale" in sections.JOBS_CONDUCTOR_RULE
 
 
-# ── case 14: preview off, every kind is today's, byte for byte ──
+# ── case 14: agent-started turns off, every kind is today's, byte for byte ──
 
 
 _EVERY_KIND = [
@@ -487,7 +507,7 @@ _EVERY_KIND = [
 
 
 @pytest.mark.parametrize(("key", "agent"), _EVERY_KIND)
-def test_preview_off_every_kind_keeps_todays_settings_prompt_and_pool(
+def test_started_turns_off_every_kind_keeps_todays_settings_prompt_and_pool(
     conductors, setting, key, agent
 ):
     setting(False)

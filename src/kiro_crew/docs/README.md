@@ -31,7 +31,7 @@ organized for someone browsing the repository.
 | [agent-spec-fields.md](agent-spec-fields.md) | Every agent-spec field, what it does, and how that differs per ACP backend. |
 | [skills.md](skills.md) | Drop-in markdown knowledge packs for domain-specific workflows. |
 | [steering-and-hooks.md](steering-and-hooks.md) | Steering files and their inclusion modes, the prompt library, and chat lifecycle hooks. |
-| [conductor-rules-and-worker-guidance.md](conductor-rules-and-worker-guidance.md) | `conductor.md` rules for conductor chats and the `workers/` guidance files a conductor can hand a worker (Feature preview). |
+| [conductor-rules-and-worker-guidance.md](conductor-rules-and-worker-guidance.md) | `conductor.md` rules for conductor chats and the `workers/` guidance files a conductor can hand a worker. |
 | [monitoring.md](monitoring.md) | Token-efficient pull-request monitoring and finite legacy fallbacks. |
 | [cron-and-scheduling.md](cron-and-scheduling.md) | Scheduling recurring tasks. |
 | [subagents.md](subagents.md) | Spawning parallel background workers for fan-out work. |
@@ -44,7 +44,7 @@ organized for someone browsing the repository.
 | [followup-suggestions.md](followup-suggestions.md) | Agent-proposed next steps above the composer. |
 | [feature-tips.md](feature-tips.md) | Personalized tips pointing at features you have not used. |
 | [feature-videos.md](feature-videos.md) | Short intro clips for features this install has not used yet. |
-| [inbound-webhooks.md](inbound-webhooks.md) | Letting external systems trigger an agent turn over HTTP. |
+| [inbound-webhooks.md](inbound-webhooks.md) | Letting a program on this computer send a message to a chat or a Bot over HTTP. |
 | [deploy-web.md](deploy-web.md) | Publishing artifacts to a public HTTPS URL on your own AWS. |
 | [snapshot-and-restore.md](snapshot-and-restore.md) | Backing up and restoring Kiro Crew state. |
 | [workflows.md](workflows.md) | Multi-phase agent runs you can watch, restart in part, and save for reuse. |

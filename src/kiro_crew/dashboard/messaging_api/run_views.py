@@ -310,7 +310,7 @@ async def api_spawn_status(request: web.Request) -> web.Response:
                 status=400,
             )
         await wait_done(info, wait)
-    data = {"id": info.id, "task": _redact(info.task), "done": info.done}  # type: dict[str, object]
+    data: dict[str, object] = {"id": info.id, "task": _redact(info.task), "done": info.done}
     # Read in the same step as ``done``, before this handler awaits anything.
     seen_under = _parent_turn_holding(request, state, info) if info.done else None
     data["started"] = info.started

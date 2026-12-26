@@ -55,7 +55,11 @@ _MAX_LINK_HOPS = 40
 
 
 def _resolution_entries(
-    path: str, links: dict[str, str | bool] | None = None, reached: list[str] | None = None
+    path: str,
+    links: dict[str, str | bool] | None = None,
+    reached: list[str] | None = None,
+    *,
+    as_written: bool = False,
 ) -> list[str]:
     """Every entry resolving *path* steps on, short of the object it reaches.
 
@@ -70,10 +74,12 @@ def _resolution_entries(
     *reached*, when given, gets the object the walk reached appended -- what
     ``os.path.realpath`` answers for it -- only when every name on the way was there and
     the walk did not give up on a link chain; otherwise it is left unchanged.
+    *as_written* walks an absolute *path* from its own names, not normalised first.
     """
     links = {} if links is None else links
     entries: dict[str, None] = {}
-    resolved, pending, hops = os.sep, os.path.abspath(path).split(os.sep), 0
+    names = (path if as_written else os.path.abspath(path)).split(os.sep)
+    resolved, pending, hops = os.sep, names, 0
     while pending:
         name = pending.pop(0)
         if name in ("", "."):

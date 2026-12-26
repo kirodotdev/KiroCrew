@@ -38,11 +38,15 @@ import { i18nT } from '../../i18n/t'
 import { CrewApiScopeList } from './crewApiScopes'
 import { findReport, isGatewayConnected, subscribeGatewayConnected } from '../../utils/errorReport'
 import { safeHref } from '../../utils/safeHref'
+import { appHostCost } from '../../utils/appHostCost'
 import { sourceLabel, type RegistryApp } from './types'
 import { desktopCapabilityLine, knownDesktopCapabilities } from './desktopCapabilities'
 import type { DeclaredAgentTool } from './agentTools'
+import { declaredOwnerActions, type DeclaredOwnerAction } from './ownerActions'
+import { OwnerActionList } from './OwnerActionList'
 import { browserVerbLine, knownBrowserVerbs } from './browserVerbs'
 import { knownHarnessRequirements } from './harnessRequirements'
+import { PODS_GRANT_ENTRIES } from './stagedGrants'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
 import { PREVIEW_APP_BROWSER_SDK } from '../../utils/previewFlags'
 
@@ -100,6 +104,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   browserRecipes?: unknown[]
   /** The tools its manifest `agentTools` block gives agents. Installing approves them. */
   agentTools?: DeclaredAgentTool[]
+  /** The owner actions its manifest `ownerActions` block lets its tools ask you for. Installing approves them. */
+  ownerActions?: DeclaredOwnerAction[]
   /** The app declares `permissions.webhookSource`: it takes inbound webhooks under its own name. */
   webhookSource?: boolean
   /** The app declares `permissions.mcpInventory`: it sees your MCP server and tool names and may probe one you turned on. */
@@ -120,10 +126,14 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   unattended?: boolean
   /** The app declares `permissions.slack`: its own messages in the Slack channels you set up. */
   slack?: boolean
-  /** The app declares `permissions.pods`: a pod's API, and its sign-in link, for a checkout it names. */
+  /** The app declares `permissions.pods`: a pod's API, and its sign-in link, for a checkout it names; on a Linux host without systemd also pod start, restart and delete. */
   pods?: boolean
   /** The app declares `permissions.pullRequests`: reads of a pull request and its checks under the owner's code site sign-in. */
   pullRequests?: boolean
+  /** The app declares `permissions.hosts`: it launches and removes its own remote hosts, inside the owner's limits. */
+  hosts?: boolean
+  /** The app declares `permissions.webhookConnections`: it makes webhook tokens for its own Bots and chats. */
+  webhookConnections?: boolean
   /** The `permissions.hostData` entries: the person's own records the gateway reads or edits for it. */
   hostData?: string[]
   /**
@@ -550,12 +560,19 @@ export function hostApiPaths(name: string, api: unknown): string[] {
 }
 
 /**
- * The `pods` and `api` entries this dialog lists for *permissions*, as an install it
- * precedes sends them back (`grantsConsent`). The gateway counts a built-in's
- * owner-held entry approved only where the row's dialog lists it and this names it.
+ * The `pods`, `api`, `hosts` and `ownerActions` entries this dialog lists for
+ * *permissions* and the disclosed *ownerActions* rows, as an install it precedes sends
+ * them back (`grantsConsent`). The gateway counts a built-in's owner-held entry approved
+ * only where the row's dialog lists it and this names it, and on a fresh install
+ * approves `permissions.hosts` and each owner action only where this names it.
  */
-export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown } | undefined): Record<string, string[]> {
-  return { pods: permissions?.pods === true ? ['pinnedCheckouts'] : [], api: hostApiPaths(name, permissions?.api) }
+export function listedGrantsConsent(name: string, permissions: { pods?: unknown; api?: unknown; hosts?: unknown } | undefined, ownerActions?: unknown): Record<string, string[]> {
+  return {
+    pods: permissions?.pods === true ? [...PODS_GRANT_ENTRIES] : [],
+    api: hostApiPaths(name, permissions?.api),
+    hosts: permissions?.hosts === true ? ['ownLaunches'] : [],
+    ownerActions: declaredOwnerActions(ownerActions).map(action => action.entry),
+  }
 }
 
 /**
@@ -567,6 +584,40 @@ export function callsChat(paths: string[]): boolean {
     const path = entry.startsWith('=') ? entry.slice(1) : entry
     return path === '/api/chat' || path.startsWith('/api/chat/')
   })
+}
+
+/**
+ * Whether a listed host path names the attached-host endpoints (`/api/hosts/attached`
+ * or a path below it, plain or `=` exact), so the box can say in plain words that
+ * the app may attach a machine the owner already has and run pods there.
+ */
+export function callsHostsAttach(paths: string[]): boolean {
+  // A POST to `/api/hosts/attached` attaches a machine; the paths below it act on one
+  // already attached.
+  return paths.some(entry => admitsApiPath(entry, '/api/hosts/attached'))
+}
+
+/** Whether host-API *entry* admits *path*, read as the gateway reads it
+ *  (`token_auth_app_scope._api_pattern_matches`): `=` exact; a `*` part before the last
+ *  one is one segment; a trailing `/*` or `*` is a prefix; else the path or one below it. */
+function admitsApiPath(entry: string, path: string): boolean {
+  let pattern = entry.trim()
+  if (!pattern) return false
+  if (pattern.startsWith('=')) return pattern.length > 1 && path === pattern.slice(1)
+  const parts = pattern.split('/')
+  const segments = path.split('/')
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (parts[i] !== '*') continue
+    if (i >= segments.length || !segments[i]) return false
+    parts[i] = segments[i]
+  }
+  pattern = parts.join('/')
+  if (pattern.endsWith('/*')) {
+    const base = pattern.slice(0, -2)
+    return path === base || path.startsWith(`${base}/`)
+  }
+  if (pattern.endsWith('*')) return path.startsWith(pattern.slice(0, -1))
+  return path === pattern || path.startsWith(`${pattern}/`)
 }
 
 /**
@@ -1122,6 +1173,8 @@ export default function TrustAppModal({
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.agent_tools_note')}</p>
             </div>
           )}
+          {/* The manifest `ownerActions`: what its tools may ask you to do, and who may answer. */}
+          <OwnerActionList actions={app.ownerActions ?? []} testId="trust-owner-actions" />
           {/* The Kiro Crew endpoints the manifest declares beyond the app's own
               namespace, listed as declared: the reach a page or backend of this
               app has into the host's API. */}
@@ -1136,6 +1189,9 @@ export default function TrustAppModal({
               </div>
               {callsChat(hostApi) && (
                 <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_chat')}</p>
+              )}
+              {callsHostsAttach(hostApi) && (
+                <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_hosts_attach')}</p>
               )}
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.host_api_paths')}</p>
               <ul className="flex flex-wrap gap-1">
@@ -1210,7 +1266,7 @@ export default function TrustAppModal({
               </p>
             </div>
           )}
-          {/* Declared too: a running pod's API, and its sign-in link for the owner. */}
+          {/* Declared too: a running pod's API, and its sign-in link for the owner; where pods are detached, their start, restart and delete. */}
           {app.pods && (
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-pods">
               <div className="flex items-center gap-2 font-semibold text-text">
@@ -1219,6 +1275,12 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.pods_desc')}
+              </p>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pods_lifecycle_desc')}
+              </p>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pods_lifecycle_files')}
               </p>
             </div>
           )}
@@ -1231,6 +1293,30 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.pull_requests_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: remote hosts it launches in the owner's AWS account, within the owner's limits. */}
+          {app.hosts && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-hosts">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Cloud size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.hosts_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.hosts_desc', appHostCost())}
+              </p>
+            </div>
+          )}
+          {/* Declared too: webhook tokens it makes for its own Bots and chats. */}
+          {app.webhookConnections && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-webhook-connections">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Webhook size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.webhook_connections_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.webhook_connections_desc')}
               </p>
             </div>
           )}

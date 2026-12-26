@@ -985,11 +985,13 @@ export function useChatPageResourcesController({
     // plain browser no real path is visible, so classifyDrop leaves folders
     // on the upload route there (today's behaviour) rather than inserting a
     // misleading bare name.
-    const { files, dirPaths, refusedDirs } = classifyDrop(dataTransfer)
+    // Short relative form when the folder lies inside the project root, absolute
+    // otherwise — exactly the picker's own fallback convention. The drop is judged
+    // on that form, since it is the text inserted.
+    const toToken = (p: string) => makeRelative(p, currentProjectRef.current || '')
+    const { files, dirPaths, refusedDirs } = classifyDrop(dataTransfer, toToken)
     if (dirPaths.length) {
-      // Short relative form when the folder lies inside the project root,
-      // absolute otherwise — exactly the picker's own fallback convention.
-      const rels = dirPaths.map(p => makeRelative(p, currentProjectRef.current || ''))
+      const rels = dirPaths.map(toToken)
       const spliced = spliceDirTokens(inputRef.current, voiceCaretRef.current?.start ?? null, rels)
       if (spliced.changed) {
         // Arm the caret restore the same way the dictation splice does, so the

@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { FileText, FilePen, Diff, FolderTree } from 'lucide-react'
 import type { SessionFile } from '../../api/client/files'
+import { asFrontRead } from '../../api/readGate'
 import { refetchWhileFailed } from '../../api/queryClient'
 import { isSnapshotBackedDiff, recordedChangeId, useSessionFilesClient } from './sessionFilesClient'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -24,7 +25,12 @@ export function useSessionFiles(slot: string | null | undefined, active: boolean
   const client = useSessionFilesClient()
   return useQuery({
     queryKey: ['session-files', slot ?? ''],
-    queryFn: () => client.sessionFiles(slot ?? ''),
+    // The list shows nothing until a read lands, so that read goes ahead of the background
+    // re-reads at the read gate (api/readGate); a poll under a drawn list keeps the ordinary line.
+    queryFn: ({ client: cache, queryKey }) => {
+      const read = () => client.sessionFiles(slot ?? '')
+      return cache.getQueryData(queryKey) === undefined ? asFrontRead(read) : read()
+    },
     enabled: !!slot && active,
     refetchInterval: q => (q.state.error ? refetchWhileFailed(q) : SESSION_FILES_POLL_MS),
     refetchOnWindowFocus: true,

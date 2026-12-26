@@ -63,6 +63,17 @@ export const IDLE_COMPACTION_MIN_PCT_MIN = 40
 export const IDLE_COMPACTION_MIN_PCT_MAX = 90
 export const IDLE_COMPACTION_MIN_PCT_DEFAULT = 50
 
+// The order of `config.sections.COMPACTION_METHODS`; the backend's PATCH
+// allowlist accepts exactly these values. Each label is one catalog value
+// (Native's carries its own default marker), so no translation is glued together.
+export const COMPACTION_METHOD_OPTIONS = ['native', 'soft']
+export function compactionMethodLabels(): string[] {
+  return [
+    i18nT('pages.settings.chatPanel.compaction_method_native'),
+    i18nT('pages.settings.chatPanel.compaction_method_soft'),
+  ]
+}
+
 // About You — slugs shared with onboarding step 2 and context.py's prompt maps.
 export const ROLE_OPTIONS = ['', ...ROLE_SLUGS]
 export function roleLabels(): string[] {
@@ -100,6 +111,7 @@ export const TURN_LIMIT_DEFAULT = 14400
  *  value is MIN..MAX (config/sections.py TITLE_REFRESH_EVERY_TURNS_MIN / _MAX). */
 export const TITLE_REFRESH_PATH = 'dashboard.title_refresh_every_turns'
 export const TITLE_REFRESH_ENABLED_PATH = 'dashboard.title_refresh_enabled'
+export const BACKGROUND_COMPACTION_PATH = 'session.background_compaction'
 export const TITLE_REFRESH_MIN = 4
 export const TITLE_REFRESH_MAX = 1000
 
@@ -217,10 +229,12 @@ export type ClampNotice = { requested: number; stored: number; min: number; max:
 export type KirocrewConfigShape = {
   session?: {
     autocompact_pct?: number
+    background_compaction?: boolean
     compact_wait_secs?: number
     max_per_creator?: number
     idle_compaction?: boolean
     idle_compaction_min_context_pct?: number
+    compaction_method?: string
   }
   session_summary?: { enabled?: boolean }
   agent?: {

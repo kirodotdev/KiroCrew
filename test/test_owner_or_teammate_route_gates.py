@@ -705,7 +705,8 @@ async def test_the_load_reading_answers_a_session_that_is_neither_owner_nor_team
 # ── The remaining reads: live streams, run snapshots, speech status, milestones ──
 #
 # Rows from the real route table, judged like the families above. The two
-# WebSocket routes are stopped where they would open the socket: reaching that
+# WebSocket routes are stopped where they would open the socket, and the SSE
+# stream ends where it would start, as for a client that has left: reaching that
 # point means the caller got past the gate. The workflow rows run against a stub
 # service whose run scope admits everyone, so only the owner gate can refuse.
 
@@ -718,12 +719,17 @@ def _reached(*_args, **_kwargs):
     raise _Reached
 
 
+async def _client_left(*_args, **_kwargs):
+    raise ConnectionResetError
+
+
 #: Refused to a session that is neither the owner nor a teammate.
 REMAINING_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         # live streams
         ("GET", "/api/ws"),
         ("GET", "/api/ws/stt"),
+        ("GET", "/api/stream"),
         # speech status reads
         ("GET", "/api/stt/status"),
         ("GET", "/api/stt/vocabularies"),
@@ -796,6 +802,7 @@ def _streams_stopped(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 
     _floor_monkeypatch.setattr(dashboard_ws, "_check_ws_origin", lambda _request: None)
     _floor_monkeypatch.setattr(dashboard_ws, "LagTolerantWebSocketResponse", _reached)
+    _floor_monkeypatch.setattr(web.StreamResponse, "prepare", _client_left)
     _floor_monkeypatch.setattr(stt_stream, "check_origin", lambda *_a, **_k: True)
     _floor_monkeypatch.setattr(stt_stream.KiroCrewConfig, "load", _reached)
     _floor_monkeypatch.setattr("kiro_crew.workflow_memory.authorize_run", AsyncMock())
@@ -1054,6 +1061,7 @@ def _in_walked_family(method: str, canonical: str) -> bool:
         "/api/config/stt",
         "/api/stt",
         "/api/ws",
+        "/api/stream",
         "/api/workflows/runs",
         "/api/milestones",
     ):

@@ -1737,7 +1737,7 @@ async def test_the_task_runner_ladder_honours_the_runs_trust_only_while_it_is_li
     calls: list = []
     override = SimpleNamespace(
         is_scope_active=lambda scope: calls.append(("active", scope)) or active,
-        renew_scoped=lambda scope, source: calls.append(("renew", scope, source)),
+        renew_scoped=lambda scope, source: calls.append(("renew", scope, source)) or MagicMock(),
         deactivate_scope=lambda scope: calls.append(("deactivate", scope)),
     )
     api: list = []
@@ -1905,8 +1905,8 @@ async def test_every_rung_the_subagent_ladder_can_settle_on_has_its_row():
         consult=_alternating_gate(),
     )
     refusals, approvals = await _ladder_rungs(policy, Ask(_event(), RecordingWire([]), "k"))
-    # The run bails at its own limits.
-    refusals |= set(get_args(tool_permission.BailReason))
+    # The run bails at its own limits, and goes on from a prompt left open.
+    refusals |= {*get_args(tool_permission.BailReason), tool_permission._APPROVAL_DEFERRED.rung}
     assert refusals == set(tool_permission._SUBAGENT_REFUSALS)
     assert approvals == set(tool_permission._SUBAGENT_APPROVALS)
 
@@ -1914,7 +1914,7 @@ async def test_every_rung_the_subagent_ladder_can_settle_on_has_its_row():
 @pytest.mark.asyncio
 async def test_every_rung_the_task_runner_ladder_can_settle_on_has_its_row(monkeypatch):
     override = SimpleNamespace(
-        is_scope_active=lambda scope: True, renew_scoped=lambda scope, source: None
+        is_scope_active=lambda scope: True, renew_scoped=lambda scope, source: MagicMock()
     )
     monkeypatch.setattr(task_executor, "safety_override", lambda: override)
     policy, _run, _log = _taskrunner_ladder(

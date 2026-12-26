@@ -208,7 +208,10 @@ async def _record_continued_run(
     state: DashboardState, job_id: str, answer: str, ended_at: float
 ) -> None:
     try:
-        await state.crons.record_continued_run_async(job_id, answer, ended_at)
+        if await state.crons.record_continued_run_async(job_id, answer, ended_at):
+            from kiro_crew.dashboard.inbox_settle import settle_continued_job
+
+            settle_continued_job(state, job_id)
     except Exception:
         logger.warning(
             "Cron '%s': the run a Continue finished was not recorded", job_id, exc_info=True

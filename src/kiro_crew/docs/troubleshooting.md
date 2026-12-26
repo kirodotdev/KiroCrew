@@ -10,7 +10,7 @@ page covers the failures the doctor reports but cannot fix by itself.
 kirocrew doctor
 ```
 
-Reports the resolved platform edition, the `kiro-cli` binary and login state,
+Reports the resolved platform edition, the KAS engine and the Kiro sign-in,
 git, the project directory, the agent config and its managed MCP entries,
 credentials, gateway status, and the embedding runtime and model file. Where a
 check fails it prints a specific fix command.
@@ -24,10 +24,56 @@ kirocrew doctor --bundle
 ```
 
 This writes a zip to `~/.kiro/crew/diagnostics/` holding the gateway logs (the
-current run and up to four earlier ones, `gateway.log.prev` and `logs/gateway-boots/`) and
-crash reports, `versions.txt` and `manifest.json`. Every text file in it passes
+current run and up to four earlier ones, `gateway.log.prev` and `logs/gateway-boots/`), the
+chat logs (`kiro-chat.log` and the per-process logs under `kiro-chat/`), crash reports,
+`versions.txt` and `manifest.json`, among other files. Every text file in it passes
 through the credential redaction first, and the command prints how many secrets it
-removed. Home-directory paths are shortened to `~` (on Windows also where they
+removed. The bundle also removes these values, which that redaction does not find
+by name:
+
+- a header whose name starts with `X-` and ends in `auth`, `authorization`, `key`,
+  `token`, `secret`, `password` or `signature`, such as `X-Acme-Key`;
+- an `env` or `headers` object written on one line (or one whose name ends in
+  `_headers`, such as `http_headers`), replaced after its `{` to the end of its
+  log entry, the way an MCP server's settings are written;
+- an upper-case variable whose name ends in `_KEY`, `_PASS`, `_PASSWD`,
+  `_PASSWORD`, `_PASSPHRASE`, `_SECRET`, `_TOKEN`, `_CREDENTIAL`, `_CREDENTIALS`
+  or `_AUTH`, such as `ACME_CLIENT_KEY=...` or `os.environ["ACME_CLIENT_KEY"] = ...`
+  (a lower-case field such as `pool_key=` stays as it is);
+- a JSON field named `passphrase` or ending in `_secret`, `_password`, `_passwd`
+  or `_token`;
+- the `key=` URL parameter.
+
+After a quoted name, a value that is one quoted string (not empty, with no quote or
+backslash in it) or one number, `null`, `true` or `false` is replaced on its own in two
+cases: only blanks, commas and closing brackets follow it to the line end, and then, past
+any lines that hold only brackets and commas, the file ends or the next line that is not
+blank starts a new log entry or starts a field (after any `{` or `[`; a field is a quoted
+name, also in escaped quotes, then a `:`, after any blanks, and a blank, the line end or
+the end; any other next line continues the value); or the name is a field of the JSON
+that its line holds from its first `{` or `[` to the line end. An empty (`""`) or `null`
+value after such a name also shows as `[REDACTED]`.
+Any other value is replaced to the end of its log entry: up to the next line that starts
+with a time, a date, a `[LEVEL]` tag, a kiro-cli event or the line of `=` that opens a
+`crash.log` report, or to the end of the file. An `env` or `headers` object that starts
+on a line is replaced after its `{` to the end of its log entry; one whose `{` ends its line is
+checked only by its members' names. A `key=` value is replaced, whatever it holds, up to
+the next blank, `"` or escaped `"`, or the end. A value of any other rule that
+the shared redaction reads whole as an identifier, such as an AWS access key ID, stays
+as it is unless it is a URL or a Git object name; inside an object or an entry replaced to
+its end, such an identifier written as a whole quoted string, such as an ARN, stays too.
+A log entry that holds a redacted value can lose the rest of that line or entry in the
+bundle copy, and so can the note you write, which counts as one entry. A file over 5 MiB
+keeps about its last 4 MiB: the 1 MiB before that is read and redacted with it, then left
+out, so a value or a private key that begins there is still found. Only one that goes on for
+more than 1 MiB can leave its last lines, so look through a large log before you share it.
+Such a file with no line that starts an entry, such as a crash dump, keeps only the line
+that says it was cut. A private key whose last line is missing is replaced to the end of the
+file. The logs on disk are unchanged. A secret written in prose, a value with
+no name in front of it, or one written after its name and a comma, such as
+`setdefault("ACME_TOKEN", ...)` or a `("X-Acme-Key", ...)` pair, can remain.
+Chat text and personal details such as e-mail addresses are kept, apart
+from the paths and names below. Home-directory paths are shortened to `~` (on Windows also where they
 are written with the 8.3 short name, such as `JONATH~1`), your login name becomes
 `<user>` wherever it stands as a word of its own (so a login that is also an
 ordinary word, such as `dev`, or the product's own name, as the `kirocrew` user
@@ -50,31 +96,48 @@ too.
 
 ## Common Issues
 
-### Codex replies in chat, but shell commands fail under WSL
+### Codex replies in chat, but shell commands fail
 
 Codex can reply in chat even when shell commands fail. Look for this notice:
 
-> Shell commands, git included, cannot run inside Codex's own sandbox in this codex chat: Kiro Crew keeps Codex in its read-only mode, whose own sandbox cannot start inside Kiro Crew's sandbox.
+> Shell commands fail in this Codex chat until Codex asks to run them outside its own sandbox. Avoid Trust mode in Codex chats: a command that runs can read every file Codex reads, including ~/.codex/auth.json.
 
-A command may report `bwrap: Failed to make / …: Operation not permitted`
-when Codex tries to start its own sandbox inside Crew's Linux sandbox. Codex
+A command may report `bwrap: Failed to make / …: Operation not permitted` on
+Linux, or `sandbox-exec: sandbox_apply: Operation not permitted` on macOS. Codex
 may then ask to run the command outside its own sandbox; Crew asks you first,
 and the command still runs inside Crew's sandbox. A command you approve can read
 every file Codex reads, including `~/.codex/auth.json`, so avoid Trust mode in
 Codex chats.
 
-Run `kirocrew doctor` in the Ubuntu environment where the gateway runs. Check
-the `codex-acp:` row for the adapter Crew actually finds. Crew checks
-`CODEX_ACP_BIN`, project-local `node_modules`, mise, then `PATH`.
-`command -v codex-acp` checks only `PATH` and can report a different copy.
+`agent.codex_external_sandbox` fixes it on macOS and Linux. It is off by default. In
+Settings it is called "Codex: use codex-acp's external-sandbox mode", and you turn it on from
+a terminal:
 
-If the row points under `/mnt/c/`, Crew may be picking up the Windows npm
+1. Run `kirocrew doctor` where the gateway runs (under WSL, in Ubuntu). Its `codex-acp:`
+   row shows the copy that Crew uses. Crew checks `CODEX_ACP_BIN`, project-local
+   `node_modules`, mise, then `PATH`. `command -v codex-acp` checks only `PATH` and can
+   report a different copy.
+2. Update that copy to 2.17.0 or later. For a global npm copy, run
+   `npm i -g @agentclientprotocol/codex-acp@2`. If the row shows no version, Crew cannot
+   read it and keeps `read-only`. This happens when `codex-acp` only starts the real one, as
+   pnpm's global command and the shims of asdf and mise do. Set `CODEX_ACP_BIN` to
+   `dist/index.js` in the package folder, in the gateway's own environment and not in
+   `agent.env`. The path is
+   `$(npm root -g)/@agentclientprotocol/codex-acp/dist/index.js` for a global npm copy, and
+   `$(pnpm root -g)/@agentclientprotocol/codex-acp/dist/index.js` for a pnpm one.
+3. Run `kirocrew config get agent.codex_external_sandbox`. If it says `False`, run
+   `kirocrew config set agent.codex_external_sandbox true`. This needs no restart.
+4. Unset `CODEX_CONFIG` and `CODEX_PATH` in the gateway's environment and in `agent.env`, if
+   you set them.
+5. If you updated codex-acp or changed the gateway's environment, restart the gateway with
+   `kirocrew restart`, or however you run it. Until then a new chat can get a Codex process
+   that started before the change.
+6. Start a new chat. A chat that is already open can keep its old Codex process.
+
+Under WSL, if the row points under `/mnt/c/`, Crew may be picking up the Windows npm
 installation. Run `npm i -g @agentclientprotocol/codex-acp@2` in Ubuntu, then
-run `kirocrew doctor` again and verify that the row shows a Linux path.
-
-If the Linux adapter still shows the notice, keep Crew's sandbox enabled
-and use another backend for tasks that need shell commands. Track
-[external sandbox support in codex-acp](https://github.com/agentclientprotocol/codex-acp/pull/732).
+run `kirocrew doctor` again and verify that the row shows a Linux path. Then go on with
+step 3.
 
 ### Claude models missing on Windows when using a proxy
 
@@ -132,8 +195,7 @@ entitlement issue.
 
 `agent.provider` is fixed to ACP, while `agent.acp_backend` selects the ACP
 harness. The default KAS harness, and a saved `kiro` pick, always run Kiro
-Crew's own bundled engine with Kiro Crew's own sign-in, so no `kiro-cli` is
-needed (the `route:` line under KAS backend in `kirocrew doctor` names the
+Crew's own bundled engine with Kiro Crew's own sign-in (the `route:` line under KAS backend in `kirocrew doctor` names the
 engine). If you selected another ACP backend, `kirocrew doctor` reports that
 backend's executable and setup instead.
 
@@ -185,10 +247,11 @@ skipped. Do not put the key in the systemd unit or in
 `kirocrew service install` warns when it sees a key in your shell that the
 service will not inherit.
 
-Kiro Agent's built-in engine ignores the key unless `agent.kas_api_key_sign_in` is on
-and no Kiro Crew sign-in is stored, and the Kiro account tab in Settings says so:
-turn it on with `kirocrew config set agent.kas_api_key_sign_in true` and restart
-the gateway. A stored Kiro Crew sign-in is used first, even an expired one. When
+Kiro Agent's built-in engine uses the key while `agent.kas_api_key_sign_in` is on (the
+default) and no Kiro Crew sign-in is stored. If the setting is `false`, the Kiro account
+tab in Settings says so: turn it on with `kirocrew config set agent.kas_api_key_sign_in true`
+and restart the gateway. A `false` that a 0.17.0-rc.3 or older release wrote on its own is removed
+once when the configuration loads. A stored Kiro Crew sign-in is used first, even an expired one. When
 that keeps the key out, the chat's sign-in error and `kirocrew doctor` say so: run
 `kirocrew kas logout`, then `kirocrew restart`, to sign in with the key. With the
 key as the sign-in, Sign out does not turn it off (it is not
@@ -307,9 +370,14 @@ from a host shell, or have an administrator run
 `sudo loginctl enable-linger <uid>` — the numeric uid resolves where a name
 lookup answers `Failed to look up user <user>: No such process`. A Cloud Dev
 Desktop reaches the stale case by exporting `DBUS_SESSION_BUS_ADDRESS` from a
-login session whose manager has since stopped. To preview a worktree with no
-systemd at all, use `./dev-backend.sh` from the root of a Kiro Crew source
-checkout; it is a repository script and is not installed with the package.
+login session whose manager has since stopped. A Linux host not booted with
+systemd at all (a plain Docker or hosted dev container) needs none of this:
+pods run there as detached processes, with no memory or CPU ceiling and no
+restart on crash. That needs a kernel with pidfd (5.3 or later) and a host that
+allows `pidfd_send_signal`; a seccomp profile that denies it makes every pod
+start refuse. To preview a worktree without pods, or when that check refuses,
+use `./dev-backend.sh` from the root of a Kiro Crew source checkout; it is a
+repository script and is not installed with the package.
 
 If doctor reports `session bus: not applicable (no systemd per-user manager on
 this host)`, the host's systemd ships without `user@.service` — Enterprise
@@ -447,8 +515,10 @@ If the probe above reports every server healthy but the tools are still absent i
 sessions — no `spawn_run`, no `cron_add`, no `learn_add` — and your Kiro account
 is a work account signed in through IAM Identity Center, your administrator has
 almost certainly allow-listed MCP servers through an MCP registry. In that mode
-kiro-cli connects only to servers marked `"type": "registry"`, and it drops the
-rest without an error. The local probe cannot see this because it spawns the
+the agent engine connects only to servers marked `"type": "registry"`, and it
+drops the rest without an error. Before registry mode is declared, a Kiro Agent
+chat whose required managed server the registry filters refuses to start and
+names that server instead. The local probe cannot see this because it spawns the
 servers directly.
 
 ```bash
@@ -471,9 +541,8 @@ as a pointer, `{"type": "registry"}`, and loads the real server from the registr
 when a session starts. Kiro Crew cannot read the registry, so the dashboard does
 not start or check that server itself.
 
-Kiro Crew passes the pointer on to every Kiro CLI session unchanged. To see
-whether it connected, run `kiro-cli mcp list`, or ask an agent to use one of its
-tools. Sessions on the Claude backend do not load registry servers. On the KAS
+Kiro Crew passes the pointer on unchanged. To see whether it connected, ask an
+agent to use one of its tools. Sessions on the Claude backend do not load registry servers. On the KAS
 backend the engine starts the server once your organization's registry lists
 it, but only for an agent that loads it. The `kirocrew` agent does. Any other
 agent needs the server in its own `mcpServers` or `"includeMcpJson": true` in
@@ -488,18 +557,31 @@ show **Not verified** on the **MCP Servers** page while working perfectly in
 chat. Nothing is wrong with the server. The badge describes what the dashboard
 can see, not what the server can do.
 
-The Kiro CLI runs the OAuth flow and keeps the token in its own credential store;
-Kiro Crew never holds it. The dashboard's status probe therefore connects without a
-token, and the server answers `401`. That single answer covers two situations the
-dashboard cannot tell apart: a server nobody has authorized, and a server already
-authorized through the Kiro CLI. So it reports only what it knows.
+The agent engine runs the OAuth flow. On KAS, Kiro Crew keeps the resulting grant
+in its own encrypted vault (`agent.kas_persist_mcp_sign_in`, on by default; off, the
+grant stays in the engine's memory). The dashboard's status probe connects without
+a token, so the server answers `401`, and the page then checks separately whether a
+grant is held: it shows **Signed in** when one is, and **Sign-in required** when
+none is. **Sign-in unavailable** means the row cannot sign that entry in as it is set
+up (the row says why). **Not verified** means that check could not answer, for example because
+the entry sends its own headers or the vault could not be read; it does not
+tell you whether a chat can sign the server in. With persistence
+off, the page cannot see a grant held only in the engine's memory.
 
-To find out which one you have:
+To find out which one you have, first try one of the server's tools in a Kiro
+Agent chat: if it works, the server is authorized. If it fails, act on what the
+server's row on **MCP Servers** (or its card under **Settings → Connections**)
+shows:
 
-- If an agent can call that server's tools in chat, it is authorized and working.
-- If tool calls fail, use the server in chat once. The Kiro CLI starts the OAuth
-  flow on the `401` and Kiro Crew shows the consent link as a banner; approve it
-  there and the calls succeed.
+| The row or card shows | What to do |
+|---|---|
+| A card under **Settings → Connections** | Follow the card: **Connect**, or **Disconnect** then **Connect** when its sign-in was refused. If the card says chats sign in separately, use the chat row below. |
+| A note that Kiro Agent chats do not use a sign-in made there | Skip the row's buttons and sign in from the chat (last row). |
+| **Sign in again** | Click it. For a sign-in Kiro CLI or Kiro Agent saved, it checks that sign-in first and asks for consent only when it stopped working. For one Kiro Crew holds, it always asks for consent and replaces the refused sign-in; the row can show it next to an **Error** such as `tools/list: HTTP 401`. Then retry one of the server's tools in a Kiro Agent chat: that is what uses the renewed sign-in. **Probe MCP servers** checks without a sign-in, so a server that answers it reads **Online** again, and one whose anonymous `tools/list` fails can keep showing that **Error**. |
+| **Sign-in required** with **Sign in** | Click **Sign in**. |
+| **Signed in**, no button, and tool calls fail with a reconnect error | Kiro Crew holds that sign-in and the provider refused it. The row offers **Sign in again** once a tool call has been refused since the gateway started, so retry the tool once, then re-probe the row. A chat cannot renew this sign-in. |
+| **Sign-in unavailable** | The row cannot sign that entry in as it is set up; the row says why. |
+| No button and none of the above | Send a message in a Kiro Agent chat that names the server. A browser sign-in shows an **Authorize** banner; approve it, then try the tools again in that chat. An entry set to `oauth.mode: client-credentials` asks for no consent: check its configured client secret, then retry the tool. Other harnesses show no such banner. |
 
 A server that is genuinely broken reads **Error** with the reason next to it, not
 **Not verified**.
@@ -555,14 +637,39 @@ Kiro Crew auto-compacts at `session.autocompact_pct` context usage (70% by
 default for a new install — an existing `config.json` keeps whatever value it
 already stores, which for installs created before this default changed is
 `90.0`; check with `kirocrew config get session.autocompact_pct`). The KAS
-backend is the exception: it decides when to compact on its own, and this
-setting does not change that. If compaction fires often:
+backend is the exception: at this global setting it decides when to compact
+on its own. A threshold set for one chat (its context meter) or by its agent
+makes Crew compact the chat at that threshold with `session.compaction_method`
+(below), when the KAS engine offers the compact command. Background compaction (`session.background_compaction`, on by default)
+can take over instead, only for a KAS dashboard chat that is not a cron,
+Incognito or Temporary chat, whose model window is known and at least 400,000
+tokens, and whose effective auto-compact setting (the chat's, its agent's or
+this one) is 50% or more. Then, with that setting capped at 80% as the switch
+line, Crew writes a summary in the background from ten points below it. At the
+start of a later turn whose usage is at or over the line, once that summary is
+ready, it switches the chat to a fresh session seeded with the summary; a turn
+that starts while the summary is still being written runs on the old session. A chat outside those limits, or a session whose summary was
+dropped, compacts as an ordinary KAS chat does (above). If compaction fires often:
 
 - Reduce always-on skills, which consume context in every session
 - Check memory size: large preferences and project files eat into the budget
 - Keep `skills.lazy_load` on (the default) so a large skills set injects only a ranked top-K
   instead of the whole catalog
 - Lower `session.timeout_secs` to recycle sessions more often
+- If one compaction takes minutes on a large window, set
+  `session.compaction_method` to `soft` (Settings → Chat → Advanced →
+  **Compaction Method**): when a dashboard chat crosses the auto-compact
+  threshold, it then first tries a fresh session that carries only its recent
+  turns, with no summary call. Older turns leave the agent's memory; the
+  transcript on screen stays whole. It does not change a Claude Code chat,
+  which always compacts in place, an idle compaction, which always runs
+  native, a KAS chat that follows the global threshold, where KAS summarizes on its
+  own (see above), or a KAS chat the background compaction preview covers,
+  where Crew writes a summary in the background and switches sessions between
+  turns. When the fresh session would not free enough context, or is not
+  allowed (another chat type, held background work), native compaction runs
+  instead; if the fresh session fails to start, the chat keeps its old session
+  and context and tries again later
 
 ### Build failures
 

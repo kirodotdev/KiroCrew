@@ -577,6 +577,12 @@ class TestManagedToolsInProcessNamesOnly:
         import kiro_crew.mcp_tools.catalog.result as result_catalog
 
         monkeypatch.setattr(result_catalog, "advertised", result_catalog.schemas)
+        # And the desktop agent's session tools, the same way: a desktop agent chat's
+        # policy adds them, and the names-only build names them.
+        import kiro_crew.mcp_tools as mcp_tools
+        import kiro_crew.mcp_tools.catalog.desktop_sessions  # noqa: F401 - it reads them once
+
+        monkeypatch.setattr(mcp_tools, "GIVEN_DOMAINS", {})
         full = [t["name"] for t in core._list_tools()]
         got = _managed_tools_in_process("kirocrew-core")
         assert got == full

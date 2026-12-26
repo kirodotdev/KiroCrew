@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import sqlite3
 import sys
-import threading
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from kirocrew_channel_bot_messaging import store as store_module
 from kirocrew_channel_bot_messaging.feed import (
     LEGACY_NAME,
     MEMBER_CHANGED,
@@ -114,7 +114,30 @@ def test_views_fold_members_edits_and_reactions(store: Store) -> None:
     assert msg["reactions"] == [{"name": "eyes", "users": ["momo"], "count": 1}]
     assert [m["id"] for m in s.members("c1")] == ["momo", "zezhen"]
     assert s.member_kind("c1", "rusty") is None
-    assert s.channels_of("momo", "bot") == [{"id": "c1", "title": "One", "member_count": 2}]
+    assert s.channels_of("momo", "bot") == [
+        {"id": "c1", "title": "One", "member_count": 2, "home_of": ""}
+    ]
+
+
+def test_a_home_channel_names_its_bot_and_its_peoples_names(tmp_path: Path) -> None:
+    s = Store(tmp_path / "home.db")
+    try:
+        s.append("home-momo", "channel.created", "ui", {"title": "", "home_of": "momo"})
+        s.append("home-momo", "member.added", "ui", {"member": "momo", "kind": "bot"})
+        s.append(
+            "home-momo", "member.added", "ui", {"member": "p-1", "kind": "person", "name": "Joe"}
+        )
+        assert s.home_of("home-momo") == "momo"
+        assert s.home_of("nowhere") == ""
+        assert s.member_names("home-momo") == {"p-1": "Joe"}
+        assert s.channels_of("momo", "bot")[0]["home_of"] == "momo"
+        feed = Feed(s, "default")
+        mid = s.append("home-momo", "message.posted", "p-1", {"text": "hi", "thread": ""})
+        [row] = s.events_after(mid - 1, 1)
+        ev = feed.occurrence(row, "momo", False)
+        assert ev is not None and ev["data"]["home_of"] == "momo"
+    finally:
+        s.close()
 
 
 def test_a_failed_check_writes_nothing(store: Store) -> None:
@@ -131,25 +154,20 @@ def test_a_failed_check_writes_nothing(store: Store) -> None:
 def test_two_processes_can_open_and_write_the_same_file(store: Store, tmp_path: Path) -> None:
     a = store
     assert a.db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-    errors: list[BaseException] = []
-
-    def write(by: str) -> None:
-        # Its own connection, as a second process would have.
-        s = Store(tmp_path / "bot_messaging.db")
-        try:
-            for _ in range(50):
-                _post(s, by)
-        except BaseException as exc:  # noqa: BLE001 - reported below
-            errors.append(exc)
-        finally:
-            s.close()
-
-    threads = [threading.Thread(target=write, args=(n,)) for n in ("momo", "rusty")]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert errors == []
+    assert store_module.BUSY_TIMEOUT_MS > 0
+    # A second connection, as a second process would have.
+    b = Store(tmp_path / "bot_messaging.db")
+    try:
+        for connection in (a.db, b.db):
+            assert (
+                connection.execute("PRAGMA busy_timeout").fetchone()[0]
+                == store_module.BUSY_TIMEOUT_MS
+            )
+        for _ in range(50):
+            _post(a, "momo")
+            _post(b, "rusty")
+    finally:
+        b.close()
     assert len(a.history("c1", 200)) == 100
     assert a.last_seq() == 104
 

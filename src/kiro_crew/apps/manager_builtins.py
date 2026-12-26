@@ -523,9 +523,10 @@ def builtin_approved_grants(
     that copy is gone is carried from the same set of the copy its pin row froze
     (``builtin_adoption_baseline``), so both paths end with the same grants.
 
-    ``permissions.unattended`` lets the app's own agents run tasks no one watches, and
+    ``permissions.unattended`` lets the app's own agents run tasks no one watches,
     ``permissions.pods`` lets the app read a running pod's API and mint the owner's
-    sign-in to it, so a copy declaring either approves nothing of it: the family keeps
+    sign-in to it, and ``permissions.hosts`` lets it launch machines that bill the owner's
+    AWS account, so a copy declaring any of them approves nothing of it: the family keeps
     only the entries *owner_approved* (the record's stored set, which the owner's
     approval on the app's page adds to) holds and the copy still declares. ``None``, or
     a set without the entry, approves none, so a first record, an unreadable set and a
@@ -589,6 +590,7 @@ def register_builtin_apps() -> int:
     are skipped with a warning log — they do not affect other apps.  So is an
     app whose lock or record file cannot be opened (``OSError``): it is skipped
     with an error log naming the file, and the remaining apps still register.
+    An ``installed.json`` that is JSON but not an object is skipped the same way.
 
     The ``defaultEnabled`` field (default: True) controls the initial enabled
     state for newly registered apps.  Existing apps preserve their user-set
@@ -973,6 +975,16 @@ def register_builtin_apps() -> int:
                     invalidate_app_secret_cache(name)
                 except Exception:
                     pass  # routes module may not be importable during bootstrap
+        except InstalledRecordShapeError as exc:
+            # JSON, but not an object: skipped as the branch below skips. Nothing has
+            # been written yet, so the record stays on disk as it is.
+            logger.error(
+                "Skipping built-in app %r: its %s is damaged (%s); fix or remove it, then restart",
+                name,
+                INSTALLED_META_FILENAME,
+                exc,
+            )
+            continue
         except OSError as exc:
             # One app's lock or record file that cannot be opened must not stop the
             # gateway (or the other apps): the lock stays fail-closed for this app only.

@@ -108,6 +108,9 @@ REQ_CARD_RAW_RESTORE = "card_raw_restore"
 REQ_CARD_KEY_RESULTS_APPLY = "card_key_results_apply"
 
 _SLOT_QUERY_MAX = 256
+#: The owner action card kinds whose press a Shared Crew teammate may be refused
+#: (``owner_actions.cards.teammate_refusal``).
+_OWNER_ACTION_CARD_KINDS = frozenset({catalog.KIND_OWNER_ACTION, catalog.KIND_OWNER_ACTION_GRANT})
 _BODY_MAX = 1024 * 1024
 _QUERY_MAX = 200
 #: Routes whose memory line names the value before and after the change.
@@ -980,6 +983,19 @@ async def api_cards_cancel(request: web.Request) -> web.Response:
         body = await _json_body(request)
         store = _store(request)
         rec = store.get(request.match_info["card_id"])
+        if rec["kind"] in _OWNER_ACTION_CARD_KINDS and not _is_host_owner_browser(request):
+            from kiro_crew.owner_actions.cards import teammate_refusal
+
+            # A Decline is an answer too: one only the machine owner gives stays theirs.
+            refusal = teammate_refusal(request.app["state"], rec)
+            if refusal:
+                _audit(
+                    str(request.get("user") or "unknown"),
+                    "cards.decline",
+                    "denied",
+                    "not the host owner",
+                )
+                return _deny(403, "owner_only", refusal)
         revert = store.snapshot(rec)
         store.cancel(rec, body.get("revision"))
         published = await _publish(request, rec, revert)
@@ -1451,6 +1467,18 @@ async def _run_card_step(
         await store.flush()
         _audit(str(request.get("user") or "unknown"), "cards.apply", "denied", "not the host owner")
         return _deny(403, "owner_only", "only the owner of these bots can send their memories")
+    if rec["kind"] in _OWNER_ACTION_CARD_KINDS and not _is_host_owner_browser(request):
+        from kiro_crew.owner_actions.cards import teammate_refusal
+
+        refusal = teammate_refusal(state, rec)
+        if refusal:
+            # The card stays for the machine owner to answer.
+            store.abort_step(rec)
+            await store.flush()
+            _audit(
+                str(request.get("user") or "unknown"), "cards.apply", "denied", "not the host owner"
+            )
+            return _deny(403, "owner_only", refusal)
     try:
         if index == 0:
             try:
@@ -1528,8 +1556,10 @@ async def _run_card_step(
                         exc.status, exc.code, "the change card could not be saved; nothing changed"
                     )
                 )
-            # Every owner view learns the step runs before it does, so none offers
-            # a press over it; the step's end publishes its result.
+        if mutates or not plan_step.get("repeat"):
+            # Every owner view learns the step runs before it does, so none offers a
+            # press over it or reads a slow read (the launch check) as a stopped apply;
+            # a poll's waiting line says so already. The step's end publishes its result.
             await send_card_update(state, store.public(rec))
         handler_started = True
         request[_REQ_CARD_STEP_RAN] = True
@@ -1706,6 +1736,8 @@ async def _published_or_refusal(
     try:
         await _publish(request, rec, revert)
     except CardError as exc:
+        # *rec* is back to what disk holds: a view told a read runs hears it ended.
+        await send_card_update(request.app["state"], _store(request).public(rec))
         return _refusal(exc)
     return None
 
@@ -1745,6 +1777,8 @@ async def _abandon_step(
     store = _store(request)
     store.abort_step(rec)
     await store.flush()
+    # A view told the step runs hears it withdrawn, rather than running until a re-read.
+    await send_card_update(request.app["state"], store.public(rec))
 
 
 async def read_after(request: web.Request, rec: dict[str, Any], evidence: list[Any]) -> Any:

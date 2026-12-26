@@ -622,6 +622,22 @@ def restrict_to_owner(path: str | os.PathLike) -> None:
 
     if IS_POSIX:
         os.chmod(path, 0o600)
+        # On FAT/exFAT, some WSL drvfs and network mounts the mode comes from the
+        # mount options and chmod succeeds without taking effect. Warn, never
+        # raise: callers that must refuse check the mode themselves, and the rest
+        # (several with no handler) keep working as before.
+        try:
+            leftover = os.stat(path).st_mode & (stat.S_IRWXG | stat.S_IRWXO)
+        except OSError:
+            return
+        if leftover:
+            # The path is not logged: a path can itself be a secret (see the
+            # directory warning below); logging records the calling module and line.
+            logger.warning(
+                "SECURITY: chmod 0600 did not take effect on a secret-bearing file "
+                "(mode still allows group/other access); the filesystem may not "
+                "support POSIX permissions"
+            )
         return
     # Misuse guard: this helper is FILE-shaped. Its grants carry no (OI)(CI),
     # so handing it a directory tightens the directory itself and leaves every
@@ -675,6 +691,15 @@ def restrict_dir_to_owner(path: str | os.PathLike) -> None:
 
     Fail-loud like :func:`restrict_to_owner`: any failure raises ``OSError`` so
     callers reach their warn-and-continue handlers.
+
+    A ``chmod`` the filesystem accepts without applying is not such a failure. A
+    mount that takes its modes from its mount options (FAT, exFAT) returns
+    success and keeps the mode it had, and this helper does not read the mode
+    back: many callers create a private directory and do not catch, so raising
+    here would make a data home on such a mount unusable rather than reported.
+    A caller that has to know whether the directory ended owner-only stats it
+    afterwards (``config.paths.ensure_data_home`` warns, ``hidden_leaf_staging``
+    refuses a directory others can still write).
 
     On POSIX the mode is written only when the directory is not already ``0o700``
     and owned by this user. A process the agent sandbox confines can stat the data

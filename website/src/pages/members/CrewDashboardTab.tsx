@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import CrewDashboardLoading from './CrewDashboardLoading'
+import DashboardRefreshBar from './DashboardRefreshBar'
 import DashboardPreviewLabel from '../chat/DashboardPreviewLabel'
 import DashboardPreviewActions, { DashboardPreviewOutcomeNote, usePreviewHandover } from '../chat/DashboardPreviewActions'
 import { MEMBER_DASHBOARD_QUERY_PREFIX } from '../../hooks/useWebSocket'
@@ -44,7 +45,7 @@ export default function CrewDashboardTab({ slug, member, displayName, avatar, on
   onLeavePreview?: () => void
 }) {
   const name = displayName || member
-  const { outcome, leave, reset } = usePreviewHandover([MEMBER_DASHBOARD_QUERY_PREFIX, slug], onLeavePreview)
+  const { outcome, refreshFailed, leave, reset } = usePreviewHandover([MEMBER_DASHBOARD_QUERY_PREFIX, slug], onLeavePreview)
   const [stagedMs, setStagedMs] = useState(0)
   // A later preview link starts on that page again, with no note from the last one.
   useEffect(() => {
@@ -60,7 +61,8 @@ export default function CrewDashboardTab({ slug, member, displayName, avatar, on
       {showPreview && (
         <DashboardPreviewActions slug={slug} member={member} stagedMs={stagedMs} onDone={leave} />
       )}
-      {!showPreview && outcome && <DashboardPreviewOutcomeNote outcome={outcome} name={name} />}
+      {!showPreview && outcome && <DashboardPreviewOutcomeNote outcome={outcome} name={name} refreshFailed={refreshFailed} />}
+      {!showPreview && <DashboardRefreshBar slug={slug} member={member} onStage={onAct} />}
       <ErrorBoundary>
         {/* The same loading treatment the dashboard draws for its read and mint
             steps (CrewDashboardLoading): the chunk download is the first of the

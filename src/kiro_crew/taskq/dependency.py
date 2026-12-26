@@ -44,6 +44,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.recovery.policy import LayerPolicy, RecoveryPolicy
 
 from .model import (
@@ -207,7 +208,7 @@ class DependencySignal:
         if self.retry_at is not None:
             object.__setattr__(self, "retry_at", float(self.retry_at))
         if len(self.detail) > 500:
-            object.__setattr__(self, "detail", self.detail[:500])
+            object.__setattr__(self, "detail", cut_head(self.detail, 500))
 
     @property
     def terminal(self) -> bool:
@@ -949,9 +950,12 @@ class DependencyCoordinator:
             self._append_event(task_id, EVENT_FAILED, {**signal.to_dict(), "reason": reason})
         with self._lock:
             self._rowless.discard(task_id)
-            for sched in self._scopes.values():
+            for scope in list(self._scopes):
+                sched = self._scopes[scope]
                 sched.waiters.pop(task_id, None)
                 sched.in_flight.pop(task_id, None)
+                if not sched.waiters and not sched.in_flight:
+                    del self._scopes[scope]
         return Verdict(
             outcome=OUTCOME_TERMINAL, state=state, scope=signal.dependency_scope, reason=reason
         )

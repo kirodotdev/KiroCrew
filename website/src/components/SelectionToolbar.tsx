@@ -17,6 +17,7 @@ import { CommentVoiceButton } from './CommentVoiceButton'
 import { spliceDictationText } from '../lib/dictationText'
 import { i18nT } from '../i18n/t'
 import { isEditableTarget } from '../utils/editableTarget'
+import { SUBMIT_COMMENTS_PRESS_EVENT } from './submitCommentsShortcut'
 
 /**
  * Opt-in annotation input for the toolbar. When a host passes one, selecting
@@ -1012,13 +1013,18 @@ export default function SelectionToolbar({ containerRef, actions, externalSelect
     document.addEventListener('mouseup', onMouseUp)
     document.addEventListener('keyup', onKeyUp)
     document.addEventListener('keydown', onKeyDown)
+    // The submit chord has no pointer to land outside the box: an empty box
+    // closes for it as for a press on the submit button; a typed draft stays.
+    const onSubmitPress = () => { if (!suspendedRef.current && !composerDraftRef.current) setVisible(false) }
     document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener(SUBMIT_COMMENTS_PRESS_EVENT, onSubmitPress)
     document.addEventListener('selectionchange', onSelectionChange)
     return () => {
       document.removeEventListener('mouseup', onMouseUp)
       document.removeEventListener('keyup', onKeyUp)
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('mousedown', onMouseDown)
+      document.removeEventListener(SUBMIT_COMMENTS_PRESS_EVENT, onSubmitPress)
       document.removeEventListener('selectionchange', onSelectionChange)
       if (selectionChangeTimer) clearTimeout(selectionChangeTimer)
       // Cancel every deferred check still in flight. `checkSelection` depends
@@ -1681,7 +1687,7 @@ export function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase
     // originate here.
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions
     <div
-      data-testid="selection-composer"
+      data-testid="selection-composer" data-comment-box=""
       data-layout={stacked ? 'stack' : 'row'}
       className={`rounded-lg bg-bg-elevated border border-border shadow-lg p-1.5 flex gap-1.5 ${stacked ? 'flex-col w-[calc(100vw-16px)]' : 'items-start flex-wrap w-[520px] max-w-[calc(100vw-16px)]'}`}
       onKeyDown={e => {

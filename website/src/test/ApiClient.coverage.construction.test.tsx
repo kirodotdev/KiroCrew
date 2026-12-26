@@ -315,6 +315,13 @@ describe('query-string builders', () => {
     expect(call(1).url).toBe('/api/autocomplete?q=a%26b')
   })
 
+  it('knowledgeSearch names the chat it searches for, an empty one for a chat not opened yet', async () => {
+    await api.knowledgeSearch('q', 'dashboard:a/b')
+    expect(call().url).toBe('/api/knowledge/search-for-context?q=q&slot=dashboard%3Aa%2Fb')
+    await api.knowledgeSearch('q', null)
+    expect(call(1).url).toBe('/api/knowledge/search-for-context?q=q&slot=')
+  })
+
   it('agentResolvedModel resolves the configured default for an empty agent', async () => {
     await api.agentResolvedModel('')
     expect(call().url).toBe('/api/agents/resolved-model?agent=')
@@ -569,6 +576,14 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call().body).toEqual({ agent: 'code-reviewer', label: 'ci', require_signature: true })
     await api.createWebhookToken('legacy', false)
     expect(call(1).body).toEqual({ agent: '', label: 'legacy', require_signature: false })
+  })
+
+  it('createWebhookConnection sends the place and instruction, and a rotation its overlap', async () => {
+    await api.createWebhookConnection({ label: 'ci', target: { kind: 'chat', id: 'chat-1' }, instruction: 'Summarise it' })
+    expect(call().body).toEqual({ label: 'ci', target: { kind: 'chat', id: 'chat-1' }, instruction: 'Summarise it' })
+    await api.rotateWebhookToken('wht/1', 3600)
+    expect(call(1).url).toContain('wht%2F1/rotate')
+    expect(call(1).body).toEqual({ overlap_seconds: 3600 })
   })
 
   it('addUserDeniedCommand defaults the operator note to empty', async () => {

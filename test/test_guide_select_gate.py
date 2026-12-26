@@ -378,7 +378,8 @@ def test_the_manifest_asks_a_tab_for_a_plans_selections_and_gates() -> None:
     assert "crewmate_selected" in manifest.plan_predicates["members.edit"]
     assert "terminal_enabled" in manifest.plan_predicates["shell.terminal"]
     assert manifest.gates["terminal_enabled"] is None
-    assert manifest.gates["preview_flag:mc-preview-webhooks"] == "developer.webhooks"
-    # Mates is released: its preview gate is gone from the plans and the manifest.
+    assert manifest.gates["preview_flag:mc-preview-artifact-deploy"] == "developer.artifact-deploy"
+    # Mates and webhooks are released: their preview gates are gone from the manifest.
+    assert "preview_flag:mc-preview-webhooks" not in manifest.gates
     assert "preview_flag:mc-preview-crew" not in manifest.plan_predicates["members.add-menu"]
     assert "preview_flag:mc-preview-crew" not in manifest.gates

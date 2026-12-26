@@ -75,7 +75,10 @@ export interface BrowserStatusData {
   installed: boolean
   /** The Browser Harness version installed (`"0.1.13"`), or null. */
   version: string | null
-  browser: { kind: BrowserKind; headless: boolean } | null
+  /** `reason` is server-authored prose saying why the order fell back to Kiro's
+   *  Chromium when the host does not make it obvious (a WSL gateway skips the
+   *  Windows Chrome and Edge); absent when there is nothing to say. */
+  browser: { kind: BrowserKind; headless: boolean; reason?: string } | null
   connection: BrowserConnection
   detail: string | null
   chromium?: KiroChromiumState | null

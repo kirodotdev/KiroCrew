@@ -337,6 +337,45 @@ async fn chat_list_exposes_the_body_and_etag() {
 }
 
 #[tokio::test]
+async fn a_chat_closes_and_reopens() {
+    let fake = fake(vec![
+        json(
+            "200 OK",
+            serde_json::json!({
+                "object": "chat.closed", "id": "chat_1", "already_closed": false,
+                "closed_workers": ["chat_w"], "failed_workers": [],
+            }),
+        ),
+        json(
+            "200 OK",
+            serde_json::json!({"object": "chat.reopened", "id": "chat_1", "already_open": false}),
+        ),
+    ])
+    .await;
+    let crew = fake.crew();
+    let closed = api::close_chat(&crew, "chat_1", &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(closed.closed_workers, ["chat_w"]);
+    let back = api::reopen_chat(&crew, "chat_1", &Default::default())
+        .await
+        .unwrap();
+    assert!(!back.already_open);
+    let sent: Vec<String> = fake
+        .seen()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.target))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            "POST /v1/crew/chats/chat_1/close",
+            "POST /v1/crew/chats/chat_1/reopen",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_success_off_the_spec_is_a_decode_error() {
     let fake = fake(vec![json("200 OK", serde_json::json!({"object": "list"}))]).await;
     let error = api::list_models(&fake.crew(), &Default::default())
@@ -573,6 +612,16 @@ async fn chat_api_and_decode_errors_are_not_stream_closed() {
 }
 
 #[tokio::test]
+async fn a_chat_stream_reads_crew_message_ids_as_a_list() {
+    let created = ",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"in_progress\",\"model\":\"agent\",\"output\":[],\"metadata\":{\"chat\":\"chat_1\",\"turn\":\"3\"},\"crew\":{\"message_ids\":[\"msg_a\",\"msg_b\"]}}";
+    let fake = fake(vec![sse(&event("response.created", 0, created))]).await;
+    let mut events = fake.crew().stream_chat("chat_1", None, None).await.unwrap();
+    let first = events.next().await.unwrap().unwrap();
+    let crew = first.response.unwrap().crew.unwrap();
+    assert_eq!(crew.message_ids, Some(vec!["msg_a".into(), "msg_b".into()]));
+}
+
+#[tokio::test]
 async fn a_chat_stream_cut_off_before_the_turn_ends_says_where_to_resume() {
     let created = ",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"in_progress\",\"model\":\"agent\",\"output\":[]}";
     let frames = [
@@ -654,6 +703,82 @@ async fn create_response_sends_the_whole_request_as_json_without_stream() {
 }
 
 #[tokio::test]
+async fn create_chat_sends_the_key_and_no_body_and_reads_the_201() {
+    let id = format!("chat_{}", "0".repeat(32));
+    let row = serde_json::json!({
+        "id": id, "object": "chat", "instance": "crew-1", "title": null, "model": "ada",
+        "parent_id": null, "conductor": false, "created_at": 1, "last_turn_at": null,
+        "last_activity_at": null, "status": "idle", "last_speaker": null
+    });
+    let fake = fake(vec![json("201 Created", row)]).await;
+    let params = api::CreateChatParams {
+        idempotency_key: Some("key-1".to_owned()),
+        ..Default::default()
+    };
+    let chat = api::create_chat(&fake.crew(), &params).await.unwrap();
+    assert_eq!(chat.model.as_deref(), Some("ada"));
+    let seen = &fake.seen()[0];
+    assert_eq!(
+        (seen.method.as_str(), seen.target.as_str()),
+        ("POST", "/v1/crew/chats")
+    );
+    assert_eq!(seen.header("idempotency-key"), Some("key-1"));
+    assert_eq!(seen.body, "");
+}
+
+#[tokio::test]
+async fn create_inbound_webhook_sends_the_target_and_reads_the_token_of_the_201() {
+    let webhook = serde_json::json!({
+        "id": "wht_1", "object": "inbound_webhook", "label": "CI", "url": "http://crew.test/api/hooks/send",
+        "target": {"kind": "chat", "id": "chat_1", "label": null}, "instruction": "", "enabled": true,
+        "require_signature": false, "created_by": "owner", "created_at": 1, "last_used_at": null,
+        "expires_at": null, "rotated_at": null, "previous_token_expires_at": null
+    });
+    let answer =
+        serde_json::json!({"webhook": webhook, "token": "tok-new", "signing_secret": null});
+    let fake = fake(vec![json("201 Created", answer)]).await;
+    let sent = serde_json::json!({"label": "CI", "target": {"kind": "chat", "id": "chat_1"}});
+    let request: types::CreateInboundWebhookRequest = serde_json::from_value(sent).unwrap();
+    let made = api::create_inbound_webhook(&fake.crew(), &request, &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(made.token, "tok-new");
+    assert_eq!(made.webhook.target.id.as_deref(), Some("chat_1"));
+    let seen = &fake.seen()[0];
+    assert_eq!(
+        (seen.method.as_str(), seen.target.as_str()),
+        ("POST", "/v1/crew/inbound-webhooks")
+    );
+    assert!(seen.body.contains("\"chat_1\""));
+}
+
+#[tokio::test]
+async fn create_chat_message_sends_the_text_and_the_key_and_reads_the_202() {
+    let answer = serde_json::json!({"id": "msg_1", "object": "chat.message", "chat": "chat_1", "status": "queued", "response_id": null});
+    let fake = fake(vec![json("202 Accepted", answer)]).await;
+    let request: types::ChatMessageRequest =
+        serde_json::from_value(serde_json::json!({"text": "hello"})).unwrap();
+    let params = api::CreateChatMessageParams {
+        idempotency_key: Some("key-1".to_owned()),
+        ..Default::default()
+    };
+    let message = api::create_chat_message(&fake.crew(), "chat_1", &request, &params)
+        .await
+        .unwrap();
+    assert_eq!(
+        (message.status.as_str(), message.response_id),
+        ("queued", None)
+    );
+    let seen = &fake.seen()[0];
+    assert_eq!(
+        (seen.method.as_str(), seen.target.as_str()),
+        ("POST", "/v1/crew/chats/chat_1/messages")
+    );
+    assert_eq!(seen.header("idempotency-key"), Some("key-1"));
+    assert_eq!(seen.body, r#"{"text":"hello"}"#);
+}
+
+#[tokio::test]
 async fn a_dot_path_parameter_is_refused_before_sending() {
     let fake = fake(vec![]).await;
     for id in ["", ".", ".."] {
@@ -726,14 +851,15 @@ fn streamed_output_items_keep_unknown_fields_and_their_variant() {
         "type": "response.output_item.done", "sequence_number": 1,
         "item": {
             "type": "mcp_call", "id": "call_1", "server_label": "builtin",
-            "name": "example_tool", "status": "incomplete"
+            "name": "example_tool", "status": "incomplete", "approval_request_id": "apr_1"
         }
     });
     let event: types::ResponseStreamEvent = serde_json::from_value(payload.clone()).unwrap();
     let Some(types::OutputItem::McpCallItem(item)) = &event.item else {
         panic!("expected McpCallItem, got {:?}", event.item);
     };
-    assert_eq!(item.extra["status"], "incomplete");
+    assert_eq!(item.status.as_deref(), Some("incomplete"));
+    assert_eq!(item.extra["approval_request_id"], "apr_1");
     assert_eq!(serde_json::to_value(&event).unwrap(), payload);
 
     // Even with every MessageItem field, the required type still selects McpCallItem.

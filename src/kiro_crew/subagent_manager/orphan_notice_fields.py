@@ -48,6 +48,8 @@ def orphan_carried_fields(state: dict) -> dict[str, Any]:
             if isinstance(tool, str)
             else ""
         ),
+        # Set by the sweep for a live process it could not identify or kill.
+        **({"leaked_process": True} if state.get("leaked_process") is True else {}),
     }
 
 

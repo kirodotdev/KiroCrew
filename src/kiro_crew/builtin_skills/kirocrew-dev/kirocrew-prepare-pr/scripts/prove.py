@@ -268,6 +268,12 @@ DEFAULT_BASE = "refs/remotes/origin/main"
 # rather than silently read as a verdict.
 PYTEST_TIMEOUT_SECS = 900
 
+# Longest stderr tail a run keeps on disk: the last non-empty line is all that is read.
+_MAX_STDERR_TAIL_CHARS = 300
+
+# pytest.ExitCode.TESTS_FAILED, spelled as a literal so this script imports no pytest.
+_PYTEST_TESTS_FAILED = 1
+
 # The record ``diff_signals.py --check-body`` reads, inside the git directory.
 RECORD_FILENAME = "prepare-pr-prove.json"
 
@@ -736,7 +742,42 @@ def run_pytest(
         )
     except subprocess.TimeoutExpired:
         return None
+    lines = (r.stderr or "").strip().splitlines()
+    tail = lines[-1][:_MAX_STDERR_TAIL_CHARS] if lines else ""
+    _stderr_file(report).write_text(tail, encoding="utf-8")
     return r.returncode
+
+
+def _stderr_file(report: Path) -> Path:
+    return report.with_name(report.stem + ".stderr")
+
+
+def raise_unless_a_test_failed(code: int, report: Path) -> None:
+    """Raise EnvironmentError unless the run that wrote *report* failed its tests.
+
+    A non-zero pytest exit is a red baseline when a test failed or errored, or when
+    pytest exited 1 (TESTS_FAILED) with a report, which a session hook can set after
+    every test passed. pytest that never started (an interpreter without pytest or
+    pytest-xdist, a usage error) or was killed before its session finished writes no
+    report. A collection error exits 2 and is red, since the report counts it as an
+    error. With no failed or errored test, a run that collected no test (exit 5), an
+    interrupted run (2), an internal error (3) or a usage error (4) shows no failing run.
+    """
+    try:
+        failures, errors, _ = read_outcome(report)
+    except EnvironmentError:
+        tail = _stderr_file(report).read_text(encoding="utf-8")
+        said = f": {tail}" if tail else ""
+        raise EnvironmentError(
+            f"pytest exited {code} under {sys.executable} without writing a usable report{said}; "
+            "if pytest or pytest-xdist is missing there, run prove.py with the interpreter "
+            "of the checkout's environment"
+        ) from None
+    if not failures and not errors and code != _PYTEST_TESTS_FAILED:
+        cause = ": the changed test files hold no test it could run" if code == 5 else ""
+        raise EnvironmentError(
+            f"pytest exited {code} with no failed test, so the baseline is not red{cause}"
+        )
 
 
 def read_outcome(report: Path) -> tuple[int, int, int]:
@@ -1184,6 +1225,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
         if baseline is None:
             raise ProveTimeout(f"baseline run exceeded {PYTEST_TIMEOUT_SECS}s")
         if baseline != 0:
+            raise_unless_a_test_failed(baseline, baseline_report)
             return {
                 "verdict": "BASELINE_RED",
                 "exit": EXIT_BASELINE_RED,
