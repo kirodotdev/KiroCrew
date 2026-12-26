@@ -168,6 +168,7 @@ function ConnectionRow({ connection, switching, error, onSwitch, onRotate, onDel
     </div>
   )
 }
+import { WatchesSection } from './WatchesSection'
 
 /**
  * Settings > Webhooks: the connections (a token bound to one chat, Bot or new chat per
@@ -308,6 +309,7 @@ export function WebhooksPanel() {
       >
         <SettingsCard>{list}</SettingsCard>
       </SettingsSection>
+      <WatchesSection />
       {calls.length > 0 && (
         <SettingsSection title={i18nT('pages.settings.webhooksPanel.recent_calls')}>
           <SettingsCard>

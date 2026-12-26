@@ -45,6 +45,15 @@ _card_secs: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "late_approval_card_secs", default=None
 )
 
+#: Whether that card, once it was open for as long as its surface waits a card out, closes
+#: because the conversation needs the run to end.
+_card_yields: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar(
+    "late_approval_card_yields", default=None
+)
+
+#: How often an open card, and a run held at its turn's end, look at what ends the wait.
+_LOOK_SECS = 2.0
+
 
 class ApprovalDeferred(Exception):
     """The call's card stays open, and its turn goes on without the answer."""
@@ -71,6 +80,28 @@ def card_secs(waited_out: float) -> float:
     its run goes on meanwhile and has a window of its own (:class:`LateApprovals`)."""
     own = _card_secs.get()
     return waited_out if own is None else own
+
+
+async def card_answer(answer: asyncio.Future[T], waited_out: float) -> T:
+    """*answer*, waited for as long as its card is open (:func:`card_secs`), or
+    ``asyncio.TimeoutError``, with *answer* cancelled as :func:`asyncio.wait_for` does.
+
+    A card open longer than *waited_out* also closes once its run has to go on
+    (:class:`LateApprovals`' *yields*).
+    """
+    window, yields = card_secs(waited_out), _card_yields.get()
+    if yields is None or window <= waited_out:
+        return await asyncio.wait_for(answer, window)
+    opened = platform_compat.deadline_now()
+    try:
+        while not answer.done():
+            age = platform_compat.deadline_now() - opened
+            if age >= window or (age >= waited_out and yields()):
+                raise asyncio.TimeoutError
+            await asyncio.wait({answer}, timeout=min(window - age, _LOOK_SECS))
+        return answer.result()
+    finally:
+        answer.cancel()
 
 
 @dataclass(eq=False)
@@ -115,7 +146,9 @@ class LateApprovals:
     *waiting* is told when the run starts and stops waiting for a person. *authority* says
     whose work the run is now: a yes given under another answer to it is not used.
     *window*, asked for each card, is how many seconds it may stay open (:func:`card_secs`);
-    without it each surface's own window holds.
+    without it each surface's own window holds. *yields* ends that longer window early
+    (:func:`card_answer`). *before_wait* runs before a wait at a turn's end, which can take
+    hours: the reply so far is shown there.
     """
 
     def __init__(
@@ -124,10 +157,16 @@ class LateApprovals:
         waiting: Callable[[bool], None],
         authority: Callable[[], Hashable],
         window: Callable[[], float] | None = None,
+        yields: Callable[[], bool] | None = None,
+        before_wait: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._waiting = waiting
         self._authority = authority
         self._window = window
+        self._yields = yields
+        self._before_wait = before_wait
+        #: Whether the person stopped the run while it waited between two prompts.
+        self.stopped = False
         #: How many seconds the run waited at the ends of its turns, which no turn took.
         self.waited = 0.0
         self._cards: list[_Card] = []
@@ -186,10 +225,12 @@ class LateApprovals:
         by_mode: list[bool] = []
         token = _answered_by_mode.set(by_mode)
         secs = _card_secs.set(None if self._window is None else self._window())
+        yields = _card_yields.set(self._yields)
         try:
             # The task copies this context, so the approver reads what its caller set.
             task = asyncio.ensure_future(_answered(start))
         finally:
+            _card_yields.reset(yields)
             _card_secs.reset(secs)
             _answered_by_mode.reset(token)
         try:
@@ -308,6 +349,8 @@ class LateApprovals:
         """
         self._had.clear()
         self._asked.clear()
+        if self._cards and self._before_wait is not None:
+            await self._before_wait()
         began = time.monotonic()
         try:
             await self.answered(self._waiting)
@@ -403,4 +446,10 @@ def _named(event: Any) -> str:
     )
 
 
-__all__ = ["ApprovalDeferred", "LateApprovals", "card_secs", "note_answered_by_mode"]
+__all__ = [
+    "ApprovalDeferred",
+    "LateApprovals",
+    "card_answer",
+    "card_secs",
+    "note_answered_by_mode",
+]

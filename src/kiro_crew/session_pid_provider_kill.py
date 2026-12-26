@@ -547,7 +547,7 @@ def _marked_group_members(
 _PIDFD_ABSENT_ERRNOS = frozenset({errno.ENOSYS, errno.EPERM})
 
 
-def _signal_pid_by_identity(pid: int, sig: int, start: str) -> bool:
+def _signal_pid_by_identity(pid: int, sig: int, start: str, *, pinned_only: bool = False) -> bool:
     """Signal *pid* only while it is still the process whose start id is *start*.
 
     Returns True when the signal was delivered, False when the identity fails to
@@ -565,11 +565,12 @@ def _signal_pid_by_identity(pid: int, sig: int, start: str) -> bool:
     ``pidfd_open`` needs Linux 5.3 and this whole path is Linux-only, but a
     kernel without it must still be reachable, so there the re-verified
     ``os.kill`` stands: the same narrow window as before, never a wider one.
+    *pinned_only* refuses that fallback: False, and nothing is signalled.
     """
 
     def _by_number() -> bool:
         """The identity-verified numeric signal, for a host with no pidfd."""
-        if platform_compat.get_process_start_id(pid) != start:
+        if pinned_only or platform_compat.get_process_start_id(pid) != start:
             return False
         os.kill(pid, sig)
         return True
@@ -627,6 +628,7 @@ def _vouch_and_signal_orphaned_group(
     *,
     expected: Mapping[int, str | None] | None = None,
     require_runtime_identity: bool = True,
+    pinned_only: bool = False,
 ) -> tuple[dict[int, str | None], dict[int, str | None]]:
     """Signal a runtime's group members after its leader has been reaped, if ours.
 
@@ -713,12 +715,13 @@ def _vouch_and_signal_orphaned_group(
     # leaf-first order, so a parent cannot fork a replacement while its own
     # children are being signalled.
     signalled: dict[int, str | None] = {}
+    pin = {"pinned_only": True} if pinned_only else {}
     for member in sorted(members, reverse=True):
         start = members[member]
         if start is None:
             continue
         try:
-            if not _signal_pid_by_identity(member, sig, start):
+            if not _signal_pid_by_identity(member, sig, start, **pin):
                 continue
         except ProcessLookupError:
             continue
@@ -762,6 +765,7 @@ def signal_orphaned_spawn_group(
     instance: str,
     *,
     expected: Mapping[int, str | None] | None = None,
+    pinned_only: bool = False,
 ) -> tuple[dict[int, str | None], dict[int, str | None]]:
     """Signal a NON-agent-runtime spawn's group members after its leader is gone.
 
@@ -794,7 +798,8 @@ def signal_orphaned_spawn_group(
     spawn time and persist it with the pid they will later reap by; without the
     token there is no identity to vouch with and both maps come back empty. Check
     :func:`group_vouching_available` to report a host where the vouch cannot be
-    read as the leak it is, rather than as a completed reap.
+    read as the leak it is, rather than as a completed reap. With *pinned_only* a
+    member whose pidfd is refused is left alone, never signalled by its number.
     """
     return _vouch_and_signal_orphaned_group(
         pgid,
@@ -802,6 +807,7 @@ def signal_orphaned_spawn_group(
         instance,
         expected=expected,
         require_runtime_identity=False,
+        pinned_only=pinned_only,
     )
 
 

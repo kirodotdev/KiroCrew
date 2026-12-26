@@ -509,7 +509,7 @@ class TestHostWiring:
         monkeypatch.setattr(bot_messaging, "bots_of", lambda cfg: {})
         chat = bot_messaging.BotMessaging(tmp_path / "bm", bot_messaging.Install())
         orch = SimpleNamespace(_cfg=KiroCrewConfig(), dashboard_state=state)
-        await bot_messaging_boot._run_bot_messaging(orch, lambda name: True, chat)
+        await bot_messaging_boot._run_bot_messaging(orch, chat)
         # Its routed queues wait on it (``routing.Delivery``).
         turn_of = captured.get("turn")
         assert turn_of is not None and turn_of("dashboard:s") is turn

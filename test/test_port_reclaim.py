@@ -427,12 +427,6 @@ async def test_ps_unavailable_during_identity_check_is_unavailable() -> None:
 # _probe_gateway_healthy — real sockets
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 @pytest.mark.asyncio
 async def test_probe_healthy_true_for_responsive_server() -> None:
     async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -516,8 +510,13 @@ async def test_reclaim_leaves_a_live_v6_only_gateway_alone(
 
 @pytest.mark.asyncio
 async def test_probe_healthy_false_when_nothing_listening() -> None:
-    # Nothing is listening on a just-freed ephemeral port → connect refused.
-    assert await pr._probe_gateway_healthy(_free_port(), timeout=0.5) is False
+    # Bound and never listening, so a connect is refused and no other process can start
+    # listening on the port meanwhile, as one could on a picked and released number.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            held.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        held.bind(("127.0.0.1", 0))
+        assert await pr._probe_gateway_healthy(held.getsockname()[1], timeout=0.5) is False
 
 
 @pytest.mark.asyncio

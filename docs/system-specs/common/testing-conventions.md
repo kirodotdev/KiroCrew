@@ -3405,6 +3405,39 @@ about the code. Each is a hermeticity gap, and each has one fix:
   writes the pin into the child's own script. Put a pin that the code in a child must
   see into that child: in the script it runs, in its environment, or in a file it
   reads. A patch in the worker covers only code the worker itself runs.
+- **A socket nobody accepts on fills up, and macOS refuses the next connect.** A test
+  that stands up a listening `AF_UNIX` socket for a connect probe usually never calls
+  `accept()`, so each probe stays in the listen backlog, closed or not. When the
+  backlog is full, Linux answers a non-blocking connect with `EAGAIN` and macOS
+  answers `ECONNREFUSED`. A probe that counts `EAGAIN` as "something listens" (as
+  `protected_store._socket_answers` does) stays green on Linux and turns false on the
+  Mac at the probe past the backlog. MEASURED: `_Listening` in
+  `test/test_connected_computers_cov_protected.py` (#59552) called `listen(1)`, and
+  `test_a_runtime_bus_socket_is_enough` probes twice (its own assert, then
+  `LibsecretStore.for_account`). The first probe passed and the second raised `this
+  login has no session bus for the Secret Service` on the macOS backend shard of six
+  pull requests (run 51897699644), while Linux stayed green. Give a test listener a
+  backlog larger than the probes the test makes (`listen(16)`), or accept each
+  connection. Do not make the product count `ECONNREFUSED`: on a real host it means no
+  daemon.
+- **A port that is bound but not listening is refused only on Linux.** Linux answers a
+  connect to it with a reset (`ECONNREFUSED`). macOS drops the SYN, because the socket
+  on that port is in the CLOSED state, so the connect waits until its timeout. Code
+  that reads a timeout the same way as a refusal stays green on both (the 0.5 s probes
+  in `test_port_reclaim.py` and `test_snapshot_gateway_guard_port.py`). Code that tells
+  the two apart does not. MEASURED: `browser` reads a refusal as "is Kiro Crew
+  running?" and any other transport error as "the outcome is unknown". The
+  `no_gateway` fixture of `test/test_browser_lost_reply.py` (#59487) held a port bound
+  but not listening, so all six cases of
+  `test_an_op_no_gateway_listens_for_still_reads_as_down` got the "unknown" text on
+  macOS (Nightly run 51906845058), while Linux stayed green. #59487 did not run the
+  macOS suite. Closing the socket first and connecting to the freed number is not the
+  fix either: another xdist worker can take that number (D9). When the subject is how
+  the code reads a refusal, raise the refusal at the seam the code calls (for
+  `browser`, `mcp_core._api_urlopen` raising
+  `urllib.error.URLError(ConnectionRefusedError())`), the same way the test injects
+  its timeout. Keep a real bound port only where a timeout and a refusal give the same
+  verdict.
 - **`tmp_path` has ancestors.** A walk that runs to the filesystem root — the kirocrew
   launcher resolver's `.venv` search, `artifact_source`'s project-marker walk — finds what
   sits above the temp root: with `TMPDIR` inside a checkout that is a real

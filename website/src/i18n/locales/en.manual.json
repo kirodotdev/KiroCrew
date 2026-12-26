@@ -4427,6 +4427,7 @@
       "result_undone": "Restored: {{title}}",
       "retry": "Try again",
       "risk_code_exec": "This runs third-party code on this machine.",
+      "risk_code_exec_on": "This runs third-party code on {{machine}}.",
       "risk_widen": "This lets bots do more without asking you.",
       "risk_widen_import": "This bot will use {{servers}} without asking you.",
       "risk_widen_ack": "I understand this widens permissions",
@@ -11474,7 +11475,7 @@
         "setup_failed_title": "Browser setup failed",
         "waiting_allow_desc": "Chrome is asking. Click Allow there.",
         "credentials_label": "Use {{provider}} sign-in",
-        "credentials_hint": "Signs Kiro’s own browser in with {{provider}} so the agent can open those sites. Your Chrome is never changed, and the agent never sees the sign-in.",
+        "credentials_hint": "Signs Kiro’s own browser in with {{provider}} so the agent can open those sites. Your Chrome is never changed, but the agent may be able to read the sign-in’s cookies in Kiro’s browser.",
         "credentials_pending": "Used from the next page Kiro’s Chromium opens",
         "credentials_disabled": "Off",
         "credentials_skipped": "Not used while the agent drives your own browser",
@@ -11581,7 +11582,7 @@
         "accept_webhooks": "Accept webhooks",
         "accept_webhooks_hint": "When off, every webhook is refused. Connections and tokens are kept.",
         "connections": "Connections",
-        "connections_hint": "A connection lets a program on this computer send messages to one chat or Bot.",
+        "connections_hint": "A connection lets a program on this computer send messages to one chat or Bot. Each connection has a token: the password its program sends.",
         "new_connection": "New connection",
         "no_connections": "No connections yet",
         "target_chat": "Chat: {{name}}",
@@ -11700,6 +11701,9 @@
         "decisions_status_off": "Off",
         "decisions_status_too_slow": "Model too slow",
         "decisions_status_refused": "Not allowed",
+        "decisions_status_key_refused": "Key refused",
+        "decisions_status_quota_used": "Quota used up",
+        "decisions_status_no_key": "No key",
         "decisions_state_no_model": "On, but no model is chosen",
         "decisions_state_zero_share": "On, but the share is 0%",
         "decisions_state_moved": "On, but the address changed",
@@ -11710,6 +11714,9 @@
         "decisions_egress_not_running": "This model is not answering at the set address, so nothing is sent to it now. What follows applies once it does.",
         "decisions_browser_images_resume": "Screenshots are still turned on, so turning outlines on also lets screenshots be sent to a model that takes them.",
         "decisions_point_refused": "Your administrator does not allow this decision. Nothing is sent for it from dashboard chats.",
+        "decisions_failure_key_refused": "The model refused its key. Save a valid key, or pick another model.",
+        "decisions_failure_quota_used": "The model’s quota is used up. Wait until it renews, or pick another model.",
+        "decisions_failure_no_key": "The model has no key or sign-in. Add it, or pick another model.",
         "decisions_points_refused": "Your administrator does not allow every decision below. Nothing is sent from dashboard chats for a row that reads “Not allowed”.",
         "decisions_point_status_sentence": "{{what}} {{status}}",
         "decisions_global": "Shared settings",
@@ -13670,6 +13677,7 @@
     "why_work_state": "Task progress, like a PR waiting on review, stays in its own tool and isn't saved as a fact."
   },
   "sharedCrew": {
+    "app_data_owner_only": "Only this Crew's owner can delete app data.",
     "owner_only": "Only this Crew's owner can change this."
   },
   "memoryRecall": {

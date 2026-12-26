@@ -750,7 +750,7 @@ two reasons:
 | Reason | Actions |
 |---|---|
 | A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `crew_backup.transfer`, `api_access.manage`, `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write` |
-| It destroys something of the owner's that nothing here can restore | `session.delete`, `sessions.clear`, `session_trash.empty`, `bot.delete`, `artifact.delete`, `artifact_folder.delete_contents`, `library.delete` (skills, prompts, steering files, agent templates, knowledge), `remote_crew.delete` |
+| It destroys something of the owner's that nothing here can restore | `session.delete`, `sessions.clear`, `session_trash.empty`, `bot.delete`, `artifact.delete`, `artifact_folder.delete_contents`, `library.delete` (skills, prompts, steering files, agent templates, knowledge), `app_data.delete` (an uninstall with `purge_data`), `remote_crew.delete` |
 
 An action with no row is a teammate's too. The second reason covers work and history: a
 transcript, a Bot with its memory, a document someone wrote. A change that can be undone
@@ -850,11 +850,15 @@ the channel's token; the multi-agent channels under `/api/channels` hold none, a
 reading a channel and sending through it stay open. Deleting one deletes its transcript
 (`session.delete`). `saved_credentials.write` picks which stored secret or AWS profile the
 agents and sign-ins use: a project's AWS profile, an MCP server's client secret, an OAuth
-client, a deploy profile. A cron job's secret grant hands a
+client, a deploy profile and the default one (`PUT /api/deploy/config`). A cron job's secret grant hands a
 vault value to a job. A backup holds the raw config and an import replaces it. Turning
 Remote Control off shuts every person out until someone is at the host (the handler
 refuses the owner too on a relayed request, 403 `relay_remote_control_refused`, for the
-same reason); reading its state stays open. A remote crew's delete takes its disk.
+same reason); reading its state stays open. "Always allow" on a chat card stays a
+teammate's, with one exception: on the card of a cloud command that cannot be undone it
+saves a security setting (`soft_confirm.allow`), so a teammate answers that card once at a
+time. An app's uninstall is open and keeps its data; `purge_data` deletes the data, so the
+handler asks for the owner once it reads that field. A remote crew's delete takes its disk.
 
 Outside the table, every route the relay refuses a remote caller by its path alone
 (`kiro_relay.limits.remote_route_limit`) is the owner's: remote instances, whose routes

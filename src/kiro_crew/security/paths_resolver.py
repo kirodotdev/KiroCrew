@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, TypeVar
 from kiro_crew.executors import path_resolve_executor
 from kiro_crew.subprocess_pool import (
     OP_LONG_NAME_SPELLINGS,
+    OP_NON_FOLDERS,
     OP_REALPATH_FILE_IN_FOLDER,
     OP_REALPATH_MANY,
     OP_REALPATH_SPELLINGS,
@@ -1518,6 +1519,14 @@ def _realpaths_of_files_in_folders(paths: list[str]) -> list[str | None]:
 
     absolute = [_absolutized(path) for path in paths]
     return _child_batch(OP_REALPATH_FILE_IN_FOLDER, absolute, realpaths_of_files_in_folders)
+
+
+def _non_folders(paths: list[str]) -> list[str | None]:
+    """Each path whose name exists and leads to no folder, ``None`` otherwise, in one
+    child round trip (``_child_realpath.non_folders``)."""
+    from ._child_realpath import non_folders
+
+    return _child_batch(OP_NON_FOLDERS, paths, non_folders)
 
 
 def _child_batch(

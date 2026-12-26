@@ -635,9 +635,9 @@ Plan turns stay routed by `model.route`.
 
 #### E.2 Declared speed for edition models
 
-- `DecisionModelEntry` gains optional `latency_ms: Optional[int] = None` and `max_in_flight: int = 1`. An entry that leaves `latency_ms` out is read as 1000 ms (`UNDECLARED_LATENCY_MS`).
-- `validate_registry` bounds a declared value: `latency_ms` from 1 to the entry's `timeout_ms` (at most `MAX_TIMEOUT_MS` 5000), and `max_in_flight` from 1 to 8. `entry_speed` is the one reading, and `decisions.provider` builds the entry's spec from it.
-- Defaults equal today's values, so no existing entry changes.
+- Built. `DecisionModelEntry` has optional `latency_ms: int | None = None` and `max_in_flight: int | None = None`. An entry that leaves them out is read as 1000 ms and one request.
+- `validate_registry` bounds a declared value: `latency_ms` from 1 to the entry's `timeout_ms` (at most `MAX_TIMEOUT_MS` 5000), and `max_in_flight` from 1 to 8. `decisions.provider.entry_spec` carries both to the entry's spec.
+- An omitted value is never checked and equals today's, so no existing entry changes and none can fail to boot.
 - Realtime and `voice.addressed` qualify on `gate.capabilities().latency_ms <= REALTIME_LATENCY_MS` (500), read from declared values, never from a provider's name.
 - While the selected decision model does not qualify, Settings' Decisions card shows the point as "Model too slow", in the warning colour, and not as the active one. Consent is unchanged.
 - A local preset counts only when its measured median is at most 500 ms.
@@ -816,7 +816,7 @@ The owner asked that a report is spoken or written in the chat, not shown in a n
 
 **Phase 2: permissions (B).** Done in #54855; the proof is in its description.
 
-**Phase 3: voice (D.2, D.5 to D.8, with E.2 and E.3).** D.5 to D.8 are done in #54861; D.2, E.2 and E.3 are not built. Exit criteria:
+**Phase 3: voice (D.2, D.5 to D.8, with E.2 and E.3).** D.5 to D.8 are done in #54861; E.2 is built; D.2 and E.3 are not. Exit criteria:
 1. Over 10 summons, the median time to the first partial on a registered provider is lower with prewarm.
 2. Criteria 2 to 10 (spoken replies, full duplex, the addressee check and the hands-free session) were met in #54861; the proof is in its description.
 
