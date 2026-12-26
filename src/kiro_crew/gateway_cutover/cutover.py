@@ -28,10 +28,11 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.gateway_cutover import host_tools, leases
+from kiro_crew.gateway_cutover import host_tools, installer_launcher, leases
 from kiro_crew.gateway_cutover import plan as _plan
 from kiro_crew.gateway_cutover import service, target
 from kiro_crew.loop_lock import LoopBoundLock
+from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.security import redact
 from kiro_crew.service import gateway_backends as backends
 from kiro_crew.service import live_target
@@ -60,6 +61,12 @@ class PointerState:
     staged_cancel_available: bool
     previous: str | None = None
     live_verified: bool = True
+    #: The pointer names a checkout (usable or not): the gateway's next start is
+    #: decided by the cutover, not the installer. Gates "Restore installed build".
+    pinned: bool = False
+    #: A staged-only restore cleared the pointer in this gateway process, which still
+    #: runs the checkout until it restarts. Keeps the restart command on the page.
+    restore_restart_pending: bool = False
 
 
 class PointerUnavailable(RuntimeError):
@@ -116,13 +123,17 @@ async def pointer_state(*, fresh: bool = False) -> PointerState:
     # await, so it describes the path just returned.
     live_verified = _LIVE_VERIFIED
 
-    def _pointer_fields() -> tuple[str | None, str | None]:
+    def _pointer_fields() -> tuple[str | None, str | None, bool]:
         # Staged target and undo history come from the same pointer read: one hop,
         # one document, so the two fields cannot describe different pointers.
         previous = live_target.read_previous_target()
-        return service._staged_target(), (str(previous) if previous is not None else None)
+        return (
+            service._staged_target(),
+            (str(previous) if previous is not None else None),
+            live_target.is_pinned(),
+        )
 
-    staged, previous = await loop.run_in_executor(subprocess_executor(), _pointer_fields)
+    staged, previous, pinned = await loop.run_in_executor(subprocess_executor(), _pointer_fields)
     # The cancel-availability probe reaches the service manager (a subprocess). A
     # view that consumes this polls it, so it is only paid while a stage exists —
     # with none, the control it gates cannot render and the answer is False.
@@ -133,6 +144,9 @@ async def pointer_state(*, fresh: bool = False) -> PointerState:
         staged_cancel_available=cancel,
         previous=previous,
         live_verified=live_verified,
+        pinned=pinned,
+        # A later cutover pins again, and its own controls take over.
+        restore_restart_pending=_RESTORE_RESTART_PENDING and not pinned,
     )
 
 
@@ -355,6 +369,9 @@ _MAKE_LIVE_LOCK = LoopBoundLock()
 # restart spawns starts with it clear. Failure paths BEFORE successful
 # scheduling never set it, and ``dry_run`` never sets it.
 _MAKE_LIVE_COMMITTED = False
+#: Set by a staged-only restore (``restore_installed``); process-local, so the restart
+#: it waits for clears it.
+_RESTORE_RESTART_PENDING = False
 
 
 async def _staged_cancel_available() -> bool:
@@ -471,7 +488,7 @@ async def _make_live_inner(
     is what keeps a ``kirocrew service install`` host (a SYSTEM unit, needing
     root to bounce) able to cut over at all.
     """
-    global _MAKE_LIVE_COMMITTED, _LIVE_WORKTREE, _LIVE_CHECK_AT
+    global _MAKE_LIVE_COMMITTED, _LIVE_WORKTREE, _LIVE_CHECK_AT, _RESTORE_RESTART_PENDING
     # A cutover already scheduled in THIS process. systemd-run has returned but
     # the restart is still pending, so refuse up-front (before any validation or
     # dry_run plan) — any further mutation would race the pending restart.
@@ -755,6 +772,8 @@ async def _make_live_inner(
                 }
             try:
                 await loop.run_in_executor(subprocess_executor(), live_target.write_target, real)
+                # The pointer is pinned again, so no restore waits on a restart.
+                _RESTORE_RESTART_PENDING = False
             except (live_target.InvalidTarget, OSError) as exc:
                 # InvalidTarget refuses before anything is written. OSError can
                 # arrive AFTER the pointer has been replaced, because
@@ -1020,6 +1039,25 @@ async def _make_live_inner(
                     ),
                 }
 
+        if can_restart and isinstance(svc, backends.LaunchdBackend):
+            # The launcher about to be rewritten may be the installer's; keep it for
+            # the restore, which cannot re-derive it from a checkout. A failed record
+            # never blocks the cutover: the restore then answers
+            # restore_no_installer_record and the owner reinstalls by hand.
+            try:
+                await _off(
+                    subprocess_executor(),
+                    installer_launcher.record_first_cutover,
+                    svc.live_program(),
+                    prior_definition,
+                )
+            except OSError as exc:
+                host_tools.logger.warning(
+                    "make-live: the installed build's launchd launcher could not be "
+                    "recorded, so a restore will not be able to put it back: %s",
+                    redact_log_via_context(str(exc)),
+                )
+
         def _unwind_sync() -> bool:
             """Restore both staged surfaces. False when either did not land."""
             ok = live_target.restore(prior_content)
@@ -1091,6 +1129,9 @@ async def _make_live_inner(
                     # path does, so no further cutover mutates the pointer
                     # while the detached `kirocrew restart` is acting on it.
                     _MAKE_LIVE_COMMITTED = True
+                    # Pinned again and succeeded: no restore waits on a restart. A
+                    # cutover that fails unwinds to the old pointer and keeps it.
+                    _RESTORE_RESTART_PENDING = False
                     return {
                         "ok": True,
                         "cutover": True,
@@ -1121,6 +1162,7 @@ async def _make_live_inner(
             notice = await backends._off_loop(
                 lambda: _plan._staged_notice(real.name, unit_status, desktop_app=desktop_app)
             )
+            _RESTORE_RESTART_PENDING = False
             return {
                 "ok": True,
                 "cutover": True,
@@ -1169,6 +1211,7 @@ async def _make_live_inner(
         # can mutate the live target while the restart is pending — the fresh
         # process the restart spawns starts with this clear.
         _MAKE_LIVE_COMMITTED = True
+        _RESTORE_RESTART_PENDING = False
 
         # Invalidate the live-worktree cache so the next fleet poll re-resolves
         # the live checkout.

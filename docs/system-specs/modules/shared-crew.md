@@ -838,8 +838,8 @@ these keys, so a teammate reads the held edits and neither applies nor discards 
 
 Why some rows are there. The Terminal is a UI boundary, not a sandbox, since YOLO, cron
 scripts and app installs, all open to a teammate, reach the host too. The cutover (`POST
-/api/gateway/live-target/cutover`) chooses the code every person on the Crew runs next; a
-teammate keeps `POST /api/restart`, which restarts the same code. The Computer Use live
+/api/gateway/live-target/cutover`) and its way back (`/restore`) choose the code every
+person on the Crew runs next; a teammate keeps `POST /api/restart`, which restarts the same code. The Computer Use live
 stream and the desktop agent show and drive the host's desktop, which no role can scope
 yet. Turning Computer Use on lets every agent drive that desktop, so its settings and
 setup are the owner's too (`computer_use.write`); a teammate reads them and keeps the

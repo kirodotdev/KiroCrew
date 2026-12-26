@@ -35,14 +35,16 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.hooks")
 class AdmittedCall:
     """A webhook call that passed every check. ``entry`` is None for the legacy token.
 
-    ``admitted_at`` was read before the first check, so a pause or a rotation that lands
-    while the checks run is later than it.
+    ``cut_mark`` (``webhooks.cut_mark``) was read before the first check, so a pause or a
+    rotation that lands while the checks run is not in it. ``admitted_at`` is when the
+    call came in, which a hard Stop of the chat compares (``webhook_inbox``).
     """
 
     source: str
     token_id: str
     entry: dict[str, object] | None
     body: bytes
+    cut_mark: str
     admitted_at: float
 
 
@@ -96,8 +98,10 @@ async def admit_webhook_call(
     # flock + read-modify-write + fsync operations, and this route is externally
     # callable, so running them inline would let one caller (or a concurrent
     # dashboard token edit holding the same lock) stall the whole gateway loop.
+    store = webhooks.token_store()
     try:
-        switch_on = await asyncio.to_thread(webhooks.token_store().is_switch_on)
+        off_at, cuts = await asyncio.to_thread(store.cut_marks)
+        switch_on = await asyncio.to_thread(store.is_switch_on)
     except webhooks.WebhookStoreUnreadable:
         # The store exists but cannot be parsed. Reads fail closed rather
         # than reporting an empty store, so answer with the same 503 shape an
@@ -361,4 +365,5 @@ async def admit_webhook_call(
             # between the two reads.
             logger.warning("webhook credential last_used_at stamp failed", exc_info=True)
     webhooks.record_auth_success(source)
-    return AdmittedCall(source, token_id, source_entry, raw_body, admitted_at)
+    mark = webhooks.cut_mark(off_at, cuts.get(token_id))
+    return AdmittedCall(source, token_id, source_entry, raw_body, mark, admitted_at)

@@ -1,0 +1,59 @@
+"""The Event service's contract: its rows, its ports and the event it sends.
+
+A row is one subscription: who made it (``made_by``), the address it sends to (``to``,
+opaque), what it listens for (``source``) and how far it read. Every event it sends is
+the inbox event of :mod:`kiro_crew.portable_events`, ``{"id","type","data"}``, whose body
+is a pure function of the row and the occurrence, so a resend after a crash is the same
+delivery.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Protocol
+
+#: The type of every event a match sends.
+TYPE_MATCH = "kiro.event.match"
+#: The ``data`` version of the events this build sends.
+DATA_VERSION = 1
+
+#: Row health. A slow, broken or gone server marks only its own rows.
+HEALTH_OK = "ok"
+#: The source or the address cannot take events now; the row keeps what it owes.
+HEALTH_RETRYING = "retrying"
+#: The row's daily wakes are spent; it resumes at the next UTC day.
+HEALTH_PAUSED = "paused"
+HEALTHS = (HEALTH_OK, HEALTH_RETRYING, HEALTH_PAUSED)
+
+#: Source kinds this build reads.
+SOURCE_RESOURCE = "resource"
+SOURCE_KINDS = (SOURCE_RESOURCE,)
+
+#: Rows one maker may hold per source kind (``rfc-mcp-events.md`` §4.7).
+ROWS_PER_MAKER = {SOURCE_RESOURCE: 20}
+#: The longest text kept for one row's note and health reason.
+NOTE_MAX = 500
+
+
+class Refused(Exception):
+    """A row that cannot be put. *code* is stable; *reason* names no secret."""
+
+    def __init__(self, code: str, reason: str = ""):
+        super().__init__(code)
+        self.code = code
+        self.reason = reason
+
+
+class Sender(Protocol):
+    """Where events go: ``portable_events.api.Port.send``, nothing more."""
+
+    def send(self, *, address: str, event: dict) -> dict: ...
+
+
+class EventPort(Protocol):
+    """One implementation now: :class:`kiro_crew.events.local.LocalEvents`."""
+
+    def put(self, *, subscription: dict[str, Any]) -> dict[str, Any]:
+        """Store one row; the same id replaces it. ``Refused`` past a limit."""
+
+    def delete(self, *, id: str) -> None:
+        """End the row. Unknown ids are a no-op."""

@@ -701,6 +701,22 @@ class TestOnlyASupervisedGatewayRestartsInPlace:
         finally:
             restart_gate._cancel_commit_hold(gate.state)
 
+    async def test_a_supervised_gateway_a_restore_unpinned_takes_the_stop_and_spawn(
+        self, gate, monkeypatch
+    ):
+        """An exec in place would start the worktree's interpreter the restore left
+        running, so the CLI's stop and spawn starts the caller's install instead."""
+        from kiro_crew.gateway_cutover import cutover
+
+        gate.shape = None
+        monkeypatch.setattr(cutover, "_RESTORE_RESTART_PENDING", True)
+
+        status, body = await gate.ask(_RESTART)
+
+        assert (status, body["code"]) == (403, _UNSUPERVISED)
+        assert gate.tasks() == 0 and gate.restarts == []
+        assert gate.decision() == ("denied", f"reason={_UNSUPERVISED} why=restore_pending")
+
     async def test_an_unverified_caller_gets_its_own_refusal_not_the_shape(self, gate):
         gate.provenance = None
         gate.shape = "terminal"

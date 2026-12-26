@@ -19,6 +19,7 @@
  */
 import type { ChatSlot } from '../../types'
 import { stripMd } from './notifMeta'
+import { approvalWaitId } from './notificationInboxCount'
 import type { NotificationInboxServerItem } from '../../api/client/notifications'
 import type { InboxItemContext, InboxServerBrief, InboxText, QuestionCardBrief } from '../../types/questionBrief'
 import { stripOptionMarkers } from '../../app-sdk/protocol/optionMarker'
@@ -43,7 +44,7 @@ export interface InboxItemExtra {
  *  chat that waits only in the chat by its slot, which no other item's is. */
 export function serverIdsFor(item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot>): string[] {
   if (item.kind === 'note') return [`note:${item.note.ts}`]
-  if (item.kind === 'approval_row') return [`approval:${item.note.approval_id ?? ''}:${item.note.approval_instance ?? ''}`]
+  if (item.kind === 'approval_row') return [approvalWaitId(item.note)]
   const a = item.attention
   const ids: string[] = []
   if (a.approval && a.native) ids.push(`native:${a.slot}:${a.approval.id}:${a.approval.request_mid ?? ''}`)
@@ -103,6 +104,21 @@ export function waitKey(item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot
   const s = slotByKey.get(item.slot)
   return `${item.id}@${s?.last_activity_ts || s?.last_turn_ts || ''}`
 }
+
+/** The ids that take *item* off the inbox when the person dismisses it: the ids the server
+ *  gives the wait itself, a chat's with its activity (`waitKey`'s rule and the gateway's
+ *  `chat_wait_id`), so the next wait in that chat is listed. None for a stored note: that
+ *  one is deleted (`dismissedNotes`). */
+export function dismissIdsFor(item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot>): string[] {
+  return serverIdsFor(item, slotByKey).filter(id => !id.startsWith('note:')).map(id => {
+    if (!id.startsWith('chat:')) return id
+    const s = slotByKey.get(item.slot ?? '')
+    return `${id}@${s?.last_activity_ts || s?.last_turn_ts || ''}`
+  })
+}
+
+/** The rows of the notification store *item* stands for, which leave with it. */
+export const dismissedNotes = (item: InboxItem): readonly string[] => item.kind === 'attention' ? item.noteTs : [item.note.ts]
 
 /** Whether a server id names what its chat waits for now. A note and a coordinator
  *  approval can outlive the turn they came from, so the gateway gives each the chat as it

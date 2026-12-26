@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
+from typing import Any
 
 from kiro_crew.event_watch.sources import WatchItem
 
@@ -39,12 +40,16 @@ class WatchState:
     #: ``ITEMS_MAX`` rows of :func:`news_rows`, and how many more there were.
     pending: list[dict[str, str]] = field(default_factory=list)
     pending_more: int = 0
-    #: When it was found: turning webhooks off after that drops it.
-    pending_at: float = 0.0
-    #: The same for news that waits in a busy chat's queue, which a restart empties.
-    queued: list[dict[str, str]] = field(default_factory=list)
-    queued_more: int = 0
-    queued_at: float = 0.0
+    #: Messages that wait in a busy chat's queue, which a restart empties, oldest first:
+    #: the queue entry's id, the text and how many items it is about.
+    waiting: list[dict[str, Any]] = field(default_factory=list)
+    #: When webhooks had last been turned off as ``pending`` and ``waiting`` were found:
+    #: both go once that is another time.
+    off_at: float = 0.0
+    #: The first poll could not record all there is (``PollResult.partial``).
+    partial: bool = False
+    #: The last check that saved something.
+    checked_at: float | None = None
     failures: int = 0
     error_code: str = ""
     error: str = ""

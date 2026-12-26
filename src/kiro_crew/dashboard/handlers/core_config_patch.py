@@ -356,7 +356,9 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
     if not isinstance(body, dict):
         return _deny("invalid JSON", "invalid JSON body", code="body_not_object")
 
-    path_key: str = body.get("path", "")
+    path_key = body.get("path", "")
+    if not isinstance(path_key, str):
+        return _deny("path must be a string", code="invalid_field_type")
     value: Any = body.get("value")
     from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
     from kiro_crew.shared_crew.teammate_rules import owner_rule_for_config_key

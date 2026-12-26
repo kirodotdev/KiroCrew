@@ -482,6 +482,19 @@ class McpResourceSubscriptionsConfig:
             restart=True,
         ),
     )
+    event_service: bool = field(
+        default=False,
+        metadata=_meta(
+            "Durable Resource Wakes",
+            "Send resource wakes through the Event service into the chat's own "
+            "durable inbox instead of straight into the chat, so a wake that is "
+            "owed or waiting survives a gateway restart. Needs Resource "
+            "Subscriptions on and the chat wake inbox (channel_servers.wakes) set. "
+            "A wake keeps today's rights. Takes effect after a restart. "
+            "Default False -- opt-in.",
+            restart=True,
+        ),
+    )
     max_pinned_backends: int = field(
         default=16,
         metadata=_meta(

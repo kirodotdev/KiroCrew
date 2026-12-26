@@ -6807,6 +6807,7 @@
         "response_spill_threshold_bytes": 262144,
         "resource_subscriptions": {
           "enabled": false,
+          "event_service": false,
           "max_pinned_backends": 16
         }
       }
@@ -7310,6 +7311,7 @@
       "enumValues": null,
       "defaultValue": {
         "enabled": false,
+        "event_service": false,
         "max_pinned_backends": 16
       }
     },
@@ -7323,6 +7325,21 @@
       "tags": [],
       "label": "Resource Subscriptions",
       "help": "Let a session keep an MCP resource subscription after its kiro-cli exits. Kiro Crew then holds one gateway connection per session and server for it. Off, every subscribe is refused and stored subscriptions are not resumed. Takes effect after a restart; a subscribe made after turning it off is refused at once. Default False -- opt-in.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "mcp_gateway.resource_subscriptions.event_service",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Durable Resource Wakes",
+      "help": "Send resource wakes through the Event service into the chat's own durable inbox instead of straight into the chat, so a wake that is owed or waiting survives a gateway restart. Needs Resource Subscriptions on and the chat wake inbox (channel_servers.wakes) set. A wake keeps today's rights. Takes effect after a restart. Default False -- opt-in.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,

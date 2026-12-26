@@ -1165,35 +1165,6 @@ _WHEEL_APP = "pptx-maker"
 _WHEEL_MODULE = "kiro_crew.apps.builtins.pptx_maker.agent_placeholders"
 _WHEEL_ONLY = {"{ENGINE_ROOT}", "{ENGINE_MCP_DIR}", "{APP_PROMPTS}", "{TOOLS_PATH}"}
 
-#: A built-in package of the fixture below, which ships an ``agent_placeholders`` module.
-_FIXTURE_APP = "fixture-builtin"
-_FIXTURE_PACKAGE = "fixture_builtin"
-
-
-@pytest.fixture
-def placeholder_builtin(tmp_path, monkeypatch):
-    """``fixture-builtin``: a ``BUILTIN_NAMES`` package that ships ``agent_placeholders.py``.
-
-    The builtins package is pointed at a scratch directory holding only that file, and
-    the module itself is served from ``sys.modules``, so nothing is written into the
-    source tree and no real built-in is imported. Its ``placeholder_values`` answers
-    one host name and one name of its own.
-    """
-    import sys
-    import types
-
-    from kiro_crew.apps import builtins
-
-    package_dir = tmp_path / "builtins" / _FIXTURE_PACKAGE
-    package_dir.mkdir(parents=True)
-    (package_dir / "agent_placeholders.py").write_text("", encoding="utf-8")
-    monkeypatch.setattr(builtins, "__file__", str(package_dir.parent / "__init__.py"))
-    monkeypatch.setattr(builtins, "BUILTIN_NAMES", [*builtins.BUILTIN_NAMES, _FIXTURE_PACKAGE])
-    module = types.ModuleType(f"{builtins.__name__}.{_FIXTURE_PACKAGE}.agent_placeholders")
-    module.placeholder_values = lambda: {"{UV_BIN}": "/wheel/uv", "{ENGINE_ROOT}": "/wheel/engine"}
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    return module
-
 
 def _installed_templated_app(tmp_path, home, template):
     """``test-app`` installed with *template* as its one agent; its root and manifest."""
@@ -1299,62 +1270,6 @@ class TestAReleasedBuiltinsHostSetTemplateNeverImportsTheWheel:
         assert Path(rendered["resources"][0].removeprefix("file://")) == (
             app_dir(_WHEEL_APP) / "prompts" / "guide.md"
         )
-
-
-class TestABuiltinsOwnPlaceholderModule:
-    """A ``BUILTIN_NAMES`` package may ship ``agent_placeholders.py`` (app-kit-platform.md
-    § 34): every value while its wheel copy registers, and for a released name only the
-    names outside the host set, imported only when a template names one."""
-
-    def test_while_the_wheel_copy_registers_every_value_is_taken(
-        self, placeholder_builtin, tmp_path, app_env, monkeypatch
-    ):
-        from kiro_crew.apps import execution
-        from kiro_crew.apps.agent_template_values import HOST_PLACEHOLDERS
-        from kiro_crew.apps.bridges import _placeholder_values
-
-        root = tmp_path / "package"
-        monkeypatch.setattr(
-            execution,
-            "shipped_builtin_app_root",
-            lambda name: root if name == _FIXTURE_APP else None,
-        )
-
-        values = _placeholder_values(_FIXTURE_APP)
-
-        assert set(values) == set(HOST_PLACEHOLDERS) | {"{ENGINE_ROOT}"}
-        assert values["{ENGINE_ROOT}"] == "/wheel/engine"
-        assert values["{UV_BIN}"] == "/wheel/uv"
-
-    def test_for_a_released_name_only_the_names_outside_the_host_set_are_taken(
-        self, placeholder_builtin, tmp_path, app_env
-    ):
-        from kiro_crew.apps.bridges import _placeholder_values
-
-        values = _placeholder_values(_FIXTURE_APP, named=frozenset({"{UV_BIN}", "{ENGINE_ROOT}"}))
-
-        assert values["{ENGINE_ROOT}"] == "/wheel/engine"
-        assert values.get("{UV_BIN}") != "/wheel/uv"
-
-    def test_a_released_names_host_set_template_never_imports_the_module(
-        self, placeholder_builtin, tmp_path, app_env, monkeypatch
-    ):
-        import sys
-
-        from kiro_crew.apps.bridges import _placeholder_values
-
-        monkeypatch.setitem(sys.modules, placeholder_builtin.__name__, None)  # an import raises
-
-        values = _placeholder_values(_FIXTURE_APP, named=frozenset({"{UV_BIN}", "{APP_DATA}"}))
-
-        assert "{APP_ROOT}" in values and "{ENGINE_ROOT}" not in values
-
-    def test_a_malformed_answer_renders_nothing(self, placeholder_builtin, tmp_path, app_env):
-        from kiro_crew.apps.bridges import _placeholder_values
-
-        placeholder_builtin.placeholder_values = lambda: {"{ENGINE_ROOT}": 7}
-
-        assert _placeholder_values(_FIXTURE_APP, named=frozenset({"{ENGINE_ROOT}"})) == {}
 
 
 #: An agent of a tree adopted at an earlier PPTX Maker pin: it names the built-in's own

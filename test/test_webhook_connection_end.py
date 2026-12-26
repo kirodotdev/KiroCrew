@@ -20,15 +20,19 @@ from webhook_connection_helpers import (
     add_bot,
     desk_fixture,
     injected,
+    retry_at_once,
     stored,
     wired_fixture,
 )
 
 from kiro_crew import webhooks
 from kiro_crew.apps import webhook_connections_sdk
-from kiro_crew.dashboard import create_rate_limit, webhook_queue
-from kiro_crew.dashboard.chat_runner import _start_next_queued_turn
+from kiro_crew.dashboard import create_rate_limit, gateway_notice, webhook_queue
+from kiro_crew.dashboard.chat_runner import _start_next_queued_turn, chat_done_payload
+from kiro_crew.dashboard.chat_turn import queue_drain
 from kiro_crew.dashboard.handlers import hooks as H
+from kiro_crew.dashboard.session_control import containment_meta
+from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
 from kiro_crew.shared_crew import admission_entry, admission_gate
 from kiro_crew.testing.wait import async_wait_until
 
@@ -156,8 +160,6 @@ async def test_a_rotation_by_another_gateway_stops_what_the_old_token_queued(des
     await async_wait_until(lambda: desk.agent.prompts)
     await desk.send(raw, "old token text")
     new_raw, _, _ = webhooks.token_store().rotate(token_id, overlap_seconds=overlap)
-    rotated = time.time()
-    await async_wait_until(lambda: time.time() > rotated)  # a coarse clock stamps both alike
     assert (await desk.send(new_raw, "new token text"))[1]["status"] == "queued"
 
     ran = await _finish(desk, slot)
@@ -176,8 +178,6 @@ async def test_access_cut_and_given_back_by_another_gateway_revives_nothing(desk
     store = webhooks.token_store()
     for on in (False, True):
         store.update(token_id, enabled=on) if cut == "pause" else store.set_switch(on)
-    given_back = time.time()
-    await async_wait_until(lambda: time.time() > given_back)
     assert (await desk.send(raw, "after it"))[1]["status"] == "queued"
 
     ran = await _finish(desk, slot)
@@ -209,7 +209,7 @@ async def test_access_cut_while_the_drain_reads_parked_work_starts_nothing(desk,
     _, token_id = _connection()
     names = {
         webhook_queue.CONNECTION_META_KEY: token_id,
-        webhook_queue.ADMITTED_META_KEY: time.time(),
+        webhook_queue.CUT_META_KEY: webhooks.cut_mark(0.0, 0.0),
     }
     slot.queue_append("leaked text", kind="webhook_message", meta=names)
 
@@ -252,7 +252,162 @@ async def test_the_switch_for_all_drops_every_queued_message_and_no_other_entry(
     assert "typed by the owner" in await _finish(desk, slot)
 
 
-@pytest.mark.parametrize("ended_by", ["removed", "paused", "switch", "expired", "unreadable"])
+@pytest.mark.parametrize("cut", ["pause", "rotate", "switch"])
+@pytest.mark.parametrize("before", [0, 1])
+async def test_a_cut_holds_when_the_clock_steps_back(desk, monkeypatch, cut, before):
+    """*before*: cuts made earlier, by the clock that ran ahead."""
+    slot = desk.open_chat()
+    raw, token_id = _connection()
+    store = webhooks.token_store()
+
+    def cut_off() -> None:
+        if cut == "rotate":
+            store.rotate(token_id, overlap_seconds=0)
+            return
+        for on in (False, True):
+            store.update(token_id, enabled=on) if cut == "pause" else store.set_switch(on)
+
+    for _ in range(before):
+        if cut == "rotate":
+            raw, _, _ = store.rotate(token_id, overlap_seconds=0)
+        else:
+            cut_off()
+    desk.agent.hold = True
+    await desk.say(slot, "work")
+    await async_wait_until(lambda: desk.agent.prompts)
+    assert (await desk.send(raw, "before the cut"))[1]["status"] == "queued"
+    earlier = time.time() - 7200
+    monkeypatch.setattr(webhooks, "time", SimpleNamespace(time=lambda: earlier))
+    cut_off()
+    assert "before the cut" not in await _finish(desk, slot)
+    assert slot._queue == []
+
+
+@pytest.mark.parametrize("unread", ["store", "roster"])
+async def test_a_message_waits_while_its_connection_cannot_be_read(
+    desk, grant, monkeypatch, unread
+):
+    retry_at_once(monkeypatch)
+    if unread == "roster":
+        add_bot(BOT)
+        raw, _ = _connection(f"app:{APP}", BOT, kind="bot")
+        assert (await desk.send(raw, "first"))[0] == 202
+        slot = desk.state.get_slot(f"member-{BOT}")
+        await desk.quiet(slot)
+    else:
+        slot = desk.open_chat()
+        raw, _ = _connection()
+    desk.agent.hold = True
+    await desk.say(slot, "work")
+    await async_wait_until(lambda: "work" in str(desk.agent.prompts[-1:]))
+    assert (await desk.send(raw, "held text"))[1]["status"] == "queued"
+    slot.queue_append("typed by the owner")
+    path = webhooks.token_store().path
+    stored_text = path.read_text(encoding="utf-8")
+    if unread == "roster":
+        grant["bot"] = webhook_connections_sdk.UNAVAILABLE
+    else:
+        path.write_text("{broken", encoding="utf-8")
+
+    desk.agent.release.set()
+    # It delays nothing that came after it, and the chat says once that it waits.
+    await async_wait_until(lambda: "typed by the owner" in str(desk.agent.prompts))
+    await async_wait_until(lambda: not slot.running)
+    assert ["held text" in str(entry["content"]) for entry in slot._queue] == [True]
+    # The chat has nothing left to do, so the page says the turn is done.
+    done = await chat_done_payload(desk.state, slot)
+    assert done["continuing"] is False
+    assert "held text" not in str(desk.agent.prompts)
+    said = [
+        row
+        for row in slot.messages
+        if (row.get("meta") or {}).get("notice")
+        == gateway_notice.GATEWAY_NOTICE_WEBHOOK_MESSAGE_WAITING
+    ]
+    assert len(said) == 1
+
+    if unread == "roster":
+        grant["bot"] = ""
+    else:
+        path.write_text(stored_text, encoding="utf-8")
+    await desk.quiet(slot)
+    assert str(desk.agent.prompts).count("held text") == 1
+    # What only the drain needs is not on the transcript's row.
+    [row] = [row for row in injected(slot) if "held text" in str(row["content"])]
+    assert webhook_queue.CUT_META_KEY not in row["meta"]
+
+
+LINK = "C0LINKED|1700000000.000100"
+
+
+@pytest.mark.parametrize("at_boot", [True, False])
+async def test_a_card_that_falls_away_does_not_let_a_held_message_run(desk, monkeypatch, at_boot):
+    """The drain picks the person's restored card, drops it and picks again: what is held
+    is not next."""
+    slot = desk.open_chat()
+    _, token_id = _connection()
+    # The message was let in with the link, the card was not.
+    slot.linked_session_key = LINK
+    meta = {webhook_queue.CONNECTION_META_KEY: token_id, **containment_meta(desk.state, slot)}
+    slot.linked_session_key = ""
+    held = slot.queue_append("held text", kind="webhook_message", meta=meta)
+    card = slot.queue_append("the card")
+    slot._queue[1].update({RESTORED_QUEUE_KEY: True, RESTORED_SEND_CHOSEN_KEY: not at_boot})
+    for queue_id in (held, card):
+        slot.append("queued", "x", "msg msg-queued", meta={"queueId": queue_id})
+    webhooks.token_store().path.write_text("{broken", encoding="utf-8")
+    hold_unread = webhook_queue.hold_unread
+
+    def then_linked(*args):
+        starts = hold_unread(*args)
+        assert starts and [entry["id"] for entry in slot._queue] == [card, held]
+        slot.linked_session_key = LINK
+        return starts
+
+    monkeypatch.setattr(webhook_queue, "hold_unread", then_linked)
+    previous = queue_drain._RESTORED_DRAIN_IDS.get()
+    queue_drain._RESTORED_DRAIN_IDS.set({slot.key: frozenset({card})} if at_boot else {})
+    try:
+        assert await _start_next_queued_turn(desk.state, slot) is False
+    finally:
+        queue_drain._RESTORED_DRAIN_IDS.set(previous)
+    assert [entry["id"] for entry in slot._queue] == [held] and desk.agent.prompts == []
+    slot._queue.clear()
+
+
+async def test_a_held_message_shows_in_the_order_it_waits_in(desk):
+    slot = desk.open_chat()
+    ids = [
+        slot.queue_append("x", kind="webhook_message", meta={"webhookConnection": "wht_1"}),
+        slot.queue_append("typed"),
+    ]
+    for queue_id in ids:
+        slot.append("queued", "x", "msg msg-queued", meta={"queueId": queue_id})
+    webhook_queue.hold_unread(desk.state, slot, {ids[0]: webhook_queue.UNREAD})
+    rows = [row["meta"]["queueId"] for row in slot.messages if row["role"] == "queued"]
+    assert rows == [entry["id"] for entry in slot._queue] == ids[::-1]
+    slot._queue.clear()
+
+
+async def test_a_message_that_waited_unread_is_dropped_once_its_end_is_read(desk, monkeypatch):
+    retry_at_once(monkeypatch)
+    slot = desk.open_chat()
+    raw, token_id = _connection()
+    desk.agent.hold = True
+    await desk.say(slot, "work")
+    await async_wait_until(lambda: desk.agent.prompts)
+    await desk.send(raw, "leaked text")
+    store = webhooks.token_store()
+    store.update(token_id, enabled=False)
+    paused = store.path.read_text(encoding="utf-8")
+    store.path.write_text("{broken", encoding="utf-8")
+    desk.agent.release.set()
+    await async_wait_until(lambda: slot in webhook_queue._retrying)
+    store.path.write_text(paused, encoding="utf-8")
+    assert "leaked text" not in await _finish(desk, slot)
+
+
+@pytest.mark.parametrize("ended_by", ["removed", "paused", "switch", "expired"])
 async def test_the_drain_asks_the_store_before_a_queued_message_runs(desk, monkeypatch, ended_by):
     """Changes no route of this process made: an uninstall, another process, the clock."""
     slot = desk.open_chat()
@@ -268,11 +423,9 @@ async def test_the_drain_asks_the_store_before_a_queued_message_runs(desk, monke
         store.update(token_id, enabled=False)
     elif ended_by == "switch":
         store.set_switch(False)
-    elif ended_by == "expired":
+    else:
         later = SimpleNamespace(time=lambda: 1e11)
         monkeypatch.setattr(webhook_queue, "time", later)
-    else:
-        store.path.write_text("{broken", encoding="utf-8")
 
     assert "leaked text" not in await _finish(desk, slot)
     assert _queued_text(slot) == ""
@@ -281,13 +434,13 @@ async def test_the_drain_asks_the_store_before_a_queued_message_runs(desk, monke
 
 async def test_a_connection_that_ends_after_the_first_sweep_is_caught_by_the_second(desk):
     slot = desk.open_chat()
-    slot.queue_append(
+    queued = slot.queue_append(
         "x", kind="webhook_message", meta={webhook_queue.CONNECTION_META_KEY: "wht_1"}
     )
-    webhook_queue.drop_ended(desk.state, slot, {"wht_1": {"expires_at": time.time() + 3600}})
+    webhook_queue.drop_ended(desk.state, slot, {queued: {"expires_at": time.time() + 3600}})
     webhook_queue.drop_ended(desk.state, slot, {})
     assert len(slot._queue) == 1
-    webhook_queue.drop_ended(desk.state, slot, {"wht_1": {"expires_at": time.time() - 1}})
+    webhook_queue.drop_ended(desk.state, slot, {queued: {"expires_at": time.time() - 1}})
     assert slot._queue == []
 
 
@@ -298,7 +451,9 @@ async def test_the_chat_counts_as_taken_while_the_drain_reads_the_store(desk, mo
         "x", kind="webhook_message", meta={webhook_queue.CONNECTION_META_KEY: token_id}
     )
     seen: list[bool] = []
-    monkeypatch.setattr(webhook_queue, "_read", lambda _ids, _app: seen.append(slot.running) or {})
+    monkeypatch.setattr(
+        webhook_queue, "_read", lambda ids, _app: seen.append(slot.running) or dict.fromkeys(ids)
+    )
     await webhook_queue.read_connections(slot)
     assert (seen, slot.running) == ([True], False)
     slot._queue.clear()
@@ -521,3 +676,39 @@ async def test_the_list_gives_a_bot_the_name_people_see(desk):
         ("crew-1f2e", "crew-1f2e", "Release helper"),
         ("code-reviewer", "code-reviewer", "code-reviewer"),
     ]
+
+
+async def test_a_message_on_the_new_token_outlives_a_read_from_before_the_rotation(desk):
+    slot = desk.open_chat()
+    _, token_id = _connection()
+    store = webhooks.token_store()
+
+    def queue(text: str) -> str:
+        off_at, cuts = store.cut_marks()
+        meta = {
+            webhook_queue.CONNECTION_META_KEY: token_id,
+            webhook_queue.CUT_META_KEY: webhooks.cut_mark(off_at, cuts[token_id]),
+        }
+        return slot.queue_append(text, kind="webhook_message", meta=meta)
+
+    queue("on the old token")
+    read = await webhook_queue.read_connections(slot)
+    store.rotate(token_id, overlap_seconds=0)
+    kept = queue("on the new token")
+    webhook_queue.drop_ended(desk.state, slot, read)
+    assert kept in [entry["id"] for entry in slot._queue]
+    webhook_queue.drop_ended(desk.state, slot, await webhook_queue.read_connections(slot))
+    assert [entry["id"] for entry in slot._queue] == [kept]
+    slot._queue.clear()
+
+
+async def test_one_long_wait_is_said_once(desk, monkeypatch):
+    monkeypatch.setattr(webhook_queue, "RETRY_SECONDS", ())  # flake-ok: no retry, no wait
+    slot = desk.open_chat()
+    held = slot.queue_append("x", kind="webhook_message", meta={"webhookConnection": "wht_1"})
+    for _ in range(2):
+        webhook_queue.hold_unread(desk.state, slot, {held: webhook_queue.UNREAD})
+        await async_wait_until(lambda: slot not in webhook_queue._retrying)
+    notices = [(row.get("meta") or {}).get("notice") for row in slot.messages]
+    assert notices.count(gateway_notice.GATEWAY_NOTICE_WEBHOOK_MESSAGE_WAITING) == 1
+    slot._queue.clear()

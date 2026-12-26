@@ -345,6 +345,11 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
         )
     meta = service.subscription(sk, server, uri)
     _audit(sk, operation, "allowed", f"server={server} id={meta.id if meta else ''}")
+    if meta is not None and getattr(request.app["state"], "_resource_events", None) is not None:
+        from kiro_crew.dashboard.resource_event_sink import hold_row
+
+        # Through the Event service: the row, with the grant of the turn that subscribed.
+        await hold_row(request.app["state"], sk, server, uri, meta.id, meta.instruction)
     return web.json_response(
         {
             "ok": True,

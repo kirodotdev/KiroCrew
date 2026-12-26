@@ -34,7 +34,6 @@ import argparse
 import asyncio
 import functools
 import importlib
-import importlib.machinery
 import logging
 import os
 import shutil
@@ -57,8 +56,6 @@ from kiro_crew import (
     sandbox_launch_mark,
     version_line,
 )
-from kiro_crew.apps import builtins as _builtins_pkg
-from kiro_crew.apps.builtins import BUILTIN_NAMES as _BUILTIN_NAMES
 from kiro_crew.cli_log_files import (  # noqa: F401 -- re-exported for existing callers
     BOOT_LOG_GENERATIONS,
     BOOT_LOG_GENERATIONS_MAX_BYTES,
@@ -315,25 +312,6 @@ def _detect_project_dir() -> str | None:
     2. Read saved path from config_dir()/project_dir (respects KIROCREW_HOME)
     """
     return detect_project_dir(_project_dir_file)
-
-
-def _builtin_mcp_server_available(name: str) -> bool:
-    """True when ``kiro_crew.apps.builtins.<name>.mcp_server`` resolves.
-
-    Every builtin gets HTTP routes, but only one that ships an ``mcp_server``
-    module gets an ``mcp-<name>`` verb, so no verb dies with a raw
-    ``ModuleNotFoundError``.
-
-    Uses ``PathFinder``, not ``importlib.util.find_spec``: ``find_spec`` IMPORTS
-    the parent package, and every builtin's ``__init__`` pulls in its whole
-    ``backend.routes`` chain. ``PathFinder`` executes nothing; the cost is one
-    directory listing per builtin package.
-    """
-    finder = importlib.machinery.PathFinder
-    pkg_spec = finder.find_spec(name, list(_builtins_pkg.__path__))
-    if pkg_spec is None or not pkg_spec.submodule_search_locations:
-        return False
-    return finder.find_spec("mcp_server", list(pkg_spec.submodule_search_locations)) is not None
 
 
 def _exit_on_pending_save(entry: Callable[[], None]) -> Callable[[], None]:
@@ -678,15 +656,6 @@ def main() -> None:
     # granted ``@kirocrew-secrets`` may send a write to an owner-authorized origin
     # with a Custom secret whose value never reaches the model).
     sub.add_parser("mcp-secrets")
-
-    # Builtin app MCP servers (spawned by the agent backend, not user-facing);
-    # see _builtin_mcp_server_available. The probe runs only when argv names an
-    # ``mcp-*`` command: the verbs are hidden from help otherwise, so every other
-    # command, the gateway boot included, pays nothing for it.
-    _probe_mcp_verbs = any(_a.startswith("mcp-") for _a in sys.argv[1:])
-    for _bname in _BUILTIN_NAMES:
-        if not _probe_mcp_verbs or _builtin_mcp_server_available(_bname):
-            sub.add_parser(f"mcp-{_bname}")
 
     cli_parser_agent.register_computer_parser(sub)
     cli_parser_agent.register_trace_parser(sub)
@@ -1244,21 +1213,6 @@ def main() -> None:
         # never loads the sandboxed forwarder just to exist. It does NOT import
         # the vault -- the vault read happens host-side in the dashboard handler.
         importlib.import_module("kiro_crew.mcp_secrets").run_mcp_server()
-    elif args.command.startswith("mcp-") and args.command[4:] in _BUILTIN_NAMES:
-        # _run_app_mcp_server is the same helper `kirocrew app mcp <name>` uses:
-        # a clean stderr line + exit 1 on ImportError, never a raw traceback.
-        from kiro_crew.apps.builtin_adoption import builtin_package_released
-        from kiro_crew.cli_commands_app import _run_app_mcp_server
-
-        if builtin_package_released(args.command[4:]):
-            # The app now runs from its own repository; the wheel copy's server
-            # must not answer for it.
-            print(
-                "This app is installed from its repository; use `kirocrew app mcp <name>`.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        _run_app_mcp_server(args.command[4:])
     elif args.command == "computer":
         # Deferred import: ``computer_use.cli`` reaches the driver seam, and the
         # macOS driver loads native frameworks on first use. Keeping it out of
