@@ -362,6 +362,12 @@ class LightsailLaunchEngine:
         except Exception as exc:
             setattr(exc, "tag_unverified", True)
             raise _created_nothing(exc)
+        if not self._ship_source():
+            # A release tag that cannot be confirmed stops the launch before anything exists.
+            try:
+                notes.put(release_ref=self._ref())
+            except Exception as exc:
+                raise _created_nothing(exc)
         say("Creating the activation")
         try:
             activation = ssm_hybrid.create_activation(
@@ -670,7 +676,7 @@ class LightsailLaunchEngine:
         """What the host installs: this checkout's own source when the gateway runs from one
         (shipped as the EC2 lane ships it), else this build's release tag."""
         if not self._ship_source():
-            return lightsail_install.Source(ref=self._ref())
+            return lightsail_install.Source(ref=notes.get("release_ref") or self._ref())
         role = self._aws()(
             ["iam", "get-role", "--role-name", iam_lightsail.NODE_ROLE_NAME],
             profile,

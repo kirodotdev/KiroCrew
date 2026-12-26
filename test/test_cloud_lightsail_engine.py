@@ -629,6 +629,20 @@ def test_a_released_gateway_installs_its_release_tag(world, tmp_path) -> None:
     assert not any(a[:2] == ["s3api", "put-object"] for a in world.argv)
 
 
+def test_a_release_tag_that_cannot_be_confirmed_creates_nothing(world, tmp_path) -> None:
+    engine = _engine(world, tmp_path, ship=False)
+    engine.preflight("p", REGION, launched_by="dev-fleet")
+
+    def unconfirmed() -> str:
+        raise AWSError("The launch stopped before creating anything: no release tag confirmed")
+
+    engine._resolve_ref = unconfirmed
+    with pytest.raises(AWSError) as got:
+        engine.provision(tag=TAG, size_key="light", profile="p", region=REGION)
+    assert got.value.created_nothing is True
+    assert "ssm create-activation" not in world.ops() and not world.instances
+
+
 def test_the_launch_costs_three_run_commands_and_no_session(world, tmp_path) -> None:
     host = Host(world)
     node = _launch(world, tmp_path, host, ship=True)
