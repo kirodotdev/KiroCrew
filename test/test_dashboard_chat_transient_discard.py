@@ -366,7 +366,13 @@ class TestRunChatTransientRetryImageDiscard:
         )
 
 
-class TestRunChatContextOverflowCompact:
+_IMAGE_ROW = (
+    '{"type":"user","message":{"role":"user","content":[{"type":"image",'
+    '"source":{"type":"base64","media_type":"image/png","data":"aGk="}}]}}\n'
+)
+
+
+class TestRunChatContextOverflow:
     """A conversation too big for one request is compacted in place, never discarded."""
 
     _make_state = staticmethod(_TransientSuite._make_state)
@@ -386,6 +392,7 @@ class TestRunChatContextOverflowCompact:
         backend="claude",
         verdict="completed",
         on_compact=None,
+        images=False,
     ):
         from kiro_crew.acp.client import AcpError
         from kiro_crew.agent_sdk.capabilities import capabilities_for
@@ -424,11 +431,38 @@ class TestRunChatContextOverflowCompact:
         client.wait_for_compaction = AsyncMock(return_value={"type": verdict, "summary": ""})
         self._wire_sessions(state, client)
         state.sessions.compact_wait_budget_secs = MagicMock(return_value=5.0)
+        if images:
+            config = tmp_path / "claude"
+            monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+            sid = "0f8fad5b-d9cb-469f-a165-70867728950e"
+            path = config / "projects" / "p" / f"{sid}.jsonl"
+            path.parent.mkdir(parents=True)
+            path.write_text(_IMAGE_ROW, encoding="utf-8")
+            state.sessions.mapped_sid = MagicMock(return_value=sid)
+            self.transcript = path
+        else:
+            state.sessions.mapped_sid = MagicMock(return_value="")
         slot._titled = True
         await _run_chat(state, slot, "look at the screenshots")
         await self._drain_bg(state)
         state.sessions.discard_conversation.assert_not_awaited()
         return slot, calls, client
+
+    @pytest.mark.asyncio
+    async def test_images_are_taken_out_before_any_compaction(self, tmp_path, monkeypatch):
+        _, calls, client = await self._run(tmp_path, monkeypatch, images=True)
+
+        client.compact.assert_not_awaited()
+        assert len(calls) == 2
+        assert '"image"' not in self.transcript.read_text(encoding="utf-8")
+
+    @pytest.mark.asyncio
+    async def test_still_too_big_after_images_then_compacts_then_stops(self, tmp_path, monkeypatch):
+        slot, calls, client = await self._run(tmp_path, monkeypatch, failures=9, images=True)
+
+        client.compact.assert_awaited_once()
+        assert len(calls) == 3
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
 
     @pytest.mark.parametrize("tool_first", [False, True])
     @pytest.mark.asyncio
@@ -438,7 +472,7 @@ class TestRunChatContextOverflowCompact:
         client.compact.assert_awaited_once()
         assert len(calls) == 2
         # After a tool ran, the request is not sent again.
-        assert ("was compacted" in calls[1]) is tool_first
+        assert ("was made smaller" in calls[1]) is tool_first
         assert any("grew too big" in t for t in self._err_texts(slot))
         assert any("recovered" in t for t in self._assistant_texts(slot))
 

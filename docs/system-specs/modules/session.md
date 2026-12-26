@@ -1251,12 +1251,13 @@ judges) replaces this recycle only when the provider swaps conversations in plac
 `_start_fresh_conversation`'s reset fallback would pop it under them, so a `_bg`
 that cannot swap in place recycles here as before.
 
-A dashboard turn refused as `context_overflow` on a harness that keeps its session
-across compaction (`keeps_session_across_compaction`) runs `/compact` in place and
-goes on once (`acp_recovery._overflow_compacted`). The manual compaction drops old
-images and tool results, so it can succeed where the automatic one was refused.
-Nothing is discarded: a failed compaction, or a second overflow, ends on the error
-card.
+A dashboard turn refused as `context_overflow` on claude is made smaller and goes
+on (`acp_recovery._overflow_recovered`). First the images are taken out of the
+native transcript in place (`claude_image_strip`), which keeps every word: the
+session is reset, the file rewritten, and the replay resumes it. With no image to
+take out, `/compact` runs in the live session. Each step runs once until a turn
+lands; nothing is discarded, and a conversation that stays too big ends on the
+error card. A non-persistent chat or one with attached sub-agents is not rewritten.
 
 ### Multiplexed _bg runtime
 

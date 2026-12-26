@@ -71,6 +71,7 @@ if TYPE_CHECKING:
         _has_user_queued_followup,
         _should_suppress_requeue,
         capabilities_of,
+        claude_image_strip,
         crew_log_emit,
         effective_session_key,
         fallback_rewound_transient_budget,
@@ -232,20 +233,17 @@ async def _recover_posttoken_transient(
     # allowance is left UNconsumed so a later turn can still recover once.
 
 
-async def _overflow_compacted(turn) -> bool:
-    """Compact an oversized conversation in place; True when the turn may go on.
+async def _overflow_recovered(turn) -> bool:
+    """Make an oversized conversation smaller; True when the turn may go on.
 
-    Only a harness that keeps its session across a compaction is tried: its
-    ``/compact`` drops old images and tool results, so it can succeed where the
-    automatic one was refused. Nothing is discarded, so a failure just leaves the
-    error card. Shares the one-shot, so a second overflow ends on that card.
+    Only claude. Images are what grow a request past the size limit, so they are
+    taken out of the transcript first, which keeps every word; the rewrite runs
+    when the turn releases its session. With no image to take out, ``/compact``
+    is tried. Each step runs once until a turn lands, so a conversation that
+    stays too big ends on the error card.
     """
     client = turn.client
-    if (
-        turn._prompt_depth != 0
-        or turn._escalation.one_shot_spent
-        or not capabilities_of(client).keeps_session_across_compaction
-    ):
+    if turn._prompt_depth != 0 or not capabilities_of(client).keeps_session_across_compaction:
         return False
     if not _replay_owes_delivery(turn) and (
         _should_suppress_requeue(turn.slot)
@@ -254,25 +252,33 @@ async def _overflow_compacted(turn) -> bool:
         or person_pending_steers(turn.slot)
     ):
         return False
-    from kiro_crew.dashboard import gateway_notice as gn
-
-    # Read before the compaction, which takes minutes: a Stop landing during it
-    # must veto the replay.
+    # Read before the awaits: a Stop landing during them must veto the replay.
     turn._overflow_stop_gens = (
         getattr(turn.slot, "_stop_generation", 0),
         _session_stop_generation(turn),
     )
+    sid = await _strippable_sid(turn)
+    if not sid and turn._escalation.one_shot_spent:
+        return False
+    from kiro_crew.dashboard import gateway_notice as gn
+
     await _persist_partial_reply(turn, "error: context overflow")
-    turn._escalation.arm_discard(clear_streak=True)
     turn.slot.append(
         "error",
-        "⟳ This chat grew too big for one request — compacting it and continuing…",
+        "⟳ This chat grew too big for one request — making it smaller and continuing…",
         "msg msg-err",
         meta={
             "kind": TRANSIENT_RETRY_KIND,
-            **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONTEXT_OVERFLOW_COMPACTING),
+            **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONTEXT_OVERFLOW_SHRINKING),
         },
     )
+    if sid:
+        turn.slot._overflow_images_stripped = True
+        turn.strip_images_sid = sid
+        needs_session_reset = True  # the rewrite needs the process down
+        turn.needs_session_reset = needs_session_reset
+        return True
+    turn._escalation.arm_discard(clear_streak=True)
     budget = turn.state.sessions.compact_wait_budget_secs()
     try:
         await asyncio.wait_for(client.compact(), timeout=budget)
@@ -285,6 +291,32 @@ async def _overflow_compacted(turn) -> bool:
         return False
     _restore_skills_context_after_compaction(turn)
     return effective_session_key(turn.slot) == turn.session_key
+
+
+async def _strippable_sid(turn) -> str:
+    """The native session whose images may be taken out now, else ``""``.
+
+    A non-persistent chat's teardown deletes its history, and attached
+    sub-agents still use the process the rewrite has to stop.
+    """
+    slot = turn.slot
+    if slot._overflow_images_stripped or getattr(slot, "memory_mode", "persistent") != "persistent":
+        return ""
+    sid = turn.state.sessions.mapped_sid(turn.session_key)
+    if not sid or not await asyncio.to_thread(_has_strippable_images, sid):
+        return ""
+    if await subagents_attached_async(turn.state, slot, turn.session_key, "context_overflow"):
+        return ""
+    return sid
+
+
+def _has_strippable_images(sid: str) -> bool:
+    try:
+        path = claude_image_strip.transcript_path(sid)
+        return path is not None and claude_image_strip.has_images(path)
+    except (OSError, UnicodeError):
+        logger.warning("Could not read the transcript of session %s", sid, exc_info=True)
+        return False
 
 
 async def _binding_rebuild_allowed(turn) -> bool:
@@ -815,7 +847,7 @@ _OVERFLOW_LISTED_CALLS = 30
 
 
 async def _on_acp_context_overflow(turn: _ChatTurn, exc) -> None:
-    """Carry on after :func:`_overflow_compacted` made the conversation fit."""
+    """Carry on after :func:`_overflow_recovered` made the conversation fit."""
     from kiro_crew.dashboard.chat_utils_injected_rows import POSTTOKEN_RECOVERY_PREFIX
 
     slot = turn.slot
@@ -826,7 +858,7 @@ async def _on_acp_context_overflow(turn: _ChatTurn, exc) -> None:
         # Work already landed, so the request is not sent again.
         text = (
             f"{POSTTOKEN_RECOVERY_PREFIX}\n"
-            "The conversation grew too big for one request and was compacted. Old images "
+            "The conversation grew too big for one request and was made smaller. Old images "
             "and long tool results may be gone. Check the current state before repeating "
             "anything that changes it, read large files and images in small parts, then "
             "finish the request."

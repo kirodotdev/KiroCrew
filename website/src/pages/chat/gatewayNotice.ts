@@ -78,7 +78,7 @@ const NOTICE_FAMILIES = {
   credentials_reloading: { role: 'error', card: 'error' },
   reasoning_mismatch_rebuilding: { role: 'error', card: 'error' },
   image_history_restarting: { role: 'error', card: 'error' },
-  context_overflow_compacting: { role: 'error', card: 'error' },
+  context_overflow_shrinking: { role: 'error', card: 'error' },
   conversation_rejected_restarting: { role: 'error', card: 'error' },
   compaction_retrying: { role: 'error', card: 'error' },
   session_reset_continuing: { role: 'error', card: 'error' },
@@ -202,7 +202,7 @@ const COPY_KEY = {
   credentials_reloading: 'pages.chat.gatewayNotice.credentials_reloading',
   reasoning_mismatch_rebuilding: 'pages.chat.gatewayNotice.reasoning_mismatch_rebuilding',
   image_history_restarting: 'pages.chat.gatewayNotice.image_history_restarting',
-  context_overflow_compacting: 'pages.chat.gatewayNotice.context_overflow_compacting',
+  context_overflow_shrinking: 'pages.chat.gatewayNotice.context_overflow_shrinking',
   conversation_rejected_restarting: 'pages.chat.gatewayNotice.conversation_rejected_restarting',
   compaction_retrying: 'pages.chat.gatewayNotice.compaction_retrying',
   session_reset_continuing: 'pages.chat.gatewayNotice.session_reset_continuing',
@@ -528,8 +528,8 @@ const LEGACY: readonly Legacy[] = [
     token: 'image_history_restarting',
   },
   {
-    re: /^⟳ This chat grew too big for one request — compacting it and continuing…$/u,
-    token: 'context_overflow_compacting',
+    re: /^⟳ This chat grew too big for one request — making it smaller and continuing…$/u,
+    token: 'context_overflow_shrinking',
   },
   {
     re: /^⟳ The backend keeps rejecting this conversation — restarting the model session and retrying \(this chat's messages are kept; the model rebuilds its working context from them\)…$/u,

@@ -10830,7 +10830,7 @@
       },
       "gatewayNotice": {
         "context_overflow_cancelled": "Recuperação do chat grande demais cancelada: nada foi executado.",
-        "context_overflow_compacting": "⟳ Este chat ficou grande demais para uma solicitação — compactando e continuando…",
+        "context_overflow_shrinking": "⟳ Este chat ficou grande demais para uma solicitação — reduzindo e continuando…",
         "terminal_output_not_read": "O agente não consegue ver a saída deste comando. Cole-a na sua mensagem se o agente precisar dela.",
         "terminal_output_waiting": "O agente recebe a saída deste comando com a sua próxima mensagem.",
         "turn_limit_minutes_many": "{{count}} minutos",

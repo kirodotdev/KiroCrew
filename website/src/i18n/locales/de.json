@@ -10599,7 +10599,7 @@
       },
       "gatewayNotice": {
         "context_overflow_cancelled": "Wiederherstellung des zu großen Chats abgebrochen – nichts wurde ausgeführt.",
-        "context_overflow_compacting": "⟳ Dieser Chat ist zu groß für eine Anfrage – er wird komprimiert und fortgesetzt…",
+        "context_overflow_shrinking": "⟳ Dieser Chat ist zu groß für eine Anfrage – er wird verkleinert und fortgesetzt…",
         "terminal_output_not_read": "Der Agent kann die Ausgabe dieses Befehls nicht sehen. Füge sie in deine Nachricht ein, wenn der Agent sie braucht.",
         "terminal_output_waiting": "Der Agent erhält die Ausgabe dieses Befehls mit deiner nächsten Nachricht.",
         "turn_limit_minutes_one": "{{count}} Minute",

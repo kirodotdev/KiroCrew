@@ -10368,7 +10368,7 @@
       },
       "gatewayNotice": {
         "context_overflow_cancelled": "大きすぎるチャットの復旧はキャンセルされました。何も実行されていません。",
-        "context_overflow_compacting": "⟳ このチャットは 1 回のリクエストに収まりません。圧縮して続行します…",
+        "context_overflow_shrinking": "⟳ このチャットは 1 回のリクエストに収まりません。小さくして続行します…",
         "terminal_output_not_read": "エージェントはこのコマンドの出力を見られません。エージェントに必要なら、メッセージに貼り付けてください。",
         "terminal_output_waiting": "エージェントは次のメッセージと一緒にこのコマンドの出力を受け取ります。",
         "turn_limit_minutes_other": "{{count}}分",

@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         SUBAGENT_COMPLETION_KIND,
         DashboardState,
         _ChatSlot,
+        claude_image_strip,
         effective_session_key,
         expire_slack_options,
         idle_slot_admits_drain,
@@ -340,6 +341,21 @@ def _owed_teardown_stops_session(state: DashboardState, slot: _ChatSlot) -> bool
         getattr(slot, "_pending_reset_project_only", False)
         and _session_runs_in_slot_project(state, slot, pending_key)
     )
+
+
+async def _strip_session_images(sid: str) -> None:
+    """Take the images out of an oversized claude transcript (best effort)."""
+
+    def _strip() -> int:
+        path = claude_image_strip.transcript_path(sid)
+        return claude_image_strip.strip_images(path) if path is not None else 0
+
+    try:
+        count = await asyncio.to_thread(_strip)
+    except (OSError, UnicodeError):
+        logger.warning("Could not take the images out of session %s", sid, exc_info=True)
+    else:
+        logger.info("Took %d images out of session %s", count, sid)
 
 
 async def _consume_pending_reset(
@@ -793,6 +809,9 @@ async def _turn_release_session(turn: _ChatTurn) -> None:
                     await state.sessions.reset(session_key)
             except Exception:
                 logger.warning("Failed to reset session %s after agent switch", session_key)
+            else:
+                if turn.strip_images_sid:
+                    await _strip_session_images(turn.strip_images_sid)
             # Freshness push for open tabs. Unconditional where the old
             # write-time retirement needed an outcome gate: the helper
             # re-resolves the live child at call time, so a swallowed
