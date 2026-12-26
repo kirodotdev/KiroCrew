@@ -7660,9 +7660,9 @@
       "load_failed": "डैशबोर्ड का एक हिस्सा लोड नहीं हो सका। फिर से कोशिश करने के लिए पेज रीलोड करो।"
     },
     "kiroCliCopiedNotice": {
-      "message_company": "आपके Kiro CLI खाते से साइन इन किया गया ({{host}})।",
-      "message_builder_id": "आपके Kiro CLI खाते से साइन इन किया गया (AWS Builder ID)।",
-      "switch_account": "खाता बदलें",
+      "message_company": "तुम्हारे Kiro CLI खाते से साइन इन किया गया ({{host}})।",
+      "message_builder_id": "तुम्हारे Kiro CLI खाते से साइन इन किया गया (AWS Builder ID)।",
+      "switch_account": "खाता बदलो",
       "dismiss_failed": "यह सूचना बंद करना सहेजा नहीं जा सका। यह फिर से दिखेगी।"
     },
     "kiroSignInPrompt": {
