@@ -238,6 +238,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/members/{slug}/dashboard/refresh"): RouteAccess(
         "members.dashboard_refresh", UNSTABLE
     ),
+    # The owner's yes to one of the page's summaries (the same handler module): the
+    # host owner's alone, as turning a refresh script on in Schedule is.
+    ("POST", "/api/members/{slug}/dashboard/summaries/on"): RouteAccess(
+        "members.dashboard_summary_on", UNSTABLE
+    ),
     # Owner only (require_owner_dashboard_request in handlers/members_soul.py): a Bot's
     # own Soul, read and written from the Bot editor's Soul section.
     ("GET", "/api/members/{slug}/soul"): RouteAccess("members.soul.read", UNSTABLE),

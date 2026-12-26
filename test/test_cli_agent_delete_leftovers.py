@@ -24,7 +24,7 @@ from kiro_crew.config import config_dir
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service.store import _CRONS_FILE
-from kiro_crew.dashboard import goal_reminder, page_refresh
+from kiro_crew.dashboard import goal_reminder, page_refresh, page_summaries
 from kiro_crew.dashboard.agent_admin import avatars
 from kiro_crew.dashboard.handlers import agents as agents_facade
 from kiro_crew.member_goals import CADENCES
@@ -179,10 +179,14 @@ def test_an_unreadable_cron_store_is_a_failed_step_not_none_to_remove(
     agents_dir = tmp_path / "agents"
     agents_dir.mkdir()
     _seed(agents_dir)
+    slug = member_slug(CREW, KiroCrewConfig.load())
+    page_summaries._write_book({slug: {"ci_summary": {"hash": "h"}}, "other": {}})
     (config_dir() / _CRONS_FILE).write_text("{not json", encoding="utf-8")
 
     with pytest.raises(SystemExit) as exc:
         _delete(agents_dir)
+    # The page summaries' rows go apart from the cron store that could not be read.
+    assert page_summaries._read_book() == {"other": {}}
 
     assert exc.value.code == 1
     assert CREW not in KiroCrewConfig.load().agents

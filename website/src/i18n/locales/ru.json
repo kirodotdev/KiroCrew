@@ -22790,7 +22790,17 @@
         "off_failed": "Обновление {{source}} выключено после сбоя",
         "off_failed_updated": "Обновление {{source}} выключено после сбоя · обновлено {{ago}}",
         "not_recording": "Обновления приостановлены: Crew сейчас не записывает данные страницы.",
-        "bot_paused": "Обновления приостановлены, пока этот Bot на паузе."
+        "bot_paused": "Обновления приостановлены, пока этот Bot на паузе.",
+        "summary_off": "Сводка «{{source}}» выключена",
+        "summary_off_teammate": "Сводка «{{source}}» выключена · её включает владелец Crew",
+        "summary_turn_on": "Включить",
+        "summary_on": "Сводка «{{source}}» включена",
+        "summary_turn_off": "Выключить",
+        "summary_definition": "Читает {{sources}}: «{{prompt}}»",
+        "summary_refused": "Сводка «{{source}}» заблокирована политикой безопасности и не работает",
+        "summary_cost": "Тратит кредиты модели только после изменения в {{sources}}, не больше {{calls}} вызовов в час.",
+        "summary_turn_on_tip": "Пишет о них короткий текст на этой странице.",
+        "summary_remove_approval": "Отозвать одобрение"
       }
     },
     "tasksCapacityCard": {

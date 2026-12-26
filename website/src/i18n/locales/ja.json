@@ -21269,7 +21269,17 @@
         "off_failed": "{{source}} の更新は失敗したためオフになりました",
         "off_failed_updated": "{{source}} の更新は失敗したためオフになりました · {{ago}}に更新",
         "not_recording": "更新は一時停止中です。Crew は現在ページのデータを記録していません。",
-        "bot_paused": "この Bot が一時停止している間、更新も一時停止します。"
+        "bot_paused": "この Bot が一時停止している間、更新も一時停止します。",
+        "summary_off": "要約「{{source}}」はオフです",
+        "summary_off_teammate": "要約「{{source}}」はオフです · Crew のオーナーがオンにします",
+        "summary_turn_on": "オンにする",
+        "summary_on": "要約「{{source}}」はオンです",
+        "summary_turn_off": "オフにする",
+        "summary_definition": "{{sources}} を読みます：「{{prompt}}」",
+        "summary_refused": "要約「{{source}}」はセキュリティポリシーによりブロックされ、実行されていません",
+        "summary_cost": "{{sources}} に変更があった後だけ、1 時間に最大 {{calls}} 回までモデルのクレジットを使います。",
+        "summary_turn_on_tip": "このページにそれらについての短い文を書きます。",
+        "summary_remove_approval": "承認を取り消す"
       }
     },
     "tasksCapacityCard": {

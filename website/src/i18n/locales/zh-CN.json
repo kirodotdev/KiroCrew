@@ -21269,7 +21269,17 @@
         "off_failed": "{{source}} 刷新失败后已关闭",
         "off_failed_updated": "{{source}} 刷新失败后已关闭 · {{ago}}更新",
         "not_recording": "刷新已暂停：Crew 目前没有记录页面数据。",
-        "bot_paused": "此 Bot 暂停期间，刷新也会暂停。"
+        "bot_paused": "此 Bot 暂停期间，刷新也会暂停。",
+        "summary_off": "摘要“{{source}}”已关闭",
+        "summary_off_teammate": "摘要“{{source}}”已关闭 · 由 Crew 所有者开启",
+        "summary_turn_on": "开启",
+        "summary_on": "摘要“{{source}}”已开启",
+        "summary_turn_off": "关闭",
+        "summary_definition": "读取 {{sources}}：“{{prompt}}”",
+        "summary_refused": "摘要“{{source}}”已被安全策略阻止，未在运行",
+        "summary_cost": "仅在 {{sources}} 有变化之后使用模型额度，每小时最多 {{calls}} 次调用。",
+        "summary_turn_on_tip": "在此页面上写一段关于它们的简短文字。",
+        "summary_remove_approval": "撤销批准"
       }
     },
     "tasksCapacityCard": {

@@ -912,3 +912,308 @@ def test_trigger_run_names_each_no_it_gives(monkeypatch, tmp_path, state, reason
     assert svc.trigger_run("j-ci", refusal=why) is (reason is None)
     assert why == ([] if reason is None else [reason])
     assert reason in (None, run_registry.RUN_REFUSED_RUNNING, run_registry.RUN_REFUSED_HELD)
+
+
+def _summary_on(app: dict[str, Any], body: Any) -> tuple[int, dict[str, Any]]:
+    from unittest.mock import AsyncMock
+
+    request = make_mocked_request(
+        "POST", "/api/members/ada-bot/dashboard/summaries/on?member=ada", app=app
+    )
+    request.json = AsyncMock(return_value=body)  # type: ignore[method-assign]
+    response = asyncio.run(route.api_member_dashboard_summary_on(request))
+    return response.status, json.loads(response.body)
+
+
+_ON_SUMMARY = {"name": "ci_summary", "from": ["ci"], "prompt": "Say whether CI is healthy."}
+
+
+def test_a_summary_is_turned_on_by_the_host_owner_alone(monkeypatch, tmp_path) -> None:
+    """The yes to a summary is the host owner's, as turning a refresh script on is: a
+    Shared Crew teammate is refused and turns nothing on."""
+    from kiro_crew.dashboard import page_summaries
+    from kiro_crew.dashboard.handlers import source_providers
+
+    _wire(monkeypatch)
+    monkeypatch.setattr(route, "require_owner_dashboard_request", _REAL_OWNER_GATE)
+    monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(source_providers, "stale_owner_session_response", lambda _r: None)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
+    monkeypatch.setattr(page_summaries, "_PERMITS", set())
+    app = {"state": SimpleNamespace(crons=_Crons())}
+    digest = page_summaries.definition_digest(_ON_SUMMARY)
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: False)
+    assert _summary_on(app, {"name": "ci_summary", "digest": digest})[0] == 403
+    assert page_summaries.turned_on("ada-bot") == frozenset()
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
+    assert _summary_on(app, {"name": "ci_summary"})[0] == 400  # no digest, no yes
+    status, body = _summary_on(app, {"name": "ci_summary", "digest": digest, "on": "no"})
+    assert status == 400 and "true or false" in body["error"]
+    # A yes to a definition other than the one the page holds turns nothing on.
+    status, body = _summary_on(app, {"name": "ci_summary", "digest": "0" * 32})
+    assert (status, body["code"]) == (409, "summary_changed")
+    assert _summary_on(app, {"name": "ci_summary", "digest": digest}) == (200, {"ok": True})
+    assert page_summaries.turned_on("ada-bot") == {digest}
+    # The off switch takes the same checks: a teammate is refused, the owner turns it off.
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: False)
+    assert _summary_on(app, {"name": "ci_summary", "digest": digest, "on": False})[0] == 403
+    assert page_summaries.turned_on("ada-bot") == {digest}
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
+    # A turn-off of a definition the page does not hold is refused, as a turn-on is.
+    stale = {"name": "ci_summary", "digest": "0" * 32, "on": False}
+    assert _summary_on(app, stale)[1]["code"] == "summary_changed"
+    assert page_summaries.turned_on("ada-bot") == {digest}
+    assert _summary_on(app, {"name": "ci_summary", "digest": digest, "on": False})[0] == 200
+    assert page_summaries.turned_on("ada-bot") == frozenset()
+
+
+def test_the_state_read_lists_each_summary_with_its_definition_and_whether_it_is_on(
+    monkeypatch, tmp_path
+) -> None:
+    from kiro_crew.dashboard import page_summaries
+
+    _wire(monkeypatch)
+    # The turn-on below checks the page in force; the state read takes the one package.
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
+    package = {
+        "model": {
+            "types": {"ci": {"label": "CI", "source": {"fold": "custom", "path": "latest.ci"}}}
+        },
+        "summaries": [_ON_SUMMARY],
+    }
+    monkeypatch.setattr(route, "_package", lambda _slug: package)
+
+    async def rows(*_a: Any) -> list[dict[str, Any]]:
+        return [{"type": "ci", "at": None}]
+
+    monkeypatch.setattr(route, "_sources_of", rows)
+    status, body = _read({"state": SimpleNamespace(crons=_Crons())})
+    assert status == 200
+    # Its sources by the labels the age line shows, not their type ids.
+    assert body["summaries"] == [
+        {
+            "name": "ci_summary",
+            "label": "ci_summary",
+            "digest": page_summaries.definition_digest(_ON_SUMMARY),
+            "on": False,
+            "refused": False,
+            "from": ["CI"],
+            "prompt": "Say whether CI is healthy.",
+        }
+    ]
+    assert body["summary_calls_an_hour"] == 24
+    page_summaries.turn_on(
+        "ada-bot", page_summaries.definition_digest(_ON_SUMMARY), audit=lambda *_a: None
+    )
+    assert [s["on"] for s in _read({"state": SimpleNamespace(crons=_Crons())})[1]["summaries"]] == [
+        True
+    ]
+    # Refused by today's policy: it does not run, and the row says so beside the yes.
+    from kiro_crew.artifact_store import dashboard_summaries
+
+    monkeypatch.setattr(dashboard_summaries, "refused_by_policy", lambda _s: True)
+    row = _read({"state": SimpleNamespace(crons=_Crons())})[1]["summaries"][0]
+    assert (row["on"], row["refused"]) == (True, True)
+
+
+def test_a_summary_is_turned_off_by_its_digest_whatever_name_the_bar_sent(
+    monkeypatch, tmp_path
+) -> None:
+    """The bar shows a scrubbed name: the digest alone names the definition, so a
+    name the policy now redacts can still be turned off."""
+    from kiro_crew.dashboard import page_summaries
+    from kiro_crew.dashboard.handlers import source_providers
+
+    _wire(monkeypatch)
+    monkeypatch.setattr(route, "require_owner_dashboard_request", _REAL_OWNER_GATE)
+    monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(source_providers, "stale_owner_session_response", lambda _r: None)
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
+    monkeypatch.setattr(page_summaries, "_PERMITS", set())
+    app = {"state": SimpleNamespace(crons=_Crons())}
+    digest = page_summaries.definition_digest(_ON_SUMMARY)
+    assert _summary_on(app, {"digest": digest}) == (200, {"ok": True})
+    assert _summary_on(app, {"name": "[REDACTED]", "digest": digest, "on": False})[0] == 200
+    assert page_summaries.turned_on("ada-bot") == frozenset()
+
+
+def test_a_toggle_over_an_unreadable_turned_on_list_answers_an_error_and_writes_nothing(
+    monkeypatch, tmp_path
+) -> None:
+    from kiro_crew.dashboard import page_summaries
+    from kiro_crew.dashboard.handlers import source_providers
+
+    _wire(monkeypatch)
+    monkeypatch.setattr(route, "require_owner_dashboard_request", _REAL_OWNER_GATE)
+    monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(source_providers, "stale_owner_session_response", lambda _r: None)
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
+    path = tmp_path / "on.json"
+    path.write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: path)
+    app = {"state": SimpleNamespace(crons=_Crons())}
+    digest = page_summaries.definition_digest(_ON_SUMMARY)
+    status, body = _summary_on(app, {"digest": digest})
+    assert (status, body["code"]) == (500, "summary_list_unreadable")
+    assert path.read_text(encoding="utf-8") == "{not json"
+
+
+def test_a_toggle_queues_a_summary_pass_at_once(monkeypatch, tmp_path) -> None:
+    """Turn off blanks the shown answer without waiting for a Heartbeat or a refresh
+    record, and Turn on runs it without waiting either."""
+    from kiro_crew.dashboard import page_summaries
+    from kiro_crew.dashboard.handlers import source_providers
+
+    _wire(monkeypatch)
+    monkeypatch.setattr(route, "require_owner_dashboard_request", _REAL_OWNER_GATE)
+    monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(source_providers, "stale_owner_session_response", lambda _r: None)
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
+    monkeypatch.setattr(page_summaries, "_PERMITS", set())
+    monkeypatch.setattr(route, "_dashboard_slot", lambda _member, _slug: "slot-ada")
+    queued: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        page_summaries,
+        "schedule",
+        lambda _state, slug, member, slot: queued.append((slug, member, slot)),
+    )
+    app = {"state": SimpleNamespace(crons=_Crons())}
+    digest = page_summaries.definition_digest(_ON_SUMMARY)
+    assert _summary_on(app, {"digest": digest})[0] == 200
+    assert _summary_on(app, {"digest": digest, "on": False})[0] == 200
+    assert queued == [("ada-bot", "ada", "slot-ada")] * 2
+    assert _summary_on(app, {"digest": "0" * 32})[0] == 409
+    assert len(queued) == 2  # nothing changed: nothing queued
+
+
+class _Sel:
+    """The security log: a critical write that fails raises, as the real one does."""
+
+    def __init__(self, fails: bool, path: Any) -> None:
+        self.fails, self.path, self.rows = fails, path, []
+
+    def log_api_access(self, **row: Any) -> None:
+        on_file = self.path.read_text(encoding="utf-8") if self.path.exists() else ""
+        self.rows.append({**row, "list_at_write": on_file})
+        if self.fails and row.get("critical"):
+            raise OSError("the security log cannot be written")
+
+
+def _toggle_world(monkeypatch, tmp_path, fails: bool) -> tuple[dict[str, Any], str, Any, "_Sel"]:
+    from kiro_crew import sel as sel_module
+    from kiro_crew.dashboard import page_summaries
+    from kiro_crew.dashboard.handlers import source_providers
+
+    _wire(monkeypatch)
+    monkeypatch.setattr(route, "require_owner_dashboard_request", _REAL_OWNER_GATE)
+    monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(source_providers, "stale_owner_session_response", lambda _r: None)
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
+    path = tmp_path / "on.json"
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: path)
+    monkeypatch.setattr(page_summaries, "_PERMITS", set())
+    monkeypatch.setattr(page_summaries, "schedule", lambda *_a: None)
+    log = _Sel(fails, path)
+    monkeypatch.setattr(sel_module, "sel", lambda: log)
+    return (
+        {"state": SimpleNamespace(crons=_Crons())},
+        page_summaries.definition_digest(_ON_SUMMARY),
+        path,
+        log,
+    )
+
+
+def test_a_turn_on_is_written_to_the_security_log_before_it_is_saved(monkeypatch, tmp_path) -> None:
+    app, digest, path, log = _toggle_world(monkeypatch, tmp_path, fails=False)
+    assert _summary_on(app, {"digest": digest})[0] == 200
+    assert [r["critical"] for r in log.rows] == [True]
+    assert digest not in log.rows[0]["list_at_write"]  # logged first, then saved
+    assert digest in path.read_text(encoding="utf-8")
+
+
+def test_a_turn_on_the_security_log_cannot_take_is_refused(monkeypatch, tmp_path) -> None:
+    from kiro_crew.dashboard import page_summaries
+
+    app, digest, path, _log = _toggle_world(monkeypatch, tmp_path, fails=True)
+    status, body = _summary_on(app, {"digest": digest})
+    assert (status, body["code"]) == (500, "summary_not_audited")
+    assert "security log" in body["error"]
+    assert page_summaries.turned_on("ada-bot") == frozenset()
+
+
+def test_a_turn_off_goes_through_when_the_security_log_cannot_take_it(
+    monkeypatch, tmp_path
+) -> None:
+    from kiro_crew.dashboard import page_summaries
+
+    app, digest, path, log = _toggle_world(monkeypatch, tmp_path, fails=False)
+    assert _summary_on(app, {"digest": digest})[0] == 200
+    log.fails = True
+    assert _summary_on(app, {"digest": digest, "on": False}) == (200, {"ok": True})
+    assert page_summaries.turned_on("ada-bot") == frozenset()
+
+
+def test_the_state_read_answers_an_error_when_the_yes_list_cannot_be_read(
+    monkeypatch, tmp_path
+) -> None:
+    """Never "off" for a list it cannot read: the bar shows its read error there, and its
+    refresh rows and button stay."""
+    from kiro_crew.dashboard import page_summaries
+
+    _wire(monkeypatch)
+    path = tmp_path / "on.json"
+    path.write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: path)
+    package = {"model": {"types": {}}, "summaries": [_ON_SUMMARY]}
+    monkeypatch.setattr(route, "_package", lambda _slug: package)
+
+    async def rows(*_a: Any) -> list[dict[str, Any]]:
+        return [{"type": "ci", "at": None}]
+
+    monkeypatch.setattr(route, "_sources_of", rows)
+    status, body = _read({"state": SimpleNamespace(crons=_Crons())})
+    # The refresh rows stay: only the summary rows give way to the read error.
+    assert status == 200 and [row["type"] for row in body["sources"]] == ["ci"]
+    assert body["summaries"] == [] and body["summaries_unreadable"] is True
+
+
+def test_one_state_read_describes_one_page_version(monkeypatch, tmp_path) -> None:
+    """The rows, the summaries, their digests and their labels come from ONE read of the
+    page in force: an apply landing between two reads must not pair one version's
+    summary with another's sources or labels."""
+    from kiro_crew.dashboard import page_summaries
+
+    _wire(monkeypatch)
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
+    old = {
+        "model": {
+            "types": {"ci": {"label": "CI", "source": {"fold": "custom", "path": "latest.ci"}}}
+        },
+        "summaries": [_ON_SUMMARY],
+    }
+    new = {"model": {"types": {}}, "summaries": [{**_ON_SUMMARY, "prompt": "Say it shorter."}]}
+    versions = iter([old, new, new])
+    monkeypatch.setattr(route, "_package", lambda _slug: next(versions))
+    monkeypatch.setattr(
+        page_summaries, "applied_summaries", lambda _slug: pytest.fail("a second page read")
+    )
+    seen: list[Any] = []
+
+    async def rows(_request: Any, _slug: str, _member: str, package: Any) -> list[Any]:
+        seen.append(package)
+        return [{"type": "ci", "at": None}]
+
+    monkeypatch.setattr(route, "_sources_of", rows)
+    status, body = _read({"state": SimpleNamespace(crons=_Crons())})
+    assert status == 200 and seen == [old]
+    [row] = body["summaries"]
+    assert row["digest"] == page_summaries.definition_digest(_ON_SUMMARY)
+    assert row["from"] == ["CI"]

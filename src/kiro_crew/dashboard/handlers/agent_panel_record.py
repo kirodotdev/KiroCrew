@@ -608,6 +608,10 @@ async def record_through_door(
     # watching the panel surface, and it carries the SLUG only, like the write route's.
     state: DashboardState = request.app["state"]
     state.broadcast_ws("dashboard_value_written", {"slug": resolved.slug})
+    # A refresh tick: the page's summaries over this data are due if it changed.
+    from kiro_crew.dashboard import page_summaries
+
+    page_summaries.schedule(state, resolved.slug, resolved.crew_name, resolved.slot)
     return web.json_response(
         {
             "ok": True,

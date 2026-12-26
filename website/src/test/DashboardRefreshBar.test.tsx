@@ -531,6 +531,156 @@ describe('DashboardRefreshBar', () => {
     expect(screen.getByTestId('dashboard-refresh-source')).toHaveTextContent(/^ci · updated /)
   })
 
+  const summary = (extra: Record<string, unknown> = {}) => ({
+    name: 'ci_summary', label: 'CI', digest: 'd1', on: false, from: ['ci', 'deploys'], prompt: 'Say whether CI is healthy.', ...extra,
+  })
+
+  it('a summary is off until the owner turns it on; the row shows what the yes is to and what it spends', async () => {
+    const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('ci')], wait_s: 0, summaries: [summary()], summary_calls_an_hour: 24,
+    })
+    const on = vi.spyOn(api, 'memberDashboardSummaryOn').mockResolvedValue({ ok: true })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    const button = await screen.findByTestId('dashboard-refresh-summary-turn-on')
+    expect(screen.getByTestId('dashboard-refresh-summary-status')).toHaveTextContent('“CI” summary is off')
+    expect(screen.getByTestId('dashboard-refresh-summary-definition')).toHaveTextContent('Reads ci and deploys: “Say whether CI is healthy.”')
+    expect(button).toHaveTextContent(/^Turn on$/)
+    expect(button).toHaveAccessibleName('“CI” summary is off: Turn on')
+    // The row says what it costs; what it does is the tip beside Turn on.
+    expect(screen.getByTestId('dashboard-refresh-summary-cost')).toHaveTextContent(/^Uses model credits only after a change in ci and deploys, at most 24 calls an hour\.$/)
+    expect(screen.getByTitle('Writes a short text about them on this page.')).toBeInTheDocument()
+    fireEvent.click(button)
+    await waitFor(() => expect(on).toHaveBeenCalledWith('ada', 'Ada', 'd1', true))
+    await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(1))  // read again after the yes
+  })
+
+  it('an on summary has a turn-off for the owner, sent for the definition shown', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('ci')], wait_s: 0, summaries: [summary({ on: true })], summary_calls_an_hour: 24,
+    })
+    const on = vi.spyOn(api, 'memberDashboardSummaryOn').mockResolvedValue({ ok: true })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    const button = await screen.findByTestId('dashboard-refresh-summary-turn-off')
+    expect(screen.getByTestId('dashboard-refresh-summary-status')).toHaveTextContent('“CI” summary is on')
+    // The cost stays on the row while it is on.
+    expect(screen.getByTestId('dashboard-refresh-summary-cost')).toHaveTextContent('Uses model credits only after a change in ci and deploys, at most 24 calls an hour.')
+    expect(button).toHaveTextContent('Turn off')
+    fireEvent.click(button)
+    await waitFor(() => expect(on).toHaveBeenCalledWith('ada', 'Ada', 'd1', false))
+  })
+
+  it('a summary the policy refuses says so; the owner keeps only the turn-off of a saved yes', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('ci')], wait_s: 0, summaries: [summary({ on: true, refused: true }), summary({ name: 'prs_summary', label: 'PRs', refused: true })], summary_calls_an_hour: 24,
+    })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-summary-status').map((n) => n.textContent)).toEqual([
+      '“CI” summary is blocked by the security policy and not running',
+      '“PRs” summary is blocked by the security policy and not running',
+    ]))
+    // The approved one keeps a button that takes the yes back; neither offers Turn on.
+    expect(screen.getAllByTestId('dashboard-refresh-summary-turn-off').map((n) => n.textContent)).toEqual(['Remove approval'])
+    expect(screen.queryByTestId('dashboard-refresh-summary-cost')).toBeNull()
+    expect(screen.queryByTestId('dashboard-refresh-summary-turn-on')).toBeNull()
+  })
+
+  it('an unreadable summary list keeps the ages and the button, and shows its error where the summaries go', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('ci')], wait_s: 0, summaries: [], summaries_unreadable: true, summary_calls_an_hour: 24,
+    })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    expect(await screen.findByTestId('dashboard-refresh-summaries-read-failed')).toBeInTheDocument()
+    expect(screen.getByTestId('dashboard-refresh-source')).toHaveTextContent(/^ci · /)
+    expect(screen.getByTestId('dashboard-refresh-button')).toBeInTheDocument()
+  })
+
+  it('the summary list read error retries the read alone, starting no script', async () => {
+    const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('ci')], wait_s: 0, summaries: [], summaries_unreadable: true, summary_calls_an_hour: 24,
+    })
+    const press = vi.spyOn(api, 'memberDashboardRefresh')
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    const retry = await screen.findByTestId('dashboard-refresh-summaries-retry')
+    expect(screen.getByTestId('dashboard-refresh-summaries-read-failed')).toBeInTheDocument()
+    const reads = read.mock.calls.length
+    expect(retry).toHaveTextContent(/^Retry$/)
+    fireEvent.click(retry)
+    await waitFor(() => expect(read.mock.calls.length).toBe(reads + 1))
+    expect(press).not.toHaveBeenCalled()
+  })
+
+  it('a refused toggle stays said when the read after it no longer has that summary', async () => {
+    const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('ci')], wait_s: 0, summaries: [summary({ on: true })], summary_calls_an_hour: 24,
+    })
+    vi.spyOn(api, 'memberDashboardSummaryOn').mockRejectedValue(new ApiError(409, 'the summary changed; look at it again', '{}'))
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    const button = await screen.findByTestId('dashboard-refresh-summary-turn-off')
+    // An apply replaced the definition meanwhile: the read after the refusal has another digest.
+    read.mockResolvedValue({
+      sources: [source('ci')], wait_s: 0, summaries: [summary({ digest: 'd9', prompt: 'Say it shorter.' })], summary_calls_an_hour: 24,
+    })
+    fireEvent.click(button)
+    await waitFor(() => expect(screen.getByTestId('dashboard-refresh-summary-definition')).toHaveTextContent('Say it shorter.'))
+    const notice = screen.getByTestId('dashboard-refresh-summary-on-failed')
+    expect(notice).toHaveTextContent('the summary changed; look at it again')
+    // No row is left whose next toggle would clear it, so it has its own dismiss.
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByTestId('dashboard-refresh-summary-on-failed')).toBeNull()
+  })
+
+  it('one failed toggle stays said while another summary is toggled, and toggles wait for each other', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('ci')], wait_s: 0, summaries: [summary({ on: true }), summary({ name: 'prs_summary', label: 'PRs', digest: 'd2', on: true })], summary_calls_an_hour: 24,
+    })
+    let fail: (e: unknown) => void = () => {}
+    const on = vi.spyOn(api, 'memberDashboardSummaryOn')
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+      .mockResolvedValue({ ok: true })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    const [first, second] = await screen.findAllByTestId('dashboard-refresh-summary-turn-off')
+    fireEvent.click(first)
+    await waitFor(() => expect(second).toHaveAttribute('aria-disabled', 'true'))  // one at a time
+    fail(new ApiError(503, 'the page is being changed; try again', '{}'))
+    await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-summary-on-failed')).toHaveLength(1))
+    await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-summary-turn-off')[1]).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(screen.getAllByTestId('dashboard-refresh-summary-turn-off')[1])
+    await waitFor(() => expect(on).toHaveBeenCalledWith('ada', 'Ada', 'd2', false))
+    await waitFor(() => expect(on).toHaveBeenCalledTimes(2))
+    // The first one's failure is still said, beside its own row.
+    const rows = screen.getAllByTestId('dashboard-refresh-summary')
+    expect(within(rows[0]).getByTestId('dashboard-refresh-summary-on-failed')).toBeInTheDocument()
+  })
+
+  it('a teammate sees each summary on or off with its definition and no button', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('ci')], wait_s: 0, summaries: [summary(), summary({ name: 'prs_summary', label: 'PRs', on: true })], summary_calls_an_hour: 24,
+    })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-summary-status').map((n) => n.textContent)).toEqual([
+      "“CI” summary is off · the Crew's owner turns it on",
+      '“PRs” summary is on',
+    ]))
+    expect(screen.queryByTestId('dashboard-refresh-summary-turn-on')).toBeNull()
+    expect(screen.queryByTestId('dashboard-refresh-summary-turn-off')).toBeNull()
+    expect(screen.queryByTestId('dashboard-refresh-summary-cost')).toBeNull()
+  })
+
+  it('stops the fast re-read after a minute when the records never get an age', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    // Too large to keep: never built, so never an age.
+    const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({ sources: [source('ci', { aged: false })], wait_s: 0 })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(65_000) })
+    const afterFast = read.mock.calls.length
+    expect(afterFast).toBeGreaterThan(5)
+    // Then the normal poll: at most one more read in the next 50 s.
+    await act(async () => { await vi.advanceTimersByTimeAsync(50_000) })
+    expect(read.mock.calls.length - afterFast).toBeLessThanOrEqual(1)
+  })
+
   it('a failed read is an error notice, not an empty bar', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockRejectedValue(new ApiError(500, 'boom', '{}'))
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
