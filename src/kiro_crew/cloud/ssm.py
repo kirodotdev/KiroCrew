@@ -742,14 +742,30 @@ def session_manager_plugin_install_command() -> str:
         # Homebrew's cask is the public homebrew/cask one and installs AWS's own
         # package, so prefer it when brew is actually present — it is shorter and
         # keeps the plugin upgradable. Otherwise fall back to AWS's pkg directly,
-        # which needs no package manager at all.
+        # which needs no package manager at all. That pkg installs under
+        # /usr/local/sessionmanagerplugin, owned by AWS's build account, and puts
+        # nothing on PATH. The line adds a root-owned copy in /usr/local/bin: the
+        # provenance check can refuse a link there for that owner, and the strict
+        # policy refuses any link. Another account may write that tree, so the copy comes
+        # from the package. rename(2), unlike `mv`, never follows a link at the target.
         if shutil.which("brew"):
             return "brew install --cask session-manager-plugin"
         return _verified_install_one_liner(
             "mac_arm64" if arch == "arm64" else "mac",
             "session-manager-plugin.pkg",
             "shasum -a 256 -c",
-            'sudo installer -pkg "$p" -target /',
+            'pkgutil --expand-full "$p" "$d/x" && '
+            'sudo installer -pkg "$p" -target / && '
+            "{ [ -d /usr/local/bin ] || sudo mkdir -p -m 755 /usr/local/bin; } && { "
+            'src="$(find "$d/x" -type f -name session-manager-plugin)"; '
+            "dst=/usr/local/bin/session-manager-plugin; "
+            'if { [ -e "$dst" ] || [ -L "$dst" ]; } && '
+            '! [ "$dst" -ef /usr/local/sessionmanagerplugin/bin/session-manager-plugin ]; then '
+            'echo "$dst already exists: move it away, then run this again" >&2; false; '
+            'else t="$(sudo mktemp -d /var/root/ssm.XXXXXX)" && { '
+            'sudo install -o root -g wheel -m 755 "$src" "$t/p" && sudo /usr/bin/perl -e '
+            """'rename(shift, shift) or die "rename failed: $!\\n"' "$t/p" "$dst"; """
+            'r=$?; sudo rm -rf "$t"; [ "$r" = 0 ]; }; fi; }',
         )
 
     if system == "Linux":

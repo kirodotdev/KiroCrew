@@ -159,8 +159,13 @@ fi
 
 # --- 3. SSM Session Manager plugin ----------------------------------------
 step 3 "SSM Session Manager plugin"
+mac_plugin=/usr/local/bin/session-manager-plugin
 if has session-manager-plugin; then
     ok "session-manager-plugin found"
+elif [ "$OS" = "Darwin" ] && [ -f "$mac_plugin" ] && [ -x "$mac_plugin" ] && ! [ -L "$mac_plugin" ]; then
+    # Never install over a copy this shell's PATH does not reach, and never call it
+    # ready: only the launcher checks who can change it.
+    info "Found $mac_plugin (not on this shell's PATH); the launcher checks it before use"
 else
     info "Installing the SSM Session Manager plugin…"
     tmp="$(mktemp -d)"
@@ -172,8 +177,31 @@ else
             aarch64|arm64) mac_url="$ssm_base/mac_arm64/session-manager-plugin.pkg"; sha="$SSM_SHA256_MAC_ARM64";;
             *)             mac_url="$ssm_base/mac/session-manager-plugin.pkg"; sha="$SSM_SHA256_MAC";;
         esac
-        if fetch_verified "$mac_url" "$tmp/ssm.pkg" "$sha"; then sudo installer -pkg "$tmp/ssm.pkg" -target / 2>/dev/null || true; fi
-        if has session-manager-plugin; then ok "session-manager-plugin installed"; else warn "SSM plugin install failed (needed to connect)"; fi
+        # The pkg installs under /usr/local/sessionmanagerplugin and puts nothing
+        # on PATH, so add a root-owned copy in /usr/local/bin: the gateway can refuse
+        # a link there. The copy comes from the verified package, never from that tree,
+        # which another account may write. Only a link to the pkg's own binary is
+        # replaced, by rename(2) from a fresh folder in root's home: a failed copy leaves
+        # that link working, and `mv` would follow a link to a folder.
+        if fetch_verified "$mac_url" "$tmp/ssm.pkg" "$sha" \
+            && pkgutil --expand-full "$tmp/ssm.pkg" "$tmp/x" \
+            && sudo installer -pkg "$tmp/ssm.pkg" -target / 2>/dev/null \
+            && { [ -d /usr/local/bin ] || sudo mkdir -p -m 755 /usr/local/bin; }; then
+            mac_src="$(find "$tmp/x" -type f -name session-manager-plugin)"
+            if { [ -e "$mac_plugin" ] || [ -L "$mac_plugin" ]; } \
+                && ! [ "$mac_plugin" -ef /usr/local/sessionmanagerplugin/bin/session-manager-plugin ]; then
+                warn "$mac_plugin already exists: move it away, then run this again"
+            else
+                stage="$(sudo mktemp -d /var/root/ssm.XXXXXX)" \
+                    && sudo install -o root -g wheel -m 755 "$mac_src" "$stage/p" \
+                    && sudo /usr/bin/perl -e 'rename(shift, shift) or die "rename failed: $!\n"' \
+                        "$stage/p" "$mac_plugin" || true
+                [ -z "$stage" ] || sudo rm -rf "$stage"
+            fi
+        fi
+        if has session-manager-plugin; then ok "session-manager-plugin installed"
+        elif [ -f "$mac_plugin" ] && [ -x "$mac_plugin" ] && ! [ -L "$mac_plugin" ]; then info "Put the plugin at $mac_plugin (not on this shell's PATH); the launcher checks it before use"
+        else warn "SSM plugin install failed (needed to connect)"; fi
     elif has dnf || has rpm; then
         case "$ARCH" in aarch64|arm64) url="$ssm_base/linux_arm64/session-manager-plugin.rpm"; sha="$SSM_SHA256_LINUX_ARM64_RPM";; *) url="$ssm_base/linux_64bit/session-manager-plugin.rpm"; sha="$SSM_SHA256_LINUX_64BIT_RPM";; esac
         # Explicit if/elif (not a mixed &&/|| chain, which can latch a success
