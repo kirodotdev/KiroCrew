@@ -122,6 +122,19 @@ def test_install_ps1_downloads_only_through_the_verifier() -> None:
     assert "Get-FileHash" in joined
 
 
+def test_install_ps1_downloads_without_the_progress_bar_and_names_the_failure() -> None:
+    code = _code_lines(INSTALL_PS1)
+    joined = "\n".join(code)
+    start = joined.index("function Get-VerifiedFile")
+    body = joined[start : joined.index("Get-FileHash", start)]
+    lines = [ln.strip() for ln in body.splitlines()]
+    assert "$ProgressPreference = 'SilentlyContinue'" in lines
+    quiet = lines.index("$ProgressPreference = 'SilentlyContinue'")
+    download = lines.index("Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing")
+    assert quiet < download
+    assert 'Write-Warn "Download failed: $Uri ($($_.Exception.Message))"' in lines
+
+
 def test_install_ps1_reads_each_installer_exit_code() -> None:
     # Start-Process -Wait without -PassThru returns nothing, so a failed silent
     # install would print "installed".
