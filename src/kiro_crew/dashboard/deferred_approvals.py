@@ -186,7 +186,7 @@ def call_key(event: Any) -> str:
     (:func:`_page_acted_on`).
     """
     raw = getattr(event, "raw_tool_params", None)
-    shown = getattr(event, "tool_input", "") or ""
+    shown = getattr(event, "tool_input_scan", "") or getattr(event, "tool_input", "") or ""
     if not isinstance(raw, Mapping) or getattr(event, "raw_params_trusted", False) is not True:
         return ""
     page = ""

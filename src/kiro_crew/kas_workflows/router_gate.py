@@ -522,7 +522,8 @@ def _retained_event(event: Any) -> Any:
     kept = dataclasses.replace(event, options=[], tool_purpose="", wire_title="", text="")
     for spec in dataclasses.fields(kept):
         value = getattr(kept, spec.name)
-        limit = PAYLOAD if spec.name == "tool_input" else MAX_RETAINED_TITLE_CHARS
+        is_input = spec.name in ("tool_input", "tool_input_scan")  # one text, shown and judged
+        limit = PAYLOAD if is_input else MAX_RETAINED_TITLE_CHARS
         if isinstance(value, str) and len(value) > limit:
             return None
     params = kept.raw_tool_params

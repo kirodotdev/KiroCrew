@@ -74,6 +74,7 @@ def _to_llm_event(e: Any) -> LLMEvent:
         options=e.options,
         tool_input=e.tool_input,
         tool_input_redacted=e.tool_input_redacted,
+        tool_input_scan=getattr(e, "tool_input_scan", ""),
         tool_output=e.tool_output,
         tool_output_digest=e.tool_output_digest,
         tool_output_bytes=e.tool_output_bytes,

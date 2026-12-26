@@ -259,6 +259,64 @@ def fits_tool_result(text: str, limit: int) -> bool:
     return len(_redact(text)) <= limit
 
 
+#: Longest ``oldText`` / ``newText`` :func:`mask_diff_lines` redacts whole. The pass runs
+#: on the event loop; a longer side is not read, and its own lines stay as they are.
+DIFF_SIDE_REDACT_CAP = 12288
+
+
+def mask_diff_lines(safe_diff: str, block: dict[str, Any], redact: Any) -> str:
+    """*safe_diff*, the redacted diff of a ``diff`` content *block*, with more lines masked.
+
+    *redact* is the site's own redactor, text in and text out.
+
+    A redactor that reads the diff alone misses a secret whose markers fall outside its
+    context (an interior line of a PEM block), so each side is redacted whole too and a diff
+    line that its redacted side does not hold reads ``[REDACTED]``.
+    """
+    sides = block.get("oldText") or "", block.get("newText") or ""
+    safe = [redact(s) if len(s) <= DIFF_SIDE_REDACT_CAP else None for s in sides]
+    if all(s is None or s == side for s, side in zip(safe, sides)):
+        return safe_diff
+    # shortcut: matched by line text, not by span; a line also held outside a span stays.
+    was, now = (None if s is None else {ln.rstrip() for ln in s.splitlines()} for s in safe)
+    kept = {"-": (was,), "+": (now,), " ": (was, now)}
+    lines = safe_diff.splitlines(keepends=True)
+    for i, line in enumerate(lines[2:], 2):
+        body = "".join(line[1:].splitlines())
+        held = kept.get(line[0], ())
+        if any(side is not None and body.rstrip() not in side for side in held):
+            lines[i] = line[0] + "[REDACTED]" + line[1 + len(body) :]
+    return "".join(lines)
+
+
+class MaskedToolInput(str):
+    """A tool-input cache entry whose shown form has lines :func:`mask_diff_lines` masked.
+
+    The value is the text before the masks, which the permission screen judges
+    (``AcpEvent.tool_input_scan``); ``shown`` is the text a person reads. One entry
+    holds both, so every rule that clears or evicts the cache covers both, and a
+    reader that knows only ``str`` gets the text it got before.
+    """
+
+    shown: str
+
+    def __new__(cls, scan: str, shown: str) -> MaskedToolInput:
+        entry = super().__new__(cls, scan)
+        entry.shown = shown
+        return entry
+
+    def __reduce__(self) -> tuple[Any, ...]:  # a copy or a pickle keeps both texts
+        return type(self), (str(self), self.shown)
+
+    @classmethod
+    def for_diff(cls, safe_diff: str, block: dict[str, Any], redact: Any) -> tuple[str, str, str]:
+        """``(shown, scan, cache entry)`` for a ``diff`` *block*; ``""`` and a ``str`` when no mask."""
+        shown = mask_diff_lines(safe_diff, block, redact)
+        if shown == safe_diff:
+            return safe_diff, "", safe_diff
+        return shown, safe_diff, cls(safe_diff, shown)
+
+
 # Display cap for a backend-authored JSON-RPC id in a log line / exception
 # text. Applied AFTER redaction (redact-before-bound): a slice taken before the
 # redactor ran could sever a credential at the cut and leak the fragment.

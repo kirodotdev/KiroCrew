@@ -1348,6 +1348,11 @@ def build_permission_event(
                 tool_input = redact_text(_dumps_degraded(_safe, indent=2))
                 # A spelling was dropped, so the shown input is not the whole call.
                 tool_input_redacted = True
+    # A cache entry with masked diff lines (``MaskedToolInput``): a person reads the
+    # masked text, the screen the entry. An input replaced above is a plain str, and a
+    # shell call's text is its command: both stay as they were. The flag stays the
+    # cache's: a file grant names the tool and path, never this text.
+    _shown_input = "" if is_shell else getattr(tool_input, "shown", "")
 
     # The Crew name of a KAS consent-classified tool, so the deny floor and the
     # governance ceiling are asked about it and not about its title alone. It
@@ -1754,8 +1759,9 @@ def build_permission_event(
             for slot, kind in (("once", "allow_once"), ("always", "allow_always"))
             if kind in kind_to_id
         },
-        tool_input=tool_input,
+        tool_input=_shown_input or tool_input,
         tool_input_redacted=tool_input_redacted,
+        tool_input_scan=str(tool_input) if _shown_input else "",
         tool_call_id=tool_call_id,
         raw_tool_params=_resolved_raw_params,
         is_shell=is_shell,

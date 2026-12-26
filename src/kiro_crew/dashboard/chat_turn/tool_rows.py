@@ -568,7 +568,7 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
     _repeat_loop.note_call(
         event.tool_call_id,
         event.tool_name or "",
-        event.tool_input,
+        getattr(event, "tool_input_scan", "") or event.tool_input,
         event.title,
         wire_title=event.wire_title or "",
     )
@@ -928,7 +928,7 @@ async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
         _repeat_loop.note_call(
             event.tool_call_id,
             event.tool_name or "",
-            event.tool_input,
+            getattr(event, "tool_input_scan", "") or event.tool_input,
             event.title,
             wire_title=event.wire_title or "",
         )

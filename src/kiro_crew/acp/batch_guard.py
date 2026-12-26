@@ -1231,7 +1231,7 @@ def _input_text(event: Any) -> str:
             return json.dumps(raw, ensure_ascii=False, default=str)
         except (TypeError, ValueError, RecursionError):
             pass
-    text = getattr(event, "tool_input", "")
+    text = getattr(event, "tool_input_scan", "") or getattr(event, "tool_input", "")
     return text if isinstance(text, str) and text else _command_of(event)
 
 
