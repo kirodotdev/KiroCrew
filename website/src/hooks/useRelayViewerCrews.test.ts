@@ -1,13 +1,17 @@
 /**
+ * `relayCrewStatusText`: a Remote Crews row's status words for each presence.
+ *
  * `relayCrewsPollMs`: the next read's delay for each state of the Remote Crews list.
  * Every read is a control-plane call, so the delay is short only while a person is
  * looking at an offline Crew, and grows while the list is empty or its read fails.
  */
-import { describe, it, expect } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { ApiError, type RelayCrewEntry } from '../api/client'
+import { timeAgo } from '../utils/timeAgo'
 import {
-  relayCrewsPollMs, RELAY_CREWS_POLL_MS, RELAY_CREWS_POLL_OFFLINE_MS, RELAY_CREWS_POLL_QUIET_MAX_MS,
-  RELAY_CREWS_POLL_REFUSED_MS, RELAY_CREWS_WATCHED_MS, type RelayCrewsPace,
+  isRelayCrewConnecting, relayCrewStatusText, relayCrewsPollMs, RELAY_CREW_CONNECTING_FOR_MS, RELAY_CREWS_POLL_MS,
+  RELAY_CREWS_POLL_OFFLINE_MS, RELAY_CREWS_POLL_QUIET_MAX_MS, RELAY_CREWS_POLL_REFUSED_MS,
+  RELAY_CREWS_WATCHED_MS, type RelayCrewsPace,
 } from './useRelayViewerCrews'
 
 const MINUTE = 60_000
@@ -29,6 +33,41 @@ const watched = (over: Partial<RelayCrewsPace> = {}) => pace({ watchedUntil: NOW
 const listed = (...crews: RelayCrewEntry[]) => ({ error: null, data: { crews } })
 const refused = (status: number, body: object) => ({ error: new ApiError(status, 'refused', JSON.stringify(body)) })
 const failed = refused(502, { code: 'SERVICE_ERROR' })
+
+describe('relayCrewStatusText', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+  })
+  afterEach(() => { vi.useRealTimers() })
+  const secondsAgo = (ms: number) => Math.floor((NOW - ms) / 1000)
+  const noTunnel = (over: Partial<RelayCrewEntry>) => crew({ relayConnectionStatus: 'NOT_CONNECTED', ...over })
+
+  it('says a host that renews its lease but has no tunnel yet is connecting, and how long that usually takes', () => {
+    // The host was just started: its first renewal reported no tunnel.
+    expect(relayCrewStatusText(noTunnel({ lastSeenAt: secondsAgo(56_000) }), NOW)).toBe('connecting · usually under a minute')
+    expect(relayCrewStatusText(noTunnel({ presence: 'HEARTBEAT_LATE', lastSeenAt: secondsAgo(MINUTE) }), NOW))
+      .toBe('connecting · usually under a minute')
+    expect(relayCrewStatusText(noTunnel({ lastSeenAt: null }), NOW)).toBe('connecting · usually under a minute')
+  })
+
+  it('says a host whose renewals stopped is offline, with when it was last seen', () => {
+    const seen = secondsAgo(RELAY_CREW_CONNECTING_FOR_MS + 1000)
+    expect(relayCrewStatusText(noTunnel({ lastSeenAt: seen }), NOW)).toBe(`offline · last seen ${timeAgo(seen)}`)
+    expect(relayCrewStatusText(noTunnel({ presence: 'NOT_CONNECTED' }), NOW)).toBe('offline')
+  })
+
+  it('says a Crew with its tunnel up is online', () => {
+    expect(relayCrewStatusText(crew({ lastSeenAt: secondsAgo(MINUTE) }), NOW)).toBe('online')
+  })
+
+  it('counts as connecting exactly the rows it words as connecting', () => {
+    expect(isRelayCrewConnecting(noTunnel({ lastSeenAt: secondsAgo(56_000) }), NOW)).toBe(true)
+    expect(isRelayCrewConnecting(noTunnel({ lastSeenAt: secondsAgo(RELAY_CREW_CONNECTING_FOR_MS + 1000) }), NOW)).toBe(false)
+    expect(isRelayCrewConnecting(noTunnel({ presence: 'NEVER_CONNECTED' }), NOW)).toBe(false)
+    expect(isRelayCrewConnecting(crew({}), NOW)).toBe(false)
+  })
+})
 
 describe('relayCrewsPollMs', () => {
   it('reads a list whose Crews are all online once a minute, looked at or not', () => {

@@ -146,23 +146,37 @@ export function isRelayCrewOnline(entry: RelayCrewEntry): boolean {
   return (entry.relayConnectionStatus || '').toUpperCase() === 'CONNECTED'
 }
 
-/** Presence that means the host still renews its lease, so its tunnel is probably coming back. */
-const RECONNECTING_PRESENCE = new Set(['CONNECTED', 'HEARTBEAT_LATE'])
+/** Presence that means the host renews its lease, so it is up and its tunnel is connecting. */
+const CONNECTING_PRESENCE = new Set(['CONNECTED', 'HEARTBEAT_LATE'])
 
 /** How long after its last lease renewal a Crew with no tunnel still reads as
- *  reconnecting. A host renews about once a minute, so two missed renewals mean it
+ *  connecting. A host renews about once a minute, so two missed renewals mean it
  *  stopped (it was shut down, or its owner turned Remote Control off) even while
  *  presence has not caught up. */
-export const RELAY_CREW_RECONNECTING_FOR_MS = 2 * 60_000
+export const RELAY_CREW_CONNECTING_FOR_MS = 2 * 60_000
 
-/** A row's status words. A row that can't be opened takes its words from presence, and
- *  adds when the Crew was last seen when the control plane gave a time (as Kiro Mobile does). */
+/** The host renews its lease but has no tunnel yet: it is starting, or its tunnel
+ *  dropped, and once the tunnel is up it starts a lease renewal to report it. A row in
+ *  this state can't be opened, but it is not offline, so its tooltip and description
+ *  say connecting too. */
+export function isRelayCrewConnecting(entry: RelayCrewEntry, now: number = Date.now()): boolean {
+  if (isRelayCrewOnline(entry)) return false
+  const stale = !!entry.lastSeenAt && now - entry.lastSeenAt * 1000 > RELAY_CREW_CONNECTING_FOR_MS
+  return CONNECTING_PRESENCE.has((entry.presence || '').toUpperCase()) && !stale
+}
+
+/** A row's status words. A connecting host (`isRelayCrewConnecting`) usually takes
+ *  under a minute, and the row turns online at the first read of the list (on the pace
+ *  `relayCrewsPollMs` sets) that reports its tunnel connected. Any other row that can't
+ *  be opened is offline, with when the Crew was last seen when the control plane gave a
+ *  time (as Kiro Mobile does). A row passes one `now` here and to `isRelayCrewConnecting`,
+ *  so its words and its tooltip agree. */
 export function relayCrewStatusText(entry: RelayCrewEntry, now: number = Date.now()): string {
   if (isRelayCrewOnline(entry)) return i18nT('components.relayCrews.online')
-  const stale = !!entry.lastSeenAt && now - entry.lastSeenAt * 1000 > RELAY_CREW_RECONNECTING_FOR_MS
-  const words = RECONNECTING_PRESENCE.has((entry.presence || '').toUpperCase()) && !stale
-    ? i18nT('components.relayCrews.reconnecting')
-    : i18nT('components.relayCrews.offline')
+  if (isRelayCrewConnecting(entry, now)) {
+    return `${i18nT('components.relayCrews.host_connecting')} · ${i18nT('components.relayCrews.host_connecting_wait')}`
+  }
+  const words = i18nT('components.relayCrews.offline')
   if (!entry.lastSeenAt) return words
   return `${words} · ${i18nT('components.relayCrews.last_seen', { when: timeAgo(entry.lastSeenAt) })}`
 }

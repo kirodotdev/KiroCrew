@@ -364,8 +364,12 @@ remote one, so it is left out here; it shows in the list on your other machines.
 Fargate Crews this dashboard reaches itself: those sit above the relay rows under
 the same heading, each reading **Private** with its source and its host. A Crew is **online**, and choosing its
 row opens it, only while the relay reports its tunnel connected. A Crew whose host
-still renews its lease but whose tunnel is down shows **reconnecting**, any other
-shows **offline**, and either may also show when it was last seen. A row that
+still renews its lease but whose tunnel is not up yet (the host is starting, or its
+tunnel dropped) shows **connecting · usually under a minute**. Once the tunnel is
+up, the host starts a lease renewal to report it, and the row turns **online**, with
+no reload, at the first read of the list that reports the tunnel connected (how
+often the list is read is below). Any other shows
+**offline**, and may also show when it was last seen. A row that
 isn't open and isn't online is dimmed, and choosing it does nothing. The Crew in
 front carries a check mark. Another Crew open in this window reads **Connected**
 while it is online, and nothing but its status once it goes offline; either way

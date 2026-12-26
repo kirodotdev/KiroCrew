@@ -142,6 +142,61 @@ describe('SharedCrewsCards', () => {
     expect(open).toHaveBeenCalledWith('ep-1')
   })
 
+  it('says connecting, not offline, in the tooltip and description of a row whose host is connecting', async () => {
+    withBridge()
+    vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({
+      crews: [
+        // The host renews its lease, so it is up, but its tunnel is not yet.
+        crew({ endpointId: 'ep-2', name: 'Build box', relayConnectionStatus: 'NOT_CONNECTED', lastSeenAt: null }),
+        crew({ endpointId: 'ep-3', name: 'Data pipeline', presence: 'NOT_CONNECTED', relayConnectionStatus: 'NOT_CONNECTED' }),
+      ],
+    })
+    renderWithProviders(<SharedCrewsCards />)
+    await screen.findAllByTestId('shared-crew-row')
+    const connecting = screen.getByRole('button', { name: 'Open Build box' })
+    expect(connecting).toHaveAttribute('title', 'connecting · usually under a minute')
+    expect(connecting).toHaveAccessibleDescription('connecting · usually under a minute')
+    // The connecting status wraps, so a translated wait is never cut off; an offline one still truncates.
+    const connectingLine = document.getElementById(connecting.getAttribute('aria-describedby') ?? '')
+    expect(connectingLine).not.toHaveClass('truncate')
+    expect(connectingLine).toHaveClass('break-words')
+    const offline = screen.getByRole('button', { name: 'Open Data pipeline' })
+    expect(offline).toHaveAttribute('title', 'This Crew is offline.')
+    expect(offline).not.toHaveAttribute('aria-describedby')
+    expect(within(offline).getByText('offline')).toHaveClass('truncate')
+  })
+
+  it('reads the clock once per row, so a row aging past the cutoff says one thing in its line, tooltip and description', async () => {
+    withBridge()
+    vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({
+      crews: [crew({ endpointId: 'ep-2', name: 'Build box', relayConnectionStatus: 'NOT_CONNECTED', lastSeenAt: null })],
+    })
+    const { queryClient } = renderWithProviders(<SharedCrewsCards />)
+    await screen.findAllByTestId('shared-crew-row')
+    // Each read of the clock lands on the other side of the two-minute cutoff from the
+    // one before, so a row that read it twice would say both connecting and offline.
+    const renewed = Date.UTC(2026, 0, 1, 12)
+    let reads = 0
+    vi.spyOn(Date, 'now').mockImplementation(() => renewed + (reads++ % 2) * 3 * 60_000)
+    // The query tells its readers on a later tick, so the update is flushed before reading.
+    await act(async () => {
+      queryClient.setQueryData<{ crews: RelayCrewEntry[] }>(RELAY_VIEWER_CREWS_KEY, old => ({
+        ...old,
+        // A new name, so finding the row by it shows the row drew again from this list.
+        crews: [crew({ endpointId: 'ep-2', name: 'Build host', relayConnectionStatus: 'NOT_CONNECTED', lastSeenAt: renewed / 1000 })],
+      }))
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    const button = screen.getByRole('button', { name: 'Open Build host' })
+    const line = document.getElementById('shared-crew-status-ep-2')
+    vi.mocked(Date.now).mockRestore()
+    const saysConnecting = !!line?.textContent?.includes('connecting')
+    expect(button.getAttribute('title'))
+      .toBe(saysConnecting ? 'connecting · usually under a minute' : 'This Crew is offline.')
+    expect(button.getAttribute('aria-describedby')).toBe(saysConnecting ? 'shared-crew-status-ep-2' : null)
+    expect(line?.classList.contains('break-words')).toBe(saysConnecting)
+  })
+
   it('keeps the person\'s own Crews out of Shared with me', async () => {
     withBridge()
     vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({

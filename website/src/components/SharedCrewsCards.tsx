@@ -31,8 +31,8 @@ import { useInRouterContext } from 'react-router-dom'
 import { ArrowRight, ExternalLink, Users } from 'lucide-react'
 import type { RelayCrewEntry } from '../api/client'
 import {
-  clearRelayCrewsUnseen, isRelayCrewOnline, isSignedOutRefusal, noteRelayCrewsWatched, openRelayCrewTab, recordRelayCrewsSeen, relayCrewStatusText, relayRefusalText,
-  useRelayViewerCrews, RELAY_DOMAIN_SETTING,
+  clearRelayCrewsUnseen, isRelayCrewConnecting, isRelayCrewOnline, isSignedOutRefusal, noteRelayCrewsWatched, openRelayCrewTab, recordRelayCrewsSeen,
+  relayCrewStatusText, relayRefusalText, useRelayViewerCrews, RELAY_DOMAIN_SETTING,
 } from '../hooks/useRelayViewerCrews'
 import { useAppDispatch } from '../store'
 import { isEmbeddedPane } from '../lib/embedded'
@@ -76,6 +76,12 @@ function SharedCrewRow({ crew, refusal, onOpen }: {
 }) {
   const { t } = useTranslation()
   const online = isRelayCrewOnline(crew)
+  // Its host is up and its tunnel is not yet: the tooltip and description say connecting, not offline.
+  // One clock reading for both, so the status line and the tooltip never disagree at the cutoff.
+  const now = Date.now()
+  const connecting = isRelayCrewConnecting(crew, now)
+  const status = relayCrewStatusText(crew, now)
+  const statusId = `shared-crew-status-${crew.endpointId}`
   const inWindow = relayPaneBridge() !== null
   const kind = crew.crewType.toUpperCase()
   const type = kind === 'TEAM'
@@ -90,8 +96,11 @@ function SharedCrewRow({ crew, refusal, onOpen }: {
         // Focusable while offline, so its tooltip still says why it won't open.
         aria-disabled={online ? undefined : true}
         aria-label={t('components.relayCrews.open_crew', { name: crew.name })}
+        aria-describedby={connecting ? statusId : undefined}
         // With the pane calls the Crew opens in this window, so no own-window title or mark.
-        title={online ? (inWindow ? undefined : t('components.relayCrews.opens_own_window')) : t('components.relayCrews.refusal_offline')}
+        title={online
+          ? (inWindow ? undefined : t('components.relayCrews.opens_own_window'))
+          : connecting ? status : t('components.relayCrews.refusal_offline')}
         onClick={() => { if (online) onOpen(crew.endpointId) }}
         className={`w-full flex items-center gap-3 px-2 py-2 rounded-md text-left ${online ? 'hover:bg-bg-hover' : 'opacity-70 cursor-default'}`}
       >
@@ -102,7 +111,8 @@ function SharedCrewRow({ crew, refusal, onOpen }: {
           <span className="truncate text-sm font-medium text-text-strong">{crew.name}</span>
           <span className="flex items-center gap-1.5 min-w-0 text-[12px] text-muted">
             <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${online ? 'bg-[var(--ok)]' : 'bg-[var(--muted)]'}`} aria-hidden />
-            <span className="truncate">{relayCrewStatusText(crew)}</span>
+            {/* A connecting status wraps rather than truncates, so a translated wait stays whole on a narrow screen. */}
+            <span id={statusId} className={connecting ? 'min-w-0 break-words' : 'truncate'}>{status}</span>
             <span aria-hidden>·</span>
             <span className="shrink-0 text-[11px] px-1.5 rounded border border-border">{type}</span>
           </span>
