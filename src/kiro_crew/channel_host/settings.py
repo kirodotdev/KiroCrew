@@ -147,6 +147,10 @@ class ServerSpec:
     #: Set by the host on the one server it runs for several entries that hold the
     #: same credentials (:mod:`kiro_crew.channel_host.grouping`).
     shared: bool = False
+    #: The server speaks the SEP-3415 Events extension, so the shim streams its
+    #: events (``events/stream``). Set for Kiro Crew's own servers that do; the
+    #: Slack servers still serve the ``events_poll`` tool until they move.
+    push_events: bool = False
 
     @property
     def policy_member(self) -> str:

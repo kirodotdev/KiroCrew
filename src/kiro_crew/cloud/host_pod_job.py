@@ -1,55 +1,31 @@
 """The program a launched host runs for ``ctx.hosts.pod*`` (``apps/host_pods_sdk.py``).
 
-This file is not imported by the gateway. ``cloud/host_pod_scripts.py`` reads its
-source, and every script it sends through the host's lane carries it (compressed) and
-runs it on the host as ``<python> job.py <verb> <args>``, with the first Python 3.7 or
-later the script finds (``cloud/host_python.py``). So it runs on the host's own
-interpreter (often an older Python 3), imports only the standard library and its
-siblings ``host_pod_job_env`` (where each tool is) and ``host_pod_job_probe`` (the attach
-preflight), written into the same folder, and never imports Kiro Crew: on ``up`` the host
-does not yet have the commit it is asked to run.
+Not imported by the gateway: ``cloud/host_pod_scripts.py`` reads its source, and every
+script it sends through the host's lane carries it (compressed) and runs it as
+``<python> job.py <verb> <args>`` with the first Python 3.7 or later the script finds
+(``cloud/host_python.py``). It imports only the standard library and its siblings
+written into the same folder (``host_pod_job_env``, ``_probe``, ``_token``, ``_up`` and,
+on an attached host, ``_key``), never Kiro Crew: on ``up`` the host does not yet have
+the commit it is asked to run.
 
-How it keeps a job running after the script ends is the host's to decide
-(:func:`backend`): as a ``systemd --user`` unit on a host booted with systemd
-(``/run/systemd/system`` exists), else as a detached process in a session of its own,
-whose pid and start time are kept in ``pods/NAME/<unit>.proc.json``, its output in
-``<unit>.log`` and its exit in ``<unit>.exit.json``, and which stops itself at its own
-deadline. ``KIROCREW_POD_BACKEND=detached`` (or ``systemd``) forces one.
+A job outlives the script as a ``systemd --user`` unit on a host booted with systemd,
+else as a detached process in a session of its own (:func:`backend`;
+``KIROCREW_POD_BACKEND`` forces one). Every value it gets was checked by the gateway and
+is checked again here. It runs only fixed commands (``git`` on its own clone of the
+checkout's upstream, ``loginctl``, ``systemctl``/``systemd-run --user``, ``journalctl``,
+itself, the host's ``kirocrew pod`` verbs, and the driver's Python on
+``host_pod_key.py``) and prints one line, ``KCHP-RESULT <json>``. A lane may keep that
+output where others read it (the built-in lane does, in the command history), so no verb
+prints a credential or pod text: a token or a read's answer leaves only over a port
+forward (``handout``, ``answer``).
 
-Every value it gets was checked by the gateway before the script was built, and it
-checks them again here. It runs only fixed commands: ``git`` against its own clone of
-the checkout's upstream (with this user's own git config and credentials), ``loginctl``, ``systemctl``/``systemd-run --user`` and
-``journalctl`` for its own units, itself (detached), and the host's own ``kirocrew pod``
-verbs. It prints one line, ``KCHP-RESULT <json>``, which the gateway reads. A lane may
-keep that output where others can read it (the built-in lane does, in the account's
-command history), so no verb prints a credential: a pod's sign-in token leaves the host
-only over a port forward (``handout``).
-
-Verbs:
-
-* ``start NAME COMMIT MODE PORT SIZE SHA256 REPO BASES BRANCH ASK``: ``REPO`` and
-  ``BRANCH`` are the checkout's upstream and its default branch. A pod that is up on
-  ``COMMIT`` already is left running (``already_running``); a ``COMMIT`` the host keeps
-  needs no bundle (answered ``present``); one of ``ASK`` (commits the gateway would like
-  to cut against, or ``-``) the host keeps is named back (``bases_better``) before anything
-  starts. Refuse ``bases_gone`` when the host does not keep each commit of ``BASES`` (the
-  bundle was cut against them, or ``-``), then (on systemd) make sure lingering is on for
-  this user (:func:`ensure_linger`), so the user manager and its units outlive the
-  script's login session, then start ``run`` as the job ``kchp-NAME`` and wait until it
-  listens (``receiving``) or has moved on.
-* ``run ...`` (the unit's body): receive the bundle on ``127.0.0.1:PORT`` (``MODE``
-  ``bundle``), fetch the commit into ``~/kirocrew-host-pods/repo`` from ``REPO``, check it out at
-  ``~/kirocrew-host-pods/wt/NAME``, and run ``kirocrew pod up NAME --checkout WT
-  --provision --json --no-token``. Each phase is written to ``pods/NAME/state.json`` and
-  has a deadline (:data:`PHASE_SECS`).
-* ``status NAME``: the phase, checked for liveness: a phase that is not final while its
-  unit is gone, or past its deadline, is written as ``failed`` with what is known.
-* ``restart NAME``, ``down NAME``, ``logs NAME LINES``, ``api NAME METHOD PATH``,
-  ``url NAME``.
-* ``handout NAME PORT DIGEST``: start ``serve`` as the job ``kchp-NAME.token``.
-  It listens on ``127.0.0.1:PORT`` and, to the one connection that sends a secret whose
-  SHA-256 is ``DIGEST``, mints the pod's token and writes it back. Only the digest is in
-  the script; the secret and the token cross the forward alone.
+Verbs (:func:`dispatch`; each one's arguments and answers are in
+``docs/system-specs/modules/cloud.md``): ``start`` and ``run`` (an ``up``: receive the
+bundle, fetch, check out, ``kirocrew pod up``, each phase with a deadline in
+:data:`PHASE_SECS`, and on an attached host the pods' key wait first), ``status``,
+``restart``, ``down``, ``logs``, ``api``, ``url``, ``probe``, ``key`` and ``key_remove``
+(``host_pod_job_key``), and ``handout``, ``answer`` and ``serve``
+(``host_pod_job_token``).
 """
 
 from __future__ import annotations
@@ -68,6 +44,7 @@ import time
 
 try:  # imported from the package (the gateway's tests)
     from . import host_pod_job_env as job_env
+    from . import host_pod_job_key as job_key
     from . import host_pod_job_probe as job_probe
     from . import host_pod_job_token as job_token
     from . import host_pod_job_up as job_up
@@ -76,6 +53,19 @@ except ImportError:  # run on the host: the siblings the script wrote into the s
     import host_pod_job_probe as job_probe  # type: ignore[no-redef]
     import host_pod_job_token as job_token  # type: ignore[no-redef]
     import host_pod_job_up as job_up  # type: ignore[no-redef]
+
+    try:  # only the attach lane's scripts carry it (``host_pod_scripts.KEY_FILES``)
+        import host_pod_job_key as job_key  # type: ignore[no-redef]
+    except ModuleNotFoundError as exc:
+        if exc.name != "host_pod_job_key":
+            raise
+        job_key = None  # type: ignore[assignment]
+
+
+def _key_fields(state: dict, only: tuple) -> dict:
+    """What a status says of the pods' key (``host_pod_job_key``), ``{}`` without it."""
+    return job_key.fields_of(sys.modules[__name__], state, only) if job_key else {}
+
 
 ROOT = os.path.expanduser("~/kirocrew-host-pods")
 MARK = "KCHP-RESULT "
@@ -138,6 +128,8 @@ PHASE_SECS = {
     "receiving": RECEIVE_SECS + 60,
     "fetching": 1200,
     "provisioning": 1800,
+    # The pods' key on an attached host (``host_pod_job_key.wait``): at most 120.
+    "key_wait": 90,
 }
 #: Seconds a ``starting`` phase may have no unit yet (``systemd-run`` is on its way).
 GRACE_SECS = 30
@@ -156,8 +148,12 @@ OUTPUT_BUDGET = 22000
 #: The keys :func:`emit` may shorten, oldest text first, to fit the budget.
 TRIMMABLE = ("job_log", "pod_log", "log_tail", "error", "detail")
 #: The keys of ``kirocrew pod status --json`` an ``up`` that leaves the pod running
-#: passes on in its output: no checkout path or sign-in detail.
-UP_POD_KEYS = ("status", "port", "health")
+#: passes on in its output: no checkout path or sign-in problem, and the sign-in mode only
+#: as one of :data:`UP_SIGN_IN_MODES` (the key's delivery reads it, ``host_pods_key``).
+UP_POD_KEYS = ("status", "port", "health", "sign_in")
+#: The ``sign_in`` words an ``up``'s output may carry (``pod/sign_in.py``'s modes); any
+#: other value, and the sign-in problem, stays on the forward.
+UP_SIGN_IN_MODES = ("host", "api_key", "none", "host_login")
 #: The keys of ``kirocrew pod status --json`` the status answer passes on when present.
 POD_KEYS = (
     "status",
@@ -171,7 +167,7 @@ POD_KEYS = (
     "process",
 )
 #: The phases of a job that has not finished.
-LIVE_PHASES = ("starting", "receiving", "fetching", "provisioning")
+LIVE_PHASES = ("starting", "receiving", "fetching", "provisioning", "key_wait")
 #: Seconds ``restart`` waits for the pod to answer health 200.
 HEALTH_WAIT_SECS = 60
 TOKEN_TTL = "2h"
@@ -247,17 +243,11 @@ def installed_kirocrew() -> str:
     return job_env.which("kirocrew", ROOT)
 
 
-#: The options and verbs the job passes the pod driver; an installed one lacking any is
-#: not used.
+#: The options and verbs the job passes the pod driver; one lacking any is not used.
 UP_OPTIONS = ("--checkout", "--provision", "--json", "--no-token")
-#: What a driver needs more on an attached host: every pod there starts with
-#: ``--sign-in none`` (:data:`CONFINED_SIGN_IN`), so none takes the machine user's own.
+#: What a driver needs more on an attached host: every pod there records its sign-in
+#: (``host_pod_job_key.up_sign_in``), so none takes the machine user's own.
 CONFINED_UP_OPTIONS = ("--sign-in",)
-#: The ``pod up --sign-in`` value every pod on an attached host gets: the pod CLI's
-#: signed-out mode, recorded in the pod's env file in the confined data home, which the
-#: boot reads under either runner, so the pod's gateway gets no ``KIRO_API_KEY`` even
-#: when the user manager's environment (a ``systemd --user`` unit's) holds one.
-CONFINED_SIGN_IN = "none"
 POD_VERBS = ("status", "url", "api", "token", "down", "logs", "restart")
 #: The module each pod runner lives in.
 RUNNER_MODULES = {
@@ -401,12 +391,16 @@ def pod_env() -> dict:
 
 
 def run(
-    argv: list, *, timeout: float = 600, cwd: str = "", pod: bool = False
+    argv: list, *, timeout: float = 600, cwd: str = "", pod: bool = False, input: str = ""
 ) -> "subprocess.CompletedProcess[str]":
-    """Run *argv*; *pod* marks a pod CLI call (and the bootstrap's), run in :func:`pod_env`."""
+    """Run *argv*; *pod* marks a pod CLI call (and the bootstrap's), run in :func:`pod_env`.
+
+    *input*, when given, is written to the child's standard input.
+    """
     try:
         return subprocess.run(
             argv,
+            input=input or None,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -664,7 +658,7 @@ def systemd_run(name: str, max_secs: int, body: list) -> None:
 
 #: Set by the attach lane's transport: this host's job never runs ``sudo``, so it uses a
 #: systemd unit only when lingering is already on, and the detached runner otherwise.
-SUDO_ENV = "KCHP_SUDO"
+SUDO_ENV = job_env.SUDO_ENV
 
 
 #: Whether lingering is on for this user (``host_pod_job_env.linger_now``).
@@ -1056,6 +1050,10 @@ def tree_head(tree: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+#: ``start``'s ``KEY``: the up waits for the pods' key (``host_pod_job_key``), or not.
+KEY_FLAGS = ("key", "-")
+
+
 def start(args: list) -> dict:
     """Start the job of an ``up``, alone with the pod's name (:func:`name_lock`)."""
     with name_lock(check(NAME_RE, args[0], "name")):
@@ -1063,7 +1061,10 @@ def start(args: list) -> dict:
 
 
 def _start(args: list) -> dict:
-    name, commit, mode, port, size, digest, repo, claimed, branch, ask = args
+    name, commit, mode, port, size, digest, repo, claimed, branch, ask = args[:10]
+    key = args[10] if len(args) > 10 else "-"
+    if key not in KEY_FLAGS or (key == "key" and job_key is None):
+        raise JobError("invalid_argument", "key")
     check(COMMIT_RE, commit, "commit")
     check(REPO_RE, repo, "repo")
     check(BRANCH_RE, branch, "branch")
@@ -1087,7 +1088,15 @@ def _start(args: list) -> dict:
             "commit": commit,
             # This answer is the script's output, which the lane may keep where others
             # read it: only the fields the gateway uses, the rest stays on the forward.
-            "pod": {k: running.get(k) for k in UP_POD_KEYS if k in running},
+            "pod": {
+                k: running.get(k)
+                for k in UP_POD_KEYS
+                if k in running and (k != "sign_in" or running.get(k) in UP_SIGN_IN_MODES)
+            },
+            # This pod's own delivery (``key_state``) and whether the host still holds the
+            # key (``key_saved``): a pod that booted signed out stays so while another
+            # pod's key sits there, and a key withdrawn since signs nobody in.
+            **_key_fields(read_state(name), ("key_state", "key_saved")),
         }
     previous = read_state(name)
     outcome = "rebuilding" if previous.get("phase") == "up" else "starting"
@@ -1118,6 +1127,8 @@ def _start(args: list) -> dict:
     # A name with no worktree has run no ``pod up`` yet (:func:`stopping_bin`).
     first = not os.path.isdir(os.path.join(ROOT, "wt", name))
     reset_job(unit(name), name)
+    if job_key is not None:
+        job_key.reset(sys.modules[__name__], name)
     now = time.time()
     if first:
         write_state(name, pod_up_ran=False)
@@ -1131,7 +1142,7 @@ def _start(args: list) -> dict:
         started_at=now,
         phase_at=now,
     )
-    body = ["run", name, commit, mode, port, size, digest, repo, claimed, branch, "-"]
+    body = ["run", name, commit, mode, port, size, digest, repo, claimed, branch, key]
     launch(unit(name), name, JOB_MAX_SECS, body)
     if mode != "bundle":
         # Nothing to upload, so nothing to wait for: the job is started and ``status``
@@ -1435,7 +1446,7 @@ def _stopped(signum: int, _frame: object) -> None:
 
 
 def run_job(args: list) -> dict:
-    name, commit, mode, port, size, digest, repo_url, _claimed, branch, _ask = args
+    name, commit, mode, port, size, digest, repo_url, _claimed, branch, key = args
     check(NAME_RE, name, "name")
     check(COMMIT_RE, commit, "commit")
     check(REPO_RE, repo_url, "repo")
@@ -1464,19 +1475,21 @@ def run_job(args: list) -> dict:
             repo = fetch(repo_url, commit, bundle, deadline, branch, name)
             tree = checkout(repo, name, commit, deadline)
         write_state(name, phase="provisioning")
-        out = up_pod(name, tree, time.monotonic() + PHASE_SECS["provisioning"])
+        deadline = time.monotonic() + PHASE_SECS["provisioning"]
+        out = up_pod(name, tree, deadline, key=key == "key")
         handle = last_document(out)
         handle.pop("token", None)
-        write_state(name, phase="up", pod=handle, boot_id=boot_id())
+        registry = job_env.pod_env_dir(ROOT) if job_key is not None else ""
+        write_state(name, phase="up", pod=handle, boot_id=boot_id(), pod_env_dir=registry)
         return {"phase": "up"}
     except JobError as exc:
         write_state(name, phase="failed", error="%s: %s" % (exc.code, exc.detail)[-TAIL:])
         raise
 
 
-def up_pod(name: str, tree: str, deadline: float) -> str:
+def up_pod(name: str, tree: str, deadline: float, *, key: bool = False) -> str:
     """``pod up`` with the driver this host can use (``host_pod_job_up``)."""
-    return job_up.up_pod(sys.modules[__name__], name, tree, deadline)
+    return job_up.up_pod(sys.modules[__name__], name, tree, deadline, key=key)
 
 
 # ── reads and the pod's own verbs ──
@@ -1512,7 +1525,8 @@ def liveness(name: str, state: dict) -> tuple:
     now = time.time()
     since = float(state.get("phase_at") or state.get("updated_at") or 0)
     age = now - since
-    if alive and age <= PHASE_SECS[phase]:
+    grace = job_key.cleanup_grace(sys.modules[__name__], phase) if job_key else 0.0
+    if alive and age <= PHASE_SECS[phase] + grace:
         return state, alive
     if not alive and phase == "starting" and age <= GRACE_SECS:
         return state, alive
@@ -1563,6 +1577,7 @@ def status(name: str) -> dict:
         "updated_at": float(state.get("updated_at") or 0),
         "job_running": alive,
         "pod": {k: pod.get(k) for k in POD_KEYS if k in pod},
+        **_key_fields(state, ()),
     }
 
 
@@ -1757,7 +1772,11 @@ def dispatch(verb: str, args: list) -> dict:
         return probe(args[0] if args else "")
     if verb == "run":
         return run_job(args)
+    if verb == "key_remove" and job_key is not None:
+        return job_key.remove(sys.modules[__name__])
     name = check(NAME_RE, args[0] if args else "", "name")
+    if verb == "key" and job_key is not None:
+        return job_key.deliver(sys.modules[__name__], name, args[1])
     if verb == "status":
         return status(name)
     if verb == "down":

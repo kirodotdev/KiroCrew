@@ -119,6 +119,29 @@ async function open() {
   fireEvent.click(await trigger())
 }
 
+describe('SttSettings Language with none chosen', () => {
+  beforeEach(async () => {
+    await initI18n()
+    vi.clearAllMocks()
+  })
+  afterEach(() => cleanup())
+
+  it.each([
+    ['acme', 'Auto'],
+    ['local', 'Detect language automatically'],
+  ])('for %s the field says %s', async (provider, shown) => {
+    mount({
+      provider,
+      providers: ['local', { name: 'acme', label: 'Acme Cloud', builtin: false, available: true }],
+      language_code: 'auto',
+      language_codes: ['auto', ...CODES],
+    })
+    const field = await screen.findByRole('combobox', { name: 'Language' })
+    expect(field).toHaveTextContent(shown)
+    expect(field).not.toHaveTextContent('en-US')
+  })
+})
+
 describe('SttSettings Transcribe mixed languages', () => {
   beforeEach(async () => {
     await initI18n()

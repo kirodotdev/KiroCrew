@@ -4,7 +4,7 @@ The interactive approval that races the dashboard prompt against the Slack DM, t
 check for an attached dashboard client, and the heartbeat's read-only gate.
 
 Orchestrator fields read: ``_approval_mode``, ``_cfg``, ``_owner_id``,
-``autonudge_svc``, ``dashboard_state``, ``sessions``, ``slack``.
+``_background_tasks``, ``autonudge_svc``, ``dashboard_state``, ``sessions``, ``slack``.
 Orchestrator fields written: none.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
@@ -358,6 +358,13 @@ def _interactive_approval(
             if _kinds:
                 _covers = session_approvals.card_value(_kinds)
                 _person_only.update(person_only=True, session_allow=_covers)
+
+        async def _show(slack: Any, channel: str, ts: str, text: str) -> None:
+            """Put *text* in place of an ended Slack card, best effort."""
+            try:
+                await slack.update_message(channel, ts, text=text)
+            except Exception:
+                logger.debug("Slack approval card not updated", exc_info=True)
 
         def _answered_with() -> Any:
             # A yes to the same kinds on another card of the chat answers this one.
@@ -777,6 +784,7 @@ def _interactive_approval(
                 if not channel:
                     channel = await self.slack.open_dm(self._owner_id)
                     thread_ts = None
+                from kiro_crew.late_approvals import card_secs
                 from kiro_crew.slack.handler import (
                     _build_approval_blocks,
                     _pending_approvals,
@@ -849,15 +857,14 @@ def _interactive_approval(
 
                 # Wait for either Slack or dashboard approval. Background
                 # sources (no human present) deny-fast on a short window
-                # instead of burning the full 2h human window.
-                approval_timeout = (
+                # instead of burning the full 2h human window, unless the run goes on.
+                approval_timeout = card_secs(
                     DashboardState._BACKGROUND_APPROVAL_TIMEOUT_SECS
                     if is_background
                     else DashboardState._APPROVAL_TIMEOUT
                 )
-                # Read by the cleanup below even when the wait is cancelled,
-                # so a cancelled caller is not turned into a dashboard wait.
-                outcome = "expired"
+                # Read by the cleanup below, which runs on a cancelled wait too.
+                outcome = "cancelled"
                 _on_slack = False
                 try:
                     with _answered_with():
@@ -885,23 +892,27 @@ def _interactive_approval(
                             logger.debug("autonudge.notify_approval_stalled failed", exc_info=True)
                 finally:
                     _pending_approvals.pop(key, None)
-                    # Resolve dashboard approval if Slack responded first
-                    if self.dashboard_state:
+                    # Resolve dashboard approval if Slack responded first. A wait that
+                    # ended unanswered decides nothing: its card is retired below.
+                    if self.dashboard_state and outcome in ("approved", "rejected"):
                         self.dashboard_state.resolve_approval(approval_id, outcome == "approved")
                     if dashboard_future and not dashboard_future.done():
                         dashboard_future.cancel()
-
-                # Clean up Slack message
-                try:
-                    status = "✅ Approved" if outcome == "approved" else "🚫 Rejected"
                     # The answered card keeps who asked: it is the record the
                     # user scrolls back to.
+                    status = {"approved": "✅ Approved", "cancelled": "Closed"}.get(
+                        outcome, "🚫 Rejected"
+                    )
                     resolved = f"🔐 *{title_safe}* — {status}"
                     if requester_md:
                         resolved += f"\n{requester_md}"
-                    await self.slack.update_message(channel, approval_ts, text=resolved)
-                except Exception:
-                    pass
+                    # Beside the answer, which the network does not hold up, and shown
+                    # for a cancelled wait too: its buttons answer nothing now.
+                    shown = asyncio.ensure_future(_show(self.slack, channel, approval_ts, resolved))
+                    held = getattr(self, "_background_tasks", None)
+                    if isinstance(held, set):
+                        held.add(shown)
+                        shown.add_done_callback(held.discard)
 
                 if outcome == "expired":
                     from kiro_crew.llm_helpers import note_approval_expired

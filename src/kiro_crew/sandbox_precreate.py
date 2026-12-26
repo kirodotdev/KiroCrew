@@ -655,9 +655,8 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # sessions already run; made empty first so their masks keep a target.
     "file-diff-cache",
     "file-snapshots",
-    # The staging leaf the AWS Control app's own copies stage under, made exactly like
-    # the one above so its mask keeps a target, until a later change confirms no host
-    # still holds data under it.
+    # The staging leaf releases 0.1.2 to 0.1.8 of the AWS Control app stage under, made
+    # exactly like the one above so its mask keeps a target.
     "aws-control-staging",
     # Kiro Space store sign-ins: the store CLI creates the folder on the first sign-in,
     # usually while sessions already run, so it is made empty before the first spawn.
@@ -697,6 +696,8 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # The self-update wheel staging directory, by the same rule: the engine first creates it
     # at an update, which can start while a sandbox is already running.
     _UPDATE_STAGING_LEAF,
+    # The kept ``config.json`` versions, by the same rule: the first save can come later.
+    "config-history",
     # The pending update approval, by the same rule: the first arm can come while a sandbox
     # is already running.
     "update-approval",
@@ -741,6 +742,9 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # The pinned-order store is created on the first reorder, so it is
     # materialised here for the same reason as tag-grants.
     "pinned-order",
+    # The owner-action grants store is created on the first grant, so it is
+    # materialised here for the same reason as tag-grants.
+    "owner-action-grants",
     # The crewmate-teams store is created on the first team the owner makes, so a
     # sandbox spawned before that finds the name absent and the mask is vacuous
     # for its lifetime; materialised empty at 0700 so the bind always has a

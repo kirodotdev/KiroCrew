@@ -149,15 +149,29 @@ def _exit_with_windows_parent(parent: int) -> None:
     import ctypes
     from ctypes import wintypes
 
+    from kiro_crew.windows_parent_identity import (
+        PROCESS_QUERY_LIMITED_INFORMATION,
+        started_this_process,
+    )
+
     synchronize, infinite = 0x00100000, 0xFFFFFFFF
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel32.WaitForSingleObject.restype = wintypes.DWORD
     kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-    handle = kernel32.OpenProcess(synchronize, False, parent)
+
+    # Opened before it is checked, so the id cannot pass to another process between.
+    handle = kernel32.OpenProcess(synchronize | PROCESS_QUERY_LIMITED_INFORMATION, False, parent)
     if not handle:
         os._exit(0)  # the parent is already gone
+        return
+    # The host started this process, or the venv launcher running it (its parent).
+    if not started_this_process(kernel32, handle, os.getppid()):
+        kernel32.CloseHandle(handle)
+        os._exit(0)  # the host is gone and its id names another process
         return
 
     def watch() -> None:

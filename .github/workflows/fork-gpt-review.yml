@@ -660,6 +660,8 @@ jobs:
           # guarantee for that inner pipe).
           capped="$(printf '%s' "$intent" | head -c 8000 | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || true)"
           printf '%s' "$capped" > "$INTENT_FILE"
+          # For the choice of the recorded decisions: one can be cited past the cut.
+          printf '%s' "$intent" > "$INTENT_FILE.whole"
           # Flag truncation so the reviewer never reads a silently-cut body as
           # complete and raises a FALSE scope-mismatch for content past the cut.
           if [ "$(printf '%s' "$intent" | wc -c)" -gt 8000 ]; then
@@ -668,6 +670,50 @@ jobs:
             echo "truncated=0" >> "$GITHUB_OUTPUT"
           fi
           echo "Captured PR intent ($(wc -c < "$INTENT_FILE") bytes) for the scope check."
+
+      # What this lane remembers between pushes, and so what this run reads: the whole
+      # diff on a first review, only what the author changed on a later one, nothing on
+      # a rebase. review_rounds.py decides; the scripts and prompts come from the BASE
+      # commit, and a base without them gets one pass over the whole diff, as before.
+      # See docs/ci/ci-and-reviews.md, "Review rounds".
+      - name: Plan the review round
+        id: round
+        if: steps.pr.outputs.obsolete != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.pr }}
+          HEAD: ${{ steps.pr.outputs.head_sha }}
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          RANGE: ${{ steps.authentic.outputs.merge_base }}..${{ steps.pr.outputs.head_sha }}
+          HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
+          INTENT_FILE: ${{ runner.temp }}/pr-intent.txt
+        run: |
+          set -uo pipefail
+          round="$RUNNER_TEMP/review-round"
+          rm -rf "$round"
+          mkdir "$round"
+          if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- .github/scripts/review-round.sh)"; then
+            echo "::error::Could not read the base commit's tree ($BASE_SHA) for the review-round scripts; failing closed."
+            exit 1
+          elif [ -z "$listed" ]; then
+            echo "::warning::.github/scripts/review-round.sh is absent on the base commit ($BASE_SHA); this run reads the whole diff in one pass and remembers nothing."
+            exit 0
+          fi
+          for f in scripts/review-round.sh scripts/review_rounds.py scripts/gpt-discovery.sh \
+            scripts/review-merge-base.sh review-prompts/gpt-first-review.md \
+            review-prompts/gpt-re-review.md review-prompts/gpt-review-lenses.md; do
+            git show "$BASE_SHA:.github/$f" > "$round/${f##*/}" \
+              || { echo "::error::Could not read .github/$f from the base commit ($BASE_SHA); failing closed."; exit 1; }
+          done
+          git show "$BASE_SHA:scripts/scope_redact.py" > "$round/scope_redact.py" \
+            || { echo "::error::Could not read scripts/scope_redact.py from the base commit ($BASE_SHA); failing closed."; exit 1; }
+          for f in scripts/project_memory.py review-prompts/project-memory.md; do
+            git show "$BASE_SHA:.github/$f" > "$round/${f##*/}" 2>/dev/null || true
+          done
+          . "$round/review-round.sh"
+          round_plan "$round" gpt "<!-- codex-ai-review -->" "$INTENT_FILE" || exit 1
+          ! declare -F round_memory > /dev/null || round_memory "$round" "$INTENT_FILE.whole"
 
       - name: Install review CLI
         if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
@@ -1092,7 +1138,7 @@ jobs:
           echo "review sandbox fail-closed contract holds: no escalation, no credential read."
 
       - name: GPT 6.2 review (discovery pass)
-        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
+        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true' && steps.round.outputs.mode != 'carry')
         id: review
         env:
           AWS_REGION: us-east-1
@@ -1105,6 +1151,7 @@ jobs:
           # away dies on a named timeout instead of mid-call on an expired
           # token, which reads as a model failure and buries the real cause.
           PASS_WALL: 55m
+          ROUND_WIDE: ${{ steps.round.outputs.wide }}
           # The provider's own refusal line, verbatim from the CLI's error
           # output including its line-leading "ERROR: " prefix. A refusal and
           # a crash both arrive as rc != 0 or an empty pass file, but they
@@ -1369,6 +1416,11 @@ jobs:
           rm -f codex-failed-passes
           : > codex-failed-passes
           rm -f "$RUNNER_TEMP/codex-refused-passes"
+          round="$RUNNER_TEMP/review-round"
+          if [ -f "$round/plan.json" ]; then
+            python3 -I "$round/review_rounds.py" prompt --lane gpt --out "$round" \
+              --delta "$round/delta.diff" >> /tmp/fork-codex-prompt.md
+          fi
           BASE_PROMPT="$(cat /tmp/fork-codex-prompt.md)"
           PROMPT=$(printf '%s\n\n%s\n' "$BASE_PROMPT" \
             "DISCOVERY PASS: inspect the full current diff and report every candidate that meets the BLOCK BAR. This is candidate generation, not the final verdict.")
@@ -1387,10 +1439,18 @@ jobs:
           # only the captured output can tell a refusal from a crash.
           # gpt_call removes codex-pass-1.md first and retries once on the
           # fallback model after a capacity or throttling error.
-          gpt_call "pass 1" codex-pass-1.md "$RUNNER_TEMP/codex-pass-1-log.txt" "$PASS_WALL" \
-            "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec \
-            --output-last-message "codex-pass-1.md" \
-            "$PROMPT" || rc=$?
+          # A review of much new code runs eight passes with different lenses, because
+          # one pass finds only part of the defects; see gpt-discovery.sh.
+          if [ "$ROUND_WIDE" = "true" ]; then
+            . "$round/gpt-discovery.sh"
+            gpt_discover "$round" codex-pass-1.md "$RUNNER_TEMP/codex-pass-1-log.txt" /tmp/fork-codex-prompt.md \
+              "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec || rc=$?
+          else
+            gpt_call "pass 1" codex-pass-1.md "$RUNNER_TEMP/codex-pass-1-log.txt" "$PASS_WALL" \
+              "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec \
+              --output-last-message "codex-pass-1.md" \
+              "$PROMPT" || rc=$?
+          fi
           if [ "$rc" -ne 0 ] || [ ! -s codex-pass-1.md ]; then
             # Anchored + tail-scoped on purpose: the provider emits the
             # refusal line at column 0 as the final act of the stream, while an
@@ -1470,7 +1530,7 @@ jobs:
           echo "signer credentials refreshed; removed from the job env."
 
       - name: GPT 6.2 review (falsification pass)
-        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
+        if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true' && steps.round.outputs.mode != 'carry')
         id: gpt_pass2
         env:
           AWS_REGION: us-east-1
@@ -1589,6 +1649,19 @@ jobs:
             fi
           else
             cp codex-pass-2.md codex-review-output.md
+            # On a later round a new item on code the author did not change moves to the
+            # comment's Later list; the script decides, not the model. That list is
+            # published, so the text is scrubbed first. When either step fails, every
+            # item keeps blocking and this run is not remembered.
+            round="$RUNNER_TEMP/review-round"
+            if [ -f "$round/plan.json" ]; then
+              if ! python3 -I "$round/scope_redact.py" --mode text --redact-env AWS_SECRET_ACCESS_KEY --redact-env AWS_SESSION_TOKEN --redact-env AWS_ACCESS_KEY_ID codex-review-output.md \
+                || ! python3 -I "$round/review_rounds.py" classify --lane gpt \
+                  --review codex-review-output.md --out "$round"; then
+                echo "::warning::The items could not be scrubbed and sorted; every one keeps blocking."
+                rm -f "$round/plan.json" "$round/moved.json"
+              fi
+            fi
             # A BLOCK states a trigger and an observable wrong outcome, or it is
             # a PASS. Mirrors codex-review.yml.
             # --- block substantiation (copied into every lane; pinned by test_block_substantiation.py) ---
@@ -1626,6 +1699,18 @@ jobs:
           else
             echo "blocking=false" >> "$GITHUB_OUTPUT"
           fi
+
+      # The author changed nothing since a review that left nothing open: the verdict
+      # stands for this head too, and a script says so instead of a model.
+      - name: Carry the earlier verdict over (nothing new to read)
+        if: steps.pr.outputs.obsolete != 'true' && steps.round.outputs.mode == 'carry'
+        env:
+          HEAD: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          rm -f codex-review-output.md
+          python3 -I "$RUNNER_TEMP/review-round/review_rounds.py" carry --lane gpt \
+            --head "$HEAD" --out "$RUNNER_TEMP/review-round" > codex-review-output.md
 
       # Both shell-bearing passes are done. Stop the signer and delete the
       # credential file so nothing holds a Bedrock credential past the window
@@ -1705,7 +1790,7 @@ jobs:
           # AND the data-corruption/irreversible-loss rungs, why bare `token` is
           # excluded, and why a fenced match must also STATE its consequence
           # chain (#8693). KEEP IN SYNC with that lane.
-          SECURITY_RE: 'residual/security|credential|passwd|password|\bsecret|api[ _-]?key|access[ _-]?key|private[ _-]?key|signing[ _-]?key|AKIA|ASIA|bearer|(access|session|auth|api|security|refresh)[ _-]?token|\bjwt\b|\bcookie|authentic|authoriz|\bauthn\b|\bauthz\b|\bauth\b|privileg|escalat|sandbox|traversal|\.\./|symlink|exfil|\bssrf\b|\bcsrf\b|\bxss\b|injection|subprocess|os\.system|shell=True|\beval\(|\bexec\(|egress|\biam\b|\bkms\b|encrypt|decrypt|\bhmac\b|signature|\bsudo\b|chmod|world-readable|corrupt|data[ _-]?loss|lose[ _-]?data|data[ _-]?destr|irreversib|unrecoverab'
+          SECURITY_RE: 'residual/security|credential|passwd|password|\bsecret|api[ _-]?key|access[ _-]?key|private[ _-]?key|signing[ _-]?key|AKIA|ASIA|bearer|(access|session|auth|api|security|refresh)[ _-]?token|\bjwt\b|\bcookie|authentic|authoriz|\bauthn\b|\bauthz\b|\bauth\b|privileg|escalat|sandbox|traversal|\.\./|symlink|exfil|\bssrf\b|\bcsrf\b|\bxss\b|injection|subprocess|os\.system|shell=True|\beval\(|\bexec\(|egress|\biam\b|\bkms\b|encrypt|decrypt|\bhmac\b|signature|\bsudo\b|chmod|world-readable|corrupt|crash[ _-]?loop|data[ _-]?loss|lose[ _-]?data|data[ _-]?destr|irreversib|unrecoverab'
           # The consequence-chain lines of a BLOCKING item: its Trigger: and
           # Outcome: lines, or (older bodies) an arrow line.
           CHAIN_RE: '->|→|^[[:space:]]*[-*]?[[:space:]]*(\*\*)?(Trigger|Outcome):'
@@ -1730,12 +1815,15 @@ jobs:
           fenced=0
           ids=""
           fenced_ids=""
+          at=""
           : > "$RUNNER_TEMP/adj-fenced.md"
           : > "$RUNNER_TEMP/adj-fenced-input.md"
           printf 'ADJUDICATION_INPUT_BEGIN::%s\n' "$nonce" > .review-adjudication/findings.md
           for f in "$BLOCK_DIR"/*.md; do
             [ -e "$f" ] || break
             count=$((count + 1))
+            place="$(head -n1 "$f" | tr -d '`*' | grep -oE '[^[:space:]]+:[0-9]+' | head -n1 || true)"
+            at="$at F$count ${place:--}"
             # The fence requires a stated consequence chain (the output
             # contract's "input -> call path -> observable failure" arrow
             # line) AND a security-class signal in one of the two places the
@@ -1809,14 +1897,14 @@ jobs:
             # The piped greps deliberately consume all input (no -q on the
             # downstream): under pipefail a -q short-circuit can SIGPIPE the
             # upstream grep and misread a real security finding as unfenced.
-            if grep -qE -- "$CHAIN_RE" "$f" \
-               && { grep -E -- "$CHAIN_RE" "$f" | grep -Ei "$SECURITY_RE" >/dev/null \
+            if grep -qiE -- "$CHAIN_RE" "$f" \
+               && { grep -iE -- "$CHAIN_RE" "$f" | grep -Ei "$SECURITY_RE" >/dev/null \
                     || grep -Ei '^[[:space:]]*[-*]?[[:space:]]*(\*\*)?Anchor:' "$f" | grep -Ei "$SECURITY_RE|\bsecurity\b|residual/|harness-parity|no-test-side-effects|yolo-and-trust-stay-unbound|built-in-deny-rules-stay-opt-in" >/dev/null; }; then
               fenced=$((fenced + 1))
               fenced_ids="$fenced_ids F$count"
               { printf -- '--- F%s (security class -- withheld from adjudication) ---\n' "$count"; cat "$f"; } \
                 >> "$RUNNER_TEMP/adj-fenced.md"
-              { printf -- '=== F%s (fenced -- annotate-only) ===\n' "$count"; cat "$f"; echo; } \
+              { printf -- '=== F%s (fenced) ===\n' "$count"; cat "$f"; echo; } \
                 >> "$RUNNER_TEMP/adj-fenced-input.md"
               continue
             fi
@@ -1842,6 +1930,11 @@ jobs:
 
           cp .github/review-prompts/gpt-block-adjudication.md .review-adjudication/prompt.md
           sed -i "s/__HEAD_SHA__/$HEAD/g" .review-adjudication/prompt.md
+          memory="$RUNNER_TEMP/review-round/memory.md"
+          if [ -s "$memory" ]; then
+            cat "$memory" >> .review-adjudication/prompt.md
+            echo "memory=true" >> "$GITHUB_OUTPUT"
+          fi
 
           {
             echo "count=$count"
@@ -1850,6 +1943,7 @@ jobs:
             echo "nonce=$nonce"
             echo "ids=${ids# }"
             echo "fenced_ids=${fenced_ids# }"
+            echo "at=${at# }"
           } >> "$GITHUB_OUTPUT"
           echo "Extracted $count BLOCKING finding(s) for $HEAD: $adjudicable adjudicable, $fenced withheld as security-class."
           if [ "$fenced" -gt 0 ]; then
@@ -2020,7 +2114,9 @@ jobs:
           FENCED: ${{ steps.adj_input.outputs.fenced }}
           IDS: ${{ steps.adj_input.outputs.ids }}
           FENCED_IDS: ${{ steps.adj_input.outputs.fenced_ids }}
-          REASONS: disproportionate-remedy|harm-warrants-remedy|unrecoverable-loss|security-class|autosde-blocking-rule|evidence-incomplete
+          AT: ${{ steps.adj_input.outputs.at }}
+          MEMORY: ${{ steps.adj_input.outputs.memory }}
+          REASONS: disproportionate-remedy|recorded-decision:[^[:space:]]+|harm-warrants-remedy|unrecoverable-loss|security-class|autosde-blocking-rule|evidence-incomplete
         run: |
           set -uo pipefail
           # Every branch that is not a fully reconciled clearance leaves
@@ -2050,10 +2146,61 @@ jobs:
           fi
 
           parse="$RUNNER_TEMP/adj-parse.md"
-          sed -E 's/^[[:space:]]*//; s/^[-*][[:space:]]*//; s/\*\*//g; s/`//g' codex-adjudication.md > "$parse"
+          sed -E 's/^[[:space:]]*//; s/^[-*][[:space:]]*//; s/\*\*//g; s/`//g; s/[[:space:]]+$//' codex-adjudication.md > "$parse"
           vline='^(UPHOLD|DOWNGRADE) F[0-9]+ [^[:space:]]+ reason=('"$REASONS"')$'
+          # Every row that opens with a verdict word, well-formed or not: one per finding,
+          # and no more, or two rows on one finding could contradict each other.
+          named="$(num "$(grep -cE '^(UPHOLD-FENCED|UPHOLD|DOWNGRADE|FLAG)([^[:alnum:]_-]|$)' "$parse" || true)")"
+          # How many of these rows name a finding with one of these ids, at the place where
+          # the review has it, each finding once. `-` is a finding that names no place.
+          paired() {
+            printf '%s\n' "$1" | ASKED="$2" awk '
+              BEGIN {
+                n = split(ENVIRON["AT"], at, " "); for (i = 1; i < n; i += 2) place[at[i]] = at[i + 1]
+                n = split(ENVIRON["ASKED"], id, " "); for (i = 1; i <= n; i++) asked[id[i]] = 1
+              }
+              asked[$2]-- == 1 && (place[$2] == "-" || $3 == place[$2] || index($3, place[$2] "-") == 1) { ok++ }
+              END { print ok + 0 }'
+          }
 
           decision="uphold"
+          downgraded=""
+          settled=false
+          # ── FENCED ANNOTATIONS (advisory to a human; never touch `decision`) ─
+          # The annotate-only pass may FLAG a fenced finding as a likely extreme
+          # edge case. A flag holds no authority: the comment step renders it as
+          # a pre-drafted /ai-review override rationale for a repository writer
+          # to verify. Same arithmetic discipline as the verdict below -- footer
+          # counts, one well-formed line per fenced finding, the exact id set --
+          # and ANY mismatch discards every annotation while leaving `decision`
+          # exactly as computed below (#8693).
+          # The flags file lives in $RUNNER_TEMP, never the workspace: the
+          # same-repo checkout is the PR's merge ref, so a workspace path could
+          # be pre-committed by the PR and rendered as a forged override draft
+          # on a run where this step never wrote it.
+          rm -f "$RUNNER_TEMP/codex-adjudication-flags.md"
+          fline='^(UPHOLD-FENCED|FLAG) F[0-9]+ [^[:space:]]+ -- .+$'
+          fenced_ok=true
+          if [ "$fenced" -gt 0 ]; then
+            fenced_ok=false
+            # One whole line, and no second one: `released=1/2` is not a count.
+            ffooter="$(grep -F "[ADJUDICATION-FENCED] $HEAD" "$parse" || true)"
+            fre="^\\[ADJUDICATION-FENCED\\] $HEAD fenced=([0-9]+) released=([0-9]+)\$"
+            frows="$(grep -E "$fline" "$parse" || true)"
+            flines="$(num "$(grep -cE "$fline" "$parse" || true)")"
+            factual="$(num "$(printf '%s\n' "$frows" | grep -c '^FLAG ' || true)")"
+            if grep -Fq "[GPT-ADJUDICATED-FENCED] $HEAD" "$parse" \
+              && [[ "$ffooter" =~ $fre ]] \
+              && [ "${BASH_REMATCH[1]}" -eq "$fenced" ] && [ "${BASH_REMATCH[2]}" -eq "$factual" ] \
+              && [ "$flines" -eq "$fenced" ] && [ "$named" -eq "$count" ] \
+              && [ "$(paired "$frows" "${FENCED_IDS:-}")" -eq "$fenced" ]; then
+              fenced_ok=true
+              if [ "$factual" -gt 0 ]; then
+                printf '%s\n' "$frows" | grep '^FLAG ' > "$RUNNER_TEMP/codex-adjudication-flags.md"
+                echo "annotate-only pass flagged $factual of $fenced fenced finding(s) as likely edge case; no effect on the gate"
+              fi
+            fi
+          fi
           if [ "$count" -eq 0 ]; then
             note="GPT emitted [BLOCK-MERGE] but no parseable BLOCKING finding, so there was nothing to adjudicate and the blocking verdict stands."
           elif ! grep -Fq "[GPT-ADJUDICATED] $HEAD" "$parse" \
@@ -2063,22 +2210,33 @@ jobs:
             # no ruling is never reported in words that read like one.
             note="Adjudication produced no [GPT-ADJUDICATED] marker for $HEAD: the adjudication stage FAILED TO RUN (its raw output is in the Adjudication details block -- typically an API or setup error), so no proportionality review took place and GPT's blocking verdict stands unreviewed."
             echo "::error::the Opus 5.5 adjudication stage produced no verdict for $HEAD -- inspect the 'Opus 5.5 adjudication' step output; GPT's blocking verdict stands unreviewed."
-          elif [ "$fenced" -gt 0 ]; then
-            note="$fenced of $count blocking finding(s) are security-class and were withheld from adjudication, so the blocking verdict stands."
-          elif [ "$adjudicable" -eq 0 ]; then
+          elif [ "$adjudicable" -eq 0 ] && [ "$fenced" -eq 0 ]; then
             note="No blocking finding was adjudicable, so the blocking verdict stands."
           elif ! grep -Fq "[GPT-ADJUDICATED] $HEAD" "$parse"; then
-            note="Adjudication produced no [GPT-ADJUDICATED] marker for $HEAD, so GPT's verdict was never reviewed and stands."
+            note="Adjudication produced no [GPT-ADJUDICATED] marker for $HEAD: the ruling is incomplete, so nothing was released and GPT's verdict stands."
           else
-            footer="$(grep -F "[ADJUDICATION] $HEAD " "$parse" | head -n1 || true)"
-            total="$(printf '%s' "$footer" | sed -nE 's/.*[[:space:]]total=([0-9]+).*/\1/p')"
-            uph="$(printf '%s' "$footer" | sed -nE 's/.*[[:space:]]uphold=([0-9]+).*/\1/p')"
-            dwn="$(printf '%s' "$footer" | sed -nE 's/.*[[:space:]]downgrade=([0-9]+).*/\1/p')"
+            footer="$(grep -F "[ADJUDICATION] $HEAD" "$parse" || true)"
+            fre="^\\[ADJUDICATION\\] $HEAD total=([0-9]+) uphold=([0-9]+) downgrade=([0-9]+)\$"
+            total=""
+            if [[ "$footer" =~ $fre ]]; then
+              total="${BASH_REMATCH[1]}"
+              uph="${BASH_REMATCH[2]}"
+              dwn="${BASH_REMATCH[3]}"
+            fi
+            rows="$(grep -E "$vline" "$parse" || true)"
             lines="$(num "$(grep -cE "$vline" "$parse" || true)")"
-            seen="$(grep -E "$vline" "$parse" | awk '{print $2}' | sort -u | tr '\n' ' ' || true)"
-            want="$(printf '%s\n' $IDS | sort -u | tr '\n' ' ' || true)"
-            bad_dwn="$(num "$(grep -E '^DOWNGRADE F[0-9]+ ' "$parse" | grep -cvE 'reason=disproportionate-remedy$' || true)")"
-            if [ -z "$total" ] || [ -z "$uph" ] || [ -z "$dwn" ]; then
+            may="disproportionate-remedy"
+            if [ "${MEMORY:-}" = true ]; then
+              # The row names a record that can settle a finding: a decision entry that this
+              # run was given and that no later one supersedes.
+              while IFS= read -r name; do
+                may="$may|recorded-decision:(docs/decisions/)?${name//./\\.}"
+              done < "$RUNNER_TEMP/review-round/memory/settles.txt" || true
+            fi
+            bad_dwn="$(num "$(grep -E '^DOWNGRADE F[0-9]+ ' "$parse" | grep -cvE " reason=($may)$" || true)")"
+            bad_uph="$(num "$(printf '%s\n' "$rows" | grep -cE '^UPHOLD .* reason=(disproportionate-remedy|recorded-decision:.*)$' || true)")"
+            recorded="$(num "$(printf '%s\n' "$rows" | grep -c 'reason=recorded-decision:' || true)")"
+            if [ -z "$total" ]; then
               note="The adjudication footer for $HEAD is malformed (no total/uphold/downgrade counts), so GPT's verdict stands."
             elif [ "$total" -ne "$adjudicable" ]; then
               note="Adjudication reported total=$total for $adjudicable adjudicable finding(s); the counts disagree, so GPT's verdict stands."
@@ -2086,54 +2244,44 @@ jobs:
               note="Adjudication counts do not add up (uphold=$uph + downgrade=$dwn is not total=$total), so GPT's verdict stands."
             elif [ "$lines" -ne "$total" ]; then
               note="Adjudication emitted $lines well-formed verdict line(s) for total=$total, so GPT's verdict stands."
-            elif [ "$seen" != "$want" ]; then
-              note="Adjudication ruled on [${seen% }] but was asked about [${want% }], so GPT's verdict stands."
+            elif [ "$named" -ne "$count" ]; then
+              note="Adjudication emitted $named verdict line(s) of any form for $count blocking finding(s), so GPT's verdict stands."
+            elif [ "$(paired "$rows" "$IDS")" -ne "$total" ]; then
+              seen="$(printf '%s\n' "$rows" | awk '{print $2, $3}' | tr '\n' ' ')"
+              note="Adjudication ruled on [${seen% }], but was asked about [$AT], so GPT's verdict stands."
             elif [ "$bad_dwn" -gt 0 ]; then
-              note="A DOWNGRADE carries a reason other than disproportionate-remedy, which the contract does not allow, so GPT's verdict stands."
+              note="A DOWNGRADE carries a reason other than ${may/|/ or }, which this run does not allow, so GPT's verdict stands."
+            elif [ "$bad_uph" -gt 0 ]; then
+              note="An UPHOLD carries a reason of a DOWNGRADE, so the ruling contradicts itself and GPT's verdict stands."
             else
               actual_uph="$(num "$(grep -cE '^UPHOLD F[0-9]+ ' "$parse" || true)")"
               if [ "$actual_uph" -ne "$uph" ]; then
                 note="Adjudication claimed uphold=$uph but emitted $actual_uph UPHOLD line(s), so GPT's verdict stands."
+              elif [ "$fenced_ok" != true ]; then
+                note="The ruling on the security-class finding(s) for $HEAD is incomplete, so nothing was released and GPT's verdict stands."
               elif [ "$actual_uph" -gt 0 ]; then
                 note="Adjudication upheld $actual_uph of $total blocking finding(s); those must be resolved before merging."
+              elif [ "$fenced" -gt 0 ]; then
+                # The rest was downgraded, and stays settled in the next round.
+                note="$fenced of $count blocking finding(s) are security-class and were withheld from adjudication, so the blocking verdict stands."
               else
                 decision="cleared"
-                note="Adjudication downgraded all $total blocking finding(s): the remedy each one requires is disproportionate to the harm it prevents."
+                why="the remedy each one requires is disproportionate to the harm it prevents"
+                [ "$recorded" -eq 0 ] || why="a recorded decision settles $recorded, and the remedy of the other $((total - recorded)) is disproportionate to the harm it prevents"
+                [ "$recorded" -ne "$total" ] || why="a recorded decision settles the behavior each one reports"
+                note="Adjudication downgraded all $total blocking finding(s): $why."
+              fi
+              if [ "$actual_uph" -eq "$uph" ] && [ "$fenced_ok" = true ]; then
+                settled=true
+                downgraded="$(printf '%s\n' "$rows" | awk '$1 == "DOWNGRADE" {print $2}' | tr '\n' ' ')"
               fi
             fi
           fi
-          # ── FENCED ANNOTATIONS (advisory to a human; never touch `decision`) ─
-          # The annotate-only pass may FLAG a fenced finding as a likely extreme
-          # edge case. A flag holds no authority: the comment step renders it as
-          # a pre-drafted /ai-review override rationale for a repository writer
-          # to verify. Same arithmetic discipline as the verdict above -- footer
-          # counts, one well-formed line per fenced finding, the exact id set --
-          # and ANY mismatch discards every annotation while leaving `decision`
-          # exactly as computed above (#8693).
-          # The flags file lives in $RUNNER_TEMP, never the workspace: the
-          # same-repo checkout is the PR's merge ref, so a workspace path could
-          # be pre-committed by the PR and rendered as a forged override draft
-          # on a run where this step never wrote it.
-          rm -f "$RUNNER_TEMP/codex-adjudication-flags.md"
-          fline='^(UPHOLD-FENCED|FLAG) F[0-9]+ [^[:space:]]+ -- .+$'
-          if [ "$fenced" -gt 0 ] && grep -Fq "[GPT-ADJUDICATED-FENCED] $HEAD" "$parse"; then
-            ffooter="$(grep -F "[ADJUDICATION-FENCED] $HEAD " "$parse" | head -n1 || true)"
-            ftotal="$(printf '%s' "$ffooter" | sed -nE 's/.*[[:space:]]fenced=([0-9]+).*/\1/p')"
-            fflag="$(printf '%s' "$ffooter" | sed -nE 's/.*[[:space:]]flagged=([0-9]+).*/\1/p')"
-            flines="$(num "$(grep -cE "$fline" "$parse" || true)")"
-            fseen="$(grep -E "$fline" "$parse" | awk '{print $2}' | sort -u | tr '\n' ' ' || true)"
-            fwant="$(printf '%s\n' ${FENCED_IDS:-} | sort -u | tr '\n' ' ' || true)"
-            factual="$(num "$(grep -cE '^FLAG F[0-9]+ ' "$parse" || true)")"
-            if [ -n "$ftotal" ] && [ -n "$fflag" ] \
-              && [ "$ftotal" -eq "$fenced" ] && [ "$flines" -eq "$fenced" ] \
-              && [ "$factual" -eq "$fflag" ] && [ "$fseen" = "$fwant" ] \
-              && [ "$fflag" -gt 0 ]; then
-              grep -E '^FLAG F[0-9]+ ' "$parse" > "$RUNNER_TEMP/codex-adjudication-flags.md"
-              echo "annotate-only pass flagged $fflag of $fenced fenced finding(s) as likely edge case; no effect on the gate"
-            fi
-          fi
+          # A ruling that does not add up as a whole settles nothing and shows no FLAG.
+          [ "$settled" = true ] || rm -f "$RUNNER_TEMP/codex-adjudication-flags.md"
           {
             echo "decision=$decision"
+            echo "downgraded=${downgraded% }"
             echo "note=$note"
           } >> "$GITHUB_OUTPUT"
           echo "adjudication decision=$decision -- $note"
@@ -2155,6 +2303,7 @@ jobs:
           OVERRIDE_SOURCE: ${{ steps.human_override.outputs.source }}
           ADJ_DECISION: ${{ steps.adj.outputs.decision }}
           ADJ_NOTE: ${{ steps.adj.outputs.note }}
+          ADJ_DOWNGRADED: ${{ steps.adj.outputs.downgraded }}
           REFUSED: ${{ steps.gpt_pass2.outputs.refused }}
         run: |
           set -uo pipefail
@@ -2178,7 +2327,7 @@ jobs:
               # never from the adjudication prose.
               if [ "${ADJ_DECISION:-}" = "cleared" ]; then
                 kind="clear"; verdict="✅ no blocking findings (all downgraded on adjudication)"
-                note="Opus 5.5 adjudication downgraded every blocking finding. Downgraded: the remedy each one needs is disproportionate to the harm it prevents. ${ADJ_NOTE:-}"
+                note="Opus 5.5 adjudication downgraded every blocking finding. ${ADJ_NOTE:-}"
               else
                 kind="blocked"; verdict="🔴 changes requested (blocking)"
                 note="${ADJ_NOTE:-}"
@@ -2187,8 +2336,25 @@ jobs:
               kind="clear"; verdict="✅ no blocking findings"
             fi
           fi
+          # This lane's memory for the next push, one line under the marker. Without it
+          # the next push is reviewed as a first one, so a failure here only warns.
+          round="${RUNNER_TEMP:-/tmp}/review-round"
+          state=""
+          if [ -f "$round/review_rounds.py" ]; then
+            outcome="none"
+            case "$kind" in
+              blocked) outcome="blocked" ;;
+              clear) outcome="clear"; [ "${ADJ_DECISION:-}" != "cleared" ] || outcome="cleared" ;;
+            esac
+            [ "${HUMAN_OVERRIDE:-}" != "true" ] || outcome="override"
+            state="$(python3 -I "$round/review_rounds.py" record --lane gpt --marker "$MARKER" \
+              --head "$HEAD" --comments "$round/comments.json" --review codex-review-output.md \
+              --out "$round" --outcome "$outcome" --cleared "${ADJ_DOWNGRADED:-}")" \
+              || echo "::warning::The lane's memory could not be written; the next push gets a first review."
+          fi
           {
             echo "$MARKER"
+            [ -z "$state" ] || echo "$state"
             echo "## GPT 6.2 Review (fork) — $verdict"
             echo
             echo "_Reviewed \`$HEAD\` via the fork AI-review pipeline; updated in place on each push._"
@@ -2312,6 +2478,7 @@ jobs:
                 echo "- **$rid** \`$rloc\` — $rtxt"
               done < "${RUNNER_TEMP:-/tmp}/codex-adjudication-flags.md"
             fi
+            [ -z "$state" ] || python3 -I "$round/review_rounds.py" footer --lane gpt --out "$round" <<< "$state" || true
           } > "${RUNNER_TEMP:-/tmp}/fork-codex-comment.md"
           # ONE publication primitive for every marker-comment write in this
           # lane; test_ai_review_workflows_comment_writes.py pins it byte-identical across all
@@ -2981,6 +3148,7 @@ jobs:
           if [ "${HUMAN_OVERRIDE:-}" = "true" ]; then
             {
               echo "$MARKER"
+              [ -z "$state" ] || echo "$state"
               echo "## GPT 6.2 Review (fork) — ✅ human override accepted"
               echo
               echo "_@$OVERRIDE_ACTOR overrode this lane for \`$HEAD\` ([the recorded decision](https://github.com/$REPO/pull/$PR#issuecomment-$OVERRIDE_SOURCE), this commit only); the model review was skipped._"

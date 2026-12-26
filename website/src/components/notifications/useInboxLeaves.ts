@@ -5,7 +5,7 @@ import { useAppDispatch, useAppStore } from '../../store'
 import { resumeFromHistory, switchSlot } from '../../store/chatSlice'
 import type { Notification } from '../../types'
 import { useLoadedInstalledApps } from '../../hooks/panelTabRegistry'
-import { hiddenChatAppPage, memberThreadPage } from './chatPlace'
+import { hiddenChatAppPage, memberThreadPage, noteResumeTarget } from './chatPlace'
 import { useOpenNoteLink } from './openNoteLink'
 
 /** Every way out of the bell's inbox, each through the page's leave guard and
@@ -41,7 +41,7 @@ export function useInboxLeaves(closePanel: () => void) {
       if (!live && note) {
         const pressedAt = here.current
         try {
-          await dispatch(resumeFromHistory({ key: note.history_key ?? slot, title: note.title })).unwrap()
+          await dispatch(resumeFromHistory(noteResumeTarget(slot, note))).unwrap()
         } catch (e) {
           // eslint-disable-next-line no-console -- /chat explains a failed resume; keep the cause for diagnosis
           console.error('Resume failed', e)

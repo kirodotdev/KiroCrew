@@ -608,13 +608,29 @@ def slot_may_override(slot: Any, event: Any) -> bool:
 
 def call_may_override(event: Any) -> bool:
     """Whether *event* is a call a deny override may reach: a shell command whose
-    bytes the transport delivered unredacted, never a low-fidelity child request."""
+    bytes the transport delivered unredacted, never a low-fidelity child request.
+
+    A codex request that states the command of a call it shows as a read delivers them
+    too (``AcpEvent.stated_input``)."""
+    stated = getattr(event, "stated_input", "")
+    if isinstance(stated, str) and stated:
+        return True
     if getattr(event, "child_low_fidelity", False):
         return False
     if not getattr(event, "is_shell", False) or getattr(event, "tool_input_redacted", False):
         return False
     tool_input = getattr(event, "tool_input", "") or ""
     return bool(tool_input and extract_bash_command(tool_input))
+
+
+def as_it_came(event: Any) -> Any:
+    """*event* as the harness sent it, for one that goes on as its stated command.
+
+    The card and the record read the command. What decides about the call reads this one
+    (the second judgement, the PreToolUse hooks and their input, the program a yes
+    records), so it meets the call as it does when no rule refused it.
+    """
+    return getattr(event, "judged_as", None) or event
 
 
 def request_is_agents_own(event: Any) -> bool:
@@ -956,12 +972,16 @@ def stop_following_chat_mode(state: Any, agent_id: str) -> None:
 
     Its deny refusals then stand as a run's own (:func:`spawned_child_deny_pass`),
     the chat's session overrides stop reaching it, and a card it already shows grants
-    nothing (the pass's commit reads the flag again).
+    nothing (the pass's commit reads the flag again). Each such steer also ends every yes
+    to a call the run asked for before it (``LateApprovals.note_redirected``).
     """
     agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
     info = agents.get(agent_id)
     if info is not None and getattr(info, "_deny_follows_chat_mode", None) is not False:
         info._deny_follows_chat_mode = False
+    late = getattr(info, "_late_approvals", None)
+    if late is not None:
+        late.note_redirected()
 
 
 def key_may_be_overridden(key: str) -> bool:

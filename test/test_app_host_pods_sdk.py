@@ -1218,9 +1218,14 @@ def test_the_host_view_and_limits_name_the_pods(granted, rows, host, state) -> N
     assert _run(_sdk(state).status(job.id))["pods"] == [POD]
     assert hosts.host_view(job)["pods"] == [POD]
     assert hosts.host_view(job)["pods_offered"] == {"send": True, "open": True}
-    lane, attach = _run(_sdk(state).providers())
+    lane, lightsail_lane, attach = _run(_sdk(state).providers())
     assert attach["id"] == "ssh_attach" and attach["bills"] is False
     sizes = _run(_sdk(state).limits())["sizes"]
+    assert sizes == ["light", "light-x86"]
+    ec2_shapes = {
+        "light": {"machine": "t4g.xlarge", "vcpu": 4, "memory_gb": 16},
+        "light-x86": {"machine": "t3.xlarge", "vcpu": 4, "memory_gb": 16},
+    }
     assert lane == {
         "id": "aws_ec2",
         "kind": "aws_ec2",
@@ -1235,8 +1240,25 @@ def test_the_host_view_and_limits_name_the_pods(granted, rows, host, state) -> N
         "removal": "delete",
         "profile": {"kind": "aws_profile"},
         "api_key_sign_in": True,
+        "billing": ["instance"],
+        "shapes": ec2_shapes,
+    }
+    # Two size keys launch one Lightsail bundle: the app is offered it once, with its shape.
+    assert lightsail_lane == {
+        **lane,
+        "id": "aws_lightsail",
+        "kind": "aws_lightsail",
+        "label": "Amazon Lightsail in your own account",
+        "short_label": "Lightsail",
+        "sizes": ["light"],
+        "default_size": "light",
+        "billing": ["instance", "run_command", "session"],
+        "shapes": {"light": {"machine": "xlarge_3_0", "vcpu": 4, "memory_gb": 16}},
+        "status_cache_secs": 600.0,
     }
     assert attach["attach"] and attach["removal"] == "detach" and attach["sizes"] == []
+    job.provider_id = "aws_lightsail"
+    assert hosts.host_view(job)["pods_offered"] == {"send": True, "open": True}
     job.provider_id = "aws_fargate"
     assert hosts.host_view(job)["pods_offered"] is False
 
@@ -1839,8 +1861,18 @@ def _bindable(family: int, host: str, port: int) -> bool:
     return True
 
 
-def test_a_browser_forward_is_on_the_pods_port_and_holds_its_ipv6_loopback() -> None:
+def test_a_browser_forward_is_on_the_pods_port_and_holds_its_ipv6_loopback(monkeypatch) -> None:
     """The link's name reaches both families, so no other program may take ``[::1]``."""
+    from kiro_crew.cloud import host_pod_link_relay as relay
+
+    listeners: list[socket.socket] = []
+    real_listen = relay.listen
+
+    def _listen(family: int, host: str, port: int) -> socket.socket:
+        listeners.append(real_listen(family, host, port))
+        return listeners[-1]
+
+    monkeypatch.setattr(relay, "listen", _listen)
     port = tr.free_loopback_port()
     lane = _LoopbackLane()
     forward, local = tr.open_browser_forward(lane, port, f"kc-pod-{port}-a1.localhost:{port}")
@@ -1850,11 +1882,12 @@ def test_a_browser_forward_is_on_the_pods_port_and_holds_its_ipv6_loopback() -> 
         assert not _bindable(socket.AF_INET, tr.LOOPBACK, port)
         if _ipv6_loopback():
             assert not _bindable(socket.AF_INET6, "::1", port)
+        assert len(listeners) == (2 if _ipv6_loopback() else 1)
     finally:
         tr.close_forward(forward)
-    assert _bindable(socket.AF_INET, tr.LOOPBACK, port)
-    if _ipv6_loopback():
-        assert _bindable(socket.AF_INET6, "::1", port)
+    # The relay's own listeners are closed. Re-binding the port instead would also fail when
+    # another program takes the freed port first, which says nothing about the forward.
+    assert all(sock.fileno() == -1 for sock in listeners)
 
 
 def test_a_browser_forward_whose_port_another_program_holds_opens_nothing() -> None:
@@ -1873,3 +1906,11 @@ def test_a_browser_forward_whose_port_another_program_holds_opens_nothing() -> N
             with pytest.raises(tr.TransportFailed, match=r"\[::1\] could not be held"):
                 tr.open_browser_forward(lane, port, f"kc-pod-{port}.localhost:{port}")
     assert lane.calls == []
+
+
+def test_every_phase_the_host_job_times_reaches_the_app_by_its_name() -> None:
+    from kiro_crew.cloud import host_pod_job
+
+    for phase in host_pod_job.PHASE_SECS:
+        assert hp._status_view("j", "p", {"phase": phase})["phase"] == phase
+    assert hp._status_view("j", "p", {"phase": "key_wait"})["phase"] == "key_wait"

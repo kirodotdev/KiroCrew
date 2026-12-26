@@ -327,6 +327,11 @@ def check_point_in_window(
     return None
 
 
+def same_frame(recorded: "tuple[float, ...]", live: "tuple[float, ...]") -> bool:
+    """Whether two readings of a window's rect agree within :data:`WINDOW_MOVE_TOLERANCE`."""
+    return all(abs(a - b) <= WINDOW_MOVE_TOLERANCE for a, b in zip(recorded, live))
+
+
 def check_window_unmoved(
     app: AppRef,
     recorded: "tuple[float, float, float, float] | None",
@@ -342,7 +347,7 @@ def check_window_unmoved(
     x, y = int(point[0]), int(point[1])
     if recorded is None or live is None:
         return ERR_WINDOW_FRAME_UNKNOWN.format(app=app.name, x=x, y=y)
-    if any(abs(a - b) > WINDOW_MOVE_TOLERANCE for a, b in zip(recorded, live)):
+    if not same_frame(recorded, live):
         return ERR_WINDOW_MOVED.format(app=app.name, x=x, y=y)
     return None
 

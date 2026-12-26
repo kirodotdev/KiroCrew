@@ -623,7 +623,13 @@ def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
 
     Sync on purpose — the handler and this turn share the event loop, so
     the flush cannot interleave with chunk processing.
+
+    Does nothing once the end-of-turn flush saved the reply (``_reply_flushed``):
+    the handle outlives that flush while the turn is saved and its Stop hooks
+    run, and ``assistant_text`` keeps the saved text for them.
     """
+    if turn._reply_flushed:
+        return
     slot = turn.slot
     state = turn.state
     # Drop the wire redactor's withheld tail instead of emitting it: a
@@ -677,7 +683,10 @@ def _notice_segment_cut(turn) -> None:
     A display boundary inside the reply, like a tool call: the run the wire
     redactor still withholds waits for the text after the notice
     (_cut_segment), so a value split across the notice is redacted whole.
+    A reply the end-of-turn flush saved is left alone, as at the steer cut.
     """
+    if turn._reply_flushed:
+        return
     if turn.assistant_text:
         _cut_segment(turn)
         _turn_flushed_visible_text = True
@@ -1016,6 +1025,9 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
             # they are on any /chat page -- which is the whole "in another
             # session" case this exists for. Same key member_message_notes uses.
             meta["slot"] = slot.key
+            # The transcript Resume chat reopens once the tab is archived: the
+            # slot name alone names none.
+            meta["history_key"] = slot_history_key(slot)
         # A Bot's own DM thread is not a chat-page surface, so `/chat?sid=`
         # would open the chat page on some other session. Its note links the
         # Members page thread, as the Bot's other notes do.

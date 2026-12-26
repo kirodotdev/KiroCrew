@@ -1,3 +1,5 @@
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
+import { OwnerOnlyNotice } from './OwnerOnly'
 import { Check, ChevronDown, ChevronRight, Cloud, TriangleAlert } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -134,6 +136,7 @@ export default function ProjectAwsProfileStatus({ project, shelfCompact }: { pro
 export function ProjectAwsProfileSection({ project, errorHandoff = false, onHandoff }: { project: string; errorHandoff?: boolean; onHandoff?: () => void }) {
   const queryClient = useQueryClient()
   const { data, error, refused } = useProjectAwsProfile(project)
+  const held = useOwnerOnlyAction('saved_credentials.write')
   const [expanded, setExpanded] = useState(false)
   const [custom, setCustom] = useState('')
   // Whether the save in flight (or last failed) came from the typed-name field, so a
@@ -201,7 +204,7 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
         type="button"
         role="radio"
         aria-checked={checked}
-        disabled={disabled || save.isPending}
+        disabled={held || disabled || save.isPending}
         onClick={() => pick(name)}
         className={`w-full flex items-center gap-2 px-2 py-1 rounded-md text-left bg-transparent border-none cursor-pointer hover:bg-bg-hover disabled:cursor-not-allowed disabled:opacity-50 ${checked ? 'text-accent' : 'text-text'}`}
       >
@@ -233,6 +236,7 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
       </button>
       {expanded && (
         <div id={listId} className="flex flex-col gap-1 pl-4">
+          {held && <OwnerOnlyNotice />}
           {/* At the moment of choice, above the choices: what a pick does and does not do. */}
           <div className="text-[11px] leading-snug text-text">{i18nT('components.projectAwsProfile.applies_next')}</div>
           {inherited && (
@@ -263,12 +267,13 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
               aria-label={i18nT('components.projectAwsProfile.other_profile')}
               placeholder={i18nT('components.projectAwsProfile.other_profile')}
               maxLength={128}
+              disabled={held}
               spellCheck={false}
               className="flex-1 min-w-0 px-1.5 py-1 font-mono rounded bg-bg border border-border text-text"
             />
             <button
               type="submit"
-              disabled={!customValid || save.isPending}
+              disabled={held || !customValid || save.isPending}
               className="px-2 py-1 text-[11px] bg-accent/20 text-accent rounded hover:bg-accent/30 disabled:opacity-40 disabled:cursor-not-allowed border-none cursor-pointer"
             >
               {i18nT('components.projectAwsProfile.bind')}

@@ -25,11 +25,12 @@ def main(argv: list[str] | None = None) -> int:
     posture = sub.add_parser("posture", help="ask the policy's account ceiling for a chat app")
     posture.add_argument("--member", required=True)
     posture.add_argument("--serve", action="store_true", help="answer one request per line")
+    posture.add_argument("--builtin", action="store_true", help="Kiro bot messaging's own server")
     args = parser.parse_args(argv)
     if args.command == "posture":
         from kiro_crew.channel_host.posture_gate import main as posture_gate
 
-        return posture_gate(args.member, args.serve)
+        return posture_gate(args.member, args.serve, args.builtin)
     if args.command == "gate-file":
         from kiro_crew.channel_host.file_gate import main as gate_file
 

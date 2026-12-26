@@ -776,6 +776,7 @@ async def _run_turn(
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
             stopped=hook_turn.cancelled,
+            turn_awaited=lambda: self.sessions.turn_awaited(session_key),
         )
         # The owner's grants above do not reach work another sender's turn dispatches.
         with owner_grants.withheld_turn(session_key, self._is_owner(user_id)):

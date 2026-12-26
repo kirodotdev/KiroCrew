@@ -34,6 +34,7 @@ import time
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
+from kiro_crew.cloud import host_pod_scripts
 from kiro_crew.platform.interfaces_pods import PodRunResult, PodTransportError
 from kiro_crew.platform_compat import kill_popen_tree
 
@@ -480,6 +481,8 @@ class SshPodTransport:
     #: Prepended to every script: an attached host's job never runs ``sudo``, and its pods
     #: write nothing outside the host pods folder (``host_pod_job_env.confined``).
     SCRIPT_PREFIX = "KCHP_SUDO=no; KCHP_CONFINE=1; export KCHP_SUDO KCHP_CONFINE\n"
+    #: The host job's files on an attached host: with the pods' key (``host_pod_job_key``).
+    job_files = host_pod_scripts.ATTACHED_JOB_FILES
 
     def __init__(
         self,

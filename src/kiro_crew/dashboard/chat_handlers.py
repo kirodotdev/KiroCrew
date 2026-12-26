@@ -1605,6 +1605,8 @@ class ResumeOutcome(NamedTuple):
     slot: "_ChatSlot | None" = None
     already_live: bool = False
     total: int = 0
+    #: The rotation generation ``total`` was counted on; a save may re-base the slot's.
+    generation: int | None = None
 
 
 MAX_COLOR_INDEX = 20

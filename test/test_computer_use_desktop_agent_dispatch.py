@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Iterator
 
 import pytest
@@ -438,6 +439,45 @@ def test_a_desktop_launch_names_the_launched_app_for_the_takeover_poll(
     clock.now += PANEL_INPUT_SETTLE_SECS
     assert held.poll_once() is True
     assert held.snapshot().reason == REASON_TAKEOVER
+
+
+@pytest.mark.parametrize(
+    "tool, args, session, takes_down",
+    [
+        ("computer_launch_app", DRAW, DESK, True),
+        # It opens no window, so the call never names a target.
+        ("computer_launch_app", FILES, DESK, True),
+        ("computer_click", {**FILES, "element_index": 4}, DESK, True),
+        ("computer_get_state", FILES, DESK, False),
+        ("computer_launch_app", DRAW, OTHER, False),
+    ],
+)
+def test_the_runs_acting_calls_take_down_what_is_drawn_on_a_window(
+    fake, held, monkeypatch: pytest.MonkeyPatch, tool, args, session, takes_down
+) -> None:
+    from kiro_crew.computer_use import desktop_agent
+
+    _get_state(DESK)
+    held.start_run(DESK)
+    acted: list[int] = []
+    drawn = SimpleNamespace(acted=lambda: acted.append(len(_calls(fake, "launch_app"))))
+    monkeypatch.setattr(desktop_agent, "drawings", lambda: drawn)
+    tools.dispatch_tool(tool, args, session_key=session, attested=True)
+    # As the call begins, so before the app is touched, and again when it is over.
+    launched = len(_calls(fake, "launch_app"))
+    assert acted == ([0, launched] if takes_down else [])
+
+
+def test_a_refused_call_takes_nothing_down(fake, held, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.computer_use import desktop_agent
+
+    held.start_run(DESK)
+    held.turn_ended(DESK)
+    acted: list[int] = []
+    drawn = SimpleNamespace(acted=lambda: acted.append(1), run_changed=lambda _run: None)
+    monkeypatch.setattr(desktop_agent, "drawings", lambda: drawn)
+    tools.dispatch_tool("computer_launch_app", DRAW, session_key=DESK, attested=True)
+    assert acted == [] and _calls(fake, "launch_app") == []
 
 
 def test_another_sessions_launch_names_no_target(fake, held) -> None:

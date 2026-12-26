@@ -1162,6 +1162,19 @@ Examples:
         help="Print the second policy that lets the launcher attach this build's "
         "host policies (only when the edition adds some)",
     )
+    _c_iam.add_argument(
+        "--lane",
+        choices=("aws_ec2", "aws_lightsail"),
+        default="aws_ec2",
+        help="Whose documents to print: the EC2 lane's (default) or the Lightsail lane's",
+    )
+    _c_iam.add_argument(
+        "--part",
+        choices=("launcher", "node-trust", "node-policy"),
+        default="launcher",
+        help="With --lane aws_lightsail: the launcher policy (default), or the trust or "
+        "inline policy of the role its hosts' agents register under",
+    )
     _c_boundary = cloud_sub.add_parser(
         "iam-boundary",
         help="Pre-create the immutable EC2 + Fargate permissions boundaries (admin, one-time)",

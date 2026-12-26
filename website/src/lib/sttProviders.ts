@@ -11,6 +11,7 @@
  */
 import { fmtBytes, fmtLanguageName, fmtPercent } from '../i18n/format'
 import { i18nT } from '../i18n/t'
+import { speechProviderRefusal } from './speechProviders'
 
 /** Resident speech recogniser inside the gateway process. The default, every OS. */
 export const PROVIDER_LOCAL = 'local'
@@ -292,8 +293,12 @@ export function nextTranscribeLanguages(
  * settings panel already shows), then the server's own `detail`. An unrecognised
  * code with a server sentence beside it is still actionable; the caller supplies
  * the generic last resort when even that is empty.
+ *
+ * A registered provider that cannot run now says its own reason, and `account` is
+ * what it asks the person to sign in to (`speechProviderRefusal`).
  */
-export function streamErrorMessage(code: string, detail = ''): string {
+export function streamErrorMessage(code: string, detail = '', account = ''): string {
+  if (code === CODE_PROVIDER_UNAVAILABLE) return speechProviderRefusal(detail, account)
   return Object.prototype.hasOwnProperty.call(STREAM_ERROR_CODE_KEY, code)
     ? i18nT(STREAM_ERROR_CODE_KEY[code])
     : unavailableMessage(code, detail)

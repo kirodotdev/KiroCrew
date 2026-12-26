@@ -18,8 +18,9 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Callable
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from aiohttp import web
 
@@ -34,6 +35,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 REFUSED_NO_CHAT = "no_dashboard_chat"
 REFUSED_NOT_THE_OWNERS_TURN = "not_the_owners_turn"
@@ -245,6 +248,17 @@ async def create_for_owner(request: web.Request, body: dict[str, Any]) -> web.Re
     return web.json_response(_minted(request, *made), status=201)
 
 
+def commit_to_target(target: dict[str, str], commit: Callable[[], _T]) -> _T:
+    """Run *commit*, which stores something that sends to *target*. Blocking.
+
+    The agent a new chat runs is pinned like a one-off token's: under the lock that its
+    template's delete holds while it looks for what still names it. Raises
+    ``hooks._DestinationAgentGone`` when that delete came first.
+    """
+    pinned = target["id"] if target["kind"] == connections.TARGET_NEW else ""
+    return hooks._commit_pinned_token(pinned, commit) if pinned else commit()
+
+
 async def mint_connection(
     request: web.Request, body: dict[str, Any], *, source: str = "dashboard"
 ) -> Minted | web.Response:
@@ -282,13 +296,8 @@ async def mint_connection(
             instruction=instruction,
         )
 
-    # The agent a new chat runs is pinned like a one-off token's: under the lock that its
-    # template's delete holds while it looks for what still names it.
-    pinned = target["id"] if target["kind"] == connections.TARGET_NEW else ""
     try:
-        raw, signing_secret, entry = await asyncio.to_thread(
-            lambda: hooks._commit_pinned_token(pinned, _create) if pinned else _create()
-        )
+        raw, signing_secret, entry = await asyncio.to_thread(commit_to_target, target, _create)
     except hooks._DestinationAgentGone:
         return web.json_response(
             {

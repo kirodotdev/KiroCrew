@@ -2543,8 +2543,8 @@ against sweep completeness, and are torn down at `close_all`.
   accident:
 
   Before any of them, a harness-managed (KAS) dashboard chat that the
-  `background_compaction` Feature Preview covers
-  (`background_compaction_scope.applies`: the preview is on, the chat is not a
+  background compaction covers
+  (`background_compaction_scope.applies`: `session.background_compaction` is on, the default (an old `background_compaction` Feature preview switch is not carried over), the chat is not a
   cron chat, Incognito or Temporary, the autocompact setting is at least 50%,
   the window at least 400K tokens, the session has not fallen back to Crew's
   own compaction, for a failed summary's cooldown or for the rest of its life
@@ -2553,7 +2553,7 @@ against sweep completeness, and are torn down at `close_all`.
   the chat switches between two turns
   (`dashboard/chat_turn/background_compaction.py`,
   `rfc-background-compaction.md`), so neither Crew's threshold compaction nor
-  the idle trigger compacts it. With the preview off this rung never answers.
+  the idle trigger compacts it. With the setting off this rung never answers.
   The rung sits before the method ladder, so on a covered chat no
   `session.compaction_method` runs, `soft` included (see Compaction method).
 
@@ -2690,7 +2690,7 @@ against sweep completeness, and are torn down at `close_all`.
   turn still holds the semaphore or a hold starts after the rotation commits
   (the `busy` deferrals below, re-attempted at the next check). With `native`
   the dispatch is the one without a rotation,
-  exactly. A KAS dashboard chat the `background_compaction` preview covers
+  exactly. A KAS dashboard chat background compaction covers
   never reaches the ladder: the gate declines it as `"background_compaction"`
   first, and `reaches_method_ladder` answers False for it, so its turns report
   no rotation. Before the dashboard's turn end takes a session on, and once a

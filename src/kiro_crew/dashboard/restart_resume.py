@@ -39,6 +39,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import remote_turn
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import config_dir
@@ -365,13 +366,17 @@ def recorded_slot_names() -> frozenset[str]:
 
     The open-tab restore builds these past its budget: a recorded chat it left in
     History would be dropped by the resume, which acts only on built tabs. Same
-    freshness rules as the takes; an unreadable record names nothing.
+    freshness rules as the takes; an unreadable record names nothing and does not
+    hide the other one's chats.
     """
     names: list[str] = []
     try:
         found = _read(intent_path())
         if found is not None and record_resumes(found[0]):
             names += _names(found[1])
+    except OSError:
+        logger.warning("Could not read the restart's record for the restore", exc_info=True)
+    try:
         stop = _stop_record()
         if stop is not None and stop[1].get("boot_seen") is not True:
             stop_build = stop[1].get("build")
@@ -382,7 +387,7 @@ def recorded_slot_names() -> frozenset[str]:
             ):
                 names += _names_of(stop[1])
     except OSError:
-        logger.warning("Could not read the restart records for the restore", exc_info=True)
+        logger.warning("Could not read the last stop's record for the restore", exc_info=True)
     return frozenset(names)
 
 
@@ -430,13 +435,20 @@ def take_intent_ordered() -> list[str]:
     """Read and delete the record, in the order it was written. The delete comes first, so a boot tries once.
 
     A record too old to resume is still deleted; when it names chats, a warning gives how many,
-    its age and the limit.
+    its age and the limit. A record that cannot be read or deleted (Windows refuses the delete
+    while another program holds the file open) resumes nothing.
     """
     path = intent_path()
-    record = _read(path)
-    if record is None:
+    try:
+        record = _read(path)
+        if record is None:
+            return []
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning(
+            "Could not take the restart's record %s; resuming none of it", path, exc_info=True
+        )
         return []
-    path.unlink(missing_ok=True)
     mtime, raw = record
     names = list(dict.fromkeys(_names(raw)))
     now = time.time()
@@ -500,6 +512,7 @@ async def resume_after_restart(state: DashboardState) -> None:
     logs them instead (:func:`log_last_stop`).
     """
     try:
+        await _restore_owner_action_notes(state)
         ordered = await asyncio.to_thread(take_intent_ordered)
         cut_by_update = await asyncio.to_thread(take_stop_cut_by_update_ordered)
         if not cut_by_update:
@@ -508,6 +521,9 @@ async def resume_after_restart(state: DashboardState) -> None:
         # started): the planned restart's chats, then the stop's (the desktop app's
         # overnight install stops the gateway, which writes that one).
         ordered += [name for name in cut_by_update if name not in set(ordered)]
+        # Never recorded (:func:`cut_slots`), but sandboxed code can write the record: a
+        # remote credential's turn starts by a request alone, which checks the credential.
+        ordered = [name for name in ordered if not remote_turn.is_turn(name)]
         names = frozenset(ordered)
         if not names:
             return
@@ -563,6 +579,22 @@ async def resume_after_restart(state: DashboardState) -> None:
         )
     except Exception:
         logger.warning("Resume after restart failed", exc_info=True)
+
+
+async def _restore_owner_action_notes(state: DashboardState) -> None:
+    """Queue the lines an owner action kept for the chats its restart cut, before they resume.
+
+    A yes that restarts the gateway (``owner_actions.notes.ENDS_TURN``) keeps the asking
+    chat's line on disk, as the in-memory queue does not survive the restart.
+    """
+    from kiro_crew.owner_actions import notes
+
+    try:
+        told = await asyncio.to_thread(notes.take_kept)
+        for rec in told:
+            notes.queue_kept(state, rec)
+    except Exception:  # noqa: BLE001 - a lost line never holds the resume back
+        logger.warning("owner action notes not restored", exc_info=True)
 
 
 def schedule_resume_after_restart(state: DashboardState) -> None:

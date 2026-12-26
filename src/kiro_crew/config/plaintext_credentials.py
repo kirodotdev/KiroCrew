@@ -83,7 +83,7 @@ def warn_plaintext_credentials() -> None:
     for path in (config_path(), config_local_path()):
         try:
             doc = json.loads(read_config_text(path))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         for key in plaintext_credential_paths(doc):
             legacy = legacy or key == LEGACY_WEBHOOK_TOKEN_PATH

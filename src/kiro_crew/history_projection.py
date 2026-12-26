@@ -520,7 +520,7 @@ class SessionMetadataProjection:
                     # segment that retention removed. A stop in between leaves a record
                     # that can only make a later chat of this key stricter.
                     for stem in archive_stems:
-                        forget_rotated_record(adir, stem)
+                        forget_rotated_record(adir, stem, created_at)
                 except OSError:
                     self._log._note_tab_delete(key, undo=True)
                     restore_staged_archive(archive_staged)

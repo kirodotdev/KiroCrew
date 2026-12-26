@@ -361,6 +361,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # is the load path's own tuple, so a method added there is writable here
     # without a second list to keep in step.
     "session.compaction_method": {"type": "enum", "values": list(COMPACTION_METHODS)},
+    # The Settings > Chat > Advanced switch beside the threshold. Read at each turn.
+    "session.background_compaction": {"type": "bool"},
     # Opt-in, because each idle compaction is a model call the user pays for.
     # The live config watcher applies a change: turning it off ends every
     # pending idle timer, so no restart is needed.

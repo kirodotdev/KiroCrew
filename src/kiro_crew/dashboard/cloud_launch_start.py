@@ -27,6 +27,7 @@ from kiro_crew.cloud import launch_job as lj
 from kiro_crew.cloud.login_target import KiroLoginTarget
 from kiro_crew.dashboard.cloud_launch_controls import _cancels
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
+from kiro_crew.validation import ValidationError
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -294,7 +295,11 @@ def destroy_crew(
     """Delete the crew carrying *tag* on *lane*. Blocking: callers run it off the loop.
 
     *jobs* is one snapshot of the job store, read by the caller; *lane* is the lane that
-    created the crew, from that snapshot, never from a caller. On the built-in lane a
+    created the crew, from that snapshot, never from a caller. On a lane with its own
+    teardown the crew's job is found by *tag* and *lane*, and is torn down in its own
+    profile and region; an empty *profile* or *region* takes the job's, and one that differs
+    raises ``ValidationError`` with nothing deleted. The answer then names the job's
+    ``profile`` and ``region``. On the built-in lane a
     *stack_id* (an app's host, from its job) makes the lookup, the delete and the wait
     after it name that one stack, never one rebuilt under the same name.
     """
@@ -304,13 +309,33 @@ def destroy_crew(
         # what this crew is made of, and it removes the compute, the enrolment and the
         # crew's secret in one call.
         engine = hc._engine(state, lane)
-        ok = bool(engine.teardown(tag=tag, profile=profile, region=region))
+        # The job is the crew's identity: a request that leaves the place out deletes the
+        # job's own, and one that names another place deletes nothing.
+        job = next((j for j in jobs if (j.tag, j.provider_id) == (tag, lane)), None)
+        if job is not None:
+            for field, asked, own in (
+                ("profile", profile, job.profile),
+                ("region", region, job.region),
+            ):
+                if asked and asked != own:
+                    raise ValidationError(
+                        field, f"the crew {tag} was launched with {field} {own!r}, not {asked!r}"
+                    )
+        ok = bool(
+            lj._teardown_job(engine, job)
+            if job is not None
+            else engine.teardown(tag=tag, profile=profile, region=region)
+        )
         # The registry row still has to go, exactly as the built-in path's watcher does
         # it, and the id comes from the job rather than the caller.
         registered = next((j.instance_id for j in jobs if j.tag == tag and j.instance_id), "")
         if ok and registered:
             hc.connect_mod.unregister_instance(registered)
-        return {"ok": ok, "cleanup": "done" if ok else "skipped", "provisioner_id": lane}
+        out: dict = {"ok": ok, "cleanup": "done" if ok else "skipped", "provisioner_id": lane}
+        if job is not None:
+            # The place the teardown ran in, for the caller's record of the delete.
+            out.update(profile=job.profile, region=job.region)
+        return out
     # The instance id drives the registry cleanup below, and `unregister_instance`
     # matches it against EVERY registered box (by ssm_target, ssh_host or id) with no
     # cross-check against this tag. Accepting it from the caller would let a mismatched
@@ -342,7 +367,7 @@ def destroy_crew(
             "",
         )
     # Issue the delete and return; do not block on DELETE_COMPLETE (minutes).
-    out: dict = hc.ec2.destroy(tag, profile, region, wait=False, **by_id)
+    out = hc.ec2.destroy(tag, profile, region, wait=False, **by_id)
     # The registry entry and the uploaded source go only once the delete confirms: a
     # stack that later reaches DELETE_FAILED would leave a live crew whose registration
     # and source archive were already thrown away.

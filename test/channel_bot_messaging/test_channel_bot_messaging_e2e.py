@@ -3,7 +3,8 @@
 Starts the server as its own process (``python -m kirocrew_channel_bot_messaging``) on
 a free loopback port and talks MCP Streamable HTTP to it, as Kiro Crew's channel
 host does. Each fake Bot holds an action key (its model tools) and an events key
-(its ``events_poll``); the person acts through the UI key.
+(the Events extension's ``events/poll`` and ``events/stream``); the person acts
+through the UI key.
 
 One server serves the whole module, in its own ``xdist_group``: each case names a
 channel of its own, and a fake Bot starts its cursor after what came before.
@@ -64,7 +65,16 @@ BOT_TOOLS = {
     "add_reaction",
     "remove_reaction",
 }
-HARNESS_TOOLS = {"events_poll", "set_posting"}
+HARNESS_TOOLS = {"set_posting"}
+TYPED_EVENTS = ("message.posted", "reaction.added", "member.changed")
+MODERN = "2026-07-28"
+ENVELOPE = {
+    "io.modelcontextprotocol/protocolVersion": MODERN,
+    "io.modelcontextprotocol/clientCapabilities": {
+        "extensions": {"io.modelcontextprotocol/events": {}}
+    },
+    "io.modelcontextprotocol/clientInfo": {"name": "e2e", "version": "1"},
+}
 
 
 class ToolFailed(Exception):
@@ -114,6 +124,52 @@ class Mcp:
                     return dict(msg)
         raise AssertionError(f"no answer to {method}: {r.text[:200]}")
 
+    def modern_headers(self, method: str, params: dict[str, Any]) -> dict[str, str]:
+        """A ``MODERN`` request's headers: no session, the routing headers set."""
+        keep = ("Authorization", "Accept", "Content-Type")
+        headers = {k: v for k, v in self.headers.items() if k in keep}
+        headers.update({"MCP-Protocol-Version": MODERN, "Mcp-Method": method})
+        if "name" in params:
+            headers["Mcp-Name"] = str(params["name"])
+        return headers
+
+    def modern(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        """One ``MODERN`` request (the Events extension's era); the JSON-RPC answer."""
+        self.n += 1
+        body = {
+            "jsonrpc": "2.0",
+            "id": self.n,
+            "method": method,
+            "params": {**params, "_meta": ENVELOPE},
+        }
+        r = self.http.post(self.url, json=body, headers=self.modern_headers(method, params))
+        return dict(r.json())
+
+    def wait_event(self, name: str, cursor: str, timeout_s: float) -> bool:
+        """Whether an ``events/stream`` from *cursor* pushes an event within *timeout_s*."""
+        self.n += 1
+        params = {"name": name, "cursor": cursor, "heartbeatMs": 60_000}
+        body = {
+            "jsonrpc": "2.0",
+            "id": self.n,
+            "method": "events/stream",
+            "params": {**params, "_meta": ENVELOPE},
+        }
+        end = time.monotonic() + timeout_s
+        headers = self.modern_headers("events/stream", params)
+        try:
+            with self.http.stream(
+                "POST", self.url, json=body, headers=headers, timeout=timeout_s
+            ) as r:
+                for line in r.iter_lines():
+                    if '"notifications/events/event"' in line:
+                        return True
+                    if time.monotonic() > end:
+                        return False
+        except httpx.ReadTimeout:
+            return False
+        return False
+
     def tool_list(self) -> list[dict[str, Any]]:
         return list(self.request("tools/list", {})["result"]["tools"])
 
@@ -130,7 +186,8 @@ class Mcp:
 
 
 class FakeBot:
-    """A Bot as the channel host runs it: model tools, plus a cursor-keeping poller."""
+    """A Bot as the channel host runs it: model tools, plus an events client keeping a
+    cursor per subscription. ``"*"`` subscribes to every typed name."""
 
     def __init__(self, url: str, name: str, poll_name: str = "*"):
         self.name = name
@@ -138,18 +195,33 @@ class FakeBot:
         self.events = Mcp(url, f"ev-{name}")
         # The host says the policy lets this bot post, as it does at each start.
         self.events.invoke("set_posting", allowed=True)
-        self.poll_name = poll_name
-        self.cursor = "0"
+        self.cursors = {n: "0" for n in (TYPED_EVENTS if poll_name == "*" else (poll_name,))}
         # The server is shared: start after every event an earlier case left.
         while self.poll(0):
             pass
 
+    def _drain(self) -> list[dict[str, Any]]:
+        got: list[dict[str, Any]] = []
+        for name, cursor in self.cursors.items():
+            more = True
+            while more:
+                out = self.events.modern("events/poll", {"name": name, "cursor": cursor})
+                result = out["result"]
+                got += result["events"]
+                cursor = self.cursors[name] = result["cursor"]
+                more = result["hasMore"]
+        # In the order they happened, across the subscriptions.
+        return sorted(got, key=lambda e: int(e["eventId"].rsplit(":", 1)[1]))
+
     def poll(self, timeout_ms: int = 2_000) -> list[dict[str, Any]]:
-        out = self.events.invoke(
-            "events_poll", name=self.poll_name, cursor=self.cursor, timeoutMs=timeout_ms
-        )
-        self.cursor = out["cursor"]
-        return list(out["events"])
+        """What waits now; with *timeout_ms*, what comes within it, read as it is pushed."""
+        got = self._drain()
+        if got or timeout_ms <= 0:
+            return got
+        # The earliest cursor, so nothing posted after the drain is missed.
+        first = min(self.cursors.values(), key=int)
+        self.events.wait_event("message.received", first, timeout_ms / 1000)
+        return self._drain()
 
     def poll_until(self, pred: Any, timeout_s: float = 10) -> list[dict[str, Any]]:
         got: list[dict[str, Any]] = []
@@ -294,11 +366,9 @@ def test_each_key_lists_only_its_own_tools(server: tuple[str, Path]) -> None:
     assert Mcp(url, "ev-momo").tools() == HARNESS_TOOLS
     assert "post_as_person" in Mcp(url, "ui-key").tools()
     assert Mcp(url, "nobody").tools() == set()
-    # A shared MCP gate must not serialize the long poll behind writers.
-    poll = next(t for t in Mcp(url, "ev-momo").tool_list() if t["name"] == "events_poll")
-    assert poll["annotations"]["readOnlyHint"] is True
+    # Events are the Events extension's, never a tool.
     with pytest.raises(ToolFailed, match="no tool 'events_poll'"):
-        Mcp(url, "act-momo").invoke("events_poll")
+        Mcp(url, "ev-momo").invoke("events_poll")
     with pytest.raises(ToolFailed, match="does not take thread_id"):
         Mcp(url, "act-momo").invoke("send_message", conversation=C, text="x", thread_id="1")
 

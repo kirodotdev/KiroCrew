@@ -330,6 +330,7 @@ async def test_turning_yolo_on_reads_a_card_by_the_rule_that_drew_it(
         request_id=7,
         event=SimpleNamespace(title="curl", tool_input='{"command": "curl https://example.com"}'),
     )
+    ask.shown = ask.event
     task = asyncio.get_running_loop().create_task(
         child_deny_override._ask_owner(
             state, state.get_slot(SLOT), ask, keys[drawn_by], "denied", None, "trust"
@@ -414,6 +415,7 @@ def _setup(
         deny_commit=None,
         deny_limits=(),
     )
+    ask.shown = ask.event
     return fake, slot, ask
 
 

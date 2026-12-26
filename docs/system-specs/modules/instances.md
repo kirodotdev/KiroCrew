@@ -3739,11 +3739,13 @@ refusal, the publication hold, the SEL audit. A second route is a second place
 for one of them to be forgotten. The handler normalises surrounding whitespace
 and ASCII case before matching `md`; every other `format` value falls back to the
 JSON bundle rather than erroring. The two formats share those route guards and
-the bundle's egress redaction, which scrubs the assistant turns, the title and the
-provenance paths and leaves user turns verbatim, but not an identical payload
-privacy shape: Markdown excludes Layer B, while JSON may carry unredacted Layer B
-after §14.7's explicit twofold opt-in. The audit entry records which format was
-served.
+the bundle's egress redaction (the title and the `source` record's `workspace`
+and `project` are credential- and exfiltration-redacted and local-path-scrubbed;
+assistant bodies and `injected` (§14.3) turn bodies are credential- and
+exfiltration-redacted only, so a local path written there stays, the login in it
+included; user turns are left verbatim), but not an identical payload privacy
+shape: Markdown excludes Layer B, while JSON may carry unredacted Layer B after
+§14.7's explicit twofold opt-in. The audit entry records which format was served.
 
 **It never carries Layer B, whatever the operator opted into.** The format gate
 sits AHEAD of §14.7's twofold opt-in, so `?format=md&include_layer_b=true`

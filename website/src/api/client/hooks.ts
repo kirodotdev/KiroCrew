@@ -5,6 +5,7 @@
  */
 
 import type { ClientTransport } from './transport'
+import { createWatchEndpoints } from './watches'
 
 /* ── Inbound webhooks (GET /api/webhooks) ──
  * Shapes mirror the pinned backend contract. Both one-time secrets — the bearer
@@ -146,7 +147,8 @@ export interface WebhookTestResult {
   error?: string
 }
 
-export function createHooksEndpoints({ post, put, del, j, jfetch: fetch }: ClientTransport) {
+export function createHooksEndpoints(transport: ClientTransport) {
+  const { post, put, del, j, jfetch: fetch } = transport
   const triggers = {
     // Hooks
     hooks: () => fetch('/api/hooks').then(j),
@@ -193,6 +195,8 @@ export function createHooksEndpoints({ post, put, del, j, jfetch: fetch }: Clien
     deleteWebhookContext: (hookId: string) => del('/api/webhooks/contexts/' + encodeURIComponent(hookId)).then(j),
     testWebhook: (message?: string, agent?: string) => post('/api/webhooks/test', { message, agent }).then(j),
     setWebhooksEnabled: (enabled: boolean) => post('/api/webhooks/switch', { enabled }).then(j),
+    // Event watches, in Settings > Webhooks beside them.
+    ...createWatchEndpoints(transport),
   }
 
   return { triggers }

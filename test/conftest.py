@@ -398,9 +398,7 @@ from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
 from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_browser_host_lookups,
 )
-from conftest_resets_browser_windows import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_browser_windows,
-)
+from conftest_resets_browser_windows import _fresh_browser_windows  # noqa: E402,F401
 from conftest_resets_channel_host import _forget_channel_host_start  # noqa: E402,F401
 from conftest_resets_channel_settings import _forget_channel_settings_build  # noqa: E402,F401
 from conftest_resets_channel_titles import _forget_channel_title_skips  # noqa: E402,F401
@@ -419,6 +417,7 @@ from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytes
     _fresh_macos_keyboard_layout,
     _fresh_windows_uia_client_facts,
 )
+from conftest_resets_config_history import _forget_config_history_failure  # noqa: E402,F401
 from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers
     _unset_published_config_timezone,
 )
@@ -464,6 +463,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_chat_list_event_books,
     _forget_chat_turn_event_writes,
     _forget_dashboard_plain_caches,
+    _forget_inventory_gauges,
     _forget_open_mcp_questions,
     _forget_seen_notifications_file,
     _fresh_kas_workflow_dashboard_state,
@@ -477,6 +477,7 @@ from conftest_resets_dashboard_templates import (  # noqa: E402,F401 -- bound fo
 )
 from conftest_resets_dashboard_verify import _drain_dashboard_verify_slot  # noqa: E402,F401
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_decision_model_failures,
     _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,
     _fresh_spawn_guard_locks,
@@ -692,8 +693,10 @@ from conftest_resets_taskq import (  # noqa: E402,F401 -- bound for pytest and i
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_crew_api_chat_places,
     _forget_gateway_instance_log,
+    _forget_token_state_stores,
     _fresh_would_refuse_session_key_log,
     _reset_crew_api_grant_sessions,
+    _reset_serve_owner_connections,
 )
 from conftest_resets_unreadable_files import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_unreadable_file_warnings,
@@ -1537,14 +1540,14 @@ def gateway_posts(request, _floor_monkeypatch):
 
     Clients that import ``loopback_urlopen`` from ``kiro_crew.loopback_http``
     directly (``cron_trigger``, ``cli_commands``, ``cli_server``, ``cron_script``,
-    ``mcp_shared``, ``mcp_computer``) bypass ``mcp_core``. They all call
-    ``loopback_http.loopback_urlopen``, which looks up ``build_loopback_opener``
-    in its own module on every request. Wrapping that name via
-    :func:`_refuse_developer_gateway_opener` covers all of them regardless of how
-    they imported ``loopback_urlopen``.
+    ``mcp_shared``, ``mcp_computer``) bypass ``mcp_core``, but ``loopback_urlopen``
+    looks up ``build_loopback_opener`` in its module on every request, so
+    :func:`_refuse_developer_gateway_opener` covers them all. A tool call naming no
+    session asks if a remote credential is on record: here no (``test_remote_turn`` asks).
     """
-    from kiro_crew import mcp_core
+    from kiro_crew import mcp_core, remote_turn
 
+    _floor_monkeypatch.setattr(remote_turn, "_gateway_holds_a_record", lambda: False)
     if getattr(request.module, "__name__", "") in _REAL_MCP_POST_MODULES:
 
         def _refuse_network(*args, **kwargs):
