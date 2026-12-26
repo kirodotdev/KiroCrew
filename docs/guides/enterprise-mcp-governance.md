@@ -364,9 +364,11 @@ url = "https://updates.crew.kiro.dev/feed/stable/simple/"
 ```
 
 Clients that cannot reach the CDN need your organisation's own index carrying
-the `kirocrew` wheel for your fleet's version: put its URL in `url`. If that
-index answers 403 rather than 404 for a package it does not host, add
-`ignore-error-codes = [403]` to its entry so uv moves on to PyPI.
+the `kirocrew` wheel for your fleet's version: put its URL in `url`. That index
+must answer 404 for a package it does not host and keep 403 for a client it
+refuses. Do not add `ignore-error-codes = [403]` to its entry: a client whose
+access lapses would then fetch the other project's `kirocrew` from PyPI instead
+of stopping.
 uv checks an index listed this way before public PyPI and moves on to PyPI for
 any package the index does not host, so `kirocrew`'s dependencies still
 resolve. Do not add `default = true` unless the index also proxies PyPI or hosts
