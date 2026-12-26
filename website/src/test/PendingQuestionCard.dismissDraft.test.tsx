@@ -101,6 +101,21 @@ describe('PendingQuestionCard dismiss with a draft', () => {
     expect(restore).toHaveBeenCalledWith('chat-1', 'ap-south-2')
   })
 
+  it('hands back the draft of a blocking ask whose retirement frame beat the dismiss reply', async () => {
+    const store = withCard({ ask_id: 'ask-1' })
+    vi.spyOn(api, 'answerQuestion').mockImplementation((() => {
+      store.dispatch(resolveQuestionCard({ ask_id: 'ask-1' }))
+      return Promise.resolve({ ok: true })
+    }) as never)
+    renderCard(store)
+    typeAnswer('ap-south-1')
+    dismiss()
+
+    await waitFor(() => expect(store.getState().chat.questionRequestsInFlight?.['ask-1']).toBeFalsy())
+    expect(restore).toHaveBeenCalledTimes(1)
+    expect(restore).toHaveBeenCalledWith('chat-1', 'ap-south-1')
+  })
+
   it('hands back the draft of a card a newer ask displaced during a dismiss that 404s', async () => {
     const store = withCard({ ask_id: 'ask-1' })
     vi.spyOn(api, 'answerQuestion').mockImplementation((() => {

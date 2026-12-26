@@ -182,10 +182,14 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
      The draft is read from the store when the request ends, never from the press:
      an edit made while the request ran is part of it, and a card a newer one took
      off screen meanwhile still holds its draft in `displacedQuestions`. A card in
-     neither place was retired during the request; composerCards' stash hands it back. */
-  const handBackDraft = () => {
+     neither place was retired during the request (the server broadcasts a dismissed
+     ask's retirement before it replies). A landed dismiss then hands back the press's
+     copy, since its settled mark drops composerCards' stash; a 404 leaves the card
+     unsettled, so the stash hands it back and `fromPress` stays off. */
+  const handBackDraft = ({ fromPress = true } = {}) => {
     const id = askId || pending.serverCardId
-    handBackQuestionDraft(id ? questionCardById(chatStore.getState().chat, id) : pending, dispatch, { notice: false })
+    const held = id ? questionCardById(chatStore.getState().chat, id) : undefined
+    handBackQuestionDraft(held ?? (fromPress ? pending : undefined), dispatch, { notice: false })
   }
 
   const resolve = (answers: Record<string, string> | undefined) => {
@@ -210,7 +214,7 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
           const retired = retiredElsewhere()
           // A dismiss that 404s while its card is still held (on screen or displaced):
           // nothing else hands its draft back, and the clear below deletes it.
-          if (!answers && !answered) handBackDraft()
+          if (!answers && !answered) handBackDraft({ fromPress: false })
           clearThisCard(answered)
           if (!answered && !retired && typed) {
             onFallbackSend(asText(typed), pending.questions)
