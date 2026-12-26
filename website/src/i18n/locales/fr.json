@@ -7909,6 +7909,7 @@
       "result_undone": "Restauré : {{title}}",
       "retry": "Réessayer",
       "risk_code_exec": "Ceci exécute du code tiers sur cette machine.",
+      "risk_code_exec_on": "Ceci exécute du code tiers sur {{machine}}.",
       "risk_widen": "Ceci permet aux Bots de faire plus sans te demander.",
       "risk_widen_import": "Ce Bot utilisera {{servers}} sans te demander.",
       "risk_widen_ack": "Je comprends que cela élargit les autorisations",
@@ -22491,8 +22492,6 @@
       "more_reactions": "Plus de réactions",
       "reactions_more": "+{{n}}",
       "list_failed": "Impossible de charger les canaux.",
-      "policy_off_title": "La messagerie Bot est désactivée par ta politique de canaux.",
-      "policy_off_body": "Demande à la personne qui gère cette politique, puis redémarre {{productName}}.",
       "new_loading": "Chargement…",
       "new_no_bots": "Pas encore de bots.",
       "new_no_people": "Personne d’autre à ajouter.",
@@ -23896,6 +23895,7 @@
     "current_state_label": "Ce que fait ce Bot maintenant"
   },
   "sharedCrew": {
+    "app_data_owner_only": "Seul le propriétaire de cette Crew peut supprimer les données de l'application.",
     "owner_only": "Seul le propriétaire de cette Crew peut modifier ceci.",
     "approved_by_person": "{{name}} a approuvé",
     "refused_crew_queue_counts": "La file du Crew est pleine ({{n}} sur {{limit}} en attente). Ton brouillon est conservé.",

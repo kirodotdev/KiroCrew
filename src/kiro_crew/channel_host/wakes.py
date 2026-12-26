@@ -256,7 +256,7 @@ class Wakes:
             "",
             audited,
             message,
-            own_text=wake_line(message, crew=crew, now=time.time()),
+            own_text=await asyncio.to_thread(wake_line, message, crew=crew, now=time.time()),
             signed=signed is not None,
             crew=crew,
             tab=chat.tab,

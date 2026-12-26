@@ -4427,6 +4427,7 @@
       "result_undone": "Restored: {{title}}",
       "retry": "Try again",
       "risk_code_exec": "This runs third-party code on this machine.",
+      "risk_code_exec_on": "This runs third-party code on {{machine}}.",
       "risk_widen": "This lets bots do more without asking you.",
       "risk_widen_import": "This bot will use {{servers}} without asking you.",
       "risk_widen_ack": "I understand this widens permissions",
@@ -13676,6 +13677,7 @@
     "why_work_state": "Task progress, like a PR waiting on review, stays in its own tool and isn't saved as a fact."
   },
   "sharedCrew": {
+    "app_data_owner_only": "Only this Crew's owner can delete app data.",
     "owner_only": "Only this Crew's owner can change this."
   },
   "memoryRecall": {

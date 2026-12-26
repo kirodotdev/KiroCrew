@@ -27,6 +27,7 @@ module frames the text as a message from that chat and names whose it is
 from __future__ import annotations
 
 import asyncio
+import bisect
 import json
 import logging
 import re
@@ -36,6 +37,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from kiro_crew.context_assembly.markers import _MULTIBYTE_TABLE, _is_marker_ignorable
+from kiro_crew.row_cut import cut_text, redact_row
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -60,8 +62,23 @@ STEER_SETTLE_MAX_SECS = 5.0
 CLOSE_RECEIPT_WAIT_SECS = 120.0
 
 
+def _cut_cleaned(raw: str, limit: int, clean: Callable[[str], str]) -> str:
+    """*raw* cleaned, at most *limit* characters, with no part of a credential.
+
+    The cut is taken on *raw*, where the cleaned text reaches *limit*: a mark or a tab
+    that *clean* takes out can be what a credential is found by (:func:`cut_text`).
+    """
+    cleaned = clean(raw)
+    if len(cleaned) <= limit:
+        return cleaned
+    ends = range(len(raw) + 1)
+    end = bisect.bisect_right(ends, limit, key=lambda at: len(clean(raw[:at]))) - 1
+    # Shorter already, unless the cut was taken on the redacted text.
+    return clean(cut_text(raw, end))[:limit]
+
+
 def _token(value: str) -> str:
-    return _UNSAFE.sub("", value)[:200]
+    return _cut_cleaned(value, 200, lambda raw: _UNSAFE.sub("", raw))
 
 
 def display_name(value: Any, *, limit: int | None = NAME_MAX) -> str:
@@ -74,12 +91,21 @@ def display_name(value: Any, *, limit: int | None = NAME_MAX) -> str:
     memory and addressing; ids decide who is who.
     """
     folded = unicodedata.normalize("NFKC", str(value or ""))
+    # Characters no reader sees go first: one inside a credential would hide it.
+    folded = "".join(ch for ch in folded if unicodedata.category(ch) != "Cf")
+    if limit is None:
+        return _shown_name(folded)
+    return _cut_cleaned(folded, limit, _shown_name).strip()
+
+
+def _shown_name(folded: str) -> str:
+    """*folded* with no control character or name mark and its spaces collapsed."""
     kept = "".join(
         " " if unicodedata.category(ch).startswith("Z") else ch
         for ch in folded
         if not unicodedata.category(ch).startswith("C")
     )
-    return " ".join(_NAME_MARKS.sub("", kept).split())[:limit].strip()
+    return " ".join(_NAME_MARKS.sub("", kept).split())
 
 
 def listed_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool:
@@ -208,10 +234,46 @@ def _unheadered(text: str) -> str:
 def _framed(text: str) -> str:
     """*text* as it follows a frame: no header lookalike in it, cut to ``_TEXT_MAX``.
 
-    Scrubbed before the cut, so a lookalike the cut splits is rewritten too; only
-    twice the kept length is read, so a huge payload costs no more than a long one.
+    The cut is found on the text as sent (:func:`cut_text`). Scrubbing keeps every
+    length, and it reads on past the cut, so a lookalike the cut splits is rewritten too.
     """
-    return _unheadered(text[: 2 * _TEXT_MAX])[:_TEXT_MAX]
+    kept = cut_text(text, _TEXT_MAX)
+    if not text.startswith(kept):
+        return _unheadered(kept)
+    return _unheadered(text[: 2 * _TEXT_MAX])[: len(kept)]
+
+
+#: A string of compact JSON, or the start of one that a cut left open.
+_JSON_STRING_START = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*(?P<end>"|\\?\Z)')
+
+
+def _redact_json(text: str) -> str:
+    """Compact JSON *text*, or the start of it, redacted as its reader reads it.
+
+    An escape hides where a credential starts (``\\n`` leaves it after an ``n``), so a
+    string that holds one is redacted decoded. Then the document is, where a field's
+    name can mark its value.
+    """
+
+    def _string(found: re.Match[str]) -> str:
+        token = found.group()
+        if "\\" not in token:
+            return token
+        closed = found["end"] == '"'
+        body = token if closed else token + '"'
+        said = None
+        while said is None:
+            try:
+                said = json.loads(body)
+            except ValueError:
+                # The cut fell inside an escape, which is at most six characters long.
+                body = body[:-2] + '"'
+        fixed = redact_row(said)
+        if fixed == said:
+            return token
+        return json.dumps(fixed) if closed else json.dumps(fixed)[:-1]
+
+    return redact_row(_JSON_STRING_START.sub(_string, text))
 
 
 def _json_framed(text: str) -> str:
@@ -221,8 +283,9 @@ def _json_framed(text: str) -> str:
     own (:func:`_unheadered`), and the brackets of the JSON itself stay as the
     server sent them. A string is read as its reader reads it, escapes decoded, so
     a lookalike spelled with a tab or a zero-width space is found as it is in plain
-    text; one with no lookalike is kept as dumped. The cut is taken on what is
-    sent, and no string that starts past it is read.
+    text; one with no lookalike is kept as dumped. A scrubbed bracket can be dumped
+    shorter, so the one cut (:func:`cut_text`) is found and taken on the whole
+    scrubbed JSON. No string that starts past ``_TEXT_MAX`` is scrubbed.
     """
     out: list[str] = []
     at = size = 0
@@ -237,7 +300,11 @@ def _json_framed(text: str) -> str:
         out += [text[at : found.start()], found.group() if fixed == said else json.dumps(fixed)]
         size += len(out[-2]) + len(out[-1])
         at = found.end()
-    return "".join([*out, text[at:]])[:_TEXT_MAX]
+    scrubbed = "".join([*out, text[at:]])
+    kept = cut_text(scrubbed, _TEXT_MAX, _redact_json)
+    # A redacted cut can draw in a string that was not scrubbed, or break a string's
+    # quoting: no bracket is left there to open a header.
+    return kept if scrubbed.startswith(kept) else kept.replace("[", "(")
 
 
 def event_text(

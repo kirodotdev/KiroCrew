@@ -1550,12 +1550,20 @@ class TestAppAdmission:
         assert not result.ok
         assert "blocked by admission policy" in result.error
 
-    def test_enable_builtin_exempt_under_require_signature(self, tmp_path, app_home):
+    @pytest.mark.parametrize("ships", [True, False])
+    def test_enable_builtin_exempt_under_require_signature(
+        self, tmp_path, app_home, monkeypatch, ships
+    ):
         # Builtins ship unsigned with defaultEnabled=False; a require_signature
         # policy must NOT strand them (they are trusted first-party code). The
-        # admission gate governs third-party enable, not builtins.
+        # admission gate governs third-party enable, not builtins. Only a copy that
+        # ships here makes one: the install record alone does not say it.
         from kiro_crew.apps.manager import _write_installed
 
+        monkeypatch.setattr(
+            "kiro_crew.apps.execution.shipped_builtin_app_root",
+            lambda _name: tmp_path if ships else None,
+        )
         src = _make_app_source(tmp_path, name="builtin-app")
         assert install_app(src).ok
         meta = _read_installed("builtin-app")
@@ -1572,10 +1580,10 @@ class TestAppAdmission:
             },
         )
         result = enable_app("builtin-app")
-        assert result.ok
+        assert result.ok is ships
         enabled_meta = _read_installed("builtin-app")
         assert enabled_meta is not None
-        assert enabled_meta.enabled is True
+        assert enabled_meta.enabled is ships
 
     def test_enable_third_party_still_denied_under_require_signature(self, tmp_path, app_home):
         # A non-builtin (unsigned) app is still denied under require_signature.

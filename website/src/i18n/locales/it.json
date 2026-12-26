@@ -7909,6 +7909,7 @@
       "result_undone": "Ripristinato: {{title}}",
       "retry": "Riprova",
       "risk_code_exec": "Questo esegue codice di terze parti su questa macchina.",
+      "risk_code_exec_on": "Questo esegue codice di terze parti su {{machine}}.",
       "risk_widen": "Questo permette ai Bot di fare di più senza chiederti.",
       "risk_widen_import": "Questo Bot userà {{servers}} senza chiederti.",
       "risk_widen_ack": "Ho capito che questo amplia i permessi",
@@ -22491,8 +22492,6 @@
       "more_reactions": "Altre reazioni",
       "reactions_more": "+{{n}}",
       "list_failed": "Impossibile caricare i canali.",
-      "policy_off_title": "La messaggistica Bot è disattivata dalla tua policy dei canali.",
-      "policy_off_body": "Chiedi a chi gestisce quella policy, poi riavvia {{productName}}.",
       "new_loading": "Caricamento…",
       "new_no_bots": "Ancora nessun bot.",
       "new_no_people": "Nessun altro da aggiungere.",
@@ -23896,6 +23895,7 @@
     "current_state_label": "Cosa fa ora questo Bot"
   },
   "sharedCrew": {
+    "app_data_owner_only": "Solo il proprietario di questa Crew può eliminare i dati dell'app.",
     "owner_only": "Solo il proprietario di questa Crew può modificarlo.",
     "approved_by_person": "{{name}} ha approvato",
     "refused_crew_queue_counts": "La coda del Crew è piena ({{n}} su {{limit}} in attesa). La bozza è conservata.",

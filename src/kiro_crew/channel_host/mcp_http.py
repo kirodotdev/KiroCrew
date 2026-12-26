@@ -147,6 +147,9 @@ class McpHttpClient:
         content = result.get("content") or [{}]
         text = str(content[0].get("text", "")) if isinstance(content[0], dict) else ""
         if result.get("isError"):
+            # The MCP SDK puts "Error executing tool <name>: " before a tool's own
+            # message; callers read the message itself ("no channel ...").
+            text = text.removeprefix(f"Error executing tool {name}: ")
             raise ChannelServerError(text[:200] or "tool error")
         structured = result.get("structuredContent")
         if isinstance(structured, dict):

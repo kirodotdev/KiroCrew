@@ -259,6 +259,10 @@ def test_the_mark_is_counted_and_released():
         ("POST", "/api/session-control/continue"),
         ("POST", "/api/session-control/retry"),
         ("POST", "/api/session-control/revive"),
+        ("POST", "/api/session-control/run-queued"),
+        ("POST", "/api/session-control/set-note"),
+        ("POST", "/api/session-control/adopt"),
+        ("POST", "/api/session-control/handoff"),
         ("POST", "/api/workflows/run"),
         ("POST", "/api/workflows/run_intent"),
         ("POST", "/api/workflows/definitions/saved-one/run"),
@@ -329,6 +333,99 @@ def test_every_delegation_route_is_named(method, path):
 )
 def test_reads_and_stops_are_not_delegation(method, path):
     assert card_send.is_delegation_route(method, path) is False
+
+
+#: The session-control write routes a card turn may call: none of them puts the turn's
+#: words into another session's turn or gives a session to a new manager.
+_HANDS_NO_WORK_ON = {
+    "stop",  # the target may then run a message it had already queued
+    "end-wait",  # the target's own running turn goes on
+    "close",  # its conductor may wake to hear that it closed
+    "release",
+    "reload",  # relaunches the process and runs no turn
+    "set-model",
+    "set-color",
+    "rename",
+    "generate-title",
+}
+#: Judged by the action its body names, in its handler (``card_turn_queue_refusal``).
+_JUDGED_IN_ITS_HANDLER = {"queue"}
+
+
+def test_every_session_control_write_route_is_classified():
+    """A new session-control write route is refused to a card turn or listed as harmless.
+
+    Read off the router, so a route nobody classified fails here.
+    """
+    from aiohttp import web
+
+    from kiro_crew.dashboard.server import _register_mcp_routes
+
+    app = web.Application()
+    _register_mcp_routes(app)
+    prefix = "/api/session-control/"
+    writes = {
+        (route.method, route.resource.canonical)
+        for route in app.router.routes()
+        if route.resource is not None
+        and route.resource.canonical.startswith(prefix)
+        and route.method not in ("GET", "HEAD")
+    }
+    refused = {
+        path.removeprefix(prefix)
+        for method, path in writes
+        if card_send.is_delegation_route(method, path)
+    }
+    rest = {path.removeprefix(prefix) for _method, path in writes} - refused
+    assert refused, "no refused session-control route found: the derivation broke"
+    assert rest == _HANDS_NO_WORK_ON | _JUDGED_IN_ITS_HANDLER, (
+        "classify each session-control write route: add it to card_send._DELEGATION_ROUTES, "
+        "or to _HANDS_NO_WORK_ON here when it puts no words into another session's turn "
+        "and gives no session to a new manager"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "marked", "refused"),
+    [
+        ({"action": "move", "entry": "e1", "position": 1}, True, True),
+        ({"action": "added-later"}, True, True),
+        ({"action": "list"}, True, False),
+        ({}, True, False),
+        ({"action": "move", "entry": "e1", "position": 1}, False, False),
+    ],
+)
+async def test_a_card_turn_may_list_a_queue_but_not_move_in_it(body, marked, refused):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard.handlers import session_control as routes
+
+    moved = AsyncMock(return_value={"ok": True})
+    app = web.Application(middlewares=[card_send.card_turn_delegation_middleware])
+    app["state"] = MagicMock()
+    app.router.add_post("/api/session-control/queue", routes.api_session_control_queue)
+    audit = MagicMock()
+    with (
+        patch.object(routes, "_require_internal", AsyncMock(return_value=None)),
+        patch.object(routes.sc, "prewarm_enabled_check", AsyncMock()),
+        patch.object(routes.scq, "queue_target", moved),
+        patch("kiro_crew.dashboard.chat_handlers.sel", lambda: audit),
+        patch.object(card_send, "_running_card_turns", {_PARENT: 1} if marked else {}),
+    ):
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post(
+                "/api/session-control/queue",
+                json={"target": "chat-2", **body},
+                headers={"X-Session-Key": _PARENT},
+            )
+            answer = await resp.json()
+    assert moved.called is not refused
+    assert resp.status == (403 if refused else 200)
+    if refused:
+        assert answer["code"] == "card_turn_delegation_refused"
+        assert audit.log_api_access.call_args.kwargs["error"]
 
 
 @pytest.mark.parametrize(

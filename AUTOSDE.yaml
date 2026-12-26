@@ -691,6 +691,23 @@ custom-rules:
           listener a backlog above the probe count, or accept each connect
           (testing-conventions § What the host lends the suite, a socket
           nobody accepts on fills up).
+      29. A real loopback port that stands in for "nothing listens" (a socket
+          bound and never `listen()`ed, or a port picked, closed and handed
+          on) in a test whose code under test reads a connect refusal
+          differently from a timeout or another transport error.
+          Linux refuses a bound, non-listening port at once; macOS drops the
+          SYN and the connect waits for its timeout, so the test is green on
+          Linux and red on every macOS shard (#59487's `no_gateway` in
+          `test_browser_lost_reply.py`: `browser` read the timeout as "the
+          outcome is unknown" instead of "is Kiro Crew running?", six cases,
+          Nightly run 51906845058). A freed port can be taken by another
+          xdist worker (D9). Raise the refusal at the seam the code calls
+          (`urllib.error.URLError(ConnectionRefusedError())` from the patched
+          opener), as the test injects its timeout. Do not flag a held port
+          where a timeout gives the same verdict as a refusal (a short
+          "is it up" probe) (testing-conventions § What the host lends the
+          suite, a port that is bound but not listening is refused only on
+          Linux).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits

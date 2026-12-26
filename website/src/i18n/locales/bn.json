@@ -7770,6 +7770,7 @@
       "result_undone": "আগের অবস্থায় ফেরানো হয়েছে: {{title}}",
       "retry": "আবার চেষ্টা করো",
       "risk_code_exec": "এটি এই মেশিনে তৃতীয় পক্ষের কোড চালায়।",
+      "risk_code_exec_on": "এটি {{machine}}-এ তৃতীয় পক্ষের কোড চালায়।",
       "risk_widen": "এতে Bot-রা তোমাকে না জিজ্ঞেস করেই আরও বেশি কাজ করতে পারবে।",
       "risk_widen_import": "এই Bot তোমাকে জিজ্ঞাসা না করেই {{servers}} ব্যবহার করবে।",
       "risk_widen_ack": "আমি বুঝেছি এতে অনুমতি বাড়ে",
@@ -21972,8 +21973,6 @@
       "more_reactions": "আরও প্রতিক্রিয়া",
       "reactions_more": "+{{n}}",
       "list_failed": "চ্যানেলগুলো লোড করা যায়নি।",
-      "policy_off_title": "Bot মেসেজিং তোমার চ্যানেল নীতি বন্ধ রেখেছে।",
-      "policy_off_body": "যিনি এই নীতি দেখেন তাঁকে জিজ্ঞেস করো, তারপর {{productName}} আবার চালু করো।",
       "new_loading": "লোড হচ্ছে…",
       "new_no_bots": "এখনো কোনো বট নেই।",
       "new_no_people": "যোগ করার মতো আর কেউ নেই।",
@@ -23367,6 +23366,7 @@
     "current_state_label": "এই Bot এখন যা করে"
   },
   "sharedCrew": {
+    "app_data_owner_only": "শুধু এই Crew-এর মালিক অ্যাপের ডেটা মুছতে পারেন।",
     "owner_only": "শুধু এই Crew-এর মালিক এটি পরিবর্তন করতে পারেন।",
     "approved_by_person": "{{name}} অনুমোদন করেছেন",
     "refused_crew_queue_counts": "Crew-এর সারি পূর্ণ ({{limit}}টির মধ্যে {{n}}টি অপেক্ষায়)। খসড়া রাখা আছে।",

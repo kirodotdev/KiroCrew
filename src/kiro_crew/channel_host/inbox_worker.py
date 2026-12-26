@@ -130,7 +130,10 @@ async def _receive(
     from kiro_crew.channel_host.deliver import _resolve_slot, _resolve_tab, deliver_to_session
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-    text = own_text if own_text is not None else _message_text(name, message)
+    text = own_text
+    if text is None:
+        # Off the loop: an over-long event is redacted whole.
+        text = await asyncio.to_thread(_message_text, name, message)
     try:
         state = orch.dashboard_state
         slot = None

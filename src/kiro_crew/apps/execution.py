@@ -521,6 +521,13 @@ def is_builtin_app(*, app_root: Path | None = None, app_name: str | None = None)
     return shipped_root is not None and resolved.is_relative_to(shipped_root)
 
 
+def exempt_from_admission(app_name: str, origin: str) -> bool:
+    """Whether the admission policy leaves *app_name* out: first-party code that ships here
+    unsigned. An install record that says ``builtin`` is not enough, as with
+    :func:`is_builtin_app`. Blocking."""
+    return origin == "builtin" and shipped_builtin_app_root(app_name) is not None
+
+
 def _trust_settings() -> dict[str, object]:
     """The ``agent`` execution-grant fields, as raw config values.
 

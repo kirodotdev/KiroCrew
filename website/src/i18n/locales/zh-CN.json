@@ -7631,6 +7631,7 @@
       "result_undone": "已恢复：{{title}}",
       "retry": "重试",
       "risk_code_exec": "这会在本机运行第三方代码。",
+      "risk_code_exec_on": "这会在 {{machine}} 上运行第三方代码。",
       "risk_widen": "这会让 Bot 不经询问就能做更多事。",
       "risk_widen_import": "这个 Bot 会不经询问就使用 {{servers}}。",
       "risk_widen_ack": "我了解这会放宽权限",
@@ -21453,8 +21454,6 @@
       "more_reactions": "更多回应",
       "reactions_more": "+{{n}}",
       "list_failed": "无法加载频道。",
-      "policy_off_title": "Bot 消息已被你的频道策略关闭。",
-      "policy_off_body": "请联系管理该策略的人，然后重启 {{productName}}。",
       "new_loading": "加载中…",
       "new_no_bots": "还没有 Bot。",
       "new_no_people": "没有其他可添加的人。",
@@ -22838,6 +22837,7 @@
     "current_state_label": "此 Bot 当前的行为"
   },
   "sharedCrew": {
+    "app_data_owner_only": "只有此 Crew 的所有者可以删除应用数据。",
     "owner_only": "只有此 Crew 的所有者可以更改。",
     "approved_by_person": "{{name}} 已批准",
     "refused_crew_queue_counts": "Crew 队列已满（{{limit}} 个中有 {{n}} 个在等待）。草稿已保留。",
