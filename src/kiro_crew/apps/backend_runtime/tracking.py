@@ -101,7 +101,7 @@ class AppProcess:
     admitted_builtin: bool = False
     # True only when this gateway placed a FORKING sandbox launcher between its Popen
     # handle and the real server: on Linux ``wrap_argv`` inserts the namespace launcher,
-    # whose ``sandbox_launcher_program.main`` does one ``os.fork()`` so the
+    # whose ``sandbox_launcher_program.main`` forks one child at a time so the
     # Popen root (the launcher parent) waits for the child's whole life while the child
     # execs the real server. Both pids sit in the agent slice, but the handle names only
     # the root, so the server stays unowned unless the root's DIRECT children are claimed

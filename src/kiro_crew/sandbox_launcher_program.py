@@ -80,6 +80,7 @@ _ELOOP = __import__("errno").ELOOP
 _EACCES = __import__("errno").EACCES
 _ENOENT = __import__("errno").ENOENT
 _EROFS = __import__("errno").EROFS
+_EINVAL = __import__("errno").EINVAL
 
 #: ``S_IFMT`` and friends, spelled out rather than taken from ``stat`` so the identity
 #: helpers below read nothing but their arguments.
@@ -112,6 +113,23 @@ class _SockFprog(ctypes.Structure):
 #: The environment name that carries the number of a descriptor the spawner reads: the
 #: child writes one byte to it when the launcher stops before the command runs.
 LAUNCH_REFUSED_FD_ENV = "KIROCREW_LAUNCH_REFUSED_FD"
+
+#: How many children ``main`` forks at most: a second one only after the host removed the
+#: first one's private stand-in stage while its masks were being placed.
+_LAUNCH_ATTEMPTS = 2
+
+
+class _StageRemoved(Exception):
+    """A mount failed because the host removed the private stand-in stage mid-setup.
+
+    The host can remove the stage's directory under the shared stand-in root (logind
+    empties ``/run/user/$UID`` at a user's last logout), and removing a directory that is
+    a mount point in another namespace detaches that mount there too. The descriptor held
+    on the stage still reaches it, so stand-ins are still created on it, but the kernel
+    refuses a bind from a mount outside the caller's namespace with ``EINVAL``. Nothing
+    placed so far outlives the child: every mask lives in its own mount namespace, so
+    ``main`` builds the sandbox once more in a fresh child.
+    """
 
 
 def _load_libc():
@@ -838,7 +856,9 @@ def main(plan, libc=None, argv=None):
     *plan* is this launch's data, *libc* the C library to mount through (the process's
     own when omitted) and *argv* the agent command (``sys.argv[1:]`` when omitted). When
     the environment names a descriptor under :data:`LAUNCH_REFUSED_FD_ENV`, the name is
-    taken out of it and the child writes one byte there if it stops before the exec.
+    taken out of it and the child writes one byte there if it stops before the exec. A
+    child that lost its stand-in stage to the host (:class:`_StageRemoved`) is replaced by
+    one fresh child; the last one allowed refuses instead.
     """
     launch = Launch(plan, _load_libc() if libc is None else libc)
     argv = sys.argv[1:] if argv is None else argv
@@ -854,41 +874,75 @@ def main(plan, libc=None, argv=None):
     # Before the fork and the user namespace, while root still reads as uid 0.
     find_system_ssh_includes(launch)
 
-    # Two pipes for parent<->child synchronization.
-    c2p_r, c2p_w = os.pipe()  # child signals "unshare done"
-    p2c_r, p2c_w = os.pipe()  # parent signals "maps written"
     refused = launch.environ.pop(LAUNCH_REFUSED_FD_ENV, None)
     refused_fd = None if refused is None else int(refused)
 
-    pid = os.fork()
+    for attempt in range(1, _LAUNCH_ATTEMPTS + 1):
+        last = attempt == _LAUNCH_ATTEMPTS
+        # Two pipes for parent<->child synchronization, and before the last attempt a
+        # third the child marks when the host removed its stand-in stage. Each is closed
+        # by the exec, so the command never holds one.
+        c2p_r, c2p_w = os.pipe()  # child signals "unshare done"
+        p2c_r, p2c_w = os.pipe()  # parent signals "maps written"
+        again_r, again_w = (-1, -1) if last else os.pipe()
 
-    if pid > 0:
-        if refused_fd is not None:
-            os.close(refused_fd)
-        # Parent: write the identity uid/gid map.
-        os.close(c2p_w)
-        os.close(p2c_r)
-        os.read(c2p_r, 1)  # wait for the child to unshare(NEWUSER)
-        with open(f"/proc/{pid}/setgroups", "w") as f:
-            f.write("deny")
-        with open(f"/proc/{pid}/uid_map", "w") as f:
-            f.write(f"{launch.real_uid} {launch.real_uid} 1\n")
-        with open(f"/proc/{pid}/gid_map", "w") as f:
-            f.write(f"{launch.real_gid} {launch.real_gid} 1\n")
-        os.write(p2c_w, b"x")  # signal the child to proceed
-        os.close(c2p_r)
-        os.close(p2c_w)
-        _, status = os.waitpid(pid, 0)
-        code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1
-        sys.exit(code)
+        pid = os.fork()
+
+        if pid > 0:
+            # The spawner's descriptor stays open here until no further child can need it.
+            if refused_fd is not None and last:
+                os.close(refused_fd)
+            if not last:
+                os.close(again_w)
+            # Parent: write the identity uid/gid map.
+            os.close(c2p_w)
+            os.close(p2c_r)
+            os.read(c2p_r, 1)  # wait for the child to unshare(NEWUSER)
+            with open(f"/proc/{pid}/setgroups", "w") as f:
+                f.write("deny")
+            with open(f"/proc/{pid}/uid_map", "w") as f:
+                f.write(f"{launch.real_uid} {launch.real_uid} 1\n")
+            with open(f"/proc/{pid}/gid_map", "w") as f:
+                f.write(f"{launch.real_gid} {launch.real_gid} 1\n")
+            os.write(p2c_w, b"x")  # signal the child to proceed
+            os.close(c2p_r)
+            os.close(p2c_w)
+            _, status = os.waitpid(pid, 0)
+            if not last:
+                stage_removed = os.read(again_r, 1) == b"x"
+                os.close(again_r)
+                if stage_removed:
+                    continue
+            code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1
+            sys.exit(code)
+        break
     # Child: unshare, wait for the maps, mount, exec.
     os.close(c2p_r)
     os.close(p2c_w)
+    if not last:
+        os.close(again_r)
     if refused_fd is not None:
         os.set_inheritable(refused_fd, False)  # the exec closes it
     try:
-        enter_namespaces(launch, c2p_w, p2c_r)
-        run_child(launch, argv)
+        try:
+            enter_namespaces(launch, c2p_w, p2c_r)
+            run_child(launch, argv)
+        except _StageRemoved as removed:
+            if last:
+                sys.exit(
+                    "sandbox: BLOCKED -- %s failed: the host removed the private stand-in "
+                    "stage on each of %d attempts to build the sandbox, so the control "
+                    "could not be established and the agent would run with the path "
+                    "visible." % (removed, _LAUNCH_ATTEMPTS)
+                )
+            sys.stderr.write(
+                "sandbox: WARNING -- %s failed: the host removed the private stand-in "
+                "stage meanwhile; building the sandbox again.\n" % removed
+            )
+            sys.stderr.flush()
+            os.write(again_w, b"x")
+            # Not a refusal, so the spawner's descriptor gets no byte from this child.
+            os._exit(1)
     except SystemExit:
         # Every stop before the exec is a sys.exit; a successful exec never returns.
         if refused_fd is not None:
@@ -996,6 +1050,7 @@ from kiro_crew.sandbox_launcher_parts.pinned_mounts import (  # noqa: E402
     _register_stand_in,
     _retire_stage_or_die,
     _stand_in_identity,
+    _stand_in_stage_removed,
     _verify_masked_name,
 )
 from kiro_crew.sandbox_launcher_parts.sealed_roots import (  # noqa: E402
