@@ -111,6 +111,7 @@ def register(app: web.Application) -> None:
     # Smart notification's waiting list for a phone or another device: a literal
     # path, so it needs no place before a pattern.
     app.router.add_get(NOTIFICATION_INBOX_PATH, _lazy_notification_inbox)
+    app.router.add_post("/api/notifications/inbox/dismiss", handlers.api_notification_inbox_dismiss)
     # Web Push (dashboard-user): browser subscription lifecycle + VAPID key.
     app.router.add_get("/api/notifications/push/vapid-public-key", handlers.api_vapid_public_key)
     app.router.add_post("/api/notifications/push/subscribe", handlers.api_push_subscribe)

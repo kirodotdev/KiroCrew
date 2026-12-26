@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AnimatePresence, motion, useIsPresent, useReducedMotion, type TargetAndTransition } from 'framer-motion'
-import { ArrowLeft, ArrowUpRight, ChevronDown, ChevronRight, Inbox, MessageCircleQuestion, MessageSquare, Reply, ShieldCheck, X } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Inbox, MessageCircleQuestion, MessageSquare, Reply, ShieldCheck, X } from 'lucide-react'
 import { shallowEqual } from 'react-redux'
 import { useQueryClient } from '@tanstack/react-query'
 import { useAppDispatch, useAppSelector } from '../../store'
@@ -12,6 +12,7 @@ import Clickable from '../Clickable'
 import Glass from '../Glass'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu'
 import ErrorNotice from '../ErrorNotice'
+import MoveUndoBar from '../MoveUndoBar'
 import { MoreBelowCue } from '../MoreBelowCue'
 import StatusNotice from '../StatusNotice'
 import AttentionCard, { RestoredQuestionNotice } from '../../pages/chat/command-center/AttentionCard'
@@ -29,6 +30,7 @@ import { i18nT } from '../../i18n/t'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { CARD_RADIUS } from './NotificationCard'
 import { crewApiAppOf } from './crewApiNote'
+import NotificationClearButton from './NotificationClearButton'
 import { LEAVE_BTN_CLASS } from './leaveButton'
 import { inboxRow, inboxRowToggle } from './inboxRow'
 import { MutedToggle } from './MutedToggle'
@@ -56,7 +58,8 @@ export interface NotificationInboxProps {
   onOpenUrl: (url: string) => void
   /** An error handed to the agent opens its chat: the host closes its sheet. */
   onHandoff?: () => void
-  /** The bell's own link to the Notifications page, drawn in the list's header. */
+  /** The host's own way on, drawn in the list's header: the bell's link to the
+   *  Notifications page, the page's way to the notes already read. */
   openInbox?: ReactNode
 }
 
@@ -208,7 +211,7 @@ function answersWithOpenChat(item: InboxItem): boolean {
 function NoteBody({ n }: { n: Notification }) {
   const { body } = noteText(n)
   const text = typeof body === 'string' ? body : ''
-  return text ? <div className="msg-content break-words text-[13px] text-text max-w-[68ch]" data-testid="notification-inbox-note-body">
+  return text ? <div className="msg-content break-words text-[13px] text-text" data-testid="notification-inbox-note-body">
     <MessageErrorBoundary rawContent={text}><MarkdownRenderer content={text} readOnlyCode /></MessageErrorBoundary>
   </div> : null
 }
@@ -240,7 +243,7 @@ function NoteAnswer({ n, chatSlot, ackable, onSettle, onOpenChat, onOpenUrl }: {
   const face = (action: typeof first) => <>{action.label}{action.leaves && <ArrowUpRight size={14} aria-hidden="true" />}</>
   return <div data-answer-actions>
     {/* Read before the buttons, where an open menu does not cover it. Not for a notice this tab made. Nor for a job's result or a run that is not paused: that work is over. */}
-    {ackable && !reminder && !n._local && !n.result_ts && (n.kind !== 'taskrunner' || n.run_paused === true) && <p className="mb-2 text-[12px] text-muted max-w-[68ch]">{t('components.notifications.notificationInbox.mark_read_leads_to')}</p>}
+    {ackable && !reminder && !n._local && !n.result_ts && (n.kind !== 'taskrunner' || n.run_paused === true) && <p className="mb-2 text-[12px] text-muted">{t('components.notifications.notificationInbox.mark_read_leads_to')}</p>}
     <div className="flex gap-2">
       <Btn primary={!first.leaves && !first.settles} className={first.leaves ? LEAVE_BTN_CLASS : 'min-h-9'} onClick={first.run}>{face(first)}</Btn>
       {rest.length === 1 && <Btn className="min-h-9" onClick={rest[0].run}>{face(rest[0])}</Btn>}
@@ -286,14 +289,21 @@ function useItemFace(item: InboxItem, extra: InboxItemExtra | undefined, slotByK
 
 /** One compact row of the list: icon or Bot face, title, chat and time, and why
  *  the person is needed. It answers nothing itself: pressing it opens its card. */
-function InboxRow({ item, extra, open, onOpen, slotByKey, now }: {
+function InboxRow({ item, extra, open, onOpen, onDismiss, slotByKey, now }: {
   item: InboxItem
   extra?: InboxItemExtra
   open: boolean
   onOpen: () => void
+  /** Takes the item off the list; it answers nothing. */
+  onDismiss: () => void
   slotByKey: ReadonlyMap<string, ChatSlot>
   now: number
 }) {
+  const { t } = useTranslation()
+  // Removing a wait answers nothing, as the line above the list says; a note is deleted.
+  const removeLabel = t(item.kind === 'note'
+    ? 'components.notifications.notificationFeed.dismiss_notification'
+    : 'components.notifications.notificationInbox.remove_item')
   // A row that is leaving takes no input and no focus while it collapses.
   const present = useIsPresent()
   const { title, summary, meta, face, senderLine } = useItemFace(item, extra, slotByKey, now)
@@ -303,7 +313,7 @@ function InboxRow({ item, extra, open, onOpen, slotByKey, now }: {
     data-notif-row
     data-inbox-item={item.id}
     {...((present ? {} : { inert: '', 'data-inbox-leaving': '' }) as HTMLAttributes<HTMLDivElement>)}
-    className={`notif-material glass-shadow ${open ? '' : 'glass-hover'}`}
+    className={`notif-material glass-shadow relative ${open ? '' : 'glass-hover'}`}
   >
     <Clickable
       onClick={onOpen}
@@ -311,7 +321,7 @@ function InboxRow({ item, extra, open, onOpen, slotByKey, now }: {
       data-inbox-toggle
       // The open mark is drawn here, not on the glass: a solid pane (reduced transparency,
       // no backdrop blur) owns its outline with `!important` and would hide the mark.
-      className={`flex items-start gap-2.5 w-full px-3 py-2.5 text-left cursor-pointer rounded-[inherit] focus-ring ${open ? 'outline outline-2 -outline-offset-2 outline-accent' : ''}`}
+      className={`flex items-start gap-2.5 w-full pl-3 pr-11 py-2.5 text-left cursor-pointer rounded-[inherit] focus-ring ${open ? 'outline outline-2 -outline-offset-2 outline-accent' : ''}`}
     >
       {face}
       <span className="flex-1 min-w-0 flex flex-col">
@@ -320,8 +330,15 @@ function InboxRow({ item, extra, open, onOpen, slotByKey, now }: {
         {meta && <span className="text-[11px] text-muted truncate mt-0.5">{meta}</span>}
         {summary && <span className="text-[12px] text-muted truncate mt-1">{summary}</span>}
       </span>
-      <ChevronRight size={15} aria-hidden="true" className="text-muted shrink-0 mt-0.5" />
     </Clickable>
+    {/* Beside the opener, never in it: a button holds no button. */}
+    <Btn
+      className="absolute top-1 right-1 w-9 h-9 p-0 justify-center border-none bg-transparent text-muted hover:text-text"
+      aria-label={removeLabel}
+      title={removeLabel}
+      data-testid="notification-inbox-dismiss"
+      onClick={onDismiss}
+    ><X size={15} aria-hidden="true" /></Btn>
   </Glass>
 }
 
@@ -405,16 +422,28 @@ export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onHa
   // A note with nowhere to go has no other button, so without that read nothing here works.
   const noButton = !!storedNote && !noteLinks(storedNote).length && (isOneShotNote(storedNote) || (!chatSlot && !notePageLink(storedNote) && !safeHttpUrl(storedNote.slack_link ?? '')))
   const consequences = parts.approvalConsequences ? <ApprovalConsequences sessionLabel={sessionLabel} /> : null
+  const openChat = chatSlot && !answersWithOpenChat(item)
+    ? <Btn className="shrink-0 whitespace-nowrap border-none bg-transparent px-1 py-0.5 text-[12px] text-muted hover:text-accent hover:bg-transparent" onClick={() => onOpenChat(chatSlot, note)}>
+      {t('components.notifications.notificationInbox.open_chat')}<ArrowUpRight size={12} aria-hidden="true" />
+    </Btn>
+    : null
   return <section
     aria-labelledby={headingId}
     data-testid="notification-inbox-card"
     data-inbox-card={item.id}
     className="flex flex-col h-full min-h-0"
   >
-    <header className="flex items-start gap-3 px-5 pt-4 pb-3 border-b border-border shrink-0">
+    {/* The title was left a column a few words wide beside the ways out. Over the list they
+        have a row of their own; beside it they take one, above the title (a reversed wrap
+        puts its second line on top, and its end is the top edge), once the title has less
+        than 18rem. */}
+    <header className={`flex gap-3 px-5 pt-4 pb-3 border-b border-border shrink-0 ${onBack ? 'flex-wrap items-start' : 'flex-wrap-reverse items-end'}`}>
       {onBack && <Btn className="shrink-0 border-none bg-transparent px-1 py-0.5 text-[12.5px] text-muted hover:text-accent hover:bg-transparent" onClick={onBack} data-testid="notification-inbox-card-back">
         <ArrowLeft size={14} aria-hidden="true" />{t('app.nav_back')}
       </Btn>}
+      {onBack && openChat && <div className="ml-auto shrink-0">{openChat}</div>}
+      {onBack && <div className="basis-full h-0 -mt-3" aria-hidden="true" />}
+      <div className={`flex-1 flex items-start gap-3 ${onBack ? 'min-w-0' : 'min-w-[min(100%,18rem)]'}`}>
       {face}
       <div className="flex-1 min-w-0 flex flex-col">
         {senderLine}
@@ -422,14 +451,13 @@ export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onHa
         <h3 id={headingId} ref={headingRef} tabIndex={-1} className="m-0 max-h-[30vh] overflow-y-auto text-[15px] font-semibold text-text-strong leading-snug break-words focus:outline-none">{title}</h3>
         {meta && <span className="text-[12px] text-muted mt-0.5">{meta}</span>}
       </div>
-      {chatSlot && !answersWithOpenChat(item) && (
-        <Btn className="shrink-0 whitespace-nowrap border-none bg-transparent px-1 py-0.5 text-[12px] text-muted hover:text-accent hover:bg-transparent" onClick={() => onOpenChat(chatSlot, note)}>
-          {t('components.notifications.notificationInbox.open_chat')}<ArrowUpRight size={12} aria-hidden="true" />
-        </Btn>
-      )}
+      </div>
+      {!onBack && <div className="ml-auto shrink-0 flex items-start gap-3">
+      {openChat}
       {onClose && <Btn className="shrink-0 whitespace-nowrap border-none bg-transparent px-1 py-0.5 text-[12px] text-muted hover:text-text hover:bg-transparent" onClick={onClose} data-testid="notification-inbox-card-close">
         <X size={13} aria-hidden="true" />{t('components.notifications.notificationDetailPanel.close')}
       </Btn>}
+      </div>}
     </header>
     {onBack && <div className="px-5 pt-3 max-h-[30vh] overflow-y-auto shrink-0 empty:hidden" data-testid="notification-inbox-card-failures"><InboxFailures inbox={inbox} /></div>}
     <div
@@ -441,7 +469,7 @@ export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onHa
     >
       {/* The note says what happened, so it leads; under the chat's last reply it would read as part of it. */}
       {item.kind === 'note' && <NoteBody key={item.id} n={item.note} />}
-      <div className="max-w-[68ch] empty:hidden"><InboxBrief parts={parts} /></div>
+      <InboxBrief parts={parts} />
       {/* No hand-off: this card can hold an unsent answer draft. */}
       <ErrorNotice variant="inline" impact={noButton ? 'blocking' : 'partial'} message={readFailed} />
       {/* Keyed on the item, so the next item never inherits this one's answered state or choices. */}
@@ -465,6 +493,27 @@ export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onHa
       <div className="h-1" aria-hidden="true" />
     </div>
   </section>
+}
+
+/** The last removal, and its way back. It names where what it took off still is. */
+function RemovedBar({ inbox, onUndo }: { inbox: NotificationInboxData; onUndo: () => void }) {
+  const { t } = useTranslation()
+  const { onUndoHold } = inbox
+  // Gone with the sheet while the pointer is on it, it reports no leave of its own.
+  useEffect(() => () => onUndoHold(false), [onUndoHold])
+  // Remove all shortens the header, so the bar can appear right under a finger or a resting
+  // pointer. That is no hand on the offer: only a move over it, or the focus, stops the clock.
+  const over = useRef(false)
+  const reached = useRef(false)
+  const reach = () => { reached.current = true; if (over.current) onUndoHold(true) }
+  return <div role="presentation" className="shrink-0 mb-2 overflow-hidden rounded-lg" onMouseMove={reach} onFocusCapture={reach}><MoveUndoBar
+    message={t(inbox.undoable?.chats === false ? 'components.notifications.notificationInbox.removed' : 'components.notifications.notificationInbox.removed_waits')}
+    icon={<Check size={12} className="shrink-0 text-accent" aria-hidden="true" />}
+    testId="notification-inbox-undo"
+    onUndo={onUndo}
+    onHoldChange={held => { over.current = held; onUndoHold(held && reached.current) }}
+    {...inbox.undoWindow}
+  /></div>
 }
 
 /** One list entry, entering and leaving as itself. It clips its row only while
@@ -633,11 +682,26 @@ export default function NotificationInbox({ inbox, revealTs = null, openId = nul
   // The bell's own count: a note a mute silenced is counted nowhere.
   const waiting = waitingItemCount(items)
   return <div className="flex flex-col flex-1 min-h-0" data-testid="notification-inbox">
-    <div className="flex items-center gap-2 px-1 pb-1.5">
+    <div className="flex flex-wrap items-center gap-2 px-1 pb-1.5">
       <h2 className="m-0 text-[14px] font-bold text-text-strong">{t('components.notifications.notificationInbox.title')}</h2>
       {waiting > 0 && <Badge variant="warn" className="text-[11px] px-1.5 py-0" data-testid="notification-inbox-count">{fmtNumber(waiting)}</Badge>}
-      {openInbox && <div className="ml-auto shrink-0">{openInbox}</div>}
+      <div className="ml-auto min-w-0 flex flex-wrap items-center justify-end gap-2">
+        {items.length > 0 && <NotificationClearButton
+          {...uiLocation('notifications.inbox.clear-all')}
+          icon="none"
+          harmless
+          confirmText={t('components.notifications.notificationInbox.clear_items', { count: items.length })}
+          onClick={() => inbox.dismiss(items)}
+        >{t('components.notifications.notificationInbox.clear_list')}</NotificationClearButton>}
+        {openInbox}
+      </div>
     </div>
+    {items.some(item => item.kind !== 'note') && <p className="m-0 px-1 pb-2 text-[12px] leading-snug text-muted">{t('components.notifications.notificationInbox.clear_list_note')}</p>}
+    <AnimatePresence initial={false}>
+      {inbox.undoable && <RemovedBar key={inbox.undoable.id} inbox={inbox} onUndo={() => { inbox.undoDismiss(); listRef.current?.focus({ preventScroll: true }) }} />}
+    </AnimatePresence>
+    {/* No hand-off: the open card can hold an unsent answer draft. */}
+    <ErrorNotice className="mb-2" message={!inbox.dismissFailed ? null : inbox.dismissFailed === 'full' ? t('components.notifications.notificationInbox.clear_full') : t('components.notifications.notificationFeed.clear_failed')} />
     {/* No hand-off: the open card can hold an unsent answer draft. */}
     {inbox.stale && <ErrorNotice className="mb-2" message={t('commandCenter.stale')} />}
     <InboxFailures inbox={inbox} />
@@ -678,6 +742,7 @@ export default function NotificationInbox({ inbox, revealTs = null, openId = nul
               extra={inbox.extras.get(item.id)}
               open={item.id === openId}
               onOpen={() => onOpen(item.id)}
+              onDismiss={() => inbox.dismiss([item])}
               slotByKey={slotByKey}
               now={now}
             />

@@ -21,6 +21,7 @@ import { decidedInItsChat, offeredReplyOptions, slotKey, type AttentionItem } fr
 import { rowPhase } from '../../store/notificationsSlice'
 import { isLiveApprovalRow, isWaitingNote } from './notificationInboxCount'
 import { parseTs } from './notifMeta'
+import { dismissIdsFor } from './inboxBriefModel'
 import { memberSlugOfSlot } from '../../hooks/unreadOnAttention'
 import { mateRootOf } from '../../lib/crewMode'
 import { noteMember, type NoteMember } from './CrewmateNoteFace'
@@ -43,6 +44,8 @@ export interface InboxSources {
   notes: readonly Notification[]
   marks: Marks
   slots: readonly ChatSlot[]
+  /** The waits taken off the list without an answer (`dismissIdsFor`). */
+  dismissed?: readonly string[]
 }
 
 /** The Bot whose thread *slot* is, or whose thread dispatched it (`mate_root`),
@@ -141,7 +144,8 @@ function bellAttention(attention: readonly AttentionItem[]): AttentionItem[] {
     .filter(item => !seen.has(item.id) && !!seen.add(item.id))
 }
 
-export function buildInboxItems({ attention, notes, marks, slots }: InboxSources): InboxItem[] {
+export function buildInboxItems({ attention, notes, marks, slots, dismissed = [] }: InboxSources): InboxItem[] {
+  const gone = new Set(dismissed)
   const slotByKey = new Map(slots.map(s => [s.key, s]))
   const out: InboxItem[] = []
   const attentionItems = bellAttention(attention).map(item => ({
@@ -187,7 +191,9 @@ export function buildInboxItems({ attention, notes, marks, slots }: InboxSources
       out.push({ id: `note:${n.ts}`, kind: 'note', at: epochMs(n.ts), slot: n.slot || undefined, bot: noteMember(n) ?? (isAppNote(n) ? undefined : botOfSlot(n.slot, slotByKey)), note: n })
     }
   }
+  // Left out last, so a note folded into a dismissed wait goes with it.
   return out
+    .filter(item => !gone.size || !dismissIdsFor(item, slotByKey).some(id => gone.has(id)))
     .map((item, index) => ({ item, index }))
     .sort((a, b) => a.item.at === null || b.item.at === null
       ? (a.item.at === null ? 1 : 0) - (b.item.at === null ? 1 : 0) || a.index - b.index
