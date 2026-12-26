@@ -974,7 +974,9 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   `channel_name` and `user_name` follow, when the server sent them, after
   the ids: `[slack:C1 #general thread:<id>] [msg <id>] W1 (Bolin Chen): <text>`, a
   conversation id starting with `D` shown as `@<person>`). A name is text its owner
-  can change, so it goes through `display_name`: NFKC-folded, control, format and
+  can change, so it goes through `display_name`: NFKC-folded, a credential in it
+  redacted (whatever the display setting, since no reader could find it without its
+  marks), control, format and
   separator characters and the frame's own marks (`[]()<>:#@` and backtick) removed,
   spaces collapsed, cut to 64 characters, so it can neither close the header nor
   pass for another sender. Names are for memory and addressing; the sender list and

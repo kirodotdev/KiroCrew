@@ -87,12 +87,15 @@ def display_name(value: Any, *, limit: int | None = NAME_MAX) -> str:
     A name is text its owner can change, so it is folded to its compatibility form
     (a full-width bracket becomes a bracket), stripped of control, format and line
     separator characters and of :data:`_NAME_MARKS`, its spaces collapsed, and cut
-    to *limit* (default :data:`NAME_MAX`; ``None`` cuts nothing). It is shown for
-    memory and addressing; ids decide who is who.
+    to *limit* (default :data:`NAME_MAX`; ``None`` cuts nothing). A credential in it
+    is redacted here, whatever the display setting: without its marks a later reader
+    could not find it. It is shown for memory and addressing; ids decide who is who.
     """
     folded = unicodedata.normalize("NFKC", str(value or ""))
     # Characters no reader sees go first: one inside a credential would hide it.
     folded = "".join(ch for ch in folded if unicodedata.category(ch) != "Cf")
+    # Then a credential, while the marks it is found by are still there.
+    folded = redact_row(folded)
     if limit is None:
         return _shown_name(folded)
     return _cut_cleaned(folded, limit, _shown_name).strip()
