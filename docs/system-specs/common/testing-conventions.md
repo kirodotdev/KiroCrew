@@ -654,11 +654,16 @@ A `config.json` outside the data home loses the config write lock: a load's
 migration writes it back with an unlocked read-modify-write
 (`loader_writeback.py`, the `_inside_data_home` branch). When the code under test
 saves the config while a thread it started (such as the memory history line) also loads
-it, the late unlocked write puts the old content back. Point `KIROCREW_HOME` at
-`tmp_path` instead, so `config_path()` is inside the data home and both writes
-take the lock. `test_remove_unshares_a_gone_server_and_restarts_chats` in
-`test/test_mcp_server_request_card.py` does this: with `config_path` patched it
-kept `'weather'` in `stub_servers` in 17 of 210 Windows repeats under CPU load.
+it, the late unlocked write puts the old content back. Such a test moves the data
+home instead, so `config_path()` is inside it and both writes take the lock:
+```python
+monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+(tmp_path / "config.json").write_text(json.dumps(raw), encoding="utf-8")
+```
+The failure looks like an assert that a save had no effect. With `config_path`
+patched, `test_remove_unshares_a_gone_server_and_restarts_chats` in
+`test/test_mcp_server_request_card.py` kept `'weather'` in `stub_servers` in 17
+of 210 Windows repeats under CPU load.
 
 Chat-runner fixtures that resolve agent bindings must use a concrete
 `KiroCrewConfig`. A bare `MagicMock` can claim to contain agents while yielding
