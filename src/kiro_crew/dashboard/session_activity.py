@@ -195,6 +195,26 @@ def session_background_launch_secs(state: Any, session_key: str) -> float | None
     return None
 
 
+def session_stopped_by_person(state: Any, session_key: str) -> bool:
+    """Whether a person's Stop still holds *session_key*'s slot.
+
+    The hold (``stop_report_hold``) is set by a person's Stop and ends at the slot's
+    next turn, so it reads True exactly while the person's stop is the last word.
+    Anything unreadable answers False.
+    """
+    getter = getattr(state, "get_slot", None)
+    if not callable(getter) or not session_key:
+        return False
+    for candidate in (session_key, f"dashboard_{session_key}"):
+        try:
+            slot = getter(candidate)
+        except Exception:
+            return False
+        if slot is not None:
+            return getattr(slot, "_reports_held", False) is True
+    return False
+
+
 def session_known_execution_active(activity: tuple[SessionActivity, ...]) -> bool:
     """Whether positive evidence says this session executes work now."""
     return any(kind in _KNOWN_EXECUTION for kind in activity)

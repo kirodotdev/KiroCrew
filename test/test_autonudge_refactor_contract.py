@@ -165,7 +165,7 @@ _BASE_REACHED_IMPORTS = frozenset(
 #: twelve hex digits of the SHA-256 of ``_signature_text`` -- every parameter, ``self``/``cls``
 #: included, with its kind, default and annotation, and the return annotation.
 _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
-    "__init__": ("method", "19e5f5ceebe4"),
+    "__init__": ("method", "c9a7433b267b"),
     "_acquire_mutation_lock": ("method+async", "34bd8c98b4d6"),
     "_add_locked": ("method+async", "71d798975d9e"),
     "_add_monitor_locked": ("method+async", "b4507b9f02c8"),
@@ -251,6 +251,7 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "_worker_background": ("method", "410b57f55c1c"),
     # The close side of the same liveness question, injected the same way.
     "_worker_closed": ("method", "490393185551"),
+    "_worker_stopped": ("method", "490393185551"),
     # The loop side of the same liveness question, read from this service's own table.
     "_worker_loop_held": ("method", "490393185551"),
     "_worker_looping": ("method", "490393185551"),
