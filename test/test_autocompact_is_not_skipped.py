@@ -12,6 +12,7 @@ Three ways a due compaction was dropped:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import time
 from unittest.mock import AsyncMock, MagicMock
@@ -230,7 +231,7 @@ async def test_a_stopped_compaction_is_not_retried():
 def _ending(tmp_path, end):
     """A chat whose turn runs a tool and then ends with *end* (an exception or stop reason)."""
     state, slot, client = _state_and_slot(tmp_path, [], due=True)
-    client.is_process_alive = MagicMock(return_value=True)
+    state.sessions.is_provider_alive = AsyncMock(return_value=True)
     state.sessions.get_provider = MagicMock(return_value=client)
 
     async def _stream(*_a, **_kw):
@@ -284,8 +285,34 @@ async def test_a_cut_turn_with_nothing_to_compact_is_not_checked(tmp_path, why):
     if why == "replaced":
         state.sessions.get_provider.return_value = object()
     elif why == "dead":
-        client.is_process_alive.return_value = False
+        state.sessions.is_provider_alive.return_value = False
     assert await _checks_before_release(state, slot) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_check_still_lets_the_permit_go(tmp_path):
+    state, slot, _client = _ending(tmp_path, RuntimeError("boom"))
+    state.sessions.is_provider_alive = AsyncMock(side_effect=asyncio.CancelledError)
+    with contextlib.suppress(asyncio.CancelledError):
+        await _run_chat(state, slot, "do the long task")
+    state.sessions.is_provider_alive.assert_awaited_once()
+    state.sessions.check_context_usage.assert_not_called()
+    state.sessions.release.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_a_message_queued_while_the_check_waits_is_left_to_its_own_turn(tmp_path):
+    state, slot, _client = _ending(tmp_path, RuntimeError("boom"))
+
+    async def _alive(_key):
+        slot._queue.append({"text": "next"})
+        return True
+
+    state.sessions.is_provider_alive = AsyncMock(side_effect=_alive)
+    state.sessions.release = MagicMock(side_effect=lambda _key: slot._queue.clear())
+    await _run_chat(state, slot, "do the long task")
+    state.sessions.is_provider_alive.assert_awaited_once()
+    state.sessions.check_context_usage.assert_not_called()
 
 
 @pytest.mark.asyncio
