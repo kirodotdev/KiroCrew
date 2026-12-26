@@ -467,6 +467,14 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "reader loses by choosing another harness. A wrong membership forwards a "
         "command the acquired provider cannot serve, which is a defect"
     ),
+    "ACP_BACKENDS_TOOL_RESULT_IMAGES": (
+        "whether computer_get_state may attach its screenshot as an image when the "
+        "call asks with inline: true. A harness outside the set still gets the "
+        "screenshot's file path for its file-read tool (a read that is unknown under "
+        "kiro-cli's own sandbox and was never run on Windows), so the membership "
+        "saves a tool call rather than granting a capability a reader loses by "
+        "choosing another harness"
+    ),
     "ACP_BACKENDS_PLAN_CHECKLIST": (
         "which wire frame carries the agent's checklist to the task progress bar -- "
         "an ACP plan update for this set, a todo tool result for kiro-cli -- and so "

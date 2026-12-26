@@ -8277,10 +8277,13 @@ A handler that answers with a `validation.TextWithImage` (a `str` subclass holdi
 after its text block; every other answer is the text block alone. Because the answer
 is still a `str`, the `Error:` audit outcome, `refuse_if_markerless` and a parked
 call's settle read it unchanged, and only `build_tool_response` unpacks the image.
-Any string operation on it returns a plain `str`, so a handler attaches it last. The
-one producer is the browser `screenshot` op with `inline: true`
-([browser](../system-specs/modules/browser.md)); its image is already inside the
-inline-image budget (`imaging.downscale_image_block`), the same budget the MCP
+Any string operation on it returns a plain `str`, so a handler attaches it last. Two
+tools produce one: the browser `screenshot` op with `inline: true`
+([browser](../system-specs/modules/browser.md)), and `computer_get_state` with
+`inline: true` when every condition of its inline image holds
+([computer-use](../system-specs/modules/computer-use.md)), rebuilt by the
+`kirocrew-computer` shim from the gateway's invoke reply. Each image is already inside
+the inline-image budget (`imaging.downscale_image_block`), the same budget the MCP
 gateway's relay holds a brokered server's image blocks to (`mcp_gateway/image_budget.py`).
 The chat's tool row shows the text: when the harness reports the result as its raw MCP
 envelope, `acp/_dispatch_parts/tool_result_events._mcp_content_text` skips the image block.
