@@ -2284,7 +2284,11 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     takes it lowered. Lowering alone can add such a frame: in
     `bash probe.sh <sha>; C=/w; M=$(git -C $C rev-parse HEAD)` the lowered `-c`
     reads as `bash`'s own command flag, and its value becomes a payload only the
-    lowered walk has. A line whose git or tar frames still differ keeps the
+    lowered walk has. The shared walk lowers a carrier's name (`eval`, `source`, `.`,
+    a shell before `-c` or `<<<`, `env` before `-S`, `xargs`, and `alias` with a
+    multi-word replacement) before it compares it, so a written `Source`, `EVAL` or
+    `Bash -c` opens the same payload frame in both walks (`echo Source $x` is two
+    frames on each side). A line whose git or tar frames still differ keeps the
     fail-closed reading below.
     So a local build step (`cd /w; G=<41 characters>; mkdir -p $G; (cd /w/src &&
     git ls-files -z | xargs -0 -I{} cp --parents {} /w/dst/)`) is allowed whatever

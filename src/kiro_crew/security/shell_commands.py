@@ -621,7 +621,7 @@ def xargs_handed_on(head: str) -> "list[str]":
             if past == 2:
                 break
             past = 1
-        elif past == 1 and _shell._program_basename(word) == "xargs":
+        elif past == 1 and _shell._program_basename(word).lower() == "xargs":
             past = 2
         elif past == 2 and not word.startswith("-"):
             past = 0  # the program itself is not handed on
