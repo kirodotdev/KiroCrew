@@ -131,7 +131,7 @@ omit the policy.
 
 > `external_access` note — three surfaces the core offers unconditionally, none of
 > which had a composition point. Two are installable-content registries: skill
-> discovery (skills.sh) and MCP server discovery (the official registry) hardcoded
+> discovery (skills.sh) and MCP server discovery (then only the official registry) hardcoded
 > their public provider at registration time, so a managed deployment could not
 > restrict where installable code came from without patching the core. The third is
 > **cloud deployment**: `kiro_crew/deploy/` provisions S3, CloudFront, IAM roles and
@@ -1694,7 +1694,10 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   do, asked only right after `available()` returned False so it reads the state
   that probe left, which `BoundedCapabilityManager` passes through and MCP
   discovery search shows as the edition provider's `unavailable` outcome, see
-  [mcp.md](../../architecture/mcp.md), "Availability is asked on every search");
+  [mcp.md](../../architecture/mcp.md), "Availability is asked on every search"; it
+  MAY also add an OPTIONAL synchronous, I/O-free `registry_name() -> str`, what its
+  users call its MCP registry, which the MCP store shows as the source's name in
+  place of "Packages");
   `async list_mcp()/list_skills()/list_agents() -> List[Dict[str, Any]]`
   (structured entries — the manager parses its own output; the core keeps no
   text grammar; **`list_skills()` containment invariant:** every skill row MUST
@@ -1759,7 +1762,7 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   unbounded read would accumulate pending gateway tasks on every poll (the same
   wedge class the bound exists to prevent), even though reads mutate nothing.
   `sync_plugins` takes the INSTALL bound (it may shell a package manager once per
-  drifted package). Only the synchronous `available()` probe (no subprocess or network call; at most a cheap PATH lookup while a CLI is missing) and the optional, I/O-free `unavailable_reason()` beside it are unwrapped. `/api/mcp/apply` orders the two mutations to be both
+  drifted package). Only the synchronous `available()` probe (no subprocess or network call; at most a cheap PATH lookup while a CLI is missing) and the optional, I/O-free `unavailable_reason()` and `registry_name()` beside it are unwrapped. `/api/mcp/apply` orders the two mutations to be both
   lock-safe and race-safe: it runs the companion `uninstall_mcp` calls FIRST, in
   a phase BEFORE acquiring the process-wide MCP file lock (`_get_mcp_lock`) —
   deduped by name, bounded-concurrent (`_MCP_DEFERRED_UNINSTALL_CONCURRENCY`)

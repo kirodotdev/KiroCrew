@@ -130,7 +130,10 @@ def _find_server_spec_anywhere(name: str) -> dict | None:
 
         if projected_provider_for_server(name, found) is not None:
             found = strip_preregistered_oauth_client(found)
-        return found
+        # The same for a stored access token: the copy gets the reference back.
+        from kiro_crew.connections.access_token import unproject_entry  # noqa: PLC0415
+
+        return unproject_entry(name, found)
     for path in (
         _kirocrew_mcp_json(),
         _global_mcp_json(),

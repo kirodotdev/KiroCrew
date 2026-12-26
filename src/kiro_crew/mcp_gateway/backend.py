@@ -114,6 +114,8 @@ if False:  # typing-only import guard
 if TYPE_CHECKING:  # kept out of the star-import surface ``__all__`` derives from globals
     from typing import Literal
 
+    from kiro_crew.mcp_server_policy import StartedServers
+
 logger = logging.getLogger(__name__)
 
 
@@ -177,6 +179,10 @@ class Backend:
     # name-only target mapping may serve with another. Empty for a backend no
     # spawn made (a test double).
     launch_hash: str = ""
+    # What the ``mcp_servers`` scope judges a call served by this process on
+    # (``mcp_server_policy.shared_server``), read once before it was spawned. Set by
+    # gatewayd's spawn; None for a backend no spawn made.
+    governed_as: Optional["StartedServers"] = None
     # ``launch_approval.env_fingerprint`` of the declared env that spawn applied:
     # one command run with two declared envs is two launches. Set by gatewayd's
     # spawn from the same read that supplied the env; empty for a test double.

@@ -1542,10 +1542,10 @@ async def _finish_create_session(
         await self.terminate_session(session_id)
         raise
     self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, mcp_servers, mcp_json)
-    # How the session's stdio servers were launched, from the spec and array
-    # already in hand: the watchdog's remote_flat scan finds the in-flight
-    # tool's own server process by it. In-memory, so no scheduling point.
+    # How its stdio servers were launched, in memory: the watchdog's remote_flat scan
+    # finds the in-flight tool's own server process by it. Then what they are to policy.
     handle.record_mcp_launches(ref_spec, mcp_servers)
+    await self._harness.note_mcp_servers(handle, active_agent, ref_spec, mcp_servers, kas_agents)
     self._start_mount_check(handle, mcp_servers, session_id, session_key, request_sent_at)
 
     mode_switched = False

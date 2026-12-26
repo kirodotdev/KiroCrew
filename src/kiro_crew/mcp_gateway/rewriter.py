@@ -1602,6 +1602,7 @@ __all__ = sorted(
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     # The names the unsplit module imported from the rest of kiro_crew and that only
     # an owner reads now, from their home modules.
+    from kiro_crew import mcp_server_policy  # noqa: F401
     from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs, per_tool_grants  # noqa: F401
     from kiro_crew.config.paths import config_dir  # noqa: F401
     from kiro_crew.env import saved_command_casing, spec_path_key  # noqa: F401

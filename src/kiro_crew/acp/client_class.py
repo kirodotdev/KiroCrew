@@ -90,6 +90,7 @@ if TYPE_CHECKING:
     from kiro_crew.acp.session_mcp import ToolsAllowlist
     from kiro_crew.acp.skill_projection import NativeSkillProjection
     from kiro_crew.computer_use.live_source import WireTurns
+    from kiro_crew.mcp_server_policy import StartedServers
 
 #: The client's own logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.client")
@@ -346,6 +347,10 @@ class AcpClient:
         # their per-tool rule in force (``SessionProjection.unhonoured_servers``). No
         # member mount may re-add one, whatever the backend's PerToolDeny says.
         self._session_mcp_unhonoured: frozenset[str] = frozenset()
+        # What the ``mcp_servers`` scope judges this session's tool calls on
+        # (``mcp_server_policy.note_session_servers``). This is its one reference, so it is
+        # gone with the array. None on a host that is given none.
+        self._started_servers: StartedServers | None = None
         # ``(server, reason code)`` for each spec server the array leaves out, recorded
         # on the MCP report by ``_begin_session_report``. Cleared on reset with the array.
         self._mcp_withheld: tuple[tuple[str, str], ...] = ()

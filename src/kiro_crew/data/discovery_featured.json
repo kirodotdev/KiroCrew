@@ -62,6 +62,7 @@
     {
       "provider": "official",
       "id": "io.github.github/github-mcp-server",
+      "connection": "github",
       "name": "github-mcp-server",
       "title": "GitHub",
       "description": "Connect AI assistants to GitHub - manage repos, issues, PRs, and workflows through natural language.",

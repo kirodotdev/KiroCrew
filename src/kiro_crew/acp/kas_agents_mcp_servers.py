@@ -17,7 +17,7 @@ import functools
 import logging
 from typing import Any
 
-from kiro_crew import mcp_cleanup, verdict_log
+from kiro_crew import mcp_cleanup, mcp_server_policy, verdict_log
 from kiro_crew.acp import kas_engine_features as engine
 from kiro_crew.acp import kas_env_launch, session_label
 from kiro_crew.acp.kas_app_identity import gateway_bound_port
@@ -34,6 +34,7 @@ from kiro_crew.acp.kas_tool_limits import (
 from kiro_crew.acp.mcp_session_report import (
     WITHHELD_FEATURE_OFF,
     WITHHELD_INSECURE_URL,
+    WITHHELD_POLICY,
     WITHHELD_REGISTRY,
     WITHHELD_SWITCHED_OFF,
 )
@@ -107,14 +108,14 @@ def spec_withheld_codes(
     read from the spec alone, with no session, launch or log.
 
     Only the decisions no delivery route undoes, made with the checks and in the
-    order of :func:`_project_mcp_servers`: a scope mute (the ``mcp.json`` stamp
-    leaves a muted name out of ``declared_servers``, so ``excluded_whole`` keeps it
-    out of the agent, and the gateway never wraps it as a stub) and a closed
-    ``spec_gate``. So a surface can say them before the worker's session exists
-    (``kas_spec_projection.spec_withheld``). The other codes depend on the route a
-    start takes and stay with that session's own report: a refused url (a start
-    bridges an ``http`` url that carries headers, ``kas_env_launch.relay_withheld_headers``)
-    and a registry drop (a marked ``mcp.json`` server KAS starts itself, or an engine
+    order of :func:`_project_mcp_servers`: a policy refusal, a scope mute (the
+    ``mcp.json`` stamp leaves a muted name out of ``declared_servers``, so
+    ``excluded_whole`` keeps it out of the agent, and the gateway never wraps it as
+    a stub) and a closed ``spec_gate``. So a surface can say them before the
+    worker's session exists (``kas_spec_projection.spec_withheld``). The other codes
+    depend on the route a start takes and stay with that session's own report: a
+    refused url (a start bridges an ``http`` url that carries headers,
+    ``kas_env_launch.relay_withheld_headers``) and a registry drop (a marked ``mcp.json`` server KAS starts itself, or an engine
     that takes registry pointers). ``test_worker_mcp_withhold_record`` pins this
     against the projection's own *dropped_out*.
     """
@@ -124,9 +125,13 @@ def spec_withheld_codes(
     gated_off = _gated_off_managed_servers()
     if scope_muted is None:
         scope_muted = mcp_cleanup.mcp_scope_muted_aliases()
+    refused = mcp_server_policy.refusals(servers)
     out: dict[str, str] = {}
     for name, entry in servers.items():
         if not isinstance(name, str) or not name or not isinstance(entry, dict):
+            continue
+        if name in refused:
+            out[name] = WITHHELD_POLICY
             continue
         if mcp_server_muted_in_any_store(name, entry, scope_muted=scope_muted):
             # The projection records only the scope mute; a spec's own ``disabled``
@@ -265,6 +270,7 @@ def _project_mcp_servers(
     (``"http"``) would start a program by that name instead of reaching the url.
     """
     from kiro_crew import agent as agent_facade
+    from kiro_crew.connections.access_token import project_entry
 
     servers = spec.get("mcpServers")
     if not isinstance(servers, dict):
@@ -280,13 +286,26 @@ def _project_mcp_servers(
     # reading, else this pass's, through the one reader (and patch seam).
     if scope_muted is None:
         scope_muted = mcp_cleanup.mcp_scope_muted_aliases()
+    refused = mcp_server_policy.refusals(servers)
     for name, entry in servers.items():
         if not isinstance(name, str) or not name or not isinstance(entry, dict):
             continue
+        # An agent file's own copy of a connection names its access token by reference.
+        entry = project_entry(name, entry)
         # Every start projects the agent again: say a withhold once, again on a change.
         verdict = (_DECLARE_VERDICT, agent_id, name)
         say = functools.partial(_say_not_declared, agent_id, name)
         managed = name in MANAGED_MCP_SERVER_NAMES
+        if name in refused:
+            if dropped_out is not None:
+                dropped_out[name] = WITHHELD_POLICY
+            say(
+                "agent %r: not declaring MCP server %r: the organization's policy "
+                "(mcp_servers) refuses it",
+                agent_id,
+                name,
+            )
+            continue
         if mcp_server_muted_in_any_store(name, entry, scope_muted=scope_muted):
             # ``mcp_server_muted_in_any_store`` is ``mcp_entry_is_muted`` plus the config scopes
             # (why, for a spec that DECLARES the server: see it), so this stays the shared

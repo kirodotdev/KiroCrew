@@ -605,6 +605,8 @@ def test_every_runtime_roster_handoff_records_the_launches():
         assert (
             f"handle.record_mcp_launches(ref_spec, {roster})" in body
         ), f"line {i} hands over a final roster and never records its launches"
+        noted = f"note_mcp_servers(handle, active_agent, ref_spec, {roster}, kas_agents)"
+        assert f"await self._harness.{noted}" in body, f"line {i} never notes what policy judges"
 
 
 @pytest.mark.asyncio
@@ -671,6 +673,10 @@ async def test_a_runtime_session_records_the_spec_and_wire_launches():
         handle = await rt.create_session(cwd="/w", agent="kirocrew")
 
     assert handle._mcp_launches == {"own": (("node", "own.js"),), "kept": (("x", "serve"),)}
+    # The same two servers, as the ``mcp_servers`` scope reads them.
+    assert handle.started_servers is not None
+    judged = handle.started_servers.servers
+    assert judged["own"][-1].endswith("own.js") and judged["kept"] == ("command:x serve",)
 
 
 @requires_symlinks

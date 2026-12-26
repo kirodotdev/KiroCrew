@@ -88,6 +88,12 @@ DERIVED_KEY = "x-kirocrew-derived"
 # routing switch must not read it as the user turning the server off.
 WITHHELD_KEY = "x-kirocrew-withheld"
 
+#: The :data:`WITHHELD_KEY` value of a mute the rebuild wrote because the organization's
+#: policy refuses the server (``mcp_server_policy``). Never ``True``, so
+#: :func:`is_withheld_mute` is false for it: routing a server through the gateway lifts
+#: the other mute and must not lift this one. The rebuild lifts both, on every pass.
+WITHHELD_BY_POLICY = "policy"
+
 # A FOURTH reserved key: the ``{app}:{server}`` source key of the app manifest
 # declaration this agent-spec entry was mounted from. Written only by the two
 # writers of app entries (the agent-spec rebuild and the app bridge's
@@ -111,6 +117,44 @@ COPIED_KEY = "x-kirocrew-copied"
 def is_withheld_mute(entry: Any) -> bool:
     """True when *entry*'s mute is the rebuild's :data:`WITHHELD_KEY` mute."""
     return isinstance(entry, dict) and entry.get(WITHHELD_KEY) is True
+
+
+def is_rebuild_mute(entry: Any) -> bool:
+    """True when the rebuild muted *entry*, for either reason, and not the user."""
+    return is_withheld_mute(entry) or (
+        isinstance(entry, dict) and entry.get(WITHHELD_KEY) == WITHHELD_BY_POLICY
+    )
+
+
+def mute_withheld(entry: dict, reason: bool | str = True) -> dict:
+    """*entry* muted in place, with the record that this rebuild muted it.
+
+    *reason* is the record's value: ``True`` for an unresolved vault reference, or
+    :data:`WITHHELD_BY_POLICY` for a server the organization's policy refuses.
+
+    Used for a server declared ONLY in the agent spec: this file is its one copy,
+    so dropping it would lose the declaration, while emitting it live would start
+    it with the literal reference. A user-written ``disabled`` is left as found
+    and gains no record, so it is never lifted.
+    """
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted  # circular import
+
+    if mcp_entry_is_muted(entry) and WITHHELD_KEY not in entry:
+        return entry
+    muted = dict(entry)
+    muted["disabled"] = True
+    muted[WITHHELD_KEY] = reason
+    return muted
+
+
+def lift_withheld_mute(entry: dict) -> dict:
+    """*entry* without a mute :func:`mute_withheld` wrote; unchanged otherwise."""
+    if WITHHELD_KEY not in entry:
+        return entry
+    lifted = {k: v for k, v in entry.items() if k != WITHHELD_KEY}
+    if lifted.get("disabled") is True:
+        lifted.pop("disabled")
+    return lifted
 
 
 # Inside the record: what the field was derived FROM, and what we EMITTED. The

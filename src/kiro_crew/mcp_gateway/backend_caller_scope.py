@@ -451,6 +451,7 @@ def _tab_call_denial(self: Backend, pending: "_PendingRequest", tabs_tool: str) 
         tabs_tool,
         pending.session_key,
         agent=self.agent_for_stub(pending.stub_uuid),
+        governed_as=self.governed_as,
     )
 
 

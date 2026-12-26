@@ -357,8 +357,8 @@ def _auto_approve(addition: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(tools))
 
 
-#: Official-registry refusals after which the edition package registry is asked:
-#: the official registry is absent (the edition withholds it) or lacks the id.
+#: Refusals after which the edition package registry is asked: no MCP source is
+#: switched on and admitted (the edition withholds them), or none has the id.
 _EDITION_LOOKUP_CODES = frozenset({"provider_unavailable", "server_not_found"})
 
 
@@ -381,6 +381,15 @@ def _settings_refusal(name: str, settings_hint: str) -> catalog_mod.AdditionErro
     )
 
 
+async def _refuse_by_policy(server: dict[str, Any], *, new: bool) -> None:
+    """Raise ``blocked_by_policy`` for a server ``mcp_servers`` refuses, before a card shows it."""
+    from kiro_crew.mcp_server_policy import BLOCKED_BY_POLICY, refusals
+
+    refused = await asyncio.to_thread(refusals, server, audit_as="mcp_request", new=new)
+    for reason in refused.values():
+        raise catalog_mod.AdditionError(BLOCKED_BY_POLICY, reason)
+
+
 async def resolve_server(
     name: Any, source: Any, registry_id: Any, *, settings_hint: str
 ) -> tuple[str, dict[str, Any] | None, dict[str, str]]:
@@ -390,26 +399,27 @@ async def resolve_server(
     ``request_capabilities`` and any session's ``request_server``: the agent names
     a server, never a command. ``source: "gateway"`` copies this gateway's own
     entry for *name* (present and switched on; else ``not_on_gateway``, or
-    ``crew_server`` for one of Kiro Crew's own opt-in servers); ``source: "registry"`` takes the
-    official registry's install plan for *registry_id*, the spec
-    ``/api/mcp/discover/install`` would write, under the name that install would
-    give it. A card's params reach the agent that asked, so a gateway entry's env
+    ``crew_server`` for one of Kiro Crew's own opt-in servers); ``source: "registry"``
+    takes the install plan for *registry_id* from the first switched-on MCP source that
+    has it, the spec ``/api/mcp/discover/install`` would write, under the name that
+    install would give it. A server the organization's policy refuses is
+    ``blocked_by_policy`` (``mcp_server_policy``). A card's params reach the agent that asked, so a gateway entry's env
     and header values, and a url ``safe_view`` hides whole, come back
     masked (:func:`mask_settings`; the apply step
     fills them in, :func:`gateway_entry_behind` or
     :func:`gateway_transport_behind`), and one carrying any other
     credential, such as an argument, is refused (``carries_settings``, with
-    *settings_hint* saying where the user adds it). A registry id the
-    official registry cannot resolve but the edition package registry holds is
+    *settings_hint* saying where the user adds it). A registry id no MCP source
+    can resolve but the edition package registry holds is
     refused ``edition_package``, naming the ``mcp.install`` card that installs
     it: that install runs in the edition's manager and yields no entry to
     record. Raises :class:`mate_capability_catalog.AdditionError`.
     """
     from kiro_crew.dashboard.handlers.mcp import _find_server_spec_anywhere
     from kiro_crew.dashboard.handlers.mcp_discover import (
-        OfficialPlanError,
+        RegistryPlanError,
         edition_package_detail,
-        official_install_plan,
+        registry_install_plan,
     )
 
     if source == catalog_mod.SOURCE_GATEWAY:
@@ -435,6 +445,7 @@ async def resolve_server(
             # A card's params and plan reach the proposing agent, and a
             # credential in its arguments would go with them.
             raise _settings_refusal(name, settings_hint)
+        await _refuse_by_policy({name: entry}, new=False)
         return name, mask_settings(transport), {"source": catalog_mod.SOURCE_GATEWAY}
     if source == catalog_mod.SOURCE_REGISTRY:
         rid = registry_id
@@ -443,8 +454,8 @@ async def resolve_server(
                 "invalid_additions", "a registry addition names its registry_id"
             )
         try:
-            plan_name, plan, _method, _env = await official_install_plan(rid.strip())
-        except OfficialPlanError as exc:
+            plan_name, plan, _method, _env, found_in = await registry_install_plan(rid.strip())
+        except RegistryPlanError as exc:
             if exc.code == "blocked_by_policy":
                 raise catalog_mod.AdditionError(exc.code, exc.message) from None
             if exc.code in _EDITION_LOOKUP_CODES and await edition_package_detail(rid.strip()):
@@ -458,14 +469,19 @@ async def resolve_server(
                 "name_in_use",
                 f"this gateway already runs a server named {name}; add it from the gateway",
             )
+        await _refuse_by_policy({name: plan}, new=True)
         transport = catalog_mod.transport_for_file(plan)
         return (
             name,
             transport,
-            {"source": catalog_mod.SOURCE_REGISTRY, "registry_id": rid.strip()},
+            {
+                "source": catalog_mod.SOURCE_REGISTRY,
+                "registry_id": rid.strip(),
+                "registry_name": found_in[: catalog_mod.ORIGIN_NAME_MAX],
+            },
         )
     raise catalog_mod.AdditionError(
-        "invalid_additions", "'source' is gateway or registry (the official registry)"
+        "invalid_additions", "'source' is gateway or registry (an MCP registry)"
     )
 
 
@@ -476,13 +492,12 @@ async def additions_to_draft(
 
     Each ``{"server": name, "source": "gateway"}`` copies this gateway's own
     entry for that server; ``{"server": name, "source": "registry",
-    "registry_id": id}`` takes the official registry's install plan, the spec
+    "registry_id": id}`` takes an MCP source's install plan, the spec
     ``/api/mcp/discover/install`` would write, under the name that install would
     give it; ``{"skill": id}`` adds a skill this gateway has. ``auto_approve``
     names the tools the card lists as running without asking. Anything the
     worker already has, a name the gateway already uses for another server, and
-    a provider other than the official registry (whose install runs outside the
-    crewmate's file) are refused with :class:`mate_capability_catalog.AdditionError`.
+    an edition package (whose install runs outside the crewmate's file) are refused with :class:`mate_capability_catalog.AdditionError`.
     """
     additions = _addition_list(draft)
     if set(draft) - {"additions", "enroll"}:

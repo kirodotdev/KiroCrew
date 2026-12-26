@@ -1,8 +1,11 @@
-"""Official MCP Registry provider — registry.modelcontextprotocol.io.
+"""MCP registries that serve the v0.1 registry API, and the two built-in ones.
 
-The official registry is a public, no-auth REST API (v0.1):
+The official registry (registry.modelcontextprotocol.io) and GitHub's
+(api.mcp.github.com) are public and need no key. A source a person adds
+(:mod:`kiro_crew.mcp_providers.custom`) serves the same API:
 
-- ``GET /v0.1/servers?search=<q>&version=latest&limit=<n>`` — search
+- ``GET /v0.1/servers?search=<q>&version=latest&limit=<n>`` — search; without
+  ``search``, the first page
 - ``GET /v0.1/servers/{urlencoded-name}/versions/latest`` — detail
 
 Entries follow the server.json schema: ``name`` (reverse-DNS, e.g.
@@ -20,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import re
 import urllib.parse
 from typing import Any
 
@@ -33,8 +37,9 @@ from kiro_crew.mcp_providers.base import (
     ProviderUnavailableError,
 )
 
-# Official registry API base (no trailing slash).
+# Registry API bases (no trailing slash).
 _API_BASE = "https://registry.modelcontextprotocol.io"
+_GITHUB_API_BASE = "https://api.mcp.github.com"
 
 # Total HTTP budget per request (seconds) — matches the skill_providers
 # fan-out budget so one slow registry call never outlives the provider
@@ -50,6 +55,12 @@ _MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 
 # Per-chunk read size while streaming a response to EOF (64 KiB).
 _HTTP_READ_CHUNK_BYTES = 64 * 1024
+
+# A variable name docker can take as ``-e NAME``.
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+# The smallest page a v0.1 registry serves: what tells whether an address is one.
+FIRST_PAGE = "/v0.1/servers?version=latest&limit=1"
 
 # _meta key under which the registry reports official status metadata.
 _META_OFFICIAL = "io.modelcontextprotocol.registry/official"
@@ -74,6 +85,25 @@ def _s(v: Any) -> str:
     return v if isinstance(v, str) else ""
 
 
+async def read_capped(resp: aiohttp.ClientResponse) -> bytes:
+    """The whole body of *resp*, refused past :data:`_MAX_RESPONSE_BYTES`.
+
+    Streamed to EOF in bounded chunks. A registry sends search pages with no
+    Content-Length, and a single ``StreamReader.read(n)`` returns only the bytes
+    already buffered, so a multi-chunk document would reach ``json.loads``
+    truncated. The cap is checked against the accumulated total, so an oversized
+    body is refused mid-stream rather than buffered whole.
+    """
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in resp.content.iter_chunked(_HTTP_READ_CHUNK_BYTES):
+        total += len(chunk)
+        if total > _MAX_RESPONSE_BYTES:
+            raise ProviderUnavailableError("registry response too large")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _fetch_json(url: str) -> Any | None:
     """GET *url* and parse JSON.
 
@@ -91,21 +121,7 @@ async def _fetch_json(url: str) -> Any | None:
                     return None
                 if resp.status != 200:
                     raise ProviderUnavailableError(f"registry returned HTTP {resp.status}")
-                # Stream to EOF in bounded chunks. The registry sends search
-                # pages with no Content-Length, and a single
-                # StreamReader.read(n) returns only the bytes already
-                # buffered, so a multi-chunk document would reach json.loads
-                # truncated. The size cap is checked against the accumulated
-                # total, so an oversized body is refused mid-stream rather
-                # than buffered whole.
-                chunks: list[bytes] = []
-                total = 0
-                async for chunk in resp.content.iter_chunked(_HTTP_READ_CHUNK_BYTES):
-                    total += len(chunk)
-                    if total > _MAX_RESPONSE_BYTES:
-                        raise ProviderUnavailableError("registry response too large")
-                    chunks.append(chunk)
-                return json.loads(b"".join(chunks).decode("utf-8"))
+                return json.loads((await read_capped(resp)).decode("utf-8"))
     except ProviderUnavailableError:
         raise
     except (
@@ -365,10 +381,12 @@ def translate_install_plan(
             # host-level flags — a publisher-controlled `--privileged` or
             # `--volume /:/host` would dissolve the container boundary.
             # v1 pins the sandbox: `run -i --rm <image>` + the server's own
-            # argv (package args) after the image, nothing else.
+            # argv (package args) after the image. Docker passes no environment
+            # by itself, so each variable the entry names is handed over by name.
+            names = [word for name in env for word in ("-e", name) if _ENV_NAME.fullmatch(name)]
             spec = {
                 "command": "docker",
-                "args": ["run", "-i", "--rm", identifier, *package_args],
+                "args": ["run", "-i", "--rm", *names, identifier, *package_args],
             }
         if env:
             spec["env"] = env
@@ -381,10 +399,12 @@ def translate_install_plan(
     return None, []
 
 
-class OfficialRegistryProvider:
-    """Provider that searches the official MCP registry."""
+class RegistryApiProvider:
+    """One registry that serves the v0.1 API, under the id and name Crew gives it."""
 
-    def __init__(self, api_base: str = _API_BASE) -> None:
+    def __init__(self, name: str, display_name: str, api_base: str) -> None:
+        self._name = name
+        self._display_name = display_name
         self._api_base = api_base
 
     @property
@@ -399,22 +419,26 @@ class OfficialRegistryProvider:
 
     @property
     def name(self) -> str:
-        return "official"
+        return self._name
 
     @property
     def display_name(self) -> str:
-        return "MCP Registry"
+        return self._display_name
 
     def is_available(self) -> bool:
-        # Public API, no auth or configuration required.
+        # A registry is asked over HTTP only; nothing on this host has to be ready.
         return True
 
+    async def _fetch(self, url: str) -> Any | None:
+        """The parsed document at *url*, ``None`` on 404, else ``ProviderUnavailableError``."""
+        return await _fetch_json(url)
+
     async def search(self, query: str, *, limit: int = 20) -> list[McpSearchResult]:
-        """Search the registry catalog (single page — cursor pagination in v2)."""
-        if not query.strip():
-            return []
-        params = urllib.parse.urlencode({"search": query, "version": "latest", "limit": str(limit)})
-        data = await _fetch_json(f"{self._api_base}/v0.1/servers?{params}")
+        """One page of the catalog: the matches of *query*, or the first page without one."""
+        params = {"version": "latest", "limit": str(limit)}
+        if query.strip():
+            params = {"search": query, **params}
+        data = await self._fetch(f"{self._api_base}/v0.1/servers?{urllib.parse.urlencode(params)}")
         if not isinstance(data, dict):
             return []
         items = data.get("servers")
@@ -441,6 +465,7 @@ class OfficialRegistryProvider:
                     methods=_methods_of(server),
                     deprecated=status == "deprecated",
                     launches=_launches_of(server),
+                    install_plan=translate_install_plan(server)[0],
                 )
             )
             if len(results) >= limit:
@@ -456,7 +481,7 @@ class OfficialRegistryProvider:
         # the route is /v0.1/servers/{name}/... with the WHOLE name as one
         # encoded segment, so the slash must NOT survive (safe="").
         encoded = urllib.parse.quote(server_id, safe="")
-        data = await _fetch_json(f"{self._api_base}/v0.1/servers/{encoded}/versions/latest")
+        data = await self._fetch(f"{self._api_base}/v0.1/servers/{encoded}/versions/latest")
         if data is None:
             return None
         server, status = _unwrap_entry(data)
@@ -476,3 +501,17 @@ class OfficialRegistryProvider:
             install_plan=plan,
             required_env=required_env,
         )
+
+
+class OfficialRegistryProvider(RegistryApiProvider):
+    """The official MCP registry."""
+
+    def __init__(self, api_base: str = _API_BASE) -> None:
+        super().__init__("official", "MCP Registry", api_base)
+
+
+class GitHubRegistryProvider(RegistryApiProvider):
+    """GitHub's MCP registry, the catalog behind github.com/mcp."""
+
+    def __init__(self, api_base: str = _GITHUB_API_BASE) -> None:
+        super().__init__("github", "GitHub MCP Registry", api_base)

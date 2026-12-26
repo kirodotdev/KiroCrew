@@ -48,7 +48,9 @@ def _governance_denial(
     ``gate_decision``'s too: a shell call's recovered command, or ``""``. A shell
     call ``gate_decision`` permits is then asked ``command_chain_refusal`` on the
     same ceiling and profile, so ``command_chains: each`` judges each command of
-    its chain whatever its title carries.
+    its chain whatever its title carries. A permitted MCP call is asked the
+    ``mcp_servers`` scope about the server behind *mcp_ref*
+    (``mcp_server_policy.tool_call_refusal``).
 
     *spawn_target* is the agent a backend-stated sub-agent spawn will start (set
     only from KAS's own ``_meta.kiro.consent``; see ``AcpEvent.spawn_target``).
@@ -119,6 +121,13 @@ def _governance_denial(
         )
         if decision.permitted and shell_command:
             decision = command_chain_refusal(ceiling, profile, shell_command) or decision
+        if decision.permitted and mcp_ref:
+            from kiro_crew.mcp_server_policy import tool_call_refusal
+
+            decision = (
+                tool_call_refusal(ceiling, profile, mcp_ref, agent, session_key=session_key)
+                or decision
+            )
         if not decision.permitted:
             # The denied identity when the decision names one -- with the title,
             # the trusted tool name and the MCP reference all in one query, the

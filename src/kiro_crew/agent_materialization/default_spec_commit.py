@@ -44,6 +44,10 @@ def _apply_operator_oauth_client(name: str, entry: dict, *, managed: bool) -> di
     the vault is the source of truth and this file is a projection of it, the
     same footing ``headers`` secrets already have here.
 
+    An entry set to use the card's stored access token instead gets that token
+    filled in and no OAuth client: its own header is how it signs in
+    (``kiro_crew.connections.access_token``).
+
     Function-local imports: the connections package is otherwise off the agent
     module's import path, and the vault is only opened when a provider actually
     matches, so a plain rebuild with no pre-registered server never decrypts.
@@ -53,6 +57,7 @@ def _apply_operator_oauth_client(name: str, entry: dict, *, managed: bool) -> di
         return entry
 
     from kiro_crew.connections import get_provider, is_preregistered
+    from kiro_crew.connections.access_token import project_entry, uses_access_token
     from kiro_crew.connections.oauth_clients import (
         apply_preregistered_oauth_client,
         keeps_user_client,
@@ -61,6 +66,8 @@ def _apply_operator_oauth_client(name: str, entry: dict, *, managed: bool) -> di
         strip_preregistered_oauth_client,
     )
 
+    if uses_access_token(name, entry):
+        return project_entry(name, strip_preregistered_oauth_client(entry))
     if keeps_user_client(name):
         # This provider's client stays in the vault and is never written here, so
         # a client on the entry is the user's own: nothing to bind, nothing to strip.

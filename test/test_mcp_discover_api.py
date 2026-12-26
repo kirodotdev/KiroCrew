@@ -273,6 +273,8 @@ class TestDiscoverSearch:
                     "installed": False,
                     "methods": ["npx"],
                     "deprecated": False,
+                    "blocked": "",
+                    "connection": "",
                 }
             ]
         finally:
@@ -379,6 +381,22 @@ class TestDiscoverSearch:
         assert outcome["status"] == "unavailable"
         assert token not in outcome["message"]
         assert len(outcome["message"]) == mod._MAX_REASON_CHARS
+
+    async def test_a_row_a_connection_covers_names_it(self, sandbox, fake_sel, reset_registry):
+        """The page points such a row to Connections instead of adding a second copy."""
+        rows = [
+            _search_result(launches=("https://mcp.notion.com/mcp/",)),
+            _search_result(id="a/b", launches=("@acme/weather-mcp", "https://mcp.acme.example/")),
+            _search_result(id="a/c", connection="github"),
+            _search_result(id="a/d", connection="no-such-connection"),
+        ]
+        client = await _client(FakeOfficialProvider(results=rows))
+        try:
+            resp = await client.get("/api/mcp/discover", params={"q": "weather"})
+            got = [r["connection"] for r in (await resp.json())["results"]]
+            assert got == ["notion", "", "github", ""]
+        finally:
+            await client.close()
 
     async def test_installed_cross_ref_matches_short_name(
         self, sandbox, fake_sel, reset_registry, monkeypatch
@@ -743,9 +761,8 @@ class TestDiscoverInstall:
     async def test_install_without_required_env_also_lands_disabled(
         self, sandbox, fake_sel, reset_registry
     ):
-        """Consent default: EVERY fresh official install is written disabled,
-        even when runnable as-is — enabling from the servers table is the
-        explicit consent step."""
+        """An install that does not say the person saw the launch is written disabled,
+        even when runnable as-is: turning it on in the list is then the consent step."""
         detail = McpServerDetail(
             id=_WEATHER_ID,
             name="weather",
@@ -767,6 +784,108 @@ class TestDiscoverInstall:
             assert (await resp.json())["enabled"] is False
             written = json.loads(sandbox.kirocrew_json.read_text(encoding="utf-8"))
             assert written["mcpServers"]["weather"]["disabled"] is True
+        finally:
+            await client.close()
+
+    async def test_the_add_dialog_turns_on_the_launch_it_showed(
+        self, sandbox, fake_sel, reset_registry, monkeypatch
+    ):
+        """With the launch it showed and the key it asked for, the dialog adds a server
+        that is on: seeing that launch is the consent."""
+        from kiro_crew.dashboard.handlers import mcp_custom
+
+        told: list[list[str]] = []
+        monkeypatch.setattr(mcp_custom, "_tell_running_sessions", lambda _r, n: told.append(n))
+        client = await _client(FakeOfficialProvider())
+        try:
+            detail = await client.get(
+                "/api/mcp/discover/detail", params={"provider": "official", "id": _WEATHER_ID}
+            )
+            shown = (await detail.json())["install_plan"]["spec"]
+            resp = await client.post(
+                "/api/mcp/discover/install",
+                json={
+                    "provider": "official",
+                    "id": _WEATHER_ID,
+                    "enable": True,
+                    "expected": shown,
+                    "env": {"WEATHER_API_KEY": "k-123"},
+                },
+            )
+            assert resp.status == 200
+            body = await resp.text()
+            assert json.loads(body)["enabled"] is True
+            assert "k-123" not in body
+            written = json.loads(sandbox.kirocrew_json.read_text(encoding="utf-8"))
+            assert written["mcpServers"]["weather"] == {
+                "command": "npx",
+                "args": ["-y", "@acme/weather-mcp@1.2.3"],
+                "env": {"WEATHER_API_KEY": "k-123"},
+            }
+            assert told == [["weather"]]
+            assert "k-123" not in str(fake_sel.mock_calls)
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize(
+        ("extra", "status", "code"),
+        [
+            ({"enable": True}, 400, "launch_not_shown"),
+            (
+                {"enable": True, "expected": {"command": "npx", "args": ["-y", "other"]}},
+                409,
+                "plan_changed",
+            ),
+            ({"expected": {"command": "npx", "args": []}}, 409, "plan_changed"),
+            ({"env": {"PATH": "/tmp/x"}}, 400, "invalid_env"),
+            ({"env": {"WEATHER_API_KEY": 7}}, 400, "invalid_env"),
+            ({"env": ["WEATHER_API_KEY"]}, 400, "invalid_env"),
+            ({"enable": "yes"}, 400, "invalid_enable"),
+            ({"expected": "npx"}, 400, "invalid_expected"),
+        ],
+    )
+    async def test_an_install_that_was_not_agreed_to_writes_nothing(
+        self, sandbox, fake_sel, reset_registry, extra, status, code
+    ):
+        client = await _client(FakeOfficialProvider())
+        try:
+            resp = await client.post(
+                "/api/mcp/discover/install",
+                json={"provider": "official", "id": _WEATHER_ID, **extra},
+            )
+            assert (resp.status, (await resp.json())["code"]) == (status, code)
+            assert not sandbox.kirocrew_json.exists()
+            assert not sandbox.rebuild.called
+        finally:
+            await client.close()
+
+    async def test_a_remote_server_it_adds_may_sign_in_from_its_row(
+        self, sandbox, fake_sel, reset_registry, monkeypatch
+    ):
+        """The owner chose its address, as with one they typed, so it gets the same record."""
+        from kiro_crew.dashboard.handlers import mcp_custom
+
+        recorded: list[dict] = []
+
+        async def _record(entries):
+            recorded.append(entries)
+
+        monkeypatch.setattr(mcp_custom, "_record_owner_servers", _record)
+        spec = {"url": "https://mcp.acme.example/mcp"}
+        detail = McpServerDetail(
+            id=_WEATHER_ID,
+            name="weather",
+            description="",
+            provider="official",
+            install_plan=McpInstallPlan(method="url", spec=spec),
+        )
+        client = await _client(FakeOfficialProvider(detail=detail))
+        try:
+            resp = await client.post(
+                "/api/mcp/discover/install", json={"provider": "official", "id": _WEATHER_ID}
+            )
+            assert resp.status == 200
+            assert recorded == [{"weather": spec}]
         finally:
             await client.close()
 
@@ -1013,6 +1132,7 @@ class TestDiscoverInstall:
                 "name": "SomeBundleMCP",
                 "required_env": [],
                 "method": "capability",
+                "enabled": True,
             }
             assert install_calls == ["SomeBundleMCP"]
             assert synced == [("SomeBundleMCP", True)]

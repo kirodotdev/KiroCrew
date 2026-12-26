@@ -297,7 +297,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         held_in="kiro_crew.dashboard.handlers.workflows",
     ),
     # -- credentials that would outlive a teammate's access ----------------------
-    # Which stored secret or AWS profile agents and sign-ins use. The vault itself and the
+    # Which stored secret or AWS profile agents and sign-ins use. An MCP store source's key
+    # is one, and its address says who gets that key. The vault itself and the
     # webhook tokens are refused by the relay limits (``teammate_access``).
     OwnerRule(
         "saved_credentials.write",
@@ -305,7 +306,9 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         (
             "/api/aws/project-profile",
             "/api/mcp/client-secret/**",
+            "/api/mcp/sources/**",
             "/api/connections/oauth-clients/{slug}",
+            "/api/connections/{slug}/access-token",
             "/api/deploy/profiles/**",
             "/api/deploy/config",
         ),

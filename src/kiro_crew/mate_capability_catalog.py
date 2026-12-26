@@ -211,6 +211,7 @@ _WITHHELD_HOW = {
     "insecure_url": "its url is not https",
     "stub_withdrawn": "removed by the worker's latest settings",
     "feature_off": _FEATURE_OFF_HOW,
+    "policy": "your organization's policy does not allow it",
     "no_transport": "it has no command or url",
     "tool_limit": "one of its tools is switched off, and this harness cannot switch off one tool",
     "name_refused": _NAME_REFUSED_HOW,
@@ -717,13 +718,14 @@ def skill_operation(skill: str) -> dict[str, Any]:
 #: The most additions one request may name.
 MAX_ADDITIONS = 8
 _ORIGIN_ID_MAX = 200
+ORIGIN_NAME_MAX = 60
 
 
 def clean_origins(value: Any) -> dict[str, dict[str, str]]:
     """A ``crewmate.capabilities`` card's ``origins``, validated.
 
     ``{server: {"source": "gateway"}}`` or ``{server: {"source": "registry",
-    "registry_id": id}}``. The gateway writes it (the handler resolving a
+    "registry_id": id, "registry_name"?: the MCP source it was found in}}``. The gateway writes it (the handler resolving a
     conductor's additions); a card shows it only where the gateway can still
     vouch for it (:func:`origin_rows`). Raises ``ValueError`` on any other shape.
     """
@@ -737,14 +739,18 @@ def clean_origins(value: Any) -> dict[str, dict[str, str]]:
         if source == SOURCE_GATEWAY and set(origin) == {"source"}:
             out[name] = {"source": SOURCE_GATEWAY}
             continue
-        rid = origin.get("registry_id")
+        rid, found_in = origin.get("registry_id"), origin.get("registry_name", "")
         if (
             source == SOURCE_REGISTRY
-            and set(origin) == {"source", "registry_id"}
+            and set(origin) <= {"source", "registry_id", "registry_name"}
             and isinstance(rid, str)
             and 0 < len(rid) <= _ORIGIN_ID_MAX
+            and isinstance(found_in, str)
+            and len(found_in) <= ORIGIN_NAME_MAX
         ):
             out[name] = {"source": SOURCE_REGISTRY, "registry_id": rid}
+            if found_in:
+                out[name]["registry_name"] = found_in
             continue
         raise ValueError("an origin is {source: gateway} or {source: registry, registry_id}")
     return out
@@ -810,7 +816,8 @@ def origin_rows(
             where = "this gateway's MCP servers (already loaded here)"
         elif origin.get("source") == SOURCE_REGISTRY:
             where = (
-                "the MCP registry ("
+                display(origin.get("registry_name") or "the MCP registry")
+                + " ("
                 + display(origin["registry_id"])
                 + "), installed into this Bot only"
             )
@@ -845,7 +852,7 @@ def addition_summary(
 
     Each row carries an ``addition`` the dashboard words in the reader's
     language: ``{"kind": "server", "name", "origin", "auto_approve"}`` (plus
-    ``registry_id`` for a registry install, and ``auto_approve_all`` when the
+    ``registry_id`` and ``registry_name`` for a registry install, and ``auto_approve_all`` when the
     draft grants the whole server) or ``{"kind": "skill", "name"}``.
     ``origin`` follows :func:`origin_rows`: ``gateway`` only for a server this
     gateway runs as the draft has it, ``registry`` for a registry install,
@@ -869,6 +876,7 @@ def addition_summary(
             elif origin.get("source") == SOURCE_REGISTRY:
                 addition["origin"] = SOURCE_REGISTRY
                 addition["registry_id"] = display(origin["registry_id"])
+                addition["registry_name"] = display(origin.get("registry_name", ""))
             else:
                 addition["origin"] = "card"
             addition["auto_approve"] = sorted(granted.get(name) or [])

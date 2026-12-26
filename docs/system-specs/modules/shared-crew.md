@@ -853,7 +853,9 @@ the channel's token; the multi-agent channels under `/api/channels` hold none, a
 reading a channel and sending through it stay open. Deleting one deletes its transcript
 (`session.delete`). `saved_credentials.write` picks which stored secret or AWS profile the
 agents and sign-ins use: a project's AWS profile, an MCP server's client secret, an OAuth
-client, a deploy profile and the default one (`PUT /api/deploy/config`). A cron job's secret grant hands a
+client, an access token a connection signs in with, an MCP store source and its key, a
+deploy profile and the default one (`PUT /api/deploy/config`). A teammate still connects
+with what is saved, searches every source and adds servers from them. A cron job's secret grant hands a
 vault value to a job. Start now (`POST /api/chat/slots/{slot}/start-now`, §4 Start now)
 trades another person's wait for the caller's. A backup holds the raw config and an import replaces it. Turning
 Remote Control off shuts every person out until someone is at the host (the handler

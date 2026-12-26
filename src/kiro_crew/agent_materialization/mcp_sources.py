@@ -53,9 +53,12 @@ from kiro_crew.mcp_provenance import (
     COPIED_KEY,
     DERIVED_KEY,
     SOURCE_KEY,
+    WITHHELD_BY_POLICY,
     WITHHELD_KEY,
     command_is_ours,
     is_withheld_mute,
+    lift_withheld_mute,
+    mute_withheld,
     record_derived,
     recorded_source,
     source_view,
@@ -1129,32 +1132,6 @@ def seed_edition_servers(mcp: dict) -> None:
         mcp[name] = entry
 
 
-def _mute_withheld(entry: dict) -> dict:
-    """*entry* muted in place, with the record that this rebuild muted it.
-
-    Used for a server declared ONLY in the agent spec: this file is its one copy,
-    so dropping it would lose the declaration, while emitting it live would start
-    it with the literal reference. A user-written ``disabled`` is left as found
-    and gains no record, so it is never lifted.
-    """
-    if mcp_entry_is_muted(entry) and WITHHELD_KEY not in entry:
-        return entry
-    muted = dict(entry)
-    muted["disabled"] = True
-    muted[WITHHELD_KEY] = True
-    return muted
-
-
-def _lift_withheld_mute(entry: dict) -> dict:
-    """*entry* without a mute :func:`_mute_withheld` wrote; unchanged otherwise."""
-    if WITHHELD_KEY not in entry:
-        return entry
-    lifted = {k: v for k, v in entry.items() if k != WITHHELD_KEY}
-    if lifted.get("disabled") is True:
-        lifted.pop("disabled")
-    return lifted
-
-
 def _gateway_routed_names() -> frozenset[str]:
     """The servers the running MCP gateway starts for this agent; empty on any failure.
 
@@ -1267,11 +1244,15 @@ def entry_as_enabled(name: str, entry: dict) -> dict:
     the server is routed lifts as usual. Any other entry comes back without
     ``disabled`` and without a stale record.
     """
+    from kiro_crew import mcp_server_policy
+
     live = {k: v for k, v in entry.items() if k not in ("disabled", WITHHELD_KEY)}
+    if mcp_server_policy.refusal(name, live, audit_as="mcp_enable"):
+        return mute_withheld(live, WITHHELD_BY_POLICY)
     if "command" in live and _unrouted_secret_reference(
         name, live, _gateway_routed_names, _app_owned_mcp_keys
     ):
-        return _mute_withheld(live)
+        return mute_withheld(live)
     return live
 
 
@@ -1409,6 +1390,9 @@ def resolve_mcp_servers(
     for name, spec in _cfg_servers.items():
         if not isinstance(spec, dict):
             continue
+        # A policy mute from an earlier pass is lifted here and decided afresh below.
+        if spec.get(WITHHELD_KEY) == WITHHELD_BY_POLICY:
+            spec = lift_withheld_mute(spec)
         # This file is BOTH this function's output and one of its inputs: the entry
         # is read back so a field the user set and we never model survives. The
         # resolved absolute ``command`` is ours, not the user's, and read back as
@@ -1537,7 +1521,7 @@ def resolve_mcp_servers(
             continue
         # A mute this rebuild wrote on an earlier pass is lifted before anything
         # reads the entry, so the decision below is taken afresh every pass.
-        spec = _lift_withheld_mute(spec)
+        spec = lift_withheld_mute(spec)
         # Build candidate specs in priority order: the merged winner first,
         # then the same server from each source as a resolution fallback, and
         # the unit _merge_command_unit returned last, or after the winner for a _Pin.
@@ -1580,7 +1564,7 @@ def resolve_mcp_servers(
         # it: the entry this rebuild writes carries the user's spec-only fields
         # (``disabledTools``, ``autoApprove``), and an agent-only declaration has
         # no other copy. The mute lifts on the first pass after the server is
-        # routed; see _mute_withheld.
+        # routed; see mute_withheld.
         _mute_here = bool(resolved) and _unrouted_secret_reference(
             name, chosen, _routed, _app_owned
         )
@@ -1619,7 +1603,7 @@ def resolve_mcp_servers(
                     _derived = (_cmd_source, resolved)
             valid_servers[name] = record_derived(merged, _derived)
             if _mute_here:
-                valid_servers[name] = _mute_withheld(valid_servers[name])
+                valid_servers[name] = mute_withheld(valid_servers[name])
         elif not had_any_command and mcp_entry_is_registry_governed(spec):
             # A registry pointer (``{"type": "registry"}`` and no command anywhere)
             # is not a broken local entry: kiro-cli wrote it and resolves it by map
@@ -1690,6 +1674,15 @@ def resolve_mcp_servers(
                     MCP_PATH_HINT,
                 )
             agent_mod.logger.debug("MCP %r resolution failed; tried %s", name, "; ".join(tried))
+    from kiro_crew import mcp_server_policy
+
+    # Last, on the launches as written: a server the organization's policy refuses stays
+    # in the file, muted, so it comes back by itself once the policy allows it.
+    for name in mcp_server_policy.refusals(valid_servers, audit_as="mcp_session_start"):
+        valid_servers[name] = mute_withheld(valid_servers[name], WITHHELD_BY_POLICY)
+        agent_mod.logger.warning(
+            "Not starting MCP server %r: the organization's policy (mcp_servers) refuses it", name
+        )
     config["mcpServers"] = valid_servers
     return ResolvedServers(_unresolved_this_pass, _oauth_client_targets, _unresolved_commands)
 

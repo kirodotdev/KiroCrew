@@ -36,6 +36,7 @@ from kiro_crew.dashboard.handlers.mcp import (
 from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 from kiro_crew.mcp_discovery import MCP_REDACTED_HEADER_VALUE, redact_mcp_headers
 from kiro_crew.mcp_provenance import MARKER_KEY
+from kiro_crew.mcp_server_policy import policy_refusal_response
 from kiro_crew.mcp_utils import (
     INTERNAL_CLIENT_ID_KEY,
     INTERNAL_SCOPES_KEY,
@@ -67,9 +68,8 @@ _STDIO_KEYS = {"command", "args", "env"}
 # corresponding secret never lives in an MCP spec — so neither key is redacted.
 # ``headers`` carries per-request HTTP headers (typically credentials) to the
 # runtime verbatim.  Unlike the OAuth hints its VALUES are secrets: reads
-# redact them (``redact_mcp_headers``), so a fresh spec may author headers but
-# an existing entry's stored values are preserve-only on edit — they can only
-# round-trip, never be rewritten through this surface.
+# redact them (``redact_mcp_headers``), and an edit keeps a stored value only
+# under its own name and at its own ``url`` (``_merge_stored_headers``).
 _REMOTE_ONLY_KEYS = {"scopes", "clientId", "headers"}
 _REMOTE_KEYS = {"url"} | _REMOTE_ONLY_KEYS
 _ALLOWED_SPEC_KEYS = _STDIO_KEYS | _REMOTE_KEYS
@@ -84,8 +84,8 @@ def _validate_spec(spec: object, carried_keys: frozenset[str] = frozenset()) -> 
 
     ``carried_keys`` are extra keys tolerated for THIS spec because they
     already exist on the entry being edited (e.g. ``disabledTools``,
-    ``autoApprove`` written by other flows, or stored ``headers`` whose
-    values are preserve-only).  Without it a GET→PUT round-trip of an
+    ``autoApprove`` written by other flows, or stored ``headers``, whose
+    read placeholders the PUT resolves).  Without it a GET→PUT round-trip of an
     unmodified spec would 400, and stripping the key to get past
     validation would silently widen the agent's tool surface.  Fresh
     adds pass no carried keys — the tight allowlist still rejects
@@ -191,11 +191,10 @@ def _validate_spec(spec: object, carried_keys: frozenset[str] = frozenset()) -> 
 def _update_carried(existing: dict) -> dict:
     """The fields of stored entry *existing* that a PUT keeps as they are.
 
-    ``headers`` is in the editable allowlist for entries WITHOUT stored values,
-    but once values exist on disk they are carried: reads redact them, so an
-    editable headers key would let the redaction markers overwrite the real
-    credentials on save.  An EMPTY stored map carries no credential, so it does
-    not join the carried set — the entry stays header-authorable.
+    Stored ``headers`` are carried when the PUT sends no ``headers``: reads redact
+    them, so leaving the key out must not drop the real credentials. A PUT that
+    does send ``headers`` is resolved by ``_merge_stored_headers`` instead. An
+    EMPTY stored map carries no credential, so it does not join the carried set.
     """
     return {
         k: v
@@ -211,8 +210,8 @@ def _update_refusal(submitted: object, existing: dict) -> tuple[str, str] | None
     """Why a PUT of *submitted* over stored entry *existing* is refused, or None.
 
     Returns ``(message, code)``. Covers the spec's shape, a carried field other
-    than ``headers`` sent with a different value, and a ``url`` change while
-    header credentials are stored; the stored header values themselves are judged
+    than ``headers`` sent with a different value, and a ``url`` change that would
+    keep a stored header value; the submitted header values themselves are judged
     by the PUT. The ``mcp.server`` change card
     (``change_card_mcp_server.build_preview``) asks this too, so a card the person
     approves does not fail on Apply.
@@ -233,19 +232,34 @@ def _update_refusal(submitted: object, existing: dict) -> tuple[str, str] | None
                 f"'{key}' is managed by other flows and cannot be edited here — revert it to save",
                 "managed_field_not_editable",
             )
-    # A headers map is scoped to the HOST it was typed for. The PUT puts the
-    # on-disk credential back verbatim, so accepting a url change would silently
-    # re-point that credential at a different origin — the next probe would send
-    # it there. Dropping costs a re-auth; forwarding a secret cannot be undone.
-    if "headers" in carried and submitted.get("url", "") != existing.get("url", ""):
+    # A stored header value is scoped to the address it was typed for. Keeping it
+    # across a url change would silently re-point that credential at a different
+    # origin — the next probe would send it there, and that cannot be undone. A
+    # map that keeps none (each value typed again, or the header removed) may move.
+    if (
+        "headers" in carried
+        and submitted.get("url", "") != existing.get("url", "")
+        and _keeps_stored_header(submitted)
+    ):
         return (
-            "cannot change 'url' while stored header credentials"
-            " exist — they were issued for the current URL. Remove"
-            " this server and re-add it with the new URL and fresh"
-            " headers.",
+            "cannot change 'url' and keep a saved header value — it was given"
+            " for the current URL. Type each header's value again, or remove"
+            " the header.",
             "url_change_with_stored_headers",
         )
     return None
+
+
+def _keeps_stored_header(submitted: dict) -> bool:
+    """Whether a PUT of *submitted* would keep a stored header value.
+
+    Leaving ``headers`` out keeps them all, and a value naming the placeholder
+    keeps one (or is refused by ``_merge_stored_headers``).
+    """
+    headers = submitted.get("headers")
+    if not isinstance(headers, dict):
+        return True
+    return any(MCP_REDACTED_HEADER_VALUE in str(value) for value in headers.values())
 
 
 def _clean_spec(spec: dict) -> dict:
@@ -269,33 +283,35 @@ def _clean_spec(spec: dict) -> dict:
 
 
 def _merge_stored_headers(stored: dict, submitted: object) -> tuple[dict[str, str] | None, str]:
-    """Stored headers updated by a submitted map, or ``None`` and why it is refused.
+    """Submitted headers with each placeholder resolved, or ``None`` and why not.
 
-    The names must match the stored names exactly. Per name, a value that is
-    exactly the placeholder keeps the stored value for that name, and any
-    other value with visible text and without the placeholder in it replaces
-    it. An empty or whitespace-only value, or one that only contains the
-    placeholder, is refused: neither says
-    clearly whether the user meant to keep the value or to replace it. The
-    reason names only stored header names, which a read already shows.
+    Names may be added, removed or renamed. A value that is exactly the
+    placeholder keeps the value stored under that same name, so a renamed or new
+    header needs its value typed; any other value with visible text and without
+    the placeholder in it is the user's. An empty or whitespace-only value, or
+    one that only contains the placeholder, is refused: neither says clearly
+    whether the user meant to keep the value or to replace it. The caller has
+    already refused a kept value beside a changed ``url``. The reason names only
+    header names, which the submission itself holds.
     """
     marker = MCP_REDACTED_HEADER_VALUE
-    if not isinstance(submitted, dict) or set(submitted) != set(stored):
-        return None, (
-            "Header names can't change here. Adding, removing or renaming a"
-            " header means removing and re-adding this server, which brings it"
-            " back disabled and without its tool restrictions."
-        )
+    if not isinstance(submitted, dict):
+        return None, "'headers' must be an object of string values"
     merged: dict[str, str] = {}
     for name, value in submitted.items():
         if value == marker:
+            if name not in stored:
+                return None, (
+                    f"'{name}' has no saved value to keep. Type its value instead of"
+                    f' "{marker}".'
+                )
             merged[name] = stored[name]
         elif isinstance(value, str) and value.strip() and marker not in value:
             merged[name] = value
         elif not (value.strip() if isinstance(value, str) else value):
             return None, (
                 f"'{name}' can't be empty. Put back \"{marker}\" exactly to keep"
-                " its saved value, or type a new value."
+                " its saved value, type a new value, or remove the header."
             )
         else:
             return None, (
@@ -448,6 +464,8 @@ def _build_update_spec(
     spec.update(carried)  # preserved verbatim, never dropped
     if replaced_headers is not None:
         spec["headers"] = replaced_headers
+        if not replaced_headers:
+            del spec["headers"]
     oauth_err = _resolve_oauth_hints(spec, submitted, existing)
     if oauth_err:
         return None, (oauth_err, "oauth_field_not_editable")
@@ -573,7 +591,8 @@ async def api_mcp_custom_add(request: web.Request) -> web.Response:
 
     Body: ``{"servers": {name: spec, ...}, "enable": bool=false}``.
     Validates EVERY entry before writing ANY (no partial adds), and
-    refuses to clobber existing servers (409 listing the conflicts).
+    refuses to clobber existing servers (409 listing the conflicts). A server the
+    organization's policy refuses (``mcp_server_policy``) is a 403 for the batch.
     """
     # Body-scope import, like the sibling gates in this package
     # (``connections.py``, ``mcp_apps.py``, ``files.py``): ``source_providers``
@@ -623,6 +642,9 @@ async def api_mcp_custom_add(request: web.Request) -> web.Response:
             builtin = await _mcp._builtin_server_refusal(name)
             if builtin is not None:
                 return builtin
+    blocked = await asyncio.to_thread(policy_refusal_response, cleaned, action="mcp_custom_add")
+    if blocked is not None:
+        return blocked
 
     async with _get_mcp_lock():
         # A commented store is the user's valid file: refused with the same
@@ -685,6 +707,11 @@ async def api_mcp_custom_add(request: web.Request) -> web.Response:
         # Windows — blocking filesystem work kept off the event loop.
         await _mcp._offload_config_write(_mcp._atomic_write, _mcp._kirocrew_mcp_json(), data)
 
+    if enable:
+        # A Connections card adds its entry here and then starts the sign-in for it.
+        from kiro_crew.connections.connect_rollback import note_added
+
+        note_added(cleaned)
     await _record_owner_servers(cleaned)
     spec_rewritten = await _rebuild_agent_config()
 
@@ -749,18 +776,12 @@ async def api_mcp_custom_update(request: web.Request) -> web.Response:
     through this endpoint — dropping ``disabledTools`` on a save would
     silently widen the agent's tool surface.
 
-    ``headers`` straddles that line: an entry WITHOUT stored headers may
-    author them here like a fresh add, but once values exist on disk they
-    join the carried set — reads redact header values, so the placeholder
-    a read returns must never overwrite a real credential. A submitted value
-    that is exactly the placeholder keeps the value stored under that same
-    name; any other non-empty value replaces it. Adding, removing or
-    renaming a stored header, or changing ``url``, still means removing and
-    re-adding the server.
-
-    ``env`` is redacted on read the same way but stays editable: an env value
-    that is exactly the placeholder keeps the value stored under that name,
-    any other value replaces it, and names may be added or removed.
+    ``headers`` and ``env`` are redacted on read and stay editable: a value that
+    is exactly the placeholder keeps the value stored under that same name, any
+    other value replaces it, and names may be added or removed. Leaving
+    ``headers`` out keeps the stored ones. A stored header value never follows a
+    changed ``url``: such a save is refused unless every header it keeps has its
+    value typed again.
 
     The authorship marker is the one exception: it records that Kiro Crew
     wrote an entry into a file it does NOT own, so it has no meaning in the
@@ -806,6 +827,11 @@ async def api_mcp_custom_update(request: web.Request) -> web.Response:
             err, code = refusal
             return web.json_response({"error": err, "code": code}, status=400)
         assert spec is not None  # a successful build always returns a spec
+        blocked = await asyncio.to_thread(
+            policy_refusal_response, {name: spec}, action="mcp_custom_update"
+        )
+        if blocked is not None:
+            return blocked
         # Same offload rationale as the add path: the store write is blocking
         # file IO (owner-only lockdown included, in-process on Windows).
         replaced = await _mcp._offload_config_write(_replace_kirocrew_spec, name, spec)
