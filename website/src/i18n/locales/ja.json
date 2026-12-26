@@ -9621,6 +9621,7 @@
       "add_a_file_from_your_computer_to_the_library": "コンピューターからライブラリにファイルを追加",
       "add_artifact_error_empty": "そのファイルは空なので、追加することはできません。",
       "add_artifact_error_not_text": "そのファイルはUTF-8テキストではないため、ライブラリでレンダリングできません。",
+      "add_artifact_error_unconfirmed": "このファイルには認証情報が含まれており、削除できたか確認できませんでした。ライブラリで「{{name}}」を探し、残っていれば削除してください。",
       "add_artifact_error_redacted": "そのファイルに認証情報が含まれているため、追加されませんでした。ライブラリはそれらを削除し、テキストが破損します。シークレットを削除してもう一度試してください。",
       "add_artifact_error_too_large": "そのファイルは大きすぎて追加できません。上限は{{limit}} MBです。",
       "add_artifact_error_unfiled": "追加されましたが、このフォルダーに分類できませんでした。ライブラリのルートで見つけることができます。",
@@ -22773,6 +22774,7 @@
     "current_state_label": "この Bot の現在の動作"
   },
   "sharedCrew": {
+    "owner_only": "これを変更できるのは、この Crew のオーナーだけです。",
     "approved_by_person": "{{name}} が承認しました",
     "refused_crew_queue_counts": "Crew のキューが満杯です（{{limit}} 件中 {{n}} 件が待機中）。下書きは残っています。",
     "invite_revoke_confirm": "削除する",

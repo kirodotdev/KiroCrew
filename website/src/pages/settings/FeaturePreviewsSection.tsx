@@ -1,3 +1,4 @@
+import OwnerOnly from '../../components/OwnerOnly'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Trans } from 'react-i18next'
@@ -907,13 +908,15 @@ export function FeaturePreviewsSection() {
             the reader decides is whose sign-in a pod uses. A title, one line and
             the switch: NO ingress button, since core links to no specific app. */}
         {!previewsOff && (
-          <SettingsToggle
-            label={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')}
-            description={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in_desc_summary')}
-            hint={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in_desc')}
-            checked={podHostSignIn}
-            onChange={v => setPreviewFlag(PREVIEW_POD_HOST_SIGN_IN, v)}
-          />
+          <OwnerOnly action="config.security">
+            <SettingsToggle
+              label={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')}
+              description={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in_desc_summary')}
+              hint={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in_desc')}
+              checked={podHostSignIn}
+              onChange={v => setPreviewFlag(PREVIEW_POD_HOST_SIGN_IN, v)}
+            />
+          </OwnerOnly>
         )}
       </PreviewGroup>
 

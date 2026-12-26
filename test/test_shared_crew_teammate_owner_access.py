@@ -1,4 +1,4 @@
-"""A Shared Crew teammate passes every owner gate except the Terminal's.
+"""A Shared Crew teammate passes every owner gate but the owner-only rules'.
 
 The rule lives in one place (``shared_crew.teammate_access``, read by
 ``source_providers.is_owner_dashboard_request``), so these tests pin the predicate
@@ -267,16 +267,14 @@ def test_a_teammate_reads_and_uses_a_channel(method: str, path: str) -> None:
     assert is_owner_dashboard_request(_request("relay", path, method))
 
 
-@pytest.mark.parametrize(
-    ("method", "path"), [("POST", "/api/channels"), ("DELETE", "/api/channels/c1")]
-)
 @pytest.mark.parametrize("who", TEAMMATES)
-def test_a_teammate_creates_and_closes_a_multi_agent_channel(
-    who: str, method: str, path: str
-) -> None:
-    """A multi-agent channel holds no token, so it is not a channel connection's write."""
-    assert is_owner_dashboard_request(_request(who, path, method))
-    assert not is_owner_dashboard_request(_request("other", path, method))
+def test_a_teammate_creates_a_multi_agent_channel_and_never_deletes_one(who: str) -> None:
+    """A multi-agent channel holds no token, so making one is no channel connection's
+    write. Deleting one deletes its transcript, which nothing restores."""
+    assert is_owner_dashboard_request(_request(who, "/api/channels", "POST"))
+    assert not is_owner_dashboard_request(_request("other", "/api/channels", "POST"))
+    assert not is_owner_dashboard_request(_request(who, "/api/channels/c1", "DELETE"))
+    assert is_owner_dashboard_request(_request("owner", "/api/channels/c1", "DELETE"))
 
 
 @pytest.mark.parametrize("method", ["PUT", "POST", "DELETE"])
@@ -354,10 +352,11 @@ def test_every_allow_list_in_the_config_schema_is_an_admission_key() -> None:
         ),
         ("dashboard.entry_port", 5476, "only the Crew owner can change who may reach this Crew"),
         ("instances.enabled", True, "only the Crew owner can manage remote crews"),
+        ("agent.sandbox", "off", "only the Crew owner can change this security setting"),
     ],
 )
 @pytest.mark.parametrize("who", TEAMMATES)
-async def test_a_teammate_cannot_patch_an_admission_key(
+async def test_a_teammate_cannot_patch_an_owner_only_key(
     state, who: str, key: str, value, message: str
 ) -> None:
     from kiro_crew.dashboard.handlers import core

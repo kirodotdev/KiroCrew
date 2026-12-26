@@ -1,3 +1,5 @@
+import { OwnerOnlyNotice } from './OwnerOnly'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { FolderX, ShieldCheck } from 'lucide-react'
@@ -31,6 +33,7 @@ interface TrustSnapshot {
 }
 
 export default function ProjectSkillsTrustList() {
+  const held = useOwnerOnlyAction('project_code.trust')
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -71,6 +74,7 @@ export default function ProjectSkillsTrustList() {
       <p className="text-[11px] text-muted mb-2.5">
         {i18nT('components.projectSkillsTrustList.hint')}
       </p>
+      {held && <OwnerOnlyNotice />}
       <ul className="flex flex-col gap-1.5">
         {grants.map(g => (
           <li key={g.path} className="flex items-center gap-3">
@@ -88,7 +92,7 @@ export default function ProjectSkillsTrustList() {
                 </div>
               )}
             </div>
-            <Btn onClick={() => revoke(g.path)} disabled={busy === g.path}>
+            <Btn onClick={() => revoke(g.path)} disabled={held || busy === g.path}>
               {busy === g.path
                 ? i18nT('components.projectSkillsTrustList.revoking')
                 : i18nT('components.projectSkillsTrustList.revoke')}

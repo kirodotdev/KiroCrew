@@ -1490,7 +1490,8 @@ jobs:
             #     website UI rules other than frontend-security --
             #     availability/hygiene classes with bounded harm.
             #   - fenced by the vocabulary above, not by name:
-            #     backend-security-controls and frontend-security (bare
+            #     backend-security-controls, frontend-security and
+            #     teammate-security-rules-live-in-one-table (bare
             #     `security`), a-sandbox-widening-is-not-incidental-scope
             #     (`sandbox`), and recorded-decisions-are-not-regressions
             #     (`egress` inside "regressions" -- an accidental match that

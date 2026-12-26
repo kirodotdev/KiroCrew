@@ -97,9 +97,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/job_deny_rules.py): allow a deny rule for one
     # cron job, remove it, or allow it once and run the job now.
     ("PUT", "/api/crons/{job_id}/deny-rules"): RouteAccess("crons.deny_rules.write", UNSTABLE),
-    # Owner dashboard only (handlers/deny_scope_route.py), so an admitted Shared Crew
-    # teammate passes too. The write sets deny rules' scope stops in the keystone
-    # denied_commands.json.
+    # Owner dashboard only (handlers/deny_scope_route.py), and not a teammate's
+    # (``security_policy.write``). The write sets deny rules' scope stops in the
+    # keystone denied_commands.json.
     ("PATCH", "/api/security/denied-commands/scope"): RouteAccess(
         "security.denied_commands.scope", UNSTABLE
     ),
