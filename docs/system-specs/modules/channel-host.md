@@ -1377,8 +1377,9 @@ it keeps; the time lives in cron instead of the inbox store.
   all of it and nothing more (the reserved `__` keys aside), and acts on the same one. Each calls `POST /api/automation`
   (`dashboard/handlers/automation.py`) for the attested calling session, only during a turn
   of an open chat. The chat is never an argument. A chat has at most 20 schedules of 2,000
-  characters each; a time once is 15 seconds to 365 days ahead. Credentials and links that
-  carry data out are redacted from the text before it is signed and stored.
+  characters each; a time once is 15 seconds to 365 days ahead. `SCHEDULE_SCHEMA` checks the
+  arguments of `schedule` in the tool, and the route checks them again. Credentials and links
+  that carry data out are redacted from the text before it is signed and stored.
 - **When.** `scheduling/chat_wakes.py` runs a second cron engine (`CronService`) on a store of
   its own, `<data home>/channel-host/scheduling-store/`. Today's `<data home>/cron-store/crons.json` and
   its jobs are not read or written, an older build never opens the new store, and its jobs are
@@ -1406,6 +1407,8 @@ it keeps; the time lives in cron instead of the inbox store.
   says which. It comes after the running turn, never steered, and only to its conversation.
   While the tab is closed it waits, with one bell note, and is dropped once another
   conversation has the transcript's name, or a day after its time when the transcript is gone.
+  The line it comes with is a header: a channel message, an MCP event or a wake-up whose text
+  repeats its words loses the bracket before them (`deliver._unheadered`).
 
 **Rights.** When a turn sets a schedule, the gateway signs a grant for it
 (`wake_rights.sign_grant`): the inbox, the job's name, its text and time rule, and whether

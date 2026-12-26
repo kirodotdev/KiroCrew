@@ -191,10 +191,14 @@ def _role_block(
     return f"[role {role}, named {name} by the owner] " if name else f"[role {role}] "
 
 
-#: The words of a ``[Channel message`` or ``[MCP event`` header, whatever spacing,
-#: zero-width or punctuation sits inside them. A ``[`` before them, with only such
-#: characters between, reads as the header's own (:func:`_unheadered`).
-_HEADER_WORDS = re.compile(r"channel[\W_]*message|mcp[\W_]*event", re.IGNORECASE)
+#: The words of a ``[Channel message``, ``[MCP event`` or ``[Wake-up`` header
+#: (``scheduling.chat_wakes.wake_line``), whatever spacing, zero-width or punctuation sits
+#: inside them. A ``[`` before them, with only such characters between, reads as the
+#: header's own (:func:`_unheadered`).
+_HEADER_WORDS = re.compile(
+    r"channel[\W_]*message|mcp[\W_]*event|wake[\W_]*up[\W_]*(?:this[\W_]*chat|untrusted)",
+    re.IGNORECASE,
+)
 #: A string of compact JSON, still escaped.
 _JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
 
