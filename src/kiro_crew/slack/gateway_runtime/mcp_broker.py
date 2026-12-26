@@ -735,6 +735,12 @@ def _mark_mcp_broker_ready(
                 dispatchers.append(dispatcher)
                 return dispatcher.handle
 
+            if cfg_gw.resource_subscriptions.event_service:
+                from kiro_crew.dashboard.resource_event_sink import through_events
+
+                # Wakes go to the chat's durable inbox through the Event service.
+                _wake_sink = await through_events(self, _wake_sink, dispatchers)
+
             async def _session_is_closed(session_key: str) -> bool:
                 from kiro_crew.dashboard.session_owners import session_closure_recorded
 

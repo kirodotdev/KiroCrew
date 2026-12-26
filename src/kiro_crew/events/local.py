@@ -1,0 +1,423 @@
+"""The Event service on this computer: rows in one SQLite file, sends to a :class:`Sender`.
+
+A send is written ahead: the event is stored on its row before it goes to the inbox, and
+cleared only after the inbox answered. A crash in between sends the same bytes again at
+the next start, which the inbox takes as the same delivery. So the row's cursor moves
+only after the inbox stored the event, and a restart loses nothing.
+
+Every call blocks; an async caller runs it in a thread.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from kiro_crew.events.api import (
+    DATA_VERSION,
+    HEALTH_OK,
+    HEALTH_RETRYING,
+    HEALTHS,
+    NOTE_MAX,
+    ROWS_PER_MAKER,
+    SOURCE_KINDS,
+    TYPE_MATCH,
+    Refused,
+    Sender,
+)
+
+logger = logging.getLogger(__name__)
+
+#: Inbox answers that no resend can change: this event can never be stored there. The send
+#: is dropped and said on the row, so one bad event never holds every later one.
+_NEVER_STORED = frozenset({"forbidden", "invalid", "too_large"})
+#: The file's schema. A later build that adds the judge's or the alarms' columns raises it.
+_VERSION = 1
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS subscription(
+  id TEXT PRIMARY KEY,
+  made_by TEXT NOT NULL,
+  to_address TEXT NOT NULL,
+  grant_text TEXT NOT NULL,
+  source TEXT NOT NULL,
+  source_key TEXT NOT NULL,
+  cursor TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT '{}',
+  health TEXT NOT NULL DEFAULT 'ok',
+  reason TEXT NOT NULL DEFAULT '',
+  seq INTEGER NOT NULL DEFAULT 0,
+  pending TEXT,
+  last_match REAL,
+  generation INTEGER NOT NULL DEFAULT 0,
+  created REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS subscription_source ON subscription(source_key);
+CREATE INDEX IF NOT EXISTS subscription_owner ON subscription(made_by, created, id);
+"""
+
+
+def source_key(kind: str, server: str) -> str:
+    """The name the index and the sent ``data.source`` know a source by."""
+    return f"{kind}:{server}"
+
+
+def _row(raw: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": raw["id"],
+        "made_by": raw["made_by"],
+        "to": raw["to_address"],
+        "grant": raw["grant_text"],
+        "source": json.loads(raw["source"]),
+        "cursor": raw["cursor"],
+        "state": json.loads(raw["state"]),
+        "health": raw["health"],
+        "reason": raw["reason"],
+        "seq": raw["seq"],
+        "pending": raw["pending"] is not None,
+        "last_match": raw["last_match"],
+        "generation": raw["generation"],
+        "created": raw["created"],
+    }
+
+
+def _text(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise Refused("bad_arguments", f"{name} must be text")
+    return value
+
+
+def match_event(
+    row: dict[str, Any], occurrence: str, *, text: str, payload: dict[str, Any], due: float
+) -> dict[str, Any]:
+    """The inbox event one match of *row* sends: a pure function of its arguments."""
+    source = row["source"]
+    data: dict[str, Any] = {
+        "v": DATA_VERSION,
+        "source": source_key(source["kind"], source["server"]),
+        "subject": f"sub:{row['id']}",
+        "due": int(due),
+        "text": text,
+        "payload": payload,
+        "grant": row["grant"],
+        "coalesce": f"sub:{row['id']}",
+    }
+    return {"id": f"evt_{row['id']}_{occurrence}", "type": TYPE_MATCH, "data": data}
+
+
+class LocalEvents:
+    """The rows of one data home, and the sends they owe."""
+
+    def __init__(self, path: Path, sender: Sender, *, clock: Callable[[], float] = time.time):
+        self._path = path
+        self._sender = sender
+        self._clock = clock
+        self._lock = threading.Lock()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(path, timeout=10.0)
+        try:
+            found = db.execute("PRAGMA user_version").fetchone()[0]
+            if found > _VERSION:
+                # A newer build's file: its rows may mean more than this build can keep.
+                raise Refused("store_newer", f"events store version {found}")
+            db.executescript(_SCHEMA)
+            db.execute(f"PRAGMA user_version={_VERSION}")
+            db.commit()
+        finally:
+            db.close()
+
+    @contextmanager
+    def _db(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            db = sqlite3.connect(self._path, timeout=10.0, isolation_level=None)
+            db.row_factory = sqlite3.Row
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                yield db
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+            finally:
+                db.close()
+
+    # -- rows -------------------------------------------------------------
+
+    def put(self, *, subscription: dict[str, Any], replace: bool = True) -> dict[str, Any]:
+        """Store one row. With *replace* false, a row that exists stays as it is."""
+        sub = subscription
+        row_id = _text(sub.get("id"), "id")
+        made_by = _text(sub.get("made_by"), "made_by")
+        to = _text(sub.get("to"), "to")
+        source = sub.get("source")
+        if not isinstance(source, dict) or source.get("kind") not in SOURCE_KINDS:
+            raise Refused("bad_arguments", f"source.kind must be one of {', '.join(SOURCE_KINDS)}")
+        server = _text(source.get("server"), "source.server")
+        grant = sub.get("grant", "")
+        if not isinstance(grant, str):
+            raise Refused("bad_arguments", "grant must be text")
+        kind = source["kind"]
+        with self._db() as db:
+            held = db.execute(
+                "SELECT count(*) FROM subscription WHERE made_by=? AND source_key LIKE ? AND id!=?",
+                (made_by, f"{kind}:%", row_id),
+            ).fetchone()[0]
+            if held >= ROWS_PER_MAKER[kind]:
+                raise Refused("limit", f"{made_by} already holds {held} {kind} subscriptions")
+            db.execute(
+                """INSERT INTO subscription(id, made_by, to_address, grant_text, source,
+                     source_key, created) VALUES(?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET made_by=excluded.made_by,
+                     to_address=excluded.to_address, grant_text=excluded.grant_text,
+                     source=excluded.source, source_key=excluded.source_key,
+                     generation=generation+1
+                   WHERE ?""",
+                (
+                    row_id,
+                    made_by,
+                    to,
+                    grant,
+                    json.dumps(source, sort_keys=True),
+                    source_key(kind, server),
+                    self._clock(),
+                    replace,
+                ),
+            )
+            raw = db.execute("SELECT * FROM subscription WHERE id=?", (row_id,)).fetchone()
+        return _row(raw)
+
+    def delete(self, *, id: str) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM subscription WHERE id=?", (id,))
+
+    def get(self, id: str) -> dict[str, Any] | None:
+        with self._db() as db:
+            raw = db.execute("SELECT * FROM subscription WHERE id=?", (id,)).fetchone()
+        return _row(raw) if raw else None
+
+    def rows(self, source: str) -> list[dict[str, Any]]:
+        """Every row of *source* (``kind:server``), oldest first."""
+        with self._db() as db:
+            raws = db.execute(
+                "SELECT * FROM subscription WHERE source_key=? ORDER BY created, id", (source,)
+            ).fetchall()
+        return [_row(raw) for raw in raws]
+
+    def all_rows(self) -> list[dict[str, Any]]:
+        """Every row, oldest first."""
+        with self._db() as db:
+            raws = db.execute("SELECT * FROM subscription ORDER BY created, id").fetchall()
+        return [_row(raw) for raw in raws]
+
+    def owing(self) -> list[dict[str, Any]]:
+        """Rows with a send written ahead and not yet answered, or a state that owes one."""
+        with self._db() as db:
+            raws = db.execute(
+                "SELECT * FROM subscription WHERE pending IS NOT NULL OR state!='{}' ORDER BY id"
+            ).fetchall()
+        return [_row(raw) for raw in raws]
+
+    def set_state(
+        self, id: str, state: dict[str, Any], *, health: str | None = None, reason: str = ""
+    ) -> bool:
+        """Store the source's own state for *id*; False when the row is gone."""
+        if health is not None and health not in HEALTHS:
+            raise ValueError(health)
+        with self._db() as db:
+            if health is None:
+                done = db.execute(
+                    "UPDATE subscription SET state=? WHERE id=?",
+                    (json.dumps(state, sort_keys=True), id),
+                ).rowcount
+            else:
+                done = db.execute(
+                    "UPDATE subscription SET state=?, health=?, reason=? WHERE id=?",
+                    (json.dumps(state, sort_keys=True), health, reason[:NOTE_MAX], id),
+                ).rowcount
+        return bool(done)
+
+    def mark_owed(self, ids: list[str], due: float) -> None:
+        """Mark each row of *ids* as owing a "may have changed" wake, due at *due*, in one
+        write: what a stop still held, kept for the next start."""
+        with self._db() as db:
+            for id in ids:
+                raw = db.execute("SELECT state FROM subscription WHERE id=?", (id,)).fetchone()
+                if raw is None:
+                    continue
+                state = json.loads(raw["state"])
+                state.update(owed=True, may_have_changed=True)
+                state.setdefault("due", due)
+                db.execute(
+                    "UPDATE subscription SET state=? WHERE id=?",
+                    (json.dumps(state, sort_keys=True), id),
+                )
+
+    def set_health(self, id: str, health: str, reason: str = "") -> bool:
+        if health not in HEALTHS:
+            raise ValueError(health)
+        with self._db() as db:
+            done = db.execute(
+                "UPDATE subscription SET health=?, reason=? WHERE id=?",
+                (health, reason[:NOTE_MAX], id),
+            ).rowcount
+        return bool(done)
+
+    # -- sends ------------------------------------------------------------
+
+    def prepare(
+        self,
+        id: str,
+        build: Callable[[dict[str, Any], int], dict[str, Any]],
+        *,
+        state: dict[str, Any] | None = None,
+        to: str | None = None,
+    ) -> str | None:
+        """Write the next send of row *id* ahead, and answer it: ``{"to", "event"}`` as
+        stored text. None when the row is gone. *to* sends it to that address instead of
+        the row's own: where a window was bound when it opened.
+
+        *build* makes the event from the row and its occurrence number. When a send of
+        this row is already written ahead, that one is answered instead, byte for byte.
+        *state*, when given, is stored in the same step, so the source's own bookkeeping
+        and the owed send move together.
+        """
+        with self._db() as db:
+            raw = db.execute("SELECT * FROM subscription WHERE id=?", (id,)).fetchone()
+            if raw is None:
+                return None
+            pending = raw["pending"]
+            if pending is None:
+                # The address goes with the bytes: a row put again later sends this one
+                # where it was meant to go.
+                owed = {
+                    "to": to or raw["to_address"],
+                    "event": build(_row(raw), raw["seq"] + 1),
+                }
+                pending = json.dumps(owed, sort_keys=True, separators=(",", ":"))
+                db.execute("UPDATE subscription SET pending=?, seq=seq+1 WHERE id=?", (pending, id))
+            if state is not None:
+                db.execute(
+                    "UPDATE subscription SET state=? WHERE id=?",
+                    (json.dumps(state, sort_keys=True), id),
+                )
+        return pending
+
+    def send(
+        self,
+        id: str,
+        build: Callable[[dict[str, Any], int], dict[str, Any]],
+        *,
+        state: dict[str, Any] | None = None,
+    ) -> str | None:
+        """:meth:`prepare`, then the send through this store's own sender: its delivery
+        id, or None when the row is gone. A failure leaves the send owed, marks only this
+        row ``retrying``, and raises."""
+        pending = self.prepare(id, build, state=state)
+        if pending is None:
+            return None
+        return self._deliver(id, pending)
+
+    def pending_of(self, id: str) -> str | None:
+        """The written-ahead send row *id* owes, or None."""
+        with self._db() as db:
+            raw = db.execute("SELECT pending FROM subscription WHERE id=?", (id,)).fetchone()
+        return raw["pending"] if raw else None
+
+    def pending_ids(self) -> list[str]:
+        """The rows that owe a written-ahead send."""
+        with self._db() as db:
+            raws = db.execute(
+                "SELECT id FROM subscription WHERE pending IS NOT NULL ORDER BY id"
+            ).fetchall()
+        return [raw["id"] for raw in raws]
+
+    def pendings(self) -> list[tuple[str, str]]:
+        """``(row id, written-ahead send)`` of every send not yet answered."""
+        with self._db() as db:
+            raws = db.execute(
+                "SELECT id, pending FROM subscription WHERE pending IS NOT NULL ORDER BY id"
+            ).fetchall()
+        return [(raw["id"], raw["pending"]) for raw in raws]
+
+    def _mark(self, id: str, pending: str, reason: str) -> None:
+        """Mark *id* retrying while *pending* is still the send it owes."""
+        with self._db() as db:
+            db.execute(
+                "UPDATE subscription SET health=?, reason=? WHERE id=? AND pending=?",
+                (HEALTH_RETRYING, reason[:NOTE_MAX], id, pending),
+            )
+
+    def _deliver(self, id: str, pending: str) -> str:
+        owed = json.loads(pending)
+        try:
+            answer = self._sender.send(address=owed["to"], event=owed["event"])
+        except Exception as exc:  # noqa: BLE001 - settled below, and raised again there
+            return self.settle(id, pending, error=exc)
+        return self.settle(id, pending, answer=answer)
+
+    def settle(
+        self,
+        id: str,
+        pending: str,
+        *,
+        answer: dict[str, Any] | None = None,
+        error: BaseException | None = None,
+    ) -> str:
+        """Settle the written-ahead *pending* of row *id* by the inbox's *answer* or
+        *error*: that send only, never a later one the row wrote ahead meanwhile. The
+        delivery id; raises *error* again when the send stays owed."""
+        from kiro_crew.portable_events.api import Fault
+
+        event = json.loads(pending)["event"]
+        delivery_id = str((answer or {}).get("delivery_id", ""))
+        if isinstance(error, Fault):
+            if error.code in _NEVER_STORED:
+                logger.warning(
+                    "events: the inbox refused %s for %s; it is dropped", event["id"], id
+                )
+                with self._db() as db:
+                    db.execute(
+                        """UPDATE subscription SET pending=NULL, health=?, reason=?
+                           WHERE id=? AND pending=?""",
+                        (
+                            HEALTH_RETRYING,
+                            f"a wake was dropped: the inbox answered {error.code}",
+                            id,
+                            pending,
+                        ),
+                    )
+                return ""
+            if error.code != "conflict":
+                self._mark(id, pending, f"the inbox answered {error.code}")
+                raise error
+            # A pure body cannot differ on a resend; a stuck row would be worse than a log.
+            logger.warning("events: the inbox has another body for %s; taken as stored", id)
+        elif error is not None:
+            self._mark(id, pending, f"the inbox could not be reached: {type(error).__name__}")
+            raise error
+        with self._db() as db:
+            db.execute(
+                """UPDATE subscription SET pending=NULL, cursor=?, last_match=?, health=?,
+                     reason='' WHERE id=? AND pending=?""",
+                (event["id"], self._clock(), HEALTH_OK, id, pending),
+            )
+        return delivery_id
+
+    def flush(self) -> list[str]:
+        """Send again every event written ahead and not yet answered; the rows that went."""
+        sent = []
+        for id, pending in self.pendings():
+            try:
+                self._deliver(id, pending)
+            except Exception:  # noqa: BLE001 - one row's inbox must not hold the others
+                logger.warning("events: %s still owes a send", id, exc_info=True)
+                continue
+            sent.append(id)
+        return sent

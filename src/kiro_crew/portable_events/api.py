@@ -53,6 +53,10 @@ class Port(Protocol):
     def requeue(self, *, delivery_id: str) -> None:
         """Put a parked row back in its old place."""
 
+    def forget(self, *, address: str) -> None:
+        """Remove the empty inbox *address*, so it stops counting toward the inboxes the
+        account may have. ``busy`` while a row waits, is leased or is parked in it."""
+
     def backlog(self, *, address: str | None = None, after: str | None = None) -> dict:
         """What waits in this account's inboxes (or in *address*), why, and the room used.
 

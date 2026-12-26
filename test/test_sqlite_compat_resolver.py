@@ -175,6 +175,7 @@ STDLIB_CONNECT_SITES = {
         "the skill's ledger, in its own process"
     ),
     "dashboard/webhook_inbox.py": "the webhook inbox's drop records, which only it opens",
+    "events/local.py": "the Event service's rows, which only that service opens",
     "onboarding_scan.py": "a private snapshot of another agent's database",
     "portable_events/store.py": "the inbox database, which only this store opens",
     "research_lab_state.py": (

@@ -354,6 +354,17 @@ class Account:
             ).rowcount:
                 raise Fault("not_parked")
 
+    def forget(self, *, address: str) -> None:
+        with self._store.transaction() as db:
+            self._own(db, address)
+            if db.execute(
+                "SELECT 1 FROM delivery WHERE address=? AND done IS NULL LIMIT 1", (address,)
+            ).fetchone():
+                raise Fault("busy")
+            done = db.execute("SELECT seq FROM delivery WHERE address=?", (address,)).fetchall()
+            self._drop(db, [row["seq"] for row in done])
+            db.execute("DELETE FROM inbox WHERE address=?", (address,))
+
     def backlog(self, *, address: str | None = None, after: str | None = None) -> dict:
         at, seq = "", 0
         if after is not None:
