@@ -31,6 +31,8 @@ interface Props {
   open: boolean
   onSelect: (info: { path: string; relativePath: string; kind: FileKind }) => void
   onClose: () => void
+  /** The rows listed now, as `selectionFor` gives them; [] while closed. */
+  onRows?: (rows: Array<{ relativePath: string; kind: FileKind }>) => void
   onFileOpen?: (path: string) => void
   project?: string
   /**
@@ -164,7 +166,7 @@ export function selectionFor(f: FileResult, root: string, dirPrefix?: string): {
   }
 }
 
-export default function FilePickerMenu({ query, anchorRef, open, onSelect, onClose, onFileOpen, project, pathMode = false, sendOnEnter = 'enter', pathTail = false }: Props) {
+export default function FilePickerMenu({ query, anchorRef, open, onSelect, onClose, onRows, onFileOpen, project, pathMode = false, sendOnEnter = 'enter', pathTail = false }: Props) {
   const rootRef = useRef('')
   const resultsRef = useRef<FileResult[]>([])
   const onFileOpenRef = useRef(onFileOpen)
@@ -326,6 +328,11 @@ export default function FilePickerMenu({ query, anchorRef, open, onSelect, onClo
     resultsRef.current = results
     setSelected(initialIndex)
   }, [results, initialIndex, setSelected])
+  const onRowsRef = useRef(onRows)
+  onRowsRef.current = onRows
+  useEffect(() => {
+    onRowsRef.current?.(results.map(f => selectionFor(f, rootRef.current)))
+  }, [results])
 
   // Scroll the selected row into view once results render (the selection is set
   // before rows mount, so the hook's own scrollIntoView no-ops on open). Keyed

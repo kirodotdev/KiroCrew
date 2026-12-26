@@ -9,10 +9,34 @@
 // thing in the message. A bare sigil at a word boundary returns "" (open the full
 // list).
 
-/** @-mention (file picker) query at the caret, or null. */
-export function matchFileToken(before: string): string | null {
+/**
+ * @-mention (file picker) query at the caret, or null.
+ *
+ * A space ends the query, unless `keepSpaced` accepts the query typed so far:
+ * the picker passes "a file row it lists still has this text", so `@my fi`
+ * keeps the menu on `my file.md` while `@notes and` (no such row) closes it
+ * as before. Only a plain space joins; a tab, a newline or another `@` ends it.
+ */
+export function matchFileToken(before: string, keepSpaced?: (query: string) => boolean): string | null {
   const m = before.match(/(^|[\s])@(\S*)$/)
-  return m ? m[2] : null
+  if (m) return m[2]
+  const spaced = keepSpaced && before.match(/(^|[\s])@([^\s@](?:[^\s@]| )*)$/)
+  return spaced && keepSpaced(spaced[2]) ? spaced[2] : null
+}
+
+/** A row (project-relative path) holds `query` at the start of a path
+ *  segment, case-insensitively: `@my fi` has `docs/my file.md`, while
+ *  `@notes ` does not have `meeting notes.md`. */
+export function rowsHaveQuery(rows: readonly string[], query: string): boolean {
+  const q = `/${query.toLowerCase()}`
+  return rows.some(r => `/${r.toLowerCase().replaceAll('\\', '/')}`.includes(q))
+}
+
+/** The `@` token ending at the caret, for `replaceTokenAtCaret` on a pick:
+ *  the exact query when it holds a space, so the whole name is replaced. */
+export function fileTokenRe(query: string): RegExp {
+  if (!query.includes(' ')) return /(^|[\s])@\S*$/
+  return new RegExp(`(^|[\\s])@${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
 }
 
 /** The project-relative folder Kiro keeps specs in, one subfolder per spec. */

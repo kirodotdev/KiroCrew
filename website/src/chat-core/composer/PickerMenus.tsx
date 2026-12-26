@@ -2,7 +2,7 @@ import SlashCommandMenu from '../../components/SlashCommandMenu'
 import FilePickerMenu from '../../components/FilePickerMenu'
 import SkillPickerMenu from '../../components/SkillPickerMenu'
 import ProjectSkillsTrustDialog from '../../components/ProjectSkillsTrustDialog'
-import { PATH_TOKEN_RE } from '../../components/composerTokens'
+import { fileTokenRe, PATH_TOKEN_RE } from '../../components/composerTokens'
 import type { SendMode } from '../../pages/chat/ChatSettings'
 import type { ComposerFileSelect, useComposerPickers } from './pickers'
 import { ComposerPickerSourceProvider, offers } from './pickerSource'
@@ -28,7 +28,7 @@ export function ComposerPickerMenus({ pickers, value, onChange, composerAnchorRe
 }) {
   const {
     source, slashOn, fileOn, skillOn, pathOn,
-    slashMenuOpen, setSlashMenuOpen, filePickerOpen, setFilePickerOpen, fileQuery, setFileQuery,
+    slashMenuOpen, setSlashMenuOpen, filePickerOpen, setFilePickerOpen, fileQuery, setFileQuery, fileRowsRef,
     pathPickerOpen, setPathPickerOpen, pathQuery, setPathQuery, skillPickerOpen, setSkillPickerOpen, skillQuery, setSkillQuery,
     nextTrustRequestIdRef, activeTrustRequestIdRef, trustPrompt, setTrustPrompt, skillSlotKey, skillSlotKeyRef, skillProjectRef,
     applyPickedToken, openPickersForText, slotId,
@@ -49,11 +49,12 @@ export function ComposerPickerMenus({ pickers, value, onChange, composerAnchorRe
           sendOnEnter={sendOnEnter}
           pathTail={filePathTail}
           onFileOpen={onFileOpen}
+          onRows={rows => { fileRowsRef.current = rows.filter(r => r.kind === 'file').map(r => r.relativePath) }}
           onSelect={({ path, relativePath, kind }) => {
             // relativePath already carries a trailing slash for directories
             // (see selectionFor in FilePickerMenu), so the inserted token reads
             // as e.g. "@src/pages/ " and is unambiguously a folder.
-            applyPickedToken(/(^|[\s])@\S*$/, `@${relativePath} `)
+            applyPickedToken(fileTokenRe(fileQuery), `@${relativePath} `)
             setFilePickerOpen(false); setFileQuery('')
             onFileSelect(path, kind, `@${relativePath}`)
           }}

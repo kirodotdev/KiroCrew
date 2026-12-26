@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { matchFileToken, matchPathToken, matchSkillToken, matchSpecQuery, PATH_TOKEN_RE, replaceTokenAtCaret, splitPathToken } from '../components/composerTokens'
+import { fileTokenRe, rowsHaveQuery, matchFileToken, matchPathToken, matchSkillToken, matchSpecQuery, PATH_TOKEN_RE, replaceTokenAtCaret, splitPathToken } from '../components/composerTokens'
 
 // These matchers take the text BEFORE the caret. A returned string is the query
 // (the picker opens); null means the caret is not inside a token (picker closed).
@@ -75,6 +75,28 @@ describe('matchFileToken (caret-relative @ detection)', () => {
   it('does NOT fire when the caret is past the token or @ is mid-word', () => {
     expect(matchFileToken('@src/App and more')).toBeNull() // whitespace after token
     expect(matchFileToken('foo@bar')).toBeNull()           // @ not at a boundary
+  })
+
+  it('keeps a spaced query only while keepSpaced accepts it', () => {
+    const keep = (q: string) => rowsHaveQuery(['docs/My File.md'], q)
+    expect(matchFileToken('see @my ', keep)).toBe('my ')
+    expect(matchFileToken('see @my fi', keep)).toBe('my fi')
+    expect(matchFileToken('see @my xyz', keep)).toBeNull()      // no row has it
+    expect(matchFileToken('see @my\nfi', keep)).toBeNull()      // a newline ends it
+    expect(matchFileToken('@a and @my fi', keep)).toBe('my fi') // the nearest @ only
+    expect(matchFileToken('see @docs/my fi', keep)).toBe('docs/my fi')
+  })
+
+  it('finds a spaced query only at the start of a name or folder', () => {
+    expect(rowsHaveQuery(['docs/my file name.md'], 'file n')).toBe(false) // mid-name
+    expect(rowsHaveQuery(['docs/my file name.md'], 'y f')).toBe(false)
+    expect(rowsHaveQuery(['docs\\my file.md'], 'my fi')).toBe(true)      // Windows separator
+  })
+
+  it('replaces the whole spaced query when a row is picked', () => {
+    const v = 'see @my fi'
+    expect(replaceTokenAtCaret(v, v.length, fileTokenRe('my fi'), '@docs/my file.md ').value).toBe('see @docs/my file.md ')
+    expect(replaceTokenAtCaret('@a.b', 4, fileTokenRe('a.b'), '@x ').value).toBe('@x ')
   })
 })
 
