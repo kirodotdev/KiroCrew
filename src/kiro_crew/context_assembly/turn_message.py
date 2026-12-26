@@ -612,7 +612,11 @@ def build_message(
         #
         # Read from the chokepoint's lifecycle, not re-spelled here, so the
         # member re-injection below cannot drift onto a stale [PERMANENT RULES].
-        slim_resume = _member_turn.lifecycle is ctx.MemberLifecycle.SLIM_RESUME
+        # A minimal turn resumes the same way. Its lifecycle stays MINIMAL: it
+        # carries no member section.
+        slim_resume = _member_turn.lifecycle is ctx.MemberLifecycle.SLIM_RESUME or (
+            minimal_context and resumed
+        )
         reinject_on_resume = slim_resume and needs_reinjection
         # Preferences, lessons, steering and the member's essentials leave a native
         # conversation only through a compaction. On a harness that reports its
@@ -672,6 +676,18 @@ def build_message(
         _shown = (_history or {}) if _claude_resume else {}
         if _claude_resume:
             resend_agent_prompt = _session_head.history_may_lack(_shown, _prompt_agent)
+        # The third is a minimal turn whose history may have been compacted unseen: its
+        # session holds nothing else of Crew's that would tell the agent how to work.
+        # Or one that carries the prompt of an agent its session does not run (a channel
+        # guest's): the engine never learns that agent, so only a message can bring the
+        # prompt as it is now.
+        if (
+            minimal_context
+            and slim_resume
+            and not reinject_on_resume
+            and (not _held_resume or _prompt_agent != agent)
+        ):
+            resend_agent_prompt = True
         _fork: list[bool] = []
         agent_prompt = (
             ""
@@ -796,12 +812,15 @@ def build_message(
                 # ask-held twin only beside an agent prompt this message re-sends: a
                 # resume has no other record of that prompt (``native_documents`` is
                 # filled on a fresh start only, and a KAS load writes none).
-                # A re-injecting resume gets them from the post-compaction parts below.
+                # A re-injecting resume gets them from the post-compaction parts below,
+                # and a minimal session started without them.
                 _resume_rules = (
                     ctx._critical_rules_for(
                         session_key, runtime_source, agent_prompt=sent_agent_prompt
                     )
-                    if ctx._agent_includes_crew_context(agent) and not reinject_on_resume
+                    if ctx._agent_includes_crew_context(agent)
+                    and not reinject_on_resume
+                    and not minimal_context
                     else ""
                 )
                 # SLIM_RESUME leg of the member lifecycle (see the
@@ -845,21 +864,25 @@ def build_message(
                     "again. "
                     + (
                         f"{_session_head.CURRENT_PROMPT_NOTE} "
-                        if _claude_resume and sent_agent_prompt
+                        if (_claude_resume or minimal_context) and sent_agent_prompt
                         else ""
                     )
-                    + "The critical rules and date/identity follow"
                     + (
-                        "; the owner's preferences and standing lessons are still in the "
-                        "stored history, and still apply, and the steering is re-sent "
-                        "after them.]\n"
-                        if _resend_steering
-                        else (
-                            "; the owner's preferences, standing lessons and steering "
-                            "are still in the stored history, and still apply.]\n"
-                            if _held_resume
-                            else ", and the owner's preferences, standing lessons and steering, "
-                            "when there are any, are re-sent after them.]\n"
+                        "The date and identity follow.]\n"
+                        if minimal_context
+                        else "The critical rules and date/identity follow"
+                        + (
+                            "; the owner's preferences and standing lessons are still in the "
+                            "stored history, and still apply, and the steering is re-sent "
+                            "after them.]\n"
+                            if _resend_steering
+                            else (
+                                "; the owner's preferences, standing lessons and steering "
+                                "are still in the stored history, and still apply.]\n"
+                                if _held_resume
+                                else ", and the owner's preferences, standing lessons and "
+                                "steering, when there are any, are re-sent after them.]\n"
+                            )
                         )
                     )
                     + _resume_rules
@@ -1177,6 +1200,7 @@ def build_message(
                 spawns_forbidden=spawns_forbidden,
                 history=_history,
                 agent_prompt_sent=bool(_switched),
+                tool_names_sent=is_new_session,
             )
         )
         # A conductor lost the goal-conductor body it read; the index above only
