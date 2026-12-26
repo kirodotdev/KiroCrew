@@ -208,7 +208,7 @@ async def _gateway(
     node_probe_stop = threading.Event()
     try:
         if not await asyncio.to_thread(_node_ok, stop=node_probe_stop):
-            await asyncio.to_thread(_ensure_node, stop=node_probe_stop)
+            await asyncio.to_thread(_ensure_node, stop=node_probe_stop, skip_mise=True)
     finally:
         # A cancelled await (a Ctrl-C) leaves its thread waiting; this ends the probe.
         node_probe_stop.set()

@@ -184,7 +184,14 @@ def _retry_unverified_probe(probe: str, key: tuple[str, int], result: ProcessRes
     return runs < _UNVERIFIED_PROBE_ATTEMPTS
 
 
-def _sandboxed_probe(binary: str, args: Sequence[str], timeout_secs: float) -> ProcessResult | None:
+def _sandboxed_probe(
+    binary: str,
+    args: Sequence[str],
+    timeout_secs: float,
+    *,
+    env: Mapping[str, str] | None = None,
+    first_party: bool = True,
+) -> ProcessResult | None:
     """Run one fixed-argv kiro-cli probe inside the sandbox; ``None`` if it could not run.
 
     The pinned install can sit in a directory the sandboxed agent writes as the same
@@ -196,6 +203,12 @@ def _sandboxed_probe(binary: str, args: Sequence[str], timeout_secs: float) -> P
     is :func:`pin_kiro_cli`'s, so a host with no sandbox backend still runs the probe
     unconfined, as before. Called on a running event loop, the probe runs in a worker
     thread and blocks the caller as the plain spawn did. Never raises.
+
+    The gateway's own ``mise`` runs (``env_mise._run_mise``) come through here too,
+    for the same reason: mise's default install is ``~/.local/bin/mise``. *env* is
+    the environment to scrub and hand the child, ``os.environ`` when unset. Those
+    pass *first_party* False: the carve-out is for the pinned kiro-cli, so on a host
+    with no sandbox backend a mise run is refused like any other spawn.
     """
     # Imported here: this module is a leaf every setup and launch path imports at boot.
     import asyncio  # noqa: PLC0415
@@ -217,10 +230,10 @@ def _sandboxed_probe(binary: str, args: Sequence[str], timeout_secs: float) -> P
             list(args),
             # Scrubbed as for a session spawn: on Windows the runner skips the sandbox,
             # so its own launcher scrub never runs.
-            env=scrub_agent_subprocess_env(dict(os.environ)),
+            env=scrub_agent_subprocess_env(dict(os.environ if env is None else env)),
             timeout_secs=timeout_secs,
             sandbox_mode=configured_sandbox_mode(),
-            first_party_fixed_argv=True,
+            first_party_fixed_argv=first_party,
             reap_survivors=True,
         )
         try:

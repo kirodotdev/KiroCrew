@@ -32,6 +32,15 @@ def _fake_run(stdout="", returncode=0, stderr=""):
     return _run
 
 
+def _fake_mise(output="", returncode=0):
+    """Return an ``env._run_mise`` replacement that yields a canned answer."""
+
+    def _run(mise, args, env, timeout_secs, **_kwargs):  # noqa: ANN001, ANN003 - test shim
+        return returncode, output
+
+    return _run
+
+
 def _fake_statfns(spec):
     """Build ``(lstat, stat)`` replacements for ccache-resolution tests.
 
@@ -1315,7 +1324,7 @@ class TestActivateMise:
                 "NODE_ENV": "production",
             }
         )
-        monkeypatch.setattr("kiro_crew.env.subprocess.run", _fake_run(stdout=payload))
+        monkeypatch.setattr("kiro_crew.env._run_mise", _fake_mise(output=payload))
         env = {"PATH": "/usr/bin"}
         changed = activate_mise(env)
         assert changed == ["NODE_ENV", "PATH"]  # sorted
@@ -1325,33 +1334,33 @@ class TestActivateMise:
     def test_skips_unchanged_vars(self, monkeypatch) -> None:
         monkeypatch.setattr("kiro_crew.env._mise_bin", lambda: "/m")
         payload = json.dumps({"PATH": "/usr/bin"})  # identical to current
-        monkeypatch.setattr("kiro_crew.env.subprocess.run", _fake_run(stdout=payload))
+        monkeypatch.setattr("kiro_crew.env._run_mise", _fake_mise(output=payload))
         env = {"PATH": "/usr/bin"}
         assert activate_mise(env) == []
 
     def test_nonzero_exit_is_noop(self, monkeypatch) -> None:
         monkeypatch.setattr("kiro_crew.env._mise_bin", lambda: "/m")
-        monkeypatch.setattr("kiro_crew.env.subprocess.run", _fake_run(returncode=1, stderr="boom"))
+        monkeypatch.setattr("kiro_crew.env._run_mise", _fake_mise(returncode=1, output="boom"))
         env = {"PATH": "/usr/bin"}
         assert activate_mise(env) == []
         assert env == {"PATH": "/usr/bin"}
 
     def test_unparsable_json_is_noop(self, monkeypatch) -> None:
         monkeypatch.setattr("kiro_crew.env._mise_bin", lambda: "/m")
-        monkeypatch.setattr("kiro_crew.env.subprocess.run", _fake_run(stdout="not json{"))
+        monkeypatch.setattr("kiro_crew.env._run_mise", _fake_mise(output="not json{"))
         env = {"PATH": "/usr/bin"}
         assert activate_mise(env) == []
 
     def test_non_dict_json_is_noop(self, monkeypatch) -> None:
         monkeypatch.setattr("kiro_crew.env._mise_bin", lambda: "/m")
-        monkeypatch.setattr("kiro_crew.env.subprocess.run", _fake_run(stdout="[1, 2, 3]"))
+        monkeypatch.setattr("kiro_crew.env._run_mise", _fake_mise(output="[1, 2, 3]"))
         env = {"PATH": "/usr/bin"}
         assert activate_mise(env) == []
 
     def test_skips_non_string_values(self, monkeypatch) -> None:
         monkeypatch.setattr("kiro_crew.env._mise_bin", lambda: "/m")
         payload = json.dumps({"PATH": "/new", "BOGUS": 42, "ALSO": None})
-        monkeypatch.setattr("kiro_crew.env.subprocess.run", _fake_run(stdout=payload))
+        monkeypatch.setattr("kiro_crew.env._run_mise", _fake_mise(output=payload))
         env: dict[str, str] = {}
         assert activate_mise(env) == ["PATH"]
         assert env == {"PATH": "/new"}
@@ -1359,10 +1368,8 @@ class TestActivateMise:
     def test_subprocess_failure_is_swallowed(self, monkeypatch) -> None:
         monkeypatch.setattr("kiro_crew.env._mise_bin", lambda: "/m")
 
-        def _boom(*a, **k):  # noqa: ANN002, ANN003
-            raise OSError("exec failed")
-
-        monkeypatch.setattr("kiro_crew.env.subprocess.run", _boom)
+        # ``_run_mise`` answers None for a spawn that could not run.
+        monkeypatch.setattr("kiro_crew.env._run_mise", lambda *a, **k: None)
         env = {"PATH": "/usr/bin"}
         assert activate_mise(env) == []
         assert env == {"PATH": "/usr/bin"}

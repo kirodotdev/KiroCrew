@@ -211,7 +211,16 @@ _get_platform() {
     else echo "linux"; fi
 }
 
+# The gateway sets KIROCREW_NODE_REPAIR_NO_MISE when it runs this repair on its own
+# (at start, outside the sandbox): mise's default install is ~/.local/bin, a folder
+# an agent writes, so the repair then runs no mise and keeps nvm and the glibc-217
+# build. The installer and a `bash ensure-node.sh` in a terminal leave it unset.
+_mise_allowed() {
+    [ -z "${KIROCREW_NODE_REPAIR_NO_MISE:-}" ]
+}
+
 _source_mise() {
+    _mise_allowed || return 0
     local mise_bin=""
     if [ -x "$HOME/.local/bin/mise" ]; then
         mise_bin="$HOME/.local/bin/mise"
@@ -244,7 +253,9 @@ _candidate_node_bins() {
     # a half-written tree, not a usable toolchain.
     [ -x "$d/node" ] && [ -x "$d/npm" ] && echo "$d"
 
-    if [ -x "$HOME/.local/bin/mise" ]; then
+    if ! _mise_allowed; then
+        :
+    elif [ -x "$HOME/.local/bin/mise" ]; then
         mise_bin="$HOME/.local/bin/mise"
     elif command -v mise >/dev/null 2>&1; then
         mise_bin="mise"
@@ -428,6 +439,7 @@ fi
 echo "  → Node.js missing or < $MIN_VERSION, installing node@$TARGET_VERSION on $PLATFORM…"
 
 _ensure_mise() {
+    _mise_allowed || return 0
     _source_mise
     if ! command -v mise &>/dev/null; then
         echo "  → Installing mise…"
@@ -446,6 +458,16 @@ _ensure_mise() {
     fi
 }
 
+# Use an nvm the host already has; never fetch and run its installer.
+_install_with_existing_nvm() {
+    _source_nvm
+    if command -v nvm &>/dev/null; then
+        echo "  → Falling back to the existing nvm…"
+        nvm install "$TARGET_VERSION" 2>/dev/null
+        nvm alias default "$TARGET_VERSION" 2>/dev/null
+    fi
+}
+
 case $PLATFORM in
     al2)
         # AL2 (glibc 2.26): the official Node >= 18 binaries won't load, so use
@@ -454,24 +476,23 @@ case $PLATFORM in
         ;;
     mac|al2023)
         # macOS + AL2023 (glibc 2.34) run the official mise build for Node 24.
-        _ensure_mise
-        mise use -g "node@$TARGET_VERSION" 2>/dev/null
+        # The gateway's own repair runs no mise; an existing nvm is its fallback.
+        if _mise_allowed; then
+            _ensure_mise
+            mise use -g "node@$TARGET_VERSION" 2>/dev/null
+        else
+            _install_with_existing_nvm
+        fi
         ;;
     *)
         # Generic Linux — try mise, fall back to nvm.
         _ensure_mise
-        if command -v mise &>/dev/null; then
+        if _mise_allowed && command -v mise &>/dev/null; then
             mise use -g "node@$TARGET_VERSION" 2>/dev/null
         else
-            # Use an nvm the host already has; never fetch and run its
-            # installer. Without one, the checksum-verified glibc-217 build
-            # below is the remaining fallback.
-            _source_nvm
-            if command -v nvm &>/dev/null; then
-                echo "  → Falling back to the existing nvm…"
-                nvm install "$TARGET_VERSION" 2>/dev/null
-                nvm alias default "$TARGET_VERSION" 2>/dev/null
-            fi
+            # Without an nvm, the checksum-verified glibc-217 build below is the
+            # remaining fallback.
+            _install_with_existing_nvm
         fi
         # If the resulting node can't load OR is outside the supported range (an
         # old glibc leaves official Node 24 unloadable, or a pre-existing
