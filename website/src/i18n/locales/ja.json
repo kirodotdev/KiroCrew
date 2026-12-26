@@ -10507,6 +10507,8 @@
         "program_wake_failed": "このボットはプログラムからのリクエスト（ref: {{ref}}）に失敗し、再試行しません。ボットがすでに行った内容を確認してから、プログラムにもう一度送信させてください。"
       },
       "turnBlock": {
+        "agent_started": "エージェントが開始",
+        "agent_started_tooltip": "エージェントが自ら応答しました。たとえば、開始したバックグラウンドタスクが完了したときです。",
         "earlier_step_other": "以前の {{count}} ステップ",
         "folded_message_other": "{{count}} 件のメッセージ",
         "hide_earlier_steps": "以前のステップを非表示",

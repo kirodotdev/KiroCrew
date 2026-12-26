@@ -164,6 +164,7 @@ from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _close_event_stream,
     _send_owed_agent_cancel,
     agent_origin_meta,
+    agent_turn_opener_meta,
     is_agent_started_row,
 )
 from kiro_crew.dashboard.chat_turn.app_agent_binding import app_agent_binding_applies  # noqa: F401
@@ -1408,6 +1409,7 @@ async def _run_chat(
         if _agent_started:
             _note_kas_wake(state, slot, turn, client)
             event_stream = client.stream_unsolicited()
+            slot._owed_turn_opener = agent_turn_opener_meta
         elif turn._kas_observe:
             # Reads the turn KAS started on this session itself; sends nothing.
             event_stream = client.stream_observe()
