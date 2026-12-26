@@ -712,7 +712,7 @@ async def _create(request: web.Request) -> web.StreamResponse:
         return denied
     try:
         body = await request.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return _bad(request, "the body must be JSON")
     if not isinstance(body, dict):
         return _bad(request, "the body must be a JSON object")
@@ -1345,7 +1345,7 @@ async def _update(request: web.Request) -> web.StreamResponse:
         return denied
     try:
         body = await request.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return _bad(request, "the body must be JSON")
     if not isinstance(body, dict) or set(body) != {"metadata"}:
         return _bad(request, "the body must be a JSON object with metadata and nothing else")

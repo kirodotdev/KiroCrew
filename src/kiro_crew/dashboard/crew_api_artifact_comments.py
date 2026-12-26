@@ -197,7 +197,7 @@ def _create_fields(raw: bytes) -> tuple[str, str | None]:
     """The text and parent the body *raw* names, the text redacted. Parses off the loop."""
     try:
         body = json.loads(raw)
-    except (ValueError, UnicodeDecodeError) as exc:
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         raise _Invalid("the body must be JSON") from exc
     if not isinstance(body, dict):
         raise _Invalid("the body must be a JSON object")
