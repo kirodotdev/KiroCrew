@@ -23832,6 +23832,7 @@
     "current_state_label": "Ce que fait ce Bot maintenant"
   },
   "sharedCrew": {
+    "app_data_owner_only": "Seul le propriétaire de cette Crew peut supprimer les données de l'application.",
     "owner_only": "Seul le propriétaire de cette Crew peut modifier ceci.",
     "approved_by_person": "{{name}} a approuvé",
     "refused_crew_queue_counts": "La file du Crew est pleine ({{n}} sur {{limit}} en attente). Ton brouillon est conservé.",

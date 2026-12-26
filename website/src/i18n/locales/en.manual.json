@@ -13670,6 +13670,7 @@
     "why_work_state": "Task progress, like a PR waiting on review, stays in its own tool and isn't saved as a fact."
   },
   "sharedCrew": {
+    "app_data_owner_only": "Only this Crew's owner can delete app data.",
     "owner_only": "Only this Crew's owner can change this."
   },
   "memoryRecall": {

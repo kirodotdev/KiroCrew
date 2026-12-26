@@ -23303,6 +23303,7 @@
     "current_state_label": "Was dieser Bot jetzt tut"
   },
   "sharedCrew": {
+    "app_data_owner_only": "Nur der Besitzer dieser Crew kann App-Daten löschen.",
     "owner_only": "Nur der Besitzer dieser Crew kann das ändern.",
     "approved_by_person": "{{name}} hat genehmigt",
     "refused_crew_queue_counts": "Die Crew-Warteschlange ist voll ({{n}} von {{limit}} warten). Dein Entwurf bleibt erhalten.",

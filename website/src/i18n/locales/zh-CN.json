@@ -22774,6 +22774,7 @@
     "current_state_label": "此 Bot 当前的行为"
   },
   "sharedCrew": {
+    "app_data_owner_only": "只有此 Crew 的所有者可以删除应用数据。",
     "owner_only": "只有此 Crew 的所有者可以更改。",
     "approved_by_person": "{{name}} 已批准",
     "refused_crew_queue_counts": "Crew 队列已满（{{limit}} 个中有 {{n}} 个在等待）。草稿已保留。",

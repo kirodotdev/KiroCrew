@@ -38,6 +38,7 @@ import type { InstalledApp } from '../../components/appstore/types'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
+import OwnerOnly from '../../components/OwnerOnly'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { toggleAppNavHidden, useAppNavHidden } from '../../lib/appNavHidden'
 import useAppsData from './useAppsData'
@@ -689,10 +690,12 @@ export default function LibraryPage() {
                 })()
               )}
 
-              <label htmlFor="uninstall-keep-data" className="flex items-center gap-2 text-[13px] text-muted mb-5 cursor-pointer select-none">
-                <input id="uninstall-keep-data" type="checkbox" aria-label={i18nT('pages.appsPage.keep_app_data')} checked={keepData} onChange={e => setKeepData(e.target.checked)} className="rounded" />
-                {i18nT('pages.appsPage.keep_app_data')}
-              </label>
+              <OwnerOnly action="app_data.delete" message={i18nT('sharedCrew.app_data_owner_only')}>
+                <label htmlFor="uninstall-keep-data" className="flex items-center gap-2 text-[13px] text-muted mb-5 cursor-pointer select-none has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
+                  <input id="uninstall-keep-data" type="checkbox" aria-label={i18nT('pages.appsPage.keep_app_data')} checked={keepData} onChange={e => setKeepData(e.target.checked)} className="rounded" />
+                  {i18nT('pages.appsPage.keep_app_data')}
+                </label>
+              </OwnerOnly>
 
               <div className="flex items-center gap-2 justify-end">
                 <Btn onClick={() => { setUninstallTarget(null); setUninstallPreview(null) }}>{i18nT('pages.appsPage.cancel')}</Btn>

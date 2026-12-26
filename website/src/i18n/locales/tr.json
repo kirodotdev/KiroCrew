@@ -23281,6 +23281,7 @@
     }
   },
   "sharedCrew": {
+    "app_data_owner_only": "Uygulama verilerini yalnızca bu Crew'un sahibi silebilir.",
     "owner_only": "Bunu yalnızca bu Crew'un sahibi değiştirebilir.",
     "access_console": "Bu ekibe erişim, kuruluşunuzun Kiro oturumu açmak için kullandığı konsoldan yönetilir.",
     "activity_running": "{{n}} çalışıyor",
