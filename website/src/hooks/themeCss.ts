@@ -550,6 +550,31 @@ function _skipQuoted(text: string, i: number): number {
   return i + 1
 }
 
+/** `text` with each closed comment outside a string replaced by `repl`. A `/*`
+ *  inside a quoted value (`content:"src/*.ts"`) is text, as a CSS tokenizer
+ *  reads it; strings end as `_skipQuoted` ends them, and an unclosed `/*` is
+ *  left as text. Mirrors the backend `_css_comment_spans`. */
+function _stripComments(text: string, repl: string): string {
+  let out = ''
+  let at = 0
+  let i = 0
+  const n = text.length
+  while (i < n) {
+    const c = text[i]
+    if (c === '"' || c === "'") {
+      i = _skipQuoted(text, i)
+    } else if (c === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2)
+      if (end === -1) break
+      out += text.slice(at, i) + repl
+      i = at = end + 2
+    } else {
+      i++
+    }
+  }
+  return out + text.slice(at)
+}
+
 /** Index just past a `url(...)` token starting at `text[i]` (string-aware), or
  *  `i` when none starts there. Mirrors the backend `_css_skip_url`: an unquoted
  *  data URL may hold `{`, `}` and `;` that are not CSS structure. */
@@ -877,9 +902,7 @@ export function scopeOverridesCss(css: string): {
   // (`theme_validate.py`): a CRLF or lone CR is one newline, so a backslash
   // before it is one escaped newline in every scan below (`_badToken`,
   // `_skipQuoted`, the unquoted `url()` escape), not a backslash-CR then a bare LF.
-  const src = css
-    .replace(/\r\n?/g, '\n')
-    .replace(/\/\*[\s\S]*?\*\//g, '') // strip comments
+  const src = _stripComments(css.replace(/\r\n?/g, '\n'), '')
   if (_badToken(src)) {
     // Fail closed: the install check refuses such a sheet; one that reached the
     // store another way applies nothing rather than something misread.

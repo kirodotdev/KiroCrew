@@ -82,6 +82,10 @@ CONTROLS = {
     "fixed-inset-zero": ".topbar{position:fixed;inset:0}",
     "flat-zindex": ".topbar{z-index:99999}",
     "cover-vw-lvh": ".topbar{position:fixed;width:100vw;height:100lvh}",
+    # A quoted `/*` opens no comment, so the rule after it is still read.
+    "cover-after-quoted-comment-opener": (
+        '.topbar::before{content:"/*"} .topbar{position:fixed;inset:0} /* */'
+    ),
 }
 
 LEGIT = {
@@ -119,6 +123,10 @@ LEGIT = {
     "fixed-badge-safe-area": ".topbar{position:fixed;inset:auto 8px env(safe-area-inset-bottom) auto}",
     "escaped-harmless": ".topbar{c\\6flor:red}",
     "content-with-slashes": '.topbar::before{content:"// note"}',
+    "quoted-comment-opener-before-comment": (
+        '.topbar::before{content:"src/*.ts"}\n/* Colors */\n.topbar{color:red}'
+    ),
+    "comment-holding-a-quote": "/* don't */ .topbar{color:red}",
 }
 
 
@@ -180,6 +188,13 @@ def test_deeply_nested_calc_parentheses_refuse_without_crashing() -> None:
     width = "calc(" + "(" * 5000 + "100%" + ")" * 5000 + ")"
     err = _validate_overrides_css(f".topbar{{position:fixed;width:{width}}}")
     assert err is not None and "viewport-covering" in err
+
+
+def test_refusal_line_counts_past_a_quoted_comment_opener() -> None:
+    err = _validate_overrides_css(
+        '.topbar::before{content:"/*"}\n/* a\nb */\n.topbar{\n  & ~ .sidebar{display:none}\n}\n'
+    )
+    assert err is not None and "line 5" in err, err
 
 
 def test_nested_refusal_names_the_rule_line() -> None:

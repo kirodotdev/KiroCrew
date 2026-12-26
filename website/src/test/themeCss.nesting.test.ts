@@ -184,3 +184,31 @@ describe('scopeOverridesCss line endings', () => {
     expect(cr).toEqual(lf)
   })
 })
+
+// A `/*` inside a quoted value is text. The comment strip ran a plain regex, so
+// such a `/*` ate the string's closing quote up to a later real comment, and the
+// sheet was refused as holding an unterminated string. Same rules as the backend.
+describe('scopeOverridesCss comments beside strings', () => {
+  it('keeps a quoted "/*" followed by a real comment', () => {
+    const r = scopeOverridesCss('.topbar::before{content:"src/*.ts"}\n/* Colors */\n.topbar{color:red}')
+    expect(r.dropped).toBe(0)
+    expect(r.kept).toBe(2)
+    expect(r.css).toContain('content:"src/*.ts"')
+    expect(r.css).toContain('color:red')
+    expect(r.css).not.toContain('Colors')
+  })
+
+  it('strips a comment that holds a quote', () => {
+    const r = scopeOverridesCss("/* don't */ .topbar{color:red}")
+    expect(r.dropped).toBe(0)
+    expect(r.css).toContain('color:red')
+    expect(r.css).not.toContain("don't")
+  })
+
+  it('still reads and drops an off-allowlist rule after a quoted "/*"', () => {
+    const r = scopeOverridesCss('.topbar::before{content:"/*"} .approval-card button{opacity:0} /* */')
+    expect(r.css).not.toContain('approval-card')
+    expect(r.css).not.toContain('opacity')
+    expect(r.droppedRules).toContain('.approval-card button')
+  })
+})

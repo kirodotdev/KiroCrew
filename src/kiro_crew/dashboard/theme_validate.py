@@ -21,7 +21,9 @@ from kiro_crew.config.loader import config_dir
 from kiro_crew.dashboard.theme_css_layout import (  # noqa: F401 -- re-exported
     _THEME_OVERLAY_MAX_ZINDEX,
     _css_bad_token,
+    _css_comment_spans,
     _css_external_image_set,
+    _css_strip_comments,
     _decode_css_escapes,
     _overrides_layout_violation,
 )
@@ -832,7 +834,7 @@ def _iter_css_rules(text: str):
     Nesting) yields its own declarations, then each inner rule under the
     selector the browser resolves it to.
     """
-    stripped = _CSS_COMMENT_RE.sub(" ", text)
+    stripped = _css_strip_comments(text)
     yield from _iter_css_rules_level(stripped)
 
 
@@ -934,11 +936,11 @@ def _refusal_excerpt(s: str) -> str:
 
 
 def _css_line_of(text: str, offset: int) -> int:
-    """1-based line of ``text`` at ``offset`` of ``_CSS_COMMENT_RE.sub(" ", text)``."""
-    for m in _CSS_COMMENT_RE.finditer(text):
-        if m.start() >= offset:
+    """1-based line of ``text`` at ``offset`` of ``_css_strip_comments(text)``."""
+    for start, end in _css_comment_spans(text):
+        if start >= offset:
             break
-        offset += len(m.group(0)) - 1  # the comment was replaced by one space
+        offset += end - start - 1  # the comment was replaced by one space
     return text.count("\n", 0, offset) + 1
 
 
@@ -1026,7 +1028,7 @@ def _validate_overrides_css(text: str, *, enforce_font_pins: bool = False) -> st
         )
     # String boundaries are read on the raw (comment-stripped) text, so an escaped
     # quote cannot move them; a function name written with escapes is refused.
-    stripped = _CSS_COMMENT_RE.sub(" ", text)
+    stripped = _css_strip_comments(text)
     bad = _css_bad_token(stripped)
     if bad:
         return f"overrides.css holds {bad}; the browser would read it differently"

@@ -45,6 +45,42 @@ def _css_skip_quoted(text: str, i: int) -> int:
     return i + 1
 
 
+def _css_comment_spans(text: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of each closed ``/* ... */`` comment outside a string.
+
+    A ``/*`` inside a quoted value (``content:"src/*.ts"``) is text, not a
+    comment, as a CSS tokenizer reads it; strings end as ``_css_skip_quoted``
+    ends them. An unclosed ``/*`` is left as text. Mirrors the frontend
+    ``_commentSpans`` in ``website/src/hooks/themeCss.ts``."""
+    spans: list[tuple[int, int]] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in "\"'":
+            i = _css_skip_quoted(text, i)
+        elif c == "/" and text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end == -1:
+                break
+            spans.append((i, end + 2))
+            i = end + 2
+        else:
+            i += 1
+    return spans
+
+
+def _css_strip_comments(text: str, repl: str = " ") -> str:
+    """``text`` with each comment of ``_css_comment_spans`` replaced by ``repl``."""
+    out: list[str] = []
+    at = 0
+    for start, end in _css_comment_spans(text):
+        out.append(text[at:start])
+        out.append(repl)
+        at = end
+    out.append(text[at:])
+    return "".join(out)
+
+
 # One identifier run, escapes included, consumed whole so the scan stays linear.
 _CSS_IDENT_RUN_RE = re.compile(r"(?:[\w-]|\\[0-9a-fA-F]{1,6}[ \t\n\r\f]?|\\[^\n\r\f0-9a-fA-F])+")
 
