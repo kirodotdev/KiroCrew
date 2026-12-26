@@ -143,7 +143,10 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   types another Bot ID replaces the Bot's entry with a new one (`_mutate_entry`
   finds the old one by `own_entry`, keeps its senders and Secret, and drops it); a
   save that keeps the Bot ID keeps the name, so a new Secret keeps the inbox. Coming
-  back to a Bot ID finds its old folder and cursor again. Vault names stay on the
+  back to a Bot ID finds its old folder and cursor again. The entry is found by its grant
+  (`own_entry`: `bots: {<Bot>: ...}`), never by its name, and a long name is cut before
+  the hash. The inbox file is named by the bot id too (`inbox-<hash>.json`), and one
+  without a whole-number `fetched` holds the start. Vault names stay on the
   Bot's base name, and the facade alias stays `wecom`. shortcut: a left-over folder
   of an earlier Bot ID stays on disk, as a removed entry's does; a sweep of folders
   no entry names would end that. A hand-written entry that changes its Bot ID under

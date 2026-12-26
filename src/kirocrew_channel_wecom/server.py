@@ -135,15 +135,20 @@ class InboxUnreadable(Exception):
     """This connection's saved inbox exists and cannot be read."""
 
 
-def _kept_refused(state_dir: Path | None, named: Callable[[str], bool]) -> list[dict[str, Any]]:
+def _kept_refused(
+    state_dir: Path | None, named: Callable[[str], bool]
+) -> list[dict[str, Any]] | None:
     """The refused senders an earlier run of this entry wrote, less any *named* now and
-    any that is not an id of WeCom's shape with a time."""
+    any that is not an id of WeCom's shape with a time; ``None`` when the file is there
+    and cannot be read, so the caller reads it again before writing over it."""
     if state_dir is None:
         return []
     try:
         raw = json.loads((state_dir / STATUS_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return []
+    except (OSError, ValueError):
+        return None
     rows = raw.get("refused_senders") if isinstance(raw, dict) else None
     return [
         {"id": r["id"], "at": float(r["at"])}
@@ -282,15 +287,23 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     # refused senders stay (an Add restarts the server), less any listed now. A
     # failure here is retried by the first state the server shows.
     kept_refused = _kept_refused(state_dir, named)
-    try:
-        _write_status(state_dir, "", kept_refused)
-    except OSError as exc:
-        log("status_write_failed", reason=type(exc).__name__)
+    if kept_refused is not None:
+        try:
+            _write_status(state_dir, "", kept_refused)
+        except OSError as exc:
+            log("status_write_failed", reason=type(exc).__name__)
     file_dirs = kit_files.work_dirs(env.get("CHANNEL_WORK_DIRS", ""))
     file_gate = kit_files.file_gate(env.get("CHANNEL_FILE_GATE", ""))
     file_max = int(env.get("CHANNEL_FILE_MAX_BYTES") or kit_files.DEFAULT_MAX_BYTES)
-    # One entry per WeCom bot id (``bot_channels.server_name``): its state folder, so
-    # its inbox, and the host's cursor are that bot id's own.
+    # One entry per WeCom bot id (``bot_channels.entry_name``): its state folder and the
+    # host's cursor are that bot id's own. The inbox file is named by the bot id too, so
+    # a hand-written entry that changes its bot id never hands one bot's messages to
+    # another (``bot_channels.bot_id_tag``, the same hash).
+    inbox_file = (
+        state_dir / f"inbox-{hashlib.sha256(bot_id.encode('utf-8')).hexdigest()[:8]}.json"
+        if state_dir
+        else None
+    )
     # This process's own memory, never the disk: an allowed sender's files are
     # fetched into it as each message arrives (WeCom's link lives about 5 minutes).
     store = media_store.MemoryStore(file_max)
@@ -301,7 +314,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         env.get("CHANNEL_ACCOUNT", "default"),
         queue.fetch,
         allow,
-        state_dir / "inbox.json" if state_dir else None,
+        inbox_file,
         frozenset(),
         log,
         conversations=(
@@ -317,8 +330,14 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         """Read the saved inbox and number from above it. Raises :class:`InboxUnreadable`
         while it cannot be read (``start_when_ready``); nothing is shown or acked before."""
         try:
+            if inbox_file is not None and inbox_file.exists():
+                # A saved inbox always holds its highest id: without one it is not
+                # read as 0, which would number new messages below the host's cursor.
+                fetched = json.loads(inbox_file.read_text(encoding="utf-8"))["fetched"]
+                if isinstance(fetched, bool) or not isinstance(fetched, int) or fetched < 0:
+                    raise ValueError("no highest id")
             inbox.load()
-        except (OSError, ValueError, TypeError, AttributeError) as exc:
+        except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
             raise InboxUnreadable("inbox") from exc
         queue.next_id = inbox.fetched + 1
 
@@ -441,7 +460,10 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     #: The state status.json holds now, and the pending "cannot reach" mark.
     shown = {"state": ""}
     #: The last refused senders status.json names, oldest first: ``{"id", "at"}``.
-    refused: list[dict[str, Any]] = kept_refused
+    refused: list[dict[str, Any]] = kept_refused or []
+    #: The earlier run's file could not be read at the start: it is read again before
+    #: the first write, so its senders are kept, not written over.
+    unread = {"refused": kept_refused is None}
     unreachable_mark: list[asyncio.TimerHandle] = []
 
     #: A status write that failed and waits for its retry (``persist``).
@@ -451,6 +473,13 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         """Write what the page should show now; a failed write is tried again, so the
         page never keeps a state the server has left."""
         retrying.clear()
+        if unread["refused"]:
+            again = _kept_refused(state_dir, named)
+            if again is not None:
+                unread["refused"] = False
+                ids = {r["id"] for r in refused}
+                refused[:0] = [r for r in again if r["id"] not in ids]
+                del refused[:-REFUSED_SHOWN]
         try:
             _write_status(state_dir, shown["state"], refused)
         except OSError as exc:

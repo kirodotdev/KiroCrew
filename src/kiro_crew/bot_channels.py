@@ -172,38 +172,47 @@ def server_name(kind: str, slug: str) -> str:
 
 #: How many hex characters of its Bot ID's sha256 a WeCom entry's name ends with.
 BOT_ID_TAG_CHARS = 8
+#: The longest entry name the host takes (``channel_host.settings``).
+NAME_MAX = 64
 
 
 def entry_name(kind: str, slug: str, bot_id: str = "") -> str:
     """The entry name for Bot *slug* on *kind*. A WeCom entry's ends with a short hash
     of its Bot ID: another Bot ID is another entry, with its own state folder, inbox
-    and host cursor, and coming back to a Bot ID finds its own again."""
+    and host cursor, and coming back to a Bot ID finds its own again. A long name is
+    cut before the hash; the entry is found by the Bot it is given to
+    (:func:`own_entry`), never by its name."""
     base = server_name(kind, slug)
     if not bot_id:
         return base
-    tag = hashlib.sha256(bot_id.encode("utf-8")).hexdigest()[:BOT_ID_TAG_CHARS]
-    name = f"{base}-{tag}"
-    if not valid_name(name):
-        raise ChannelRequestError("bot_name_too_long", "this Bot's name is too long for a channel")
-    return name
+    tag = bot_id_tag(bot_id)
+    return f"{base[: NAME_MAX - len(tag) - 1]}-{tag}"
 
 
-def is_own_entry(name: str, kind: str, slug: str) -> bool:
-    """Whether *name* is an entry name :func:`entry_name` gives Bot *slug* on *kind*."""
-    base = _safe_server(kind, slug)
-    if not base or name == base:
-        return bool(base)
-    return name.startswith(f"{base}-") and bool(
-        re.fullmatch(f"[0-9a-f]{{{BOT_ID_TAG_CHARS}}}", name[len(base) + 1 :])
+def bot_id_tag(bot_id: str) -> str:
+    """The short hash of WeCom *bot_id* an entry's name and its inbox file carry."""
+    return hashlib.sha256(bot_id.encode("utf-8")).hexdigest()[:BOT_ID_TAG_CHARS]
+
+
+def own_grant(raw: Any, kind: str, slug: str) -> bool:
+    """Whether entry *raw* is the one this page wrote for Bot *slug* on *kind*: by its
+    grant (``bots: {slug: ...}``), whatever its name, so another Bot's entry whose
+    name looks alike is never taken for it."""
+    if not isinstance(raw, dict) or raw.get("managed_by") != MANAGED_BY:
+        return False
+    bots = raw.get("bots")
+    return (
+        str(raw.get("channel_type") or "") == kind
+        and isinstance(bots, dict)
+        and set(bots) == {slug}
     )
 
 
 def own_entry(servers: dict[str, Any], kind: str, slug: str) -> str:
     """The name of the entry this page wrote for Bot *slug* on *kind*, "" for none."""
     for name, raw in sorted(servers.items()):
-        if isinstance(raw, dict) and raw.get("managed_by") == MANAGED_BY:
-            if is_own_entry(name, kind, slug) and raw.get("channel_type", kind) == kind:
-                return name
+        if own_grant(raw, kind, slug):
+            return name
     return ""
 
 
@@ -609,7 +618,9 @@ def connections_for(
             ct = CHANNEL_TYPES.get(kind)
             raw_env = raw.get("env")
             env: dict[str, Any] = raw_env if isinstance(raw_env, dict) else {}
-            managed = raw.get("managed_by") == MANAGED_BY and is_own_entry(name, kind, slug)
+            managed = own_grant(raw, kind, slug) and (
+                name == _safe_server(kind, slug) or kind == "wecom"
+            )
             spec = parse_server(name, raw)
             raw_senders = b.get("allow_senders")
             senders: list[Any] = raw_senders if isinstance(raw_senders, list) else []

@@ -206,6 +206,7 @@ def test_the_save_asks_under_the_config_lock_against_the_entries_as_they_are() -
     from kiro_crew.dashboard.handlers.bot_channels import _mutate_entry
 
     taken = _entry("wecom", WECOM_BOT_ID="aib-1")
+    taken["bots"] = {"kiki": {"bot": "Kiki", "allow_senders": ["bob"]}}
     mutate = _mutate_entry(
         "wecom",
         "momo",
@@ -218,7 +219,7 @@ def test_the_save_asks_under_the_config_lock_against_the_entries_as_they_are() -
         mutate({"channel_servers": {"servers": {"wecom-other": taken}}})
     assert refused.value.code == app_previews.SAME_BOT_TWICE
     # It names the Bot that has the bot id, for the dialog's words.
-    assert refused.value.detail == {"refused_bot": "Momo"}
+    assert refused.value.detail == {"refused_bot": "Kiki"}
     # A hand-written entry with an unreadable bots map: still the refusal, not a crash.
     taken["bots"] = ["not", "a", "map"]
     with pytest.raises(bot_channels.ChannelRequestError) as refused:
@@ -430,7 +431,7 @@ def test_another_bot_id_is_another_entry_and_coming_back_finds_the_old_one() -> 
     x, y = bot_channels.entry_name("wecom", "momo", "aib-x"), bot_channels.entry_name(
         "wecom", "momo", "aib-y"
     )
-    assert x != y and x.startswith("wecom-momo-") and bot_channels.is_own_entry(x, "wecom", "momo")
+    assert x != y and x.startswith("wecom-momo-")
     data = save({}, "aib-x", creating=True)
     assert list(data["channel_servers"]["servers"]) == [x]
     data["channel_servers"]["servers"][x]["bots"]["momo"]["allow_senders"] = ["bob"]
@@ -446,3 +447,21 @@ def test_another_bot_id_is_another_entry_and_coming_back_finds_the_old_one() -> 
     assert gone["channel_servers"]["servers"] == {}
     # Slack keeps one name per Bot.
     assert bot_channels.entry_name("slack", "momo") == "slack-momo"
+
+
+def test_an_entry_is_the_bot_s_by_its_grant_never_by_a_name_that_looks_alike() -> None:
+    other = _entry("slack")
+    other["bots"] = {"ops-deadbeef": {"bot": "Ops2", "allow_senders": ["U0A1"]}}
+    servers = {"slack-ops-deadbeef": other}
+    # Bot "ops" has no Slack entry, though another Bot's name starts like its own.
+    assert bot_channels.own_entry(servers, "slack", "ops") == ""
+    assert bot_channels.own_entry(servers, "slack", "ops-deadbeef") == "slack-ops-deadbeef"
+
+
+def test_a_long_bot_name_still_gets_an_entry_per_bot_id() -> None:
+    from kiro_crew.channel_host.settings import valid_name
+
+    slug = "b" * 55
+    a = bot_channels.entry_name("wecom", slug, "aib-a")
+    b = bot_channels.entry_name("wecom", slug, "aib-b")
+    assert valid_name(a) and valid_name(b) and a != b

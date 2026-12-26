@@ -227,14 +227,20 @@ def test_a_long_message_id_gives_a_file_handle_that_downloads(tmp_path: Path) ->
     anyio.run(main)
 
 
+@pytest.mark.parametrize(
+    "damage", ["{not json", json.dumps({"acked": {"momo": 50}, "pending": []})]
+)
 def test_an_unreadable_inbox_holds_the_start_and_is_never_written_over(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    damage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Unreadable, or read but without its highest id (never taken for 0).
+    from kiro_crew.bot_channels import bot_id_tag
+
     monkeypatch.setattr(wecom_server, "INBOX_RETRY_S", 0.05)  # flake-ok: polled below
     state = tmp_path / "servers" / "wecom-momo"
-    inbox = state / "inbox.json"
+    inbox = state / f"inbox-{bot_id_tag(BOT_ID)}.json"
     inbox.parent.mkdir(parents=True)
-    inbox.write_text("{not json", encoding="utf-8")
+    inbox.write_text(damage, encoding="utf-8")
     status_path = state / wecom_server.STATUS_FILE
 
     def status() -> str:
@@ -254,7 +260,7 @@ def test_an_unreadable_inbox_holds_the_start_and_is_never_written_over(
                 )
                 # Not signed in, nothing shown or written while it cannot be read.
                 assert fake.subscribes == 0 and await _pending(mcp) == []
-                assert inbox.read_text(encoding="utf-8") == "{not json"
+                assert inbox.read_text(encoding="utf-8") == damage
                 inbox.write_text(json.dumps({"fetched": 50}), encoding="utf-8")
                 event = await _one_dm(fake, mcp, "m1")
                 # Numbered above what the inbox saved: the host's cursor hides none.
@@ -277,3 +283,47 @@ def test_the_refused_ids_outlive_a_restart_less_any_listed_now(tmp_path: Path) -
     raw = json.loads((state / wecom_server.STATUS_FILE).read_text(encoding="utf-8"))
     # A start clears the takeover; alice is listed now, so she is left out.
     assert raw["state"] == "" and raw["refused_senders"] == [{"id": "bob", "at": 10.0}]
+
+
+def test_a_hand_written_entry_on_another_bot_id_never_gets_the_first_one_s_messages(
+    tmp_path: Path,
+) -> None:
+    # One entry name, two bot ids: each reads only the inbox named by its own bot id.
+    state = tmp_path / "servers" / "wecom-hand"
+
+    async def main() -> None:
+        fake = FakeWeCom()
+        fake.accept.add(("aib-2", SECRET))
+        await fake.start()
+        try:
+            first = wecom_server.create_server(_env(state, fake.url))
+            async with first.settings.lifespan(first):
+                await _one_dm(fake, first, "m1")
+            other = wecom_server.create_server(_env(state, fake.url, bot_id="aib-2"))
+            async with other.settings.lifespan(other):
+                assert await _pending(other) == []
+        finally:
+            await fake.stop()
+
+    anyio.run(main)
+
+
+def test_a_status_file_that_cannot_be_read_is_not_written_over_at_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "servers" / "wecom-momo"
+    state.mkdir(parents=True)
+    path = state / wecom_server.STATUS_FILE
+    body = json.dumps({"state": "", "refused_senders": [{"id": "bob", "at": 10.0}]})
+    path.write_text(body, encoding="utf-8")
+    real = Path.read_text
+
+    def unreadable(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == path:
+            raise PermissionError(13, "denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    wecom_server.create_server(_env(state, "ws://127.0.0.1:1"))
+    monkeypatch.setattr(Path, "read_text", real)
+    assert path.read_text(encoding="utf-8") == body
