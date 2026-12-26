@@ -493,6 +493,18 @@ def _agent_tool_grant_entries(manifest: Any) -> dict[str, list[str]]:
 register_manifest_grants(("agentTools",), _agent_tool_grant_entries, explicit_only=True)
 
 
+def _owner_action_grant_entries(manifest: Any) -> dict[str, list[str]]:
+    # Deferred, like ``agentTools`` above.
+    from kiro_crew.apps.owner_actions_manifest import grant_entries  # noqa: PLC0415
+
+    return grant_entries(manifest)
+
+
+#: ``owner_actions_manifest.GRANT_FAMILY`` (the top-level ``ownerActions`` block). Explicit
+#: only: a set stored before this family approves no owner action.
+register_manifest_grants(("ownerActions",), _owner_action_grant_entries, explicit_only=True)
+
+
 __all__ = [
     "EntriesFn",
     "explicit_only_grant_families",

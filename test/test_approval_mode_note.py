@@ -97,8 +97,12 @@ class TestTheBuiltMessage:
     # A busy host adds a [RESOURCES] advisory with a live load figure.
     pytestmark = pytest.mark.usefixtures("ample_host_resources")
 
-    def test_a_persons_turn_in_an_auto_approving_chat_is_told_not_to_ask(self, tmp_path):
-        message = _message(tmp_path, auto_approves=True, directive_user_origin=True)
+    @pytest.mark.parametrize("minimal", [False, True])
+    def test_a_persons_turn_in_an_auto_approving_chat_is_told_not_to_ask(self, tmp_path, minimal):
+        """A minimal build too: it is the owner's turn from a channel group's tab."""
+        message = _message(
+            tmp_path, auto_approves=True, directive_user_origin=True, minimal_context=minimal
+        )
 
         assert _notes(message) == 1
         assert f"{_OPENER} {_SAYS}" in message
@@ -119,7 +123,7 @@ class TestTheBuiltMessage:
         [
             pytest.param({"directive_user_origin": False}, id="a turn no person sent"),
             pytest.param(
-                {"directive_user_origin": True, "minimal_context": True}, id="a minimal cron turn"
+                {"directive_user_origin": False, "minimal_context": True}, id="a minimal cron turn"
             ),
             pytest.param(
                 {"directive_user_origin": True, "session_key": "subagent:run-1"},
@@ -159,7 +163,6 @@ def test_the_part_is_empty_unless_every_condition_holds() -> None:
         auto_approves=True,
         directive_user_origin=True,
         interactive=True,
-        minimal_context=False,
         session_key="dashboard:chat-1",
     )
     assert approval_mode_part(**told) == note
@@ -167,7 +170,6 @@ def test_the_part_is_empty_unless_every_condition_holds() -> None:
         ("auto_approves", False),
         ("directive_user_origin", False),
         ("interactive", False),
-        ("minimal_context", True),
         ("session_key", "subagent:run-1"),
     ):
         assert approval_mode_part(**{**told, name: value}) == "", name

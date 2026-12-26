@@ -12,11 +12,8 @@ as ``kiro_crew.apps.routes.<name>``, and a patch there reaches this module too
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac as _hmac
 import logging
 import threading
-import time
 
 import aiohttp
 import yarl
@@ -33,12 +30,9 @@ from kiro_crew.apps.proxy_auth import (
     PRINCIPAL_APP_TOKEN,
     PRINCIPAL_NONE,
     PRINCIPAL_OWNER_SESSION,
-    PROXY_NONCE_HEADER,
     PROXY_PRINCIPAL_HEADER,
-    PROXY_V2_HEADER,
-    new_proxy_nonce,
     sign_proxy_principal_claim,
-    sign_proxy_request_v2,
+    signed_proxy_headers,
 )
 from kiro_crew.sel import sel
 
@@ -435,22 +429,12 @@ async def handle_app_api_proxy(
                 {"error": f"app {name!r} has no secret — cannot authenticate proxy request"},
                 status=502,
             )
-        ts = str(int(time.time()))
-        body_hash = hashlib.sha256(body or b"").hexdigest()
-        msg = f"{ts}:{request.method}:{wire_target}:{body_hash}"
-        sig = _hmac.new(secret.encode(), msg.encode(), hashlib.sha256).hexdigest()
-        headers["X-KiroCrew-Proxy"] = f"{ts}:{sig}"
         # The replay-proof v2 signature rides in separate headers beside the
         # unchanged v1 value, so a backend that only knows v1 ignores them.
-        nonce = new_proxy_nonce()
-        headers[PROXY_NONCE_HEADER] = nonce
-        headers[PROXY_V2_HEADER] = sign_proxy_request_v2(
-            secret=secret,
-            ts=int(ts),
-            nonce=nonce,
-            method=request.method,
-            target=wire_target,
-            body=body or b"",
+        headers.update(
+            signed_proxy_headers(
+                secret=secret, method=request.method, target=wire_target, body=body or b""
+            )
         )
     except OSError as exc:
         # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- logs the app name and the OSError only and never the secret value

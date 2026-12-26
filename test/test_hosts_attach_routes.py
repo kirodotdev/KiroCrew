@@ -64,8 +64,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: sink)
     granted = {APP: "", OTHER: ""}
     monkeypatch.setattr(
-        routes,
-        "_app_refusal",
+        "kiro_crew.owner_actions.kinds_hosts.app_refusal",
         lambda app: ("", "") if app in granted else (routes.UNKNOWN_APP, "x"),
     )
     monkeypatch.setattr(hosts, "grant_refusal", lambda app: "")
@@ -283,6 +282,26 @@ async def test_detach_takes_clean_in_its_body_and_forgets_the_host(world) -> Non
     assert f"for={APP}" in row["resources"] and f"page={PAGE}" in row["resources"]
     status, body = await _call(world, "owner", "POST", path, {"app": APP})
     assert status == 404 and body["code"] == "unknown_host"
+
+
+@pytest.mark.asyncio
+async def test_a_detach_that_an_up_outlasts_is_refused_and_keeps_the_host(
+    world, monkeypatch
+) -> None:
+    from kiro_crew.apps import host_pods_sdk as hp
+    from kiro_crew.apps import hosts_attach as ha
+
+    monkeypatch.setattr(ha, "UP_SETTLE_SECS", 0)
+    jid = await _attached(world)
+    hp._pending_names(world.state).add((jid, "p1"))
+    path = f"/api/hosts/attached/{jid}/detach"
+    status, body = await _call(world, "owner", "POST", path, {"app": APP})
+    assert status == 409 and body["code"] == hp.POD_BUSY and body["error"] == ha.STILL_BUSY_TEXT
+    status, body = await _call(world, "owner", "POST", path, {"app": APP, "clean": True})
+    assert status == 409 and body["error"].endswith("~/kirocrew-host-pods stays on it.")
+    assert not world.state.cloud_launch_store.get(jid).removed_at
+    said = [(r["outcome"], r["error"]) for r in _ops(world, routes.DETACH_OPERATION)]
+    assert said == [("denied", hp.POD_BUSY)] * 2
 
 
 def test_no_route_ends_in_a_host_id() -> None:

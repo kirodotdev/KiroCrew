@@ -172,6 +172,7 @@ def install_app(
     agent_tools_consent: list[str] | tuple[str, ...] = (),
     held_consent: Mapping[str, list[str]] | None = None,
     hosts_consent: Sequence[str] = (),
+    owner_actions_consent: Sequence[str] = (),
 ) -> AppResult:
     """Install an app from a local directory path.
 
@@ -201,6 +202,10 @@ def install_app(
     ``hosts_consent`` is the ``hosts`` entries that card listed and the owner's click sent
     back (``hosts_grant.card_hosts_consent``). ``permissions.hosts`` is approved only when
     it is exactly what the installed manifest declares; otherwise it waits for the owner.
+
+    ``owner_actions_consent`` is the ``ownerActions`` entries that card listed and the
+    owner's click sent back (``owner_actions_manifest.card_consent``). Only those the
+    manifest declares are approved; every other declared kind waits for the owner.
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -599,6 +604,11 @@ def install_app(
         from kiro_crew.apps.hosts_grant import approved_on_install
 
         grants[HOSTS] = approved_on_install(declared, hosts_consent)
+        from kiro_crew.apps import owner_actions_manifest as owner_actions
+
+        grants[owner_actions.GRANT_FAMILY] = owner_actions.approved_kinds_on_install(
+            declared, owner_actions_consent
+        )
         # Function-local, so this facade owner gains no module name (``_facade_mirror``).
         from kiro_crew.apps.builtin_owner_held import record_consent
 

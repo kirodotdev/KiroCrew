@@ -423,6 +423,38 @@ def test_the_answer_line_fits_what_a_run_command_keeps(capsys) -> None:
     assert payload["job_log"].endswith("END")
 
 
+@pytest.mark.parametrize("outcome", ["stopped", "reclaimed"])
+def test_down_resets_both_units_and_removes_the_worktree_and_state(host, outcome) -> None:
+    job_mod.write_state(POD, phase="up")
+    tree = Path(job_mod.ROOT) / "wt" / POD
+    tree.mkdir(parents=True)
+    host.on((job_mod.pod_bin(POD), "pod", "down"), (0, json.dumps({"outcome": outcome}), ""))
+    assert job_mod.down(POD)["outcome"] == outcome
+    for each in (job_mod.unit(POD), job_mod.token_unit(POD)):
+        assert host.ran("systemctl", "--user", "reset-failed", each)
+    assert not tree.exists() and not Path(job_mod.pod_dir(POD)).exists()
+
+
+@pytest.mark.parametrize(
+    ("rc", "document"),
+    [
+        (1, {"outcome": "failed", "error": "stop refused"}),
+        (1, {"outcome": "stopped"}),
+        (0, {"outcome": "handed_over"}),
+        (0, {}),
+    ],
+)
+def test_unconfirmed_down_preserves_the_worktree_and_state(host, rc, document) -> None:
+    job_mod.write_state(POD, phase="up")
+    tree = Path(job_mod.ROOT) / "wt" / POD
+    tree.mkdir(parents=True)
+    host.on((job_mod.pod_bin(POD), "pod", "down"), (rc, json.dumps(document), ""))
+    with pytest.raises(job_mod.JobError) as caught:
+        job_mod.down(POD)
+    assert caught.value.code == "down_failed"
+    assert tree.is_dir() and job_mod.read_state(POD)["phase"] == "up"
+
+
 # ── F4: the pod's token crosses the forward alone ──
 
 
@@ -1162,24 +1194,14 @@ def test_fetch_bases_stays_inside_its_caps(many_missing, monkeypatch) -> None:
 # ── a down, a pod name and a process identity the job can trust ──
 
 
-@pytest.mark.parametrize(
-    ("rc", "document"),
-    [
-        (1, {"outcome": "failed", "error": "stop refused"}),
-        (1, {"outcome": "stopped"}),
-        (0, {"outcome": "handed_over"}),
-        (0, {}),
-    ],
-)
-def test_unconfirmed_down_preserves_the_worktree_and_state(host, rc, document) -> None:
-    job_mod.write_state(POD, phase="up")
-    tree = Path(job_mod.ROOT) / "wt" / POD
-    tree.mkdir(parents=True)
-    host.on((job_mod.kirocrew(), "pod", "down"), (rc, json.dumps(document), ""))
-    with pytest.raises(job_mod.JobError) as caught:
-        job_mod.down(POD)
-    assert caught.value.code == "down_failed"
-    assert tree.is_dir() and job_mod.read_state(POD)["phase"] == "up"
+def test_a_key_wait_just_past_its_deadline_is_left_to_the_workers_cleanup(host) -> None:
+    job_mod.write_state(POD, phase="key_wait")
+    state = job_mod.read_state(POD)
+    state["phase_at"] = time.time() - job_mod.PHASE_SECS["key_wait"] - 5
+    job_mod.write_json(os.path.join(job_mod.pod_dir(POD), "state.json"), state)
+    _unit(host, "active")
+    assert job_mod.status(POD)["phase"] == "key_wait"
+    assert not host.ran("systemctl", "--user", "stop")
 
 
 @pytest.mark.parametrize(
@@ -1242,7 +1264,7 @@ def _record_job(monkeypatch, order: list) -> None:
     monkeypatch.setattr(job_mod, "receive", lambda *_a: "")
     monkeypatch.setattr(job_mod, "fetch", lambda *_a: order.append("fetch") or "repo")
     monkeypatch.setattr(job_mod, "checkout", lambda *_a: order.append("checkout") or "tree")
-    monkeypatch.setattr(job_mod, "up_pod", lambda *_a: order.append("up") or "{}")
+    monkeypatch.setattr(job_mod, "up_pod", lambda *_a, **_k: order.append("up") or "{}")
 
 
 def test_a_first_up_stops_no_pod_of_that_name(host, monkeypatch) -> None:
@@ -1304,11 +1326,15 @@ def test_a_repeated_up_prints_no_checkout_path_or_sign_in_detail(
     }
     monkeypatch.setattr(job_mod, "already_running", lambda n, c: dict(pod))
     monkeypatch.setattr(job_mod, "unit_active", lambda _n: False)
-    answer = job_mod.start([POD, "a" * 40, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"])
+    args = [POD, "a" * 40, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"]
+    answer = job_mod.start(args)
     assert answer["pod"] == {"status": "up", "port": 7431, "health": 200}
     job_mod.emit({"ok": True, **answer})
     out = capsys.readouterr().out
     assert "someone" not in out and "sign_in" not in out and "device" not in out
+    # A sign-in mode word is the one sign-in field the output carries.
+    pod["sign_in"] = "api_key"
+    assert job_mod.start(args)["pod"]["sign_in"] == "api_key"
 
 
 def test_the_shown_fetch_command_keeps_a_path_with_a_space_whole(tmp_path) -> None:
@@ -1589,50 +1615,88 @@ def test_a_down_that_cannot_get_the_clone_lock_in_time_fails_and_keeps_the_name(
     assert caught.value.code == "down_failed" and tree.is_dir()
 
 
-def test_a_down_waiting_on_the_clone_lock_keeps_a_new_ups_checkout_and_state(
-    host, monkeypatch
-) -> None:
-    """The order of the review: ``down`` stops the pod and waits on the clone's lock, which
-    another fetch holds; a new ``up`` of the pod then takes the lock first, makes its
-    checkout and starts; the old ``down`` gets the lock last and removes nothing of it."""
-    tree = Path(job_mod.ROOT) / "wt" / POD
-    tree.mkdir(parents=True)
-    job_mod.write_state(POD, phase="up", commit="a" * 40, started_at=1.0)
+def test_a_start_is_refused_while_a_down_of_the_pod_runs(host, monkeypatch) -> None:
+    """The ``down`` waits for the clone's lock when a new ``up`` comes: that one starts
+    nothing, so the ``down`` removes nothing of it."""
+    (Path(job_mod.ROOT) / "wt" / POD).mkdir(parents=True)
+    job_mod.write_state(POD, phase="up", commit="a" * 40)
     host.on((job_mod.kirocrew(), "pod", "down"), (0, json.dumps({"outcome": "stopped"}), ""))
-    waiting, go = threading.Event(), threading.Event()
+    stopped, out = threading.Event(), {}
+    real_lock = job_mod.repo_lock
+    monkeypatch.setattr(job_mod, "repo_lock", lambda *a: stopped.set() or real_lock(*a))
+    with real_lock(time.monotonic() + 60):  # another pod's fetch
+        thread = threading.Thread(target=lambda: out.update(job_mod.down(POD)), daemon=True)
+        thread.start()
+        assert stopped.wait(FALLBACK_TIMEOUT_SECS)
+        with pytest.raises(job_mod.JobError) as busy:
+            job_mod.start([POD, "b" * 40, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"])
+        assert busy.value.code == "pod_busy" and job_mod.read_state(POD)["commit"] == "a" * 40
+    thread.join(FALLBACK_TIMEOUT_SECS)
+    assert out["outcome"] == "stopped"
+
+
+def test_a_down_waits_for_a_start_that_has_launched_nothing_yet(host, monkeypatch) -> None:
+    """The gateway lost the ``start``'s answer and sends a ``down`` while the ``start`` still
+    looks for its driver. The ``down`` must not find nothing: it stops what is launched."""
+    probing, waiting, go = threading.Event(), threading.Event(), threading.Event()
+    order: list[str] = []
+    monkeypatch.setattr(job_mod, "prepare", lambda: None)
+    monkeypatch.setattr(job_mod, "kept", lambda _c: [])
+    monkeypatch.setattr(job_mod, "bootstrap_python", lambda: "/usr/bin/python3")
+    monkeypatch.setattr(job_mod, "launch", lambda *_a: order.append("launched"))
+    monkeypatch.setattr(job_mod, "stop_job", lambda *_a, **_k: order.append("stopped"))
+
+    def installed() -> str:
+        probing.set()
+        assert go.wait(FALLBACK_TIMEOUT_SECS)
+        return ""
+
+    monkeypatch.setattr(job_mod, "installed_kirocrew", installed)
+    real_until = job_mod._until
+    monkeypatch.setattr(job_mod, "_until", lambda *a: waiting.set() or real_until(*a))
+    args = [POD, "a" * 40, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"]
+    out: dict = {}
+    start = threading.Thread(target=job_mod.start, args=(args,), daemon=True)
+    down = threading.Thread(target=lambda: out.update(job_mod.down(POD)), daemon=True)
+    start.start()
+    assert probing.wait(FALLBACK_TIMEOUT_SECS)
+    down.start()
+    assert waiting.wait(FALLBACK_TIMEOUT_SECS) and order == []
+    go.set()
+    for each in (start, down):
+        each.join(FALLBACK_TIMEOUT_SECS)
+    assert order[0] == "launched" and "stopped" in order and out["outcome"] == "stopped"
+
+
+def test_a_down_leaves_no_lock_file_and_a_waiting_verb_locks_the_new_one(host) -> None:
+    """A verb that waited holds a file that the ``down`` removed. It takes the name's new
+    file, so a third verb does not hold the name beside it."""
+    lock = Path(job_mod.ROOT) / (job_mod.LOCK_LEAF % POD)
+    waiting, taken, go = threading.Event(), threading.Event(), threading.Event()
     real_until = job_mod._until
 
-    def _until(deadline: float, verb: str) -> float:
-        if host.ran(job_mod.kirocrew(), "pod", "down"):  # the down is at the clone's lock
-            waiting.set()
+    def second() -> None:
+        with job_mod.name_lock(POD, time.monotonic() + FALLBACK_TIMEOUT_SECS):
+            taken.set()
             go.wait(FALLBACK_TIMEOUT_SECS)
-        return real_until(deadline, verb)
 
-    monkeypatch.setattr(job_mod, "_until", _until)
-    out: dict = {}
-
-    def _down() -> None:
-        try:
-            out["answer"] = job_mod.down(POD)
-        except job_mod.JobError as exc:
-            out["code"] = exc.code
-
-    with job_mod.repo_lock(time.monotonic() + 60):  # another pod's fetch
-        thread = threading.Thread(target=_down, daemon=True)
-        thread.start()
-        assert waiting.wait(FALLBACK_TIMEOUT_SECS)
-    # The new up: `start` writes its state, and its job takes the lock and checks out.
-    job_mod.write_state(POD, phase="starting", commit="b" * 40, started_at=2.0)
-    with job_mod.repo_lock(time.monotonic() + 60):
-        tree.mkdir(parents=True, exist_ok=True)
-        (tree / "new.txt").write_text("new\n", encoding="utf-8")
-        job_mod.write_state(POD, phase="provisioning")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(job_mod, "_until", lambda *a: waiting.set() or real_until(*a))
+        with job_mod.name_lock(POD):
+            thread = threading.Thread(target=second, daemon=True)
+            thread.start()
+            assert waiting.wait(FALLBACK_TIMEOUT_SECS)
+            lock.unlink()
+        assert taken.wait(FALLBACK_TIMEOUT_SECS)
+    with pytest.raises(job_mod.JobError) as busy:
+        with job_mod.name_lock(POD):
+            pass
     go.set()
     thread.join(FALLBACK_TIMEOUT_SECS)
-    assert out == {"code": "down_failed"}
-    assert (tree / "new.txt").is_file()
-    assert job_mod.read_state(POD)["started_at"] == 2.0
-    assert not [c for c in host.calls if c[3:5] == ["worktree", "remove"]]
+    assert busy.value.code == "pod_busy"
+    host.on((job_mod.kirocrew(), "pod", "down"), (0, json.dumps({"outcome": "stopped"}), ""))
+    job_mod.down(POD)
+    assert not lock.exists()
 
 
 def test_the_gateway_waits_past_the_hosts_own_bound_on_down() -> None:

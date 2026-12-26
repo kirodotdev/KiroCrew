@@ -483,7 +483,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 else:
                     try:
                         base = json.loads(read_endorsed_config_text(config_path()))
-                    except (OSError, ValueError):
+                    except (OSError, ValueError, RecursionError):
                         base = {}
                     if not isinstance(base, dict):
                         base = {}
@@ -806,8 +806,12 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         from kiro_crew.cli_config_pending import pending_cmd
 
         pending_cmd(args)
+    elif action == "restore":
+        from kiro_crew.cli_config_restore import restore_cmd
+
+        restore_cmd(args)
     else:
-        print("Usage: kirocrew config {get,set,edit,defaults,pending}", file=sys.stderr)
+        print("Usage: kirocrew config {get,set,edit,defaults,pending,restore}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -876,7 +880,7 @@ def _edit_config_endorsed(editor: str) -> None:
     # A corrupt original (the repair path) counts as empty: every edited value is new.
     try:
         original_raw: object = json.loads(strip_utf8_bom(original_text))
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         original_raw = {}
     original_doc: dict = original_raw if isinstance(original_raw, dict) else {}
     parent = config_dir() / loosening_provenance.RECORD_DIR_LEAF
@@ -909,7 +913,7 @@ def _edit_config_endorsed(editor: str) -> None:
             return
         try:
             data = json.loads(strip_utf8_bom(edited.decode("utf-8")))
-        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        except (ValueError, RecursionError) as e:
             print(f"❌ Invalid JSON: {e}{kept}", file=sys.stderr)
             sys.exit(1)
         if not isinstance(data, dict):
@@ -1006,7 +1010,7 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
     except OSError as e:
         print(f"❌ Could not read {path}: {e}", file=sys.stderr)
         sys.exit(1)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         # ValueError covers both shapes of unreadable content without restating
         # them: json.JSONDecodeError and UnicodeDecodeError are both subclasses.
         print(f"❌ Could not read {path}: {e}", file=sys.stderr)
@@ -1265,7 +1269,7 @@ def _read_overlay() -> dict:
     # endorsed (or a deleted file with an endorsed copy) answers like the load.
     try:
         raw = json.loads(read_endorsed_config_text(config_local_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         # ValueError covers malformed JSON and invalid UTF-8 alike; either way the
         # overlay is treated as carrying nothing.
         return {}
@@ -1276,7 +1280,7 @@ def _read_base() -> dict:
     """Return ``config.json`` as a dict, or ``{}`` when absent or unreadable."""
     try:
         raw = json.loads(read_endorsed_config_text(config_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return raw if isinstance(raw, dict) else {}
 
@@ -1317,14 +1321,14 @@ def _written_leaf_paths(key: str, value: object) -> list[tuple[str, ...]]:
     """
     out: list[tuple[str, ...]] = []
 
-    def walk(path: tuple[str, ...], v: object) -> None:
-        if not isinstance(v, dict) or not v:
+    # No recursion: a restore can replace a file nested deeper than Python can recurse.
+    todo: list[tuple[tuple[str, ...], object]] = [(tuple(key.split(".")), value)]
+    while todo:
+        path, v = todo.pop()
+        if isinstance(v, dict) and v:
+            todo.extend((path + (str(child),), held) for child, held in reversed(v.items()))
+        else:
             out.append(path)
-            return
-        for child, child_value in v.items():
-            walk(path + (str(child),), child_value)
-
-    walk(tuple(key.split(".")), value)
     return out
 
 
@@ -1433,7 +1437,7 @@ def _loaded_at(key: str, overlay_value: object) -> object:
     """
     try:
         raw = json.loads(read_endorsed_config_text(config_path()))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raw = {}
     base_value = _dict_get(raw, key) if isinstance(raw, dict) else _MISSING
     if overlay_value is _MISSING:

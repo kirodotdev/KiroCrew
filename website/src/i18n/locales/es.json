@@ -2777,6 +2777,26 @@
         "version": "Versión {{semver}}",
         "version_label": "Versión",
         "signin_timed_out": "El inicio de sesión no terminó. Vuelve a iniciar sesión."
+      },
+      "ownerActions": {
+        "kind": {
+          "host_attach": "Conectar una máquina",
+          "host_check": "Comprobar una máquina conectada",
+          "host_detach": "Desconectar una máquina",
+          "host_forget": "Olvidar una máquina eliminada",
+          "host_sign_in_code": "Mostrar el código de inicio de sesión de una máquina",
+          "host_attached_for_others": "Listar máquinas conectadas para otras apps",
+          "pod_sign_in_set_mode": "Elegir cómo inician sesión los pods",
+          "pod_sign_in_set_key": "Guardar la clave con la que inician sesión los pods",
+          "pod_sign_in_remove_key": "Quitar la clave con la que inician sesión los pods",
+          "gateway_restart": "Reiniciar el gateway",
+          "gateway_cutover": "Mover el gateway a otro checkout"
+        },
+        "heading": "Lo que sus herramientas pueden pedirte",
+        "risk_low": "Riesgo bajo: se aprueba por ti con “Confiar en todas las herramientas” o YOLO",
+        "risk_high": "Riesgo alto: se aprueba por ti con “Confiar en todas las herramientas” o YOLO",
+        "risk_owner_types": "Lo escribes tú: ningún modo de aprobación lo responde por ti",
+        "risk_no_question": "Se ejecuta sin preguntar"
       }
     },
     "artifactBody": {
@@ -5206,6 +5226,16 @@
       "tell_kiro_about_you": "Háblale a Kiro de ti",
       "your_role": "Tu rol",
       "translucent_panels_short_desc": "Deja que el contenido se vea a través de la barra superior y el cuadro de mensaje, como vidrio esmerilado."
+    },
+    "pageIntro": {
+      "schedule_title": "¿Es tu primera vez aquí? Qué es una programación",
+      "schedule_body": "Una programación ejecuta una tarea a las horas que elijas y te informa del resultado, aunque esta ventana esté cerrada. Ejemplo: un resumen de tus pull requests cada día laborable a las 8:45.",
+      "schedule_body_while_running": "Una programación ejecuta una tarea a las horas que elijas y te informa del resultado mientras Crew está en marcha. Ejemplo: un resumen de tus pull requests cada día laborable a las 8:45.",
+      "schedule_example_prompt": "Cada día laborable a las 8:45, hazme un resumen de mis pull requests abiertas",
+      "set_up_in_chat": "Crear una en el chat",
+      "turn_off": "Desactivar las guías de página",
+      "close": "Cerrar esta guía",
+      "save_failed": "No se pudo guardar tu elección. Cierra la guía de página otra vez en tu próxima visita."
     },
     "pastedChip": {
       "collapse_paste": "Contraer el texto pegado",
@@ -7816,6 +7846,24 @@
       "kind_schedule_create": "Tarea programada nueva",
       "kind_schedule_update": "Cambio de tarea programada",
       "kind_secret_save": "Secreto",
+      "kind_owner_action": "Acción del propietario",
+      "owner_action_notice": {
+        "attach_notice": "Un pod allí se ejecuta como {{user}} y puede leer y cambiar los archivos de ese usuario.",
+        "attach_key_notice": "Un pod allí se ejecuta como {{user}}, puede leer y cambiar los archivos de ese usuario y recibe la clave de API de Kiro de los pods."
+      },
+      "owner_action_pod_hint": "Un pod es una copia de {{productName}} que hace el trabajo de esta app; {{user}} es la cuenta que usa en esa máquina.",
+      "owner_action_undo_attach": "Para deshacerlo más tarde, pide a la app que desconecte esta máquina.",
+      "owner_action_undo_key": "Para deshacerlo más tarde, pide a la app que quite la clave de pods guardada: se borra entonces de cada máquina conectada, y un pod que ya está en marcha sigue iniciando sesión con ella hasta que se reinicia.",
+      "owner_action_key_hint": "Cada pod nuevo guarda una copia de esta clave en su máquina e inicia sesión en Kiro con ella. Un pod es una copia de {{productName}} que hace el trabajo de una app.",
+      "owner_action_unanswered": "Si nadie responde a tiempo, la tarjeta caduca y nada cambia.",
+      "kind_owner_action_grant": "¿Permitir sin preguntar?",
+      "primary_owner_action_grant": "Permitir",
+      "primary_owner_action_revoke": "Detener",
+      "kind_owner_action_revoke": "Dejar de permitir sin preguntar",
+      "decline_owner_action_revoke": "Seguir permitiendo",
+      "primary_owner_action": "Permitir una vez",
+      "primary_owner_action_lasting": "Permitir",
+      "decline_owner_action": "No permitir",
       "kind_setting_change": "Ajuste",
       "kind_template_update": "Plantilla de agente",
       "kind_template_mcp_server": "Servidor MCP",
@@ -9351,6 +9399,16 @@
       "bots_made_hint": "La app puede usarlos mediante la Crew API sin que los marques.",
       "bots_none": "Todavía no tienes Bots.",
       "bots_save": "Guardar acceso a Bot",
+      "owner_grants_title": "Permitido sin preguntar",
+      "owner_grant_attach": "Conectar máquinas que coinciden con {{glob}}",
+      "owner_grant_detach": "Desconectar máquinas que coinciden con {{glob}}",
+      "owner_grant_detach_clean": "Desconectar máquinas que coinciden con {{glob}} y borrar su carpeta host-pods",
+      "owner_grant_mode": "Cambiar los pods a {{modes}}",
+      "owner_grant_ends": "Termina el {{date}}",
+      "owner_grant_uses": "Usos restantes: {{n}}",
+      "owner_grant_revoke": "Revocar",
+      "owner_grants_failed": "No se pudieron cargar estos permisos. Recarga la página para intentarlo de nuevo.",
+      "owner_grant_revoke_failed": "No se pudo detener este permiso. Inténtalo de nuevo.",
       "bots_saved": "Guardado.",
       "grants_reconsent_link_hosts": "Hosts de enlaces: permite que las tarjetas de la app vean enlaces a estos sitios en los mensajes del chat.",
       "grants_reconsent_link_patterns": "Patrones de texto: permite que las tarjetas de la app vean el texto del chat que coincide con estos patrones.",
@@ -9443,6 +9501,7 @@
         "staged": "La versión de la App Store de {{name}} ya está descargada y verificada. {{name}} cambia a ella la próxima vez que {{productName}} se reinicie.",
         "keeps_builtin_until": "Hasta entonces sigue siendo una app integrada.",
         "keeps_builtin": "Sigue siendo una app integrada.",
+        "unavailable_until": "Hasta que se instale su versión de la App Store, esta app no está disponible y no se ejecuta ninguna de sus tareas programadas.",
         "installed_needs_newer_host": "La versión instalada de {{name}} necesita un {{productName}} más reciente. Actualiza {{productName}}; tus datos no cambian."
       },
       "grants_reconsent_composer_actions": "Botones del editor: permite que la app añada estos botones al menú + del editor. Un clic inserta el texto de la app en tu borrador; la app no puede ver el borrador ni enviarlo.",
@@ -9496,7 +9555,8 @@
       "owner_ceilings_add_row": "Añadir fila",
       "owner_ceilings_remove_row": "Quitar fila",
       "owner_ceilings_ask_why": "Pregunta al agente por qué",
-      "owner_ceilings_ask_why_prompt": "Explícame esto y cómo puedo arreglarlo a mano. Tú no puedes abrir ni cambiar este archivo. {{message}}"
+      "owner_ceilings_ask_why_prompt": "Explícame esto y cómo puedo arreglarlo a mano. Tú no puedes abrir ni cambiar este archivo. {{message}}",
+      "owner_grant_for_app": "{{what}}, para {{app}}"
     },
     "appPage": {
       "loading_app": "Cargando la app…",
@@ -13822,9 +13882,6 @@
         "pod_host_sign_in_desc_summary": "Las máquinas de prueba de Dev Fleet inician sesión como tú, salvo que tengan su propio inicio de sesión. Sus chats cuentan para tu plan.",
         "visual_refresh": "Renovación visual",
         "visual_refresh_desc": "Un nuevo aspecto del panel, aún en desarrollo. Todavía no cambia nada.",
-        "background_compaction": "Resumir por adelantado los chats largos de Kiro Agent",
-        "background_compaction_desc": "{{productName}} escribe por adelantado un resumen de un chat largo, así el chat se detiene menos veces para acortar su historial. Las tareas programadas no se incluyen.",
-        "background_compaction_cost": "Cada resumen es una solicitud extra al modelo del chat y consume créditos.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Añade máquinas remotas gestionadas por Kiro a Añadir Crew en Configuración > Crew remoto. Mientras uses su inicio de sesión de empresa, no puedes chatear con el agente en este equipo.",
         "app_browser_sdk": "Acceso de apps al navegador",
@@ -13847,7 +13904,7 @@
         "crew_reply_status": "Estado de los trabajadores bajo la respuesta",
         "crew_reply_status_desc": "Una línea bajo la última respuesta de un conductor dice qué hacen sus trabajadores. Haz clic para abrir Trabajadores.",
         "first_run_cards": "Tres tarjetas de inicio en un chat nuevo",
-        "first_run_cards_desc": "Un clic en una tarjeta envía su texto al instante.",
+        "first_run_cards_desc": "Un clic en una tarjeta envía su texto al instante. También muestra guías de página, que dicen para qué sirve una página.",
         "crew_api_data": "Artefactos mediante la Crew API",
         "crew_api_data_desc": "Incluye: la lista de artefactos, la lista de versiones de un artefacto y sus comentarios. Desactívalo si una de estas páginas no carga.",
         "kas_subagents_permissions": "Un subagente ejecuta sin aprobación solo lo que su chat ejecuta sin aprobación. Una lista denyByDefault sigue aplicándose aunque la shell esté aprobada de antemano.",
@@ -17964,7 +18021,11 @@
         "default_session_folder_none": "Ninguna (sin carpeta)",
         "default_session_folder_deleted": "Carpeta eliminada",
         "default_session_folder_save_failed": "No se pudo guardar la carpeta predeterminada. Inténtalo de nuevo.",
-        "default_session_folder_load_failed": "No se pudieron cargar tus carpetas de la barra lateral, así que no aparecen aquí."
+        "default_session_folder_load_failed": "No se pudieron cargar tus carpetas de la barra lateral, así que no aparecen aquí.",
+        "background_compaction": "Compactar los chats largos en segundo plano",
+        "background_compaction_desc": "{{productName}} escribe por adelantado un resumen de un chat largo, así el chat se detiene menos veces para acortar su historial. Las tareas programadas no se incluyen.",
+        "background_compaction_cost": "Cada resumen es una solicitud extra al modelo del chat y consume créditos.",
+        "failed_to_save_background_compaction": "No se pudo guardar la compactación en segundo plano"
       },
       "computerUsePanel": {
         "more_title": "Más",
@@ -20002,6 +20063,7 @@
       },
       "sttSettings": {
         "language_auto": "Detectar el idioma automáticamente",
+        "language_auto_provider": "Automático",
         "allow_microphone_access_to_show_device_names": "Permite el acceso al micrófono para ver los nombres de los dispositivos",
         "aws_credentials_profile_for_transcribe_blank_def": "Perfil de credenciales de AWS para Transcribe (vacío = cadena predeterminada)",
         "aws_profile_transcribe": "Perfil de AWS (Transcribe)",
@@ -24265,6 +24327,11 @@
       "pause": "Pausar",
       "resume": "Reanudar",
       "stop": "Detener",
+      "hide": "Ocultar «Pregúntale a {{productName}}»",
+      "hide_only": "Ocultar.",
+      "stop_and_hide": "Detener y ocultar.",
+      "reopen_shortcut": "Ábrelo de nuevo con {{shortcut}}.",
+      "reopen_menu_bar": "Ábrelo de nuevo desde la barra de menús.",
       "new": "Nuevo",
       "send": "Enviar",
       "state_failed": "No se pudo conectar con {{productName}}",

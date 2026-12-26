@@ -25,7 +25,7 @@ import {
   COMPLETION_KEEP_CHARS_DEFAULT, type KirocrewConfigShape, COMPACT_CUSTOM, AUTOCOMPACT_PCT_MIN,
   AUTOCOMPACT_PCT_MAX, PREFERRED_LANGUAGE_OPTIONS, preferredLanguageLabels, asPreferredLanguage,
   IDLE_COMPACTION_MIN_PCT_MIN, IDLE_COMPACTION_MIN_PCT_MAX, IDLE_COMPACTION_MIN_PCT_DEFAULT,
-  COMPACTION_METHOD_OPTIONS, compactionMethodLabels,
+  COMPACTION_METHOD_OPTIONS, compactionMethodLabels, BACKGROUND_COMPACTION_PATH,
 } from './chatPanelOptions'
 import { useChatPanelDashboard } from './useChatPanelDashboard'
 import { useChatPanelTypedFields } from './useChatPanelTypedFields'
@@ -206,6 +206,28 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
       i18nT('pages.settings.chatPanel.failed_to_save_compaction_method')
     )
   )
+  // ── Background compaction (server-side; on unless stored false) ──
+  // Beside Auto-compact: both set how a chat's history is shortened. The gateway
+  // reads it at each turn (background_compaction_scope.enabled).
+  const shownBackgroundCompaction = overlay.shown(
+    BACKGROUND_COMPACTION_PATH,
+    mcCfg?.session?.background_compaction !== false
+  )
+  const backgroundCompactionMut = useMutation({
+    ...overlay.mutationOpts<boolean>({
+      queryKey: ['kirocrewConfig'],
+      mutationFn: (v: boolean) => api.patchConfig(BACKGROUND_COMPACTION_PATH, v),
+      path: () => BACKGROUND_COMPACTION_PATH,
+      displayValue: v => v,
+      applyToCache: (cached, v) => setConfigPathValue(cached as KirocrewConfigShape, BACKGROUND_COMPACTION_PATH, v),
+      onFailure: (err: unknown) => {
+        setPathSaveError(BACKGROUND_COMPACTION_PATH, saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_background_compaction')))
+        setChatSaveFailTick(t => t + 1)
+      },
+      onSupersede: clearOwnPathError,
+    }),
+    scope: { id: BACKGROUND_COMPACTION_PATH },
+  })
   const titleRefreshMut = useMutation({
     ...overlay.mutationOpts<number>({
       queryKey: ['kirocrewConfig'],
@@ -906,6 +928,15 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               <FieldHint message={compactClampNotice} />
             </>
           )}
+          <SettingsToggle
+            label={i18nT('pages.settings.chatPanel.background_compaction')}
+            description={i18nT('pages.settings.chatPanel.background_compaction_cost')}
+            hint={i18nT('pages.settings.chatPanel.background_compaction_desc')}
+            checked={mcQ.data !== undefined && shownBackgroundCompaction}
+            onChange={v => backgroundCompactionMut.mutate(v)}
+            disabled={!mcQ.isSuccess}
+            configKey="session.background_compaction"
+          />
           <SettingsSelect
             label={i18nT('pages.settings.chatPanel.compaction_method')}
             description={i18nT('pages.settings.chatPanel.compaction_method_desc')}

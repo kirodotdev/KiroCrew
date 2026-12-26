@@ -491,6 +491,16 @@ def test_a_launched_host_with_a_pod_lane_can_run_pods(world) -> None:
 # ── what a detach says is left ──
 
 
+def test_removing_an_attached_host_answers_what_stays_on_it(world, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_SSH_FAIL", "ssh: connect to host box port 22: Connection timed out")
+    job = _attach(world)
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
+    view = _run(sdk.remove(job.id))
+    assert view["removal"] == "detach" and view["removed_at"] > 0
+    assert view["left_behind"] == ha.NOTHING_MADE
+    assert view["pods_stopped"] == [] and view["pods_left"] == [] and view["cleaned"] is False
+
+
 def test_a_host_never_reached_says_nothing_is_left(world, monkeypatch) -> None:
     monkeypatch.setenv("FAKE_SSH_FAIL", "ssh: connect to host box port 22: Connection timed out")
     job = _attach(world)

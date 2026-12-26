@@ -385,6 +385,8 @@ class DashboardState:
         task_runner: TaskRunner | None = None,
         slack_client: Any = None,
         owner_id: str = "",
+        # The stored notes, loaded off the loop by a caller on one; None reads them here.
+        notifications: list[dict[str, Any]] | None = None,
     ):
         self.sessions = sessions
         # ``/api/session-keepalive`` looks a session up in this registry, so the
@@ -664,7 +666,9 @@ class DashboardState:
         # Per-instance (see the class-level frozenset baseline for why).
         self.unrestored_slot_keys: set[str] = set()
         self.deferred_member_slot_keys: set[str] = set()
-        self._notification_log: list[dict[str, Any]] = _load_notifications()
+        self._notification_log: list[dict[str, Any]] = (
+            _load_notifications() if notifications is None else notifications
+        )
         self._notification_coordinator = _new_notification_coordinator(
             web_push_fanout=lambda note: self._fan_out_web_push(note)
         )
@@ -1037,6 +1041,8 @@ class DashboardState:
         # Slack channel name resolver (lazy-initialized on first /api/slack/channels hit)
         self._channel_resolver: Any = None
         self._refine_input: str = ""
+        #: The session that started the refine above ("" for the owner): ``_foreign_refine_refusal``.
+        self._refine_origin: str = ""
         self._refine_task: asyncio.Task | None = None  # type: ignore[type-arg]
         self._refine_session_key: str = ""
         # slack_client is set via constructor param above; gateway may override later

@@ -166,10 +166,24 @@ _CAP_REASONS = {
 #: opt-out, ``"<default>"`` for the shared 64 KB ceiling, or the literal
 #: expression passed for a per-route cap.
 _CAP_REGISTER: dict[str, tuple[str, str]] = {
-    # An attach-route body: an app, a destination, a port, a label and a flag, so 4 KiB is
-    # the cap (the attach route reads it, and check and detach through ``_own_host``).
-    "handlers_hosts_attach.py::api_hosts_attach": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
-    "handlers_hosts_attach.py::_own_host": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
+    # An attach-route body: an app, a destination, a port, a label, a flag and a sentence
+    # id, so 4 KiB is the cap (every attach route reads it through ``_body``).
+    "handlers_hosts_attach.py::_body": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
+    # An owner action's request (a tool name, a kind and its small arguments, a wait),
+    # a grant (an app, a kind, a scope, its terms) and a revoke (an id, or an app and a
+    # kind): 16 KiB is above the 4 KiB envelope cap of the request's arguments.
+    "handlers/owner_actions.py::api_owner_action_request": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    "handlers/owner_actions.py::api_owner_action_grant": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    "handlers/owner_actions.py::api_owner_action_revoke": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
     # Pre-existing capped sites -- the bounded read's live consumers.
     "chat_pins.py::api_chat_pins_create": ("<default>", _BOUNDED_BY_DEFAULT),
     # One field: a title of at most 200 characters, or a language model's id.

@@ -91,7 +91,7 @@ describe('desktop agent panel: sending', () => {
     // The error line widens the pill up to the panel's widest before it wraps.
     const notes = screen.getByTestId('desktop-agent-notes')
     expect(notes).toContainElement(screen.getByTestId('desktop-agent-error'))
-    expect(notes).toHaveClass('w-max', 'min-w-59', 'max-w-full')
+    expect(notes).toHaveClass('w-max', 'min-w-68', 'max-w-full')
   })
 
   it('words that pass the narrow field once Send shares its row take the wide face, given back by a refused send included', async () => {

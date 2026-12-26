@@ -1881,6 +1881,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _breaker_threshold,
     )
     from kiro_crew.messaging.dispatch_tools import (  # noqa: F401
+        _MINIMAL_GROUP_CHANNELS,
         _guest_resets_failed,
         _guest_spec_repair_tasks,
         _guest_spec_repairs_finished,
@@ -1890,6 +1891,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _toolless_turn_work_dir,
         guest_allocation_kwargs,
         is_guest_session_key,
+        is_shared_session_key,
         toolless_turns_supported,
         warn_if_toolless_turns_unservable,
     )

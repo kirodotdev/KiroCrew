@@ -2,6 +2,7 @@ import type { ConnectionCallsGrant } from './connectionCallGrant'
 import { i18nT } from '../../i18n/t'
 import type { BackendStatus } from '../../utils/backendStatus'
 import type { AgentToolGrant } from './agentTools'
+import type { DeclaredOwnerAction } from './ownerActions'
 
 /** An app row's `composerActionGrant`: the approved composer buttons, and the ids
  *  of the ones an update added that wait (`apps/composer_action_grants.py`). */
@@ -131,6 +132,8 @@ export type RegistryApp = {
     platform?: { requiresDesktopApp?: boolean }
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
     agentTools?: unknown
+    /** The manifest `ownerActions` block, as written: the install card lists its kinds. */
+    ownerActions?: unknown
   }
 }
 
@@ -158,6 +161,8 @@ export interface AppAdoptionRow {
   state: 'pending' | 'staged' | 'blocked' | 'adopted'
   /** Present only while `state` is `'pending'` (the last transient failure) or `'blocked'`. */
   reason?: AdoptionReasonCode
+  /** Beside `reason`, when this Kiro Crew ships no copy of the app that could run until then. */
+  copyGone?: boolean
   /** Present only once adopted, for a record whose source is the pinned repository.
    *  Copied from the wheel's pin, never from the app's manifest. */
   legacyNav?: { route: string; icon: string }
@@ -209,6 +214,8 @@ export type StagedGrantRows = {
   awsCliGrant?: { approved: string[]; staged: string[] }
   /** `permissions.workflows` ids: approved, and held for the owner (apps/app_workflows.py). */
   workflowsGrant?: { approved: string[]; staged: string[] }
+  /** The `ownerActions` kinds the owner approved, and the ones an install or update holds back. */
+  ownerActionsGrant?: { approved: DeclaredOwnerAction[]; staged: DeclaredOwnerAction[] }
   /** `permissions.hostData` entries: approved, and held for the owner (apps/host_data_grants.py). */
   hostDataGrant?: { approved: string[]; staged: string[] }
   /** `permissions.browserRecipes` the owner approved, the ones waiting, the watch ones split by the separate run-by-itself yes, and whether the `app_browser_sdk` preview is on; grant entries, absent when undeclared. */
@@ -284,6 +291,8 @@ export type InstalledApp = StagedGrantRows & {
     author: string
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
     agentTools?: unknown
+    /** The manifest `ownerActions` block, as written: the install card lists its kinds. */
+    ownerActions?: unknown
     agents?: string[]
     skills?: string[]
     sops?: string[]

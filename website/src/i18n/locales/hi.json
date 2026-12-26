@@ -2725,6 +2725,26 @@
         "version": "संस्करण {{semver}}",
         "version_label": "संस्करण",
         "signin_timed_out": "साइन-इन पूरा नहीं हुआ। फिर से साइन इन करो।"
+      },
+      "ownerActions": {
+        "kind": {
+          "host_attach": "मशीन जोड़ना",
+          "host_check": "जुड़ी मशीन जाँचना",
+          "host_detach": "मशीन हटाना",
+          "host_forget": "हटाई गई मशीन भूलना",
+          "host_sign_in_code": "मशीन का साइन-इन कोड दिखाना",
+          "host_attached_for_others": "दूसरे ऐप के लिए जुड़ी मशीनों की सूची",
+          "pod_sign_in_set_mode": "Pod के साइन-इन का तरीका चुनना",
+          "pod_sign_in_set_key": "Pod के साइन-इन की कुंजी सहेजना",
+          "pod_sign_in_remove_key": "Pod के साइन-इन की कुंजी हटाना",
+          "gateway_restart": "गेटवे फिर से शुरू करना",
+          "gateway_cutover": "गेटवे को दूसरे checkout में ले जाना"
+        },
+        "heading": "इसके टूल तुमसे क्या करने को कह सकते हैं",
+        "risk_low": "कम जोखिम: “सभी टूल पर भरोसा” या YOLO में तुम्हारी ओर से स्वीकृत",
+        "risk_high": "उच्च जोखिम: “सभी टूल पर भरोसा” या YOLO में तुम्हारी ओर से स्वीकृत",
+        "risk_owner_types": "तुम इसे खुद टाइप करते हो: कोई स्वीकृति मोड तुम्हारी ओर से उत्तर नहीं देता",
+        "risk_no_question": "बिना पूछे चलता है"
       }
     },
     "artifactBody": {
@@ -5114,6 +5134,16 @@
       "tell_kiro_about_you": "Kiro को अपने बारे में बताओ",
       "your_role": "तुम्हारी भूमिका",
       "translucent_panels_short_desc": "ऊपर की बार और संदेश बॉक्स से सामग्री झलकने दो, धुंधले काँच की तरह।"
+    },
+    "pageIntro": {
+      "schedule_title": "यहाँ नए हो? शेड्यूल क्या है",
+      "schedule_body": "शेड्यूल तय समय पर एक काम चलाता है और तुम्हें नतीजा बताता है, यह विंडो बंद होने पर भी। उदाहरण: हर कामकाजी दिन 8:45 बजे तुम्हारे पुल रिक्वेस्ट का सारांश।",
+      "schedule_body_while_running": "जब तक Crew चल रहा है, शेड्यूल तय समय पर एक काम चलाता है और तुम्हें नतीजा बताता है। उदाहरण: हर कामकाजी दिन 8:45 बजे तुम्हारे पुल रिक्वेस्ट का सारांश।",
+      "schedule_example_prompt": "हर कामकाजी दिन 8:45 बजे मुझे मेरे खुले पुल रिक्वेस्ट का सारांश दो",
+      "set_up_in_chat": "चैट में एक सेट अप करो",
+      "turn_off": "पेज गाइड बंद करो",
+      "close": "यह गाइड बंद करो",
+      "save_failed": "तुम्हारी पसंद सेव नहीं हो सकी। अगली बार आने पर पेज गाइड फिर से बंद करो।"
     },
     "pastedChip": {
       "collapse_paste": "पेस्ट समेटें",
@@ -7677,6 +7707,24 @@
       "kind_schedule_create": "नया शेड्यूल",
       "kind_schedule_update": "शेड्यूल में बदलाव",
       "kind_secret_save": "सीक्रेट",
+      "kind_owner_action": "मालिक की कार्रवाई",
+      "owner_action_notice": {
+        "attach_notice": "वहाँ का pod {{user}} के रूप में चलता है और उस उपयोगकर्ता की फ़ाइलें पढ़ और बदल सकता है।",
+        "attach_key_notice": "वहाँ का pod {{user}} के रूप में चलता है, उस उपयोगकर्ता की फ़ाइलें पढ़ और बदल सकता है, और pod की Kiro API कुंजी पाता है।"
+      },
+      "owner_action_pod_hint": "pod, {{productName}} की एक प्रति है जो इस ऐप का काम करती है; {{user}} वह खाता है जिसे यह उस मशीन पर इस्तेमाल करता है।",
+      "owner_action_undo_attach": "बाद में इसे वापस लेने के लिए ऐप से यह मशीन हटाने को कहो।",
+      "owner_action_undo_key": "बाद में इसे वापस लेने के लिए ऐप से सहेजी गई Pod कुंजी हटाने को कहो: तब कुंजी हर जुड़ी मशीन से मिट जाती है, और पहले से चल रहा Pod रीस्टार्ट होने तक उसी से साइन इन करता रहता है।",
+      "owner_action_key_hint": "हर नया pod इस कुंजी की एक प्रति अपनी मशीन पर रखता है और उससे Kiro में साइन इन करता है। pod, {{productName}} की एक प्रति है जो किसी ऐप का काम करती है।",
+      "owner_action_unanswered": "अगर समय पर कोई उत्तर नहीं देता, तो कार्ड की अवधि समाप्त हो जाती है और कुछ नहीं बदलता।",
+      "kind_owner_action_grant": "बिना पूछे अनुमति दो?",
+      "primary_owner_action_grant": "अनुमति दो",
+      "primary_owner_action_revoke": "रोकें",
+      "kind_owner_action_revoke": "बिना पूछे अनुमति देना बंद करो",
+      "decline_owner_action_revoke": "अनुमति देते रहें",
+      "primary_owner_action": "एक बार अनुमति दो",
+      "primary_owner_action_lasting": "अनुमति दो",
+      "decline_owner_action": "अनुमति न दो",
       "kind_setting_change": "सेटिंग",
       "kind_template_update": "एजेंट टेम्पलेट",
       "kind_template_mcp_server": "MCP सर्वर",
@@ -9177,6 +9225,16 @@
       "bots_made_hint": "ऐप इन्हें बिना चुने Crew API से इस्तेमाल कर सकता है।",
       "bots_none": "अभी तुम्हारे पास कोई Bot नहीं है।",
       "bots_save": "Bot पहुँच सहेजो",
+      "owner_grants_title": "बिना पूछे अनुमति",
+      "owner_grant_attach": "{{glob}} से मेल खाने वाली मशीनें जोड़ना",
+      "owner_grant_detach": "{{glob}} से मेल खाने वाली मशीनें अलग करना",
+      "owner_grant_detach_clean": "{{glob}} से मेल खाने वाली मशीनें अलग करना और उनका host-pods फ़ोल्डर हटाना",
+      "owner_grant_mode": "पॉड को {{modes}} पर बदलना",
+      "owner_grant_ends": "{{date}} को समाप्त",
+      "owner_grant_uses": "बचे उपयोग: {{n}}",
+      "owner_grant_revoke": "वापस लो",
+      "owner_grants_failed": "ये अनुमतियाँ लोड नहीं हो सकीं। फिर से कोशिश करने के लिए पेज रीलोड करो।",
+      "owner_grant_revoke_failed": "यह अनुमति रोकी नहीं जा सकी। फिर से कोशिश करो।",
       "bots_saved": "सहेज लिया।",
       "grants_reconsent_link_hosts": "लिंक होस्ट: ऐप के होवर कार्ड को चैट संदेशों में इन साइटों के लिंक देखने देते हैं।",
       "grants_reconsent_link_patterns": "टेक्स्ट पैटर्न: ऐप के होवर कार्ड को चैट का वह टेक्स्ट देखने देते हैं जो इन पैटर्न से मेल खाता है।",
@@ -9269,6 +9327,7 @@
         "staged": "{{name}} का App Store संस्करण डाउनलोड और जाँचा जा चुका है। अगली बार {{productName}} रीस्टार्ट होने पर {{name}} उस पर स्विच हो जाएगा।",
         "keeps_builtin_until": "तब तक यह अंतर्निहित ऐप ही रहेगा।",
         "keeps_builtin": "यह अंतर्निहित ऐप ही रहेगा।",
+        "unavailable_until": "जब तक इसका App Store संस्करण इंस्टॉल नहीं होता, यह ऐप उपलब्ध नहीं है, और इसका कोई भी निर्धारित काम नहीं चलता।",
         "installed_needs_newer_host": "{{name}} के इंस्टॉल किए गए संस्करण को नया {{productName}} चाहिए। {{productName}} अपडेट करो; तुम्हारा डेटा नहीं बदला है।"
       },
       "grants_reconsent_composer_actions": "कंपोज़र बटन: ऐप को कंपोज़र के + मेनू में ये बटन जोड़ने देता है। क्लिक करने पर ऐप का टेक्स्ट तुम्हारे ड्राफ़्ट में डलता है; ऐप ड्राफ़्ट को देख या भेज नहीं सकता।",
@@ -9322,7 +9381,8 @@
       "owner_ceilings_add_row": "पंक्ति जोड़ो",
       "owner_ceilings_remove_row": "पंक्ति हटाओ",
       "owner_ceilings_ask_why": "एजेंट से वजह पूछो",
-      "owner_ceilings_ask_why_prompt": "मुझे यह समझाओ और बताओ कि मैं इसे हाथ से कैसे ठीक करूँ। तुम खुद यह फ़ाइल न खोल सकते हो न बदल सकते हो। {{message}}"
+      "owner_ceilings_ask_why_prompt": "मुझे यह समझाओ और बताओ कि मैं इसे हाथ से कैसे ठीक करूँ। तुम खुद यह फ़ाइल न खोल सकते हो न बदल सकते हो। {{message}}",
+      "owner_grant_for_app": "{{what}}, {{app}} के लिए"
     },
     "appPage": {
       "loading_app": "ऐप लोड हो रहा है…",
@@ -13480,9 +13540,6 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet की टेस्ट मशीनें तुम्हारे नाम से साइन इन करती हैं, जब तक उनका अपना साइन-इन न हो। उनकी चैट तुम्हारे प्लान में गिनी जाती हैं।",
         "visual_refresh": "विज़ुअल रिफ़्रेश",
         "visual_refresh_desc": "डैशबोर्ड का बन रहा नया रूप। अभी कुछ नहीं बदला है।",
-        "background_compaction": "लंबी Kiro Agent चैट का पहले से सारांश बनाओ",
-        "background_compaction_desc": "{{productName}} लंबी चैट का सारांश पहले से लिख देता है, ताकि चैट अपना इतिहास छोटा करने के लिए कम रुके। शेड्यूल किए गए काम इसमें शामिल नहीं हैं।",
-        "background_compaction_cost": "हर सारांश चैट के मॉडल को एक अतिरिक्त अनुरोध है, जिसमें क्रेडिट लगते हैं।",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "सेटिंग्स > रिमोट क्रू के “Crew जोड़ो” में Kiro द्वारा संभाली जाने वाली रिमोट मशीनें जोड़ता है। जब तक तुम उनका कंपनी साइन-इन इस्तेमाल करते हो, इस कंप्यूटर पर एजेंट से चैट नहीं कर सकते।",
         "app_browser_sdk": "ऐप ब्राउज़र एक्सेस",
@@ -13505,7 +13562,7 @@
         "crew_reply_status": "जवाब के नीचे कार्यकर्ताओं की स्थिति",
         "crew_reply_status_desc": "conductor के सबसे नए जवाब के नीचे एक पंक्ति बताती है कि उसके कार्यकर्ता क्या कर रहे हैं। कार्यकर्ता खोलने के लिए उस पर क्लिक करो।",
         "first_run_cards": "नई चैट में तीन शुरुआती कार्ड",
-        "first_run_cards_desc": "कार्ड पर क्लिक करते ही उसका टेक्स्ट भेज दिया जाता है।",
+        "first_run_cards_desc": "कार्ड पर क्लिक करते ही उसका टेक्स्ट भेज दिया जाता है। पेज गाइड भी दिखाता है, जो बताती हैं कि पेज किस काम का है।",
         "crew_api_data": "Crew API से आर्टिफ़ैक्ट",
         "crew_api_data_desc": "शामिल: आर्टिफ़ैक्ट सूची, किसी आर्टिफ़ैक्ट की वर्ज़न सूची और उसकी टिप्पणियाँ। कोई पेज लोड न हो तो इसे बंद करो।",
         "kas_subagents_permissions": "सब-एजेंट बिना मंज़ूरी सिर्फ़ वही चलाता है जो उसकी चैट बिना मंज़ूरी चलाती है। शेल पहले से मंज़ूर हो, तब भी denyByDefault सूची लागू रहती है।",
@@ -17512,7 +17569,11 @@
         "default_session_folder_none": "कोई नहीं (बिना फ़ोल्डर)",
         "default_session_folder_deleted": "हटाया गया फ़ोल्डर",
         "default_session_folder_save_failed": "डिफ़ॉल्ट फ़ोल्डर सहेजा नहीं जा सका। फिर से कोशिश करो।",
-        "default_session_folder_load_failed": "तुम्हारे साइडबार फ़ोल्डर लोड नहीं हो सके, इसलिए वे यहाँ नहीं दिख रहे हैं।"
+        "default_session_folder_load_failed": "तुम्हारे साइडबार फ़ोल्डर लोड नहीं हो सके, इसलिए वे यहाँ नहीं दिख रहे हैं।",
+        "background_compaction": "लंबी चैट को बैकग्राउंड में कॉम्पैक्ट करो",
+        "background_compaction_desc": "{{productName}} लंबी चैट का सारांश पहले से लिख देता है, ताकि चैट अपना इतिहास छोटा करने के लिए कम रुके। शेड्यूल किए गए काम इसमें शामिल नहीं हैं।",
+        "background_compaction_cost": "हर सारांश चैट के मॉडल को एक अतिरिक्त अनुरोध है, जिसमें क्रेडिट लगते हैं।",
+        "failed_to_save_background_compaction": "बैकग्राउंड कॉम्पैक्शन सहेजा नहीं जा सका"
       },
       "computerUsePanel": {
         "more_title": "अधिक",
@@ -19529,6 +19590,7 @@
       },
       "sttSettings": {
         "language_auto": "भाषा अपने आप पहचानें",
+        "language_auto_provider": "स्वतः",
         "allow_microphone_access_to_show_device_names": "डिवाइस के नाम दिखाने के लिए माइक्रोफ़ोन एक्सेस की अनुमति दें",
         "aws_credentials_profile_for_transcribe_blank_def": "Transcribe के लिए AWS क्रेडेंशियल प्रोफ़ाइल (खाली = डिफ़ॉल्ट चेन)",
         "aws_profile_transcribe": "AWS प्रोफ़ाइल (Transcribe)",
@@ -23729,6 +23791,11 @@
       "pause": "विराम दो",
       "resume": "फिर से शुरू करो",
       "stop": "रोको",
+      "hide": "“{{productName}} से पूछो” छिपाओ",
+      "hide_only": "छिपाओ।",
+      "stop_and_hide": "रोको और छिपाओ।",
+      "reopen_shortcut": "{{shortcut}} से इसे फिर खोलो।",
+      "reopen_menu_bar": "मेन्यू बार से इसे फिर खोलो।",
       "new": "नया",
       "send": "भेजो",
       "state_failed": "{{productName}} तक नहीं पहुँच सके",

@@ -76,6 +76,7 @@ async def test_the_owner_gets_the_capabilities_this_gateway_serves(monkeypatch) 
             name: name
             in {
                 "background",
+                "chat_close",
                 "chat_create",
                 "chat_edit",
                 "file_uploads",
@@ -108,6 +109,7 @@ def test_no_feature_is_reported_that_no_route_serves() -> None:
     assert instance.SERVED_FEATURES == frozenset(
         {
             "background",
+            "chat_close",
             "chat_create",
             "chat_edit",
             "file_uploads",
@@ -377,7 +379,7 @@ async def test_an_apps_capabilities_come_from_its_grant_and_read_no_owner_catalo
     assert body == {
         "api_version": {"current": "1.0"},
         # POST /v1/files is served; no turn takes a file yet, so input stays text. What a
-        # chat's tool calls carry, and the create of a chat, are the owner's alone.
+        # chat's tool calls carry, and creating and closing a chat, are the owner's alone.
         "features": {name: name in {"background", "file_uploads"} for name in instance.FEATURES},
         # A grant runs nothing today, so GET /v1/models gives it an empty list too.
         "agents": {},

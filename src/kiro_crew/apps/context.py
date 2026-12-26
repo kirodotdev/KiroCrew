@@ -47,6 +47,7 @@ from kiro_crew.apps.host_exports_sdk import HostExportsSDK
 from kiro_crew.apps.job_sdk import JobSDK
 from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
 from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
+from kiro_crew.apps.owner_actions_sdk import AppOwnerActionsSDK
 from kiro_crew.apps.scrub_sdk import ScrubSDK
 from kiro_crew.apps.sealed_record_sdk import SealedRecordSDK
 from kiro_crew.apps.seams_sdk import SeamsSDK
@@ -264,6 +265,10 @@ class AppContext:
     # reads and writes that app's own record and no other, from code that already runs
     # in the gateway.
     sealed_record: SealedRecordSDK = field(init=False)
+    # How this app's agent tools ask core for an owner action (seam level 113,
+    # ``owner_actions_sdk``): it builds the answer a tool returns, and calls nothing.
+    # Unconditional, like `untrusted`: core checks the app's declared kinds per request.
+    owner_actions: AppOwnerActionsSDK = field(init=False)
     # This app's provider for a seam core declares and asks (seam level 66,
     # ``seams_sdk``), under its own id and for this load only. Unconditional, like
     # `sealed_record`: built from `name`, it narrows what in-process code can already
@@ -274,6 +279,7 @@ class AppContext:
         self.untrusted = UntrustedTextSDK(self.name)
         self.appearance_packs = AppearancePacks(self.data_dir)
         self.sealed_record = SealedRecordSDK(self.name)
+        self.owner_actions = AppOwnerActionsSDK(self.name, http_app=self.http_app)
         self.seams = SeamsSDK(self.name)
 
     @property

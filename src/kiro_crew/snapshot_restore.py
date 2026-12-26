@@ -42,6 +42,7 @@ from kiro_crew.skill_usage import SKILL_USAGE_FILENAME
 from kiro_crew.snapshot_archive import (
     _bundle_carries_named_stores,
     _could_not_carry,
+    _ntfs_case_key,
     _safe_name,
 )
 from kiro_crew.snapshot_components import (
@@ -746,6 +747,29 @@ def _refuse_corrupt_source_databases(
             return True  # replace installs everything the bundle carries
         return _merge_reads(rel)
 
+    def _product_in_another_case(rel: str) -> str:
+        """The product database that *rel* spells in another case, or ``""``.
+
+        NTFS matches names without case, so ``workspace/knowledge/KNOWLEDGE.DB`` is
+        opened as ``knowledge.db`` once installed. A store's folder is matched the same way.
+        Only names are read here: no file is touched.
+        shortcut: product paths are lower case; compare key to key if one ever is not.
+        """
+        parts = PurePosixPath(rel).parts
+        if len(parts) == 3 and parts[0] == MEMORY_STORES_DIR_NAME:
+            # A store keeps the root memory files' names under its own. Asked here so
+            # that no other name loads the module that owns the store layout.
+            if parts[2].lower() not in CORE_FILES["memory"]:
+                return ""
+            lower = f"{parts[0]}/{parts[1].lower()}/{parts[2].lower()}"
+            if _ntfs_case_key(lower) != _ntfs_case_key(rel):
+                return ""  # asked before the store layout is, which loads its module
+        else:
+            lower = rel.lower()
+        if lower == rel or not is_product_tree_database(lower):
+            return ""
+        return lower if _ntfs_case_key(lower) == _ntfs_case_key(rel) else ""
+
     for component, files in CORE_FILES.items():
         if not _want(components, component):
             continue
@@ -826,12 +850,32 @@ def _refuse_corrupt_source_databases(
             for src in sorted(root.rglob("*")):
                 # Sidecars (`.db-wal`, `.db-shm`) do not match these suffixes, so they
                 # need no separate exclusion.
-                if not src.is_file() or not src.name.endswith((".db", ".sqlite3")):
+                named = src.name.endswith((".db", ".sqlite3"))
+                # On Windows a product database spelled in another case is installed as
+                # that database, so it is picked too, whatever its suffix's case.
+                any_case = platform_compat.IS_WINDOWS and src.name.lower().endswith(
+                    (".db", ".sqlite3")
+                )
+                if not src.is_file() or not (named or any_case):
                     continue
                 rel = src.relative_to(snap).as_posix()
+                product = _product_in_another_case(rel) if any_case else ""
+                if not (named or product):
+                    continue  # no database of ours: dropped before the home is asked
                 if not _will_install(rel):
                     continue
-                _refuse_unless_sound(src, rel, strict=is_product_tree_database(rel))
+                # It is ours only where the product's own name would be installed as
+                # well: a merge that keeps the live database does not read this copy.
+                ours = bool(product)
+                if ours:
+                    # A store is installed whole, under the folder name the bundle gives:
+                    # the question above was the one. Any other product path is asked.
+                    parts = PurePosixPath(rel).parts
+                    if not (len(parts) == 3 and parts[0] == MEMORY_STORES_DIR_NAME):
+                        ours = _will_install(product)
+                if not (named or ours):
+                    continue
+                _refuse_unless_sound(src, rel, strict=ours or is_product_tree_database(rel))
 
 
 def _refuse_unless_json_list(src: Path, label: str) -> None:

@@ -1607,6 +1607,9 @@ def _assemble(
                 name, contract, workflow_text, scalars, local_model, fallback_model,
                 values, stage_dir,
             )
+            lane = _action.with_lenses(
+                host, lane, workflow_text, lambda path: _show_base(worktree, base_sha, path, base)
+            )
         elif action and any(s.key == "prompt" for s in scalars):
             actions[name] = _action.build(
                 host, name, contract, workflow_text, scalars, local_model, fallback_model,

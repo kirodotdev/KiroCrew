@@ -465,6 +465,7 @@ from kiro_crew.dashboard.slowloris import (  # noqa: F401
 from kiro_crew.dashboard.state import (  # noqa: F401
     _DEFAULT_PORT,
     DashboardState,
+    _load_notifications,
     hold_file_to_ring,
 )
 from kiro_crew.dashboard.token_auth import (  # noqa: F401
@@ -831,6 +832,8 @@ async def start_dashboard(
         task_runner=task_runner,
         slack_client=slack_client,
         owner_id=owner_id,
+        # Off-loop: a file no trim has reached can be far past its cap.
+        notifications=await asyncio.to_thread(_load_notifications),
     )
     state.gateway_approval_mode = gateway_approval_mode  # a model's workflow start reads it
     # Before anything can serve a request: until _restore_dashboard_sessions has

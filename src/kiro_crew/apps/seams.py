@@ -371,6 +371,28 @@ def _load_adopted_seams(root: Path) -> None:
             logger.warning("could not load the seam providers of %s", name, exc_info=True)
 
 
+def load_adopted_app(name: str) -> None:
+    """Register what the one-time load would have, had *name* been adopted before it.
+
+    For a deleted copy's app that is swapped in while the gateway runs, before its code
+    starts: the same checks, and :func:`release_app` hands back to these providers too.
+    Blocking, and never raises.
+    """
+    global _loading_thread
+    with _load_lock:
+        if not _builtins_loaded:
+            return  # the load is still to come and finds the adopted tree itself
+        _loading_thread = threading.get_ident()
+        try:
+            from kiro_crew.apps.adopted_seams import register_adopted_seams
+
+            register_adopted_seams(name, sys.modules[__name__])
+        except Exception:
+            logger.warning("could not load the seam providers of %s", name, exc_info=True)
+        finally:
+            _loading_thread = None
+
+
 def _register_frozen_worker_slot_modes(root: Path) -> None:
     """Register the worker slot mode each pin row froze for a builtin whose copy is gone.
 

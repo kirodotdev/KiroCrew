@@ -275,7 +275,8 @@ async def _gateway(
             # still has its endorsed copy. Either way the load below reads the owner's.
             logging.getLogger(__name__).warning("Default config not created: %s", exc)
 
-    cfg = KiroCrewConfig.load()
+    # In a thread, and waited for: a load on the loop does not write an upgrade down.
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
     # Local recording is on by default; the start says so in one stderr line,
     # once per notice version. On a daemon thread, so it neither runs on
     # the loop nor holds the boot back. Imported here: this module's import list

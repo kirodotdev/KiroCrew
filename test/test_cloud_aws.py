@@ -328,6 +328,35 @@ class TestChecked:
             f"ec2:DescribeVpcs failed: {remedy} (see `kirocrew cloud iam-policy`) and retry — "
         )
 
+    def test_an_explicit_deny_names_the_deny_and_offers_no_grant(self, monkeypatch):
+        err = (
+            "An error occurred (AccessDeniedException) when calling the CreateInstances "
+            "operation: User: arn:aws:sts::000000000000:assumed-role/r/s is not authorized to "
+            "perform: lightsail:TagResource on resource: arn:aws:lightsail:us-east-1:"
+            "000000000000:Instance/5f0c with an explicit deny in an identity-based policy"
+        )
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (254, "", err))
+        with pytest.raises(aws.AWSError) as ei:
+            aws.checked(
+                ["lightsail", "create-instances"], "dev", action="lightsail:CreateInstances"
+            )
+        assert ei.value.summary == (
+            "lightsail:CreateInstances failed: a Deny statement refused `lightsail:TagResource` "
+            '(the service: "with an explicit deny in an identity-based policy"); a grant does '
+            "not lift it, so find that statement in the policies of this AWS profile's "
+            "principal and retry"
+        )
+        assert "grant `" not in str(ei.value)
+
+    @pytest.mark.parametrize("see_policy", [True, False])
+    def test_every_remedy_site_reads_a_deny_the_same_way(self, see_policy):
+        deny = "AccessDenied: not authorized to perform: x:Y with an explicit deny in a policy"
+        allow = "AccessDenied: not authorized to perform: x:Y because no policy allows it"
+        assert aws.grant_remedy("x:Y", deny, see_policy=see_policy).startswith(
+            "a Deny statement refused `x:Y`"
+        )
+        assert aws.grant_remedy("x:Y", allow, see_policy=see_policy).startswith("grant `x:Y`")
+
     def test_failure_non_auth_has_no_missing_action(self, monkeypatch):
         monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (2, "", "Parameter validation failed"))
         with pytest.raises(aws.AWSError) as ei:
@@ -742,3 +771,15 @@ class TestATimedOutCallEndsTheHelperTheCliStarted:
             timeout=FALLBACK_TIMEOUT_SECS,
             describe=lambda: "the helper the timed-out CLI started is still running",
         )
+
+
+def test_a_lightsail_denial_points_to_the_lightsail_lanes_policy() -> None:
+    from kiro_crew.cloud import aws as aws_mod
+
+    lane = "kirocrew cloud iam-policy --lane aws_lightsail"
+    assert "--lane" not in aws_mod.grant_remedy("ssm:CreateActivation", "denied")
+    with aws_mod.lane_policy(lane):
+        # Any denied action of a Lightsail launch, its SSM activation included.
+        assert lane in aws_mod.grant_remedy("ssm:CreateActivation", "denied")
+        assert aws_mod.policy_command() == lane
+    assert aws_mod.policy_command() == "kirocrew cloud iam-policy"

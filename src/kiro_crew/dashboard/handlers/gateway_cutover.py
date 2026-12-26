@@ -48,6 +48,7 @@ from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_dashboard_request,
 )
+from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.security import redact
 from kiro_crew.sel import sel
 
@@ -177,25 +178,57 @@ async def api_gateway_cutover(request: web.Request) -> web.Response:
             "undo_conflicts_with_expected_staged",
             "undo and expected_staged are mutually exclusive",
         )
+    result = await run_cutover(
+        path,
+        dry_run=dry_run is True,
+        expected_staged=expected_staged,
+        undo=undo is True,
+        caller=_caller(request),
+    )
+    return web.json_response(result)
+
+
+async def run_cutover(
+    path: str,
+    *,
+    dry_run: bool,
+    expected_staged: str | None,
+    undo: bool,
+    caller: str,
+    actor_words: str = "",
+) -> dict:
+    """Run the cutover and write its audit row: the route's, and an owner action's.
+
+    *caller* is the row's caller; *actor_words* (an owner action's ``via= session= app=
+    tool=``) end its resources.
+    """
     from kiro_crew.gateway_cutover import cutover, target
 
     # Read before the cutover, which can hand this process to its restart: the row names
     # the repository the target belongs to (its git common directory), not just the path.
     repository = await target.repository_of(path)
-    result = await cutover.make_live(
-        path, dry_run is True, expected_staged=expected_staged, undo=undo is True
-    )
+    result = await cutover.make_live(path, dry_run, expected_staged=expected_staged, undo=undo)
     ok = bool(result.get("ok"))
     # A dry run changes nothing, so its row says it planned rather than succeeded.
-    outcome = ("planned" if dry_run is True else "success") if ok else "denied"
-    _audit(
-        request,
-        CUTOVER_OPERATION,
-        outcome,
-        resources=redact(f"{path} repository={repository or 'unknown'}"),
-        error="" if ok else redact(f"{result.get('code', '')}: {result.get('error', '')}"),
-    )
-    return web.json_response(result)
+    outcome = ("planned" if dry_run else "success") if ok else "denied"
+    # A gate-side audit line: the context's redactor, so a loaded companion's pass runs too.
+    resources = redact_log_via_context(f"{path} repository={repository or 'unknown'}")
+    try:
+        sel().log_api_access(
+            caller=caller,
+            operation=CUTOVER_OPERATION,
+            outcome=outcome,
+            source="dashboard",
+            resources=f"{resources} {actor_words}".rstrip(),
+            error=(
+                ""
+                if ok
+                else redact_log_via_context(f"{result.get('code', '')}: {result.get('error', '')}")
+            ),
+        )
+    except Exception:  # pragma: no cover - audit must never change the outcome
+        logger.debug("SEL audit for %s failed", CUTOVER_OPERATION, exc_info=True)
+    return result
 
 
 async def api_gateway_live_target(request: web.Request) -> web.Response:

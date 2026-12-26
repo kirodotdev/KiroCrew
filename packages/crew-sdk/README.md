@@ -118,6 +118,11 @@ The samples leave these cases to the caller:
   `response.incomplete`, or with `StreamClosedError` when the chat leaves the list before its
   turn ends. Read `GET /v1/crew/chats` again to see which chats are open.
 
+The machine owner closes a chat with `closeChat` (`close_chat` in Python and Rust) and opens it
+again with `reopenChat`. The chat keeps its id and its history. No route lists the closed chats,
+so keep the id. Closing a chat that manages workers closes them too, and the
+answer names them in `closed_workers`.
+
 A cron job's scheduled run in a chat's tab sends no `chat.turn.started`, so these loops do not
 see it. `streamChat` still follows such a run when it has a stream; a run without one is the
 `404 turn_not_running` above.
@@ -157,7 +162,7 @@ no Crew API credential: `curl -H "Authorization: Bearer $TOKEN" -d "the build fa
 
 Each operation's function name is a verb and a noun (snake case in Python, `list_models`), set in `tools/operation_names.json`. The
 verbs are `list`, `get`, `create`, `update`, `delete`, `decide` (answer a waiting request),
-`revoke`, `rotate` (replace a secret), `cancel` (stop a running turn) and `resume` (`POST /v1/crew/owner/grants/{grant_id}/resume`,
+`revoke`, `rotate` (replace a secret), `cancel` (stop a running turn), `run`, `search`, `close` and `reopen` (a chat) and `resume` (`POST /v1/crew/owner/grants/{grant_id}/resume`,
 which sets a paused or throttled grant's `status` back to `active`). Owner operations put `Owner` before the
 noun. `build_spec.py` refuses a name outside this rule and an operation with no name.
 

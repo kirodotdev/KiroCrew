@@ -1016,6 +1016,9 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
             # they are on any /chat page -- which is the whole "in another
             # session" case this exists for. Same key member_message_notes uses.
             meta["slot"] = slot.key
+            # The transcript Resume chat reopens once the tab is archived: the
+            # slot name alone names none.
+            meta["history_key"] = slot_history_key(slot)
         # A Bot's own DM thread is not a chat-page surface, so `/chat?sid=`
         # would open the chat page on some other session. Its note links the
         # Members page thread, as the Bot's other notes do.

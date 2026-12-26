@@ -379,8 +379,8 @@ def refuse_save_if_pending(leaf: str | None) -> None:
     """Raise ``PendingEditBlocksSave`` when *leaf*, in this data home, is pending.
 
     An ordinary save reads the endorsed copy, so publishing it would replace the
-    pending on-disk edit with nothing keeping it. Only the owner's Apply or Discard
-    (``resolving_pending=True`` on the leaf's writer) may write a pending leaf. Every
+    pending on-disk edit with nothing keeping it. Only the owner's Apply, Discard or
+    ``config restore`` (``resolving_pending=True`` on the leaf's writer) may write a pending leaf. Every
     other leaf saves normally. A no-op where nothing is ever pending.
     shortcut: an edit landing between this check and the rename is still replaced, as
     before; closing that needs a lock every outside editor honours.
@@ -400,12 +400,14 @@ def endorsing(
     content: bytes,
     *,
     resolving_pending: bool = False,
+    set_aside: bool = False,
+    history_required: bool = False,
 ) -> Iterator[None]:
     """Endorse *content* for *leaf* BEFORE the ``with`` body publishes it.
 
     A save to a leaf that is pending is refused before anything is endorsed or
-    published (:func:`refuse_save_if_pending`), unless the caller is the owner's Apply
-    or Discard (*resolving_pending*).
+    published (:func:`refuse_save_if_pending`), unless the caller is the owner's Apply,
+    Discard or ``config restore`` (*resolving_pending*).
 
     *content* is the writer's own bytes, never a re-read of the destination, so nothing
     an in-sandbox process lands on the name around the rename can be endorsed. Where the
@@ -414,6 +416,11 @@ def endorsing(
     published, so the gateway never publishes a protected file it has not endorsed; a
     publish that then fails puts the previous copy back. Elsewhere it is best-effort and
     never blocks a save. ``leaf=None`` (not a protected file) is a no-op.
+
+    For ``config.json`` the version being replaced is kept first and the new one after
+    (:mod:`kiro_crew.config.config_history`). With *set_aside* (every
+    owner's write) a version that cannot be kept is set aside instead; only *history_required*
+    refuses the write when that fails too (:mod:`kiro_crew.config.config_history_writes`).
     """
     if leaf is None or leaf not in PROTECTED_LEAVES:
         yield
@@ -423,8 +430,21 @@ def endorsing(
     enforcing = enforcement_active()
     # raises under enforcement when the copy is unreadable
     prior = endorsed_bytes(leaf)
-    _mark_inflight(leaf, prior)
-    record(leaf, content, strict=enforcing)
+    aside: list[Any] = []
+    if leaf == LEAF_CONFIG:
+        # Imported here: a helper process that only reads settings never keeps a version.
+        from kiro_crew.config import config_history, config_history_writes
+
+        aside = config_history_writes.keep_replaced(
+            content, aside_too=set_aside or history_required, required=history_required
+        )
+    try:
+        _mark_inflight(leaf, prior)
+        record(leaf, content, strict=enforcing)
+    except BaseException:
+        if aside:
+            config_history_writes.undo_set_aside(aside)
+        raise
     try:
         yield
         _clear_inflight(leaf)
@@ -437,7 +457,16 @@ def endorsing(
             from kiro_crew.config.loader_document import _invalidate_config_cache
 
             _invalidate_config_cache()
+        if aside:
+            config_history_writes.undo_set_aside(aside)
         raise
+    # Past the rollback above: the save has landed, whatever interrupts this.
+    if leaf == LEAF_CONFIG:
+        for item in aside:
+            item.report()
+        if aside:
+            config_history.drop_old_set_aside(aside)
+        config_history_writes.keep_version(content, landed=True)
 
 
 def _open_dir_at(parent_fd: int, name: str, *, create: bool) -> int:

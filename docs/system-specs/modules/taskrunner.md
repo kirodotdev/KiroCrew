@@ -60,7 +60,11 @@ Temporary tasks also skip memory preparation and automatic lessons. Restricted
 mode cannot be weakened by a retry or child. If reading the task registry fails,
 the runner reports incomplete recovery and refuses to overwrite unknown records.
 
-Internal HTTP callers inherit their authenticated execution. Request labels and
+Internal HTTP callers inherit their authenticated execution. A named `X-Session-Key`
+the transport does not attest is refused 409 `member_identity_unavailable`
+(`internal_memory_scope`), so no run is filed under another chat; a caller naming
+none starts a run with no origin. A sandboxed internal caller reaches only the runs
+whose origin is its own session ([dashboard-token-auth.md](dashboard-token-auth.md)). Request labels and
 arbitrary database paths cannot override it. Normal source-file checks, tool
 allow/deny rules, application permissions and owner-only aggregate controls remain
 independent. Cancellation resolves a canonical task ID once and operates on that

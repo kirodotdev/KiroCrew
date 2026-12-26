@@ -2367,6 +2367,26 @@
       "types": {
         "built_in": "Yerleşik",
         "kirocrew_registry": "{{productName}} kayıt defteri"
+      },
+      "ownerActions": {
+        "kind": {
+          "host_attach": "Makine bağla",
+          "host_check": "Bağlı makineyi denetle",
+          "host_detach": "Makinenin bağlantısını kes",
+          "host_forget": "Kaldırılan makineyi unut",
+          "host_sign_in_code": "Makinenin oturum açma kodunu göster",
+          "host_attached_for_others": "Diğer uygulamalar için bağlanan makineleri listele",
+          "pod_sign_in_set_mode": "Pod'ların nasıl oturum açacağını seç",
+          "pod_sign_in_set_key": "Pod'ların oturum açma anahtarını kaydet",
+          "pod_sign_in_remove_key": "Pod'ların oturum açma anahtarını kaldır",
+          "gateway_restart": "Ağ geçidini yeniden başlat",
+          "gateway_cutover": "Ağ geçidini başka bir checkout'a taşı"
+        },
+        "heading": "Araçlarının senden isteyebilecekleri",
+        "risk_low": "Düşük risk: “Tüm araçlara güven” veya YOLO ile senin yerine onaylanır",
+        "risk_high": "Yüksek risk: “Tüm araçlara güven” veya YOLO ile senin yerine onaylanır",
+        "risk_owner_types": "Sen yazarsın: hiçbir onay modu senin yerine yanıtlamaz",
+        "risk_no_question": "Sormadan çalışır"
       }
     },
     "artifactBody": {
@@ -2993,6 +3013,24 @@
       "kind_schedule_create": "Yeni zamanlama",
       "kind_schedule_update": "Zamanlama değişikliği",
       "kind_secret_save": "Gizli bilgi",
+      "kind_owner_action": "Sahip işlemi",
+      "owner_action_notice": {
+        "attach_notice": "Oradaki bir pod {{user}} olarak çalışır ve o kullanıcının dosyalarını okuyup değiştirebilir.",
+        "attach_key_notice": "Oradaki bir pod {{user}} olarak çalışır, o kullanıcının dosyalarını okuyup değiştirebilir ve pod'ların Kiro API anahtarını alır."
+      },
+      "owner_action_pod_hint": "Pod, bu uygulamanın işini yapan bir {{productName}} kopyasıdır; {{user}}, onun o makinede kullandığı hesaptır.",
+      "owner_action_undo_attach": "Bunu daha sonra geri almak için uygulamadan bu makinenin bağlantısını kesmesini iste.",
+      "owner_action_undo_key": "Bunu daha sonra geri almak için uygulamadan kayıtlı pod anahtarını kaldırmasını iste: anahtar o zaman bağlı her makineden silinir, zaten çalışan bir pod ise yeniden başlayana kadar onunla oturum açmaya devam eder.",
+      "owner_action_key_hint": "Her yeni pod bu anahtarın bir kopyasını kendi makinesinde tutar ve onunla Kiro'da oturum açar. Pod, bir uygulamanın işini yapan bir {{productName}} kopyasıdır.",
+      "owner_action_unanswered": "Kimse zamanında yanıtlamazsa kartın süresi dolar ve hiçbir şey değişmez.",
+      "kind_owner_action_grant": "Sormadan izin verilsin mi?",
+      "primary_owner_action_grant": "İzin ver",
+      "primary_owner_action_revoke": "Durdur",
+      "kind_owner_action_revoke": "Sormadan izin vermeyi durdur",
+      "decline_owner_action_revoke": "İzin vermeye devam et",
+      "primary_owner_action": "Bir kez izin ver",
+      "primary_owner_action_lasting": "İzin ver",
+      "decline_owner_action": "İzin verme",
       "kind_setting_change": "Ayar",
       "kind_template_mcp_server": "MCP sunucusu",
       "kind_template_update": "Ajan şablonu",
@@ -6311,6 +6349,16 @@
     },
     "openFileChips": {
       "open_file": "Dosyayı aç"
+    },
+    "pageIntro": {
+      "schedule_title": "Burada yeni misiniz? Zamanlama nedir",
+      "schedule_body": "Zamanlama, bir görevi belirlenen saatlerde çalıştırır ve bu pencere kapalıyken bile sonucu size bildirir. Örnek: her iş günü 8:45'te pull request'lerinizin özeti.",
+      "schedule_body_while_running": "Zamanlama, Crew çalıştığı sürece bir görevi belirlenen saatlerde çalıştırır ve sonucu size bildirir. Örnek: her iş günü 8:45'te pull request'lerinizin özeti.",
+      "schedule_example_prompt": "Her iş günü 8:45'te açık pull request'lerimin özetini ver",
+      "set_up_in_chat": "Sohbette bir tane ayarlayın",
+      "turn_off": "Sayfa kılavuzlarını kapat",
+      "close": "Bu kılavuzu kapat",
+      "save_failed": "Seçiminiz kaydedilemedi. Bir sonraki ziyaretinizde sayfa kılavuzunu yeniden kapatın."
     },
     "pastedChip": {
       "collapse_paste": "Yapıştırılanı daralt",
@@ -9801,6 +9849,7 @@
         "host": "{{name}} için App Store sürümüne geçiş beklemede: bu sürüm daha yeni bir {{productName}} sürümü gerektiriyor. Geçişi tamamlamak için {{productName}} uygulamasını güncelleyin.",
         "installed_needs_newer_host": "{{name}} için yüklü sürüm daha yeni bir {{productName}} sürümü gerektiriyor. {{productName}} uygulamasını güncelleyin; verileriniz değişmedi.",
         "keeps_builtin": "Yerleşik uygulama olarak kalır.",
+        "unavailable_until": "App Store sürümü yüklenene kadar bu uygulama kullanılamaz ve zamanlanmış işlerinin hiçbiri çalışmaz.",
         "keeps_builtin_until": "O zamana kadar yerleşik uygulama olarak kalır.",
         "local": "{{name}}, App Store sürümünü bu bilgisayarda hazırlayamadı: disk dolu veya bir ayar dosyası okunamadı. {{productName}} otomatik olarak yeniden dener.",
         "network": "{{name}}, App Store sürümünü henüz indiremedi. {{productName}} otomatik olarak yeniden dener; bu bilgisayarın ağ bağlantısını denetleyin.",
@@ -9842,6 +9891,16 @@
       "bots_made_title": "Bu uygulamanın oluşturdukları",
       "bots_made_hint": "Uygulama bunları işaret gerekmeden Crew API üzerinden kullanabilir.",
       "bots_save": "Bot erişimini kaydet",
+      "owner_grants_title": "Sormadan izinli",
+      "owner_grant_attach": "{{glob}} ile eşleşen makineleri bağlama",
+      "owner_grant_detach": "{{glob}} ile eşleşen makineleri ayırma",
+      "owner_grant_detach_clean": "{{glob}} ile eşleşen makineleri ayırıp host-pods klasörlerini silme",
+      "owner_grant_mode": "Podları {{modes}} olarak değiştirme",
+      "owner_grant_ends": "Bitiş: {{date}}",
+      "owner_grant_uses": "Kalan kullanım: {{n}}",
+      "owner_grant_revoke": "Geri al",
+      "owner_grants_failed": "Bu izinler yüklenemedi. Yeniden denemek için sayfayı yenile.",
+      "owner_grant_revoke_failed": "Bu izin durdurulamadı. Yeniden dene.",
       "bots_saved": "Kaydedildi.",
       "bots_scope_crew_api": "Crew API aracılığıyla burada işaretlediğiniz Bot'ları kullanabilir: kapsamlarının izin verdiği ölçüde onlara iş verip yanıtlarını okuyabilir ya da durumlarını, hedeflerini ve raporlarını görebilir.",
       "bots_scope_read": "İşaretlediğiniz botları görür: ad, açıklama, meşgul veya boşta, hedefler ve ilerleme. Sohbetlerini, brifinglerini veya kurallarını asla görmez.",
@@ -10076,7 +10135,8 @@
       "webhook_source_desc": "Dış hizmetlerden gelen istekleri kabul eder ve bir istek iş başlatabilir.",
       "webhook_source_id": "İlke adı",
       "websocket_events": "WebSocket Olayları",
-      "worker_auto_approve_desc": "Kendi başlattığı arka plan oturumlarındaki araç çağrılarını onaylayabilir, sohbetlerinizdekileri asla onaylayamaz. Her yetkinin süresi dolar, her yetki denetlenir ve uygulama kapatıldığında sona erer."
+      "worker_auto_approve_desc": "Kendi başlattığı arka plan oturumlarındaki araç çağrılarını onaylayabilir, sohbetlerinizdekileri asla onaylayamaz. Her yetkinin süresi dolar, her yetki denetlenir ve uygulama kapatıldığında sona erer.",
+      "owner_grant_for_app": "{{what}}, {{app}} için"
     },
     "appDetailStartup": {
       "approve": "Terminalde onayla veya yeniden onayla",
@@ -14072,7 +14132,7 @@
         "crew_reply_status": "Yanıtın altında işçi durumu",
         "crew_reply_status_desc": "Bir şefin son yanıtının altındaki tek satır, çalışanlarının ne yaptığını söyler. Çalışanlar panelini açmak için satıra tıklayın.",
         "first_run_cards": "Yeni sohbette üç başlangıç kartı",
-        "first_run_cards_desc": "Bir karta tıklamak metnini hemen gönderir.",
+        "first_run_cards_desc": "Bir karta tıklamak metnini hemen gönderir. Ayrıca bir sayfanın ne işe yaradığını söyleyen sayfa kılavuzlarını gösterir.",
         "crew_api_data": "Crew API üzerinden yapıtlar",
         "crew_api_data_desc": "Kapsam: yapıt listesi, bir yapıtın sürüm listesi ve yorumları. Bu sayfalardan biri yüklenmezse bunu kapat.",
         "decisions": "Kararlar",
@@ -14320,9 +14380,6 @@
         "visual_refresh_desc": "Pano için hazırlanmakta olan yeni bir görünüm. Henüz hiçbir şeyin stili değişmedi.",
         "widgets": "Telefon widget'ları",
         "widgets_desc": "Bot'lar, Panolarıyla birlikte ana ekran widget'ları kaydedebilir. Kiro Mobile uygulaması bunları henüz gösteremiyor.",
-        "background_compaction": "Uzun Kiro Agent sohbetlerini önceden özetle",
-        "background_compaction_desc": "{{productName}} uzun bir sohbetin özetini önceden yazar, böylece sohbet geçmişini kısaltmak için daha az durur. Zamanlanmış işler dahil değildir.",
-        "background_compaction_cost": "Her özet, sohbetin modeline bir istek daha gönderir ve kredi harcar.",
         "bot_messaging": "Bot mesajlaşma",
         "bot_messaging_desc": "Bot'larının ve insanların konuştuğu kanallar ve doğrudan mesajlar. Açıp kapattıktan sonra {{productName}}'u yeniden başlat.",
         "automations": "Otomasyonlar sekmesi",
@@ -19176,7 +19233,11 @@
         "which_model_new_sessions_start_with_pick_a_model_tip": "Ajanı bir model sabitlemediğinde yeni oturumların hangi modelle başlayacağını belirler. Ajan başına modeli Özelleştir → Botlar altında ayarlayın veya yalnızca o oturumda geçersiz kılmak için oturum içinde bir model seçin. Kendi modeli yapılandırılmış ajanlar bu ayarı yok sayar. “Varsayılan”, ajan yapılandırmasındaki modeli, hiçbiri yapılandırılmamışsa sistem varsayılanını kullanır. Bu ayarı değiştirmek, zaten açık olan oturumları etkilemez.",
         "which_part_of_a_subagent_s_stream_to_keep_when_i": "Bir alt ajanın tamamlanma olayı üst oturuma eklenirken akışının hangi bölümünün tutulacağını belirler. Baş, başlangıcı korur (varsayılan). Son, nihai özeti korur. Her ikisi, iki uçtan birer dilim alır ve aralarına bir işaret koyar.",
         "widget_density": "Pencere öğesi yoğunluğu",
-        "your_role": "Rolünüz"
+        "your_role": "Rolünüz",
+        "background_compaction": "Uzun sohbetleri arka planda sıkıştır",
+        "background_compaction_desc": "{{productName}} uzun bir sohbetin özetini önceden yazar, böylece sohbet geçmişini kısaltmak için daha az durur. Zamanlanmış işler dahil değildir.",
+        "background_compaction_cost": "Her özet, sohbetin modeline bir istek daha gönderir ve kredi harcar.",
+        "failed_to_save_background_compaction": "Arka plan sıkıştırması kaydedilemedi"
       },
       "computerUsePanel": {
         "also_capture_the_target_window_and_pass_its_file": "Hedef pencerenin görüntüsünü de alır ve dosya yolunu ajana verir. Ajan önce pencerenin denetimlerini okur. Parola alanı içeren pencerenin görüntüsü hiçbir zaman alınmaz.",
@@ -21634,6 +21695,7 @@
         "input_device_used_to_capture_your_voice": "Sesinizi yakalamak için kullanılan giriş aygıtı",
         "language": "Dil",
         "language_auto": "Dili otomatik algıla",
+        "language_auto_provider": "Otomatik",
         "language_option": "{{name}} ({{code}})",
         "language_overridden_by_mixed": "Karışık diller açıkken bu dil yalnızca sesli mesajlar için ve Akış kapalıyken dikte için kullanılır.",
         "larger_models_are_more_accurate_but_slower_to_ru": "Modeller gerektiğinde indirilir. Birini seçip Şimdi indir'e tıklayın; masaüstü uygulaması diğer tüm çalışma zamanı bağımlılıklarını zaten içerir.",
@@ -23729,6 +23791,11 @@
       "pause": "Duraklat",
       "resume": "Sürdür",
       "stop": "Durdur",
+      "hide": "“{{productName}} uygulamasına sorun” öğesini gizle",
+      "hide_only": "Gizle.",
+      "stop_and_hide": "Durdur ve gizle.",
+      "reopen_shortcut": "{{shortcut}} ile yeniden açın.",
+      "reopen_menu_bar": "Menü çubuğundan yeniden açın.",
       "new": "Yeni",
       "send": "Gönder",
       "state_failed": "{{productName}} uygulamasına ulaşılamadı",

@@ -656,6 +656,11 @@ class KiroCrewConfig:
     #: in memory, or loaded while that file was absent: :meth:`save` creates a missing file from
     #: such an instance but never replaces an existing one. Never serialized.
     _base_read: bool = field(default=False, repr=False, compare=False)
+    #: The ``config.json`` text this was loaded from (LF, no BOM), for the kept versions; ``None``
+    #: when none were read. They can hold a secret, as the settings themselves can.
+    _base_bytes: bytes | None = field(default=None, repr=False, compare=False)
+    #: The modification time of that file, ``None`` when there was none.
+    _base_since: float | None = field(default=None, repr=False, compare=False)
 
     #: True when the load that built this instance found ``config.local.json``
     #: present but unparseable, so nothing the overlay sets is here. Describes this
@@ -853,6 +858,8 @@ class KiroCrewConfig:
         cfg = build_config(doc, cls)
         persist_write_back(cfg, doc)
         cfg._base_read = doc.base_read
+        cfg._base_bytes = doc.base_bytes
+        cfg._base_since = doc.base_stat[4] / 1e9 if len(doc.base_stat) == 7 else None
         return cfg, doc.ticket, doc.content_digest
 
     def to_dict(self, *, live: bool = False) -> dict:
@@ -1112,7 +1119,7 @@ class KiroCrewConfig:
                     }
                 # Renamed keys compare under the name save() emits.
                 overlay_owned = _canonical_renamed_keys(raw_local)
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        except (ValueError, RecursionError, OSError):
             pass
 
         # Atomic + mode-preserving: a concurrent reader must never observe a
@@ -1198,7 +1205,7 @@ class KiroCrewConfig:
                 model = bundled_data.get("model", "")
                 if model:
                     return model
-            except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+            except (ValueError, RecursionError, OSError):
                 pass
         return DEFAULT_MODEL
 

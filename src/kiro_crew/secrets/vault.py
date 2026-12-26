@@ -868,6 +868,13 @@ class SecretVault:
         # native wheel loading. Only touching a vault entry needs AES-GCM.
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+        # The AAD joins name and type with NUL, so a name holding one could take the
+        # AAD of another (name, type) pair. Refused before anything is stored; an
+        # entry already under such a name still reads, as reads are unchanged.
+        if "\x00" in name:
+            raise _items.ItemError(
+                "invalid_name", "A vault entry name must not contain a NUL character"
+            )
         key = self._get_or_create_key()
         aesgcm = AESGCM(key)
         nonce = os.urandom(12)

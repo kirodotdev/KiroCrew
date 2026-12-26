@@ -12,16 +12,21 @@
  *   and Enter sends them; past that face's width the newest stay in view.
  *   While it is empty the level bars stand where they
  *   will come.
- * - The typing face is 236 pt wide; the first time its words pass the field's
+ * - The typing face is 272 pt wide; the first time its words pass the field's
  *   width, as the field lays them out with what shares its row (Send comes
  *   with the first word), it takes the widest face, 340 pt, and then scrolls.
  *   Words typed, pasted, heard or given back by a refused send are measured
  *   alike. Its left edge stays, so the text never slides. An empty field
  *   gives the narrow face back.
- * - Send comes in once there are words. New leaves the last chat. In one
+ * - Send comes in once there are words. New leaves the last chat, and stands
+ *   there while there are none. In one
  *   slot, the switch to the other input, or the voice's stop while the
  *   microphone is on or a reply is read (the switch stays on Command+D).
  *   Which of them the row holds is `faceRuling`'s.
+ * - The button that hides the panel ends the row, in a group of its own, on
+ *   every face but the opened run's. A hairline sets it apart from the voice's
+ *   stop, which leaves the panel on screen, and from any two other buttons: a
+ *   group of buttons holds two.
  */
 import { useCallback, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import { ArrowUp, Keyboard, Mic, SquarePen } from 'lucide-react'
@@ -29,6 +34,7 @@ import { Btn, IconButton, Input, SendBtn } from '../../components/ui'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { i18nT } from '../../i18n/t'
 import { OUT_OF_VIEW, type DesktopAgentPanel } from './useDesktopAgentPanel'
+import { HideButton } from './DesktopAgentHide'
 import { VoiceStop } from './DesktopAgentSlot'
 import { LevelBars, VoiceFailedWords, VoiceWords } from './DesktopAgentVoiceRow'
 import { buttonIn, faceRuling, faceState } from './faceRuling'
@@ -37,7 +43,7 @@ import { carryAs } from './useFocusCarry'
 
 /** The typing face's two widths, in pt, and its width while the grants
  *  card shows under it. */
-export const FIELD_FACE_NARROW = 236
+export const FIELD_FACE_NARROW = 272
 export const FIELD_FACE_WIDE = 340
 export const FIELD_FACE_GRANTS = 300
 
@@ -119,16 +125,16 @@ export interface FieldRowProps {
  *  their own under its words in a language whose words need the room. */
 const ROW = {
   foot: 'h-9 gap-0.5 pr-1 pl-17',
-  typing: 'h-9 gap-0.5 pr-1 pl-10',
-  heard: 'h-9 gap-2 pr-3.5 pl-10',
-  speaking: 'h-9 gap-2 pr-2.5 pl-10',
-  failed: 'min-h-9 flex-wrap gap-x-2 gap-y-1.5 py-1.5 pr-1.5 pl-10',
+  typing: 'h-9 gap-0.5 pr-1.5 pl-10',
+  heard: 'h-9 gap-2 pr-1.5 pl-10',
+  speaking: 'h-9 gap-2 pr-1.5 pl-10',
+  failed: 'relative min-h-9 flex-wrap gap-x-2 gap-y-1.5 py-1.5 pr-10.5 pl-10',
 } as const
 
 export function FieldRow({ panel, foot = false, failed = false, fieldRef, orbRef, atLeast = 0 }: FieldRowProps) {
   const { listening, mode, handsFree } = panel
   const text = panel.text
-  const row = faceRuling(faceState(foot ? 'opened' : 'pill', panel, { failed })).field
+  const { field: row, hide } = faceRuling(faceState(foot ? 'opened' : 'pill', panel, { failed }))
   const line = row?.line ?? 'field'
   const voice = listening && !foot
   const typing = line === 'field'
@@ -137,6 +143,8 @@ export function FieldRow({ panel, foot = false, failed = false, fieldRef, orbRef
   const aside = !typing && line !== 'heard'
   const bars = row?.bars === true
   const voiceStop = buttonIn(row, 'voice-stop')
+  /** The button that hides the panel stands behind a hairline. */
+  const full = voiceStop || look === 'failed' || buttonIn(row, 'send') || buttonIn(row, 'new')
   /** The words passed the narrow field once: the face stays wide while they last. */
   const [wide, setWide] = useState(false)
   if (wide && !text) setWide(false)
@@ -178,7 +186,7 @@ export function FieldRow({ panel, foot = false, failed = false, fieldRef, orbRef
       : `h-7 max-w-63.5 px-0 text-[13px] text-text-strong placeholder:text-transparent ${bars ? 'absolute inset-0 w-full' : 'min-w-6 field-sizing-content'}`
   return (
     <div
-      className={`flex shrink-0 items-center ${ROW[look]}`}
+      className={`flex min-w-full shrink-0 items-center ${ROW[look]}`}
       style={width ? { width: `min(${width}px, var(--da-room-w, ${width}px))` } : undefined}
       data-testid={voice ? 'desktop-agent-voice-row' : look === 'failed' ? 'desktop-agent-voice-failed' : 'desktop-agent-field-row'}
       data-wide={wide ? 'true' : 'false'}
@@ -224,6 +232,9 @@ export function FieldRow({ panel, foot = false, failed = false, fieldRef, orbRef
           <SwitchIcon size={15} aria-hidden="true" />
         </IconButton>
       ))}
+      {/* At the face's right end, however wide what is under the row makes it. Beside a field the
+          hairline takes its room from the space, so the field keeps its width. */}
+      {hide && <span className={`inline-flex shrink-0 items-center ${look === 'failed' ? 'absolute top-2 right-1.5' : 'ml-auto'} ${full ? `h-5 border-l border-border-strong ${typing && !voiceStop ? 'pl-1.25' : 'pl-2'}` : 'pl-1.5'}`} data-desktop-agent-group="panel"><HideButton panel={panel} /></span>}
     </div>
   )
 }
