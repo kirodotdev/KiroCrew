@@ -34,7 +34,9 @@ if TYPE_CHECKING:
         read_bounded_json,
         relayed_by_pane,
         ring_for_refused_save,
+        teammate_access_ended,
         teammate_default_writer,
+        teammate_still_acting,
         validate_session_folder_root,
     )
 
@@ -746,7 +748,6 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
-        from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
 
         def _teammate_ended() -> bool:
             """A teammate's save whose access ended (or session closed) since it was admitted."""

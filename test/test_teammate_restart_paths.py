@@ -42,6 +42,9 @@ from kiro_crew.shared_crew.identity import ssm_principal
 from kiro_crew.shared_crew.owner import owner_principal
 from kiro_crew.subagent_parts import admission_surface
 
+#: Spawned runs start whatever the host has free: the admission gate reads a pinned host.
+pytestmark = pytest.mark.usefixtures("healthy_host_memory")
+
 TEAMMATE = ssm_principal(TEAMMATE_INVITE, "Sam")
 #: How ``turn_sender.sender_of`` names them.
 TEAMMATE_SENDER = f"{TEAMMATE.provider}:{TEAMMATE.subject}"
@@ -577,9 +580,7 @@ async def test_a_teammates_order_to_a_kiro_workflows_run_is_noted(records, monke
     async def saved(*_a, **_k):
         return True
 
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.chat_persistence_parts.save_transaction.save_slot_off_loop", saved
-    )
+    monkeypatch.setattr("kiro_crew.dashboard.chat_persistence.save_slot_off_loop", saved)
     monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
     body = {"text": "go", "answers": {"q": "a"}, "action": "pause"}
     req = _Req(state, body=body)
@@ -611,9 +612,7 @@ async def _saved(*_a: Any, **_k: Any) -> bool:
 async def test_the_senders_read_on_arrival_decide_what_is_noted(monkeypatch) -> None:
     """The asking turn may end while the handler awaits its body: what it read on arrival
     is noted, not the turn running now."""
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.chat_persistence_parts.save_transaction.save_slot_off_loop", _saved
-    )
+    monkeypatch.setattr("kiro_crew.dashboard.chat_persistence.save_slot_off_loop", _saved)
     monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
     monkeypatch.setattr(deny_override, "asking_turn_senders", lambda _r, _s: ())
     chat = _chat(creator=owner_principal())
@@ -814,9 +813,7 @@ async def test_with_the_preview_off_a_relay_teammates_words_are_still_noted(
     from teammate_caller import publish_relay_teammate
 
     _floor_monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: True)
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.chat_persistence_parts.save_transaction.save_slot_off_loop", _saved
-    )
+    monkeypatch.setattr("kiro_crew.dashboard.chat_persistence.save_slot_off_loop", _saved)
     monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
     monkeypatch.setattr(turn_sender, "sender_of", lambda _r: ("kiro:ana",))
     chat = _chat(creator=owner_principal())
@@ -902,9 +899,7 @@ async def test_a_teammates_workflow_launch_from_no_chat_is_refused() -> None:
 
 
 def _saves(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.chat_persistence_parts.save_transaction.save_slot_off_loop", _saved
-    )
+    monkeypatch.setattr("kiro_crew.dashboard.chat_persistence.save_slot_off_loop", _saved)
     monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
 
 
@@ -1270,7 +1265,7 @@ async def test_a_teammate_revoked_while_their_note_saves_is_refused(monkeypatch)
         return True
 
     monkeypatch.setattr(
-        "kiro_crew.dashboard.chat_persistence_parts.save_transaction.save_slot_off_loop",
+        "kiro_crew.dashboard.chat_persistence.save_slot_off_loop",
         saved_then_revoked,
     )
     monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
@@ -1323,7 +1318,7 @@ async def test_a_revoke_during_a_failed_save_still_refuses_the_teammate(monkeypa
         return False
 
     monkeypatch.setattr(
-        "kiro_crew.dashboard.chat_persistence_parts.save_transaction.save_slot_off_loop",
+        "kiro_crew.dashboard.chat_persistence.save_slot_off_loop",
         failed_then_revoked,
     )
     monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")

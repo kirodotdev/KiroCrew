@@ -1295,7 +1295,7 @@ async def note_asking(
         # come back without them, and a run with no chat has no list.
         return False
     slots = {id(s): s for s in found.values()}
-    from kiro_crew.dashboard.chat_persistence_parts.save_transaction import save_slot_off_loop
+    from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
     from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 
     saved = True

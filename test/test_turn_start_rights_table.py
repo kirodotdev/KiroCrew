@@ -50,6 +50,9 @@ from test_turn_owner_sent import _conversation, _rewinds_own_row
 from kiro_crew.dashboard import deny_override
 from kiro_crew.shared_crew import ssm_invites, turn_sender
 
+#: Spawned runs start whatever the host has free: the admission gate reads a pinned host.
+pytestmark = pytest.mark.usefixtures("healthy_host_memory")
+
 #: Whose words the row a rerun replays ran: another teammate's turn.
 ROW = ("ssm:b0b000000002",)
 

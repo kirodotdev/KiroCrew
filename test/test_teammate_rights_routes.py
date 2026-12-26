@@ -21,6 +21,9 @@ from test_subagent_queued_visibility import _Req
 from kiro_crew.dashboard import answering_mode, deny_override
 from kiro_crew.shared_crew import ssm_invites
 
+#: Spawned runs start whatever the host has free: the admission gate reads a pinned host.
+pytestmark = pytest.mark.usefixtures("healthy_host_memory")
+
 KEY = "dashboard:chat-1"
 WHO = ("ssm:a11ce0000001",)
 

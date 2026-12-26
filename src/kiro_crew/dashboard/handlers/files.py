@@ -115,6 +115,10 @@ from kiro_crew.dashboard.default_mode_writer import (  # noqa: F401 - owner: das
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     default_session_folder_choosable,
 )
+from kiro_crew.dashboard.deny_override import (  # noqa: F401 - owner: dashboard_config
+    teammate_access_ended,
+    teammate_still_acting,
+)
 from kiro_crew.dashboard.file_api import browse as _owner_browse
 from kiro_crew.dashboard.file_api import channel_upload as _owner_channel_upload
 from kiro_crew.dashboard.file_api import dashboard_config as _owner_dashboard_config
