@@ -625,7 +625,7 @@ class LinuxBackend(ComputerUseBackend):
             return None
         return snapshot.reason or pd.TEXT_NOT_STARTED
 
-    def session_refusal_for_call(self) -> "str | None":
+    def session_refusal_for_call(self, tool_name: str = "") -> "str | None":
         """While the keystone asks for the private desktop, start it for this call.
 
         ``None`` once it runs; otherwise why no call can run on it yet. With the key off

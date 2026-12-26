@@ -500,7 +500,7 @@ def test_the_service_answers_the_offer_before_the_backends_own_refusal(key_off) 
         def session_refusal(self) -> "str | None":
             return "the backend's own"
 
-        def session_refusal_for_call(self) -> "str | None":
+        def session_refusal_for_call(self, tool_name: str = "") -> "str | None":
             return "the backend's own for a call"
 
     svc = service.ComputerUseService(backend=_Refusing())

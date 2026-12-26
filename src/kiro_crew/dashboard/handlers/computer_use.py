@@ -1301,12 +1301,27 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
                 approval_recorded=False,
             )
 
+    lock_notice = False
+
+    def _run_and_take_lock_notice() -> str:
+        # The note about a locked Mac is owed to the thread of the refused call. A
+        # notice an earlier call left owed to this thread's id is dropped before the
+        # call, so the one taken right after it is this call's own.
+        nonlocal lock_notice
+        from kiro_crew.computer_use import session_macos
+
+        session_macos.take_lock_notice()
+        try:
+            return _run()
+        finally:
+            lock_notice = session_macos.take_lock_notice()
+
     refuse = functools.partial(
         refuse_while_stopping, tool, session_key=resolved_session, agent=resolved_agent
     )
     began = time.time()
     try:
-        text = await _dispatch_off_loop(_run, refuse)
+        text = await _dispatch_off_loop(_run_and_take_lock_notice, refuse)
     except Exception as exc:
         # The dispatcher is contracted never to raise, so reaching here is a bug —
         # but it must not become a 5xx the shim cannot relay, and the reason must
@@ -1320,9 +1335,30 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
             error=type(exc).__name__,
         )
         return web.json_response({"text": ERR_DISPATCH_FAILED})
+    finally:
+        if lock_notice:
+            _notify_locked_spell(request, resolved_session if attested else None)
     if run:
         computer_use_live_runs.note_driven(request.app["state"], resolved_session, run, began)
     return web.json_response({"text": text})
+
+
+def _notify_locked_spell(request: web.Request, session: "str | None") -> None:
+    """Tell the owner that this request's call was refused on a locked Mac.
+
+    Never raises: it runs in the invoke handler's ``finally``, where an exception would
+    replace the call's reply. A note that cannot be sent is logged and not sent again.
+    """
+    try:
+        request.app["state"].notify(
+            "agent",
+            "The Mac is locked",
+            "Computer Use refused a call because the Mac's screen is locked. "
+            "Unlock the Mac so the agent can go on.",
+            publisher_session=session,
+        )
+    except Exception:
+        logger.warning("could not show the locked-Mac notice", exc_info=True)
 
 
 # ── POST /api/computer-use/frame — the live-view frame ingress ──

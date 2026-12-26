@@ -64,7 +64,7 @@ kiro-cli
        └─ computer_use/tools.py  ── the ONE dispatch chokepoint
             1. MCP_COMPUTER_SCHEMAS validation
             2. enable_state.is_enabled()                  keystone primary enable
-               then service.session_refusal_for_call(state)  no desktop in this session
+               then service.session_refusal_for_call(state, tool_name)  no desktop in this session
             3. OS identity + cached element/pointer-shape resolution
             4. gate.require_computer_use / require_pointer_move  SEL audit (no decision)
             5. policy.check_app                           target policy
@@ -370,10 +370,11 @@ returns the same typed refusal, so a new unsupported platform is ~10 lines and
 cannot accidentally implement half a driver (the fallback `select_default_backend` returns for an unknown OS or a driver that failed to import).
 `session_refusal()` is the desktop-session check, a read: a concrete method whose
 default answers `None`, that never starts or changes anything, so a caller that only
-observes, such as the live view, asks it. `session_refusal_for_call()` is the same
+observes, such as the live view, asks it. `session_refusal_for_call(tool_name)` is the same
 check for the tool call about to run, and the only one the chokepoint asks, of every
 backend for every tool but `computer_end_turn`, after the keystone enable and before
-the app is resolved; its default is `session_refusal()`. Neither raises, and any other
+the app is resolved; its default is `session_refusal()`, and only the macOS driver reads
+the tool name (the screen lock, in "The macOS desktop session"). Neither raises, and any other
 answer than `None` is the whole refusal, returned as final model prose, so a session
 with no desktop is refused by the backend that knows it rather than by a platform test
 elsewhere. The native Windows driver answers it (see
@@ -385,7 +386,7 @@ for a call starts that desktop
 Linux driver refuses a session it cannot drive inside each of its own calls, before it
 lists a window (see
 [The native Linux driver](#the-native-linux-driver)). The chokepoint asks
-`service.session_refusal_for_call(state)`; under the native Linux driver, on a gateway
+`service.session_refusal_for_call(state, tool_name)`; under the native Linux driver, on a gateway
 with no desktop session it can use, it answers the private desktop's offer before the
 backend, as `service.session_refusal(state)` does. The live view asks
 `service.live_block`.
@@ -1107,10 +1108,10 @@ order still matters:
 
 1. **Schema validation** — `validation.MCP_COMPUTER_SCHEMAS`.
 2. **The keystone primary enable** — `enable_state.is_enabled()`; the same read also
-   supplies the operator's target lists. Then `service.session_refusal_for_call(state)`,
+   supplies the operator's target lists. Then `service.session_refusal_for_call(state, tool_name)`,
    for every tool but `computer_end_turn`, from that same read: the private
    desktop's offer under the native Linux driver on a gateway with no desktop session
-   it can use, else the backend's `session_refusal_for_call()`, so a session the native Windows driver
+   it can use, else the backend's `session_refusal_for_call(tool_name)`, so a session the native Windows driver
    finds no desktop in,
    or a macOS process the window server gives no session, refuses before a window
    is listed, and the native Linux driver starts the private desktop when the key
@@ -5147,24 +5148,51 @@ install` again while signed in at the Mac, for the login service). Two readers:
 frameworks load. Pinned by `test_computer_use_session_macos.py` (both facts, both
 readers, through the dispatcher) and the setup cases in `test_computer_use_setup.py`.
 
-**The screen lock** is a third fact, and it explains an empty read rather than
-refusing anything. While the Mac's screen is locked, macOS is reported to show an
+**The screen lock** is a third fact. It explains an empty read, and at the dispatch chokepoint
+it refuses only a tool in the refusal set, which is empty until a locked run of every tool is recorded.
+While the Mac's screen is locked, macOS is reported to show an
 accessibility client no app's windows, so `AXWindows` reads empty for every app, and
 from macOS 14 the screen saver and display sleep are reported to lock the session too,
-even with no password set (both observations are credited in `NOTICE`; a locked run is
-still to be measured here).
+even with no password set (both observations are credited in `NOTICE`; the one read measured
+on a locked Mac here is recorded below).
 `macos_ffi.session_screen_locked()` reads `CGSSessionScreenIsLocked` from
 the same session dictionary on every call, as a CFBoolean or a CFNumber: true or
 nonzero is locked, false, zero or an absent key is unlocked, and no dictionary or a
 value of another type is unknown. The key is not in Apple's public headers, so
 `test_computer_use_skylight.py` pins it to `macos_ffi_window.py` like a private symbol.
-`session_macos.screen_locked()` counts only a definite yes and never raises. Its one
-reader is `snapshot_macos._no_window`, which the snapshot and the element lookup share:
+`session_macos.screen_locked()` counts only a definite yes and never raises. It has two
+readers. The first is `snapshot_macos._no_window`, which the snapshot and the element lookup share:
 when the window read comes back empty and the screen is locked, the error keeps the
 raw AX code, names the lock (`SCREEN_LOCKED_TEXT`) and drops the Electron launch hint,
 which would send the agent after a cause that is not there. A walk that finds a window never reads the lock, and
-an unknown read keeps today's message. No verb refuses while the screen is locked: a
-refusal waits for a base run that shows a verb's input lost or misdirected there.
+an unknown read keeps today's message. The second is `live_capture_macos.live_frame`, which
+refuses a live frame with `screen_locked`. The dispatch chokepoint makes the same read through
+`session_macos._lock_read()`, which `screen_locked()` wraps and which tells an unlocked read from
+an unknown one. It asks through
+`session_macos.LockCheck`, `MacOSBackend`'s `session_refusal_for_call(tool_name)`: after the
+no-session answer, a tool in `session_macos.SCREEN_LOCK_REFUSAL_TOOLS` gets `REFUSAL_SCREEN_LOCKED`
+at step 1b while the read says locked. The set holds only tools that a locked run of every tool
+(P2 in [rfc-computer-use-locked-mac](../../request-for-change/rfc-computer-use-locked-mac.md))
+shows failing or misdirected. That run is not made: the locked read recorded below is one app's
+window read. So the set is empty, nothing is refused yet and dispatch
+does not read the lock; a verb outside the set is never refused. A locked spell opens at a
+refusal and ends at the first call whose read says unlocked; while it is open every call
+reads the lock, and an unknown read (`_lock_read` answers `None`) refuses nothing and keeps
+the spell and a note it still owes. The refusal that opens a spell owes one dashboard
+notification, keyed to the id of the thread it ran on: `session_macos.take_lock_notice` answers
+true once, and only on a thread with that id. The invoke handler asks on the dispatch thread
+twice. Before the call it drops a note an earlier call left owed to that thread id. Right after
+the call it takes the note and sends it with that request's attested session as
+`publisher_session` (none when the key is not attested). So a note the handler sends carries the
+session whose call was refused, and that session's mute and Do Not Disturb can hold it. A note
+that cannot be sent is logged, not sent again in that spell, and never replaces the call's
+reply. A dispatch outside the invoke handler sends none: nothing asks for its note, which an
+unlocked read or the next invoke on a thread with that id drops, and the CLI's process has no
+dashboard. The read is made under one lock, so once the
+set is filled, refusal-set calls, and every call during a spell, queue on it. The spell and
+the owed note are module state, reset before every test by
+`conftest_resets_computer_use._fresh_screen_lock_spell`.
+Pinned by `test_computer_use_screen_lock_refusal.py`.
 Measured on macOS 26.7.3 unlocked: a dictionary without the key, read as unlocked.
 Pinned by `test_computer_use_screen_lock_macos.py` (each stored shape, the release,
 the fresh read, the message both ways, no read when a window is found), and the
