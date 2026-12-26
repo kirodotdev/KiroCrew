@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew.mcp_apps_render import find_marker
+from kiro_crew.mcp_apps_render import SPOOL_ORIGIN_GATEWAY, SPOOL_ORIGIN_KAS, find_marker
 from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway import apps
 from kiro_crew.mcp_gateway.apps import (
@@ -198,6 +198,22 @@ class TestWriteSpool:
         sid = write_spool({"html": "x", "created_at": "2020-01-01T00:00:00+00:00"})
         record = json.loads((spool_tmp / f"{sid}.json").read_text())
         assert record["created_at"] == "2020-01-01T00:00:00+00:00"
+
+    def test_origin_defaults_to_the_gateway(self, spool_tmp):
+        sid = write_spool({"html": "x"})
+        record = json.loads((spool_tmp / f"{sid}.json").read_text())
+        assert record["origin"] == SPOOL_ORIGIN_GATEWAY
+
+    def test_origin_kas_is_recorded(self, spool_tmp):
+        sid = write_spool({"html": "x", "origin": SPOOL_ORIGIN_KAS})
+        record = json.loads((spool_tmp / f"{sid}.json").read_text())
+        assert record["origin"] == SPOOL_ORIGIN_KAS
+
+    def test_unknown_origin_writes_nothing(self, spool_tmp):
+        for origin in ("elsewhere", ["kas"]):
+            with pytest.raises(ValueError, match="unknown origin"):
+                write_spool({"html": "x", "origin": origin})
+        assert not spool_tmp.exists() or not any(spool_tmp.glob("*.json"))
 
     def test_lockdown_precedes_content(self, spool_tmp, monkeypatch):
         """The record's filename and callback_secret are live capability

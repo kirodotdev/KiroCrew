@@ -17,12 +17,11 @@ Instance fields read: ``_auto_test``, ``_ctx``, ``_global_timeout``, ``_max_para
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from kiro_crew import git_coord
+from kiro_crew import git_coord, platform_compat
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.task_executor import build_task_prompt, execute_single_task
 from kiro_crew.task_executor import self_review as self_review_fn
@@ -37,16 +36,15 @@ from kiro_crew.task_models import (
     TaskStatus,
 )
 from kiro_crew.task_planner import group_parallel_tasks
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_reporting import decompose_recording_refusal
 from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
 from kiro_crew.workflow_memory import inherited_step_agent
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from kiro_crew.taskrunner import TaskRunner
-
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 _MAX_REPLAN = MAX_REPLAN
@@ -63,31 +61,31 @@ _WORKFLOW_RESULT_SUMMARY_CAP = 120
 
 
 class _MonotonicAge:
-    """How old one of a run's wall-clock stamps is, measured on the monotonic clock.
+    """How old one of a run's wall-clock stamps is, measured on the awake clock.
 
     ``started_at`` and ``last_task_time`` stay wall-clock for display and
     ``runs.json``; the watchdog and the executor read their AGE from here, so a
     wall-clock step (an NTP correction, a manual change, a restored VM) neither
     cancels or times out a task that is progressing nor spares one that is
     stalled or past its global timeout. A reader sees a new stamp on its next
-    read, so the age a new stamp starts at is bounded by the monotonic time
-    since the previous read. The age is awake time: ``time.monotonic()`` stops
-    while the host is suspended on Linux and macOS, so a suspend there is
-    neither stall time nor timeout time (see ``taskrunner.md``).
+    read, so the age a new stamp starts at is bounded by the awake time since
+    the previous read. The age is awake time: ``platform_compat.awake_now()``
+    stands still while the host is suspended on Linux, macOS and Windows, so a
+    suspend is neither stall time nor timeout time (see ``taskrunner.md``).
     """
 
     def __init__(self, wall: float) -> None:
         self._wall = wall
-        self._read = time.monotonic()
+        self._read = platform_compat.awake_now()
         self._at = self._read - max(0.0, time.time() - wall)
 
     def age(self, wall: float) -> float:
-        mono = time.monotonic()
+        now = platform_compat.awake_now()
         if wall != self._wall:
             self._wall = wall
-            self._at = mono - min(max(0.0, time.time() - wall), mono - self._read)
-        self._read = mono
-        return mono - self._at
+            self._at = now - min(max(0.0, time.time() - wall), now - self._read)
+        self._read = now
+        return now - self._at
 
     @classmethod
     def of_run_start(cls, run: Project, *, fresh: bool = False) -> _MonotonicAge:
@@ -175,6 +173,10 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
 
             async def _run_bounded(t: Task) -> bool:
                 async with sem:
+                    if run.status != "running":
+                        # A sibling paused or failed the run while this step queued:
+                        # it stays PENDING and a Resume runs it.
+                        return False
                     return await self._execute_single_task(
                         run,
                         t,
@@ -240,6 +242,16 @@ async def _step_agent(run: Project) -> str:
     return run.agent or await asyncio.to_thread(inherited_step_agent, run.execution_context)
 
 
+def _tool_approver(run: Project, approve: Callable[[Any], Awaitable[bool]] | None) -> Any:
+    """*approve* (a step's gate or tool prompt), asked with the run's
+    ``owner_grants_withheld`` mark set for the gateway."""
+    if approve is None:
+        return None
+    from kiro_crew.messaging import owner_grants
+
+    return lambda event: owner_grants.asked_about(run.owner_grants_withheld, approve(event))
+
+
 async def self_review(self: TaskRunner, run: Project, task: Task, session_key: str = "") -> bool:
     """Delegate to standalone self_review for backward compat."""
     agent = await _step_agent(run)
@@ -291,6 +303,11 @@ async def _execute_single_task(
             task.error = f"the durable queue refused the step: {exc}"
             task.finished_at = time.time()
             return False
+    if handle is not None and run.status != "running":
+        # A sibling paused or failed the run while this step waited for its lane
+        # slot: the admitted row ends and the step stays PENDING for a Resume.
+        await handle.cancel_async(f"run {run.status}")
+        return False
     marked = True
     if handle is not None:
         try:
@@ -333,8 +350,8 @@ async def _execute_single_task(
             ctx=self._ctx,
             agent=await _step_agent(run),
             on_notify=self._notify,
-            on_approval=self._on_approval,
-            on_tool_approval=self._on_tool_approval,
+            on_approval=_tool_approver(run, self._on_approval),
+            on_tool_approval=_tool_approver(run, self._on_tool_approval),
             auto_test=self._auto_test,
             test_cmd=self._test_cmd,
             # Run-scoped workspace wins over the runner default: a run whose
@@ -348,6 +365,7 @@ async def _execute_single_task(
             extract_lesson_fn=self._extract_lesson,
             session_key=session_key,
             require_verification=self._require_verification,
+            stopping=self._stopping,
             **({"taskq": handle} if handle is not None else {}),
         )
     except asyncio.CancelledError:
@@ -370,7 +388,16 @@ async def _execute_single_task(
                 await handle.cancel_async(task.error or "run paused")
             else:
                 await handle.fail_async(task.error or "step failed")
-    if service is not None and run.workflow_run_id:
+    # A step back at PENDING did not finish: it paused the run (an [OPTIONS:] ask,
+    # a denied approval) and Resume runs it again under the same agent id, so it
+    # gets no ``agent_finished``, like a step a pause or a restart cut. So does a
+    # step that failed once the gateway began to stop: the run stays ``running``
+    # and the restart runs every step that did not pass again under the same agent
+    # id (``begin_shutdown``), so that run, not this one, decides its outcome.
+    cut = not success and (
+        task.status == TaskStatus.PENDING or (run.status == "running" and self._stopping())
+    )
+    if service is not None and run.workflow_run_id and not cut:
         try:
             await service.step(
                 run.workflow_run_id,
@@ -386,9 +413,10 @@ async def _execute_single_task(
 
 
 async def _try_replan(self: TaskRunner, run: Project, failed_task: Task) -> bool:
-    if run.status == "failed":
+    if run.status in ("failed", "paused"):
         # The step failed the run itself (a force_approval gate with no handler,
-        # a declared status file that says failed): nothing is planned around it.
+        # a declared status file that says failed), or paused it for the user (a
+        # denied approval, an [OPTIONS:] ask): nothing is planned around it.
         return False
     if run.replan_count >= _MAX_REPLAN:
         run.status = "failed"
@@ -432,7 +460,7 @@ async def _try_replan(self: TaskRunner, run: Project, failed_task: Task) -> bool
         "You are a planning agent. A task in the pipeline failed.\n"
         "Re-plan ONLY the remaining work. Do not repeat completed tasks.\n"
         "Address the failure cause in your new plan.\n\n"
-        f"## Original Specification\n\n{run.spec_content}\n\n"
+        f"## Original Specification\n\n{run.spec_content or run.original_input}\n\n"
         f"## Completed Tasks\n{completed_summary}\n\n"
         f"## Failed Task\n- Error: {failed_task.title}: {err_detail}\n{may_have_run}\n"
         f"{memory_ctx}\n\nRe-plan the REMAINING work."
@@ -548,6 +576,8 @@ async def _watchdog_loop(self: TaskRunner, run: Project) -> None:
         if self._global_timeout > 0 and elapsed >= self._global_timeout:
             logger.warning("Watchdog: global timeout reached (%.0fs)", elapsed)
             return
+        if run.__dict__.get("_usage_limit_waiting") or run.__dict__.get("_approval_waiting"):
+            continue  # waiting for a usage limit's reset or for a person is not a stall
         since_last = progress.age(run.last_task_time)
         if since_last >= _STALL_CANCEL_TIMEOUT and run.task_id not in self._stall_cancelled_ids:
             self._stall_cancelled_ids.add(run.task_id)
@@ -557,10 +587,17 @@ async def _watchdog_loop(self: TaskRunner, run: Project) -> None:
                 f"No progress in {int(since_last / 60)} min",
                 run=run,
             )
-            try:
-                await self._sessions.reset(step_key)
-            except Exception:
-                logger.debug("Watchdog reset failed", exc_info=True)
+            # Every running step, not only the last starter: a parallel group stalls together.
+            keys = {step_key} | {
+                f"{_SESSION_PREFIX}:{run.task_id}:task{t.index}"
+                for t in run.tasks
+                if t.status == TaskStatus.IN_PROGRESS
+            }
+            for key in sorted(keys):
+                try:
+                    await self._sessions.reset(key)
+                except Exception:
+                    logger.debug("Watchdog reset failed", exc_info=True)
         elif since_last >= _STALL_TIMEOUT and not stall_notified:
             stall_notified = True
             logger.warning("Watchdog: no task progress in %d min", int(since_last / 60))

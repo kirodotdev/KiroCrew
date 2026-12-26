@@ -106,6 +106,38 @@ def test_a_leaf_mixed_with_source_escalates(clean_leaf: str) -> None:
     assert _resolved([clean_leaf, "src/kiro_crew/agent.py"]) is None
 
 
+@pytest.mark.parametrize(
+    ("path", "printed"),
+    [
+        ("test/test_cr\rname.py", '"test/test_cr\\rname.py"'),
+        ("test/test_nl\nname.py", '"test/test_nl\\nname.py"'),
+        ("scripts/tab\tname.py", '"scripts/tab\\tname.py"'),
+        (".github/workflows/cr\r.yml", '".github/workflows/cr\\r.yml"'),
+        ("scripts/plain name.py", "scripts/plain name.py"),
+    ],
+)
+def test_a_name_in_the_verdict_is_one_line_of_output(path: str, printed: str) -> None:
+    """A control character in a changed name is printed C-quoted, as git quotes it, so a
+    CR cannot send the cursor back over the name; any other name is printed as it is."""
+    reason = _reason([path])
+    assert printed in reason, reason
+    assert not any(ord(c) < 0x20 for c in reason), repr(reason)
+
+
+def test_plan_prints_a_name_holding_a_cr_quoted() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "--plan", "--files", "test/test_cr\rname.py"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == mod.NOT_ELIGIBLE, proc.stderr
+    # Windows text-mode stdout ends each line with CRLF; only a CR inside a name is a defect.
+    stdout = proc.stdout.replace(b"\r\n", b"\n")
+    assert b'"test/test_cr\\rname.py"' in stdout, stdout
+    assert b"\r" not in stdout, stdout
+
+
 # ── shared test input is never a leaf ─────────────────────────────────────────
 
 
@@ -125,6 +157,19 @@ def test_a_leaf_mixed_with_source_escalates(clean_leaf: str) -> None:
 )
 def test_shared_test_input_escalates(path: str) -> None:
     assert _resolved([path]) is None, f"{path} is shared input and must escalate"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows forbids a newline in a file name")
+def test_a_name_ending_in_a_newline_is_not_a_leaf(tmp_path: Path) -> None:
+    """Such a name, taken as a leaf, reaches the one-path-per-line targets list."""
+    test_dir = tmp_path / "test"
+    test_dir.mkdir()
+    gate = "FILES = sorted(Path(__file__).parent.glob('test_*.py'))\n"
+    test_dir.joinpath("test_gate.py").write_text(gate, encoding="utf-8")
+    test_dir.joinpath("test_x.py\n").write_text("", encoding="utf-8")
+    resolved, reason = mod.classify({"test/test_x.py\n": "M"}, tmp_path)
+    assert resolved is None, reason
+    assert reason.startswith('full suite: "test/test_x.py\\n" is shared test input'), reason
 
 
 def test_every_named_shared_helper_still_exists() -> None:
@@ -200,7 +245,7 @@ def test_the_mention_scan_leaves_a_clean_leaf_alone(clean_leaf: str) -> None:
 def _release_the_scripts_corpus_after_module():
     """Drop ``leaf_test_scope``'s tree index once this module is done with it.
 
-    ``_index_tree_cached`` is an unbounded ``lru_cache`` keyed on the scan root.
+    ``_checkout_index`` is an unbounded ``lru_cache`` of the checkout's index.
     It holds only the names the script asks about (which module each file imports,
     which quoted tokens it carries) -- under 20 MiB -- never the files' text: the
     earlier design cached every ``.py`` under ``src/``, ``test/`` and ``scripts/``
@@ -211,7 +256,7 @@ def _release_the_scripts_corpus_after_module():
     here still share it with each other.
     """
     yield
-    mod._index_tree_cached.cache_clear()
+    mod._checkout_index.cache_clear()
 
 
 @pytest.fixture(scope="module")
@@ -318,6 +363,39 @@ def test_a_broken_corpus_scan_forfeits_the_reduction(
     assert _resolved([clean_leaf]) is None
 
 
+def test_the_leaf_lane_runs_the_gate_list_the_local_tier_runs(
+    clean_leaf: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``run_scoped_tests.tree_scan_tier`` runs ``gates_for`` before a push, so the lane
+    answers with that function's list too, and the two cannot drift apart."""
+    monkeypatch.setattr(mod, "gates_for", lambda paths, root: ["test/test_stand_in_gate.py"])
+    assert _resolved([clean_leaf]) == ([clean_leaf], ["test/test_stand_in_gate.py"])
+
+
+def test_the_gates_for_a_test_edit_add_only_the_readers_of_its_leaf_modules(
+    tmp_path: Path,
+) -> None:
+    """The local tier passes any ``test/`` path, a helper or a subtree included. Only a
+    leaf module's readers join the corpus gates, and an edited file never runs as a gate."""
+    test_dir = tmp_path / "test"
+    test_dir.mkdir()
+    files = {
+        "test_gate.py": "FILES = sorted(Path(__file__).parent.glob('test_*.py'))\n",
+        "test_target.py": "def test_kept():\n    pass\n",
+        "test_reader.py": 'SOURCE = Path(__file__).parent / "test_target.py"\n',
+        "test_helper_reader.py": 'SOURCE = Path(__file__).parent / "helper.py"\n',
+        "helper.py": "X = 1\n",
+    }
+    for name, body in files.items():
+        test_dir.joinpath(name).write_text(body, encoding="utf-8")
+
+    edit = ["test/test_target.py", "test/helper.py", "test/fixtures/data.json"]
+    assert mod.gates_for(edit, tmp_path) == ["test/test_gate.py", "test/test_reader.py"]
+    assert mod.gates_for(["test/test_gate.py"], tmp_path) == []
+    test_dir.joinpath("test_gate.py").unlink()
+    assert mod.gates_for(edit, tmp_path) is None
+
+
 def test_an_edit_to_a_file_another_test_reads_by_name_runs_that_test(
     all_corpus_gates: list[str],
 ) -> None:
@@ -405,6 +483,26 @@ def test_a_reader_runs_only_for_a_diff_that_touches_a_file_it_names(tmp_path: Pa
         "test/test_rooted.py",
     ]
     assert gates_for("test/test_other.py") == ["test/test_gate.py"]
+
+
+def test_a_second_tree_at_the_same_path_is_indexed_afresh(tmp_path: Path) -> None:
+    """pytest hands a passing test's removed ``tmp_path`` to a later test whose name
+    shares its first 30 characters, so one path holds two trees in one worker. Every
+    reader of the tree index must answer the second tree from its own files."""
+    test_dir = tmp_path / "test"
+    test_dir.mkdir()
+    test_dir.joinpath("test_target.py").write_text("", encoding="utf-8")
+    reader_text = 'import test_target\nNAME = "test_target"\nFILE = "test_target.py"\n'
+    first = test_dir / "test_reader_one.py"
+    first.write_text(reader_text, encoding="utf-8")
+    assert mod.readers_of({"test_target"}, tmp_path) == ["test/test_reader_one.py"]
+
+    first.unlink()
+    test_dir.joinpath("test_reader_two.py").write_text(reader_text, encoding="utf-8")
+    second = "test/test_reader_two.py"
+    assert mod.importers_of({"test_target"}, tmp_path) == {"test_target": second}
+    assert mod.mentions_of({"test_target"}, tmp_path) == {"test_target": second}
+    assert mod.readers_of({"test_target"}, tmp_path) == [second]
 
 
 # ── the accepted case ─────────────────────────────────────────────────────────

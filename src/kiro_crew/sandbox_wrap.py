@@ -44,14 +44,14 @@ from kiro_crew.sandbox_probe import (
     _inside_kirocrew_sandbox,
     _inside_macos_sandbox,
     _linux_remedy_guidance,
-    _macos_sandbox_state,
     _probe_sandbox_exec,
     _probe_unshare_once,
+    enclosing_sandbox_tier,
     is_docker_container,
+    sandbox_exec_failure_reason,
 )
 from kiro_crew.sandbox_seals import _warn_aliased_strict_leaves
 from kiro_crew.sandbox_tiers import (
-    _IN_SANDBOX_LEVEL_VAR,
     _IN_SANDBOX_MARKER,
     _TIER_ORDINALS,
     _clamp_sandbox_mode_to_floor,
@@ -62,15 +62,19 @@ from kiro_crew.sandbox_tiers import (
     warn_readonly_layer_unenforced,
 )
 from kiro_crew.sandbox_unavailable import (
+    CONFIG_MISSING,
+    CONFIG_UNREADABLE,
     UNSANDBOXED_BY_OPERATOR,
     UNSANDBOXED_BY_PLATFORM,
     SandboxUnavailableError,
     _allow_no_isolation,
     _allow_unsandboxed_exec,
     _classify_unavailable,
+    _config_not_read,
     _first_party_no_backend_passthrough,
     _forward_for_effective_tier,
     _no_backend_guidance,
+    _platform_allows_unsandboxed,
     _unsandboxed_exec_key_declared,
     _unsandboxed_grant_source,
     _warn_mode_off_unconfined,
@@ -342,6 +346,9 @@ def _probe_unshare() -> bool:
     a sandbox backend.
     """
     global _last_unshare_failure
+    if sys.platform == "win32":
+        _record_probe_failure(False, "Kiro Crew has no OS sandbox backend on Windows")
+        return False
     if sys.platform != "linux":
         _record_probe_failure(False, "not Linux")
         return False
@@ -467,6 +474,9 @@ def _warn_no_isolation(mode: str, granted_by: str = "") -> None:
             granted_by or "config",
         )
         return
+    from kiro_crew.config.paths import data_home_display
+
+    config_file = data_home_display("config.json")
     if granted_by == UNSANDBOXED_BY_PLATFORM:
         logger.warning(
             "SECURITY: this platform offers no OS-level sandbox backend for Kiro "
@@ -475,9 +485,10 @@ def _warn_no_isolation(mode: str, granted_by: str = "") -> None:
             "by it and only the bypassable app-level security.py checks remain. "
             "This is the documented default for such a host, not a failure: no "
             "backend can be installed here. To refuse these spawns instead, set "
-            "agent.sandbox_allow_unsandboxed_exec=false in ~/.kiro/crew/config.json "
+            "agent.sandbox_allow_unsandboxed_exec=false in %s "
             "(or pin a governance sandbox.min_level, which overrides it fleet-wide).",
             mode,
+            config_file,
         )
         return
     logger.warning(
@@ -486,9 +497,10 @@ def _warn_no_isolation(mode: str, granted_by: str = "") -> None:
         "~/.aws, ~/.ssh and other secrets are readable by it and only the "
         "bypassable app-level security.py checks remain. Install a supported "
         "sandbox (Linux user namespaces, or macOS sandbox-exec), or set "
-        "agent.sandbox_allow_no_isolation=true in ~/.kiro/crew/config.json to "
+        "agent.sandbox_allow_no_isolation=true in %s to "
         "acknowledge the risk and silence this warning.",
         mode,
+        config_file,
     )
 
 
@@ -519,6 +531,14 @@ def detect_backend(config_mode: str = "auto") -> str:
     elif _probe_sandbox_exec():
         _backend = "sandbox-exec"
     else:
+        prior = _last_unshare_failure
+        if sys.platform == "darwin" and not (prior is not None and prior[0]):
+            # The namespace probe can only record "not Linux" here; the backend
+            # that failed on a Mac is sandbox-exec, so its reason is the detail.
+            # A transient verdict is never replaced: it must stay uncached.
+            _record_probe_failure(
+                False, sandbox_exec_failure_reason() or "sandbox-exec probe failed"
+            )
         transient, reason, remedy = _last_unshare_failure or (False, "none", "")
         if transient:
             if remedy == REMEDY_USERNS_CAP_ZERO:
@@ -561,6 +581,7 @@ def wrap_argv(
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
     extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     extra_expose_files: tuple[str, ...] = (),
     exec_cwd: str = "",
@@ -585,6 +606,12 @@ def wrap_argv(
         extra_private_dirs: The spawn's OWN directories inside a hidden tree
             (its ``agent_scratch`` dir under the masked scratch root). Re-exposed
             read-write as a window; the parent's mask and every sibling stay hidden.
+        extra_readonly_windows: Directories inside an ``extra_hidden_dirs`` entry
+            re-exposed READ-ONLY as a live window: the real tree, so a file written
+            after the spawn is read too. Linux binds the directory and remounts the
+            bind ``MS_RDONLY``; Seatbelt carves it out of the mask's read deny and
+            leaves its write and hardlink denies in force. One under no caller mask
+            opens nothing.
         extra_expose_files: Absolute files to keep READABLE inside dirs that
             ``extra_hidden_dirs`` hides. Linux restores a read-only COPY via
             the launcher's ``expose_files`` primitive (cc mode's mechanism
@@ -744,7 +771,8 @@ def wrap_argv(
     # kernel "not sandboxed" therefore vetoes the marker. An *unanswerable* probe
     # does not: that says nothing, and must not invalidate a marker the Linux
     # path honours unconditionally.
-    if _inside_kirocrew_sandbox() and _macos_sandbox_state() is not False:
+    active_level = enclosing_sandbox_tier()
+    if active_level is not None:
         if not getattr(wrap_argv, "_nested_passthrough_logged", False):
             wrap_argv._nested_passthrough_logged = True  # type: ignore[attr-defined]
             logger.info(
@@ -761,9 +789,6 @@ def wrap_argv(
         # predates the level export (or the value is unrecognized); it has no
         # ordinal, so no downgrade can be proven against it.
         requested_level = _mode_to_level(mode)
-        active_level = os.environ.get(_IN_SANDBOX_LEVEL_VAR) or "unknown"
-        if active_level not in _TIER_ORDINALS:
-            active_level = "unknown"
         tier_downgrade = (
             active_level in _TIER_ORDINALS
             and _TIER_ORDINALS[requested_level] > _TIER_ORDINALS[active_level]
@@ -933,6 +958,7 @@ def wrap_argv(
             extra_hidden_dirs
             or extra_hidden_dir_ids
             or extra_visible_dirs
+            or extra_readonly_windows
             or extra_writable_dirs
             or extra_expose_files
         ):
@@ -950,6 +976,7 @@ def wrap_argv(
                     extra_visible_dirs=extra_visible_dirs,
                     extra_private_dirs=extra_private_dirs,
                     extra_private_dir_ids=extra_private_dir_ids,
+                    extra_readonly_windows=extra_readonly_windows,
                     extra_writable_dirs=extra_writable_dirs,
                     extra_expose_files=extra_expose_files,
                     project_folder=project_folder,
@@ -960,6 +987,7 @@ def wrap_argv(
                 sandbox_level,
                 strip_python_env=strip_python_env,
                 forward_ssh_auth_sock=forward_ssh_auth_sock,
+                governance_floor=governance_floor,
             )
             if delegated is not None:
                 return delegated
@@ -990,43 +1018,51 @@ def wrap_argv(
         extra_visible_dirs = (*extra_visible_dirs, *cache_view)
 
     if backend == "namespace":
-        if (
-            extra_hidden_dirs
-            or extra_visible_dirs
-            or extra_private_dirs
-            or extra_writable_dirs
-            or extra_expose_files
-            or exec_cwd
-            or project_folder
-        ):
-            wrapped = namespace_argv(
-                argv,
-                sandbox_level,
-                strip_python_env=strip_python_env,
-                forward_ssh_auth_sock=forward_ssh_auth_sock,
-                extra_hidden_dirs=extra_hidden_dirs,
-                seal_hidden_dirs=seal_hidden_dirs,
-                extra_hidden_dir_ids=extra_hidden_dir_ids,
-                extra_alias_credential_ids=extra_alias_credential_ids,
-                extra_visible_dirs=extra_visible_dirs,
-                extra_private_dirs=extra_private_dirs,
-                extra_private_dir_ids=extra_private_dir_ids,
-                extra_writable_dirs=extra_writable_dirs,
-                extra_expose_files=extra_expose_files,
-                exec_cwd=exec_cwd,
-                project_folder=project_folder,
-            )
-        else:
-            wrapped = namespace_argv(
-                argv,
-                sandbox_level,
-                strip_python_env=strip_python_env,
-                forward_ssh_auth_sock=forward_ssh_auth_sock,
-            )
-        # Caller deletes the generated launcher script. Its position is
-        # ``1 + len(flags)``, NOT a hardcoded 1: the interpreter flags sit between
-        # the executable and the script, so hardcoding leaks the tempfile (and
-        # hands the caller a flag to unlink) the moment that list changes.
+        # Every pre-spawn pass and the plan judge one reading of the apps' declarations,
+        # taken afresh for this spawn. Call-time import, so the facade's census of this
+        # module's names is unchanged.
+        from kiro_crew.apps.credential_masks import read_once_per_spawn
+
+        with read_once_per_spawn():
+            if (
+                extra_hidden_dirs
+                or extra_visible_dirs
+                or extra_private_dirs
+                or extra_readonly_windows
+                or extra_writable_dirs
+                or extra_expose_files
+                or exec_cwd
+                or project_folder
+            ):
+                wrapped = namespace_argv(
+                    argv,
+                    sandbox_level,
+                    strip_python_env=strip_python_env,
+                    forward_ssh_auth_sock=forward_ssh_auth_sock,
+                    extra_hidden_dirs=extra_hidden_dirs,
+                    seal_hidden_dirs=seal_hidden_dirs,
+                    extra_hidden_dir_ids=extra_hidden_dir_ids,
+                    extra_alias_credential_ids=extra_alias_credential_ids,
+                    extra_visible_dirs=extra_visible_dirs,
+                    extra_private_dirs=extra_private_dirs,
+                    extra_private_dir_ids=extra_private_dir_ids,
+                    extra_readonly_windows=extra_readonly_windows,
+                    extra_writable_dirs=extra_writable_dirs,
+                    extra_expose_files=extra_expose_files,
+                    exec_cwd=exec_cwd,
+                    project_folder=project_folder,
+                )
+            else:
+                wrapped = namespace_argv(
+                    argv,
+                    sandbox_level,
+                    strip_python_env=strip_python_env,
+                    forward_ssh_auth_sock=forward_ssh_auth_sock,
+                )
+        # Caller deletes the generated launcher script. It is the token after the
+        # interpreter flags, NOT a hardcoded index: the interpreter head can be a
+        # dynamic loader with its options, and the flags can change, so a fixed index
+        # leaks the tempfile and hands the caller a program or a flag to unlink.
         return wrapped, _launcher_script_of(wrapped)
     if backend == "sandbox-exec":
         if (
@@ -1034,6 +1070,7 @@ def wrap_argv(
             or extra_hidden_dir_ids
             or extra_visible_dirs
             or extra_private_dirs
+            or extra_readonly_windows
             or extra_writable_dirs
             or extra_expose_files
             or project_folder
@@ -1048,6 +1085,7 @@ def wrap_argv(
                 extra_visible_dirs=extra_visible_dirs,
                 extra_private_dirs=extra_private_dirs,
                 extra_private_dir_ids=extra_private_dir_ids,
+                extra_readonly_windows=extra_readonly_windows,
                 extra_writable_dirs=extra_writable_dirs,
                 extra_expose_files=extra_expose_files,
                 project_folder=project_folder,
@@ -1121,6 +1159,9 @@ def wrap_argv(
                 and not governance_floor
             ):
                 return _first_party_no_backend_passthrough(argv, sandbox_level, strip_python_env)
+            from kiro_crew.config.paths import data_home_display
+
+            config_file = data_home_display("config.json")
             if transient and probe_remedy != REMEDY_USERNS_CAP_ZERO:
                 # The ambiguous cap token follows the retry advice rather than
                 # leading it: an ENOSPC whose cap did not read as 0 may be momentary
@@ -1189,7 +1230,7 @@ def wrap_argv(
                     "(the container is then the only isolation boundary):\n"
                     "        docker run -e KIROCREW_ALLOW_UNSANDBOXED=1 ...\n"
                     "  (c) Manually set agent.sandbox_allow_unsandboxed_exec=true "
-                    "in ~/.kiro/crew/config.json inside the container.\n"
+                    f"in {config_file} inside the container.\n"
                 )
                 if probe_remedy == REMEDY_MOUNT_DENIED:
                     guidance = (
@@ -1300,8 +1341,46 @@ def wrap_argv(
                     "platform's default) if you want these spawns to run unconfined. "
                 )
             else:
-                sel_reason = "No sandbox backend available and allow_unsandboxed_exec is not set"
-                refusal = "Sandbox backend unavailable and allow_unsandboxed_exec is not set. "
+                # When no config file was read the gate keeps its fail-closed
+                # default even where the platform default allows, on purpose: a
+                # missing or broken config must never loosen the sandbox. Saying
+                # "is not set" there would send the reader to set a key that may
+                # already be set, or that the platform would already supply.
+                config_state = _config_not_read()
+                if config_state == CONFIG_UNREADABLE:
+                    sel_reason = (
+                        "No sandbox backend available and the config file holding "
+                        "allow_unsandboxed_exec could not be read"
+                    )
+                    refusal = (
+                        "Sandbox backend unavailable and Kiro Crew could not read "
+                        f"{config_file} (or config.local.json), so it refuses "
+                        "unsandboxed execution (agent.sandbox_allow_unsandboxed_exec). Make "
+                        "the file readable, valid JSON (the gateway log says why after "
+                        "'Failed to load config' or 'Config is not a JSON object'). "
+                    )
+                    if sys.platform == "win32":
+                        # Windows guidance says to edit the key, which a file that
+                        # cannot be read cannot take; the sentence above is the remedy.
+                        guidance = ""
+                elif config_state == CONFIG_MISSING and _platform_allows_unsandboxed():
+                    sel_reason = (
+                        "No sandbox backend available and no config file exists to "
+                        "read allow_unsandboxed_exec from"
+                    )
+                    refusal = (
+                        "Sandbox backend unavailable and there is no "
+                        f"{config_file}, so Kiro Crew cannot tell whether "
+                        "unsandboxed execution (agent.sandbox_allow_unsandboxed_exec) is "
+                        "allowed and refuses it. Restart the "
+                        "gateway (`kirocrew restart`), which writes a default "
+                        "config.json when none exists. "
+                    )
+                else:
+                    sel_reason = (
+                        "No sandbox backend available and allow_unsandboxed_exec is not set"
+                    )
+                    refusal = "Sandbox backend unavailable and allow_unsandboxed_exec is not set. "
             # Emit SEL audit event for this security-relevant denial so it
             # appears in the tamper-evident audit log (security-review requirement).
             try:

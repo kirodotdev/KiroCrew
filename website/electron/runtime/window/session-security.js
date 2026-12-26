@@ -26,6 +26,9 @@ function createSessionSecurity({
   shell,
   isMac: IS_MAC,
   partition: BROWSER_PARTITION,
+  // Whether a webContents's mic request may raise macOS's one-shot prompt
+  // (permission-handler.js); every dashboard window may.
+  mayAskForMic = () => true,
 }) {
   let micDialogOpen = false;
   let sessionSecurityConfigured = false;
@@ -140,6 +143,7 @@ function createSessionSecurity({
               // macOS TCC's one-shot prompt before the action has context.
               askForMicAccess: () =>
                 systemPreferences.askForMediaAccess("microphone"),
+              mayAskForMic,
               onMicBlocked: () => showMicPermissionDialog(),
             }
           : {}),

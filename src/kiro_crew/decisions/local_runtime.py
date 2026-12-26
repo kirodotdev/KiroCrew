@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
-from kiro_crew import asset_downloader
+from kiro_crew import asset_downloader, constants
 from kiro_crew import env as _env
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
@@ -106,6 +106,9 @@ UV_TIMEOUT_SECS = 1800
 RUN_POLL_SECS = 0.5
 #: The PyTorch CPU-only wheel index (Linux); other platforms' PyPI torch is CPU.
 TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
+#: Oldest glibc the locks' torch has a Linux wheel for: torch 2.14.1 ships only
+#: ``manylinux_2_28`` wheels, on that index and on PyPI. A torch bump re-reads it.
+TORCH_GLIBC_FLOOR = (2, 28)
 #: Python every lock was resolved and served with.
 ENV_PYTHON = "3.12"
 
@@ -159,6 +162,18 @@ def _prefixes(rel: Path) -> list[Path]:
         acc = acc / name
         out.append(acc)
     return out
+
+
+def host_glibc_too_old() -> dict[str, str] | None:
+    """This host's glibc and :data:`TORCH_GLIBC_FLOOR` as ``{found, required}`` when older.
+
+    None otherwise, and when the version cannot be read (macOS, Windows, musl): only a
+    host known to be too old is turned away, so every other one installs as before.
+    """
+    glibc = constants._host_glibc_version()
+    if glibc is None or glibc >= TORCH_GLIBC_FLOOR:
+        return None
+    return {"found": "%d.%d" % glibc, "required": "%d.%d" % TORCH_GLIBC_FLOOR}
 
 
 def models_root() -> Path:
@@ -272,6 +287,8 @@ class LocalModelRuntime:
         self._lock = threading.Lock()
         self._run: _Run | None = None
         self._status = _Status()
+        #: Called from the worker's thread when the server starts or stops answering.
+        self.on_serving_change: Callable[[], None] | None = None
         #: Held by the worker using a preset's files; see the module docstring.
         self._writers: dict[str, threading.Lock] = {}
 
@@ -326,6 +343,10 @@ class LocalModelRuntime:
 
     def installed_ids(self) -> list[str]:
         return [m.id for m in local_models.LOCAL_MODELS if self.is_installed(m)]
+
+    def downloaded_ids(self) -> list[str]:
+        """Presets whose every pinned file is verified, whether or not their environment built."""
+        return [m.id for m in local_models.LOCAL_MODELS if not self._missing_files(m)]
 
     # -- control -------------------------------------------------------------
 
@@ -398,9 +419,13 @@ class LocalModelRuntime:
         with self._lock:
             if self._run is not run:
                 return False
+            served = self._status.state == STATE_RUNNING
             for key, value in changes.items():
                 setattr(self._status, key, value)
-            return True
+            turned = served != (self._status.state == STATE_RUNNING)
+        if turned and self.on_serving_change is not None:
+            self.on_serving_change()
+        return True
 
     def _fail(self, run: _Run, message: str) -> None:
         logger.warning(
@@ -418,6 +443,16 @@ class LocalModelRuntime:
                 return
         try:
             if run.stop.is_set():
+                return
+            # Before the download: the environment step would fail only once the
+            # weights had arrived, and no retry on this host can succeed.
+            too_old = host_glibc_too_old()
+            if too_old is not None:
+                self._fail(
+                    run,
+                    f"local models need glibc {too_old['required']} or newer to install torch; "
+                    f"this host has glibc {too_old['found']}",
+                )
                 return
             if not self._ensure_weights(run):
                 return
@@ -612,6 +647,10 @@ class LocalModelRuntime:
                     self._set(run, state=STATE_RUNNING)
                     started = time.monotonic()
                     proc.wait()
+                    # The port is free now and another process may bind it, so the
+                    # status stops attesting it before anything slow (the log read
+                    # below) runs; the error text follows in the next ``_set``.
+                    self._set(run, state=STATE_STARTING)
                     # Only a server that stayed up a while clears the budget, so one
                     # that attests and then dies keeps counting towards MAX_FAILURES.
                     if time.monotonic() - started >= STABLE_RUN_SECS:
@@ -716,7 +755,20 @@ def _sandboxed_run(
 
 
 def _kill_and_reap(proc: "subprocess.Popen[str]") -> None:
-    proc.kill()
+    """End the installer *proc* runs, then collect its output within a bound.
+
+    On Linux *proc* is the sandbox launcher, which forks the installer and only
+    waits for it, so killing the handle alone leaves the installer writing. The
+    installer shares the gateway's process group, so its tree is ended by pid.
+    """
+    if platform_compat.IS_POSIX:
+        try:
+            platform_compat.terminate_popen_tree_pinned(proc)
+        except Exception:  # noqa: BLE001 - the stop must still end the child it holds
+            logger.warning("local decision model installer tree stop failed", exc_info=True)
+            proc.kill()
+    else:
+        proc.kill()
     try:
         proc.communicate(timeout=STOP_GRACE_SECS)
     except subprocess.TimeoutExpired:
@@ -822,9 +874,10 @@ def _health_ok(port: int, nonce: str) -> bool:
 def _port_free(port: int) -> bool:
     """Whether a server could listen on *port*, as the model servers bind it.
 
-    Both servers set ``SO_REUSEADDR``, so the probe does too: without it a port
-    left in TIME_WAIT by the previous run reads as taken. Not on Windows, where
-    the option lets a second listener take a port another process holds.
+    The servers set ``SO_REUSEADDR`` on POSIX only, so the probe does too:
+    without it a port left in TIME_WAIT by the previous run reads as taken. Not
+    on Windows, where the option lets a second listener take a port another
+    process holds.
     """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         if sys.platform != "win32":
@@ -855,6 +908,20 @@ _RUNTIME: LocalModelRuntime | None = None
 _RUNTIME_LOCK = threading.Lock()
 
 
+def presets_payload(runtime: LocalModelRuntime) -> list[dict]:
+    """Every preset as the card reads it: its numbers, whether it is installed, and whether
+    its weights are all on disk, which is what Remove frees whether or not its environment built."""
+    installed, downloaded = set(runtime.installed_ids()), set(runtime.downloaded_ids())
+    return [
+        {
+            **local_models.as_payload(m),
+            "installed": m.id in installed,
+            "downloaded": m.id in downloaded,
+        }
+        for m in local_models.LOCAL_MODELS
+    ]
+
+
 def get_runtime() -> LocalModelRuntime:
     """The gateway's one runtime."""
     global _RUNTIME
@@ -864,8 +931,9 @@ def get_runtime() -> LocalModelRuntime:
         return _RUNTIME
 
 
-def resume_configured() -> str:
+def resume_configured(on_serving_change: Callable[[], None] | None = None) -> str:
     """Start the preset ``decisions.provider`` names, if it names one; its id or "".
+    *on_serving_change* is kept for every later run too, one the owner picks included.
 
     Called at gateway start, off the event loop. A preset whose download or
     install was interrupted resumes from where the receipt left it. Nothing runs
@@ -876,6 +944,7 @@ def resume_configured() -> str:
     switch is deliberately not consulted: with it off nothing is sent anyway, and
     the preset must be running for the send path to read it as local at all.
     """
+    get_runtime().on_serving_change = on_serving_change
     cfg = live.snapshot() or KiroCrewConfig.load()
     endpoint = gate.configured_endpoint(cfg)
     provider = getattr(getattr(cfg, "decisions", None), "provider", None)

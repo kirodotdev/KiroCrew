@@ -13,10 +13,12 @@ in one of three states, and this module is the only place that tells them apart:
 * KNOWN -- the store parsed: ids it does not list are pruned.
 
 A store that is readable but stale (a restored backup, a half-synced data home) parses
-as KNOWN, and nothing in a parsed list tells it apart from a current one, so it prunes
-like one. Every vocabulary mutation in this tree is commit-first, so the process never
-produces such a store itself; whatever rule a future staleness signal needs is decided
-here, once, for every prune site.
+as KNOWN, and nothing in a parsed list tells it apart from a current one. So a PERSISTED
+value (a chat's metadata line, a sidebar column) is never pruned for good: it is split
+by :func:`split_tag_ids` into the ids shown and the ids hidden, and the hidden ones are
+written back on the next save, so they show again once the vocabulary lists them.
+:func:`prune_tag_ids` stays the filter for ids about to be APPLIED (a folder's tags a
+new chat inherits), where an unknown id must not land.
 
 A leaf module (no dashboard imports) so the boot loader in ``state_parts`` and the slot
 codec in ``slot_persistence`` can both use it without an import cycle.
@@ -40,6 +42,27 @@ def known_tag_ids(state: Any) -> frozenset[str] | None:
         for t in getattr(state, "_tags", None) or ()
         if isinstance(t, dict) and isinstance(tid := t.get("id"), str) and tid
     )
+
+
+def split_tag_ids(raw: Any, known: frozenset[str] | None) -> tuple[list[str], list[str]]:
+    """Split a persisted ``tags`` / ``tag_ids`` value into ``(shown, hidden)``.
+
+    ``shown`` is exactly :func:`prune_tag_ids`. ``hidden`` is every well-shaped id the
+    vocabulary does not list, in order: kept by the caller and written back on save, so
+    a stale or default vocabulary never removes an assignment for good. An UNKNOWN
+    vocabulary hides nothing.
+    """
+    shown = prune_tag_ids(raw, known)
+    kept = set(shown)
+    hidden = [tid for tid in prune_tag_ids(raw, None) if tid not in kept]
+    return shown, hidden
+
+
+def with_hidden(shown: Any, hidden: Any) -> list[str]:
+    """The value to persist: *shown* plus every *hidden* id it does not already hold."""
+    out = list(shown)
+    out.extend(tid for tid in hidden or () if tid not in out)
+    return out
 
 
 def prune_tag_ids(raw: Any, known: frozenset[str] | None) -> list[str]:

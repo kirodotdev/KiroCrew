@@ -12,6 +12,7 @@ import { bindComposeIntentSender } from '../../lib/composeIntent'
 import { getViewedThreadSlot } from '../../lib/viewedThread'
 import { isChatTranscriptMounted } from '../../lib/mountedChatTranscript'
 import { getMountedMemberThreadSlot, subscribeMountedMemberThread } from '../../lib/mountedMemberThread'
+import { getSplitPaneFocus, setSplitPaneFocus } from '../../lib/splitPaneFocus'
 // A change of the store's focused slot supersedes any split-view pane focus.
 import { storeFocusedSlot } from '../../lib/storeFocusedSlot'
 import { subscribeRouteChange } from '../../lib/routeChange'
@@ -59,11 +60,6 @@ bindReadCover(conductor => store.getState().dashboard.slots.reduce<string | unde
 const isChatSurfaceVisible = (): boolean =>
   typeof window !== 'undefined' && isChatPath(appPathname())
 
-/* Split view's own pane focus, as last reported through emitSlotFocused;
-   `undefined` while no split view reports one. */
-let splitPaneFocus: string | null | undefined
-
-
 const isCrewModeRootSlot = (slot: string | null): boolean =>
   !!slot && store.getState().dashboard.slots.some(s => s.key === slot && s.crew_mode_root === true)
 
@@ -81,8 +77,10 @@ const reportedActiveSlot = (): string | null => {
  *  mounted crewmate thread, else the focused split-view pane, else the active
  *  chat. One resolver keeps the server's foreground row, the next hide and the
  *  next return naming the same slot. */
-export const focusedSlotForCurrentSurface = (): string | null =>
-  getMountedMemberThreadSlot() || (splitPaneFocus !== undefined ? splitPaneFocus : reportedActiveSlot())
+export const focusedSlotForCurrentSurface = (): string | null => {
+  const pane = getSplitPaneFocus()
+  return getMountedMemberThreadSlot() || (pane !== undefined ? pane : reportedActiveSlot())
+}
 
 /** Whether a page hide may arm a warm task brief: a mounted crewmate
  *  transcript, or, on a chat route, a Crew Mode root as the slot the server
@@ -160,7 +158,7 @@ export function recordShown(slot: string, ts: string | undefined): void {
 let sendSlotFocusedImpl: (slot: string | null) => void = () => {}
 
 export function emitSlotFocused(slot: string | null): void {
-  splitPaneFocus = slot
+  setSplitPaneFocus(slot)
   sendSlotFocusedImpl(slot)
 }
 
@@ -172,8 +170,8 @@ let reannounceFocusImpl: () => void = () => {}
  *  now, because leaving the grid need not change activeSlot, and the server
  *  and the next hide must stop naming the pane that had focus. */
 export function endSplitPaneFocus(): void {
-  if (splitPaneFocus === undefined) return
-  splitPaneFocus = undefined
+  if (getSplitPaneFocus() === undefined) return
+  setSplitPaneFocus(undefined)
   reannounceFocusImpl()
 }
 
@@ -228,7 +226,7 @@ export function attachFocusRelay({ socket, flushSlotActivity, onActiveSlotChange
     const now = isChatSurfaceVisible()
     if (now === onChatSurface) return
     onChatSurface = now
-    if (getMountedMemberThreadSlot() || splitPaneFocus !== undefined) return
+    if (getMountedMemberThreadSlot() || getSplitPaneFocus() !== undefined) return
     if (isCrewModeRootSlot(store.getState().chat.activeSlot)) reannounceFocusImpl()
   })
   // A view that starts showing more slots' subagent cards asks for their
@@ -262,7 +260,7 @@ export function attachFocusRelay({ socket, flushSlotActivity, onActiveSlotChange
     lastFocusSent = active
     // A store-driven focus change (sidebar, keyboard, deep link) supersedes
     // the split-view pane focus until a pane reports again.
-    splitPaneFocus = undefined
+    setSplitPaneFocus(undefined)
     onActiveSlotChange()
     if (!document.hidden) sendFocus(focusedSlotForCurrentSurface())
   }

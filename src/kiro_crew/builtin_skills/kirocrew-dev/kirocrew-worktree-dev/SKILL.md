@@ -44,26 +44,8 @@ without asking, and the checkout form keeps every file upstream deleted. Never
 `git stash`: every worktree shares one stash list, so a pop can apply another
 session's work.
 
-Working from several worktrees? If `uv` resolves in your shell (`command -v uv`
-— it is a declared dependency of the package, so any activated Kiro Crew venv
-has it on `PATH`; a bare shell may not), build the venv with it instead: same
-deps, but site-packages are copy-on-write clones out of one global cache, so on a
-reflink filesystem (XFS with reflink, btrfs, APFS) each extra venv costs ~10 MB
-of unique disk and ~10 s instead of ~400 MB and ~1 min; without reflink uv copies,
-so you keep the speed and lose the disk saving. `kirocrew pod provision` runs
-the same two steps (without the `[voice]` extra) when `KIROCREW_PROVISION_USE_UV=1` is set
-(opt-in for now; design record: the "Shared Dependency Cache for Worktrees" RFC
-under docs/request-for-change):
-```bash
-uv venv --seed --allow-existing --link-mode clone --python 3.12 .venv
-uv pip install --link-mode clone --python .venv/bin/python --project . -e ".[voice]" --group dev
-```
-`--link-mode clone` must be explicit (uv's Linux default has been seen to copy
-on a reflink-capable filesystem), `--project .` makes `--group` read this
-worktree's `pyproject.toml` from any cwd, and `--seed` keeps `.venv/bin/pip`
-present for `make backend`. Do not use `--link-mode hardlink`: it shares the
-inode, so an in-place edit under `.venv/lib/.../site-packages` would land in every
-sibling venv and in the cache. A clone is safe to edit; the write copies the block.
+Working from several worktrees? A `uv` venv shares one copy-on-write cache;
+see [references/uv-venv.md](references/uv-venv.md).
 
 `dev` is a PEP 735 dependency group, not an extra. `--group` needs pip >= 25.1;
 if unsupported, upgrade the worktree's pip with `.venv/bin/pip install -U pip`.
@@ -139,7 +121,7 @@ cd ..
   names, then compare each against main. A ratchet failing on feature branches
   may be a true positive. Check Windows timing/process causes as well as Linux.
 - Match mypy's version to the dev-group pin in `pyproject.toml`; install the same
-  `.[voice]` plus `--group dev` dependencies as CI. A venv with `faiss-cpu`
+  `.[voice,voice-codex]` plus `--group dev` dependencies as CI. A venv with `faiss-cpu`
   makes imports typed where CI sees `Any`, so it is not a CI mirror. On macOS
   run `mypy --platform linux src/kiro_crew`.
 
@@ -147,7 +129,7 @@ A reusable mypy-only environment can be provisioned from the repo root:
 
 ```bash
 python3 -m venv ~/.kiro/crew/venvs/mypy-ci
-~/.kiro/crew/venvs/mypy-ci/bin/pip install -e ".[voice]" --group dev
+~/.kiro/crew/venvs/mypy-ci/bin/pip install -e ".[voice,voice-codex]" --group dev
 # Never add faiss. Run from the worktree, which supplies mypy's config.
 ~/.kiro/crew/venvs/mypy-ci/bin/mypy src/kiro_crew/
 ```
@@ -204,13 +186,25 @@ refused, while a path is the sanitized config-only form. Other boot flags:
   boot flags. `pod token` re-mints a token; `pod url` prints the base URL without it.
 
 Pods need Linux `systemd --user` or macOS `launchd`; run `kirocrew pod install`
-once per host. See [pod platform requirements](../../../pod/README.md).
-Every verb above talks to that per-user service manager, so an agent session
-behind an outer sandbox with its own user namespace gets `Permission denied` from
-all of them; `systemctl --user is-system-running` says which case you are in. The
+once per host. A Linux container not booted with systemd runs pods as detached
+processes instead, with no resource ceilings; that needs pidfd (kernel 5.3 or
+later) and `pidfd_send_signal` allowed, else use `./dev-backend.sh`. See [pod platform requirements](../../../pod/README.md).
+Every verb above talks to that per-user service manager. On Linux, Kiro Crew's
+own sandbox hides that manager and the session bus from an agent's shell, so
+all of them fail to connect there; an agent session behind an outer sandbox with
+its own user namespace gets `Permission denied` from them too, and
+`systemctl --user is-system-running` says which case you are in. The
 `pod_up` / `pod_restart` / `pod_down` / `pod_status` / `pod_ls` tools do the same work through the
-gateway, which holds the host bus, and `pod_up` returns the `{base_url, token,
-port}` handle directly. They need the Dev Fleet app enabled.
+gateway, which holds the host bus, and `pod_up` returns the `{base_url, port,
+checkout}` handle directly, with no token. `pod_provision_start` /
+`pod_provision_status` do the work of `pod provision`, and `pod_api` sends one
+authenticated GET or HEAD to a pod without handing you its token. On a gateway
+at App Kit level 106, with a Dev Fleet whose `pod_api` takes a write method, it
+can also drive the pod's chats: send a message (`POST /api/chat`), retitle a
+chat, set the approval mode (`POST /api/chat/mode`) or turn on whole-pod YOLO
+(`POST /api/chat/yolo-scope`). Every other write, a config patch or a file
+included, is the owner's own `kirocrew pod api ... --allow-write`. They need the
+Dev Fleet app enabled.
 `pod ls`, `status`, `logs`, `provision`, `prune`, `exec` and `api` cover inspection,
 provisioning, removal of gone worktrees, in-pod commands and HTTP probes.
 Without a service manager, or for a foreground debugger, run `./dev-backend.sh`

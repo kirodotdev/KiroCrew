@@ -1,12 +1,12 @@
 ---
 title: Retire the Vector Memory card; add Audit, Test recall and decay weights
-status: accepted
+status: partial
 author: buluoray
 created: 2026-11-25
 last-audited: 2026-11-26
-audited-at: 867ca8eab20
+audited-at: d8d692dbf1
 doc-pr: 42890
-implementation-prs: [43031, 42798]
+implementation-prs: [43031, 42798, 43065, 43363, 43075]
 tracking-issues: [42180, 42787]
 supersedes: []
 superseded-by: []
@@ -14,12 +14,28 @@ superseded-by: []
 
 # RFC: Retire the Vector Memory card; add Audit, Test recall and decay weights
 
-**Status:** accepted. Accepted at team review, 2026-11-26 (maintainer Ray Xu). The document merged in
-[#42890](https://github.com/kirodotdev/KiroCrew/pull/42890). Nothing in this document is on main. The new Memory page it
-builds on, with its Graph tab (§8), is in
+**Status:** partial. Accepted at team review, 2026-11-26 (maintainer Ray Xu). The document merged in
+[#42890](https://github.com/kirodotdev/KiroCrew/pull/42890). On main: §7, the bot memory
+tools `memory_list` and `propose_memory_changes` (one `crewmate.memory` card of at most 20 changes),
+merged in [#42798](https://github.com/kirodotdev/KiroCrew/pull/42798) (`src/kiro_crew/mcp_mate.py`,
+`src/kiro_crew/change_card_memory.py`). The new Memory page it
+builds on merged in
 [#43031](https://github.com/kirodotdev/KiroCrew/pull/43031), which squashes
-the earlier drafts #42246 and #42276. The bot memory
-tools in §7 are in [#42798](https://github.com/kirodotdev/KiroCrew/pull/42798).
+the earlier drafts #42246 and #42276: its Graph tab (§8) draws the picked store
+(`GET /api/memory/graph?store=`, `website/src/pages/overview/MemoryGraphTab.tsx`) and
+`/settings/developer/memory` opens `/settings/memory?focus=graph`; the Embedding Model card shows
+the setup progress, errors and Retry (`website/src/pages/overview/EmbeddingSetupStatus.tsx`).
+The Audit tab and the card's removal (§2, P6) merged in
+[#43065](https://github.com/kirodotdev/KiroCrew/pull/43065): `GET /api/memory/events` takes
+filters and returns `total` and facets (`list_events` in `src/kiro_crew/memory_audit.py`), and
+`VectorMemoryCard` is gone from `website/src`. Test recall (§4) merged in
+[#43363](https://github.com/kirodotdev/KiroCrew/pull/43363): `/api/memory/context-preview` adds
+`session_start`, built from the session-start memory build. The decay display (§5) merged in
+[#43075](https://github.com/kirodotdev/KiroCrew/pull/43075) as a strength on each V1 experience,
+from `recall_weight` (`vector_memory_runtime/episodic_search.py`) through
+`src/kiro_crew/memory_decay.py`. Not built: P3's removal of
+`rotate_events`, which is still in `vector_memory_runtime/store_bookkeeping.py` with no caller
+outside tests.
 Every `file:line` below was read at `867ca8eab20` unless it names a branch.
 
 The maintainer (@buluoray) made each decision below this week. This document

@@ -188,7 +188,9 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
     monkeypatch.setattr(
         handler,
         "record_interaction_event",
-        lambda client, key, source: recorder.calls.append(("interaction", client, key, source)),
+        lambda client, key, source, usage=None: recorder.calls.append(
+            ("interaction", client, key, source)
+        ),
     )
     return recorder
 
@@ -224,7 +226,7 @@ def test_release_permit_tolerates_a_manager_without_the_gap(recorded: _Recorder)
 
 def test_book_success_books_once_in_the_closures_order(recorded: _Recorder) -> None:
     client = object()
-    turn = _turn(recorded, _verdict_booked=False, client=client)
+    turn = _turn(recorded, _verdict_booked=False, client=client, completion_usage=None)
     turn.book_success()
     turn.book_success()
     assert recorded.calls == [
@@ -782,7 +784,7 @@ def _module_level_imports(tree: ast.Module) -> dict[str, int]:
 _SURFACE_ONLY_REEXPORTS = frozenset("""
     OUTCOME_REJECTED_TRANSPORT_FLOOR
     _get_agent_for_session _review_drafts_get _review_drafts_pop adopt_dashboard_thread_agent
-    apply_voice_reply_change
+    _safe_final_update apply_voice_reply_change
     adopt_default_agent adopt_slack_config cancel_background_tasks enable_yolo_with_ttl get_orch_cfg
     handle_interaction is_open_channel is_slack_session_trusted is_tracked_channel
     link_agent_mismatch post_linked_approval read_config_text read_link_record

@@ -20,6 +20,14 @@ _IMAGE_MIME_EXT = {
     "image/bmp": "bmp",
 }
 
+#: Why a text save under ``kind="image"`` is refused, and what does store a picture.
+#: The store and ``kirocrew artifact save`` both answer with it.
+IMAGE_NEEDS_PICTURE = (
+    "kind 'image' cannot be saved from text: it needs the picture's own bytes, "
+    "which this save does not take. To keep a PNG, JPEG, WebP, GIF or BMP file in the "
+    "Library, have the agent show it in a chat reply as ![alt](/absolute/path.png)"
+)
+
 
 def _sniff_image_dimensions(data: bytes, mime: str) -> tuple[int | None, int | None]:
     """Best-effort natural (width, height) from a raster file header.

@@ -31,7 +31,8 @@ security-path spelling. This file is a standing boundary.
   (`handlers_system.api_sso_ttl`) answers the identity seam's status, which is
   unavailable in the public build, and no public frontend calls it.
 - **Other providers.** Kiro Crew is KiroACP-only: `agent.provider` is fixed to `acp`
-  (`enum=["acp"]`) and kiro-cli is REQUIRED. A second harness is selected at
+  (`enum=["acp"]`) and KAS, Kiro Crew's own engine, is the default and the
+  floor; kiro-cli is not needed. A second harness is selected at
   `agent.acp_backend` and adapted, never added as a second `agent.provider` value,
   because a second provider would route around every harness-parity invariant.
   Amending this rule is what
@@ -141,6 +142,14 @@ ruleset stays the authority for the diff gate.
 files whose job is to DETECT internal hosts, each with a reason and the exact
 digests that file may contain; any other denied host in the same file still
 fails the build.
+
+### The local home-folder check is not the gate either
+
+`scripts/check_home_folder_names.py` runs in the kirocrew-prepare-pr floor, never in
+CI. On a change's added lines it refuses one shape, a home folder named after a
+person, so a contributor hears about that shape before pushing. It reads nothing of
+the private ruleset, and its pass says nothing about the gate's verdict. It matches a
+shape rather than words, so the rule above against wordlists in `scripts/` holds.
 
 ### Three ways a scan passes without scanning
 

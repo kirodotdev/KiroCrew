@@ -409,9 +409,9 @@ class TestToLlmEventFieldParity:
     # ``AcpSessionHandle._run_turn`` before the event leaves the ACP layer. By
     # then the held chunk has been delivered as ordinary text or turned into the
     # turn's error, so no provider consumer has a decision left to make with it.
-    # connection_mcp_identity: read only by the Connection approval mint, which takes
-    # the AcpEvent itself on both transports, never the provider's LlmEvent.
-    _INTENTIONALLY_DROPPED: set[str] = {"unattributed", "connection_mcp_identity"}
+    # connection_mcp_identity: read only by the Connection approval mint, off the AcpEvent.
+    # codex_read_command: a candidate the session handle rebuilds from (codex_child_reads).
+    _INTENTIONALLY_DROPPED = {"unattributed", "connection_mcp_identity", "codex_read_command"}
 
     @staticmethod
     def _distinguishable(field: "dataclasses.Field") -> object | None:
@@ -797,7 +797,7 @@ class TestEffortControl:
         )
         # Must not raise, and must not walk down the ladder: an unknown option
         # is not a value rejection.
-        assert await provider._set_effort_config_option("max") is None
+        assert await provider._set_effort_config_option("max") is False
         assert provider._client.set_config_option.await_args_list == [call("effort", "max")]
 
     @pytest.mark.asyncio

@@ -1,0 +1,9 @@
++24
+The ssh config route proof counted a Host or Match block that sets only an
+exact ProxyCommand none as a re-route of the hop, so a bastion that such a
+block matches was refused as a hop and every host behind it was refused too.
+That line is a direct connection in every OpenSSH release, so a block now
+carries a second flag, hop_routes, that leaves it out (_connects_directly),
+and _hop_is_remote reads that flag. The target's spelling check still counts
+the line, because ssh keeps the first ProxyCommand it reads. ProxyJump none
+and every other value or spelling still count. The docstrings say so.

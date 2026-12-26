@@ -350,6 +350,64 @@ async def test_client_reader_refuses_once_the_process_saw_work():
 
 
 @pytest.mark.asyncio
+async def test_client_reader_quotes_no_half_of_a_key_wrapped_over_two_lines():
+    """A throttle line that ends a key the child wrapped across two lines is
+    the key's second half, which redacting the line alone cannot recognise."""
+    from collections import deque
+
+    from kiro_crew.acp.client import AcpClient
+
+    key = "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4bC6d"
+    c = object.__new__(AcpClient)
+    c._stderr_task = None
+    c._prompt_or_tool_seen = False
+    c._stderr_lines = deque([f"secret_access_key={key} {_THROTTLE_LINE}"], maxlen=20)
+    assert key not in (await c._registration_throttle_line() or ""), "the unsplit key is redacted"
+    c._stderr_lines = deque([f"secret_access_key={key[:18]}", f"{key[18:]} {_THROTTLE_LINE}"])
+    line = await c._registration_throttle_line()
+    # Still classified as a throttle, with neither half of the key in its line.
+    assert line is not None and line.endswith(_THROTTLE_LINE)
+    assert key[:18] not in line
+    assert key[18:] not in line
+
+
+@pytest.mark.asyncio
+async def test_a_throttle_after_a_bare_label_is_classified_by_both_transports():
+    """The join reads the throttle line's first word as the value of the bare label
+    ending the line before; each transport classifies the lines as written, and a
+    key the child wrapped across two lines still leaves no half in the cause."""
+    from collections import deque
+
+    from acp_runtime_helpers import _make_runtime
+
+    from kiro_crew.acp.client import AcpClient
+    from kiro_crew.acp.runtime import AcpRuntimeDead
+
+    key = "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4bC6d"
+    cases = [
+        (["api_key=", "registration failed HTTP 429"], " failed HTTP 429"),
+        ([f"secret_access_key={key[:18]}", f"{key[18:]} {_THROTTLE_LINE}"], _THROTTLE_LINE),
+    ]
+    for lines, end in cases:
+        c = object.__new__(AcpClient)
+        c._stderr_task = None
+        c._prompt_or_tool_seen = False
+        c._stderr_lines = deque(lines, maxlen=20)
+        line = await c._registration_throttle_line()
+        assert line is not None and line.endswith(end)
+        rt, _reader, _proc = _make_runtime()
+        rt._stderr_lines = list(lines)
+        died = _handle(rt)._died("Runtime process died during prompt")
+        translated = _provider(rt)._translate_dead(AcpRuntimeDead("process exited (rc=1)"))
+        for exc in (died, translated):
+            assert isinstance(exc, AcpRegistrationRateLimited)
+            assert str(exc).endswith(end)
+        for shown in (line, str(died), str(translated)):
+            assert key[:18] not in shown
+            assert key[18:] not in shown
+
+
+@pytest.mark.asyncio
 async def test_client_reader_fails_closed_without_the_latch_attribute():
     """A client built without __init__ (a test double's shape) must refuse to
     classify rather than widen the retry surface."""

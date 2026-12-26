@@ -31,7 +31,7 @@ import logging
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
-from typing import Any, Awaitable, Callable, Coroutine, Mapping, TypeVar
+from typing import Any, Awaitable, Callable, Collection, Coroutine, Mapping, TypeVar
 
 from kiro_crew.config.sections_shared_crew import EffectiveLimits
 from kiro_crew.loop_lock import LoopBoundLock
@@ -362,7 +362,7 @@ class AdmissionService:
             OrderedDict()
         )
         self._child_probe = child_probe
-        self._storage = storage or (StorageAccount(store.tasks, clock=clock) if store else None)
+        self._storage = storage or (StorageAccount(store) if store else None)
         self._create_rate = SessionCreateRate(limits.session_creates_per_minute)
         self._live: dict[str, _Live] = {}
         self._sessions: OrderedDict[str, tuple[str, str]] = OrderedDict()
@@ -557,6 +557,7 @@ class AdmissionService:
         estimate: ResourceEstimate | None = None,
         allow_queue: bool = True,
         park: bool = False,
+        wait_while: Callable[[], bool] | None = None,
     ) -> Admission:
         """Admit, queue or refuse one root execution charged to *budget_key*.
 
@@ -564,6 +565,7 @@ class AdmissionService:
         than on capacity (a message sent to a busy session): it is bounded by
         the same queue depths and request size and counts as queued, but it is
         not dispatched until that session's drain calls :meth:`start_parked`.
+        *wait_while* keeps a person's message from an open chat past its expiry (``Ticket.waits``).
         """
         if not self.enabled:
             if self._limits.hard_limits:
@@ -624,6 +626,7 @@ class AdmissionService:
                 slots=request.estimate.slots,
                 weight=request.estimate.weight,
                 expires_at=expires_at,
+                wait_while=wait_while,
             )
             if park:
                 result = self._scheduler.park(ticket)
@@ -658,6 +661,7 @@ class AdmissionService:
                             self._deadline_for(work_class, now) if state is S.ADMITTED else None
                         ),
                         extra=accept_extra or None,
+                        request_bytes=request_bytes,
                     )
                 except IdempotencyConflict as exc:
                     return Admission(
@@ -678,11 +682,6 @@ class AdmissionService:
                     self._live[root].children.add(work_id)
                 if state is S.ADMITTED:
                     live.admitted.set()
-                if request_bytes > 0 and self._storage is not None:
-                    try:
-                        await self._storage.charge(budget_key, request_bytes)
-                    except Exception:
-                        logger.debug("shared crew: storage charge failed", exc_info=True)
                 handed_off = True
             finally:
                 if not handed_off:
@@ -744,9 +743,10 @@ class AdmissionService:
             return None
         return self._refusal(ReasonCode.SESSION_CREATE_RATE, budget_key, retry_after=retry)
 
-    async def charge_storage(self, budget_key: str, nbytes: int) -> None:
-        if self.enabled and self._storage is not None and nbytes:
-            await self._storage.charge(budget_key, nbytes)
+    async def release_session_storage(self, stems: Collection[str]) -> None:
+        """Free the storage counted for a deleted session's work (``release_session``)."""
+        if self._storage is not None:
+            await self._storage.release_session(stems)
 
     async def _existing(self, request: AdmissionRequest) -> Admission | None:
         return await self._existing_scope(request.scope, request.request_digest, request.budget_key)
@@ -909,14 +909,14 @@ class AdmissionService:
             self._promotions.add(task)
             task.add_done_callback(self._promotions.discard)
 
-    async def _promote(self, work_id: str) -> None:
+    async def _promote(self, work_id: str, extra: dict[str, Any] | None = None) -> None:
         live = self._live.get(work_id)
         if live is None or self._store is None:
             return
         if live.work.state is not S.QUEUED:
             live.admitted.set()
             return
-        if self._clock() >= live.ticket.expires_at:
+        if live.ticket.lapsed(self._clock()):
             await self._end(live, S.EXPIRED, reason=ReasonCode.QUEUE_EXPIRED)
             return
         try:
@@ -924,6 +924,7 @@ class AdmissionService:
                 live.work,
                 S.ADMITTED,
                 deadline_at=self._deadline_for(live.ticket.work_class, self._clock()),
+                extra=extra,
             )
         except (StaleRevision, InvalidTransition):
             current = await self._store.get(work_id)
@@ -1529,6 +1530,7 @@ class AdmissionService:
         if work.state in _link.HELD_ON_RESTART:
             work = await self._store.advance(work, S.RECONCILING, extra=detail_started)
         # RECONCILING: holds capacity until proven stopped.
+        ticket.forced = work.extra.get("forced") is True
         self._scheduler.hold(ticket)
         live = _Live(work=work, ticket=ticket, request=request, awaiting_proof=True)
         live.root_work_id = str(work.extra.get("root_work_id") or "")
@@ -1594,11 +1596,8 @@ class AdmissionService:
         assert self._store is not None
         prior_cancel = live.work.reason is ReasonCode.CANCELLED_BY_USER
         target = S.CANCELLED if prior_cancel else S.UNKNOWN_OUTCOME
-        try:
-            # The terminal write clears the payload, so it is read first.
-            payload = await self._store.tasks.run(self._store.payload_sync, live.work.work_id)
-        except Exception:  # noqa: BLE001 -- the note then carries no prompt
-            payload = None
+        # The terminal write clears the payload, so it is read first.
+        payload = await _settle.reconcile_payload(self._store, live.work.work_id)
         try:
             live.work = await self._store.advance(
                 live.work,
@@ -1758,20 +1757,20 @@ def installed_service() -> AdmissionService | None:
 
 
 def _load_limits() -> EffectiveLimits:
-    from kiro_crew.agent_sdk import session_start_concurrency
     from kiro_crew.config.sections_shared_crew import effective_limits, load_shared_crew_config
 
-    return effective_limits(
-        load_shared_crew_config(), auto_crew_concurrency=session_start_concurrency()
-    )
+    return effective_limits(load_shared_crew_config())
 
 
 def _open_default_store() -> WorkStore | None:
+    from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.config.paths import data_home
-    from kiro_crew.taskq.store import TaskStore, TaskStoreUnavailable
+    from kiro_crew.taskq import TaskStore, TaskStoreUnavailable, gateway_network_fs, start_writer
 
+    path = TaskStore.default_path(data_home())
+    mode = gateway_network_fs(KiroCrewConfig.load().agent.task_store_journal_mode, path)
     try:
-        tasks = TaskStore(TaskStore.default_path(data_home())).open()
+        tasks = start_writer(TaskStore(path, network_fs=mode).open())
     except TaskStoreUnavailable:
         logger.warning("shared crew: the durable work store is unavailable", exc_info=True)
         return None
@@ -1801,21 +1800,18 @@ async def current_service() -> AdmissionService:
             if service is not None:
                 return service
             raise
-        if service is None:
+        # An enabled service whose store did not open retries the open on every refresh.
+        if service is None or (limits.enabled and service._store is None):
             store = await asyncio.to_thread(_open_default_store) if limits.enabled else None
-            service = AdmissionService(store, limits=limits, slices=_containment.SliceManager())
+            if service is not None and store is None and limits == service.limits:
+                return service
+            slices = _containment.SliceManager() if service is None else service._slices
+            service = AdmissionService(store, limits=limits, slices=slices)
             install_service(service)
             _SERVICE_LOOP = loop
             _start_ticker(service)
             return service
         if limits != service.limits:
-            if limits.enabled and service._store is None:
-                store = await asyncio.to_thread(_open_default_store)
-                service = AdmissionService(store, limits=limits, slices=service._slices)
-                install_service(service)
-                _SERVICE_LOOP = loop
-                _start_ticker(service)
-                return service
             await service.set_limits(limits)
             install_service(service)
             _SERVICE_LOOP = loop

@@ -42,6 +42,7 @@
   "gateway_data_dir_obstruction",
   "get_app",
   "get_app_manifest",
+  "git_checkout_obstruction",
   "install_app",
   "invalidate_orphan_cache",
   "is_app_enabled",

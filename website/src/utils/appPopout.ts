@@ -5,7 +5,7 @@ import { appPopoutPath, appPopoutRouteOf } from './appPopoutRoute'
 /**
  * Cross-window coordination for popped-out app pages.
  *
- * A "pop out" opens an app (a builtin like `/dev-fleet`, or an installed one at
+ * A "pop out" opens an app (a builtin like `/workflows`, or an installed one at
  * `/apps/<name>`) in a dedicated same-origin browser window under
  * `/popout/app/<route>`, so the user can keep chatting in the main window while
  * the app stays on screen. The window is its own JS context with its own store
@@ -37,7 +37,7 @@ export function popoutWindowName(route: string): string {
  * build (`KIROCREW_BASE_PATH`) opens the window under its mount too.
  *
  * `initialPath` is the app-space path and query the window opens at (the page
- * the user is on, `/aws-control/usage?tab=x`); without it the window opens at
+ * the user is on, `/my-app/usage?tab=x`); without it the window opens at
  * the app's root. A hash is dropped, and a path the window would not pin to
  * `route` falls back to the root, so the window always registers under the
  * route the opener keyed it by.

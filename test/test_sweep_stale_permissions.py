@@ -1,14 +1,15 @@
 """Tests for _sweep_stale_permissions — orphaned permission cleanup at turn-start."""
 
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from kiro_crew.dashboard.chat_handlers import _sweep_stale_permissions
+from kiro_crew.dashboard.state import _ChatSlot
 
 
 class TestSweepStalePermissions:
     def _make_slot(self, messages):
-        slot = MagicMock()
+        slot = _ChatSlot("chat-1")
         slot.messages = messages
         slot._dirty = False
         return slot

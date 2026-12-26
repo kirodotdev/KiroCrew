@@ -366,6 +366,12 @@ def test_work_rows_with_an_empty_state_filter_is_empty(
     assert tasks.work_purge(states=[], updated_before=1e12) == 0
 
 
+def test_accept_counts_the_request_bytes_once(store: ws.WorkStore, tasks: TaskStore) -> None:
+    store.accept_sync(_request(), state=S.QUEUED, request_bytes=100)
+    store.accept_sync(_request(), state=S.QUEUED, request_bytes=100)  # the same key: a replay
+    assert tasks.storage_bytes(ALICE.id) == 100
+
+
 def test_storage_ledger_adds_and_never_goes_below_zero(tasks: TaskStore) -> None:
     assert tasks.storage_bytes(ALICE.id) == 0
     assert tasks.storage_charge(ALICE.id, 100, at=1.0) == 100

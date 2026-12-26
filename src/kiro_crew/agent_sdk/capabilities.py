@@ -51,6 +51,7 @@ isinstance gate bought.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name
 from kiro_crew.agent_sdk.backends import (
@@ -73,6 +74,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_PERMISSION_REQUESTS_NAME_CHILD,
     ACP_BACKENDS_PLAN_CHECKLIST,
     ACP_BACKENDS_REMOTE_MCP_OAUTH,
+    ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
     ACP_BACKENDS_TOOL_TITLE_REFINEMENT,
     model_registry_namespace,
 )
@@ -86,6 +88,13 @@ MODEL_NAMESPACE_ACP = "acp"
 #: The namespace of claude-agent-acp's ids, the only one besides ``acp`` that the
 #: model registry carries ids for (``model_registry.json`` ``providers``).
 MODEL_NAMESPACE_CLAUDE_CODE = "claude_code"
+
+#: The kind of sub-agent run a session was started for, as the run's own start states it
+#: (``subagent_run``): ``"focused"`` for a run whose task goes out under
+#: ``_SYSTEM_PREFIX``, ``"named"`` for one whose spawn named a registered agent, ``""``
+#: for a session a person may use. Never read off the session key, which a person's tab
+#: can share.
+SubagentRun = Literal["", "named", "focused"]
 
 #: The backends whose transcripts the dashboard's Session Activity parse reads:
 #: kiro-cli's ``cli`` session directory and the KAS records. Read only to answer
@@ -273,7 +282,8 @@ class SessionCapabilities:
     #: ``tool_call`` that named it before its input had streamed
     #: (:data:`ACP_BACKENDS_TOOL_TITLE_REFINEMENT`), so a Crew-spawned subagent's
     #: Subagents card takes the refined title for that call's row, and a channel
-    #: turn's task card for that call (``messaging.driver``'s ``TOOL_TITLE``).
+    #: turn's task card for that call (``messaging.driver``'s ``TOOL_TITLE``, and
+    #: the native thread turn in ``slack.handler_runtime.turn``).
     #:
     #: True for claude, whose first frame of a call carries the tool's generic title
     #: ("Terminal", "Read File"). False keeps each card on the titles its call (and,
@@ -322,6 +332,11 @@ class SessionCapabilities:
     #: ``native_steering`` and, for a chat with no live provider yet, by the
     #: dashboard's steering list, so the two answer alike.
     #:
+    #: The same harness loads the global and project ``.kiro/steering`` trees
+    #: itself, so the folder-steering dedup and a member's essential context
+    #: (``context_assembly.member.harness_loads_global_steering``) leave their
+    #: copy of those trees out.
+    #:
     #: True for KAS. False everywhere else, an unknown backend included: there
     #: Crew keeps those files reachable itself.
     loads_steering_natively: bool
@@ -335,6 +350,43 @@ class SessionCapabilities:
     #: everywhere else, an unknown backend included: there a card counts only
     #: on a landed turn, so a wrong guess repeats it instead of losing it.
     keeps_prompt_on_unlanded_turn: bool
+
+    #: Whether a cancelled turn leaves the conversation the harness already held
+    #: as it was, so what earlier turns delivered (a member's essentials, the
+    #: reply-format rules) is still there and is not sent again after a cancel.
+    #:
+    #: True for KAS, whose session log shows no revert after a cancel, and for
+    #: claude, whose next request after a cancel still carries every earlier
+    #: turn. False everywhere else, an unknown backend included: there a cancel
+    #: voids every delivery receipt, so a wrong guess re-sends a block instead
+    #: of losing it.
+    keeps_history_on_cancel: bool
+
+    #: Whether a turn that fails before any model output (no text, no tool call:
+    #: a throttle, a dropped connection, an exception) leaves the conversation the
+    #: earlier delivery receipts describe, so what earlier turns delivered is not
+    #: sent again after it.
+    #:
+    #: True for kiro-cli, which appends a prompt to its session log only once the
+    #: model has answered it, and for KAS, where Crew rewinds an unanswered prompt
+    #: before it re-sends (``discard_unanswered_prompt``, a checkpoint revert of
+    #: that one prompt), and for claude, which logs a prompt before it asks the
+    #: model and keeps every earlier turn. False everywhere else, an unknown backend
+    #: included: there any failed turn voids every delivery receipt, so a wrong
+    #: guess re-sends a block instead of losing it.
+    keeps_history_on_unanswered_failure: bool
+
+    #: Whether the agent prompt the harness was handed at the session's start (its
+    #: ``template://<agent>#prompt`` record) stays in every request after the
+    #: conversation is compacted, so the next turn sends only what that record lacks.
+    #:
+    #: True for KAS, whose summary keeps the engine's first message (seen on the wire
+    #: with KAS 0.66.179: the request after ``/compact`` still opens with the agent's
+    #: prompt), and for claude, whose compaction keeps the session's system prompt.
+    #: False everywhere else, an unknown backend included: there the turn after a
+    #: compaction sends the whole prompt, so a wrong guess repeats it instead of
+    #: losing it.
+    keeps_agent_prompt_on_compaction: bool
 
     #: Whether the harness answers a rejected permission request by ending a
     #: clean ``end_turn`` on the refusal itself, leaving it unanswered, so a
@@ -407,6 +459,26 @@ class SessionCapabilities:
     #: other harness lends those trees, so Crew delivers them itself or not at all.
     inherits_kiro_default_resources: bool
 
+    #: Whether the harness lists an agent's ``skill://`` resources to the model
+    #: itself, in its own skill tool, before the first prompt. Crew's session-start
+    #: skill block for a mapped agent then sends the short discovery pointer
+    #: instead of a second full index of the same skills.
+    #:
+    #: True for KAS, which offers every in-scope skill through its skill tool
+    #: (``acp.kas_skill_scope``). False everywhere else, an unknown backend
+    #: included: kiro-cli's native view drops ``skill://`` resources
+    #: (``acp.skill_projection``), so there Crew's index is the only listing.
+    lists_skills_natively: bool
+
+    #: Whether the parent's ACP stream reports a stubbed ``kirocrew-core``
+    #: ``spawn_sub_agents`` call's raw MCP result in the parent's own session
+    #: (:data:`ACP_BACKENDS_SPAWN_CALL_RECEIPTS`), so ``mark-collected`` may hold
+    #: a brokered reply's relayed mark until that report confirms it.
+    #:
+    #: True for kiro-cli. False everywhere else, an unknown backend included: the
+    #: mark is refused and the completions are delivered.
+    reports_spawn_call_receipts: bool
+
 
 def capabilities_for(backend: str) -> SessionCapabilities:
     """The capabilities of *backend*, fail-closed for an id this build cannot name.
@@ -445,6 +517,12 @@ def capabilities_for(backend: str) -> SessionCapabilities:
         crew_sends_persona_prompt=is_claude_backend_name(backend),
         loads_steering_natively=backend == ACP_BACKEND_KAS,
         keeps_prompt_on_unlanded_turn=backend in (ACP_BACKEND_KIRO, ACP_BACKEND_KAS),
+        keeps_history_on_cancel=backend == ACP_BACKEND_KAS or is_claude_backend_name(backend),
+        keeps_history_on_unanswered_failure=backend in (ACP_BACKEND_KIRO, ACP_BACKEND_KAS)
+        or is_claude_backend_name(backend),
+        keeps_agent_prompt_on_compaction=(
+            backend == ACP_BACKEND_KAS or is_claude_backend_name(backend)
+        ),
         ends_turn_on_permission_reject=backend == ACP_BACKEND_OPENCODE,
         names_crew_tools_by_fused_name=backend == ACP_BACKEND_PI or is_claude_backend_name(backend),
         model_auto_switches_in_place=backend == ACP_BACKEND_KAS,
@@ -453,6 +531,8 @@ def capabilities_for(backend: str) -> SessionCapabilities:
         crew_merges_user_hook_files=backend == ACP_BACKEND_KAS,
         keeps_session_across_compaction=is_claude_backend_name(backend),
         inherits_kiro_default_resources=backend == ACP_BACKEND_KIRO,
+        lists_skills_natively=backend == ACP_BACKEND_KAS,
+        reports_spawn_call_receipts=backend in ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
     )
 
 
@@ -494,6 +574,9 @@ UNKNOWN_BACKEND_CAPABILITIES = SessionCapabilities(
     crew_sends_persona_prompt=False,
     loads_steering_natively=False,
     keeps_prompt_on_unlanded_turn=False,
+    keeps_history_on_cancel=False,
+    keeps_history_on_unanswered_failure=False,
+    keeps_agent_prompt_on_compaction=False,
     ends_turn_on_permission_reject=False,
     names_crew_tools_by_fused_name=False,
     model_auto_switches_in_place=False,
@@ -502,6 +585,8 @@ UNKNOWN_BACKEND_CAPABILITIES = SessionCapabilities(
     crew_merges_user_hook_files=False,
     keeps_session_across_compaction=False,
     inherits_kiro_default_resources=False,
+    lists_skills_natively=False,
+    reports_spawn_call_receipts=False,
 )
 
 

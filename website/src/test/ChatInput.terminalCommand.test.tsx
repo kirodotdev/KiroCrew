@@ -1,7 +1,8 @@
 import React from 'react'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { MotionGlobalConfig } from 'framer-motion'
 import ChatInput from '../components/ChatInput'
 import RunInTerminalBtn from '../components/RunInTerminalBtn'
 import { ComposerVoiceSliceOverride } from '../chat-core/composer/Composer'
@@ -35,6 +36,10 @@ const terminal = vi.hoisted(() => ({
   failure: null as (() => void) | null,
   callbacks: new Map<string, () => void>(),
 }))
+const runNote = vi.hoisted(() => ({ calls: [] as Array<[string, Record<string, unknown>]> }))
+vi.mock('../utils/terminalRunNote', () => ({
+  noteTerminalRun: (slot: string, n: Record<string, unknown>) => { runNote.calls.push([slot, n]) },
+}))
 vi.mock('../hooks/useBottomTerminal', () => ({
   addTab: (cwd?: string, chatSlot?: string) => { terminal.chatSlot = chatSlot; return terminal.addTab(cwd) },
 }))
@@ -64,6 +69,7 @@ beforeEach(() => {
   terminal.ready = null
   terminal.failure = null
   terminal.callbacks.clear()
+  runNote.calls = []
 })
 afterEach(async () => {
   vi.useRealTimers()
@@ -110,6 +116,34 @@ describe('direct terminal commands', () => {
     confirmRun()
     expect(terminal.addTab).toHaveBeenCalledExactlyOnceWith('/work/p')
     expect(terminal.chatSlot).toBe('chat-7')
+  })
+
+  it('names the tab it ran in to the chat, so the output reaches the next turn', () => {
+    renderWithProviders(
+      <SlotProvider slotId="chat-7">
+        <ChatInput value="! pwd" onChange={vi.fn()} onSend={vi.fn()} terminalCommands="local" project="/work/p" />
+      </SlotProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Review terminal command' }))
+    confirmRun()
+    expect(runNote.calls).toEqual([])
+    act(() => { terminal.ready?.() })
+    expect(runNote.calls).toEqual([
+      ['chat-7', { command: 'pwd', outcome: 'ran', source: 'composer', sessionId: 'terminal-1' }],
+    ])
+  })
+
+  it('tells the chat nothing when the terminal did not take the command', () => {
+    terminal.send.mockReturnValue(false)
+    renderWithProviders(
+      <SlotProvider slotId="chat-7">
+        <ChatInput value="! pwd" onChange={vi.fn()} onSend={vi.fn()} terminalCommands="local" project="/work/p" />
+      </SlotProvider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Review terminal command' }))
+    confirmRun()
+    act(() => { terminal.ready?.() })
+    expect(runNote.calls).toEqual([])
   })
 
   it('names the workspace folder in the hint when the project chip is absent or compact', () => {
@@ -344,7 +378,8 @@ describe('direct terminal commands', () => {
     )
     const run = screen.getByRole('button', { name: 'Review terminal command' })
     const review = screen.getByRole('group', { name: 'Review and run in terminal' })
-    expect(review.className).toMatch(/\bliquid-glass\b.*\bglass-thick\b/)
+    // The review row is part of the composer box, not a card floating above it.
+    expect(screen.getByTestId('input-wrapper')).toContainElement(review)
     expect(within(review).getAllByRole('button')).toEqual([run])
     expect(within(review).getByRole('status')).toHaveTextContent('Terminal panel · selected project')
     expect(run).toBeEnabled()
@@ -730,6 +765,10 @@ describe('direct terminal commands', () => {
     ['remote', false],
     ['remote', true],
   ] as const)('routes a %s draft without its terminal marker to chat (Lexical: %s)', async (refusal, lexicalComposer) => {
+    // The terminal header folds shut with a height animation; skip it so
+    // removing the ! unmounts the header at once.
+    MotionGlobalConfig.skipAnimations = true
+    onTestFinished(() => { MotionGlobalConfig.skipAnimations = false })
     terminal.enabled = refusal !== 'disabled'
     const user = userEvent.setup()
     const onSend = vi.fn()

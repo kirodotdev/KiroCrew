@@ -12,6 +12,7 @@ Conventions follow ``test_slack_events_coverage.py``: a ``MagicMock`` stand-in f
 
 from __future__ import annotations
 
+import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -62,9 +63,7 @@ def _history_texts(orch: MagicMock, channel: str = "D1") -> list[str]:
     return [e.text for e in orch.channel_history._channels.get(channel, ())]
 
 
-# ---------------------------------------------------------------------------
 # _route_message guard branches
-# ---------------------------------------------------------------------------
 
 
 def _rich_text_scalar_block(element: dict) -> dict:
@@ -434,7 +433,12 @@ class TestRouteMessageGuards:
             with patch("kiro_crew.slack.events.handle_message", new_callable=AsyncMock) as hm:
                 await ev._route_message(orch, _event(), ev.SeenCache())
         hm.assert_not_called()
-        assert "not authorized" in orch.slack.post_ephemeral.await_args[0][2]
+        # Who may use the bot, and where the owner adds a person.
+        told = orch.slack.post_ephemeral.await_args[0][2]
+        assert told.startswith("⛔ Only the Kiro Crew owner") and told.endswith(
+            "The owner adds people in the dashboard: Settings → Messaging Channels → Slack → "
+            "Share Slack access."
+        )
         assert _audit_rows(_real_sel, "slack.message") == [
             ("U_OWNER", "denied", "unauthorized sender")
         ]
@@ -664,11 +668,29 @@ class TestRouteMessageGuards:
         assert hm.await_args.args[3] == "Alarm: *firing*\nRegion: `us-west-2`"
         assert _history_texts(orch) == ["Alarm: *firing*\nRegion: `us-west-2`"]
 
-    def test_trusted_bot_section_fields_skip_malformed_and_stop_at_budget(self):
-        class _ExplodingField(dict):
-            def get(self, key, default=None):
-                raise AssertionError("field inspected after the renderer budget was spent")
+    @pytest.mark.asyncio
+    async def test_attachment_text_is_not_read_on_the_event_loop(self, monkeypatch):
+        """A long body is redacted whole before its cut, which takes a while."""
+        readers: list[threading.Thread] = []
+        read = ev.recovered_text
 
+        def _spy(*args):
+            readers.append(threading.current_thread())
+            return read(*args)
+
+        monkeypatch.setattr(ev, "recovered_text", _spy)
+        orch = _history_orch()
+        blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "Alarm"}}]
+        event = _event(user="", bot_id="B_TRUSTED", text="", attachments=[{"blocks": blocks}])
+        with patch("kiro_crew.slack.events.is_allowed_user", return_value=False):
+            with patch("kiro_crew.slack.events.handle_message", new_callable=AsyncMock) as hm:
+                await ev._route_message(orch, event, ev.SeenCache(), from_trusted_bot=True)
+                await _drain(orch)
+        assert hm.await_args.args[3] == "Alarm"
+        assert len(readers) == 1
+        assert readers[0] is not threading.current_thread()
+
+    def test_trusted_bot_section_fields_skip_malformed_and_stop_at_budget(self):
         prefix = "x" * (ev._MAX_RECOVERED_TEXT_CHARS - 5)
         recovered = ev._extract_trusted_bot_attachment_text(
             {
@@ -686,7 +708,7 @@ class TestRouteMessageGuards:
                                         "type": "mrkdwn",
                                         "text": "abc" + "z" * ev._MAX_RECOVERED_TEXT_CHARS,
                                     },
-                                    _ExplodingField(),
+                                    {"type": "mrkdwn", "text": "later field"},
                                 ],
                             }
                         ],
@@ -845,10 +867,6 @@ class TestRouteMessageGuards:
         assert len(recovered) == ev._MAX_RECOVERED_TEXT_CHARS
 
     def test_trusted_bot_attachment_blocks_get_only_the_remaining_budget(self):
-        class _ExplodingElement(dict):
-            def get(self, key, default=None):
-                raise AssertionError("inline element inspected after recovery cap")
-
         prefix = "a" * (ev._MAX_RECOVERED_TEXT_CHARS - 3)
         recovered = ev._extract_trusted_bot_attachment_text(
             {
@@ -867,7 +885,7 @@ class TestRouteMessageGuards:
                                                 "type": "text",
                                                 "text": "bc" + "x" * ev._MAX_RECOVERED_TEXT_CHARS,
                                             },
-                                            _ExplodingElement(),
+                                            {"type": "text", "text": "later element"},
                                         ],
                                     }
                                 ],
@@ -1191,7 +1209,7 @@ class TestRouteMessageGuards:
                 await ev._route_message(orch, _event(), ev.SeenCache())
         orch.slack.post_ephemeral.assert_awaited_once()
         assert orch.slack.post_ephemeral.await_args.args[:2] == ("D1", "U_OWNER")
-        assert "not authorized" in orch.slack.post_ephemeral.await_args.args[2]
+        assert "Share Slack access" in orch.slack.post_ephemeral.await_args.args[2]
         hm.assert_not_called()
         assert orch._session_tasks == {}
 

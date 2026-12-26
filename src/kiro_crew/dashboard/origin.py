@@ -58,6 +58,7 @@ from kiro_crew.dashboard.urls import (  # noqa: F401
     parse_dashboard_url,
     resolve_dashboard_host,
     should_canonicalize_host,
+    untagged_pod_link_origin,
 )
 from kiro_crew.shared_crew import access
 from kiro_crew.shared_crew.contracts import SSM_GUEST_REQUEST_KEY, SSM_REQUEST_KEY, SsmGuest
@@ -328,6 +329,14 @@ def request_is_unix_socket(request: web.Request) -> bool:
 #: lives here.
 AUDIT_CLAIMED_KEY = "_kc_audit_claimed"
 
+#: Request key meaning "this response is a refusal its handler counted into a
+#: summary row instead of writing a row for it". Read by both chains'
+#: ``sel_audit_middleware``, which then writes no request row for it either: the
+#: summary row is the record, and one request row per refusal would bring back
+#: the log volume the count removes. Only server code sets it, after the
+#: handler has decided; nothing a client sends can.
+AUDIT_COUNTED_KEY = "_kc_audit_counted"
+
 
 def _split_authority(authority: str) -> tuple[str, str] | None:
     """Split ``host[:port]`` (IPv6 in brackets) into ``(host, ":port" or "")``.
@@ -404,6 +413,16 @@ def mark_audit_claimed(request: web.Request) -> None:
     reason, which is the whole point of the guarantee being positional.
     """
     request[AUDIT_CLAIMED_KEY] = True
+
+
+def mark_audit_counted(request: web.Request) -> None:
+    """Declare that this request's refusal is counted in a summary row.
+
+    Call it only where a module writes that summary itself
+    (``app_token_denials``). The request audit then skips its own row for this
+    request; a raised error is still recorded.
+    """
+    request[AUDIT_COUNTED_KEY] = True
 
 
 #: Seconds during which a repeat refusal for the same (reason, origin) pair is
@@ -535,6 +554,9 @@ def check_origin(
     origin_base = "/".join(origin.split("/")[:3]) if "://" in origin else ""
     if origin_base in allowed:
         return True
+    if untagged_pod_link_origin(origin_base) in allowed:
+        # A tag of this pod's own link (``urls.untagged_pod_link_origin``).
+        return True
     # Same-origin loopback fallback: allow a loopback Origin when it
     # matches the request's own Host, i.e. a genuine same-origin request. This
     # is what the multi-instance embedded iframe produces — it is served at
@@ -585,6 +607,19 @@ def check_origin(
     else:
         _log_origin_refusal(request, "malformed origin header", "")
     return False
+
+
+def check_ws_origin(request: web.Request) -> None:
+    """Reject cross-origin WebSocket upgrades.
+
+    Browsers always send an Origin header on WebSocket handshakes.
+    We allow only the dashboard's own origins and reject everything else,
+    including missing Origin (non-browser clients are not expected).
+    """
+    from aiohttp import web
+
+    if not check_origin(request, require=True):
+        raise web.HTTPForbidden(text="WebSocket origin not allowed")
 
 
 def check_host(request: web.Request) -> bool:
@@ -642,7 +677,10 @@ def check_host(request: web.Request) -> bool:
     if not host:
         return False
     allowed = {_canonical_host(h) for h in build_allowed_hosts(allowed_origins)}
-    return host in allowed
+    # A tag of this pod's own link names its port too (``urls.untagged_pod_link_origin``).
+    return (
+        host in allowed or untagged_pod_link_origin(f"http://{host}{parts[1]}") in allowed_origins
+    )
 
 
 def withdraw_refused_origins(app: web.Application, loop: asyncio.AbstractEventLoop) -> None:
@@ -739,7 +777,7 @@ def _withdraw_ssm_origins(app: web.Application, loop: asyncio.AbstractEventLoop)
 # directive 'frame-ancestors' does not support the source expression" and the entry
 # is dropped (verified in Chrome 152) — so there is no valid spelling for an
 # IPv6-loopback ancestor and emitting one only adds console noise.
-_FRAME_ANCESTOR_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?$")
+_FRAME_ANCESTOR_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.\-]+(:[0-9]{1,5})?\Z")
 
 
 def frame_ancestors_value(extra: "Iterable[str]" = ()) -> str:
@@ -773,6 +811,10 @@ def frame_ancestors_value(extra: "Iterable[str]" = ()) -> str:
     """
     origins = ["'self'"]
     for candidate in extra:
-        if candidate and _FRAME_ANCESTOR_ORIGIN_RE.match(candidate) and candidate not in origins:
+        if (
+            candidate
+            and _FRAME_ANCESTOR_ORIGIN_RE.fullmatch(candidate)
+            and candidate not in origins
+        ):
             origins.append(candidate)
     return " ".join(origins)

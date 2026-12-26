@@ -1,8 +1,9 @@
-"""Code channels: the channel-wide pull request status, from the channel's own PR.
+"""Code channels: the channel-wide pull request status, rolled up over its PRs.
 
 Sent with ``agents.conversations.setProperties`` in a call of its own: the value
-is ``context_bar.pr_status_for`` of the real state of the channel's own PR (the
-workspace record's) with its last-read CI. Helper agents' PRs never change it.
+is Slack's rollup (``context_bar.pr_status_rollup``) of ``context_bar.pr_status_for``
+of the channel's own PR (the workspace record's, with its last-read CI) and of its
+helper agents' PRs on the board, while the board's scope admits the channel.
 
 The refresh tests reuse ``test_slack_code_channel_workspace``'s harness, imported
 by name so its tests are not collected twice.
@@ -17,6 +18,7 @@ from typing import Any
 
 import pytest
 import test_slack_code_channel_workspace as _ws
+from code_channel_tree_helpers import channel_tree
 
 from kiro_crew.slack.code_channels.client import CodeChannelsClient
 from kiro_crew.slack.code_channels.models import CodeChannelApiError, CodeChannelRequestError
@@ -78,8 +80,31 @@ class _Client:
             raise CodeChannelApiError("agents.conversations.setProperties", self.fail)
 
 
-def _publish(svc: WorkspaceService, record: WorkspaceRecord, binding: Any = None) -> None:
-    asyncio.run(publishing.publish_pr_status(svc, record, binding))
+def _publish(
+    svc: WorkspaceService,
+    record: WorkspaceRecord,
+    binding: Any = None,
+    board: Any = None,
+    unread: bool = False,
+) -> None:
+    asyncio.run(publishing.publish_pr_status(svc, record, binding, board, unread=unread))
+
+
+def _board(*prs: tuple[str, str], ci_settled: bool = True) -> Any:
+    """A PR-filled board: one helper agent per ``(state, ci)``, numbered from 100 up.
+
+    *ci_settled* False: no read settled any row's checks.
+    """
+    from kiro_crew.slack.code_channels.board.model import BoardSnapshot, WorkerRow
+
+    return BoardSnapshot(
+        rows=tuple(
+            WorkerRow(f"it_{n}", "Worker", "working").with_pr(
+                100 + n, _URL[:-2] + str(100 + n), state, ci, ci_settled=ci_settled
+            )
+            for n, (state, ci) in enumerate(prs)
+        )
+    )
 
 
 # ── the client ─────────────────────────────────────────────────────────────────
@@ -131,6 +156,159 @@ def test_the_pr_maps_from_its_real_state(pr: tuple[str, str, str, str], status: 
     assert context_bar.pr_status_for(*pr) == status
     # Every status the table gives is one the client sends.
     assert status is None or status in context_bar.PR_STATUS_VALUES
+
+
+@pytest.mark.parametrize(
+    "statuses,rollup",
+    [
+        ([], None),  # no pull request at all
+        ([None, None], None),  # none whose state a read settled
+        (["draft"], "draft"),
+        (["closed", "merged", "draft", "open", "blocked"], "blocked"),  # one needs the user
+        (["closed", "merged", "draft", "open"], "open"),  # one is ready for review
+        (["closed", "merged", "draft", "draft"], "draft"),  # every open one is a draft
+        (["closed", "merged", None], "merged"),  # none open, one merged
+        (["closed", "closed"], "closed"),  # every one closed without merging
+    ],
+)
+def test_several_prs_roll_up_in_slacks_order(statuses: list[Any], rollup: Any) -> None:
+    assert context_bar.pr_status_rollup(statuses) == rollup
+
+
+def test_the_status_is_the_rollup_of_the_own_pr_and_the_workers_prs() -> None:
+    client = _Client()
+    svc = WorkspaceService(lambda: client, store=None)
+    record = _record(pr_state="open", pr_ci_read="passed")
+    _publish(svc, record, board=_board(("draft", ""), ("merged", "")))
+    # A helper agent's checks fail: the work as a whole needs the user.
+    _publish(svc, record, board=_board(("open", "failed"), ("merged", "")))
+    # The own PR merged and the helpers' are drafts: every open PR is a draft.
+    record.pr_state = "merged"
+    _publish(svc, record, board=_board(("draft", "failed"), ("draft", "")))
+    _publish(svc, record, board=_board(("closed", ""), ("merged", "")))
+    assert client.sent == ["open", "blocked", "draft", "merged"]
+    # A channel with no PR of its own follows its helpers' alone, and clears with them.
+    alone = _Client()
+    svc = WorkspaceService(lambda: alone, store=None)
+    record = _record(pr_number=0, pr_url="", pr_state="")
+    _publish(svc, record)  # no pull request anywhere: nothing to send
+    _publish(svc, record, board=_board(("closed", ""), ("closed", "")))
+    _publish(svc, record, board=_board(("", "")))  # the forge did not answer: it stays
+    _publish(svc, record, board=_board())
+    assert alone.sent == ["closed", ""]
+
+
+def test_a_pass_with_no_board_read_keeps_a_status_a_workers_pr_made() -> None:
+    client = _Client()
+    svc = WorkspaceService(lambda: client, store=None)
+    record = _record(pr_state="open", pr_ci_read="passed")
+    _publish(svc, record, board=_board(("open", "failed")))
+    # The ledger could not be read (or the scope refused the board for a moment):
+    # the own PR alone never turns the helper's ``blocked`` into ``open``.
+    _publish(svc, record, unread=True)
+    record.pr_state = "merged"
+    _publish(svc, record, unread=True)
+    assert client.sent == ["blocked"]
+    _publish(svc, record, board=_board(("open", "failed")))  # read again: still blocked
+    # A board whose rows the forge did not answer for says as little as no board.
+    _publish(svc, record, board=_board(("", ""), ("", "")))
+    assert client.sent == ["blocked"]
+    _publish(svc, record, board=_board(("merged", "")))
+    assert client.sent == ["blocked", "merged"]
+    # The channel is bound to another session, which keeps no board: the old
+    # session's helpers are not its own, so nothing is held for them.
+    _publish(svc, record, board=_board(("open", "failed")))
+    record.session_key = "chat-2-1"
+    _publish(svc, record, unread=True)
+    assert client.sent == ["blocked", "merged", "blocked", "merged"]
+    # A status only the own PR made follows the own PR, board or no board.
+    alone = _Client()
+    svc = WorkspaceService(lambda: alone, store=None)
+    record = _record(pr_state="open", pr_ci_read="passed")
+    _publish(svc, record, unread=True)
+    record.pr_state = "merged"
+    _publish(svc, record, unread=True)
+    assert alone.sent == ["open", "merged"]
+
+
+def test_a_workers_open_pr_whose_checks_no_read_settled_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker's failing checks made the status ``blocked``; after a restart the
+    checks read does not answer: nothing is sent, so ``blocked`` never turns ``open``."""
+    from kiro_crew.slack.code_channels.board.model import BoardSnapshot, WorkerRow
+    from kiro_crew.slack.code_channels.workspace import checkout_reads
+
+    client = _Client()
+    svc = WorkspaceService(lambda: client, store=None)
+    record = _record(pr_number=0, pr_url="", pr_state="")
+    _publish(svc, record, board=_board(("open", "failed")))
+    stored = record.pr_status_hash
+    _publish(svc, record, board=_board(("open", ""), ci_settled=False))
+    assert client.sent == ["blocked"] and record.pr_status_hash == stored
+    _publish(svc, record, board=_board(("open", "passed")))
+    assert client.sent == ["blocked", "open"]
+
+    # The fill carries the read's ``ci_settled`` onto the worker's row.
+    async def by_number(repo_ref: RepoRef, number: int) -> PrLookup:
+        return PrLookup("found", PullRequest(7, _URL[:-2] + "7", "open", "", ci_settled=False))
+
+    async def remote_url(cwd: str) -> str:
+        return "https://github.com/acme/widgets.git"
+
+    async def no_foreign(repo_ref: RepoRef, rows: Any) -> set[str]:
+        return set()
+
+    svc = WorkspaceService(lambda: None, store=None, find_pr_number=by_number)
+    monkeypatch.setattr(checkout_reads, "remote_url", remote_url)
+    monkeypatch.setattr(svc, "_checkout_dir", lambda record: "/checkout")
+    monkeypatch.setattr(svc, "_foreign_workers", no_foreign)
+    board = BoardSnapshot(rows=(WorkerRow("it_1", "Worker", "working", pr_number=7),))
+    (row,) = asyncio.run(svc._fill_worker_prs(_record(), board)).rows
+    assert (row.pr_state, row.pr_ci, row.pr_ci_settled) == ("open", "", False)
+
+
+def test_a_pr_read_by_number_says_when_its_checks_read_did_not_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.dashboard.source_providers import chip_refresh
+    from kiro_crew.slack.code_channels.workspace import pr as pr_mod
+
+    status: dict[str, str] = {"state": "open", "ci": "failed"}
+
+    async def check_status(url: str) -> Any:
+        return dict(status)
+
+    monkeypatch.setattr(chip_refresh, "_fetch_check_status", check_status)
+    repo_ref = RepoRef("github.com", "acme", "widgets")
+    got = asyncio.run(pr_mod.pull_request_by_number(repo_ref, 7)).pr
+    assert got is not None and got.ci_settled and got.ci == "failed"
+    status.update(ci="", ciUnavailable="1")
+    got = asyncio.run(pr_mod.pull_request_by_number(repo_ref, 7)).pr
+    assert got is not None and not got.ci_settled
+
+
+def test_a_workers_pr_counts_only_while_the_boards_scope_admits_the_channel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A value a helper agent's PR is part of asks the board's scope right before
+    its send; a channel with no board (shared, hand-off off) follows its own PR."""
+    from kiro_crew.slack.code_channels.workspace import service as service_mod
+
+    monkeypatch.setattr(service_mod, "_activation_admits", lambda b: True)
+    client = _Client()
+    svc = WorkspaceService(lambda: client, store=None)
+    admitted = {"now": False}
+    svc._board_still_admitted = lambda binding: admitted["now"]  # type: ignore[method-assign]
+    record, binding = _record(pr_state="open", pr_ci_read="passed"), SimpleNamespace(channel_id=CH)
+    failing = _board(("open", "failed"))
+    _publish(svc, record, binding, failing)  # the channel left the scope meanwhile
+    assert client.sent == [] and record.pr_status_hash == ""
+    _publish(svc, record, binding)  # the next pass reads no board: the own PR alone
+    assert client.sent == ["open"]
+    admitted["now"] = True
+    _publish(svc, record, binding, failing)
+    assert client.sent == ["open", "blocked"]
 
 
 def test_the_pr_read_carries_its_review_decision_and_merge_state(
@@ -260,6 +438,15 @@ def test_a_write_whose_answer_was_lost_is_sent_again() -> None:
     record.pr_number, record.pr_url, record.pr_state = 0, "", ""
     _publish(svc, record)
     assert client.sent == ["open", "blocked", "open", "merged", ""]
+    # A lost answer keeps what a helper's PR made of the status: a pass with no
+    # board read after it sends nothing, and the next read sends it again.
+    client.lose = True
+    _publish(svc, record, board=_board(("open", "failed")))
+    client.lose = False
+    _publish(svc, record, unread=True)
+    assert client.sent[-1] == "blocked" and len(client.sent) == 6
+    _publish(svc, record, board=_board(("open", "failed")))
+    assert client.sent[-2:] == ["blocked", "blocked"]
 
 
 def test_the_status_asks_the_channels_activation_right_before_its_write(
@@ -340,38 +527,79 @@ class _StatusClient(_ws.FakeClient):
         return await self._record("set_pr_status", channel_id, value=value)
 
 
-def test_a_refresh_sets_it_from_the_own_pr_alone_in_its_own_call(
-    tmp_path: Path, repo: Path, audits: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _worker_board(monkeypatch: pytest.MonkeyPatch, h: Any, state: str, ci: str = "") -> None:
+    """The channel's board, as read and PR-filled: one helper agent with PR 7."""
     from kiro_crew.slack.code_channels.board.model import BoardSnapshot, WorkerRow
 
-    h = Harness(tmp_path, PrLookup("found", PullRequest(42, _URL, "open", "passed")))
-    h.client = _StatusClient()
-    # A helper agent's failing PR on the board: it does not change the status.
-    worker = WorkerRow(
-        "it_1", "Worker", "working", pr_number=7, pr_url=_URL[:-2] + "7", pr_state="open"
-    ).with_pr(7, _URL[:-2] + "7", "open", "failed")
+    row = WorkerRow("it_1", "Worker", "working").with_pr(7, _URL[:-2] + "7", state, ci)
 
     async def read_board(_binding: Any) -> BoardSnapshot:
-        return BoardSnapshot(rows=(worker,))
+        return BoardSnapshot(rows=(row,))
 
     async def as_read(_record: Any, board: BoardSnapshot) -> BoardSnapshot:
         return board
 
     h.svc._read_board = read_board
     monkeypatch.setattr(h.svc, "_fill_worker_prs", as_read)
+
+
+def test_a_refresh_rolls_the_workers_prs_into_the_status_in_its_own_call(
+    tmp_path: Path, repo: Path, audits: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = Harness(tmp_path, PrLookup("found", PullRequest(42, _URL, "open", "passed")))
+    h.client = _StatusClient()
+    # A helper agent's failing PR on the board: the channel's work needs the user.
+    _worker_board(monkeypatch, h, "open", "failed")
     monkeypatch.setattr(h.svc, "_board_still_admitted", lambda binding: True)
     binding, _rec = _bound(h, repo)
     h.run(h.svc.refresh(binding))
-    assert h.client.of("set_pr_status") == [{"value": "open"}]
-    h.pr = PrLookup("found", PullRequest(42, _URL, "open", "failed"))
+    assert h.client.of("set_pr_status") == [{"value": "blocked"}]
+    # The helper's PR merged: the own PR, still open, is what is left.
+    _worker_board(monkeypatch, h, "merged")
     h.run(h.svc.refresh(binding))
-    assert h.client.of("set_pr_status")[-1] == {"value": "blocked"}
+    assert h.client.of("set_pr_status")[-1] == {"value": "open"}
+    # The own PR merged too: nothing is open and something merged.
+    h.pr = PrLookup("found", PullRequest(42, _URL, "merged", "passed"))
+    h.run(h.svc.refresh(binding))
+    assert h.client.of("set_pr_status")[-1] == {"value": "merged"}
     assert h.store.get("T1", "C1").pr_status_hash  # written back with the refresh
     # Never batched: the bar and the resource carry no status.
     assert "pr_status" not in repr(h.client.of("set_context_bar"))
     for resource in h.client.of("set_agent_resource"):
         assert set(resource) == {"url", "resource_type", "title", "provider"}
+
+
+@pytest.mark.parametrize("why", ["refused_in_passing", "ledger_unread"])
+def test_a_pass_that_could_not_read_the_board_leaves_the_status_as_it_is(
+    tmp_path: Path, repo: Path, audits: Any, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """A pass with no board (the scope refuses it for a moment, or the ledger could
+    not be read) knows nothing of the helpers' PRs: the own PR alone never turns
+    ``blocked`` to ``open``."""
+    from kiro_crew.slack.code_channels import board
+
+    monkeypatch.setattr(board, "_schedule", lambda ch, delay=None: True)  # no re-arm timer
+    h = Harness(tmp_path, PrLookup("found", PullRequest(42, _URL, "open", "passed")))
+    h.client = _StatusClient()
+    _worker_board(monkeypatch, h, "open", "failed")
+    scope = {"admits": True, "passing": False}
+    monkeypatch.setattr(h.svc, "_board_still_admitted", lambda binding: scope["admits"])
+    monkeypatch.setattr(h.svc, "_scope_refused_in_passing", lambda binding: scope["passing"])
+    binding, _rec = _bound(h, repo)
+    h.run(h.svc.refresh(binding))
+
+    async def no_board(_binding: Any) -> None:
+        return None
+
+    h.svc._read_board = no_board
+    if why == "refused_in_passing":
+        scope.update(admits=False, passing=True)
+    h.run(h.svc.refresh(binding))
+    assert h.client.of("set_pr_status") == [{"value": "blocked"}]
+    # Refused for good (the channel turned shared): the own PR is all it shows.
+    scope.update(admits=False, passing=False)
+    h.run(h.svc.refresh(binding))
+    assert h.client.of("set_pr_status")[-1] == {"value": "open"}
 
 
 def test_a_channel_whose_board_is_refused_follows_its_own_pr(
@@ -416,7 +644,7 @@ def test_a_failing_status_write_never_breaks_the_refresh(
 
     h.client = Broken()
     binding, rec = _bound(h, repo)
-    (Path(rec.worktree) / "README.md").write_text("changed\n", newline="\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n", newline="\n")
     h.run(h.svc.refresh(binding))
     assert h.client.of("set_pr_status") == [{"value": "draft"}]
     # The bar, the resource and the Code tab all still went out.

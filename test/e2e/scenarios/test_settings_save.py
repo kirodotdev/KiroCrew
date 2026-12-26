@@ -12,13 +12,13 @@ import pytest
 
 pytestmark = pytest.mark.timeout(600)
 
-# `agent.subagent_max_turns` is the target because PUT /api/config/kirocrew
-# validates and persists it explicitly (an integer in 1..1000), so a write is
-# provably accepted rather than silently dropped as an unrecognised key -- and
-# GET returns it in the same masked config document, so the read-back needs no
-# second route.
+# `agent.subagent_auto_max` is the target because PUT /api/config/kirocrew
+# validates and persists it explicitly (an integer from 3 to the ceiling), so a
+# write is provably accepted rather than silently dropped as an unrecognised key
+# -- and GET returns it in the same masked config document, so the read-back
+# needs no second route.
 SETTING_SECTION = "agent"
-SETTING_KEY = "subagent_max_turns"
+SETTING_KEY = "subagent_auto_max"
 
 
 def _current(pod) -> object:

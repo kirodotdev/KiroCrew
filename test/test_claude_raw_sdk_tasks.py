@@ -7,7 +7,7 @@ run's agents become native cards, a background shell or Monitor task's end a not
 and a turn's first API retry a warning row.
 
 ``raw-sdk-workflow.jsonl`` and ``raw-sdk-background-shell.jsonl`` are real
-claude-agent-acp 0.107.0 frames over Claude Code 2.1.325 (their headers say what was
+claude-agent-acp 0.115.0 frames over Claude Code 2.1.333 (their headers say what was
 normalized). The ``api_retry`` frames follow the SDK's own ``SDKAPIRetryMessage``
 (``@anthropic-ai/claude-agent-sdk`` 0.3.323 ``sdk.d.ts``): no recorded run retried.
 
@@ -31,6 +31,7 @@ from acp_frame_replay_harness import CORPUS, read_fixture
 from turn_harness import Do, Raise, ScriptedProvider, TurnScript, run_turn
 
 import kiro_crew.acp.client as acp_client
+from kiro_crew import platform_compat
 from kiro_crew.acp import raw_sdk_tasks
 from kiro_crew.acp import raw_sdk_workflow_cards as cards
 from kiro_crew.acp.client import AcpClient, AcpProcessDied
@@ -81,6 +82,7 @@ from kiro_crew.dashboard.chat_runner import (
 from kiro_crew.dashboard.harness_notice_rows import notice_row
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
@@ -89,7 +91,7 @@ SHELL = CORPUS / "claude" / "raw-sdk-background-shell.jsonl"
 WORKFLOW_SESSION = "claude-session-raw-sdk-workflow"
 SHELL_SESSION = "claude-session-raw-sdk-shell"
 SESSION = "claude-session-raw-sdk"
-TASK = "wy57uompy"
+TASK = "wpanz68j5"
 #: A card is the run's task id and the agent's ``agentId``.
 CARD_A = f"{TASK}:a03ccb341194641db"
 #: Agent b was first reported queued, before it had an ``agentId``.
@@ -1169,7 +1171,7 @@ def _ticking(client: AcpClient, clock: ManualClock, msg: JsonRpcMessage) -> None
         return _line(msg)
 
     stdout = types.SimpleNamespace(readline=readline)
-    client._process = types.SimpleNamespace(stdout=stdout, returncode=None)
+    client._process = types.SimpleNamespace(stdout=stdout, returncode=None, pid=UNALLOCATABLE_PID)
 
 
 @pytest.mark.asyncio
@@ -1203,6 +1205,7 @@ async def test_a_stalled_tool_trips_the_watchdog_while_a_workflow_reports(monkey
     at its timeout as a silent read."""
     clock = ManualClock()
     clock.install(monkeypatch, acp_client)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     monkeypatch.setattr(acp_client, "_TOOL_STALL_TIMEOUT", 60.0)
     client = _client()
     client._tool_dispatched = True

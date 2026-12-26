@@ -55,6 +55,12 @@ _TO_DICT_KEYS = (
     "welcome_message",
     "running",
     "admission_queued",
+    # The running turn still waits for a background-turn permit.
+    "background_queued",
+    # Epoch seconds the running run started.
+    "run_started_ts",
+    # Epoch seconds the running turn started, for the chat's live clock.
+    "turn_started_ts",
     "wake_starting",
     # Turn identity beside `running`: the slot's monotonic turn counter and the
     # gateway process generation it is comparable within. The dashboard uses the
@@ -79,9 +85,11 @@ _TO_DICT_KEYS = (
     "unread_ts",
     "unread_failed",
     "waiting_for_input",
+    "last_conv_role",
     "needs_input",
     "needs_full_chat",
     "interrupted",
+    "has_conversation",
     "interrupted_stale",
     "interrupted_by_sign_in",
     "stop_state",
@@ -104,6 +112,8 @@ _TO_DICT_KEYS = (
     "trust",
     "trust_scope",
     "trust_reads",
+    "chat_yolo_remaining_secs",
+    "mode_own_pick",
     "trusted_patterns_count",
     "slack_linked",
     "slack_channel",
@@ -122,6 +132,9 @@ _TO_DICT_KEYS = (
     "theme_consent_sha",
     "memory_mode",
     "forked_from",
+    "fork_point_mid",
+    "fork_point_ts",
+    "fork_direction",
     "linked_session_key",
     # The transcript's session key, derived by ``slot_history_key``; the
     # reopen-closed-session shortcut resumes by it.
@@ -130,6 +143,7 @@ _TO_DICT_KEYS = (
     "origin",
     "created_by",
     "lineage_minted",
+    "nest_parent",
     "attribution",
     "participants",
     "participants_dropped",

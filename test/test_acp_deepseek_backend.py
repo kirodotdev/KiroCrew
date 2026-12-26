@@ -2,8 +2,8 @@
 
 Its gate plugin turns each tool decision into an ACP permission request, and a
 load-marker read verifies that routing before it is offered. The restore verb, spawn,
-effort, provider-key and enforcement pins live in the ``test_acp_deepseek_backend_*``
-siblings.
+effort, provider-key, enforcement and gate-plugin Node-run pins live in the
+``test_acp_deepseek_backend_*`` siblings.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from kiro_crew.acp.harness import pi as pi_mod
 from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_CODEX,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_KIRO,
     ACP_BACKENDS_ADVERTISED_MODEL_SELECTION,
@@ -97,9 +98,11 @@ def test_every_capability_is_an_explicit_decision(membership: frozenset, expecte
     assert (ACP_BACKEND_DEEPSEEK in membership) is expected
 
 
-def test_the_resume_set_is_the_only_member_and_says_why() -> None:
-    """Sole membership is the claim: no other harness Crew carries lacks the verb."""
-    assert ACP_BACKENDS_RESUME_WITHOUT_LOAD == frozenset({ACP_BACKEND_DEEPSEEK})
+def test_the_resume_set_names_each_member() -> None:
+    """Membership is the claim: this harness lacks ``session/load``, and codex serves
+    it but, of its two restore requests, holds only a ``session/resume`` reply for its MCP
+    startup."""
+    assert ACP_BACKENDS_RESUME_WITHOUT_LOAD == frozenset({ACP_BACKEND_DEEPSEEK, ACP_BACKEND_CODEX})
 
 
 def test_the_effort_option_id_is_this_harness_own_spelling() -> None:
@@ -947,6 +950,73 @@ def test_the_patch_pins_the_tool_presentation_to_native() -> None:
     body = open(client_module._write_deepseek_gate_patch(sealed), encoding="utf-8").read()
     assert "id: tools" in body
     assert "mode: native" in body
+    assert "tool-executor" not in body
+
+
+@pytest.mark.parametrize("version", ["0.2.2-rc.1", "0.2.2", "0.2.2-rc.5"])
+def test_from_dsh_0_2_2_the_patch_pins_native_through_the_executor_rows(version) -> None:
+    """dsh-tools 0.2.2 refuses a ``mode`` row, which fails every plugin at boot.
+
+    So from that release the pin is the native executor mounted and the PTC one off.
+    """
+    from kiro_crew.acp import client as client_module
+
+    sealed = client_module._seal_deepseek_gate_extension()
+    body = open(client_module._write_deepseek_gate_patch(sealed, version), encoding="utf-8").read()
+    assert "mode:" not in body
+    assert (
+        "- id: tool-executor-native\n"
+        "  name: '@deepseek-ai/dsh-tool-executor-native'\n"
+        "  disabled: false\n"
+    ) in body
+    assert "- id: tool-executor-ptc\n  disabled: true\n" in body
+    assert "policy: ask" in body
+
+
+@pytest.mark.parametrize("version", ["0.3.0-rc.2", "0.3.0-rc.4", "0.3.0"])
+def test_on_dsh_0_3_the_patch_pins_the_registry_rows(version) -> None:
+    """dsh 0.3 renamed the executor rows to ``tool-registry-native`` and ``tool-registry-ptc``.
+
+    So from that release the pin is the native registry mounted behind the name guard
+    and the PTC one off; the plugin's own run on that release is in
+    ``test_acp_deepseek_backend_gate_plugin``.
+    """
+    from kiro_crew.acp import client as client_module
+
+    sealed = client_module._seal_deepseek_gate_extension()
+    body = open(client_module._write_deepseek_gate_patch(sealed, version), encoding="utf-8").read()
+    assert "mode:" not in body
+    assert "tool-executor" not in body
+    assert (
+        "- id: tool-registry-native\n"
+        "  name: '@deepseek-ai/dsh-tool-registry-native'\n"
+        "  disabled: false\n"
+    ) in body
+    assert "- id: tool-registry-ptc\n  disabled: true\n" in body
+    assert "policy: ask" in body
+
+
+@pytest.mark.parametrize("version", ["", "0.2.0-rc.2", "0.2.1-rc.5"])
+def test_before_dsh_0_2_2_the_patch_keeps_the_tools_mode_row(version) -> None:
+    from kiro_crew.acp import client as client_module
+
+    sealed = client_module._seal_deepseek_gate_extension()
+    body = open(client_module._write_deepseek_gate_patch(sealed, version), encoding="utf-8").read()
+    assert "- id: tools\n  config:\n    mode: native\n" in body
+    assert "tool-executor" not in body
+
+
+def test_the_spawn_writes_the_patch_for_the_installed_dsh(monkeypatch, tmp_path) -> None:
+    rig = _DeepseekLaunchRig(monkeypatch, tmp_path)
+    monkeypatch.setattr(deepseek_mod, "_dsh_installed_version", lambda _bin: "0.2.2-rc.1")
+    seen: list[tuple] = []
+    monkeypatch.setattr(
+        deepseek_mod,
+        "_write_deepseek_gate_patch",
+        lambda ext, version="": seen.append((ext, version)) or rig.PATCH,
+    )
+    rig.run()
+    assert seen == [(rig.SEALED, "0.2.2-rc.1")]
 
 
 def test_the_patch_reasserts_the_approval_service_and_acp_bridge() -> None:
@@ -1038,7 +1108,9 @@ def _deepseek_readback_spawn(tmp_path, monkeypatch, *, readback):
         deepseek_mod, "_seal_deepseek_gate_extension", lambda: str(tmp_path / "sealed.mjs")
     )
     monkeypatch.setattr(
-        deepseek_mod, "_write_deepseek_gate_patch", lambda _ext: str(tmp_path / "patch.json")
+        deepseek_mod,
+        "_write_deepseek_gate_patch",
+        lambda _ext, _version="": str(tmp_path / "patch.json"),
     )
 
     # The probe's wrap answers; the real child's wrap is where this spawn stops.

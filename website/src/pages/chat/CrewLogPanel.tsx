@@ -27,6 +27,7 @@
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw } from 'lucide-react'
 import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -1010,6 +1011,13 @@ export function CrewLogTab({ slot }: { slot: string }) {
                   <span key={i}>{part}</span>
                 ))}
             </div>
+            {data.flagValue && !data.flagRecognised && (
+              // The step ends in a gateway restart, and Settings → About holds the
+              // restart button.
+              <Link to="/settings/about" className="text-[11.5px] leading-snug text-[var(--accent)] hover:underline self-start">
+                {i18nT('pages.chat.crewLog.off_restart_link')}
+              </Link>
+            )}
           </div>
         )}
         {data && seq === 0 && !recordingOff && (

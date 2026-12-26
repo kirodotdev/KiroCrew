@@ -118,13 +118,54 @@ The three hue modifiers also mix the same hue, at the same share, into
 `--glass-band-plain` (the polarity's plain band) and set `--glass-band`, so the
 lit top and bottom edges of a tinted pane are lit in its hue; a white band on
 an accent pane read as a white frame in light mode and a grey edge in dark.
-And
-the `--tile-*` set behind the Settings section icons. They are fixed on purpose —
-the glass must read as a lit pane on any light palette and as smoked glass on any
-dark one, and a section's tile is an identity mark that must look the same in
-every theme — the same reasoning as the neutral `glass-shadow` rest shadow. Adding one
-of these takes a `:root` line plus a `[data-mode="light"]` line and no allowlist
-work; adding a color a pack should be able to change takes the role path below.
+They are fixed on purpose — the glass must read as a lit pane on any light
+palette and as smoked glass on any dark one — the same reasoning as the neutral
+`glass-shadow` rest shadow. Adding one of these takes a `:root` line plus a
+`[data-mode="light"]` line and no allowlist work; adding a color a pack should be
+able to change takes the role path below.
+
+**Settings icon tiles are fixed unless a pack opts in.** The `--tile-*` set
+behind the Settings section icons (`src/styles/liquid-glass.css`) is not on the
+allowlist. It is fixed on purpose: a section's tile is an identity mark, so by
+default it is the same system hue, with one white glyph ink, in every theme,
+custom ones included. An installed pack may opt in to its own palette with one
+`theme.json` key:
+
+```json
+"settingsTiles": "palette"
+```
+
+The default is `"fixed"`, and install refuses any other value. In a pack that
+opts in, each hue reads a palette role instead, and its glyph reads that role's
+own `-fg` ink, so the rail follows the roles the pack already sets.
+`buildCustomThemeCss` emits that mapping only for such a pack, on the tile
+element itself (`[data-icon-tile]`, set by `SidePanelLayout`), so a `--tile-*`
+hue read anywhere else keeps its fixed value: the global-memory avatar
+(`MemoryStoreCard`) paints `--tile-blue` in every theme. An editor theme has no
+`theme.json` and keeps the fixed hues.
+
+The opt-in mapping (`SETTINGS_TILE_ROLES` in `src/hooks/themeCss.ts`):
+
+| Tile hue | Fill | Glyph |
+|---|---|---|
+| gray | `--muted` | `--muted-fg` |
+| blue, teal | `--info` | `--info-fg` |
+| green | `--ok` | `--ok-fg` |
+| indigo | `--accent` | `--accent-fg` |
+| orange | `--warn` | `--warn-fg` |
+| pink, purple | `--aim` | `--aim-fg` |
+| red | `--danger` | `--danger-fg` |
+
+The glyph's contrast is the role pair's. A role the pack omits keeps the `:root`
+pair. An ink the pack omits is derived (above): black or white on a saturated
+fill, which clears 4.5:1 on any opaque fill, and `--bg` on the gray tile's
+`--muted`, which reads as well as the pack's own secondary text does on its page.
+An ink the pack declares is used as written, as it already is on that role's
+filled buttons. `src/test/SidePanelLayout.iconTile.test.tsx` pins that every hue
+the Settings tabs use maps onto an allowlisted role and that role's own ink, that
+sparse packs declaring no ink clear 4.5:1 on every tile, that a pack without the
+key gets no mapping, and that no stylesheet rule reassigns a `--tile-*` hue for
+a custom theme.
 
 ## Adding a new color role
 
@@ -302,7 +343,7 @@ Files live under `styles/fonts/` as `.woff2` or `.ttf`, at most
 `_THEME_MAX_FONTS` faces across both roles, each within the per-file cap.
 
 Each role fills a token — `--theme-font-sans`, `--theme-font-mono` — and
-Settings → Display → **Font Family** reads through them:
+Settings → Display → Appearance → **Font Family** reads through them:
 
 | Option | Resolves to |
 |---|---|
@@ -310,11 +351,13 @@ Settings → Display → **Font Family** reads through them:
 | Mono | the pack's `mono` face, else Kiro Crew's own monospace stack |
 | System | the OS face — no token, so a pack cannot reach the body font here |
 | OpenDyslexic | the bundled OpenDyslexic stack — no token, so a pack cannot take this accessibility choice away; it supplies its own monospace face too |
+| Atkinson Hyperlegible | the bundled Atkinson Hyperlegible Next / Mono stack — no token, so a pack cannot take this accessibility choice away; it supplies its own monospace face too |
 | Custom | the family the user types (`resolveCustomFontFamily`), bypassing the pack's sans token |
 
 `--mono` reads the mono token too, so code blocks, inline code and diffs follow a
 pack's monospace face without the user having to switch the whole UI to
-monospace. That applies under every option except OpenDyslexic, System included —
+monospace. That applies under every option except OpenDyslexic and Atkinson
+Hyperlegible, System included —
 System governs the body font, not the code font. The terminal is separate: it reads its family from a
 Settings field, not from CSS, so a pack never changes it.
 
@@ -366,7 +409,7 @@ rule aimed at anything else never reaches the document.
 | `chat-container` | the chat scroll region (`pages/chat/TranscriptScrollShell.tsx`) |
 | `message-bubble` | a user or assistant turn (`pages/chat/UserMessage.tsx`, `pages/chat/AssistantMessage.tsx`), the pinned card that stands in for a user turn (`pages/chat/PinnedPrompt.tsx`), and a Bot's live typing bubble (`components/chat/CrewmateLiveActivity.tsx`) |
 | `input-area` | the composer (`ChatInput.tsx`) |
-| `code-block` | a rendered fenced block (`components/CodeBlock.tsx`), the same block while it is edited (`components/EditableCodeBlock.tsx`), and a fenced block shown with a credential masked (`RedactedCodeBlock` in `components/RedactionCards.tsx`) |
+| `code-block` | a rendered fenced block (`components/CodeBlock.tsx`) and a fenced block shown with a credential masked (`RedactedCodeBlock` in `components/RedactionCards.tsx`) |
 
 Do not rename or drop one of these classes when refactoring the component that
 carries it. There is no compiler reference to break, so the only signal is a
@@ -619,13 +662,16 @@ The literal checker below covers what those rules do not read: `#hex` /
 
 ```bash
 npm run lint:theme-colors          # report raw literals in src/ (exit 0)
-node scripts/check-theme-colors.mjs --strict   # exit 1 if any (future ratchet)
+node scripts/check-theme-colors.mjs --strict   # exit 1 if any
+node scripts/check-theme-colors.mjs --json     # {file: literal lines}
 ```
 
 The checker excludes the files where a raw literal is legitimate
 (`src/hooks/useTheme.tsx`, `src/components/themeEditor.tsx`, `src/index.css` and
 the partials it imports from `src/styles/`,
 `src/lib/cssSanitize.ts`, `src/utils/sessionColors.ts`), plus tests, generated
-code, and type declarations. It is **advisory** (the existing tree has legitimate
-literals in themes, icons and palettes) and is **not** wired into the blocking CI
-gate; `--strict` becomes a CI gate once the baseline is burned down.
+code, and type declarations. Its report is advisory (the existing tree has
+legitimate literals in themes, icons and palettes). The blocking half is
+`src/test/themeColorsRatchet.test.ts`: it holds each file to its count in
+`src/test/themeColors.baseline.json`, so a new literal fails and a removed one
+lowers the entry. `--strict` becomes a CI gate once the baseline is burned down.

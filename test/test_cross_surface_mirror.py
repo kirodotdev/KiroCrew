@@ -45,7 +45,7 @@ PROACTIVE_CHANNEL = "weixin"
 
 
 def _fake_transport(channel_type: str = "telegram", proactive: bool = True, may_send: bool = True):
-    return SimpleNamespace(
+    transport = SimpleNamespace(
         channel_type=channel_type,
         capabilities=SimpleNamespace(
             supports_proactive_send=proactive,
@@ -61,6 +61,10 @@ def _fake_transport(channel_type: str = "telegram", proactive: bool = True, may_
         # test_channel_transport_outbound_authz owns the refusal path.
         may_send_to=lambda conversation_id, thread_id=None, principal="": may_send,
     )
+    # The base transport's ``send_markdown`` is the plain send; a test that
+    # swaps ``send_message`` later is still the one the leg reaches.
+    transport.send_markdown = lambda *args, **kwargs: transport.send_message(*args, **kwargs)
+    return transport
 
 
 @pytest.fixture

@@ -22,13 +22,14 @@ WeCom-shaped wrapper pinning the original contract.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-import os
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.config import live
 from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE
-from kiro_crew.wecom.client import WeComClient
+from kiro_crew.messaging.spool_notice_after_connect import NoticeAfterConnect
+from kiro_crew.wecom.client import WeComClient, _resolve_proxy
 from kiro_crew.wecom.transport import WeComTransport, allowed_userids_from_config
 from kiro_crew.wecom.transport_dispatch import WeComDispatcher
 
@@ -153,11 +154,8 @@ async def maybe_start_wecom(orch: "GatewayOrchestrator") -> "WeComClient | None"
         return None
     try:
         assert orch.sessions is not None and orch.ctx_builder is not None
-        proxy = (
-            os.environ.get("HTTPS_PROXY")
-            or os.environ.get("HTTP_PROXY")
-            or os.environ.get("ALL_PROXY")
-        )
+        # Reading the OS proxy settings blocks, so it runs off the loop.
+        proxy = await asyncio.to_thread(_resolve_proxy) or ""
         dispatcher = WeComDispatcher(
             sessions=orch.sessions,
             ctx_builder=orch.ctx_builder,
@@ -204,9 +202,18 @@ async def maybe_start_wecom(orch: "GatewayOrchestrator") -> "WeComClient | None"
             state.wecom_connected = False
             state.wecom_connect_error = ""
 
+            # connect() only schedules the WS loop, so the boot pass can run
+            # before this socket is up; this owes the client one more pass once
+            # it is. on_status is called from the client's task, on the loop.
+            notice_after_connect = NoticeAfterConnect(orch)
+
             def _on_status(healthy: bool, reason: str) -> None:
                 state.wecom_connected = healthy
                 state.wecom_connect_error = "" if healthy else reason[:120]
+                if healthy:
+                    notice_after_connect.connected()
+                else:
+                    notice_after_connect.disconnected()
 
             client.on_status = _on_status
 

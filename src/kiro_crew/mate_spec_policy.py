@@ -7,12 +7,13 @@ them over the worker base (:func:`layer_policy`, called by
 (the crewmate's own chat), which runs the stock spec (owner decision,
 ``docs/decisions``).
 
-Carrying is exact or refused. A hook is added beside the base's, a permission
-rule beside the base's rules, and a ``toolsSettings`` entry is copied whole for a
+Carrying is exact or refused. A hook is added beside the base's (an array-form hook
+document as the object-form entry Crew fires alike, :func:`object_form_hooks`),
+a permission rule beside the base's rules, and a ``toolsSettings`` entry is copied whole for a
 tool the base sets nothing for, when it sets only the keys of
 :data:`CARRIED_TOOLS_SETTINGS`. A ``deniedCommands`` entry nobody can judge is
 carried too and named by :func:`unjudged_denies`: the worker's gate then runs only
-read-only shell commands (``gate_tiers._tier_spec_unjudged_denies``). An ``mcp`` allow the worker's ``allowedTools``
+read-only shell commands (``gate_spec_tiers._tier_spec_unjudged_denies``). An ``mcp`` allow the worker's ``allowedTools``
 would otherwise drop also lands as that list's matching ``@server[/tool]`` refs,
 whether or not the base declares the server, and an unscoped built-in allow
 (``subagent``, ``skill``) as the one tool name KAS derives it from. A field
@@ -169,7 +170,103 @@ def without_held(policy: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]
     return out
 
 
-def _layer_hooks(target: dict[str, Any], hooks: Any, lost: list[str]) -> None:
+def hook_names(agent: str, hooks: Any) -> dict[str, str]:
+    """The name each array-form hook document of agent *agent* has in its ``hooks`` ruleset.
+
+    ``<agent>/<Event>/<name>`` by the document as written (:func:`_canon`), for
+    :func:`object_form_hooks` to carry. Names are taken over the documents *agent*'s
+    own reader reads, as it takes them (``agent_sdk.spec_hooks``), so one past its
+    document cap has none, a name two documents share names neither, and such a
+    document stays held.
+    """
+    if not isinstance(hooks, list):
+        return {}
+    from kiro_crew.agent import (
+        _MAX_SPEC_HOOK_DOCUMENTS,
+        _event_for_hook_trigger,
+        normalize_spec_hooks,
+    )
+    from kiro_crew.agent_sdk.spec_hooks import (
+        _OBJECT_EVENT_TO_HOOK_EVENT,
+        UNFIRED_DOCUMENT_TRIGGERS,
+        _matcher_ok,
+    )
+    from kiro_crew.hook_event_governance import with_stable_names
+
+    found = [
+        (entry, doc)
+        for entry in hooks[:_MAX_SPEC_HOOK_DOCUMENTS]
+        for doc in normalize_spec_hooks([entry], matcher_ok=_matcher_ok)
+        if doc.get("trigger") not in UNFIRED_DOCUMENT_TRIGGERS
+    ]
+    out: dict[str, str] = {}
+    for (entry, _), (doc, name) in zip(found, with_stable_names([d for _, d in found])):
+        event = _OBJECT_EVENT_TO_HOOK_EVENT.get(_event_for_hook_trigger(doc["trigger"]) or "")
+        if name and event:
+            out[_canon(entry)] = f"{agent}/{event}/{name}"
+    return out
+
+
+def object_form_hooks(
+    hooks: list[Any], names: dict[str, str] | None = None
+) -> dict[str, list[dict[str, Any]]] | None:
+    """Array-form *hooks* as the object form a KAS worker fires exactly alike, else ``None``.
+
+    The worker spec holds ``hooks`` in kiro-cli's object form, and Crew fires the
+    worker's hooks from it (``agent_sdk.spec_hooks``). A document Crew's reader
+    accepts becomes the entry it fires the same way: a ``command`` action on one of
+    the five object-form events, its ``matcher``, and ``timeout`` (seconds) as
+    ``timeout_ms``. Whether a document is left out is
+    ``hook_document_unsent_reason``'s call, through the ``kiro_crew.agent`` facade:
+    one switched off (``enabled: false``) runs nowhere and is skipped. ``None`` when
+    it leaves another out for any other reason, or the reader refuses a document.
+    A document with a name of its own keeps the name the ``hooks`` ruleset knew it by,
+    its entry in *names* (:func:`hook_names`, given only by a Bot's move or its repair,
+    which record it in the Bot-move ledger), in ``hook_event_governance.CARRIED_NAME_KEY``;
+    ``None`` for one *names* lacks.
+    """
+    from kiro_crew.agent import (
+        UNSENT_DISABLED,
+        _event_for_hook_trigger,
+        hook_document_unsent_reason,
+        normalize_spec_hooks,
+    )
+    from kiro_crew.agent_sdk.spec_hooks import _matcher_ok
+    from kiro_crew.hook_event_governance import CARRIED_NAME_KEY, with_stable_names
+
+    out: dict[str, list[dict[str, Any]]] = {}
+    for entry in hooks:
+        docs = normalize_spec_hooks([entry], matcher_ok=_matcher_ok)
+        if not docs:
+            return None
+        doc = docs[0]
+        reason = hook_document_unsent_reason(doc)
+        if reason == UNSENT_DISABLED:
+            continue
+        if reason is not None:
+            return None
+        event = _event_for_hook_trigger(doc.get("trigger"))
+        hook: dict[str, Any] = {"command": doc["action"]["command"]}
+        if "matcher" in doc:
+            hook["matcher"] = doc["matcher"]
+        if "timeout" in doc:
+            hook["timeout_ms"] = doc["timeout"] * 1000
+        if with_stable_names([doc])[0][1]:
+            name = (names or {}).get(_canon(entry))
+            if name is None:
+                return None
+            hook[CARRIED_NAME_KEY] = name
+        out.setdefault(str(event), []).append(hook)
+    return out
+
+
+def _layer_hooks(
+    target: dict[str, Any], hooks: Any, lost: list[str], names: dict[str, str] | None
+) -> None:
+    if isinstance(hooks, list):
+        hooks = object_form_hooks(hooks, names)
+        if hooks == {}:
+            return
     if not isinstance(hooks, dict):
         lost.append("hooks")
         return
@@ -426,7 +523,11 @@ _CARRIED_WHOLE: dict[str, frozenset[str]] = {
 def _carried_whole(path: str) -> bool:
     """Whether the ``<tool>.<key>`` *path* names a list of :data:`_CARRIED_WHOLE`."""
     tool, sep, key = path.rpartition(".")
-    return bool(sep) and key in _CARRIED_WHOLE.get(tools_settings_family(tool), frozenset())
+    family = tools_settings_family(tool)
+    return bool(sep) and (
+        key in _CARRIED_WHOLE.get(family, frozenset())
+        or key in _CARRIED_INERT.get(family, frozenset())
+    )
 
 
 def unjudged_denies(spec: dict[str, Any]) -> list[str]:
@@ -447,7 +548,8 @@ def conditional_denies(spec: dict[str, Any]) -> list[str]:
     """The ``deniedCommands`` entries of *spec* that only Crew's gate checks, as
     written, for the Add abilities notice.
 
-    The gate checks them only in a command it can split into plain ones
+    The gate refuses a command line they match whole and a command of a plain
+    chain they name, and clears a command only when it splits into plain ones
     (``spec_denied_gate.shell_denies_match``), so the worker's gate refuses any
     other command that is not read-only while one is left. Kept apart from
     :func:`unjudged_denies`, which hold every such command.
@@ -460,10 +562,13 @@ def conditional_denies(spec: dict[str, Any]) -> list[str]:
 #: KAS session of the same agent. Crew's gate answers ``denyByDefault``,
 #: ``autoAllowReadonly``, the ``allowedPaths`` and the write tool's
 #: ``fallbackAction: "deny"``; KAS turns ``trustedAgents`` into a ``subagent``
-#: allow. A write ``fallbackAction`` value KAS's translation does not apply is
-#: still refused by name (:func:`_layer_tools_settings`), and so is every other
-#: key (``fallbackAction`` on another tool, ``web_fetch.trusted``, a key Crew does
-#: not know), in any form (owner decision, ``docs/decisions``).
+#: allow. ``use_aws.allowedServices`` and ``use_aws.autoAllowReadonly`` only let
+#: kiro-cli's AWS tool run unasked, a tool KAS does not have, so they are carried
+#: as written (:data:`_CARRIED_INERT`). A write ``fallbackAction`` value KAS's
+#: translation does not apply is still refused by name (:func:`_layer_tools_settings`),
+#: and so is every other key (``fallbackAction`` on another tool, ``web_fetch.trusted``,
+#: ``use_aws.deniedServices``, a key Crew does not know), in any form (owner
+#: decision, ``docs/decisions``).
 CARRIED_TOOLS_SETTINGS: dict[str, frozenset[str]] = {
     "shell": frozenset({"deniedCommands", "allowedCommands", "denyByDefault", "autoAllowReadonly"}),
     "read": frozenset({"deniedPaths", "allowedPaths"}),
@@ -471,7 +576,21 @@ CARRIED_TOOLS_SETTINGS: dict[str, frozenset[str]] = {
     "web_fetch": frozenset({"blocked"}),
     # KAS turns ``availableAgents`` into a ``subagent`` deny, and Crew's spawn gate
     # reads the worker's merged spec for it (``agent_policy.parent_template_allowlists``).
-    "subagent": frozenset({"availableAgents", "trustedAgents"}),
+    # ``autoAllow`` and ``defaultAgent`` are carried as written (:data:`_CARRIED_INERT`).
+    "subagent": frozenset({"availableAgents", "trustedAgents", "autoAllow", "defaultAgent"}),
+    "use_aws": frozenset({"allowedServices", "autoAllowReadonly"}),
+}
+
+#: Keys carried as written although no engine applies them, so an ordinary KAS
+#: session of the agent ignores them too, and the worker behaves exactly as that
+#: session does. The session-start notice still names them as not applied.
+#: Neither KAS nor kiro-cli's documented sub-agent settings read the two
+#: ``subagent`` keys. kiro-cli reads the two ``use_aws`` keys, but no engine on a
+#: Bot's worker does: its policy runs on KAS only, which has no AWS tool and no
+#: ``toolsSettings`` slot, and Crew's ``autoAllowReadonly`` readers are shell-only.
+_CARRIED_INERT: dict[str, frozenset[str]] = {
+    "subagent": frozenset({"autoAllow", "defaultAgent"}),
+    "use_aws": frozenset({"allowedServices", "autoAllowReadonly"}),
 }
 
 #: Families carried under one spelling only. The spawn gate reads
@@ -606,17 +725,24 @@ def without_settings(spec: dict[str, Any], pairs: list[tuple[str, str]]) -> dict
     return out
 
 
-def layer_policy(target: dict[str, Any], policy: dict[str, Any], *, worker: bool = False) -> None:
+def layer_policy(
+    target: dict[str, Any],
+    policy: dict[str, Any],
+    *,
+    worker: bool = False,
+    hook_names: dict[str, str] | None = None,
+) -> None:
     """Layer *policy* (:func:`policy_of`) onto *target*, in place, exactly.
 
     Raises :func:`uncarried` naming every field that could not land as written;
     *target* is then partly layered and must be discarded. *worker* says *target*
     is the merged worker spec, whose ``allowedTools`` KAS's projection reads: an
     allow that list neither grants nor lets travel is then refused too.
+    *hook_names* are the move's :func:`hook_names` for *policy*'s hook documents.
     """
     lost: list[str] = []
     if "hooks" in policy:
-        _layer_hooks(target, policy["hooks"], lost)
+        _layer_hooks(target, policy["hooks"], lost, hook_names)
     if "permissions" in policy:
         _layer_permissions(target, policy["permissions"], lost, worker=worker)
     if "toolsSettings" in policy:

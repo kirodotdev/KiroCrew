@@ -11,6 +11,7 @@ names the other route modules; the shared helpers live in
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
 import shutil
@@ -33,7 +34,16 @@ from apps_routes_coverage_helpers import (
 )
 
 import kiro_crew.apps.routes as routes_mod
-from kiro_crew.apps.manager import AppResult, disable_app, enable_app, register_external_app
+from kiro_crew.apps import dependency_ledger
+from kiro_crew.apps.dependency_ledger import get_entry, record_install
+from kiro_crew.apps.manager import (
+    AppResult,
+    app_dir,
+    disable_app,
+    enable_app,
+    get_app,
+    register_external_app,
+)
 from kiro_crew.apps.routes import register_app_routes
 from kiro_crew.testing.synthetic_credentials import github_classic
 
@@ -206,6 +216,62 @@ class TestUpdateApp:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
+        "source", ["a\x00b", "~no-such-user-42342/app"], ids=["nul-byte", "unknown-user-home"]
+    )
+    async def test_a_folder_update_from_a_path_that_does_not_resolve_restores_the_app(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+    ) -> None:
+        # update_app's resolve() raised after the backend was stopped: a 500 with no
+        # restore. It is a path that is not a directory, like any other.
+        _setup_env(tmp_path, monkeypatch)
+        _install(tmp_path)
+        enable_app(APP)
+        calls: list[str] = []
+        monkeypatch.setattr(routes_mod, "deregister_app", _deregister_into(calls))
+        monkeypatch.setattr(routes_mod, "register_app", lambda n: calls.append("register"))
+        monkeypatch.setattr(routes_mod, "stop_app_backend", lambda n: calls.append("stop"))
+        monkeypatch.setattr(routes_mod, "start_app_backend", lambda n: calls.append("start"))
+
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post(f"/api/apps/{APP}/update", json={"source": source})
+            assert resp.status == 400
+            assert (await resp.json())["error"].startswith("source is not a directory: ")
+        assert calls == ["stop", "deregister (agents kept)", "register", "start"], calls
+
+    @pytest.mark.asyncio
+    async def test_a_folder_update_from_a_folder_it_cannot_stat_restores_the_app(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # update_app stats the source after the backend is stopped; on Python 3.12 an
+        # EACCES there is a folder it cannot use, so the restore runs. Patched for this
+        # one path so it holds as root and on Windows.
+        _setup_env(tmp_path, monkeypatch)
+        _install(tmp_path)
+        enable_app(APP)
+        src = tmp_path / "no-stat-app"
+        src.mkdir()
+        denied, real_is_dir = src.resolve(), Path.is_dir
+
+        def _is_dir(self: Path, *args: Any, **kwargs: Any) -> bool:
+            if self == denied:
+                raise PermissionError(errno.EACCES, "Permission denied", str(self))
+            return real_is_dir(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "is_dir", _is_dir)
+        calls: list[str] = []
+        monkeypatch.setattr(routes_mod, "deregister_app", _deregister_into(calls))
+        monkeypatch.setattr(routes_mod, "register_app", lambda n: calls.append("register"))
+        monkeypatch.setattr(routes_mod, "stop_app_backend", lambda n: calls.append("stop"))
+        monkeypatch.setattr(routes_mod, "start_app_backend", lambda n: calls.append("start"))
+
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post(f"/api/apps/{APP}/update", json={"source": str(src)})
+            assert resp.status == 400
+            assert (await resp.json())["error"].startswith("source is not a directory: ")
+        assert calls == ["stop", "deregister (agents kept)", "register", "start"], calls
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
         ("was_self_managed", "ok", "status", "expected"),
         [
             (False, True, 200, ["install", "stop", "deregister", "register", "start"]),
@@ -246,7 +312,7 @@ class TestUpdateApp:
 
         def _register(name: str) -> SimpleNamespace:
             calls.append("register")
-            return SimpleNamespace(to_dict=dict, mcp_servers=[])
+            return SimpleNamespace(to_dict=dict, mcp_servers=[], left_out=[])
 
         monkeypatch.setattr(routes_mod, "is_registry_source", lambda s: True)
         monkeypatch.setattr(routes_mod, "registry_name_from_source", lambda s: APP)
@@ -321,6 +387,95 @@ class TestUpdateApp:
             resp = await client.post(f"/api/apps/{APP}/update", json={})
             assert resp.status == 400
         assert calls == ["stop", "deregister (agents kept)"], calls
+
+    @pytest.mark.asyncio
+    async def test_a_folder_update_over_a_git_checkout_refuses_before_anything_stops(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An app folder turned into a git checkout keeps its files and the app keeps running.
+
+        The real copy runs here, so without the refusal the checkout's link file and
+        the files only it has are replaced by the source's. Once the `.git` entry is
+        gone, the same update copies the source.
+        """
+        _setup_env(tmp_path, monkeypatch)
+        _install(tmp_path)
+        folder = app_dir(APP)
+        (folder / ".git").write_text("gitdir: ../checkout/.git/worktrees/app\n", encoding="utf-8")
+        (folder / "src").mkdir()
+        (folder / "src" / "current.py").write_text("VERSION = 2\n", encoding="utf-8")
+        before = {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+        calls: list[str] = []
+
+        async def _stop_retained(app_name: str, *, bounded: bool) -> bool:
+            calls.append("stop startup hooks")
+            return True
+
+        monkeypatch.setattr(routes_mod, "stop_retained_startup_hooks", _stop_retained)
+        monkeypatch.setattr(routes_mod, "deregister_app", _deregister_into(calls))
+        monkeypatch.setattr(routes_mod, "stop_app_backend", lambda n: calls.append("stop"))
+        monkeypatch.setattr(routes_mod, "start_app_backend", lambda n: calls.append("start"))
+
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post(f"/api/apps/{APP}/update", json={})
+            data = await resp.json()
+            assert resp.status == 409, data
+            assert data["code"] == "app_update_git_checkout"
+            assert str(folder) in data["error"]
+            assert calls == []
+            after = {
+                p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()
+            }
+            assert after == before
+
+            (folder / ".git").unlink()
+            resp = await client.post(f"/api/apps/{APP}/update", json={})
+            assert resp.status == 200, await resp.text()
+        assert not (folder / "src" / "current.py").exists()
+        assert calls[:3] == ["stop startup hooks", "stop", "deregister (agents kept)"], calls
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stream", [False, True], ids=["install", "install-stream"])
+    async def test_a_registry_install_over_a_git_checkout_refuses_before_any_clone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream: bool
+    ) -> None:
+        # The detail page's Update and Discover reinstall the app from the registry:
+        # nothing is resolved, cloned or taken down, and the checkout stays whole.
+        from kiro_crew.apps.registry_pipeline import install as install_mod
+
+        _setup_env(tmp_path, monkeypatch)
+        _install(tmp_path)
+        enable_app(APP)
+        (app_dir(APP) / ".git").mkdir()
+        calls: list[str] = []
+
+        def _no(*_a: Any, **_k: Any) -> Any:
+            calls.append("resolve or clone")
+            raise AssertionError("a git checkout must not be replaced")
+
+        monkeypatch.setattr(install_mod, "_resolve_install_entry", _no)
+        monkeypatch.setattr(install_mod, "_clone_build_app", _no)
+        monkeypatch.setattr(routes_mod, "deregister_app", lambda n, **_: calls.append("deregister"))
+        monkeypatch.setattr(routes_mod, "stop_app_backend", lambda n: calls.append("stop"))
+
+        path = "/api/apps/registry/install-stream" if stream else "/api/apps/registry/install"
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post(path, json={"name": APP})
+            text = await resp.text()
+        if stream:
+            done = [
+                json.loads(line[len("data: ") :])
+                for block in text.split("\n\n")
+                if "event: done" in block
+                for line in block.splitlines()
+                if line.startswith("data: ")
+            ]
+            assert done and done[-1].get("code") == "app_update_git_checkout", text
+        else:
+            assert resp.status == 400, text
+            assert json.loads(text)["code"] == "app_update_git_checkout"
+        assert calls == [], calls
+        assert (app_dir(APP) / ".git").is_dir()
 
     @pytest.mark.asyncio
     async def test_registry_update_refuses_before_stopping_while_startup_hook_runs(
@@ -578,6 +733,8 @@ class TestUpdateApp:
         monkeypatch.setattr(routes_mod, "start_app_backend", lambda n: None)
         resync = AsyncMock(return_value=[])
         monkeypatch.setattr(routes_mod, "register_app_crons_with_service", resync)
+        retire = AsyncMock(return_value=0)
+        monkeypatch.setattr(routes_mod, "retire_app_crons_for_reload", retire)
 
         app = _make_app(dashboard_user="owner")
         scheduler = object()
@@ -586,7 +743,8 @@ class TestUpdateApp:
             resp = await client.post(f"/api/apps/{APP}/update", json={})
             assert resp.status == 200
 
-        resync.assert_awaited_once_with(APP, scheduler)
+        retire.assert_awaited_once_with(APP, scheduler, dropped_only=True)
+        resync.assert_awaited_once_with(APP, scheduler, [])
 
     @pytest.mark.asyncio
     async def test_update_without_a_scheduler_registers_no_crons(
@@ -841,22 +999,66 @@ class TestUninstallRefusals:
         assert "1 dependency" in data["uninstall_log"]
 
     @pytest.mark.asyncio
-    async def test_keep_dependencies_skips_cleanup(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("broken", [None, "_read_ledger_unlocked", "_write_ledger_unlocked"])
+    async def test_keep_dependencies_releases_them_and_removes_none(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str | None
     ) -> None:
+        """``dropped`` is one only an earlier version declared; a failed release is a warning."""
         _setup_env(tmp_path, monkeypatch)
-        _install(tmp_path, dependencies={"python": ["somepkg"]})
-        called = {"n": 0}
-
-        def _classify(*args: Any, **kwargs: Any) -> dict[str, Any]:
-            called["n"] += 1
-            return {"removable": []}
-
-        monkeypatch.setattr(routes_mod, "classify_and_clean_for_uninstall", _classify)
+        _install(tmp_path, dependencies={"capabilities": {"mcp": ["acme/tools", "shared"]}})
+        rows = (("acme/tools", APP), ("dropped", APP), ("shared", APP), ("shared", "other"))
+        for dep, app in rows:
+            record_install(f"capability/mcp/{dep}", app, "capability.mcp", preexisting=False)
+        monkeypatch.setattr(routes_mod, "clean_dependencies", clean := AsyncMock(return_value=[]))
+        if broken:
+            fail = MagicMock(side_effect=OSError("disk full"))
+            monkeypatch.setattr(dependency_ledger, broken, fail)
         async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
             resp = await client.post(f"/api/apps/{APP}/uninstall", json={"keep_dependencies": True})
             assert resp.status == 200
-        assert called["n"] == 0
+            warnings = (await resp.json()).get("warnings", [])
+        clean.assert_not_called()
+        assert get_app(APP) is None
+        assert any("disk full" in w for w in warnings) is (broken is not None)
+        if broken is None:
+            for dep, owners in (("acme/tools", []), ("dropped", []), ("shared", ["other"])):
+                row = get_entry(f"capability/mcp/{dep}")
+                assert row is not None and row.installedBy == owners and row.preexisting
+
+    @pytest.mark.asyncio
+    async def test_uninstall_releases_what_the_app_no_longer_declares(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An update dropped ``dropped``: it stays installed, and stops being the app's."""
+        _setup_env(tmp_path, monkeypatch)
+        _install(tmp_path, dependencies={"capabilities": {"mcp": ["srv"]}})
+        for dep, app in (("srv", APP), ("dropped", APP), ("shared", APP), ("shared", "other")):
+            record_install(f"capability/mcp/{dep}", app, "capability.mcp", preexisting=False)
+        monkeypatch.setattr(routes_mod, "clean_dependencies", clean := AsyncMock(return_value=[]))
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            assert (await client.post(f"/api/apps/{APP}/uninstall", json={})).status == 200
+        assert [d["id"] for d in clean.await_args.args[1]] == ["capability/mcp/srv"]
+        assert get_entry("capability/mcp/dropped") is None
+        shared = get_entry("capability/mcp/shared")
+        assert shared is not None and shared.installedBy == ["other"]
+        assert shared.preexisting is False  # still the other app's to remove
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("keep", [[], ["capability/mcp/srv"]])
+    async def test_an_uninstall_that_cannot_update_the_ledger_warns(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep: list[str]
+    ) -> None:
+        _setup_env(tmp_path, monkeypatch)
+        _install(tmp_path, dependencies={"capabilities": {"mcp": ["srv"]}})
+        record_install("capability/mcp/srv", APP, "capability.mcp", preexisting=False)
+        fail = MagicMock(side_effect=OSError("disk error"))
+        monkeypatch.setattr(dependency_ledger, "_read_ledger_unlocked", fail)
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post(f"/api/apps/{APP}/uninstall", json={"keep_specific": keep})
+            assert resp.status == 200
+            warnings = (await resp.json()).get("warnings", [])
+        assert get_app(APP) is None
+        assert sum("disk error" in w for w in warnings) == 1
 
     @pytest.mark.asyncio
     async def test_on_uninstall_output_is_redacted_and_failure_noted(
@@ -897,6 +1099,7 @@ class TestUninstallRefusals:
     ) -> None:
         _setup_env(tmp_path, monkeypatch)
         _install(tmp_path)
+        record_install("capability/mcp/x", APP, "capability.mcp")
         monkeypatch.setattr(
             routes_mod,
             "uninstall_app",
@@ -904,9 +1107,10 @@ class TestUninstallRefusals:
         )
         monkeypatch.setattr(routes_mod, "stop_app_backend", lambda n: None)
         async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
-            resp = await client.post(f"/api/apps/{APP}/uninstall", json={})
+            resp = await client.post(f"/api/apps/{APP}/uninstall", json={"keep_dependencies": True})
             assert resp.status == 400
             assert (await resp.json())["error"] == "permission denied"
+        assert get_entry("capability/mcp/x") is not None  # the app is still installed
 
 
 # DELETE /api/apps/{name}/migrate-cleanup

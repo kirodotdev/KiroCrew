@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -8,13 +8,14 @@ import { Btn } from './ui'
 import { settingsPath } from './settingsPath'
 import { useAppSelector } from '../store'
 import { copyToClipboard } from '../utils/clipboard'
-import { findReport, parseErrorCode } from '../utils/errorReport'
+import { findReport, parseErrorCode, reportForError } from '../utils/errorReport'
 import ErrorBoundary from './ErrorBoundary'
 import ErrorNotice from './ErrorNotice'
 import { MobileConnectFrame } from './mobileConnect'
 import { getMobileConnectRenderers } from './mobileConnectRenderers'
 import { TailnetDirectLink, tailnetDirectActive } from './TailnetDirectLink'
 import { useSharedCrewCapabilities } from '../hooks/sharedCrew/useSharedCrew'
+import { useLinkRedeemed } from '../hooks/useLinkRedeemed'
 import { sharedCrewPreviewOn } from '../api/sharedCrewUi'
 
 /** Machine-readable code from a mint error's JSON body (same shape as the
@@ -26,12 +27,10 @@ const linkErrorCode = (error: unknown): string | undefined =>
     : undefined
 
 /**
- * Handler error code → catalog key, for the SECOND consumer of
- * `api.mobileLoginLink` (the Settings card is the first, and carries the same
- * map). Both dialogs mint through one handler, so a code that retrying cannot
- * clear has to name its action in both places or the defect only half moves.
+ * Handler error code → catalog key, for the one consumer of
+ * `api.mobileLoginLink`. A code that retrying cannot clear names its action.
  *
- * The two 403s reuse the Settings card's keys rather than duplicating the
+ * The two 403s reuse the `mobileLoginCard` catalog keys rather than duplicating the
  * sentences into this namespace: the copy is identical, the strings are already
  * translated in all thirteen catalogs, and a component reading a `pages.*` core
  * key is the established shape here (`ApprovalModePicker`, `AddJobSplitButton`).
@@ -180,6 +179,35 @@ function CopyBtn({ value, label, onResult }: { value: string; label: string; onR
   )
 }
 
+/** Closes the dialog once the phone has opened the code on screen: the code
+ *  has done its job, and closing is what tells the user the scan worked.
+ *  Returns the read's failure, if any, for the section to show. */
+function useCloseOnceRedeemed(url: string | undefined, windowSecs: number, onClose: () => void) {
+  const { redeemed, error } = useLinkRedeemed(url, windowSecs)
+  useEffect(() => {
+    if (redeemed) onClose()
+  }, [redeemed, onClose])
+  return error
+}
+
+/** Says the dialog could not find out whether the code was used, so a dialog
+ *  that stays open after the phone signed in is explained. */
+function LinkStatusError({ error, onClose, testId }: { error: Error | null; onClose: () => void; testId: string }) {
+  const { t } = useTranslation()
+  if (!error) return null
+  return (
+    <ErrorNotice
+      variant="inline"
+      className="text-[11.5px] mt-2"
+      message={t('components.tailnetMobile.sign_in_check_failed')}
+      askAgent
+      report={reportForError(error)}
+      onHandoff={onClose}
+      testId={testId}
+    />
+  )
+}
+
 /** Tailnet QR: mint on explicit click when the machine state is `ready`;
  *  otherwise a one-line state + a path to the real setup card (Settings →
  *  Overview), never a rebuilt wizard. */
@@ -199,6 +227,7 @@ function TailnetQrSection({ onClose }: { onClose: () => void }) {
     retry: false,
   })
   const mintQr = useMutation({ mutationFn: () => api.tailnetMobileQr(sessionKey) })
+  const qrStatusError = useCloseOnceRedeemed(mintQr.data?.url, mintQr.data?.link_window_secs ?? 300, onClose)
   const [qrCopyFailed, setQrCopyFailed] = useState(false)
 
   const ready = status?.step === 'ready'
@@ -273,6 +302,7 @@ function TailnetQrSection({ onClose }: { onClose: () => void }) {
               testId="mobile-connect-qr-copy-error"
             />
           )}
+          <LinkStatusError error={qrStatusError} onClose={onClose} testId="mobile-connect-qr-status-error" />
         </div>
       )}
       {mintQr.isError && (
@@ -298,7 +328,7 @@ function TailnetQrSection({ onClose }: { onClose: () => void }) {
       )}
       {status && !ready && !blockedByPolicy && (
         <button
-          onClick={() => { onClose(); navigate(settingsPath({ tab: 'overview' })) }}
+          onClick={() => { onClose(); navigate(settingsPath({ tab: 'instances' })) }}
           className="w-full flex items-center justify-between gap-2 bg-bg-elevated border border-border rounded-lg px-3 py-2.5 mb-2 text-left cursor-pointer hover:bg-bg-hover transition-colors"
         >
           <span className="text-[12px] text-muted">
@@ -337,6 +367,7 @@ function LoginLinkSection({ standalone, onClose }: { standalone: boolean; onClos
   const activeSlot = useAppSelector(s => s.chat.activeSlot)
   const sessionKey = activeSlot ? `dashboard:${activeSlot}` : undefined
   const createLink = useMutation({ mutationFn: () => api.mobileLoginLink(sessionKey) })
+  const linkStatusError = useCloseOnceRedeemed(createLink.data?.url, createLink.data?.expires_in ?? 900, onClose)
   const [linkCopyFailed, setLinkCopyFailed] = useState(false)
   const showLinkQr = Boolean(createLink.data?.image)
 
@@ -389,6 +420,7 @@ function LoginLinkSection({ standalone, onClose }: { standalone: boolean; onClos
           testId="mobile-connect-link-copy-error"
         />
       )}
+      <LinkStatusError error={linkStatusError} onClose={onClose} testId="mobile-connect-link-status-error" />
       {createLink.isError && (
         /* Blame configuration ONLY when the server said so; a policy denial
            and both dead-end 403s are terminal (retrying cannot succeed);

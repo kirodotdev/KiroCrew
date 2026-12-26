@@ -38,6 +38,7 @@ from kiro_crew.members import select_provider_backend
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.security import redact, refuses
 from kiro_crew.sel import sel
+from kiro_crew.validation import MODEL_PICKER_HIDDEN_MODEL_ID_RE
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -146,6 +147,16 @@ async def set_model_target(
             )
         if not model:
             raise SessionControlError("model is required", code="model_rejected", status=400)
+        if not MODEL_PICKER_HIDDEN_MODEL_ID_RE.fullmatch(model):
+            # The pick is later handed to the target's harness, so it keeps to the
+            # charset of providers' own model catalogs. That is wider than
+            # ``session_create``'s grammar: an advertised id such as ``...-v1:0``
+            # stays a pick this verb takes.
+            raise SessionControlError(
+                "model id has characters a model id does not use; model not changed",
+                code="model_rejected",
+                status=400,
+            )
         if refuses(model, redact):
             # The pick is stored on the slot and broadcast to every dashboard, so a
             # credential-shaped argument is refused rather than persisted.
@@ -204,10 +215,11 @@ async def set_model_target(
                 default_backend,
                 backend_override=pick,
                 crew_backend=crewmate_backend_pin(loaded_cfg, target_key) if pick is None else None,
+                required_pick=None,
             )
             if loaded_cfg is not None
             else select_provider_backend(
-                target_key, member_backend, default_backend, crew_backend=None
+                target_key, member_backend, default_backend, crew_backend=None, required_pick=None
             )
         )
     except CrewmateHarnessUnavailable as exc:
@@ -227,6 +239,13 @@ async def set_model_target(
         # as-is it would be withheld at session start and the target would stay
         # on the default. Other backends keep their own id namespace untouched.
         model_name = model_registry.acp_id_correction(model_name) or model_name
+    if model_name is not None and not is_claude_code(target_provider):
+        # Refused now, because the target's next turn would not run it: the cold
+        # start leaves a pin its harness does not serve unsent and runs the
+        # harness's default, while this reply would have said the switch is coming.
+        unserved = _unserved_model_reason(model_name, backend)
+        if unserved:
+            raise SessionControlError(unserved, code="model_rejected", status=400)
 
     with _audit_denials(
         caller_session_key=caller_session_key, operation="set_model", slot_key=slot_key
@@ -253,8 +272,9 @@ async def set_model_target(
         # the generation inside that window would store a value the rollback
         # then invalidates, and the next turn would silently drop the pick.
         # Nothing awaits between here and the store below, so this check
-        # holds until the pick is recorded.
-        if slot._model_pick_lock.locked():
+        # holds until the pick is recorded. The generation is shared by every tab
+        # on the conversation, so a picker running through any of them counts.
+        if _picker_in_flight(state, slot):
             raise _target_busy_error()
         # The effort dropdown holds the per-session switch lock across its
         # commit, its live push and any rollback. A level captured inside that
@@ -323,6 +343,63 @@ def _pick_audit_fields(model: str | None, reasoning_effort: str | None) -> dict[
     if reasoning_effort is not None:
         fields["reasoning_effort"] = reasoning_effort or "default"
     return fields
+
+
+#: How many of the harness's model ids a refusal lists.
+_UNSERVED_LISTED_IDS = 8
+
+
+def _unserved_model_reason(model_name: str, backend: str) -> str:
+    """Why *backend* would not run *model_name*, or ``""`` when it may.
+
+    The pick is judged on the harness's model list as the session factory and the
+    composer chip judge a pin: the ids the harness last advertised, cached per
+    registry namespace (for kiro-cli, its ``--list-models`` catalog). That is a
+    VOCABULARY, not the account's entitlement, which only a live session knows; a
+    model the account cannot run is still left to the cold start, which says so.
+
+    Refused when the cold start would leave the pin unsent and run the harness's
+    default (``apply_configured_model``):
+
+    * another harness's model list owns the id and this harness's does not
+      (``model_scope.pin_applies``, the cold start's own scope check);
+    * this harness has a list, the id is not in it under any spelling the cold
+      start folds (``namespace_vocabulary``, ``resolve_pin_spelling_on``), and the
+      model registry does not know it either.
+
+    With no list cached yet there is no evidence, and the pick is accepted.
+    """
+    if not model_name or model_name == "auto":
+        return ""
+    # Imported here, as the harness pins above are, so the session_control facade
+    # does not gain these names.
+    from kiro_crew import model_scope
+    from kiro_crew.agent_sdk.drivers.acp import resolve_pin_spelling_on
+    from kiro_crew.crewmate_harness import harness_label
+
+    namespace = capabilities_for(backend).model_id_namespace
+    label = harness_label(backend or "kiro")
+    if not model_scope.pin_applies(model_name, namespace):
+        return (
+            f"{model_name!r} is a model id of another harness, not one the {label} "
+            "harness serves; model not changed."
+        )
+    served = model_registry.advertised_models(namespace)
+    if not served:
+        return ""
+    if model_registry.namespace_vocabulary(model_name, namespace):
+        return ""
+    if model_registry.registered_model_key(model_name) is not None:
+        # A registry key or alias: the cold start translates it for this harness.
+        return ""
+    if resolve_pin_spelling_on(model_name, served, backend):
+        return ""
+    listed = ", ".join(served[:_UNSERVED_LISTED_IDS])
+    more = ", ..." if len(served) > _UNSERVED_LISTED_IDS else ""
+    return (
+        f"{model_name!r} is not a model the {label} harness serves; model not changed. "
+        f"Its models include: {listed}{more}."
+    )
 
 
 @dataclass(frozen=True)
@@ -447,18 +524,26 @@ def model_switch_deferred(state: "DashboardState", slot: "_ChatSlot") -> str:
     deferred reset: a queued ``session_set_model`` pick and an Issue Radar crew's
     triage switch. Two reasons, both about a switch the next turn would not see:
 
-    * a model-picker switch is mid-transaction -- its pick generation is
-      provisional and may still roll back, so the next turn start decides against
-      the settled generation;
+    * a model-picker switch is mid-transaction through any tab on the
+      conversation -- its pick generation is provisional and may still roll back,
+      so the next turn start decides against the settled generation;
     * another slot drives the same session and has a turn in flight (or is
       cold-starting it) -- a commit now would reset nothing that turn can see, since
       get_or_create attaches to that session on its old model.
     """
-    if slot._model_pick_lock.locked():
+    if _picker_in_flight(state, slot):
         return "picker in flight"
     if _another_alias_is_mid_turn(state, slot):
         return "alias mid-turn"
     return ""
+
+
+def _picker_in_flight(state: "DashboardState", slot: "_ChatSlot") -> bool:
+    """Whether a model-picker transaction holds the pick lock of any tab sharing *slot*'s pick."""
+    # Imported here: an owner's module-level name is served by the session_control facade.
+    from kiro_crew.dashboard.transcript_binding import binding_tabs
+
+    return any(tab._model_pick_lock.locked() for tab in binding_tabs(state, slot))
 
 
 def arm_model_switch_reset(state: "DashboardState", slot: "_ChatSlot") -> None:
@@ -467,12 +552,19 @@ def arm_model_switch_reset(state: "DashboardState", slot: "_ChatSlot") -> None:
     Armed only when a session can still be on the old model: one already
     registered, or an eager spawn in flight that may register one before
     get_or_create. With neither, get_or_create cold-starts on the new model, and
-    an armed reset would tear that session down at turn end for nothing.
+    an armed reset would tear that session down at turn end for nothing. Armed for
+    every tab holding *slot*'s binding, as a project change is: they share the
+    model and the session, so a peer left unarmed would reuse it on the old model.
     """
+    from kiro_crew.dashboard.transcript_binding import binding_tabs
+
     key = effective_session_key(slot)
     eager = slot._eager_spawn_task
     if state.sessions.get_provider(key) is not None or (eager is not None and not eager.done()):
-        slot._pending_reset_history_key = slot._pending_reset_history_key or key
+        # A model change is owed even to a session already in the chat's project.
+        for tab in binding_tabs(state, slot):
+            tab._pending_reset_history_key = tab._pending_reset_history_key or key
+            tab._pending_reset_project_only = False
 
 
 async def apply_deferred_model_switch(
@@ -505,9 +597,10 @@ async def apply_deferred_model_switch(
     available — no ACP provider, an unrepresentable target, a failed call, or a
     model the account cannot run, where the cold start's withheld-pin handling
     is the surface that tells the user. A session still busy — another alias
-    mid-turn, or a picker transaction holding ``_model_pick_lock`` — keeps the
-    pick deferred for a later boundary; the committed ``slot.model`` is what
-    any cold start reads meanwhile, so a restart loses nothing.
+    mid-turn, a picker transaction holding any tab's ``_model_pick_lock``, or a
+    channel turn holding the session's turn lease — keeps the pick deferred for
+    a later boundary; the committed ``slot.model`` is what any cold start reads
+    meanwhile, so a restart loses nothing.
 
     ``session_lock_held`` is passed by ``turn_admission``, which has ALREADY
     taken ``slot_switch_session_lock(session_key)`` for its cold start: that
@@ -538,13 +631,15 @@ async def apply_deferred_model_switch(
     # circular import: chat_handlers imports this module at module level.
     from kiro_crew.dashboard.chat_handlers import (
         AcpModelUnavailable,
+        AcpProvider,
         _broadcast_context_reset,
         _sync_served_model,
+        _take_turn_lease,
         _try_live_model_switch,
         subagents_attached_async,
     )
 
-    if slot._model_pick_lock.locked() or _another_alias_is_mid_turn(state, slot):
+    if _picker_in_flight(state, slot) or _another_alias_is_mid_turn(state, slot):
         logger.info("Slot %s deferred model switch waits: session still busy", slot.key)
         return False
     # The marker is NOT cleared here. Everything below can be cancelled at the
@@ -589,6 +684,21 @@ async def apply_deferred_model_switch(
         key = slot._deferred_model_switch_key
         model = slot.model or "auto"
         provider = state.sessions.get_provider(session_key)
+        # The live switch holds the session's turn lease until its reply is in
+        # (_take_turn_lease). Neither dashboard boundary holds it (the tail runs
+        # after its turn released it, the admission before its turn takes it), so
+        # a channel turn may hold it now: the pick then waits, and that turn's
+        # release lands it. A channel-turn landing holds the lease itself.
+        lease_key: str | None = None
+        if isinstance(provider, AcpProvider) and not landing_holds_lease(
+            state.sessions._fold_key(session_key)
+        ):
+            lease_key = await _take_turn_lease(state, session_key)
+            if lease_key is None:
+                logger.info(
+                    "Slot %s deferred model switch waits: a turn holds the session", slot.key
+                )
+                return False
         try:
             # The pick as committed, not ``model``: on KAS ``""`` (Inherited) is no
             # Auto pick and lands by the reset, as the idle pick does.
@@ -610,6 +720,9 @@ async def apply_deferred_model_switch(
                 model,
                 exc_info=True,
             )
+        finally:
+            if lease_key is not None:
+                state.sessions.release(lease_key, wake_queue=True)
     if went_live:
         # The tab can rebind to a different session WHILE the set_model RPC
         # above awaits: a cron tab links to its live runtime through
@@ -797,14 +910,12 @@ def apply_pending_model_pick(state: "DashboardState", slot: "_ChatSlot") -> bool
         return False
     changed = False
     if model is not None:
-        # A fallback serving the session means the wire model differs from the
-        # pin, so an equal pin still needs the session reset, as the picker
-        # treats it.
-        changed = (
-            (slot.model or "") != model
-            or bool(slot._active_fallback_model)
-            or bool(slot._refusal_fallback_primary)
-        )
+        # A fallback serving the session, recorded on any tab sharing the pick,
+        # means the wire model differs from the pin, so an equal pin still needs
+        # the session reset, as the picker treats it.
+        from kiro_crew.dashboard.transcript_binding import fallback_serves_binding
+
+        changed = (slot.model or "") != model or fallback_serves_binding(state, slot)
         slot.model = model
         # A concrete pick answers the routing question, as it does from the picker.
         slot.jev_route = False

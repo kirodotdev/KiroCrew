@@ -8,6 +8,7 @@
  *  empties it when the run's outcome arrives or the wait ends; a row reads only
  *  its own key, so a change re-renders the rows whose answer changed. */
 import { useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from './moduleStateReset'
 
 let waiting: ReadonlySet<string> = new Set()
 const listeners = new Set<() => void>()
@@ -28,3 +29,4 @@ export function setResumeAllWaiting(keys: readonly string[]): void {
 export function useResumeAllWaiting(key: string): boolean {
   return useSyncExternalStore(subscribe, () => waiting.has(key), () => false)
 }
+registerModuleStateReset(() => setResumeAllWaiting([]))

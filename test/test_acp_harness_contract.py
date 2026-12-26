@@ -91,6 +91,24 @@ def found_binary(monkeypatch):
 
 
 @pytest.fixture
+def kas_engine(monkeypatch, tmp_path):
+    """A KAS spawn finds Crew's own engine installed, so no installer and no kiro-cli run."""
+    from kiro_crew.acp import kas_bundle as kas_bundle_mod
+
+    home = tmp_path / "engine"
+    (home / "bin").mkdir(parents=True)
+    node = home / "bin" / "node"
+    node.write_text("#!/bin/sh\n", encoding="utf-8")
+    server = home / "acp-server.js"
+    server.write_text("// engine\n", encoding="utf-8")
+    installed = kas_bundle_mod.InstalledKasBundle(
+        version="0.0.0-test", node_version="22.0.0", root=home, node_bin=node, acp_server=server
+    )
+    monkeypatch.setattr(kas_bundle_mod, "installed_bundle", lambda *a, **kw: installed)
+    return installed
+
+
+@pytest.fixture
 def kiro_gates_pass(monkeypatch):
     """All three of the kiro spawn's pre-spawn gates answer "go"."""
     monkeypatch.setattr(agent_mod, "ensure_agent_materialized", lambda agent: None)
@@ -280,6 +298,24 @@ async def test_kiro_spawn_refuses_a_workspace_overlapping_the_agents_tree(
 
 
 @pytest.mark.asyncio
+async def test_kiro_spawn_refuses_a_managed_spec_kiro_cli_cannot_load(
+    found_binary, kiro_gates_pass, monkeypatch, tmp_path
+):
+    """A ``kirocrew.json`` the self-heal left damaged is refused before kiro-cli runs,
+    naming Kiro CLI and a remedy. Red before: kiro-cli started and the chat got no reply."""
+    from kiro_crew.acp.session_handle import AcpRuntimeError
+
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    (agents / "kirocrew.json").write_text("{ this is not json", encoding="utf-8")
+    monkeypatch.setattr(agent_mod, "kiro_agents_dir_path", lambda: agents)
+    monkeypatch.setattr(agent_mod, "ensure_agent_materialized", lambda agent: True)
+    monkeypatch.setattr(agent_mod, "_decline_shared_agent_home", lambda audit=True: None)
+    with pytest.raises(AcpRuntimeError, match="cannot start agent 'kirocrew' on Kiro CLI: "):
+        await harness_for(ACP_BACKEND_KIRO).resolve_spawn(_ctx(tmp_path, agent="kirocrew"))
+
+
+@pytest.mark.asyncio
 async def test_kiro_spawn_survives_a_failed_materialization(
     found_binary, kiro_gates_pass, monkeypatch, tmp_path
 ):
@@ -294,36 +330,32 @@ async def test_kiro_spawn_survives_a_failed_materialization(
 
 
 @pytest.mark.asyncio
-async def test_kas_spawn_carries_no_agent_or_model_flag(found_binary, monkeypatch, tmp_path):
+async def test_kas_spawn_carries_no_agent_or_model_flag(kas_engine, monkeypatch, tmp_path):
     """KAS takes both over the wire, so neither belongs on the command line."""
-
-    async def _vault():
-        return False
-
-    monkeypatch.setattr(kas_mod, "vault_holds_identity_off_loop", _vault)
     plan = await harness_for(ACP_BACKEND_KAS).resolve_spawn(_ctx(tmp_path, model="m"))
     assert "--agent" not in plan.argv
     assert "--model" not in plan.argv
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("vault_has_identity", [True, False])
+@pytest.mark.parametrize("key_signs_in", [True, False])
 async def test_kas_spawn_reports_the_auth_owner_it_chose(
-    found_binary, monkeypatch, tmp_path, vault_has_identity
+    kas_engine, monkeypatch, tmp_path, key_signs_in
 ):
     """The auth-owner decision rides on the PLAN, not on runtime state.
 
     That is what lets the reader loop answer the credential callback only on a
-    process started expecting Crew to own it: a sign-out between spawns changes
-    the next plan without touching the live one.
+    process started expecting Crew to own it: a change between spawns moves the
+    next plan without touching the live one. Crew owns the sign-in on its own
+    engine unless ``agent.kas_api_key_sign_in`` has the engine sign in with the key.
     """
 
-    async def _vault():
-        return vault_has_identity
+    async def _key_signs_in(_environ):
+        return key_signs_in
 
-    monkeypatch.setattr(kas_mod, "vault_holds_identity_off_loop", _vault)
+    monkeypatch.setattr(kas_mod, "api_key_sign_in_applies_off_loop", _key_signs_in)
     plan = await harness_for(ACP_BACKEND_KAS).resolve_spawn(_ctx(tmp_path))
-    assert plan.host_auth is vault_has_identity
+    assert plan.host_auth is (not key_signs_in)
 
 
 @pytest.mark.asyncio
@@ -351,14 +383,22 @@ async def test_a_missing_binary_aborts_the_spawn(monkeypatch, tmp_path, backend)
     monkeypatch.setattr(launch_mod, "_resolve_self_served_bin", lambda b: (None, "/nowhere"))
     monkeypatch.setattr(launch_mod, "_self_served_bin_caches", {})
     monkeypatch.setattr(launch_mod, "_sandbox_preflight", lambda backend, mode: ())
+    # KAS runs Crew's own engine, never kiro-cli: no engine on disk and an install
+    # that cannot fetch it is its missing binary.
+    from kiro_crew.acp import kas_bundle as kas_bundle_mod
+    from kiro_crew.acp import kas_engine_install
+
+    def _no_engine(*_a, **_kw):
+        raise kas_bundle_mod.KasBundleError("engine not found")
+
+    monkeypatch.setattr(kas_bundle_mod, "installed_bundle", lambda *a, **kw: None)
+    monkeypatch.setattr(kas_engine_install, "install_pinned_engine", _no_engine)
     with pytest.raises(AcpRuntimeError, match="not found") as raised:
         await harness_for(backend).resolve_spawn(_ctx(tmp_path))
-    # The two kiro-cli hosts tag the refusal so the chat row can offer the
-    # feature-request form; codex-acp and claude-agent-acp are different binaries
-    # whose install the operator chose, and their refusals stay untagged error rows.
-    assert getattr(raised.value, "kiro_cli_missing", False) is (
-        backend in (ACP_BACKEND_KIRO, ACP_BACKEND_KAS)
-    )
+    # The kiro-cli host tags the refusal so the chat row can offer the
+    # feature-request form; KAS's engine, codex-acp and claude-agent-acp are not
+    # kiro-cli, and their refusals stay untagged error rows.
+    assert getattr(raised.value, "kiro_cli_missing", False) is (backend == ACP_BACKEND_KIRO)
 
 
 def test_kiro_injects_the_api_key_and_kas_strips_it(monkeypatch):
@@ -439,13 +479,17 @@ def test_client_capabilities_are_the_shared_constants():
 
 def test_kas_capabilities_open_only_settings_external_urls_and_user_input():
     """KAS's extra capabilities are the settings channel, ``openExternalUrl``,
-    ``userInput`` and ``approveForMeOption``.
+    ``userInput``, ``approveForMeOption`` and ``sessionScopedMcpStatus``.
 
     Any other ``_meta.kiro`` capability would invite a request with no handler
     (``secretStorage`` would make Crew the MCP token store). ``userInput`` is served
     by ``acp/elicitation.py``; ``approveForMeOption`` only lists a session option,
-    which ``acp/kas_approve_for_me.py`` sets. The settings channel carries only
-    ``codeIntelligence`` here; the runtime adds the rest at spawn.
+    which ``acp/kas_approve_for_me.py`` sets. ``sessionScopedMcpStatus`` invites no
+    request: it makes each session's ``_kiro/mcp/status`` list only that session's
+    servers, where KAS otherwise merges every session's on the process and a
+    sub-agent's readiness wait reads a sibling's "connecting" as its own. The
+    settings channel carries only ``codeIntelligence`` here; the runtime adds the
+    rest at spawn.
     """
     kas = harness_for(ACP_BACKEND_KAS).client_capabilities
     assert kas["_meta"] == {
@@ -454,6 +498,7 @@ def test_kas_capabilities_open_only_settings_external_urls_and_user_input():
             "openExternalUrl": True,
             "userInput": True,
             "approveForMeOption": True,
+            "sessionScopedMcpStatus": True,
         }
     }
     assert harness_for(ACP_BACKEND_KAS).opens_external_urls is True
@@ -701,6 +746,31 @@ async def test_kas_says_nothing_of_a_muted_servers_glob(
 
 
 @pytest.mark.asyncio
+async def test_kas_leaves_its_own_servers_out_of_the_registry_notice_where_they_are_pointers(
+    kas_projection_stubbed, monkeypatch, tmp_path
+):
+    """Marked as registry pointers, Crew's own servers run once the catalog lists
+    them, so the start says nothing of them; a gateway that does not serve the
+    loopback site keeps the conditional line."""
+    from kiro_crew import kas_registry_loopback
+
+    monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", tmp_path / "absent.json")
+
+    def build(*_a, withheld_out, **_kw):
+        withheld_out["kirocrew-core"] = ((), (kas_agents_mod.NOT_RUN_REGISTRY_IF_GOVERNED,), True)
+        return [{"id": "a"}]
+
+    monkeypatch.setattr(kas_agents_mod, "build_kas_custom_agents", build)
+    harness = harness_for(ACP_BACKEND_KAS)
+    monkeypatch.setattr(harness, "bundle_engine_version", "0.66.117", raising=False)
+    extras = await harness.session_extras("a", work_dir=str(tmp_path))
+    assert "• kirocrew-core" in extras.withheld_credentials_notice
+    kas_registry_loopback.set_listening(True)
+    extras = await harness.session_extras("a", work_dir=str(tmp_path))
+    assert not extras.withheld_credentials_notice
+
+
+@pytest.mark.asyncio
 async def test_kas_projects_nothing_without_an_agent(tmp_path):
     """No agent means nothing to register, not an empty registration."""
     extras = await harness_for(ACP_BACKEND_KAS).session_extras("", work_dir=str(tmp_path))
@@ -741,6 +811,25 @@ async def test_kas_projection_refuses_an_untranslatable_spec(
     monkeypatch.setattr(kas_agents_mod, "build_kas_custom_agents", _boom)
     with pytest.raises(AcpRuntimeError, match="cannot project agent"):
         await harness_for(ACP_BACKEND_KAS).session_extras("a", work_dir=str(tmp_path))
+
+
+@pytest.mark.asyncio
+async def test_kas_projection_of_an_unreadable_spec_file_says_what_to_do(
+    kas_projection_stubbed, monkeypatch, tmp_path
+):
+    """A spec file that cannot be read names the harness and a remedy. Red before:
+    ``cannot project agent 'a' onto KAS: ...`` and nothing to act on."""
+    from kiro_crew.acp.kas_agents import AgentSpecFileError
+    from kiro_crew.acp.session_handle import AcpRuntimeError
+
+    def _boom(d, a, spec, **_kw):
+        raise AgentSpecFileError("agent spec a.json is unreadable: denied", unreadable=True)
+
+    monkeypatch.setattr(kas_agents_mod, "build_kas_custom_agents", _boom)
+    with pytest.raises(AcpRuntimeError) as caught:
+        await harness_for(ACP_BACKEND_KAS).session_extras("a", work_dir=str(tmp_path))
+    assert str(caught.value).startswith("cannot start agent 'a' on Kiro Agent: ")
+    assert "Fix the file's permissions" in str(caught.value)
 
 
 @pytest.mark.asyncio
@@ -849,7 +938,7 @@ def test_kas_host_answered_methods_track_the_membership_set(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_kas_answers_the_token_callback_from_the_vault(monkeypatch):
-    async def _answer():
+    async def _answer(*, bundle=False):
         return {"expiresAt": "pinned"}
 
     monkeypatch.setattr(kas_mod, "answer_get_access_token", _answer)
@@ -1348,19 +1437,13 @@ def test_the_runtime_retains_the_handshakes_agent_capabilities():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", KIRO_FAMILY_BACKENDS)
 async def test_the_kiro_family_needs_no_credential_mask(
-    found_binary, kiro_gates_pass, monkeypatch, tmp_path, backend
+    found_binary, kas_engine, kiro_gates_pass, monkeypatch, tmp_path, backend
 ):
     """Both shipped hosts spawn with an empty mask, which is why their argv is unchanged.
 
     Their privileged tools ask by construction, so there is nothing for an OS
     boundary to compensate for.
     """
-    from kiro_crew.acp.harness import kas as kas_module
-
-    async def _vault():
-        return False
-
-    monkeypatch.setattr(kas_module, "vault_holds_identity_off_loop", _vault)
     plan = await harness_for(backend).resolve_spawn(_ctx(tmp_path))
     assert plan.extra_hidden_dirs == ()
     assert plan.extra_expose_files == ()
@@ -1472,19 +1555,13 @@ def test_the_runtime_passes_its_own_configured_tier():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("backend", KIRO_FAMILY_BACKENDS)
 async def test_the_kiro_family_ignores_the_sandbox_tier(
-    found_binary, kiro_gates_pass, monkeypatch, tmp_path, backend
+    found_binary, kas_engine, kiro_gates_pass, monkeypatch, tmp_path, backend
 ):
     """Neither shipped host reads the tier, so its argv cannot move with it.
 
     Both ask by construction and carry no mask, so there is nothing for a tier to
     invalidate.
     """
-    from kiro_crew.acp.harness import kas as kas_module
-
-    async def _vault():
-        return False
-
-    monkeypatch.setattr(kas_module, "vault_holds_identity_off_loop", _vault)
     harness = harness_for(backend)
     plans = []
     for mode in ("off", "auto", "standard", "strict"):

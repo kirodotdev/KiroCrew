@@ -8,6 +8,7 @@ facade's globals. These pin that surface and the endpoint contracts no other tes
 from __future__ import annotations
 
 import ast
+import asyncio
 import builtins
 import dis
 import importlib
@@ -242,6 +243,7 @@ _BASE_ROUTES = (
     ("GET", "/api/chat/slots/unrestored", "api_chat_slots_unrestored"),
     ("GET", "/api/chat/slots/{slot}", "api_chat_slot_detail"),
     ("GET", "/api/chat/slots/{slot}/autocompact", "api_chat_slot_autocompact"),
+    ("GET", "/api/chat/slots/{slot}/close-preview", "api_chat_slot_close_preview"),
     (
         "GET",
         "/api/chat/slots/{slot}/selection-capabilities",
@@ -284,6 +286,7 @@ _BASE_ROUTES = (
     ("POST", "/api/chat/slots/{slot}/turn-timeout", "api_chat_slot_turn_timeout"),
     ("POST", "/api/chat/slots/{slot}/ultracode", "api_chat_slot_ultracode"),
     ("POST", "/api/chat/slots/{slot}/fast", "api_chat_slot_fast_mode"),
+    ("POST", "/api/chat/slots/{slot}/auto-mode", "api_chat_slot_auto_mode"),
     ("POST", "/api/chat/slots/{slot}/approve-for-me", "api_chat_slot_approve_for_me"),
     ("POST", "/api/chat/slots/{slot}/workspace", "api_chat_slot_workspace"),
     ("PUT", "/api/chat/slots/{slot}/queue/order", "api_chat_slot_queue_reorder"),
@@ -409,8 +412,8 @@ async def test_resume_without_a_conversation_log_is_refused_by_the_route_and_the
 def test_the_resume_records_keep_their_fields() -> None:
     """``session_control`` builds and reads these by field name and by position."""
     assert ch.ResumeRefusal._fields == ("error", "code", "status")
-    assert ch.ResumeOutcome._fields == ("refusal", "slot", "already_live", "total")
-    assert ch.ResumeOutcome() == (None, None, False, 0)
+    assert ch.ResumeOutcome._fields == ("refusal", "slot", "already_live", "total", "generation")
+    assert ch.ResumeOutcome() == (None, None, False, 0, None)
 
 
 @pytest.mark.asyncio
@@ -434,7 +437,9 @@ async def test_resume_reads_the_restore_inputs_off_the_event_loop(tmp_path, monk
     monkeypatch.setattr(ch, "_has_validated_effort_marker", _marker)
     state = _make_state(tmp_path)
     state.conversation_log.append("dashboard:r1", "user", "hello")
-    state.conversation_log.update_metadata("dashboard:r1", {"reasoning_effort": "high"})
+    await asyncio.to_thread(
+        state.conversation_log.update_metadata, "dashboard:r1", {"reasoning_effort": "high"}
+    )
     outcome = await ch.resume_slot_from_history(state, name="r1", history_key="dashboard:r1")
     assert outcome.refusal is None and outcome.slot is not None
     assert seen == [("cfg", False, None), ("marker", False, "high")]
@@ -623,8 +628,6 @@ session_relaunch | api_chat_slot_workspace | async function
 session_relaunch | api_chat_slot_project | async function
 slot_approval | _internal_session_approval_refusal | async function
 slot_approval | deny_session_approval_caller | async function
-slot_approval | bare_approval_decide_allowed | function
-slot_approval | _approval_target_required | function
 slot_approval | _end_trust_scopes | async function
 slot_approval | _still_owning | function
 slot_approval | _end_trust_scope | async function
@@ -632,9 +635,11 @@ slot_approval | api_chat_mode | async function
 slot_approval | apply_approval_mode | async function
 slot_approval | _get_pattern_from_pending | function
 slot_approval | _deny_approval_mode | function
-slot_approval | _grant_deadline | function
-slot_approval | _deny_trust_pattern | function
-slot_approval | api_chat_slot_approve | async function
+slot_approve | bare_approval_decide_allowed | function
+slot_approve | _approval_target_required | function
+slot_approve | _grant_deadline | function
+slot_approve | _deny_trust_pattern | function
+slot_approve | api_chat_slot_approve | async function
 slot_effort | _configured_backend_for_slot | async function
 slot_effort | api_chat_slot_selection_capabilities | async function
 slot_effort | api_chat_slot_reasoning_effort | async function
@@ -666,8 +671,8 @@ slot_settings | _turn_timeout_body_value | function
 slot_settings | _turn_timeout_payload | async function
 slot_settings | api_chat_slot_turn_timeout | async function
 slot_settings | api_chat_slot_color | async function
-chat_send | _sweep_stale_permissions | function
-chat_send | _send_binds_agent | function
+slot_approval | _sweep_stale_permissions | function
+send_binding | _send_binds_agent | function
 chat_send | _send_harness_command | async function
 send_decision | steer_is_auto | function
 send_decision | decided_message_handling | async function
@@ -718,7 +723,7 @@ handover_drain | _report_lost_queued_prompts | function
 handover_drain | _teardown_drain_basis | function
 handover_drain | _persist_handover_tail | async function
 slot_summary | api_chat_slot_summary | async function
-slot_summary | _generate_state | function
+slot_summary | _generate_state | async function
 slot_summary | api_chat_slot_summary_generate | async function
 """
 
@@ -1436,15 +1441,15 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, frozenset[str]] = {
     r"(?m)^from kiro_crew\.acp\.client import AcpModelUnavailable$": frozenset({"chat_handlers"}),
     r"(?m)^from kiro_crew\.providers\.acp import AcpProvider$": frozenset({"chat_handlers"}),
     r"(?m)^from kiro_crew\.providers\.base import LLMProvider$": frozenset({"chat_handlers"}),
-    r"safety_override\(\)\.activate": frozenset({"slot_approval"}),
+    r"safety_override\(\)\.activate": frozenset({"slot_approval", "slot_approve"}),
     r"\._queue\.clear\(\)": frozenset({"turn_stop"}),
     r'_turn_kwargs\["_turn_actor"\]': frozenset({"chat_send"}),
     r"warn_if_not_durable\(slot\.durable_source\(\), qid, slot\.key\)": frozenset({"chat_send"}),
     r"(?m)^def _unblock_pending_waits\(": frozenset({"chat_handlers"}),
     r"(?m)^async def _reset_slot_session\(": frozenset({"chat_handlers"}),
     r"(?m)^def _orphan_in_current_turn\(": frozenset({"chat_handlers"}),
-    r"_mark_permission_resolved\(": frozenset({"slot_approval", "turn_stop"}),
-    r'"approval_resolved"': frozenset({"slot_approval"}),
+    r"_mark_permission_resolved\(": frozenset({"slot_approval", "slot_approve", "turn_stop"}),
+    r'"approval_resolved"': frozenset({"slot_approval", "slot_approve"}),
     r"issued_by_the_retraction=True": frozenset({"handover_drain"}),
 }
 
@@ -1462,13 +1467,13 @@ def test_a_construct_a_guard_reads_stays_where_the_guard_reads_it(pattern: str) 
 
 #: Calls guards check by reading the files that make them, mapped to those files:
 #: the turn dispatch the turn-ceiling scan counts in ``chat_api/chat_send.py``, and
-#: the permission-resolution sites, whose guard reads ``chat_api/turn_stop.py`` and
-#: ``chat_api/slot_approval.py``. A caller anywhere else would slip past the guard
-#: that counts it.
+#: the permission-resolution sites, whose guard reads ``chat_api/turn_stop.py``,
+#: ``chat_api/slot_approval.py`` and ``chat_api/slot_approve.py``. A caller anywhere
+#: else would slip past the guard that counts it.
 _GUARDED_CALL_SITES: dict[str, frozenset[str]] = {
     "_run_chat": frozenset({"chat_send"}),
     "spawn_guarded_turn": frozenset({"chat_send"}),
-    "_mark_permission_resolved": frozenset({"slot_approval", "turn_stop"}),
+    "_mark_permission_resolved": frozenset({"slot_approval", "slot_approve", "turn_stop"}),
 }
 
 #: Harness-identity reads the agent-SDK ratchets ban in ``dashboard/chat_handlers.py``
@@ -1539,7 +1544,7 @@ _SYNC_IO_PLANTS = {"time": "time.sleep(1)", "os": 'os.system("true")'}
 _SYNC_IO_REACH_PENDING = frozenset({"resume", "slot_lifecycle"})
 
 #: Owners that define no coroutine, so the gate has nothing in them to reach.
-_SYNC_ONLY_OWNERS: frozenset[str] = frozenset()
+_SYNC_ONLY_OWNERS: frozenset[str] = frozenset({"send_binding", "slot_nest_parent"})
 
 
 def _sync_io_gate() -> types.ModuleType:

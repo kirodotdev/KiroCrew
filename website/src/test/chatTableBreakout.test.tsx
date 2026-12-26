@@ -92,7 +92,7 @@ describe('transcript table breakout contract', () => {
     const { container } = render(<div className="chat-message-body"><AssistantMessage content={TABLE} isStreaming={false} /></div>)
     expect(container.querySelector(`.chat-message-body:has(${TABLE_SELECTOR})`)).not.toBeNull()
     const main = chatPageSource()
-    expect(main).toContain('chat-message-body flex flex-col gap-0.5 min-w-0 overflow-hidden max-w-full')
+    expect(main).toContain('chat-message-body flex flex-col gap-0.5 min-w-0 overflow-clip max-w-full')
   })
 
   it('keeps a table at the reading column\'s width until its Expand toggle is pressed, and back', () => {
@@ -248,7 +248,7 @@ describe('transcript scroll shell pane width', () => {
     const topSentinelRef = useRef<HTMLDivElement | null>(null)
     const bottomSentinelRef = useRef<HTMLDivElement | null>(null)
     return (
-      <TranscriptScrollShell scrollerRef={scrollerRef} onScroll={() => {}} loadingOlder={false}
+      <TranscriptScrollShell scrollerRef={scrollerRef} onScroll={() => {}}
         virt={{ topSentinelRef, bottomSentinelRef, offsetBefore: 0, offsetAfter: 0 }}>
         <div data-testid="row" />
         {widened && <div className="markdown-table" data-expanded="" />}

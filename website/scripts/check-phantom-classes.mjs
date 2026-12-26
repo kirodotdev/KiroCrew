@@ -86,8 +86,9 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, join, relative } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { compile } from '@tailwindcss/node'
+import { isMain } from './lib/isMain.mjs'
 
 // Not `new URL('.', import.meta.url)`: under vitest's DOM environment `URL` is the
 // DOM's, which `fileURLToPath` refuses, and src/test/adoptedAppClassSafelist.test.ts
@@ -874,8 +875,8 @@ async function main(argv) {
 }
 
 // Run only as a program. Without this guard `import`ing the module to unit-test
-// `literals` / `violationsIn` would execute the whole scan and then call
-// `process.exit`, so the importing test would die mid-collection.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exit(await main(process.argv.slice(2)))
+// `literals` / `violationsIn` would execute the whole scan and set the importing
+// process's exit code.
+if (isMain(import.meta.url)) {
+  process.exitCode = await main(process.argv.slice(2))
 }

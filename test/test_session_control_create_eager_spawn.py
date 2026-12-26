@@ -232,4 +232,4 @@ class TestEndToEnd:
             await child._eager_spawn_task
 
         key = state.sessions.get_or_create.await_args.args[0]
-        state.sessions.remove.assert_awaited_once_with(key)
+        state.sessions.remove.assert_awaited_once_with(key, forget_unused_start=True)

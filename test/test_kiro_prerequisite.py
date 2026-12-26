@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from kiro_prerequisite_helpers import _agents_dir_never_the_real_home  # noqa: F401
 from kiro_prerequisite_helpers import _isolate_agent_specs  # noqa: F401
+from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 from kiro_prerequisite_helpers import _make_executable, _no_audit
 from named_cases_helpers import named_cases
 
@@ -29,9 +30,11 @@ from kiro_crew.kiro_prerequisite import (
     KIRO_CLI_SSO_LOGIN_COMMAND,
     KiroPrerequisiteService,
     ProcessResult,
+    _probe_filesystem_state,
     find_kiro_cli_candidates,
     login_commands_for,
 )
+from kiro_crew.testing.links import make_dir_link
 
 
 class TestHostSandboxReadiness:
@@ -88,6 +91,28 @@ class TestHostSandboxReadiness:
         assert "codex" in status["sandbox_blocked_backends"]
 
     @pytest.mark.asyncio
+    async def test_native_windows_holds_back_only_what_a_session_start_refuses(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A harness the Windows harness mask runs is not shown as blocked in first-run setup."""
+        from kiro_crew import sandbox, sandbox_windows
+        from kiro_crew.agent_sdk.tool_gate import WINDOWS_MASK_STATE_FOLDERS
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(sandbox_windows, "mask_refusal", lambda mode: "")
+        monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
+        monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
+        monkeypatch.setattr(sandbox, "_inside_kirocrew_sandbox", lambda: False)
+        monkeypatch.setattr(sandbox, "detect_backend", lambda **kwargs: "none")
+        monkeypatch.setattr(
+            prerequisite_module, "find_kiro_cli_candidates", lambda *args, **kwargs: []
+        )
+        service = KiroPrerequisiteService(home=tmp_path, environ={}, audit_writer=_no_audit)
+        status = await service.snapshot(force=True)
+        assert not set(WINDOWS_MASK_STATE_FOLDERS) & set(status["sandbox_blocked_backends"])
+        assert "goose" in status["sandbox_blocked_backends"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "platform_name,backend,available",
         [
@@ -130,6 +155,64 @@ class TestHostSandboxReadiness:
         # The no-op repair response is cached by the browser as the same payload.
         repaired = await service.repair_agent_specs()
         assert repaired["sandbox_backend_available"] is available
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "kind,appimage,expected,command",
+        [
+            ("no_backend", "", "apparmor_userns", None),
+            ("transient", "", "", None),
+            ("transient", "/opt/KiroCrew.AppImage", "", "doctor"),
+            (
+                "no_backend",
+                "/opt/KiroCrew.AppImage",
+                "apparmor_userns",
+                "sandbox install-profile --path /opt/KiroCrew.AppImage",
+            ),
+        ],
+    )
+    async def test_no_kiro_candidate_carries_the_detectors_remedy(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        kind: str,
+        appimage: str,
+        expected: str,
+        command: str | None,
+    ) -> None:
+        """With no Kiro CLI the probe names no remedy, so the setup page's
+        sandbox card reads the host detector's; a transient failure names none.
+        An AppImage, with no `kirocrew` on the PATH, gets its own command, by the
+        launcher beside the interpreter: that launcher runs `python -m kiro_crew`."""
+        from kiro_crew import sandbox
+
+        launcher = tmp_path / "kc app" / "bin" / "kirocrew"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("#!/bin/bash\n", encoding="utf-8")
+        launcher.chmod(0o755)
+        monkeypatch.setattr(sys, "executable", str(launcher.with_name("python3.12")))
+        monkeypatch.setattr(sys, "argv", [str(Path(sandbox.__file__).with_name("__main__.py"))])
+        monkeypatch.setenv("APPIMAGE", appimage)
+        monkeypatch.setattr(sandbox, "detect_backend", lambda **kwargs: "none")
+        monkeypatch.setattr(sandbox, "unavailable_kind", lambda: kind)
+        monkeypatch.setattr(sandbox, "unavailable_remedy", lambda: "apparmor_userns")
+        monkeypatch.setattr(
+            prerequisite_module, "find_kiro_cli_candidates", lambda *args, **kwargs: []
+        )
+        service = KiroPrerequisiteService(
+            platform_name="linux",
+            environ={"HOME": str(tmp_path), "PATH": ""},
+            home=tmp_path,
+            audit_writer=_no_audit,
+        )
+        status = await service.snapshot(force=True)
+        assert status["installed"] is False
+        assert status["sandbox_unavailable"] is False
+        assert status["sandbox_backend_available"] is False
+        assert status["sandbox_remedy"] == expected
+        assert status.get("sandbox_fix_command") == (
+            command and f"{shlex.quote(str(launcher))} {command}"
+        )
 
 
 class TestKiroPrerequisiteHelpers:
@@ -722,6 +805,61 @@ class TestKiroPrerequisiteHelpers:
 
         assert bundled is False
         assert login == KIRO_CLI_LOGIN_COMMAND
+
+    @pytest.mark.asyncio
+    async def test_windows_probe_serves_a_short_name_override_its_absolute_path(
+        self, tmp_path: Path
+    ) -> None:
+        """Windows hands every candidate through ``realpath``, so an override set
+        under an 8.3 short name (``C:\\Users\\RUNNER~1\\...``) resolves spelled
+        long. The probe carries the override's ``realpath`` to the setup gate's
+        hint, which serves that long absolute path, not bare ``kiro-cli login``. A
+        directory link stands in for the short name; it is not named like one
+        because NTFS may already give the long directory that very alias."""
+        long_dir = tmp_path / "Kiro Tools Long Name"
+        _make_executable(long_dir / "kiro-cli.exe")
+        make_dir_link(tmp_path / "short-alias", long_dir)
+
+        async def run(_command: str, _args: list[str], **_kwargs: Any) -> ProcessResult:
+            return ProcessResult(ok=True)
+
+        service = KiroPrerequisiteService(
+            platform_name="win32",
+            environ={
+                "KIROCREW_KIRO_BIN": str(tmp_path / "short-alias" / "kiro-cli.exe"),
+                "PATH": "",
+            },
+            home=tmp_path / "home",
+            data_home=tmp_path / "data-home",
+            process_runner=run,
+            audit_writer=_no_audit,
+        )
+
+        status = await service.snapshot(force=True)
+
+        assert status["installed"] is True
+        assert status["login_command"] != KIRO_CLI_LOGIN_COMMAND
+        assert os.path.realpath(long_dir / "kiro-cli.exe") in status["login_command"]
+
+    @pytest.mark.skipif(not platform_compat.IS_WINDOWS, reason="only Windows folds path case")
+    @pytest.mark.parametrize("on_path", [False, True], ids=["off-path", "on-path"])
+    def test_windows_override_in_another_letter_case_is_still_the_override(
+        self, tmp_path: Path, on_path: bool
+    ) -> None:
+        """A lower-case override is the same file to Windows: off ``PATH`` it gets
+        its absolute path, and inside a ``PATH`` directory spelled in upper case it
+        keeps the bare command."""
+        binary = tmp_path / "Kiro Tools" / "kiro-cli.exe"
+        _make_executable(binary)
+        environ = {
+            "KIROCREW_KIRO_BIN": str(binary).lower(),
+            "PATH": str(binary.parent).upper() if on_path else "",
+        }
+        _env, candidates, resolved = _probe_filesystem_state("win32", tmp_path, environ)
+
+        login, _sso, _bundled = login_commands_for(candidates[0], environ, resolved)
+
+        assert (login == KIRO_CLI_LOGIN_COMMAND) is on_path
 
     def test_no_bundled_env_keeps_the_bare_login_command(self, tmp_path: Path) -> None:
         binary = tmp_path / "resources" / "kiro-cli" / "kiro-cli"

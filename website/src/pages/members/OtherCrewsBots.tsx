@@ -9,7 +9,9 @@
  * uses; nothing reaches a crew through the proxy. They are the crew's roster up
  * to the row cap, so the page's search box narrows them too, and the bots past
  * the cap are counted under the group. A click opens that crew's window, as its
- * switcher tab does; landing on the bot's own page inside it is #41490.
+ * switcher tab does, and then that bot's own page inside it (#41490): the pane
+ * gets the bot's name once it is ready (lib/crewDeepLink.ts), and a crew on an
+ * older build, which ignores that message, shows the page its tab would.
  * A crew that could not be read, or whose tunnel failed, gets a notice, and one
  * that is otherwise not connected its tab's state, instead of being left out;
  * the local read failing is one notice for the whole section.
@@ -26,8 +28,8 @@ import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
 import { cn } from '../../lib/utils'
 import { isEmbeddedPane } from '../../lib/embedded'
-import { useAppSelector } from '../../store'
-import type { WarmConn } from '../../store/instancesSlice'
+import { useAppDispatch, useAppSelector } from '../../store'
+import { setPendingPaneSlot, type WarmConn } from '../../store/instancesSlice'
 import { useSelectInstance } from '../../hooks/useSelectInstance'
 import { visibleInstanceTabs } from '../../components/InstanceTabBar'
 import { ROW_BOX_CLS, ROW_IDLE_CLS, ROW_STATUS_CLS } from '../../components/listShell'
@@ -64,7 +66,14 @@ export default function OtherCrewsBots({ search }: { search: string }) {
     retry: false,
   })
   const { selectInstance } = useSelectInstance(instances)
+  const dispatch = useAppDispatch()
   const needle = search.trim().toLowerCase()
+  const openBot = (crewId: string, name: string) => {
+    const w = warm[crewId]
+    const reloads = selectInstance(crewId)
+    // A pane the switch (re)loads takes the name only once its new page is ready.
+    dispatch(setPendingPaneSlot({ id: crewId, member: name, staleToken: reloads && w ? w.token : undefined }))
+  }
 
   if (crews.length === 0) return null
   // The local read failing is one notice for the section, never a fault laid on
@@ -144,7 +153,7 @@ export default function OtherCrewsBots({ search }: { search: string }) {
               <li key={b.name}>
                 <button
                   type="button"
-                  onClick={() => selectInstance(crew.id)}
+                  onClick={() => openBot(crew.id, b.name)}
                   className={cn('group w-full flex items-center gap-2.5 text-sm text-left select-none transition-all', ROW_BOX_CLS, 'pl-8', ROW_IDLE_CLS)}
                   data-testid="other-crew-bot"
                 >

@@ -655,6 +655,7 @@ class TestFireDashboardNudgeDispatch:
         ds = _mock_dashboard_state()
         slot = MagicMock()
         slot.running = False
+        slot._queue = []
         slot.key = "chat-1"
         ds.get_slot.return_value = slot
         orch.dashboard_state = ds
@@ -712,6 +713,7 @@ class TestFireDashboardNudgeDispatch:
 
         restored = MagicMock()
         restored.running = False
+        restored._queue = []
         restored.key = "chat-9"
 
         async def _rehydrate(_state, _key, *, adopt_closed=False):

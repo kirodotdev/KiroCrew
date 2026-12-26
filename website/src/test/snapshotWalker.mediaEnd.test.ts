@@ -22,9 +22,20 @@ function walkerSource(): string {
   return lines.join('\n').trim()
 }
 
-type Media = { ok: boolean; ended: boolean; endId: string | null; paused: boolean; duration: number | null }
+type Media = { ok: boolean; center: number[] | null; ended: boolean; endId: string | null; paused: boolean; duration: number | null }
 /** One evaluation of the walker per read, as the gateway makes it. */
-const read = () => (new Function(`return (${walkerSource()})`)() as { media: (a: string) => Media }).media('state')
+const read = () => {
+  const spy = vi.spyOn(window, 'addEventListener')
+  try {
+    return (new Function(`return (${walkerSource()})`)() as { media: (a: string) => Media }).media('state')
+  } finally {
+    for (const [type, listener, options] of spy.mock.calls) if (listener) added.push([type, listener, options])
+    spy.mockRestore()
+  }
+}
+// The listeners the walker put on window. Each test stands for a fresh document, so
+// the earlier test's listeners must not keep counting this test's media events.
+const added: [string, EventListenerOrEventListenerObject, boolean | AddEventListenerOptions | undefined][] = []
 
 type Play = { paused: boolean; ended: boolean; currentTime: number; duration: number; readyState: number }
 let play: Play
@@ -76,6 +87,7 @@ afterEach(() => {
   const w = window as unknown as Record<string, unknown>
   delete w.__kcMedia
   delete w.__kcMediaDoc
+  for (const [type, listener, options] of added.splice(0)) window.removeEventListener(type, listener, options)
 })
 
 describe('the walker counts a media ending once', () => {
@@ -227,5 +239,22 @@ describe('the walker counts a media ending once', () => {
     read()
     later(3000)
     expect(read().endId).toMatch(/:1$/)
+  })
+})
+
+describe('the point where the player is clicked', () => {
+  it('counts from the corner of what a pinch leaves in view', () => {
+    const box = { left: 450, top: 450, width: 300, height: 100, right: 750, bottom: 550 } as DOMRect
+    video.getBoundingClientRect = () => box
+    const real = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    try {
+      for (const [offsetLeft, offsetTop] of [[0, 0], [400, 300]]) {
+        Object.defineProperty(window, 'visualViewport', { configurable: true, value: { offsetLeft, offsetTop } })
+        expect(read().center).toEqual([600 - offsetLeft, 500 - offsetTop])
+      }
+    } finally {
+      if (real) Object.defineProperty(window, 'visualViewport', real)
+      else delete (window as { visualViewport?: unknown }).visualViewport
+    }
   })
 })

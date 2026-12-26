@@ -102,12 +102,16 @@ class FakeGh:
         self.log_error = ""
         # Artifacts whose download arrives cut short.
         self.torn: set[int] = set()
+        # Artifacts whose download `gh` fails every time, and what it says.
+        self.undownloadable: dict[int, str] = {}
         # Artifacts whose download is these bytes, whatever the run uploaded.
         self.damaged: dict[int, bytes] = {}
         # Further members of an artifact's archive, as `(name, bytes)`.
         self.padding: dict[int, list[tuple[str, bytes]]] = {}
         # The size GitHub lists for an artifact, where it is not the archive's own.
         self.listed_size: dict[int, int] = {}
+        # Attempts whose job listing `gh` fails every time, and what it says: `(run, attempt)`.
+        self.unlisted: dict[tuple[int, int], str] = {}
         # URL fragments whose next read fails once, then answers.
         self.fail_once: set[str] = set()
         # Called before a page of the repository's artifact listing is answered,
@@ -211,6 +215,8 @@ class FakeGh:
         attempt = re.search(r"/runs/(\d+)/attempts/(\d+)/jobs\?", url)
         if attempt:
             key = (int(attempt.group(1)), int(attempt.group(2)))
+            if key in self.unlisted:
+                raise subprocess.CalledProcessError(1, args, stderr=self.unlisted[key])
             if key not in self.jobs:
                 raise subprocess.CalledProcessError(1, args)
             other = [{"id": 900 + n, "name": f"Lint {n}", "conclusion": "success"} for n in (1, 2)]
@@ -251,6 +257,8 @@ class FakeGh:
         self.calls.append(" ".join(argv[1:4]))
         subject = int(argv[-1].rsplit("/", 2)[1])
         if argv[-1].endswith("/zip"):
+            if subject in self.undownloadable:
+                raise subprocess.CalledProcessError(1, argv, stderr=self.undownloadable[subject])
             printed = self.archive(subject)
         else:
             if self.log_error:

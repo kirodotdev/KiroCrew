@@ -96,7 +96,7 @@ describe('approval bar discoverability hint (A1)', () => {
     expect(screen.queryAllByRole('menuitem')).toHaveLength(0)
     fireEvent.click(screen.getByText('Adjust approval mode'))
     const items = screen.getAllByRole('menuitem')
-    expect(items.map(i => i.textContent || '').some(t => t.includes('YOLO'))).toBe(true)
+    expect(items.map(i => i.textContent || '').some(t => t.includes('Trust'))).toBe(true)
   })
 
   it('is withheld once the user has ever adjusted the mode', () => {

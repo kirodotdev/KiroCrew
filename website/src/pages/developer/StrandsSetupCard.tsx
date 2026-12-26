@@ -1,6 +1,8 @@
+import OwnerOnly from '../../components/OwnerOnly'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
 
 import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -21,6 +23,7 @@ import {
   type StrandsProvider,
   type StrandsProviderField,
 } from './strandsProviders'
+import { StrandsProvidersCard } from './StrandsProvidersCard'
 import {
   CONFIG_QUERY_KEY,
   failureNotice,
@@ -32,6 +35,27 @@ import {
 
 /** The settings-search anchor and test id of the section. */
 export const STRANDS_SETUP_ANCHOR = 'strands-setup'
+
+/** The card's two fields as links name them: by config key (Settings search) or
+ *  by search id (All settings; ids from `settingsRegistry.gen.ts`). */
+const STRANDS_FIELD_HIGHLIGHTS = new Set([
+  `key:${STRANDS_PROVIDER_KEY}`,
+  `key:${STRANDS_MODEL_KEY}`,
+  'agent.provider-strands',
+  'agent.model-strands',
+])
+
+/** Settings search must open the Strands row before its fields can be highlighted. */
+export function StrandsSetupDeepLink({ onOpen }: { onOpen: () => void }) {
+  const [params] = useSearchParams()
+  const wanted = STRANDS_FIELD_HIGHLIGHTS.has(params.get('highlight') ?? '')
+  const callback = useRef(onOpen)
+  callback.current = onOpen
+  useEffect(() => {
+    if (wanted) callback.current()
+  }, [wanted])
+  return null
+}
 
 
 /** The provider's display name. One literal key per provider, so the catalog
@@ -234,7 +258,8 @@ export function StrandsSetupCard() {
         }}
         busy={providerMut.isPending}
         disabled={!configQ.isSuccess || modelMut.isPending || fieldWriting}
-        configKey={STRANDS_PROVIDER_KEY}
+        // A literal: the settings registry reads only literal props.
+        configKey="agent.strands_provider"
       />
       <p className="mb-0 text-[12px] leading-relaxed text-muted" data-testid="strands-provider-note">
         {providerNote(provider.id)}
@@ -247,18 +272,22 @@ export function StrandsSetupCard() {
           onDismiss={() => providerMut.reset()}
         />
       )}
-      {provider.fields.map(field => (
-        <VaultEnvField
-          // Keyed by provider too: a draft typed for one provider's field must not
-          // carry over to a field of the same name under another.
-          key={`${provider.id}:${field.env}`}
-          target={strandsFieldTarget(field)}
-          env={env}
-          vaultNames={names}
-          known={known}
-          serial={serial}
-        />
-      ))}
+      {provider.fields.length > 0 && (
+        <OwnerOnly action="config.security">
+          {provider.fields.map(field => (
+            <VaultEnvField
+              // Keyed by provider too: a draft typed for one provider's field must not
+              // carry over to a field of the same name under another.
+              key={`${provider.id}:${field.env}`}
+              target={strandsFieldTarget(field)}
+              env={env}
+              vaultNames={names}
+              known={known}
+              serial={serial}
+            />
+          ))}
+        </OwnerOnly>
+      )}
       <div ref={modelRowRef}>
       <SettingsInput
         label={i18nT('pages.developer.strandsSetup.model_label')}
@@ -270,7 +299,8 @@ export function StrandsSetupCard() {
         value={model}
         onChange={setModelDraft}
         disabled={!configQ.isSuccess || modelMut.isPending || providerMut.isPending}
-        configKey={STRANDS_MODEL_KEY}
+        // A literal: the settings registry reads only literal props.
+        configKey="agent.strands_model"
         after={
           modelDirty ? (
             <div className="flex items-center gap-2">
@@ -310,6 +340,7 @@ export function StrandsSetupCard() {
           onDismiss={() => modelMut.reset()}
         />
       )}
+      <StrandsProvidersCard serial={serial} />
     </section>
   )
 }

@@ -15,6 +15,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
+import { ApiError } from '../api/apiError'
 import { ThemeProvider } from '../hooks/useTheme'
 
 // Captures the sidebar's drag-end handler so a case can script a folder drop
@@ -463,6 +464,18 @@ describe('chat sidebar — folder order follows dashboard.folder_sort', () => {
     expect(drawnFolderIds(container)).toEqual(['f10', 'f99', 'f98', 'f02', 'f03', 'f01'])
     // The refused write never reached the server's copy.
     expect(serverConfig.dashboard.folder_sort).toBe('custom')
+  })
+
+  it('a save refused over an unreadable config.json names the file on the folder-action notice', async () => {
+    patchConfig.mockRejectedValueOnce(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    const { getByLabelText, findByTestId } = renderSidebar(NUMBERED, 'custom')
+    fireEvent.keyDown(getByLabelText('Sort and filter sessions'), { key: 'Enter' })
+    fireEvent.click(await findByTestId('folder-order-name'))
+    const notice = await findByTestId('folder-action-error')
+    expect(notice.textContent).toContain("Failed to save. config.json can't be read.")
+    expect(notice.textContent).not.toContain('failed to read config file')
   })
 
   it('outside Custom a folder row is no reorder target, and a scripted sibling drop writes nothing but says why', async () => {

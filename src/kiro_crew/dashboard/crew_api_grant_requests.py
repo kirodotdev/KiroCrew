@@ -14,6 +14,7 @@ credential, or read the machine's application requests.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any
 
@@ -21,7 +22,11 @@ from aiohttp import web
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+from kiro_crew.dashboard import crew_api_owner_remote
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard.crew_api_auth import request_limit
+from kiro_crew.dashboard.crew_api_chat_names import SCOPE, TITLES_FIELD
+from kiro_crew.dashboard.crew_api_memory_terms import SWITCH as MEMORY_GLOBAL_FIELD
 from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 
 logger = logging.getLogger(__name__)
@@ -42,6 +47,11 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
         "user_code": view["user_code"],
         "requested_scopes": view["requested_scopes"],
         "requested_bots": view["requested_bots"],
+        "requested_entitlements": view["requested_entitlements"],
+        # The folders the app asks its conversations may work in; none are given by default.
+        "requested_workspace_roots": view["requested_workspace_roots"],
+        # What a requested scope means, for the scopes the owner must be told about.
+        "scope_notices": view["scope_notices"],
         "created_at": view["created_at"],
         "expires_at": view["expires_at"],
         "decided_at": view["decided_at"],
@@ -51,6 +61,34 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
         **({"granted_scopes": view["granted_scopes"]} if "granted_scopes" in view else {}),
         # Present only on an approved request: the Bots the owner gave, which may be none.
         **({"granted_bots": view["granted_bots"]} if "granted_bots" in view else {}),
+        # Present only on an approved request: the entitlements the owner gave.
+        **(
+            {"granted_entitlements": view["granted_entitlements"]}
+            if "granted_entitlements" in view
+            else {}
+        ),
+        # Present only on an approved request: the work folders the owner gave.
+        **(
+            {"granted_workspace_roots": view["granted_workspace_roots"]}
+            if "granted_workspace_roots" in view
+            else {}
+        ),
+        # Present only on an approved request: the memory setting given with bots:chat,
+        # null when that scope was not given.
+        **({"granted_memory": view["granted_memory"]} if "granted_memory" in view else {}),
+        # Present only on an approved request: whether chat rows carry titles, null when
+        # the chat list scope was not given.
+        **(
+            {f"granted_{TITLES_FIELD}": view["granted_chat_titles"]}
+            if "granted_chat_titles" in view
+            else {}
+        ),
+        # Present only on an approved request: whether the Global memory switch is on.
+        **(
+            {f"granted_{MEMORY_GLOBAL_FIELD}": view["granted_memory_global"]}
+            if "granted_memory_global" in view
+            else {}
+        ),
     }
 
 
@@ -73,6 +111,22 @@ _BODY_MAX = 4 * 1024
 
 _UNAVAILABLE = (503, "instance_unavailable", "local authorization is unavailable")
 
+
+async def _json_body(request: web.Request) -> tuple[Any, web.Response | None]:
+    """The body as JSON, capped on the bytes received, so a chunked body is read too.
+    ``(None, None)`` for one that is not JSON: the caller's shape check refuses it."""
+    # Deferred: the handlers package imports this module's routes.
+    from kiro_crew.dashboard.handlers._shared import read_capped_body
+
+    raw = await read_capped_body(request, _BODY_MAX)
+    if raw is None:
+        return None, _error(400, "invalid_request", "the body is too large")
+    try:
+        return json.loads(raw), None
+    except (ValueError, RecursionError):  # RecursionError: JSON nested too deep
+        return None, None
+
+
 #: The contract's ``GrantStatus`` values and its ``Limit`` parameter.
 _GRANT_STATUSES = ("active", "throttled", "paused", "revoked")
 _LIMIT_DEFAULT = 20
@@ -80,7 +134,7 @@ _LIMIT_MAX = 100
 
 
 async def _host_owner_refusal(request: web.Request, operation: str) -> web.Response | None:
-    if is_host_owner_dashboard_request(request):
+    if is_host_owner_dashboard_request(request) or crew_api_owner_remote.admitted(request):
         return None
     caller = str(request.get("user") or "unknown")
 
@@ -102,6 +156,20 @@ async def _host_owner_refusal(request: web.Request, operation: str) -> web.Respo
     return _error(403, "owner_only", "host owner authorization required")
 
 
+async def _with_samples(app: web.Application, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*rows* with ``sample_titles`` on each pending request that asks for the chat list
+    scope: what the owner gives the app, shown before they give it."""
+    wanted = [r for r in rows if r["status"] == "pending" and SCOPE in r["requested_scopes"]]
+    if wanted:
+        # Imported here: the chat list imports this module's owner check.
+        from kiro_crew.dashboard.crew_api_chats import sample_titles
+
+        samples = await sample_titles(app)
+        for row in wanted:
+            row["sample_titles"] = list(samples)
+    return rows
+
+
 async def list_grant_requests(request: web.Request) -> web.Response:
     """The requests waiting for the host owner's consent, oldest first."""
     if (denied := await _host_owner_refusal(request, "crew_api.grant_requests.list")) is not None:
@@ -111,6 +179,7 @@ async def list_grant_requests(request: web.Request) -> web.Response:
     except (OSError, ValueError, KeyError, TypeError):
         return _error(*_UNAVAILABLE)
     data = sorted((_grant_request(v) for v in waiting), key=lambda r: r["created_at"])
+    data = await _with_samples(request.app, data)
     return web.json_response(
         {
             "object": "list",
@@ -133,7 +202,8 @@ async def get_grant_request(request: web.Request) -> web.Response:
         return _error(404, "not_found", "no such grant request, or it has expired")
     except (OSError, ValueError, KeyError, TypeError):
         return _error(*_UNAVAILABLE)
-    return web.json_response(_grant_request(view))
+    (row,) = await _with_samples(request.app, [_grant_request(view)])
+    return web.json_response(row)
 
 
 def _grant(view: dict[str, Any]) -> dict[str, Any]:
@@ -141,39 +211,60 @@ def _grant(view: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": view["grant_id"],
         "object": "grant",
-        # Made through local authorization, by this gateway.
-        "kind": "local",
+        # ``local`` (local authorization) or ``installed`` (an App the owner turned on),
+        # both made by this gateway.
+        "kind": view["kind"],
         "namespace": view["namespace"],
         "client_id": view["client_id"],
-        # As the app reported them; nothing verified the name or the id.
+        # As the app reported them, or for an installed App its name and its manifest's;
+        # nothing verified a local grant's name or id.
         "app": {"name": view["client_name"], "icon_url": None},
         "scopes": view["scopes"],
+        "entitlements": view["entitlements"],
         "bots": view["bots"],
+        # The folders the owner gave a local grant's conversations to work in.
+        "workspace_roots": view["workspace_roots"],
+        # The memory setting of its conversations with a Bot; null without bots:chat.
+        "memory": view["memory"],
+        # Whether its chat rows carry titles; null without the chat list scope.
+        TITLES_FIELD: view["chat_titles"],
+        # The Global memory switch, which recall needs with memory:read; off by default.
+        # A view without the key (an older record's) reads as off.
+        MEMORY_GLOBAL_FIELD: view.get("memory_global") is True,
         "status": view["status"],
+        # Who paused it and when, null unless it is paused.
+        "pause": view["pause"],
+        # Its requests a minute: REQUESTS_PER_MINUTE, or fewer when the owner lowered it.
+        # A view without the key reads as never lowered.
+        la.RATE_LIMIT: request_limit(view.get(la.RATE_LIMIT)),
         "created_at": view["created_at"],
         "expires_at": view["expires_at"],
     }
 
 
 async def list_grants(request: web.Request) -> web.Response:
-    """The grants that work now, oldest first. A revoked grant is not listed."""
+    """The grants that work now, oldest first. A revoked grant is not listed; without
+    ``status`` the active and the paused ones are, and so is an expired ``owner_remote``
+    one, which the owner can still renew."""
     if (denied := await _host_owner_refusal(request, "crew_api.grants.list")) is not None:
         return denied
     query = request.query
-    wanted = query.get("status", "active")
+    wanted = query.get("status")
     raw_limit = query.get("limit", str(_LIMIT_DEFAULT))
-    if wanted not in _GRANT_STATUSES:
+    if wanted is not None and wanted not in _GRANT_STATUSES:
         return _error(400, "invalid_request", "status must be active, throttled, paused or revoked")
     if len(raw_limit) > len(str(_LIMIT_MAX)) or not (
         raw_limit.isascii() and raw_limit.isdigit() and 1 <= int(raw_limit) <= _LIMIT_MAX
     ):
         return _error(400, "invalid_request", f"limit must be 1 to {_LIMIT_MAX}")
     try:
-        views = await asyncio.to_thread(lambda: la.gateway_local_authorization().grants())
+        views = await asyncio.to_thread(
+            lambda: la.gateway_local_authorization().grants(renewable=wanted is None)
+        )
     except (OSError, ValueError, KeyError, TypeError):
         return _error(*_UNAVAILABLE)
-    # A local grant is active or gone: the other three statuses match nothing.
-    rows = [_grant(v) for v in views] if wanted == "active" else []
+    # A local grant is active, paused or gone: throttled and revoked match nothing.
+    rows = [_grant(v) for v in views if wanted is None or v["status"] == wanted]
     if "after" in query:
         ids = [r["id"] for r in rows]
         if query["after"] not in ids:
@@ -199,15 +290,35 @@ async def revoke_grant(request: web.Request) -> web.Response:
     grant_id = request.match_info["grant_id"]
     # Token auth set this subject; _host_owner_refusal proved it is the host owner's.
     subject = str(request["user"])
+    # Imported here: the cancel module imports this one.
+    from kiro_crew.dashboard.crew_api_response_cancel import (
+        stop_turns_if_ended,
+        stop_turns_of_grant,
+    )
+
     try:
         revoked = await asyncio.to_thread(
             lambda: la.gateway_local_authorization().revoke_grant(grant_id, caller=subject)
         )
     except Exception:
         # The record cannot be read or written, or the audit row failed.
+        await stop_turns_if_ended(request, grant_id)
         return _error(*_UNAVAILABLE)
     if not revoked:
         return _error(404, "not_found", "no such grant, or it has expired")
+    # The grant is revoked whatever happens next. The turns it runs are stopped too;
+    # a stop that raises is logged.
+    try:
+        await stop_turns_of_grant(request, grant_id)
+    except Exception:  # noqa: BLE001 - the revoke itself has been written and audited
+        logger.warning("could not stop the turns of a revoked local grant", exc_info=True)
+    # Its schedules go with it. One left behind runs nothing: each run judges the grant.
+    from kiro_crew.dashboard.crew_api_schedules import remove_grant_schedules
+
+    try:
+        await remove_grant_schedules(request.app.get("state"), grant_id)
+    except Exception:  # noqa: BLE001 - the revoke itself has been written and audited
+        logger.warning("could not delete the schedules of a revoked local grant", exc_info=True)
     return web.json_response({"id": grant_id, "object": "grant", "deleted": True})
 
 
@@ -215,12 +326,9 @@ async def decide_grant_request(request: web.Request) -> web.Response:
     """Approve or deny one request. An approval may narrow the scopes, never widen them."""
     if (denied := await _host_owner_refusal(request, "crew_api.grant_requests.decide")) is not None:
         return denied
-    if request.content_length is None or request.content_length > _BODY_MAX:
-        return _error(400, "invalid_request", "the body is missing its length or too large")
-    try:
-        body = await request.json()
-    except ValueError:
-        body = None
+    body, too_large = await _json_body(request)
+    if too_large is not None:
+        return too_large
     if not isinstance(body, dict) or body.get("decision") not in ("approve", "deny"):
         return _error(400, "invalid_request", "decision must be approve or deny")
     scopes = body.get("scopes")
@@ -229,6 +337,29 @@ async def decide_grant_request(request: web.Request) -> web.Response:
     ):
         return _error(400, "invalid_request", "scopes must be a list of strings")
     approve = body["decision"] == "approve"
+    # The memory setting of a grant that holds bots:chat. Left out, it is read.
+    memory = body.get("memory") if approve else None
+    if approve and "memory" in body and memory not in la.MEMORY_SETTINGS:
+        return _error(400, "invalid_request", "memory must be read, read_write or none")
+    # Whether a chat list grant's rows carry titles. Left out, they do.
+    chat_titles = body.get(TITLES_FIELD) if approve else None
+    # Sent, it must be a boolean: a null that read as "left out" would turn titles on.
+    if approve and TITLES_FIELD in body and not isinstance(chat_titles, bool):
+        return _error(400, "invalid_request", f"{TITLES_FIELD} must be true or false")
+    # The Global memory switch. Left out, it is off; sent, it must be a boolean.
+    memory_global = body.get(MEMORY_GLOBAL_FIELD, False) if approve else False
+    if approve and not isinstance(memory_global, bool):
+        return _error(400, "invalid_request", f"{MEMORY_GLOBAL_FIELD} must be true or false")
+    # Left out, an approval gives no entitlement: one is never given by default.
+    entitlements = body.get("entitlements", []) if approve else None
+    if approve and not (
+        isinstance(entitlements, list) and all(isinstance(e, str) for e in entitlements)
+    ):
+        return _error(400, "invalid_request", "entitlements must be a list of strings")
+    # Left out, an approval gives no work folder: one is never given by default.
+    roots = body.get("workspace_roots", []) if approve else None
+    if approve and not (isinstance(roots, list) and all(isinstance(r, str) for r in roots)):
+        return _error(400, "invalid_request", "workspace_roots must be a list of strings")
     request_id = request.match_info["request_id"]
     try:
         pending = await asyncio.to_thread(
@@ -275,6 +406,11 @@ async def decide_grant_request(request: web.Request) -> web.Response:
                 scopes if approve else None,
                 bots=bots,
                 identities=identities,
+                memory=memory,
+                chat_titles=chat_titles,
+                entitlements=entitlements,
+                memory_global=memory_global,
+                workspace_roots=roots,
                 caller=subject,
             )
         )
@@ -284,8 +420,28 @@ async def decide_grant_request(request: web.Request) -> web.Response:
         return _error(409, "grant_request_already_resolved", "this request was already answered")
     except la.ScopesNotRequested:
         return _error(400, "invalid_scope", "scopes must be a subset of the requested scopes")
+    except la.EntitlementsNotRequested:
+        return _error(
+            422,
+            "entitlement_not_requested",
+            "entitlements must be a subset of the requested entitlements, each once",
+        )
+    except la.ScopeNeedsEntitlement as exc:
+        return _error(400, "invalid_scope", str(exc))
+    except la.MemoryGlobalNotGiven as exc:
+        return _error(400, "invalid_request", str(exc))
     except la.BotsNotRequested:
         return _error(400, "invalid_request", "bots must be a subset of the requested bots")
+    except la.RootsNotRequested:
+        return _error(
+            400,
+            "invalid_request",
+            "workspace_roots must be a subset of the requested folders, each once",
+        )
+    except la.roots_terms.RootRefused as exc:
+        return _error(403 if exc.code == "mount_forbidden" else 400, exc.code, str(exc))
+    except la.MemorySettingUnknown:
+        return _error(400, "invalid_request", "memory must be read, read_write or none")
     except Exception:
         # The record cannot be read or written, or the audit row failed.
         return _error(*_UNAVAILABLE)

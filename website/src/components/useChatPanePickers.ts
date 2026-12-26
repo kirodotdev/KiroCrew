@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { modelHealthKey, useModelsAuthRequired, useModelsUnconfirmed } from '../providers/modelListHealth'
 import { defaultWriteFailureOf, type DefaultWriteFailure } from './AgentDropdownList'
+import { agentRowLabel } from './AgentSelector'
 import { agentSwitchErrorNotice, agentSwitchFailureNotice, modelSwitchDeferredMessage } from '../utils/agentSwitchFeedback'
 import { selectProjectChipLocked, setAgentSwitchNotice } from '../store/chatSlice'
 import { clearSlotWriteFailure, reportSlotWriteFailure } from './slotWriteFailure'
@@ -12,7 +13,7 @@ import { useFilteredDropdown } from '../hooks/useFilteredDropdown'
 import { useAnchoredTriggerRect } from '../hooks/useAnchoredTriggerRect'
 import { useAvailableModelsQuery } from '../hooks/useAvailableModels'
 import { effortToCarry, filterInteractiveModels, legacyCodexEffort, modelWithoutEffort, shouldSeparateModelEffort, switchGroupedModel, useModelPickerConfigured, useModelPickerHiddenModelsQuery } from '../hooks/useInteractiveModels'
-import { effortOffOnAuto, modelSupportsEffort, selectionCapabilitiesFailed } from '../lib/effort'
+import { effortInForce, effortOffOnAuto, modelSupportsEffort, selectionCapabilitiesFailed } from '../lib/effort'
 import { JEV_ROUTE_MODEL, jevRouteOffered, withJevRoute } from '../lib/jevRoute'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { useDefaultEffort } from '../hooks/useDefaultEffort'
@@ -26,6 +27,7 @@ import { api } from '../api/client'
 import { retryThroughRestart } from '../api/queryClient'
 import { displayModel, modelChipMarker } from '../lib/model'
 import { useSettingsDefaultModel } from '../hooks/useSettingsDefaultModel'
+import { useSlotInheritedModel } from '../hooks/useSlotInheritedModel'
 import { i18nT } from '../i18n/t'
 import { slotRowByKey } from '../store/slotIndex'
 import { useSlotRunsHere } from './sessionEnvironmentHooks'
@@ -92,7 +94,7 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     () => (templatesOnly ? agentChoices.filter(a => a.selection_kind !== 'member') : agentChoices),
     [templatesOnly, agentChoices],
   )
-  const agentDD = useFilteredDropdown(pickerChoices)
+  const agentDD = useFilteredDropdown(pickerChoices, agentRowLabel)
   const selectionCapabilitiesQ = useQuery({
     queryKey: ['slot-selection-capabilities', slotKey],
     queryFn: () => api.chatSlotSelectionCapabilities(slotKey),
@@ -170,12 +172,24 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
   const displayModels = codexPairModels
     ? filterInteractiveModels(availableModels, [], [], true)
     : availableModels
+  const _pinAnswer = selectionCapabilitiesQ.data?.pin_row
+  const _pinRowRaw = _pinAnswer && paneSlot?.model && _pinAnswer.pin === paneSlot.model ? _pinAnswer.row : ''
+  const pinRow = codexPairModels ? modelWithoutEffort(_pinRowRaw) : _pinRowRaw
+  // A chat with no model of its own names the model it inherits, as the
+  // composer chip does, unless an engine promotion moved its session
+  // onto another model it still serves.
+  const inheritedModel = useSlotInheritedModel(paneSlot, defaultAgent, provider)
+  const _modelPin = paneSlot?.model || inheritedModel
+  const displayPin = codexPairModels ? modelWithoutEffort(_modelPin) : _modelPin
+  const servedModel = codexPairModels ? modelWithoutEffort(paneSlot?.served_model || '') : paneSlot?.served_model || ''
+  const promoted = !!paneSlot?.served_model && paneSlot.served_model === paneSlot.engine_promoted_model
   const shownModel = displayModel(
-    codexPairModels ? modelWithoutEffort(paneSlot?.model || '') : paneSlot?.model || '',
+    (!paneSlot?.model && promoted && servedModel) || displayPin,
     displayModels,
     _modelsUnconfirmed,
     paneSlot?.model_withheld,
-    codexPairModels ? modelWithoutEffort(paneSlot?.served_model || '') : paneSlot?.served_model || '',
+    servedModel,
+    pinRow,
   )
   // An unknown effort verdict leaves the currently shown model to answer.
   const effortCaps = selectionCapabilities ?? selectionCapabilitiesQ.data
@@ -193,21 +207,30 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     shownModel,
   )
   const defaultEffort = useDefaultEffort(provider.capabilities.reasoningEffort)
-  const effectiveEffort = paneSlot?.reasoning_effort || legacyCodexEffort(
+  // What runs, when the model does not offer the slot's level (see ChatPage).
+  const ownEffort = paneSlot?.reasoning_effort || legacyCodexEffort(
     paneSlot?.model || '', '', codexPairModels,
-  ) || defaultEffort
+  )
+  const { level: effectiveEffort, notOffered: effortNotOffered } = effortInForce(
+    ownEffort || defaultEffort,
+    effortCaps,
+    !!ownEffort,
+  )
   // What the pin alone would say; differing from `shownModel` means the chip
   // is naming the served default an inheriting slot runs on (see ChatPage).
   const _pinShownModel = displayModel(
-    codexPairModels ? modelWithoutEffort(paneSlot?.model || '') : paneSlot?.model || '',
+    displayPin,
     displayModels,
     _modelsUnconfirmed,
     paneSlot?.model_withheld,
+    '',
+    pinRow,
   )
   // `default` only for the Settings default (see ChatPage).
   const chipDefault = useSettingsDefaultModel(
     paneSlot && !paneSlot.model ? paneAgentName : '',
     codexPairModels,
+    paneSlot?.agent_kind,
   )
   const modelMarker = modelChipMarker(
     paneSlot?.model || '',
@@ -215,13 +238,14 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     _pinShownModel,
     chipDefault.settingsDefault,
     chipDefault.agentPinned,
+    chipDefault.agentModel,
   )
 
   return {
     installedAgents, displayAgents, agentChoices, defaultAgent, paneAgentName, queryClient, navigate, defaultAgentFailed, toggleDefaultAgent, agentDD, templatesOnly,
     selectionCapabilitiesQ, ownModelsQuery, ownModelsFailed, codexPairModels, hiddenModelsQ, modelPickerConfigured, jevRouteOn, modelDD,
     attachModelList, modelListEdges, agentBtnRect, anchorAgentBtn, modelBtnRect, anchorModelBtn, shownModel,
-    effortSupported, effortLevelsOverride, effortAutoNote, defaultEffort, effectiveEffort, chipDefault, modelMarker, kiroCliSignedOut, paneRunsHere, activeSlotRunsHere,
+    effortSupported, effortLevelsOverride, effortAutoNote, defaultEffort, effectiveEffort, effortNotOffered, chipDefault, modelMarker, kiroCliSignedOut, paneRunsHere, activeSlotRunsHere,
     projectLocked, projectPickerOpen, setProjectPickerOpen, projectBtnRect, anchorProjectBtn,
   }
 }
@@ -241,10 +265,22 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
 }) {
   // In-pane report of a per-slot setting write (agent / model / project switch) that did
   // not persist — the shared toast is transient feedback, not the error surface.
-  const [switchError, setSwitchError] = useState('')
+  // Held per chat, as the upload notice is (useChatPaneUploads): a host that rebinds
+  // the pane to another slot must not show A's refusal under B, and a refusal that
+  // settles after the rebind belongs to the slot the pick was made in. Each action
+  // closes over the setter built for its own slot, so it writes there.
+  const [switchErrors, setSwitchErrors] = useState<Record<string, string>>({})
+  const switchError = switchErrors[slotKey] ?? ''
+  const setSwitchError = useCallback((message: string) => {
+    setSwitchErrors(prev => {
+      if (!message) { if (!(slotKey in prev)) return prev; const next = { ...prev }; delete next[slotKey]; return next }
+      return { ...prev, [slotKey]: message }
+    })
+  }, [slotKey])
   // Leaving a conductor that is the default agent: a template pick (a bare name
-  // could resolve to a Bot), and the chat's Crew and Dashboard tabs go once it lands.
-  const switchAgent = useCallback(async (name: string, kind?: 'member' | 'template') => {
+  // could resolve to a Bot), and the chat's Board tab goes once it lands.
+  // Resolves `false` on a refused switch, which it reports itself (crewModeSwitch).
+  const switchAgent = useCallback(async (name: string, kind?: 'member' | 'template'): Promise<boolean> => {
     clearSlotWriteFailure(dispatch, setSwitchError)
     try {
       // Same protocol as switchModel below (#4523): the pane must not depend
@@ -254,10 +290,12 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
       if (templatesOnly) dropPanelViews(slotKey, BOARD_VIEWS)
       // The cold effort answer was judged on the previous crew's model.
       void queryClient.invalidateQueries({ queryKey: ['slot-selection-capabilities', slotKey] })
+      return true
     } catch (e) {
       reportSlotWriteFailure(agentSwitchFailureNotice(e, name), dispatch, setSwitchError)
+      return false
     }
-  }, [dispatch, queryClient, slotKey, templatesOnly])
+  }, [dispatch, queryClient, setSwitchError, slotKey, templatesOnly])
   // Counted per slot, as the main chat's are, so overlapping picks clear the
   // spinner only when the last one ends, and a host that rebinds the pane to
   // another slot does not carry it along.
@@ -283,7 +321,7 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
         return n > 1 ? { ...rest, [slot]: n - 1 } : rest
       })
     }
-  }, [dispatch, slotKey])
+  }, [dispatch, setSwitchError, slotKey])
   const projectSwitching = (projectSwitches[slotKey] ?? 0) > 0
   const switchModel = useCallback(async (name: string) => {
     clearSlotWriteFailure(dispatch, setSwitchError)
@@ -348,7 +386,7 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
       // eslint-disable-next-line no-console
       console.error('[ChatPane] switchModel failed', e)
     }
-  }, [codexPairModels, dispatch, paneSlot?.model, paneSlot?.reasoning_effort, queryClient, slotKey])
+  }, [codexPairModels, dispatch, paneSlot?.model, paneSlot?.reasoning_effort, queryClient, setSwitchError, slotKey])
 
   // Roving-focus keyboard nav for the pickers (mirrors ChatPage / StyledSelect):
   // ArrowUp/Down across options, Enter/Space select, Escape/Tab close + return

@@ -96,7 +96,12 @@ def _boot(home, stubs: frozenset[str], mates: Path | None = None) -> GatewayOrch
     }
     if mates is not None:
         inputs["mate_source_dir"] = mates
+    from kiro_crew.mcp_gateway import folder_use
+
     approvals = la.load_approvals()
+    # The start's own policy (``_init_mcp_gateway``), which the refresh reuses.
+    approvals.auto = True
+    approvals.auto_withheld = folder_use.mate_vault_stems()
     _r, boot_env = rewriter.rewrite_agents(**inputs, approvals=approvals)
     boot_env, _dropped = gw.filter_target_env(boot_env, approvals)
     la.save_pass(approvals)  # boot persists its pass, refusals included
@@ -250,10 +255,16 @@ def _sidecars(home) -> dict[str, bytes]:
 
 
 @pytest.mark.asyncio
-async def test_a_server_still_pending_approval_does_not_block_the_refresh(home) -> None:
-    """Boot refused and recorded ``pending``'s unapproved launch. The probe
-    refuses it again in the same way; that is no new decision, so an app that
-    only uses an approved server still gets its overlay."""
+async def test_a_server_still_pending_approval_does_not_block_the_refresh(
+    home, monkeypatch
+) -> None:
+    """Boot refused and recorded ``pending``'s launch, which the start does not admit
+    by itself (a crewmate's vault server, ``auto_withheld``). The probe refuses it
+    again in the same way; that is no new decision, so an app that only uses an
+    approved server still gets its overlay."""
+    from kiro_crew.mcp_gateway import folder_use
+
+    monkeypatch.setattr(folder_use, "mate_vault_stems", lambda: {la.target_stem("pending")})
     _seed_store(srv=([], None, {}))
     _spec(home.agents, "host", {"srv": _srv(), "pending": _srv(["-V"])})
     _boot(home, frozenset({"srv", "pending"}))
@@ -270,6 +281,22 @@ async def test_a_server_still_pending_approval_does_not_block_the_refresh(home) 
     }
     assert _routed(home, "myapp--one")
     assert la.approvals_path().read_bytes() == store_before
+
+
+@pytest.mark.asyncio
+async def test_a_shared_folder_named_server_does_not_block_the_refresh(home) -> None:
+    """The start keeps a launch that names the chat's folder per chat; the refresh
+    carries the start's policy, so it keeps it per chat too and applies."""
+    _seed_store(srv=([], None, {}))
+    _spec(home.agents, "host", {"srv": _srv(), "fs": _srv(["."])})
+    _boot(home, frozenset({"srv", "fs"}))
+    assert not _routed(home, "host", "fs")
+    _spec(home.agents, "myapp--one", {"srv": _srv(), "fs": _srv(["."])})
+
+    out = await overlay_refresh.refresh_after_agent_change(_wrote_specs)
+
+    assert out["applied"] is True
+    assert _routed(home, "myapp--one") and not _routed(home, "myapp--one", "fs")
 
 
 @pytest.mark.asyncio
@@ -471,7 +498,12 @@ async def test_a_refresh_waiting_on_a_broker_restart_reads_the_restarted_state(h
 @pytest.mark.asyncio
 async def test_the_sharing_toggle_restarts_the_broker_under_the_refresh_lock(monkeypatch) -> None:
     orch = GatewayOrchestrator.__new__(GatewayOrchestrator)
-    orch._cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(stub_servers=["srv"]))
+    # Both files read whole, as ``live.load_last_valid`` checks.
+    orch._cfg = SimpleNamespace(
+        mcp_gateway=SimpleNamespace(stub_servers=["srv"]),
+        _base_unreadable=False,
+        _overlay_unreadable=False,
+    )
     orch._mcp_stub_servers_started = frozenset({"srv"})
     orch._mcp_gateway_manager = object()
     orch._mcp_overlay_refresh_lock = None
@@ -560,7 +592,9 @@ async def test_a_bot_save_adding_a_routed_server_refreshes_or_says_to_restart(
         "kiro_crew.dashboard.crewmate_worker_reload.schedule_reload_workers", lambda *_a: None
     )
     app = web.Application()
-    app["state"] = SimpleNamespace(push_refresh=lambda *_a: None, sessions=None)
+    app["state"] = SimpleNamespace(
+        push_refresh=lambda *_a: None, sessions=None, _agent_folder_signatures={}
+    )
     app[route._SERVICE] = CapabilityService()
     url = "/api/agents/scout/capabilities"
     app.router.add_get(url.replace("scout", "{name}"), route.api_member_capabilities)
@@ -661,7 +695,7 @@ async def test_add_abilities_routes_a_copied_gateway_server_or_says_to_restart(
         lambda _state, member: reloads.append(member),
     )
     app = web.Application()
-    app["state"] = SimpleNamespace(push_refresh=lambda *_a: None)
+    app["state"] = SimpleNamespace(push_refresh=lambda *_a: None, _agent_folder_signatures={})
     app.router.add_post("/k/{name}/preview", route.api_member_worker_kit)
     app.router.add_put("/k/{name}", route.api_member_worker_kit)
 

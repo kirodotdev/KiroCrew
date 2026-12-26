@@ -24,9 +24,7 @@ from slack_wire_helpers import slack_wire
 from kiro_crew.slack import handler as h
 
 
-# ──────────────────────────────────────────────────────────────────────
 # review drafts
-# ──────────────────────────────────────────────────────────────────────
 class TestReviewDrafts:
     def test_missing_key(self):
         assert h._review_drafts_get("nope") == ("", "")
@@ -64,9 +62,7 @@ class TestReviewDrafts:
         assert "fresh" in h._review_drafts
 
 
-# ──────────────────────────────────────────────────────────────────────
 # status reactions
-# ──────────────────────────────────────────────────────────────────────
 class TestStatusReactionController:
     @pytest.mark.asyncio
     async def test_disabled_controller_is_inert(self, slack):
@@ -137,9 +133,7 @@ class TestStatusReactionController:
             ctrl.finalize()
 
 
-# ──────────────────────────────────────────────────────────────────────
 # safe update paths
-# ──────────────────────────────────────────────────────────────────────
 class TestSafeUpdates:
     @pytest.mark.asyncio
     async def test_update_truncates_over_limit(self, slack):

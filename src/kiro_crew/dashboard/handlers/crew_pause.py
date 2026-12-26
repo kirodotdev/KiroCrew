@@ -1,5 +1,9 @@
 """Conductor mode "Pause all" / "Resume all" for one root and its whole crew.
 
+A root is a conductor mode chat or a Bot's own thread (``ROOT_KIND_MATE``): a
+Bot's Pause on its Profile card is this same pause, with Bot wording on the
+notice row (``meta["bot"]``) and, on Resume, the Bot's waiting wakes flushed.
+
 ``POST /api/chat/slots/{slot}/crew-workers/pause`` stops the root's turn and every
 running crew member's turn at every depth with the Stop button's own mechanism
 (``stop_slot_turn``), leaves a member that waits on the person (a tool approval or
@@ -30,6 +34,8 @@ from aiohttp import web
 
 from kiro_crew import crew_pause
 from kiro_crew.dashboard.handlers.crew_workers import (
+    ROOT_KIND_CREW,
+    ROOT_KIND_MATE,
     _bad,
     _gate,
     _live_root,
@@ -47,6 +53,11 @@ CREW_PAUSED_NOTICE_KIND = "crew_paused_notice"
 
 #: Fallback text for readers that cannot localize (channel mirrors, SSE).
 _NOTICE_TEXT = "You paused the crew. {n} workers stopped. Resume from the Board."
+#: The same row on a Bot's thread (``meta["bot"]``): a Bot resumes from its profile.
+_BOT_NOTICE_TEXT = "You paused this bot. {n} workers stopped. Resume from its profile."
+
+#: The roots Pause all and Resume all answer: a conductor mode chat and a Bot's thread.
+_PAUSABLE_KINDS = frozenset({ROOT_KIND_CREW, ROOT_KIND_MATE})
 
 
 def _waits_on_person(row: Mapping[str, Any]) -> bool:
@@ -105,13 +116,48 @@ async def api_crew_pause(request: web.Request) -> web.Response:
         return await _pause(request)
 
 
+def _job_wakes(state: Any, keys: list[str]) -> set[str]:
+    """Of *keys*, the Bot slots that may wake: recorded as stopped only once their stop
+    shows a typed turn (``background_tasks.may_wake``; any other is recorded first).
+
+    A Bot's job wake (or a turn that read one) is stopped and never continued:
+    nobody typed it, and a continuation would ask the owner for its work. Whether a
+    turn read a wake is known only when its stop returns, so a Bot slot is recorded
+    after it (:func:`_pause`), never recorded first and taken back: a write that
+    fails, or a restart, then leaves no Continue for a wake.
+    """
+    from kiro_crew.dashboard.background_tasks import may_wake
+
+    return {k for k in keys if (slot := state.get_slot(k)) is not None and may_wake(state, slot)}
+
+
+async def _stop_reading_wake(state: Any, key: str) -> tuple[bool, bool]:
+    """:func:`_stop` *key*'s turn, and whether that turn was (or read) a Bot's job wake.
+
+    Read when the stop returns, unless a later turn opened on the slot meanwhile
+    (a wake the dispatch gate then cancels): its mark is not the stopped turn's, so
+    the reading taken just before the stop stands.
+    """
+    from kiro_crew.dashboard.background_tasks import slot_asks_nobody
+
+    slot = state.get_slot(key)
+    generation = getattr(slot, "_turn_generation", None)
+    before = slot is not None and slot_asks_nobody(slot)
+    stopped = await _stop(state, key)
+    slot = state.get_slot(key)
+    if slot is None or getattr(slot, "_turn_generation", None) != generation:
+        return stopped, before
+    return stopped, slot_asks_nobody(slot)
+
+
 async def _pause(request: web.Request) -> web.Response:
     state = request.app["state"]
     root = request.match_info.get("slot", "")
     rows = await _stamped_rows(state)
     kind, root_row = _live_root(rows, root)
-    if kind != "crew" or root_row is None:
+    if kind not in _PAUSABLE_KINDS or root_row is None:
         return _not_root()
+    bot = kind == ROOT_KIND_MATE
     members = _tree_workers(rows, root)
     tree = [str(row.get("key")) for row in members]
     targets = [
@@ -128,7 +174,10 @@ async def _pause(request: web.Request) -> web.Response:
     earlier = set((crew_pause.record(root) or {}).get("stopped") or [])
     # Recorded BEFORE the stops: a stopped turn's own end must already find its
     # queue held, or it would start the next queued message on its way out.
-    await asyncio.to_thread(crew_pause.pause, root, tree, own + targets)
+    wakes = _job_wakes(state, own + targets)
+    await asyncio.to_thread(
+        crew_pause.pause, root, tree, [k for k in own + targets if k not in wakes]
+    )
     asked = [*own, *targets]
     # Read again now the hold is published: a turn that started during the write
     # (a patrol wake, a send) is stopped too, and a member created meanwhile is held.
@@ -141,11 +190,14 @@ async def _pause(request: web.Request) -> web.Response:
         if str(row.get("key")) not in asked and _is_running(row) and not _waits_on_person(row)
     ]
     late_tree = [str(row.get("key")) for row in late_members]
-    late_workers = [key for key in late if key != root]
     saved = True
     if late or set(late_tree) - set(tree):
         try:
-            await asyncio.to_thread(crew_pause.pause, root, late_tree, late)
+            late_wakes = _job_wakes(state, late)
+            await asyncio.to_thread(
+                crew_pause.pause, root, late_tree, [k for k in late if k not in late_wakes]
+            )
+            wakes |= late_wakes
         except OSError:
             # Stop only what the first record holds, so it stays true: a late turn
             # stopped but never recorded would not be continued on resume.
@@ -153,12 +205,40 @@ async def _pause(request: web.Request) -> web.Response:
             saved = False
         else:
             asked = [*asked, *late]
-    results = await asyncio.gather(*(_stop(state, key) for key in asked))
-    really = [key for key, ok in zip(asked, results, strict=True) if ok]
+    settled = True
+    #: Typed turns whose early write failed: written again once the stops settled.
+    unwritten: list[str] = []
+
+    async def _stop_and_record(key: str) -> tuple[bool, bool]:
+        ok, wake = await _stop_reading_wake(state, key)
+        if ok and not wake and key in wakes:
+            # A Bot's typed turn that stopped, and was not a job wake nor read one:
+            # continued. Recorded as soon as its own stop returns, not after every
+            # other stop, and shielded so a cancelled request still writes it.
+            # shortcut: a restart before this write still loses its Continue; closing
+            # that needs the wake reading (``bt.STORE``, memory only) kept on disk.
+            try:
+                await asyncio.shield(asyncio.to_thread(crew_pause.pause, root, [], [key]))
+            except OSError:
+                # Tried again below, once ``settle_stopped`` may have freed room.
+                unwritten.append(key)
+        return ok, wake
+
+    results = await asyncio.gather(*(_stop_and_record(key) for key in asked))
+    really = [key for key, (ok, _wake) in zip(asked, results, strict=True) if ok]
     # Only a turn that stopped is continued on resume. One that kept running (a
     # compaction declined the cancel) stays held when it ends, like the rest.
     if len(really) != len(asked):
         await asyncio.to_thread(crew_pause.settle_stopped, root, asked, really, earlier)
+    if unwritten:
+        try:
+            await asyncio.to_thread(crew_pause.pause, root, [], unwritten)
+        except OSError:
+            # Unrecorded, the typed turn is not continued; nothing a wake read is.
+            logger.warning(
+                "crew pause: could not record the typed turns of %s", root, exc_info=True
+            )
+            settled = False
     workers_stopped = [key for key in really if key != root]
     slot = state.get_slot(root)
     if slot is not None:
@@ -169,18 +249,34 @@ async def _pause(request: web.Request) -> web.Response:
             state,
             slot,
             "notice",
-            _NOTICE_TEXT.format(n=len(workers_stopped)),
+            (_BOT_NOTICE_TEXT if bot else _NOTICE_TEXT).format(n=len(workers_stopped)),
             "msg msg-info",
-            meta={"kind": CREW_PAUSED_NOTICE_KIND, "stopped": len(workers_stopped)},
+            meta={
+                "kind": CREW_PAUSED_NOTICE_KIND,
+                "stopped": len(workers_stopped),
+                **({"bot": True} if bot else {}),
+            },
         )
     state.push_slots_update()
-    not_stopped = [key for key in [*targets, *late_workers] if key not in really]
+    # The root too: a Bot's own turn a compaction kept running is still finishing.
+    not_stopped = [key for key in [*own, *targets, *late] if key not in really]
     _audit(root, "pause", f"stopped={len(workers_stopped)} not_stopped={len(not_stopped)}")
     if not saved:
         return web.json_response(
             {
                 "error": "the crew paused, but its pause file could not be saved again, "
                 "so what started or joined meanwhile was not paused",
+                "code": "pause_file_unsaved",
+                "stopped": workers_stopped,
+                "not_stopped": not_stopped,
+            },
+            status=500,
+        )
+    if not settled:
+        return web.json_response(
+            {
+                "error": "the crew paused, but its pause file could not be saved, so "
+                "Resume all will not continue the bot's stopped turn",
                 "code": "pause_file_unsaved",
                 "stopped": workers_stopped,
                 "not_stopped": not_stopped,
@@ -268,6 +364,9 @@ async def drain_held_queue(state: Any, slot: Any, *, send_restored: bool = False
             started = await chat_handlers._start_next_queued_turn(state, slot)
         finally:
             slot._turn_admission_reserved = False
+            # The slot list read the reservation as running; a drain that
+            # started nothing has no task to publish the idle slot.
+            state.push_slots_update()
     if started:
         return "drained"
     if chosen is not None and not any(e.get("id") == chosen for e in slot._queue or []):
@@ -373,8 +472,18 @@ async def api_crew_resume(request: web.Request) -> web.Response:
     refused = await _gate(request, "crew_mode.resume")
     if refused is not None:
         return refused
-    async with _ROOT_LOCKS.hold(request.match_info.get("slot", "")):
-        return await _resume(request)
+    root = request.match_info.get("slot", "")
+    async with _ROOT_LOCKS.hold(root):
+        await crew_pause.ensure_loaded()
+        if crew_pause.record(root) is None:
+            return await _resume(request)  # not paused: answered there, marking nothing
+        # A Bot's job wake meanwhile is cancelled, as while paused (``turn_dispatch_gates``).
+        try:
+            with crew_pause.resuming_root(root):
+                return await _resume(request)
+        finally:
+            # After the mark, which holds them, and however the Resume ended.
+            _flush_bot_wakes(request.app["state"], root)
 
 
 async def _resume(request: web.Request) -> web.Response:
@@ -383,7 +492,7 @@ async def _resume(request: web.Request) -> web.Response:
     await crew_pause.ensure_loaded()
     kind, _root_row = _live_root(await _stamped_rows(state), root)
     held = crew_pause.record(root)
-    if kind != "crew" and held is None:
+    if kind not in _PAUSABLE_KINDS and held is None:
         return _not_root()
     if (held or {}).get("stopped") and not await memory_ready_for_drain(state):
         # A stopped member's card would only park: the pause stays as it is.
@@ -396,7 +505,13 @@ async def _resume(request: web.Request) -> web.Response:
     started = {
         key: slot._turns_started for key in held_keys if (slot := state.get_slot(key)) is not None
     }
-    record = await asyncio.to_thread(crew_pause.resume, root)
+    dropping = asyncio.ensure_future(asyncio.to_thread(crew_pause.resume, root))
+    try:
+        record = await asyncio.shield(dropping)
+    except asyncio.CancelledError:
+        # The thread goes on: the route ends after it, so what waits meets no old hold.
+        await asyncio.wait([dropping])
+        raise
     if record is None:
         return _bad("not_paused", "this crew is not paused", status=409)
     # Every session the record held or stopped that still has a tab, read from
@@ -474,19 +589,41 @@ async def _resume(request: web.Request) -> web.Response:
     )
 
 
-def pause_view(root: str) -> dict[str, Any] | None:
-    """What the worker list says about *root*'s pause: ``{stopped, paused_at}`` or ``None``.
+def _flush_bot_wakes(state: Any, root: str) -> None:
+    """Deliver what waited for a Bot's thread while it was paused or resumed (worker
+    reports, app and program wakes).
 
-    ``stopped`` names the workers only: the Board counts them, and the main chat's
-    notice counts the same set. BLOCKING: the worker list calls it off-loop, so
-    it may read the pause file when the startup preload has not yet.
+    A thread the Resume continued delivers them at that turn's end anyway; an
+    idle one has no turn end to wait for, so its flush is scheduled here.
+    """
+    slot = state.get_slot(root)
+    if slot is None:
+        return
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    if mate_thread_wakes.is_crewmate_thread(slot):
+        mate_thread_wakes.schedule_flush(state, root)
+
+
+def pause_view(root: str) -> dict[str, Any] | None:
+    """What the worker list says about *root*'s pause, or ``None``.
+
+    ``{stopped, paused_at, root_released}``. ``stopped`` names the workers only:
+    the Board counts them, and the main chat's notice counts the same set.
+    ``root_released``: the root runs again while the record still holds a worker
+    (``crew_pause.root_paused`` is False). BLOCKING: the worker list calls it
+    off-loop, so it may read the pause file when the startup preload has not yet.
     """
     crew_pause.load()
     rec = crew_pause.record(root)
     if rec is None:
         return None
     stopped = [k for k in rec.get("stopped") or [] if k != root]
-    return {"stopped": stopped, "paused_at": rec.get("paused_at") or ""}
+    return {
+        "stopped": stopped,
+        "paused_at": rec.get("paused_at") or "",
+        "root_released": bool(rec.get("root_released")),
+    }
 
 
 def _audit(root: str, action: str, detail: str) -> None:

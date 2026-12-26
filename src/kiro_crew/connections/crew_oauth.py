@@ -9,7 +9,7 @@ The gateway runs the OAuth chain itself instead of handing it to the harness
 * the code is swapped for tokens with the operator's ``client_secret``; the pair
   is stored in the user vault (:class:`TokenStore`), never in config, a spec, a
   transcript, a log or the sandbox.
-* :func:`access_token` refreshes before expiry with a single-flight lock per
+* :func:`access_grant` refreshes before expiry with a single-flight lock per
   connection. GitHub refresh tokens are single-use, so the new pair is committed
   to the vault (compare-and-set on the revision that was read) BEFORE the new
   access token is used, and a failed refresh never deletes the stored pair.
@@ -40,6 +40,15 @@ from typing import Any
 from kiro_crew.connections.callback_timing import _CALLBACK_PAGE_WAIT_SECS
 
 logger = logging.getLogger(__name__)
+
+
+def _names_localhost(redirect: str) -> bool:
+    """Does *redirect* name ``localhost``, which a client may reach on ``[::1]``?"""
+    try:
+        return urllib.parse.urlsplit(redirect).hostname == "localhost"
+    except ValueError:
+        return False
+
 
 #: The switch: the feature preview ``dashboard.feature_previews.crew_oauth``
 #: (Settings > Feature previews), the only key read: a hand-edited
@@ -166,11 +175,20 @@ def _group_lock(slug: str) -> asyncio.Lock:
 
 
 class CrewOAuthError(Exception):
-    """A failure with a coarse, value-free code (``needs_auth``, ``exchange_failed``…)."""
+    """A failure with a coarse, value-free code (``needs_auth``, ``exchange_failed``…).
 
-    def __init__(self, code: str) -> None:
+    *port* is set only on ``callback_port_busy``: the loopback port that would not bind.
+    *revision* is set by :func:`access_grant`: the stored grant it could not renew.
+    *rejected* is set when the provider's token endpoint refused that grant's
+    refresh token, not when Crew had none to send.
+    """
+
+    def __init__(self, code: str, *, port: int | None = None) -> None:
         super().__init__(code)
         self.code = code
+        self.port = port
+        self.revision: str | None = None
+        self.rejected = False
 
 
 _NOT_CODE_CHARS = re.compile(r"[^A-Za-z0-9_.-]")
@@ -474,6 +492,30 @@ def routed_slug(name: str, entry: Any, provider_for_server: Any, backend: str | 
     return slug if _chat_backend_bridged() or holds_grant(slug) is True else ""
 
 
+def bridge_serves_entry(name: str, entry: Any, provider_for_server: Any) -> bool:
+    """Whether Crew's sign-in could serve this entry once it holds the grant. Blocking.
+
+    :func:`routed_slug`'s per-entry checks, without custody, a backend or a held
+    grant, so a dashboard row offers the preview only where the bridge would serve
+    the entry. The owner record is left to the row's own ``ownerSignIn``.
+    """
+    from kiro_crew.connections.owner_servers import is_signable_name, remote_url
+
+    if not isinstance(entry, dict) or has_credential_header(entry.get("headers")):
+        return False
+    if name in SUPPORTED_SLUGS and not _left_to_owner(name, entry):
+        provider = (
+            _dcr_provider(name, entry) if name in DCR_SLUGS else provider_for_server(name, entry)
+        )
+        return provider is not None
+    return (
+        remote_url(entry) is not None
+        and entry.get("type") != "sse"
+        and is_signable_name(name, entry)
+        and not _card_claims(name, entry)
+    )
+
+
 def bridges_chat_sessions() -> bool:
     """Whether an ordinary chat session may be bridged. Blocking.
 
@@ -504,6 +546,19 @@ def configured_entry_routed(slug: str) -> bool | None:
             entry = {"url": server.url, "headers": headers}
             return bool(routed_slug(slug, entry, provider_for_server))
     return None
+
+
+def routed_custom_key(name: str, url: str, headers: Any, declared_type: str) -> str:
+    """The :func:`custom_key` a chat reaches this owner-added row through, else ``""``. Blocking.
+
+    :func:`routed_slug` for the chat backend over the row's url, headers and
+    type (a legacy SSE server keeps its own path), so the row agrees with the bridge.
+    """
+    from kiro_crew.connections.oauth_clients import provider_for_server
+
+    entry = {"url": url, "headers": headers, "type": declared_type}
+    key = routed_slug(name, entry, provider_for_server)
+    return key if is_custom_key(key) else ""
 
 
 def owns(slug: str) -> bool:
@@ -631,7 +686,17 @@ class TokenStore:
         self._vault = vault
 
     def read(self, slug: str) -> tuple[Tokens, str] | None:
-        held = self._vault.get_with_revision(token_entry_name(slug))
+        from cryptography.exceptions import InvalidTag
+
+        name = token_entry_name(slug)
+        try:
+            held = self._vault.get_with_revision(name)
+        except (InvalidTag, ValueError):
+            # This one entry does not open (another key's, or malformed): nothing
+            # usable, like a pair that does not parse. A vault key that opens no
+            # entry at all raises here instead.
+            self._vault.get_items_readable([name])
+            return None
         if held is None:
             return None
         value, revision = held
@@ -640,6 +705,10 @@ class TokenStore:
 
     def present(self, slug: str) -> bool:
         return token_entry_name(slug) in self._vault.list_names()
+
+    def revision(self, slug: str) -> str | None:
+        """The stored entry's revision, the one :meth:`read` pairs; never decrypted."""
+        return self._vault.revision_of(token_entry_name(slug))
 
     def commit(self, slug: str, tokens: Tokens, expected: str | None) -> str | None:
         """Write *tokens* only over *expected* (``None``: only if absent)."""
@@ -682,14 +751,19 @@ async def _post_token(slug: str, form: dict[str, str]) -> dict[str, Any]:
     """POST the token endpoint; the decoded JSON answer. Never logs a value."""
     import aiohttp
 
+    from kiro_crew.http_proxy import resolve_proxy
+
     timeout = aiohttp.ClientTimeout(total=_HTTP_TIMEOUT_SECS)
+    url = _ENDPOINTS[slug]["token"]
     try:
+        proxy = await asyncio.to_thread(resolve_proxy, url)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(
-                _ENDPOINTS[slug]["token"],
+                url,
                 data=form,
                 headers={"Accept": "application/json"},
                 allow_redirects=False,
+                proxy=proxy,
             ) as resp:
                 if resp.status >= 400:
                     # Google and Asana answer a dead refresh token with a 400 whose
@@ -801,7 +875,7 @@ class SignIn:
             if own is not None:
                 # The owner's app registered its own loopback redirect: bind that
                 # port, for this one consent only.
-                await self._bind(*own)
+                await self._bind(*own, localhost=_names_localhost(self._redirect))
             else:
                 # One port for every DCR sign-in (or the gateway's own public
                 # route); ``state`` routes the callback here.
@@ -820,7 +894,9 @@ class SignIn:
         if not redirect:
             raise CrewOAuthError("client_not_configured")
         auth = provider["auth"]  # type: ignore[index]
-        await self._bind(int(auth["redirect_port"]), CALLBACK_PATH)
+        await self._bind(
+            int(auth["redirect_port"]), CALLBACK_PATH, localhost=_names_localhost(redirect)
+        )
         self._client = client
         self._redirect = redirect
         self.url = authorize_url(
@@ -828,8 +904,12 @@ class SignIn:
         )
         return self.url
 
-    async def _bind(self, port: int, path: str) -> None:
-        """Hold this consent's own callback listener on loopback *port*."""
+    async def _bind(self, port: int, path: str, *, localhost: bool = False) -> None:
+        """Hold this consent's own callback listener on loopback *port*.
+
+        A *localhost* redirect holds ``[::1]:<port>`` as well, since a client may
+        try that address first; with no IPv6 loopback it keeps ``127.0.0.1`` alone.
+        """
         from aiohttp import web
 
         from kiro_crew.connections.crew_oauth_dcr import titled_page
@@ -846,11 +926,56 @@ class SignIn:
         site = web.TCPSite(self._runner, "127.0.0.1", port)
         try:
             await site.start()
-        except OSError:
+        except OSError as exc:
+            # errno 10013 (WSAEACCES) or 13 is a refused bind, as a Windows excluded
+            # port range gives, with no holder; the row reason stays "busy", so the log
+            # is where the two cases differ.
+            logger.warning(
+                "Crew OAuth loopback bind refused for %s: port %d, errno=%s",
+                self.slug,
+                port,
+                exc.errno,
+            )
             await self._runner.cleanup()
             self._runner = None
-            raise CrewOAuthError("callback_port_busy") from None
+            raise CrewOAuthError("callback_port_busy", port=port) from None
         self.bound_port = int(self._runner.addresses[0][1])
+        if localhost:
+            await self._bind_v6(self.bound_port)
+
+    async def _bind_v6(self, port: int) -> None:
+        """Hold ``[::1]:<port>`` beside the ``127.0.0.1`` listener, or none without IPv6.
+
+        Any other failure, a held port included, stops the sign-in rather than
+        leave ``[::1]:<port>`` to another process.
+        """
+        from aiohttp import web
+
+        from kiro_crew.dashboard import server
+        from kiro_crew.dashboard.entry_gate import _bind_ipv6_loopback
+
+        sock = None
+        try:
+            # The socket is bound here, not by TCPSite: asyncio's create_server
+            # drops EADDRNOTAVAIL and raises an OSError with no errno, which would
+            # read as a held port on a host without IPv6 loopback.
+            sock = await _bind_ipv6_loopback(server._bind_once, port)
+            if sock is None:
+                return
+            await web.SockSite(self._runner, sock).start()
+        except OSError as exc:
+            if sock is not None:
+                sock.close()
+            logger.warning(
+                "Crew OAuth loopback bind refused for %s: port %d on ::1, errno=%s",
+                self.slug,
+                port,
+                exc.errno,
+            )
+            await self._runner.cleanup()
+            self._runner = None
+            self.bound_port = 0
+            raise CrewOAuthError("callback_port_busy", port=port) from None
 
     def _iss_trusted(self, iss: str | None) -> bool:
         """RFC 9207: does the callback's ``iss`` fit this sign-in's authorization server?"""
@@ -884,6 +1009,12 @@ class SignIn:
             # RFC 9207 mix-up defence: the answer came from another server.
             self._done.set_exception(CrewOAuthError("issuer_mismatch"))
             return web.Response(status=400, text="This sign-in answer is not trusted.")
+        if self._dcr is not None and self._dcr.registered and not self._dcr.staged:
+            from kiro_crew.connections.crew_oauth_dcr import sign_in_answered
+
+            # Any trusted answer for this sign-in's state: the server took the redirect.
+            # A staged or owner-supplied client says nothing of the stored one, even under its id.
+            sign_in_answered(self.slug, self._dcr.client.client_id)
         if not code or "error" in request.query:
             # An error response is a refusal even beside a code. access_denied
             # is either the user declining or an organization policy blocking the
@@ -940,7 +1071,7 @@ class SignIn:
                 tokens = dataclasses.replace(
                     tokens_from_response(doc, time.time()), client=issued_to
                 )
-                if self._custom is not None:
+                if self._custom is not None or self._dcr is not None and self._dcr.staged:
                     from kiro_crew.connections.crew_oauth_dcr import keep_client
 
                     # The client and the pair it issued land in one vault write.
@@ -972,10 +1103,11 @@ class SignIn:
         except CrewOAuthError as exc:
             if exc.code in ("invalid_client", "unauthorized_client"):
                 # The next Connect registers again instead of reusing the dead one.
-                # Only the stored client is forgotten: an owner's replacement that
-                # was never stored must not take the working one with it.
+                # Only the stored client is forgotten: a replacement that was
+                # never stored must not take the working one with it.
                 stored = (await asyncio.to_thread(ClientStore().read, self.slug))[0]
-                if self._custom is None or stored == self._dcr.client:
+                unstored = self._custom is not None or self._dcr.staged
+                if not unstored or stored == self._dcr.client:
                     await forget_client(self.slug)
             raise
 
@@ -999,8 +1131,8 @@ class SignIn:
             await asyncio.wait({write})
 
 
-async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> Tokens:
-    """Rotate the pair once; commit before returning the new access token."""
+async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> tuple[Tokens, str]:
+    """Rotate the pair once; commit before returning the new pair and its revision."""
     tokens, revision = held
     if not tokens.refresh:
         if tokens.expiring(time.time()):
@@ -1032,15 +1164,18 @@ async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> To
         # single-use token first: re-read once before calling the grant dead.
         again = await asyncio.to_thread(store.read, slug)
         if again is not None and again[1] != revision:
-            return again[0]
+            return again
         if client is None and exc.code == "invalid_client":
             # The vendor dropped Crew's registration: the next Connect registers
             # again, and the pair bound to the dead client goes with it.
             await dcr.forget_client(slug)
             await store.delete_if(slug, revision)
             raise CrewOAuthError("needs_auth") from None
-        code = "needs_auth" if exc.code in _DEAD_GRANT_ERRORS else exc.code
-        raise CrewOAuthError(code) from None
+        if exc.code not in _DEAD_GRANT_ERRORS:
+            raise CrewOAuthError(exc.code) from None
+        dead = CrewOAuthError("needs_auth")
+        dead.rejected = True
+        raise dead from None
     # Google and Asana keep their refresh token; the account and issuing client
     # never change on a refresh.
     fresh = dataclasses.replace(
@@ -1050,27 +1185,38 @@ async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> To
         client=tokens.client,
     )
     # Persist BEFORE use: the old refresh token is already spent server-side.
-    if await asyncio.to_thread(store.commit, slug, fresh, revision) is None:
+    committed = await asyncio.to_thread(store.commit, slug, fresh, revision)
+    if committed is None:
         again = await asyncio.to_thread(store.read, slug)
         if again is None:
             raise CrewOAuthError("needs_auth")
-        return again[0]
+        return again
     _audit("connections_crew_oauth_refresh", "ok", slug)
-    return fresh
+    return fresh, committed
 
 
-async def access_token(slug: str, *, force: bool = False, store: TokenStore | None = None) -> str:
-    """A usable access token for *slug*; refreshes single-flight when it is expiring.
+async def access_grant(
+    slug: str,
+    *,
+    force: bool = False,
+    refused: str | None = None,
+    store: TokenStore | None = None,
+) -> tuple[str, str]:
+    """A usable access token for *slug* and its vault revision; refreshes single-flight.
 
-    *force* refreshes even before expiry (the vendor answered 401). Raises
-    ``needs_auth`` when nothing usable is stored.
+    *force* refreshes even before expiry. *refused* is the revision the vendor
+    answered 401 for: it is refreshed only while it is still the stored one, under
+    the refresh lock, so a grant stored since is returned as it is. Raises
+    ``needs_auth`` when nothing usable is stored, carrying the revision it could
+    not renew (``None`` when nothing was stored).
     """
     store = store or TokenStore()
     held = await asyncio.to_thread(store.read, slug)
     if held is None:
         raise CrewOAuthError("needs_auth")
+    force = force or (refused is not None and held[1] == refused)
     if not force and not held[0].expiring(time.time()):
-        return held[0].access
+        return held[0].access, held[1]
     lock = _refresh_locks.setdefault(slug, asyncio.Lock())
     async with lock:
         current = await asyncio.to_thread(store.read, slug)
@@ -1078,12 +1224,14 @@ async def access_token(slug: str, *, force: bool = False, store: TokenStore | No
             raise CrewOAuthError("needs_auth")
         if current[1] != held[1] or (not force and not current[0].expiring(time.time())):
             # Someone rotated it while this caller waited for the lock.
-            return current[0].access
+            return current[0].access, current[1]
         try:
-            return (await _refresh(slug, store, current)).access
+            fresh, revision = await _refresh(slug, store, current)
         except CrewOAuthError as exc:
             _audit("connections_crew_oauth_refresh", "error", slug, exc.code)
+            exc.revision = current[1]
             raise
+        return fresh.access, revision
 
 
 #: How many replacement pairs one Disconnect chases before it gives up revoking.
@@ -1132,6 +1280,8 @@ async def _revoke(slug: str, tokens: Tokens) -> bool:
     """Upstream revoke of *tokens* in the vendor's shape; best effort, never raises."""
     import aiohttp
 
+    from kiro_crew.http_proxy import resolve_proxy
+
     if slug in DCR_SLUGS or is_custom_key(slug):
         from kiro_crew.connections.crew_oauth_dcr import revoke
 
@@ -1146,17 +1296,29 @@ async def _revoke(slug: str, tokens: Tokens) -> bool:
             if not form_fields or set(form_fields) - {"token"}
             else None
         )
+        # A revoke is sent as the client that issued the pair. After an OAuth Apps
+        # change today's client is another app, and its secret proves nothing about
+        # the old token: nothing is sent and the revoke reads as not done. A pair
+        # stored without its client keeps today's.
+        if (
+            client is not None
+            and tokens.client
+            and _issuer(slug, tokens.client) != _issuer(slug, client.client_id)
+        ):
+            return False
         if form_fields:
             endpoint = _ENDPOINTS[slug]
             token = tokens.access if endpoint.get("revoke_token") == "access" else None
             values = {"token": token or tokens.refresh or tokens.access}
             if client is not None:
                 values.update(client_id=client.client_id, client_secret=client.client_secret)
+            proxy = await asyncio.to_thread(resolve_proxy, endpoint["revoke"])
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(
                     endpoint["revoke"],
                     data={k: values[k] for k in form_fields},
                     allow_redirects=False,
+                    proxy=proxy,
                 ) as resp:
                     ok_field = endpoint.get("revoke_ok_field")
                     if resp.status != 200 or not ok_field:
@@ -1168,15 +1330,18 @@ async def _revoke(slug: str, tokens: Tokens) -> bool:
                         return False
                     return isinstance(body, dict) and body.get(ok_field) is True
         auth = aiohttp.BasicAuth(client.client_id, client.client_secret)
+        url = _ENDPOINTS[slug]["revoke"].format(
+            client_id=urllib.parse.quote(client.client_id, safe="")
+        )
+        proxy = await asyncio.to_thread(resolve_proxy, url)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.delete(
-                _ENDPOINTS[slug]["revoke"].format(
-                    client_id=urllib.parse.quote(client.client_id, safe="")
-                ),
+                url,
                 json={"access_token": tokens.access},
                 auth=auth,
                 headers={"Accept": "application/vnd.github+json"},
                 allow_redirects=False,
+                proxy=proxy,
             ) as resp:
                 return resp.status in (204, 404)
     except (CrewOAuthError, aiohttp.ClientError, asyncio.TimeoutError, OSError):
@@ -1357,7 +1522,10 @@ async def _start_mint_row(
     try:
         url = await sign_in.start()
     except CrewOAuthError as exc:
-        await _set_row(row, token, {"state": "failed", "reason": f"crew_oauth_{exc.code}"})
+        failed: dict[str, Any] = {"state": "failed", "reason": f"crew_oauth_{exc.code}"}
+        if exc.port is not None:
+            failed["port"] = exc.port
+        await _set_row(row, token, failed)
         _audit("connections_crew_oauth_sign_in", "error", slug, exc.code)
         return token
     from kiro_crew.security import oauth_url_contains_credential
@@ -1402,6 +1570,11 @@ async def _start_mint_row(
     ):
         watcher.cancel()
         await sign_in.shutdown()
+    elif sign_in._dcr is not None and sign_in._dcr.registered and not sign_in._dcr.staged:
+        from kiro_crew.connections.crew_oauth_dcr import sign_in_opened
+
+        # The stored client, once its link is on the row: a failed start says nothing.
+        sign_in_opened(slug, sign_in._dcr.client.client_id)
     _audit("connections_crew_oauth_sign_in", "started", slug)
     return token
 

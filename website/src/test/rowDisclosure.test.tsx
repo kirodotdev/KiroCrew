@@ -8,7 +8,7 @@
 import { describe, it, expect } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { useState } from 'react'
-import { RowDisclosureProvider, useRowDisclosure } from '../pages/chat/rowDisclosure'
+import { RowDisclosureProvider, RowDisclosureStore, useRowDisclosure } from '../pages/chat/rowDisclosure'
 import ThinkingBlock from '../pages/chat/ThinkingBlock'
 
 /** Minimal consumer, so the mechanism is testable without any one component. */
@@ -101,5 +101,17 @@ describe('ThinkingBlock disclosure survives virtualizer recycling', () => {
     render(<Host>{m => (m ? <ThinkingBlock content="some reasoning" disclosureKey="think-1" /> : null)}</Host>)
     recycle(); recycle()
     expect(block().getAttribute('aria-expanded')).toBe('false')
+  })
+})
+
+describe('RowDisclosureStore scroll memory', () => {
+  it('drops a saved scroll position on reset, so a slot switch cannot carry it', () => {
+    const store = new RowDisclosureStore()
+    store.setScroll('row-1', { top: 40, following: false })
+    expect(store.getScroll('row-1')).toEqual({ top: 40, following: false })
+
+    store.reset()
+
+    expect(store.getScroll('row-1')).toBeUndefined()
   })
 })

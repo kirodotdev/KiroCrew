@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import signal
 import sys
@@ -138,12 +139,10 @@ async def keep_tunnel(
             finally:
                 for waiter in waiters:
                     waiter.cancel()
-            if stop.is_set():
-                await tunnel.stop()
-                return
         if stop.is_set():
-            # Asked to stop while the forward was still connecting: whatever
-            # start() had already spawned is torn down, never left behind.
+            # Asked to stop, while the forward was connecting or after it
+            # connected: whatever start() had already spawned is torn down,
+            # never left behind.
             await tunnel.stop()
             return
         attempt += 1
@@ -235,6 +234,17 @@ class PaneForwards:
             )
         )
         self._held[port] = (task, stop)
+        task.add_done_callback(functools.partial(self._ended, port))
+
+    def _ended(self, port: int, task: asyncio.Task[None]) -> None:
+        """Forget a forward whose loop died on its own, so a later ``forward`` can rebuild it."""
+        held = self._held.get(port)
+        if held is None or held[0] is not task:
+            return
+        del self._held[port]
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning("pane forward %d ended unexpectedly", port, exc_info=task.exception())
+            self._emit(_PANE_REFUSED.format(label=_pane_label(port), reason="ended unexpectedly"))
 
     def drop(self, port: int) -> None:
         """Stop holding *port*; its forward is torn down by its own loop."""

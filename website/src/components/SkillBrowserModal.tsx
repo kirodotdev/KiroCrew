@@ -10,6 +10,7 @@ import { useState, useCallback, useRef, useEffect, useMemo, useId } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Download, Check, ExternalLink, Loader2, RefreshCw, FileText, AlertTriangle, ArrowLeft } from 'lucide-react'
 import { api, ApiError } from '../api/client'
+import { apiErrorCode, apiErrorField } from '../api/apiError'
 import Modal from './Modal'
 import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
@@ -25,6 +26,7 @@ import { i18nT } from '../i18n/t'
 import { fmtCompact } from '../i18n/format'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { useScrollEdgesY } from '../hooks/useScrollEdges'
+import { useIsMobile } from '../hooks/useIsMobile'
 import { MORE_BELOW_MASK } from './ModelEffortDropdown'
 interface Props {
   open: boolean
@@ -40,8 +42,9 @@ export function formatInstalls(n: number): string {
 /** Per-skill install lifecycle for UI feedback. */
 type InstallPhase =
   | { step: 'installing' }
-  /** `reinstalled`: the Reinstall button replaced an installed copy. */
-  | { step: 'done'; fileCount: number; kind: string; reinstalled: boolean }
+  /** `reinstalled`: the Reinstall button replaced an installed copy. `earlierKey`: the
+   *  earlier-key folder an overwrite left in place beside the new copy, or ''. */
+  | { step: 'done'; fileCount: number; kind: string; reinstalled: boolean; earlierKey: string }
   | { step: 'conflict'; key: string }
   | { step: 'error'; message: string }
 
@@ -60,6 +63,7 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
   // Only set by explicit row clicks so keyboard arrow-selection doesn't
   // yank the list away on small screens.
   const [mobileDetail, setMobileDetail] = useState(false)
+  const narrow = useIsMobile()
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   // The results column is capped by the modal, and with the scrollbar hidden
@@ -148,9 +152,17 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
     })
   }, [])
 
+  // The digest of the preview each skill's pane last put on screen. A re-read that
+  // lands while the pane is closed or shows another skill never reaches it.
+  const shownDigests = useRef(new Map<string, string>())
+  const noteShown = useCallback((skill: DiscoveredSkill, digest: string) => {
+    shownDigests.current.set(`${skill.provider}:${skill.id}`, digest)
+  }, [])
+
   const installMutation = useMutation({
     mutationFn: ({ skill, overwrite }: { skill: DiscoveredSkill; overwrite?: boolean; reinstall?: boolean }) =>
-      api.installDiscoveredSkill(skill.provider, skill.id, { overwrite }),
+      // The preview the person saw, so the install writes those files and no others.
+      api.installDiscoveredSkill(skill.provider, skill.id, { overwrite, bundleSha256: shownDigests.current.get(skillKey(skill)) }),
     onMutate: ({ skill }) => setPhase(skillKey(skill), { step: 'installing' }),
     onSuccess: (result, { skill, reinstall }) => {
       const key = skillKey(skill)
@@ -159,13 +171,29 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
         fileCount: result.file_count,
         kind: result.kind,
         reinstalled: !!reinstall && result.kind === 'updated',
+        earlierKey: result.earlier_key ?? '',
       })
       setInstalledOverride(prev => new Set(prev).add(key))
       queryClient.invalidateQueries({ queryKey: ['skills'] })
+      // An installed skill is a new live skill for the overlap audit.
+      queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
     },
-    onError: (err, { skill }) => {
+    onError: async (err, { skill, overwrite }) => {
       const key = skillKey(skill)
-      if (err instanceof ApiError && err.status === 409) {
+      if (apiErrorCode(err) === 'bundle_changed') {
+        // Open the refused skill and read its preview again.
+        setSelectedKey(key)
+        setMobileDetail(true)
+        await queryClient.refetchQueries({ queryKey: ['skill-preview', skill.provider, skill.id] })
+        setPhase(key, { step: 'error', message: err instanceof Error ? err.message : String(err) })
+      } else if (overwrite && apiErrorCode(err) === 'exists') {
+        // The folder is not recorded as this skill, so a second overwrite is refused too:
+        // name the folder to move instead of offering Overwrite again.
+        setPhase(key, {
+          step: 'error',
+          message: i18nT('components.skillBrowserModal.overwrite_refused', { key: apiErrorField(err, 'key') }),
+        })
+      } else if (err instanceof ApiError && err.status === 409) {
         setPhase(key, { step: 'conflict', key })
       } else {
         setPhase(key, { step: 'error', message: err instanceof Error ? err.message : String(err) })
@@ -320,6 +348,7 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
                         {phase?.step === 'error' && (
                           <ErrorNotice variant="inline" message={phase.message} className="mt-1" />
                         )}
+                        <EarlierCopyNote phase={phase} className="mt-1 text-[12px] text-muted break-words" />
                       </div>
                       <div className="shrink-0 mt-0.5">
                         <InstallStatus
@@ -336,7 +365,8 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
             </div>
 
             <div className={`${selectedSkill && mobileDetail ? 'flex' : 'hidden md:flex'} flex-col flex-1 min-w-0 min-h-0 md:border-l border-border md:pl-3`}>
-              {selectedSkill ? (
+              {/* A narrow window mounts the pane only while it is open, so no preview is read behind the list. */}
+              {selectedSkill && (!narrow || mobileDetail) ? (
                 <>
                   {/* Back button stays fixed above the scrollable detail content */}
                   <div className="md:hidden mb-2 shrink-0">
@@ -350,6 +380,7 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
                       installed={isInstalled(selectedSkill)}
                       phase={installPhases[skillKey(selectedSkill)]}
                       onInstall={handleInstall}
+                      onShown={noteShown}
                       onHandoff={onClose}
                     />
                   </div>
@@ -450,18 +481,31 @@ function InstallStatus({
   )
 }
 
+/** Names the earlier-key folder an overwrite left in place, once the new copy is installed. */
+function EarlierCopyNote({ phase, className }: { phase: InstallPhase | undefined; className: string }) {
+  if (phase?.step !== 'done' || !phase.earlierKey) return null
+  return (
+    <p className={className} role="status">
+      {i18nT('components.skillBrowserModal.earlier_copy_kept', { key: phase.earlierKey })}
+    </p>
+  )
+}
+
 /** Detail pane: full SKILL.md preview + bundle manifest, fetched lazily. */
 function SkillDetailPanel({
   skill,
   installed,
   phase,
   onInstall,
+  onShown,
   onHandoff,
 }: {
   skill: DiscoveredSkill
   installed: boolean
   phase: InstallPhase | undefined
   onInstall: (skill: DiscoveredSkill, overwrite?: boolean, reinstall?: boolean) => void
+  /** Told the digest of each preview this pane puts on screen: the one Install sends. */
+  onShown: (skill: DiscoveredSkill, digest: string) => void
   /** Closes the modal once an agent hand-off proceeds, so the chat it navigates to is visible. */
   onHandoff: () => void
 }) {
@@ -470,6 +514,9 @@ function SkillDetailPanel({
     queryFn: () => api.previewDiscoveredSkill(skill.provider, skill.id),
     staleTime: 60_000,
   })
+  // A failed read carries no digest, so Install keeps checking the files shown before it.
+  const shownDigest = preview?.bundle_sha256
+  useEffect(() => { if (shownDigest) onShown(skill, shownDigest) }, [skill, shownDigest, onShown])
   // The bundle file list is capped at max-h-40; the bottom fade says more
   // files sit below. Opening the <details> resizes the list, which the
   // observer sees; a new preview swaps the rows, which it does not.
@@ -486,9 +533,10 @@ function SkillDetailPanel({
   const stripDescription = parsed.meta.description || preview?.description || skill.description || ''
   const stripTriggers = parsed.meta.triggers ?? ''
   const stripTags = parsed.meta.tags || (skill.tags && skill.tags.length > 0 ? skill.tags.join(', ') : '')
-  // Reinstall overwrites the local copy at once, so the pane says so beside it.
+  // Reinstall overwrites the local copy at once, so the pane says so beside it. A skill
+  // installed only under its earlier key is not replaced: Reinstall adds a new copy.
   const reinstallHintId = useId()
-  const showsReinstall = installed && (!phase || phase.step === 'error')
+  const showsReinstall = installed && !skill.earlier_key && (!phase || phase.step === 'error')
 
   return (
     <div className="pb-2">
@@ -515,6 +563,7 @@ function SkillDetailPanel({
           {i18nT('components.skillBrowserModal.reinstall_hint', { provider: skill.display_provider })}
         </p>
       )}
+      <EarlierCopyNote phase={phase} className="text-[12px] text-muted mb-1 break-words" />
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted mb-3">
         {(preview?.author || skill.author) && <span>{i18nT('components.skillBrowserModal.by_author', { author: preview?.author || skill.author })}</span>}

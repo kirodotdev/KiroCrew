@@ -239,9 +239,14 @@ def test_string_path_and_voice_values_are_preserved(tmp_path, monkeypatch):
 def test_load_voice_reply_config_restores_from_disk_without_cfg(tmp_path, monkeypatch):
     """A gateway with no Slack tokens never calls set_orch_cfg, so the
     loader must be callable with no config object and fall back to disk."""
-    _cfg_file(tmp_path, monkeypatch, {"enabled": True, "auto_speak": True})
+    _cfg_file(
+        tmp_path,
+        monkeypatch,
+        {"enabled": True, "auto_speak": True, "auto_speak_after_dictation": True},
+    )
     load_voice_reply_config()
     assert _vc.auto_speak is True
+    assert _vc.auto_speak_after_dictation is True
     assert _vc.global_enabled is True
     assert _vc.auto_reply_to_voice is True
 
@@ -250,6 +255,7 @@ def test_load_voice_reply_config_keeps_defaults_when_config_missing(tmp_path, mo
     monkeypatch.setattr(handler_mod, "config_path", lambda: tmp_path / "missing.json")
     load_voice_reply_config()
     assert _vc.auto_speak is False
+    assert _vc.auto_speak_after_dictation is False
     assert _vc.global_enabled is False
 
 

@@ -24,6 +24,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
 } from 'react'
@@ -70,6 +71,11 @@ export interface VirtualTranscriptHandle {
    *  host covers the transcript with a skeleton for exactly this window (see
    *  `useVirtualChat`'s own `restoreGate`). */
   restoreGate: boolean
+  /** Count a reader gesture the host forwarded to the transcript from outside
+   *  the scroller (the pinned prompt card's wheel or touch move) as real input
+   *  for the `earlier` walk, which otherwise trusts only input on the scroller.
+   *  Optional because test doubles of this handle leave it out. */
+  noteReaderInput?: () => void
 }
 
 export interface VirtualTranscriptProps {
@@ -114,6 +120,9 @@ export interface VirtualTranscriptProps {
   prefetchStartIndex?: number
   /** Rows to hide by `visibility` (a bubble the pinned banner stands in for). */
   isRowHidden?: (item: DisplayItem, index: number) => boolean
+  /** Rows that stay mounted, out of sight, once the reader has had them on
+   *  screen and scrolls away: an iframe whose state a remount would lose. */
+  keepMounted?: (item: DisplayItem) => boolean
   /** The hidden row's action strip is still uncovered — on screen below the
    *  card standing in for the row's bubble. Written as the `folding` value of
    *  the row's `data-pinned-standin` marker — what index.css keys the row's
@@ -131,6 +140,12 @@ export interface VirtualTranscriptProps {
 /** Virtualizer tuning shared with the main chat page. */
 const ESTIMATED_ROW_HEIGHT = 100
 const OVERSCAN = 6
+
+/** A `keepMounted` row off the window has no box: the spacer holds its height,
+ *  and nothing that measures rows or reads their geometry may find it. */
+const OFF_WINDOW_ROW = {
+  ref: undefined, 'data-display-index': undefined, style: { visibility: 'hidden', height: 0, overflow: 'hidden' },
+} as const
 
 const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptProps>(
   function VirtualTranscript({
@@ -151,6 +166,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
     onTopReached,
     prefetchStartIndex,
     isRowHidden,
+    keepMounted,
     hiddenRowStripUncovered,
     announcement,
   }, ref) {
@@ -173,6 +189,14 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
       (it: DisplayItem, i: number) => anchorAltIdFor(it, i, msgKey),
       [msgKey],
     )
+
+    // The `keepMounted` rows the window has held in this session, by key.
+    const keptRef = useRef(new Set<string>())
+    const isSticky = useCallback(
+      (it: DisplayItem, i: number) => keptRef.current.has(rowKeys[i]) && keepMounted?.(it) === true,
+      [rowKeys, keepMounted],
+    )
+    useLayoutEffect(() => () => keptRef.current.clear(), [sessionId])
 
     // Only the shipped host prefixes encode a raw slot after one colon.
     // Put that slot first for storageGc, retaining the host as a height-only
@@ -200,18 +224,22 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
       initialPlacement,
       onTopReached,
       prefetchStartIndex,
+      isSticky: keepMounted ? isSticky : undefined,
     })
+    useLayoutEffect(() => {
+      if (keepMounted) for (const vi of virt.virtualItems) if (keepMounted(vi.data)) keptRef.current.add(vi.key)
+    }, [virt.virtualItems, keepMounted])
 
     // The `earlier` model's automatic half: pages the host's onLoad in when the
     // reader climbs to the bar, so the bar is not one click per page. Reads the
     // virtualizer's follow and measurement state, which is why it lives here
     // and not in each host.
-    useEarlierHistoryWalk({
+    const { noteReaderInput, loadEarlierByHand } = useEarlierHistoryWalk({
       scrollerRef,
       sessionId,
       earlier,
       getFollow: virt.getFollow,
-      getMountedIndices: () => virt.virtualItems.map(v => v.index),
+      getMountedIndices: () => virt.virtualItems.filter(v => !v.offWindow).map(v => v.index),
       farmIsMeasured: virt.farmIsMeasured,
       itemCount: items.length,
     })
@@ -235,6 +263,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
       getFollow: virt.getFollow,
       farmIsMeasured: virt.farmIsMeasured,
       restoreGate: virt.restoreGate,
+      noteReaderInput,
     }), [
       virt.scrollToBottom,
       virt.mountIndex,
@@ -242,6 +271,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
       virt.getFollow,
       virt.farmIsMeasured,
       virt.restoreGate,
+      noteReaderInput,
     ])
 
     const { isAtBottom } = virt
@@ -259,10 +289,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
         onScrollerElement={bindScroller}
         onScroll={handleScroll}
         virt={virt}
-        loadingOlder={earlier?.loading ?? false}
-        // The bar carries its own busy state; the header-pinned overlay
-        // belongs to the page's overlay header, which these hosts do not have.
-        spinnerNearTop={false}
+        // The bar carries its own busy state.
         headerSpacer={false}
         announcement={announcement}
         scrollerStyle={scrollerStyle}
@@ -271,7 +298,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
             <EarlierMessagesBar
               loading={earlier.loading}
               failed={earlier.failed}
-              onLoad={earlier.onLoad}
+              onLoad={loadEarlierByHand}
               onFocusRelease={releaseFocusToScroller}
               handOff={earlier.handOff}
             />
@@ -303,6 +330,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
               data-image-turn=""
               data-pinned-standin={hidden ? (hiddenRowStripUncovered ? 'folding' : '') : undefined}
               style={hidden ? { visibility: 'hidden' } : undefined}
+              {...(vi.offWindow ? OFF_WINDOW_ROW : undefined)}
             >
               {renderRow(vi.data, vi.index)}
             </div>

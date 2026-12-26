@@ -62,6 +62,7 @@ from kiro_crew.dashboard.handlers.artifacts import (
     api_remote_artifact_post_comment,
     api_remote_artifact_reply_comment,
 )
+from kiro_crew.dashboard.handlers.artifacts_parts.remote_artifacts import _CachedComments
 from kiro_crew.publish_provider import Capability, CommentAnchor, PublishProvider, RemoteComment
 
 # ── Harness ─────────────────────────────────────────────────────────────────
@@ -233,30 +234,24 @@ class TestRecordEvent:
         assert "metadata must be an object" in _json_body(resp)["error"]
 
     @pytest.mark.asyncio
-    async def test_non_string_message_ts_400(
-        self, isolated_store: ArtifactStore, patch_restricted: None
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            pytest.param("message_ts", 12345, id="non_string_message_ts"),
+            pytest.param("widget_index", "2", id="non_integer_widget_index"),
+        ],
+    )
+    async def test_bad_metadata_type_400(
+        self, isolated_store: ArtifactStore, patch_restricted: None, field, value
     ) -> None:
         art = isolated_store.create(name="Doc", content="x", kind="markdown")
         req = _request(
-            body={"type": "referenced", "metadata": {"message_ts": 12345}},
+            body={"type": "referenced", "metadata": {field: value}},
             match={"slug": art.slug},
         )
         resp = await api_artifact_record_event(req)
         assert resp.status == 400
-        assert "message_ts" in _json_body(resp)["error"]
-
-    @pytest.mark.asyncio
-    async def test_non_integer_widget_index_400(
-        self, isolated_store: ArtifactStore, patch_restricted: None
-    ) -> None:
-        art = isolated_store.create(name="Doc", content="x", kind="markdown")
-        req = _request(
-            body={"type": "referenced", "metadata": {"widget_index": "2"}},
-            match={"slug": art.slug},
-        )
-        resp = await api_artifact_record_event(req)
-        assert resp.status == 400
-        assert "widget_index" in _json_body(resp)["error"]
+        assert field in _json_body(resp)["error"]
 
     @pytest.mark.asyncio
     async def test_invalid_slug_400(
@@ -1090,7 +1085,7 @@ class TestRemotePostComment:
         gate_open: list[str],
         capture_audit: list[dict],
     ) -> None:
-        art_handlers._remote_comment_cache["fakeprov:ext-1"] = (0.0, [])
+        art_handlers._remote_comment_cache["fakeprov:ext-1"] = _CachedComments(0.0, [])
         resp = await api_remote_artifact_post_comment(
             _request(body={"text": "hello there"}, match=_MATCH)
         )
@@ -1244,7 +1239,7 @@ class TestRemoteMarkReview:
         gate_open: list[str],
         capture_audit: list[dict],
     ) -> None:
-        art_handlers._remote_comment_cache["fakeprov:ext-1"] = (0.0, [])
+        art_handlers._remote_comment_cache["fakeprov:ext-1"] = _CachedComments(0.0, [])
         resp = await api_remote_artifact_mark_review(_request(match=_MATCH))
         assert resp.status == 200
         assert _json_body(resp) == {"status": "review"}
@@ -1311,7 +1306,7 @@ class TestRemoteDeleteComment:
         gate_open: list[str],
         capture_audit: list[dict],
     ) -> None:
-        art_handlers._remote_comment_cache["fakeprov:ext-1"] = (0.0, [])
+        art_handlers._remote_comment_cache["fakeprov:ext-1"] = _CachedComments(0.0, [])
         resp = await api_remote_artifact_delete_comment(_request(match=_MATCH))
         assert resp.status == 200
         assert _json_body(resp) == {"deleted": True}
@@ -1362,15 +1357,15 @@ class TestRemoteCommentCache:
     def test_sweep_evicts_only_entries_past_the_ttl(self) -> None:
         ttl = art_handlers._REMOTE_COMMENT_TTL_SECS
         now = 1000.0
-        art_handlers._remote_comment_cache["p:fresh"] = (now - 1.0, [])
-        art_handlers._remote_comment_cache["p:stale"] = (now - ttl - 1.0, [])
+        art_handlers._remote_comment_cache["p:fresh"] = _CachedComments(now - 1.0, [])
+        art_handlers._remote_comment_cache["p:stale"] = _CachedComments(now - ttl - 1.0, [])
         _remote_cache_sweep(now)
         assert list(art_handlers._remote_comment_cache) == ["p:fresh"]
 
     def test_put_refreshes_position_lru_style(self) -> None:
-        _remote_cache_put("p:a", (1.0, []))
-        _remote_cache_put("p:b", (2.0, []))
-        _remote_cache_put("p:a", (3.0, []))
+        _remote_cache_put("p:a", _CachedComments(1.0, []))
+        _remote_cache_put("p:b", _CachedComments(2.0, []))
+        _remote_cache_put("p:a", _CachedComments(3.0, []))
         # Re-putting moves the key to the end (most-recently used).
         assert list(art_handlers._remote_comment_cache) == ["p:b", "p:a"]
         assert art_handlers._remote_comment_cache["p:a"][0] == 3.0
@@ -1378,7 +1373,7 @@ class TestRemoteCommentCache:
     def test_put_evicts_oldest_past_the_cap(self) -> None:
         cap = art_handlers._REMOTE_COMMENT_CACHE_MAX
         for i in range(cap + 3):
-            _remote_cache_put(f"p:{i}", (float(i), []))
+            _remote_cache_put(f"p:{i}", _CachedComments(float(i), []))
         assert len(art_handlers._remote_comment_cache) == cap
         # The three oldest keys were evicted, the newest survives.
         assert "p:0" not in art_handlers._remote_comment_cache

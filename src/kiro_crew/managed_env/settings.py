@@ -24,6 +24,7 @@ SECTION = "instances"
 KEY_ENDPOINT = "managed_env_endpoint"
 KEY_START_URL = "managed_env_start_url"
 KEY_PROFILE_ARN = "managed_env_profile_arn"
+KEY_SCOPES = "managed_env_scopes"
 KEY_SSH_REGION = "managed_env_ssh_region"
 KEY_KAS_ENDPOINT = "managed_env_kas_endpoint"
 KEY_KAS_CONTROL_PLANE = "managed_env_kas_control_plane_endpoint"
@@ -34,6 +35,8 @@ KEY_BOX_ENV_DROP = "managed_env_box_env_drop"
 _ARN_RE = re.compile(r"arn:[a-z-]+:[a-z0-9-]+:[a-z0-9-]*:[0-9]*:\S+")
 #: An environment variable name the image may set (cleared before Crew starts there).
 ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+#: One OAuth scope the lane's sign-in may ask for: ``prefix:name``, nothing else.
+SCOPE_RE = re.compile(r"[a-z][a-z_]{0,62}:[a-z][a-z_]{0,62}")
 
 
 def _https_url(url: object) -> bool:
@@ -84,6 +87,7 @@ class LaneSettings:
     endpoint: str = ""
     start_url: str = ""
     profile_arn: str = ""
+    scopes: tuple[str, ...] = ()
     ssh_region: str = ""
     kas_endpoint: str = ""
     kas_control_plane_endpoint: str = ""
@@ -135,7 +139,7 @@ class LaneSettings:
 
     @property
     def canonical_start_url(self) -> str:
-        """The start URL in the form Crew's sign-in stores (``https://``, ``/start``), or ``""``."""
+        """The start URL in the form Crew's sign-in stores (``normalize_start_url``), or ``""``."""
         return canonical_start_url(self.start_url)
 
     def is_lane_start_url(self, url: object) -> bool:
@@ -199,6 +203,25 @@ def lane_enabled(cfg: Any = None) -> bool:
     return preview_on(PREVIEW, cfg)
 
 
+def available(cfg: Any = None) -> bool:
+    """Whether this install holds the lane's sign-in values, whatever the preview says.
+
+    Both ``managed_env_start_url`` and ``managed_env_profile_arn`` non-empty in the
+    config as stored. It only decides whether Settings offers the preview's switch: an
+    edition that presets the values offers it, a plain install does not. Never raises.
+    """
+    try:
+        inst = getattr(_config(cfg), SECTION, None)
+    except Exception:  # noqa: BLE001 - an unreadable config holds nothing
+        return False
+
+    def filled(key: str) -> bool:
+        value = getattr(inst, key, "")
+        return isinstance(value, str) and bool(value.strip())
+
+    return filled(KEY_START_URL) and filled(KEY_PROFILE_ARN)
+
+
 def read_settings(cfg: Any = None) -> LaneSettings:
     """The lane's settings from *cfg* (else the live config); all empty while the preview is off."""
     cfg = _config(cfg)
@@ -215,30 +238,39 @@ def read_settings(cfg: Any = None) -> LaneSettings:
         endpoint=text(KEY_ENDPOINT),
         start_url=text(KEY_START_URL),
         profile_arn=text(KEY_PROFILE_ARN),
+        scopes=_strings(getattr(inst, KEY_SCOPES, None)),
         ssh_region=text(KEY_SSH_REGION),
         kas_endpoint=text(KEY_KAS_ENDPOINT),
         kas_control_plane_endpoint=text(KEY_KAS_CONTROL_PLANE),
         kas_region=text(KEY_KAS_REGION),
         box_token_path=text(KEY_BOX_TOKEN_PATH),
-        box_env_drop=tuple(v for v in drop if isinstance(v, str)) if isinstance(drop, list) else (),
+        box_env_drop=_strings(drop),
     )
 
 
 def sign_in_profile(cfg: Any = None) -> Optional[dict]:
     """The lane's IAM Identity Center sign-in profile for the platform seam, or None.
 
-    None while the lane is off, or while the start URL or the profile ARN is unset.
-    The scopes are Crew's own sign-in scopes.
+    None while the lane is off, while the start URL or the profile ARN is unset, or
+    while a ``managed_env_scopes`` entry is not ``prefix:name``. The scopes are that
+    list, or Crew's own sign-in scopes while it is empty.
     """
     s = read_settings(cfg)
     url = s.canonical_start_url
     if not url or not _ARN_RE.fullmatch(s.profile_arn):
         return None
+    if not all(SCOPE_RE.fullmatch(scope) for scope in s.scopes):
+        return None
     from kiro_crew.auth.login.endpoints import OIDC_SCOPES
 
     return {
-        "scopes": list(OIDC_SCOPES),
+        "scopes": list(s.scopes or OIDC_SCOPES),
         "grant_types": ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],
         "issuer_url": url,
         "profile_arn": s.profile_arn,
     }
+
+
+def _strings(value: Any) -> tuple[str, ...]:
+    """The strings of *value* when it is a list, else ``()``."""
+    return tuple(v for v in value if isinstance(v, str)) if isinstance(value, list) else ()

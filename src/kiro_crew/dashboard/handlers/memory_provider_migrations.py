@@ -144,12 +144,14 @@ async def api_memory_provider_migrations(request: web.Request) -> web.Response:
 
 async def api_memory_provider_migration(request: web.Request) -> web.Response:
     """GET (status) / DELETE (cancel) /api/memory/provider/migrations/{id}."""
-    operation = "migrations.get" if request.method == "GET" else "migrations.cancel"
-    caller = await base._caller(request, operation)
+    # Only a DELETE cancels. The GET route also answers HEAD, which the CSRF check
+    # treats as a read, so every other method must stay on the read branch.
+    cancel = request.method == "DELETE"
+    caller = await base._caller(request, "migrations.cancel" if cancel else "migrations.get")
     found = await asyncio.to_thread(_job_or_404, request.match_info["id"], caller)
     if isinstance(found, web.Response):
         return found
-    if request.method == "GET":
+    if not cancel:
         return web.json_response(_job_body(found))
     job = await asyncio.to_thread(migration.cancel, found.id)
     base._audit(caller, "migrations.cancel", "allowed", resources=found.id)
@@ -180,15 +182,15 @@ async def api_memory_provider_migration_resume(request: web.Request) -> web.Resp
 async def _resume(
     request: web.Request, caller: str, found: Any, started: list[bool]
 ) -> web.Response:
-    if found.state not in migration.RESUMABLE_STATES or found.dry_run:
+    if not found.resumable:
+        if found.from_file and not found.dry_run and found.state in migration.RESUMABLE_STATES:
+            return base._json_error(
+                "A file import cannot resume; import the file again. Items already written "
+                "are found by the provider's dedup.",
+                "not_resumable",
+                409,
+            )
         return base._json_error("Only a paused or failed move can resume.", "not_resumable", 409)
-    if found.from_file:
-        return base._json_error(
-            "A file import cannot resume; import the file again. Items already written "
-            "are found by the provider's dedup.",
-            "not_resumable",
-            409,
-        )
     store = "" if found.store == "default" else found.store
     resolved = await _endpoints(store, found.source, found.target)
     if isinstance(resolved, web.Response):
@@ -348,6 +350,15 @@ async def _read_capped(request: web.Request, cap: int) -> bytes:
     return b"".join(chunks)
 
 
+def _listed(refused: list[str], cap: int) -> list[str]:
+    """The first *cap* refused lines, and how many more there were."""
+    hidden = len(refused) - cap
+    if hidden <= 0:
+        return refused
+    noun = "line is" if hidden == 1 else "lines are"
+    return refused[:cap] + [f"{hidden} more refused {noun} not listed"]
+
+
 async def api_memory_provider_import(request: web.Request) -> web.Response:
     """POST /api/memory/provider/import: a ``kirocrew-memory/1`` file, as a move job.
 
@@ -363,7 +374,7 @@ async def api_memory_provider_import(request: web.Request) -> web.Response:
     raw = await _read_capped(request, migration.MAX_IMPORT_BYTES)
     items, errors, warnings = await asyncio.to_thread(migration.parse_import, raw)
     if errors and not items:
-        return base._json_error("; ".join(errors[:5]), "invalid_import")
+        return base._json_error("; ".join(_listed(errors, 5)), "invalid_import")
     job = await asyncio.to_thread(
         lambda: migration.new_job(
             source=migration.file_source_id(raw),
@@ -376,7 +387,7 @@ async def api_memory_provider_import(request: web.Request) -> web.Response:
             caller=caller,
         )
     )
-    job.notes.extend(warnings + errors[:20])
+    job.notes.extend(warnings + _listed(errors, 20))
     base._audit(caller, "import", "allowed", resources=f"{job.id}:{provider_id}")
     migration.start(
         migration.run_job(

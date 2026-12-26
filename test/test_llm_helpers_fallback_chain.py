@@ -66,6 +66,12 @@ class TestNextFallbackCandidate:
         adv = [*self._ADV, "auto"]
         assert next_fallback_candidate(["auto"], "claude-fable-5", adv) == "auto"
 
+    def test_a_fallback_naming_the_failing_model_never_moves_to_auto(self) -> None:
+        # ``agent.fallback_model`` set to the main model means "this model only".
+        adv = [*self._ADV, "auto"]
+        chain = ["claude-opus-5", "auto"]
+        assert next_fallback_candidate(chain, "claude-opus-5", adv) is None
+
     def test_auto_skipped_when_not_advertised(self) -> None:
         # The fallthrough: a partition that does not serve "auto" skips it
         # (the original error then surfaces) rather than sending a no-op swap.
@@ -544,6 +550,7 @@ class TestStreamAndCollectThrottleFallback:
         provider = self._provider(_stream)
         with (
             patch("kiro_crew.llm_helpers.transient_retry_delay", return_value=0.0),
+            patch("kiro_crew.llm_helpers.throttle_retry_delay", return_value=0.0),
             pytest.raises(AcpError) as ei,
         ):
             await stream_and_collect(provider, "test", fallback_models=["fb-1", "fb-2"])

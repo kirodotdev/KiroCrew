@@ -2,9 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, fireEvent, act, waitFor } from '@testing-library/react'
 
 import { renderWithProviders, createTestStore } from '../test/helpers'
-import { sseStatus, setDesktopUpdateAvailable } from '../store/dashboardSlice'
+import { sseStatus, setDesktopUpdateAvailable, setUpdateProgress } from '../store/dashboardSlice'
 import { i18nT } from '../i18n/t'
 import UpdatePill from '../components/UpdatePill'
+import { handleUpdateProgress } from '../hooks/useWebSocket'
 import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
 import type { UpdateState } from '../hooks/useUpdateSubscription'
@@ -47,6 +48,20 @@ describe('UpdatePill', () => {
     expect(pill()).toBeInTheDocument()
   })
 
+  it('a container below its minimum version lights it when a pullable image reaches the floor', async () => {
+    const required = { update_available: null, update_required: true, update_image_version: '2.0.0', update_image_command: 'docker pull x:2.0.0', update_min_version: '1.5.0' }
+    await mount({ status: required })
+    expect(pill()).toBeInTheDocument()
+  })
+
+  it('a container image below the floor, or with no pull command, does not light it', async () => {
+    const r = await mount({ status: { update_available: null, update_required: true, update_image_version: '1.0.0', update_image_command: 'docker pull x:1.0.0', update_min_version: '1.5.0' } })
+    expect(pill()).not.toBeInTheDocument()
+    r.unmount()
+    await mount({ status: { update_available: null, update_required: true, update_image_version: '2.0.0' } })
+    expect(pill()).not.toBeInTheDocument()
+  })
+
   it('a gateway that only waits for a restart lights it, even with no newer build on offer', async () => {
     await mount({ status: { update_available: false, update_restart_ready: true } })
     expect(pill()).toBeInTheDocument()
@@ -64,9 +79,36 @@ describe('UpdatePill', () => {
     expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_when_i_restart'))
   })
 
+  it('reads "Installing update…" while the gateway builds an update, and leaves it when the install ends', async () => {
+    const { store } = await mount({ status: { update_available: true } })
+    act(() => { store.dispatch(setUpdateProgress({ step: 'building', detail: 'Building…' })) })
+    expect(pill()).toHaveTextContent(i18nT('components.updatePill.installing'))
+    act(() => { store.dispatch(setUpdateProgress({ step: 'failed', detail: 'wheel SHA-256 mismatch' })) })
+    expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_available'))
+    act(() => { store.dispatch(setUpdateProgress({ step: 'done', detail: 'v9.9.9 installed. Restart to use it.' })) })
+    expect(pill()).not.toHaveTextContent(i18nT('components.updatePill.installing'))
+  })
+
+  it('leaves "Installing update…" when an automatic install ends without a frame of its own', async () => {
+    // Deferred, stopped or incompatible: the gateway clears its progress and
+    // tells every tab with a `cleared` frame.
+    const { store } = await mount({ status: { update_available: true } })
+    act(() => { handleUpdateProgress(store.dispatch, { step: 'building', detail: 'Building…' }) })
+    expect(pill()).toHaveTextContent(i18nT('components.updatePill.installing'))
+    act(() => { handleUpdateProgress(store.dispatch, { step: 'cleared', detail: '' }) })
+    expect(store.getState().dashboard.updateProgress).toBeNull()
+    expect(pill()).toHaveTextContent(i18nT('components.updatePill.update_available'))
+  })
+
   it('appears on a desktop update', async () => {
     await mount({ desktop: true })
     expect(pill()).toBeInTheDocument()
+  })
+
+  it('reads "Installing update…" while the desktop app installs on its quit', async () => {
+    // It used to fall through to "Update available" for the whole install.
+    await mount({ desktop: true, state: { state: 'installing', version: '9.9.9', stage: 'preparing', reopens: true } })
+    await waitFor(() => expect(pill()).toHaveTextContent(i18nT('components.updatePill.installing')))
   })
 
   it('shows live percent while the desktop build downloads', async () => {

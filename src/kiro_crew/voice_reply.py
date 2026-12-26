@@ -30,26 +30,31 @@ import tempfile
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import aws_consent, platform_compat, speech_providers, voice_reply_polly_text
+from kiro_crew import (
+    aws_consent,
+    platform_compat,
+    powershell_language_mode,
+    speech_providers,
+    voice_reply_polly_text,
+)
 from kiro_crew.constants import md_link_destination, strip_control_comments
 from kiro_crew.deploy.engine import resolve_aws_bin
 from kiro_crew.emoji_list import STANDARD_EMOJIS
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
-from kiro_crew.platform.context import redact_log_via_context
+from kiro_crew.platform.context import redact_log_via_context, redact_via_context
 from kiro_crew.platform_compat import IS_MACOS, IS_WINDOWS, trusted_system_bin
 from kiro_crew.sandbox import (
     SandboxUnavailableError,
     cgroup_scope_argv,
     create_subprocess_limited,
     sandboxed_spawn_argv_async,
+    scrub_agent_denied_env,
     scrub_env,
     without_python_env,
     wrap_argv,
     wrap_argv_async,
 )
 from kiro_crew.security import (
-    redact_credentials,
-    redact_exfiltration_urls,
     redact_with_findings,
 )
 from kiro_crew.speech_providers import (  # noqa: F401
@@ -59,6 +64,7 @@ from kiro_crew.speech_providers import (  # noqa: F401
     REMOVED_PROVIDERS,
     VALID_PROVIDERS,
 )
+from kiro_crew.url_token_end import url_runs
 from kiro_crew.voice_reply_registered import (  # noqa: F401 - re-exported
     _synthesize_registered,
     iter_registered_chunks,
@@ -199,7 +205,15 @@ def resolve_system_tts() -> tuple[str, str] | None:
         # instead would produce a provider that reports available and then
         # fails on every call.
         found = trusted_system_bin("powershell")
-        return (SYSTEM_ENGINE_SAPI, found) if found else None
+        if not found:
+            return None
+        if not powershell_language_mode.full_language(found):
+            # Both SAPI scripts load System.Speech with Add-Type and New-Object,
+            # which Constrained Language Mode refuses: the engine is present and
+            # every call would fail.
+            logger.debug("Windows PowerShell is not in FullLanguage mode; no built-in voice")
+            return None
+        return (SYSTEM_ENGINE_SAPI, found)
     for name in ("espeak-ng", "espeak"):
         found = trusted_system_bin(name)
         if found:
@@ -247,6 +261,17 @@ OUTPUT_FORMAT = "mp3"
 #: Polly's Ogg/Opus output format, written on request (``ogg_opus=True``).
 OGG_OPUS_FORMAT = "ogg_opus"
 MAX_CHARS = 2900  # Polly SSML limit ~3000 chars, leave margin
+#: Polly refuses a request over 6,000 characters, SSML tags included.
+POLLY_MAX_REQUEST_CHARS = 6000
+
+#: A Latin mark ends a sentence only before whitespace, so "3.5" stays whole.
+_LATIN_SENTENCE_ENDS = ".!?"
+#: CJK 。！？；, the Devanagari and Bengali danda ।॥, the Arabic question mark ؟ and
+#: the Urdu full stop ۔ never occur inside a word, so they need no following space.
+_SPACELESS_SENTENCE_ENDS = "。！？；।॥؟۔"
+_SENTENCE_SPLIT_RE = re.compile(
+    rf"(?<=[{re.escape(_LATIN_SENTENCE_ENDS)}])\s+|(?<=[{_SPACELESS_SENTENCE_ENDS}])\s*|\n+"
+)
 
 VALID_ENGINES = frozenset({"neural", "generative", "long-form", "standard"})
 _RATE_RE = re.compile(r"^\d{1,3}%$")
@@ -334,6 +359,43 @@ def validated_language_code(value: object) -> str | None:
 #: ``[``, so a run of ``[`` cannot make every opener rescan the text.
 _MARKDOWN_LINK_RE = re.compile(rf"\[([^\[\]]+)\]\({md_link_destination('[^()]')}+\)")
 
+#: A bare link in a reply, as the spoken text replaces it.
+_BARE_LINK_RE = re.compile(r"https?://\S+")
+
+#: A ``` run and the next ``` after it, as the spoken text reads a code block.
+_BACKTICK_BLOCK_RE = re.compile(r"```[\s\S]*?```")
+
+#: A fenced code block, as the spoken text replaces it. A fence of four or more
+#: backticks opened at a line start after at most three spaces, with no backtick
+#: after its info string, closes only on a whole run at least as long as its
+#: opener, so a ```` block holding a ``` one is one block, as the chat draws it.
+#: A run is compared only where it starts, which keeps the scan linear. The
+#: opener's line must end in a newline: the sentence stream strips each sentence
+#: again, and a sentence holds none. Any other ``` run closes on the next ```,
+#: and so does a long fence that never closes (no ``close``), which
+#: :func:`strip_markdown` reads again with :data:`_BACKTICK_BLOCK_RE`.
+_CODE_FENCE_RE = re.compile(
+    r"^ {0,3}(?P<ticks>`{4,})[^\n`]*\n[\s\S]*?(?:(?P<close>(?<!`)(?P=ticks)`*)|\Z)"
+    r"|" + _BACKTICK_BLOCK_RE.pattern,
+    re.MULTILINE,
+)
+
+
+def _speak_links(text: str) -> str:
+    """*text* with every bare link replaced by the spoken word for one.
+
+    A link ends where :mod:`kiro_crew.url_token_end` says a raw link ends, so
+    the sentence that follows one without a space is still spoken.
+    """
+    spoken: list[str] = []
+    last = 0
+    for start, end in url_runs(_BARE_LINK_RE, text):
+        spoken.append(text[last:start])
+        spoken.append(" (link) ")
+        last = end
+    spoken.append(text[last:])
+    return "".join(spoken)
+
 
 def strip_markdown(text: str) -> str:
     """Strip Slack mrkdwn / markdown to plain speakable text."""
@@ -346,7 +408,13 @@ def strip_markdown(text: str) -> str:
             return " (diff block) "
         return " (code block) "
 
-    t = re.sub(r"```[\s\S]*?```", _code_block, t)
+    def _fence(m):
+        if m.group("ticks") and m.group("close") is None:
+            # A long fence that never closes is read as any other ``` run is.
+            return _BACKTICK_BLOCK_RE.sub(_code_block, m.group(0))
+        return _code_block(m)
+
+    t = _CODE_FENCE_RE.sub(_fence, t)
     # Remove HTML/XML tags and their content for block-level elements
     t = re.sub(r"<mcwidget[^>]*>[\s\S]*?</mcwidget>", " (widget) ", t)
     # Strip RECOGNIZED control-tag comments (keep-visible, deliver
@@ -388,7 +456,7 @@ def strip_markdown(text: str) -> str:
     t = _drop_markers(t)
     # Bare URLs, after the parse, so a marker that closes right after a URL
     # (~~see https://example.com~~) is paired and dropped first.
-    t = re.sub(r"https?://\S+", " (link) ", t)
+    t = _speak_links(t)
     # Unicode emoji
     t = re.sub(
         r"[\U0001f300-\U0001faff\U00002702-\U000027b0\U0000fe00-\U0000fe0f\U0000200d]+",
@@ -405,14 +473,15 @@ def strip_markdown(text: str) -> str:
     # HTML tag interposed inside a key id), so a credential scan that ran on
     # the raw text has not necessarily seen the string TTS will speak.
     # Idempotent on clean text; placeholders survive re-scanning.
-    t, _ = redact_exfiltration_urls(t)
-    t, _ = redact_credentials(t)
+    t = redact_via_context(t)
     # Identifier underscores become word breaks only after the re-scan, so
     # a token whose pattern includes "_" is matched whole.
     t = _space_identifier_underscores(t)
     # Collapse space runs
-    t = re.sub(r"  +", " ", t)
-    return t.strip()
+    t = re.sub(r"  +", " ", t).strip()
+    # The last two steps joined words with one space, so a phrase a pattern names may stand
+    # there only now.
+    return redact_via_context(t)
 
 
 @cache
@@ -544,7 +613,12 @@ def text_to_ssml(
     pitch: str = DEFAULT_PITCH,
     engine: str = DEFAULT_ENGINE,
 ) -> str:
-    """Wrap plain text in SSML with natural pauses and prosody controls."""
+    """Wrap plain text in SSML with natural pauses and prosody controls.
+
+    The result never exceeds :data:`POLLY_MAX_REQUEST_CHARS`: escapes and break
+    tags can grow a reply of short lines past one Polly request, and then the
+    longest earlier sentence cut that fits is spoken.
+    """
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
     text, _ = redact_exfiltration_urls(text)
@@ -552,10 +626,33 @@ def text_to_ssml(
     clean = strip_markdown(text)
     if not clean:
         return ""
-    if len(clean) > MAX_CHARS:
-        # Truncate at last sentence boundary before limit
-        trunc = clean[:MAX_CHARS].rsplit(".", 1)[0]
-        clean = (trunc or clean[:MAX_CHARS]) + "."
+    spoken = _cut_at_sentence_end(clean, MAX_CHARS) if len(clean) > MAX_CHARS else clean
+    ssml = _wrap_ssml(spoken, rate, pitch, engine)
+    if len(ssml) <= POLLY_MAX_REQUEST_CHARS:
+        return ssml
+    # The SSML grows with the cut, so search for the longest cut that fits. The
+    # cut at 0 speaks only "." and always fits.
+    fits = _wrap_ssml(".", rate, pitch, engine)
+    lo, hi = 0, len(spoken) - 1
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        candidate = _wrap_ssml(_cut_at_sentence_end(clean, mid), rate, pitch, engine)
+        if len(candidate) <= POLLY_MAX_REQUEST_CHARS:
+            fits, lo = candidate, mid
+        else:
+            hi = mid - 1
+    return fits
+
+
+def _cut_at_sentence_end(clean: str, limit: int) -> str:
+    """The text before ``limit``, cut after its last sentence end."""
+    head = clean[:limit]
+    end = max(head.rfind(mark) for mark in _LATIN_SENTENCE_ENDS + _SPACELESS_SENTENCE_ENDS)
+    return head[: end + 1] if end > 0 else head + "."
+
+
+def _wrap_ssml(clean: str, rate: str, pitch: str, engine: str) -> str:
+    """Escape ``clean``, mark its pauses and wrap it in ``<speak>``."""
     # Escape XML entities
     clean = clean.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     # Natural pauses
@@ -637,15 +734,16 @@ async def _run_tts_subprocess(
     """
     sandbox_cleanup: str | None = None
     try:
-        # Both preparation steps stat the filesystem — the sandbox probe walks
-        # PATH, and the cgroup wrap ensures the parent slice's limits — so
-        # neither may run inline on the event loop.
+        # The chokepoint stats the filesystem (the sandbox probe walks PATH, the
+        # cgroup wrap ensures the parent slice's limits), so it runs off the event
+        # loop. It already applies the cgroup scope; a second one nests and fails.
         cmd, child_env, sandbox_cleanup = await sandboxed_spawn_argv_async(
             cmd,
             mode="standard",
             first_party_fixed_argv=first_party_fixed_argv,
         )
-        cmd = await asyncio.to_thread(cgroup_scope_argv, cmd)  # cgroup DoS ceiling
+        if IS_WINDOWS:  # the engine there is Windows PowerShell 5.1 (resolve_system_tts)
+            child_env = platform_compat.windows_powershell_env(child_env)
         proc = await create_subprocess_limited(
             *cmd,
             env=child_env,
@@ -873,7 +971,11 @@ def _sapi_encoded_command(out_path: str, text_path: str, voice_path: str, rate: 
 # like `0_0_0_`, and the resulting backtracking is exponential in its length.
 _SAY_VOICE_RE = re.compile(r"^(?P<name>\S.*?)\s{2,}(?P<locale>[A-Za-z]{2}(?:[-_][A-Za-z0-9]+)*)\s")
 
+# Windows PowerShell 5.1 writes piped stdout in the console's OEM code page, so
+# a voice name outside ASCII would not survive the UTF-8 decode below and its
+# id would not select the voice again. Pin UTF-8 (no BOM) before any output.
 _SAPI_LIST_VOICES = (
+    "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
     "$ErrorActionPreference='Stop';"
     "Add-Type -AssemblyName System.Speech;"
     "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
@@ -926,11 +1028,17 @@ async def list_system_voices() -> list[dict[str, str]]:
         scoped, probe_env = await asyncio.to_thread(
             lambda: (cgroup_scope_argv(cmd), scrub_env()),
         )
+        if engine == SYSTEM_ENGINE_SAPI:
+            probe_env = platform_compat.windows_powershell_env(probe_env)
         proc = await create_subprocess_limited(
             *scoped,
             env=probe_env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            # A console of its own: the SAPI script's encoding pin switches the
+            # code page of the console it runs in, which must not be the
+            # gateway's or the terminal it was started from. 0 on POSIX.
+            creationflags=platform_compat._SUBPROCESS_NO_WINDOW,
         )
     except Exception as exc:
         logger.exception("system voice enumeration failed to spawn")
@@ -1214,8 +1322,9 @@ async def _synthesize_polly(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                # A Python AWS CLI must not load the gateway's packages.
-                env=without_python_env(),
+                # A Python AWS CLI must not load the gateway's packages, and the
+                # standard tier's launcher keeps the gateway-owned credentials.
+                env=scrub_agent_denied_env(without_python_env()),
             )
             try:
                 _, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
@@ -1224,32 +1333,15 @@ async def _synthesize_polly(
                 # timeout — and a caller cancellation (client disconnect)
                 # arrives here as CancelledError, as do interpreter-exit
                 # signals such as KeyboardInterrupt — but none of them
-                # terminate the child: kill it explicitly to avoid a hung
-                # ``aws polly`` process consuming resources after we exit.
-                # Temp-file discard is owned by the ``finally`` invariant
-                # below.
+                # terminate the child: kill its whole tree explicitly (a
+                # Windows ``aws.cmd`` launcher's CLI child holds the pipes) to
+                # avoid a hung ``aws polly`` process consuming resources after
+                # we exit. Temp-file discard is owned by the ``finally``
+                # invariant below.
                 timed_out = isinstance(exc, asyncio.TimeoutError)
                 if timed_out:
                     logger.error("Polly timed out after 30s; killing subprocess")
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
-                # Reap via communicate(), not wait(): wait_for already
-                # cancelled the pipe readers, so a killed child blocked on a
-                # full PIPE would never be drained and wait() would hang.
-                try:
-                    await proc.communicate()
-                except Exception:
-                    logger.debug("polly wait after kill failed", exc_info=True)
-                except BaseException:
-                    # A repeat cancellation can land on the reap await. When we
-                    # are already propagating (non-timeout path) swallow it so
-                    # the ORIGINAL exception is the one that propagates; on the
-                    # timeout path it is a genuinely new cancellation, so let
-                    # it out.
-                    if timed_out:
-                        raise
+                await _kill_and_reap(proc, timed_out=timed_out)
                 if not timed_out:
                     raise  # cancellation/interrupt must propagate to the caller
                 return None
@@ -1272,7 +1364,7 @@ async def _synthesize_polly(
                     if classified is not None:
                         raise classified
                 return None
-            if os.path.getsize(path) < 100:
+            if await asyncio.to_thread(os.path.getsize, path) < 100:
                 logger.error("Polly output too small")
                 return None
             succeeded = True
@@ -1356,11 +1448,11 @@ async def upload_voice_to_slack(
 
 
 def split_sentences(text: str) -> list[str]:
-    """Split speakable text at Latin/CJK sentence and paragraph boundaries."""
+    """Split speakable text at sentence and paragraph boundaries in any supported script."""
     clean = strip_markdown(text)
     if not clean:
         return []
-    parts = re.split(r"(?<=[.!?])\s+|(?<=[。！？；])\s*|\n+", clean)
+    parts = _SENTENCE_SPLIT_RE.split(clean)
     return [s.strip() for s in parts if s.strip()]
 
 

@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom'
 import { ArrowUpRight, LayoutDashboard } from 'lucide-react'
 import { api } from '../../../api/client'
 import { useAppSelector } from '../../../store'
+import { selectSlotListComplete } from '../../../store/dashboardSlice'
 import { Badge, Btn, Card, CardTitle, EmptyState, PageHeader, PanelSectionHeader, SearchInput } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { fmtDateTime, fmtNumber } from '../../../i18n/format'
@@ -13,6 +14,8 @@ import { missingSourcesNotice, useCommandCenter, type CommandCenterData } from '
 import { canCarryCard, runTitle, type RunNode } from './model'
 import AttentionCard, { RestoredQuestionNotice } from './AttentionCard'
 import SessionStatusFrame from './SessionStatusFrame'
+import { opensElsewhereOf } from '../../ChatSidebar'
+import type { ChatSlot } from '../../../types'
 
 /** One free summary read per visible card, sharing chat's websocket-invalidated cache. */
 function SavedSummary({ slot, active }: { slot: string; active: boolean }) {
@@ -39,7 +42,7 @@ function SavedSummary({ slot, active }: { slot: string; active: boolean }) {
   </section>
 }
 
-function SessionDashboardCard({ node, data, active }: { node: RunNode; data: CommandCenterData; active: boolean }) {
+function SessionDashboardCard({ node, slot, data, active }: { node: RunNode; slot: ChatSlot | undefined; data: CommandCenterData; active: boolean }) {
   const { t } = useTranslation()
   const attention = data.attention.filter(item => item.slot === node.slot)
   const runs = data.nodes.filter(n => n.slot === node.slot && n.kind !== 'session')
@@ -49,10 +52,12 @@ function SessionDashboardCard({ node, data, active }: { node: RunNode; data: Com
       <div className="flex-1 min-w-0 space-y-1">
         <CardTitle className="break-words mb-0">{runTitle(node)}</CardTitle>
         <Badge variant={attention.length ? 'warn' : blocked ? 'err' : node.state === 'running' ? 'aim' : 'muted'}>
-          {t(attention.length ? 'commandCenter.attention_filter' : blocked ? 'commandCenter.blocked' : node.state === 'running' ? 'commandCenter.running' : 'commandCenter.idle')}
+          {/* A turn queued in fair admission is not running, and not idle either. */}
+          {t(attention.length ? 'commandCenter.attention_filter' : blocked ? 'commandCenter.blocked' : node.state === 'running' ? 'commandCenter.running' : node.state === 'waiting' ? 'sharedCrew.queued_send' : 'commandCenter.idle')}
         </Badge>
       </div>
-      <Link to={`/chat?sid=${encodeURIComponent(node.slot)}`} className="text-accent text-[12px] inline-flex min-h-8 items-center gap-1 shrink-0">{t('commandCenter.open_session')}<ArrowUpRight size={13} /></Link>
+      {/* A Bot thread is not a chat-page surface: open it where the sidebar row does. */}
+      <Link to={(slot && opensElsewhereOf(slot)) || `/chat?sid=${encodeURIComponent(node.slot)}`} className="text-accent text-[12px] inline-flex min-h-8 items-center gap-1 shrink-0">{t('commandCenter.open_session')}<ArrowUpRight size={13} /></Link>
     </div>
     {node.detail && <p className="text-sm text-muted break-words">{node.detail}</p>}
     <SessionStatusFrame slot={node.slot} title={runTitle(node)} active={active} />
@@ -70,7 +75,7 @@ export default function SessionDashboardsPage() {
   const { t } = useTranslation()
   const data = useCommandCenter(null, true, 'fleet')
   const slots = useAppSelector(s => s.dashboard.slots)
-  const slotsLoaded = useAppSelector(s => s.dashboard.slotsLoaded)
+  const slotsLoaded = useAppSelector(selectSlotListComplete)
   const [query, setQuery] = useState('')
   const [attentionOnly, setAttentionOnly] = useState(false)
   const [limit, setLimit] = useState(12)
@@ -80,7 +85,7 @@ export default function SessionDashboardsPage() {
   ])
   const blocked = new Set(data.nodes.filter(n => n.state === 'blocked').map(n => n.slot))
   const recency = new Map(slots.map(slot => [slot.key, lastActivityEpoch(slot)]))
-  const priority = (node: RunNode) => attention.has(node.slot) ? 0 : blocked.has(node.slot) ? 1 : node.state === 'running' ? 2 : 3
+  const priority = (node: RunNode) => attention.has(node.slot) ? 0 : blocked.has(node.slot) ? 1 : node.state === 'running' || node.state === 'waiting' ? 2 : 3
   const slotByKey = new Map(slots.map(slot => [slot.key, slot]))
   const sessionNodes = data.nodes.filter(n => n.kind === 'session')
   // Which sessions have a CARD to show, asked through the one predicate the frame
@@ -163,7 +168,7 @@ export default function SessionDashboardsPage() {
       {!!withheld && <p className="text-sm text-muted">{t('commandCenter.cards_withheld', { count: withheld })}</p>}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-start">
         {/* Preserve selection, but unmount inactive iframe documents to cap resources. */}
-        {nodes.map(node => <SessionDashboardCard key={node.slot} node={node} data={data} active={visible.has(node.slot)} />)}
+        {nodes.map(node => <SessionDashboardCard key={node.slot} node={node} slot={slotByKey.get(node.slot)} data={data} active={visible.has(node.slot)} />)}
       </div>
       {/* Three different nothings: a filter hid the cards, the open sessions have no
           card between them, or there is no open session at all. Only the last one may

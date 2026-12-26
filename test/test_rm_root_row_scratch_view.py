@@ -1,7 +1,9 @@
-"""The ``rm -rf /.*`` row reads past a plain ``rm`` of direct ``/tmp`` entries only.
+"""The ``rm -rf /.*`` and ``rm -rf ~.*`` rows read past a plain ``rm`` of direct
+``/tmp``, ``/var/tmp`` and ``~/.cache`` entries only.
 
 Recorded false positives: ``rm -rf /tmp/<name> && mkdir -p /tmp/<name> && ...`` was
-refused as "recursive force-deletion rooted at the filesystem root".
+refused as "recursive force-deletion rooted at the filesystem root", and
+``rm -rf ~/.cache/foo`` as a deletion of the home directory.
 """
 
 from __future__ import annotations
@@ -15,6 +17,9 @@ ALLOWED = [
     "git fetch -q origin main && rm -rf /tmp/pwt-wt; git worktree add -q /tmp/pwt-wt",
     "uname -m; rm -rf /tmp/iioff 2>/dev/null; ls",
     "rm -rf /tmp/a /tmp/b",
+    "rm -rf /var/tmp/kc-cache && mkdir -p /var/tmp/kc-cache",
+    "rm -rf ~/.cache/pip",
+    "rm -rf /tmp/a ~/.cache/b /var/tmp/c",
     # kiro-cli's tool-call title, judged by the title tier
     "Running: rm -rf /tmp/f2-base && mkdir -p /tmp/f2-base",
 ]
@@ -40,6 +45,17 @@ DENIED = [
     "ln -s / /tmp/l; rm -rf /tmp/l/etc",
     "rm -rf /tmp/a/b",
     "rm -rf /var/tmp/b/c",
+    "rm -rf /var/tmp",
+    "rm -rf /var/tmp/../etc",
+    "sudo rm -rf /opt/old-tool",
+    "rm -rf ~",
+    "rm -rf ~/work/x",
+    "rm -rf ~/.cache",
+    "rm -rf ~/.cache/*",
+    "rm -rf ~/.cache/a/b",
+    "rm -rf ~/.cache/../work",
+    "rm -rf ~/.cache/pip ~/.npm/_cacache",
+    "rm -rf ~user/.cache/x",
     # a substitution glued on an edge adds operands bash splits out of its output
     "rm -rf /tmp/x`printf ' /etc'`",
     "`printf 'r%s -rf /srv ' m`rm -rf /tmp/a",
@@ -53,12 +69,21 @@ DENIED = [
 ]
 
 
-def test_an_operator_authored_copy_of_the_row_keeps_reading_the_full_text() -> None:
+@pytest.mark.parametrize(
+    ("rule_id", "command"),
+    [
+        ("local-destructive-rm-rf-root", "rm -rf /tmp/build"),
+        ("local-destructive-rm-rf-home", "rm -rf ~/.cache/pip"),
+    ],
+)
+def test_an_operator_authored_copy_of_the_row_keeps_reading_the_full_text(
+    rule_id: str, command: str
+) -> None:
     from kiro_crew.security.denied_rules import BUILTIN_DENIED_RULES, compute_effective_denied
 
-    rows = [r for r in BUILTIN_DENIED_RULES if r.id == "local-destructive-rm-rf-root"]
+    rows = [r for r in BUILTIN_DENIED_RULES if r.id == rule_id]
     regexes = compute_effective_denied(list(BUILTIN_DENIED_RULES), [], True, [rows[0].pattern], ())
-    assert is_denied("rm -rf /tmp/build", denied_regexes=regexes) is not None
+    assert is_denied(command, denied_regexes=regexes) is not None
 
 
 def test_a_view_refusal_records_the_command_as_submitted(monkeypatch) -> None:

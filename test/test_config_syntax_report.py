@@ -7,8 +7,8 @@ Contract under test:
   trailing comma the line it must leave, and on a line that goes on, the column;
 - no text of the file reaches the report, so no credential on the broken line does;
 - a broken overlay says ``config.json`` still applies;
-- a file that parses, is absent, is not a regular file, or cannot be decoded
-  reports nothing;
+- a file that parses, is absent or is not a regular file reports nothing
+  (``test_config_not_utf8_report.py`` covers one that cannot be decoded);
 - the report leaves the broken file byte-identical;
 - ``config_syntax_note.publish`` prints each error to stderr, keeps one critical
   ``system.agent`` bell note naming the file and the line, publishes nothing new
@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew.config import loosening_provenance, syntax_report
 from kiro_crew.config.loader import (
@@ -181,7 +182,8 @@ def test_a_trailing_comma_names_the_line_it_must_leave(files: tuple[Path, Path])
     assert err.fix == "remove the comma at the end of line 3"
 
 
-@pytest.mark.parametrize(
+_ONE_LINE_FILE = named_cases(
+    "test_on_a_one_line_file_the_fix_names_the_column",
     ("content", "fix"),
     [
         pytest.param(
@@ -196,18 +198,9 @@ def test_a_trailing_comma_names_the_line_it_must_leave(files: tuple[Path, Path])
         ),
     ],
 )
-def test_on_a_one_line_file_the_fix_names_the_column(
-    files: tuple[Path, Path], content: str, fix: str
-) -> None:
-    base, _local = files
-    base.write_text(content, encoding="utf-8")
 
-    (err,) = syntax_report.find_config_syntax_errors()
-
-    assert err.fix == fix
-
-
-@pytest.mark.parametrize(
+_NOT_A_COMMA = named_cases(
+    "test_no_comma_fix_where_a_comma_is_not_the_mistake",
     ("content", "fix"),
     [
         pytest.param(
@@ -233,7 +226,10 @@ def test_on_a_one_line_file_the_fix_names_the_column(
         pytest.param("[1, foo]", "correct the JSON on line 1 at column 5", id="bare-word"),
     ],
 )
-def test_no_comma_fix_where_a_comma_is_not_the_mistake(
+
+
+@pytest.mark.parametrize(("content", "fix"), [*_ONE_LINE_FILE, *_NOT_A_COMMA])
+def test_the_fix_names_the_line_and_the_column(
     files: tuple[Path, Path], content: str, fix: str
 ) -> None:
     base, _local = files
@@ -300,7 +296,6 @@ def test_a_fifo_in_place_of_the_file_is_refused_not_read(files: tuple[Path, Path
         pytest.param(None, id="absent"),
         pytest.param(b'{"dashboard": {"theme": "dark"}}', id="valid"),
         pytest.param(b"\xef\xbb\xbf{}", id="valid-with-bom"),
-        pytest.param(b"\xff\xfe{", id="not-utf8"),
     ],
 )
 def test_reports_nothing(files: tuple[Path, Path], content: bytes | None) -> None:

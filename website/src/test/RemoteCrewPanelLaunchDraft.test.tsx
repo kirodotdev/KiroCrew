@@ -6,7 +6,7 @@
  */
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { renderWithProviders } from './helpers'
+import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { __resetErrorJournalForTests } from '../utils/errorReport'
 import reducer, { dropLaunchedCrewDraft, setCrewLaunchDraft } from '../store/instancesSlice'
@@ -103,7 +103,7 @@ describe('RemoteCrewPanel launch draft', () => {
       suggested_target: { license: 'pro', start_url: 'https://example.awsapps.com/start', region: '' },
     })
     const u = userEvent.setup()
-    const first = renderWithProviders(<RemoteCrewPanel />)
+    const first = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     await u.type(await screen.findByRole('textbox', { name: 'Subnet ID (optional)' }), 'subnet-0123abcd')
@@ -161,7 +161,7 @@ describe('RemoteCrewPanel launch draft', () => {
     vi.mocked(api.cloudLaunch).mockResolvedValue(RUNNING_JOB)
     vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB)
     const u = userEvent.setup()
-    const first = renderWithProviders(<RemoteCrewPanel />)
+    const first = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     await u.type(await screen.findByRole('textbox', { name: 'Subnet ID (optional)' }), 'subnet-0123abcd')
@@ -210,7 +210,7 @@ describe('RemoteCrewPanel launch draft', () => {
     let finish: (job: typeof RUNNING_JOB) => void = () => {}
     vi.mocked(api.cloudLaunch).mockReturnValue(new Promise(resolve => { finish = resolve }) as never)
     const u = userEvent.setup()
-    const first = renderWithProviders(<RemoteCrewPanel />)
+    const first = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     const subnet = await screen.findByRole('textbox', { name: 'Subnet ID (optional)' })
@@ -241,7 +241,7 @@ describe('RemoteCrewPanel launch draft', () => {
     // The first setup has finished, so a second launch is offered.
     vi.mocked(api.cloudLaunchStatus).mockResolvedValue({ ...RUNNING_JOB, status: 'done' as const, instance_id: 'i-0abc123456789def0' })
     const u = userEvent.setup()
-    const first = renderWithProviders(<RemoteCrewPanel />)
+    const first = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     const subnet = await screen.findByRole('textbox', { name: 'Subnet ID (optional)' })
@@ -293,7 +293,7 @@ describe('RemoteCrewPanel launch draft', () => {
     vi.mocked(api.cloudLaunch).mockResolvedValue(RUNNING_JOB)
     vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB)
     const u = userEvent.setup()
-    const first = renderWithProviders(<RemoteCrewPanel />)
+    const first = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     await u.click(await screen.findByRole('radio', { name: /Company SSO/i }))

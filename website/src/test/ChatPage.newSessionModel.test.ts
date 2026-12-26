@@ -41,6 +41,8 @@ const source = [
     .map(f => readFileSync(join(OWNER_DIR, f), 'utf-8')),
   ...readdirSync(PAGES_DIR).filter(f => /^useChatPage.*\.ts$/.test(f) && !/\.test\./.test(f)).sort()
     .map(f => readFileSync(join(PAGES_DIR, f), 'utf-8')),
+  // The chip's resolver read lives in this shared hook, which the composer calls.
+  readFileSync(join(__dirname, '..', 'hooks', 'useSlotInheritedModel.ts'), 'utf-8'),
 ].join('\n')
 
 /** Arguments that are legitimate for a create-time model: nothing, or an

@@ -30,6 +30,7 @@ from plugin_import_helpers import (
 
 from kiro_crew.apps import plugin_import
 from kiro_crew.apps.plugin_import import PluginImportError, convert_plugin_package
+from kiro_crew.testing.links import make_dir_link
 
 
 def _probe_before_link_offenders(source: str) -> list[str]:
@@ -218,9 +219,7 @@ class TestStagingAndPublishRefusalsCarryACode:
         _skill(root / "skills", "alpha")
         out = tmp_path / "out"
 
-        with mock.patch.object(
-            plugin_import.os, "replace", side_effect=OSError(39, "Directory not empty")
-        ):
+        with mock.patch.object(os, "replace", side_effect=OSError(39, "Directory not empty")):
             with pytest.raises(plugin_import.PluginImportError) as exc:
                 plugin_import.convert_plugin_package(root, out)
 
@@ -627,7 +626,7 @@ class TestALinkedPackageRootIsRefusedBeforeItIsProbed:
         real.mkdir()
         (real / plugin_import.MANIFEST_FILENAME).write_text("{}", encoding="utf-8")
         linked = tmp_path / "linked"
-        linked.symlink_to(real, target_is_directory=True)
+        make_dir_link(linked, real)
 
         with pytest.raises(plugin_import.PluginImportError) as caught:
             plugin_import.find_plugin_manifest(linked)
@@ -641,7 +640,7 @@ class TestALinkedPackageRootIsRefusedBeforeItIsProbed:
         real = tmp_path / "real"
         real.mkdir()
         linked = tmp_path / "linked"
-        linked.symlink_to(real, target_is_directory=True)
+        make_dir_link(linked, real)
         probed: list[str] = []
         real_is_dir = Path.is_dir
 
@@ -737,7 +736,7 @@ class TestAFailedPublishDoesNotConsumeTheOutputDirectory:
         def _boom(src, dst):
             raise OSError(18, "Invalid cross-device link")
 
-        monkeypatch.setattr(plugin_import.os, "replace", _boom)
+        monkeypatch.setattr(os, "replace", _boom)
 
         with pytest.raises(plugin_import.PluginImportError) as caught:
             plugin_import.convert_plugin_package(source, out_dir)
@@ -874,7 +873,7 @@ class TestALinkedANCESTORIsRefusedBeforeAnyProbe:
         (elsewhere / "pkg" / "plugin.json").write_text("{}", encoding="utf-8")
         # The link stands at an ANCESTOR of the root, not at the root.
         link = tmp_path / "via"
-        link.symlink_to(elsewhere, target_is_directory=True)
+        make_dir_link(link, elsewhere)
         root = link / "pkg"
 
         with pytest.raises(plugin_import.PluginImportError) as exc:
@@ -892,7 +891,7 @@ class TestALinkedANCESTORIsRefusedBeforeAnyProbe:
         real.mkdir()
         (real / "plugin.json").write_text("{}", encoding="utf-8")
         root = tmp_path / "leaf"
-        root.symlink_to(real, target_is_directory=True)
+        make_dir_link(root, real)
 
         with pytest.raises(plugin_import.PluginImportError) as exc:
             plugin_import.find_plugin_manifest(root)

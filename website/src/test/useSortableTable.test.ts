@@ -62,6 +62,27 @@ describe('useSortableTable', () => {
     expect(result.current.sorted.map(d => d.value)).toEqual([3, 2, 1])
   })
 
+  it('sorts by the default when the saved key has no comparator any more', () => {
+    // A column removed since the sort was saved must not leave the rows in
+    // raw order with no header marked.
+    localStorage.setItem('sort:test-gone', JSON.stringify({ key: 'status', dir: 'asc' }))
+    const { result } = renderHook(() => useSortableTable(data, 'test-gone', comparators, { key: 'name', dir: 'asc' }, { resetUnknownKey: true }))
+    expect(result.current.sort).toEqual({ key: 'name', dir: 'asc' })
+    expect(result.current.sorted.map(d => d.name)).toEqual(['Alice', 'Bob', 'Charlie'])
+    // The next click on the default column continues from it.
+    act(() => result.current.toggle('name'))
+    expect(result.current.sort).toEqual({ key: 'name', dir: 'desc' })
+  })
+
+  it('keeps every key for a caller that orders rows itself from the returned sort', () => {
+    // No comparators at all: the caller sorts from `sort`, so no key is unknown.
+    const { result } = renderHook(() => useSortableTable(data, 'test-state-only', {}, { key: 'value', dir: 'desc' }))
+    act(() => result.current.toggle('name'))
+    expect(result.current.sort).toEqual({ key: 'name', dir: 'asc' })
+    act(() => result.current.toggle('name'))
+    expect(result.current.sort).toEqual({ key: 'name', dir: 'desc' })
+  })
+
   it('returns to defaultSort on third click', () => {
     const { result } = renderHook(() => useSortableTable(data, 'test-def-cycle', comparators, { key: 'value', dir: 'asc' }))
     act(() => result.current.toggle('name'))

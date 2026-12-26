@@ -14,6 +14,7 @@
  */
 
 import { safeSetItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Distinct from `SLOT_DIRTY_KEY_PREFIX`, and deliberately not a prefix of it. */
 export const CLOSING_KEY_PREFIX = 'mc-slot-closing:'
@@ -437,3 +438,4 @@ export function __resetClosingIntentForTests(): void {
     /* storage unavailable -- nothing to reset */
   }
 }
+registerModuleStateReset(__resetClosingIntentForTests)

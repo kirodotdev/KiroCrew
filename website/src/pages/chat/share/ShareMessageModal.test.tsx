@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import ShareMessageModal from './ShareMessageModal'
 import { SHARE_REPO_URL } from './shareSupport'
 
@@ -189,6 +189,24 @@ describe('ShareMessageModal', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Post text' }), { target: { value: 'wow' } })
     await clickWhenEnabled('share-x')
     await waitFor(() => expect(open).toHaveBeenCalledWith('https://x.com/intent/post?text=wow', '_blank', 'noopener,noreferrer'))
+    // That late open runs after awaits, where a blocker refuses it too, so the
+    // composer address itself is left on screen.
+    // Text, never a link: any open of it must re-read the site policy, which
+    // the Share on buttons do.
+    expect(screen.getByTestId('share-intent-url')).toHaveTextContent('https://x.com/intent/post?text=wow')
+    expect(screen.queryByRole('link', { name: 'https://x.com/intent/post?text=wow' })).toBeNull()
+  })
+
+  it('shows no composer address when the pre-opened tab carried the open', async () => {
+    vi.stubGlobal('ClipboardItem', class { constructor(_items: unknown) {} })
+    stubClipboard({ write: vi.fn().mockResolvedValue(undefined) })
+    const tab = { opener: {} as unknown, location: { href: '' } }
+    vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window)
+    await renderModal()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Post text' }), { target: { value: 'wow' } })
+    await clickWhenEnabled('share-x')
+    await waitFor(() => expect(tab.location.href).toBe('https://x.com/intent/post?text=wow'))
+    expect(screen.queryByTestId('share-intent-url')).toBeNull()
   })
 
   it('shows a focus ring on the editable card text and mirrors edits into the scan', async () => {
@@ -441,6 +459,68 @@ describe('ShareMessageModal', () => {
     expect(screen.queryByTestId('share-linkedin')).toBeNull()
     // The local actions do not depend on the site list.
     expect(screen.getByTestId('share-download')).not.toBeDisabled()
+  })
+
+  it('reads the site list again on Retry and draws the sites it returns', async () => {
+    dashCfgMock.mockRejectedValueOnce(new Error('offline'))
+    await renderModal()
+    const retry = await screen.findByTestId('share-sites-retry')
+    expect(dashCfgMock).toHaveBeenCalledTimes(1)
+    fireEvent.click(retry)
+    expect(await screen.findByTestId('share-x')).toBeInTheDocument()
+    expect(dashCfgMock).toHaveBeenCalledTimes(2)
+    expect(screen.queryByTestId('share-sites-error')).toBeNull()
+    expect(screen.queryByTestId('share-sites-retry')).toBeNull()
+  })
+
+  it('keeps Retry on the page after the site-list notice is closed', async () => {
+    dashCfgMock.mockRejectedValueOnce(new Error('offline'))
+    await renderModal()
+    const notice = await screen.findByTestId('share-sites-error')
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByTestId('share-sites-error')).toBeNull()
+    // Same shape as its neighbours in the action grid: an icon before the label.
+    expect(screen.getByTestId('share-sites-retry').querySelector('svg')).not.toBeNull()
+    // Away from the notice, a bare "Retry" would not say what it retries.
+    expect(screen.getByTestId('share-sites-retry')).toHaveTextContent('Retry loading sites')
+    fireEvent.click(screen.getByTestId('share-sites-retry'))
+    expect(await screen.findByTestId('share-x')).toBeInTheDocument()
+    expect(screen.getByTestId('share-linkedin')).toBeInTheDocument()
+    expect(screen.queryByTestId('share-sites-retry')).toBeNull()
+  })
+
+  it('drops the site-list notice and both Retries when policy withdraws sharing after a failed read', async () => {
+    dashCfgMock.mockRejectedValue(new Error('offline'))
+    const view = render(<ShareMessageModal onClose={() => {}} messageText="Triaged 47 issues." shareEnabled />)
+    expect(await screen.findByTestId('share-sites-error')).toBeInTheDocument()
+    view.rerender(<ShareMessageModal onClose={() => {}} messageText="Triaged 47 issues." shareEnabled={false} />)
+    await act(async () => { await dashCfgMock.mock.results.at(-1)?.value?.catch(() => {}) })
+    expect(screen.queryByTestId('share-sites-error')).toBeNull()
+    expect(screen.queryByTestId('share-sites-retry')).toBeNull()
+    // The text the person wrote can still be copied out.
+    expect(screen.getByTestId('share-copy-text')).toBeEnabled()
+  })
+
+  it('offers no button-row Retry when policy withdraws sharing after the notice was closed', async () => {
+    dashCfgMock.mockRejectedValueOnce(new Error('offline'))
+    const view = render(<ShareMessageModal onClose={() => {}} messageText="Triaged 47 issues." shareEnabled />)
+    const notice = await screen.findByTestId('share-sites-error')
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.getByTestId('share-sites-retry')).toBeInTheDocument()
+    // The withdrawal's own reread stays unanswered, so the closed notice stays closed.
+    dashCfgMock.mockImplementationOnce(() => new Promise(() => {}))
+    view.rerender(<ShareMessageModal onClose={() => {}} messageText="Triaged 47 issues." shareEnabled={false} />)
+    expect(dashCfgMock).toHaveBeenCalledTimes(2)
+    expect(screen.queryByTestId('share-sites-error')).toBeNull()
+    expect(screen.queryByTestId('share-sites-retry')).toBeNull()
+  })
+
+  it('offers no Retry when the policy permits no site', async () => {
+    dashCfgMock.mockResolvedValue({ social_share_sites: [] })
+    await renderModal()
+    expect(screen.queryByTestId('share-x')).toBeNull()
+    expect(screen.queryByTestId('share-sites-error')).toBeNull()
+    expect(screen.queryByTestId('share-sites-retry')).toBeNull()
   })
 
   it('re-reads the site list before navigating and stops when the site was withdrawn', async () => {

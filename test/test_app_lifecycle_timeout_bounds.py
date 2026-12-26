@@ -190,10 +190,11 @@ def test_a_run_time_clamp_is_logged_every_run(
         got = lifecycle_timeout_seconds(raw, app_name="timeout-app", field_name="onEnableTimeout")
         lifecycle_timeout_seconds(raw, app_name="timeout-app", field_name="onEnableTimeout")
     assert got == expected and type(got) is int
-    assert len(caplog.records) == 2, caplog.text
+    clamps = [r for r in caplog.records if r.name == "kiro_crew.apps.manifest_lifecycle_timeouts"]
+    assert len(clamps) == 2, caplog.text
     assert all(
         "timeout-app" in r.getMessage() and "setup.onEnableTimeout" in r.getMessage()
-        for r in caplog.records
+        for r in clamps
     ), caplog.text
 
 
@@ -206,7 +207,9 @@ def test_a_value_used_as_written_logs_nothing(
     with caplog.at_level(logging.WARNING, logger="kiro_crew.apps.manifest_lifecycle_timeouts"):
         got = lifecycle_timeout_seconds(raw, app_name="timeout-app", field_name="onEnableTimeout")
     assert got == expected
-    assert caplog.records == []
+    assert [
+        r for r in caplog.records if r.name == "kiro_crew.apps.manifest_lifecycle_timeouts"
+    ] == []
 
 
 def _with_raw_setup(real_get_app: Any, **setup: Any) -> Any:

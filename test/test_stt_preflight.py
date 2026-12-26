@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew.stt import capabilities as caps_mod
 from kiro_crew.stt import engine as engine_mod
 from kiro_crew.stt import models, preflight
@@ -656,7 +657,7 @@ class TestLoadMarker:
         marker.write_text(padded, encoding="utf-8")
         assert preflight.previous_load_crashed(tmp_path).code == preflight.CODE_LOAD_CRASHED
 
-    @pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="no O_NOFOLLOW here")
+    @requires_symlinks
     def test_a_symlinked_marker_is_not_followed(self, tmp_path: Path, ident) -> None:
         target = tmp_path / "elsewhere.json"
         target.write_text(
@@ -789,8 +790,8 @@ class TestProbeConsultsPreflight:
         assert engine_mod.CODE_UNSUPPORTED_CPU == preflight.CODE_UNSUPPORTED_CPU
 
     def test_capabilities_do_not_touch_the_build_when_preflight_refuses(self, monkeypatch) -> None:
-        """`GET /api/stt/status` reads the build's capabilities in-process, and
-        that call runs `ggml_cpu_init` -- the very code that faults."""
+        """Reading the build's capabilities runs `ggml_cpu_init` -- the very code
+        that faults."""
         from kiro_crew.stt import capabilities as caps_mod
 
         monkeypatch.setattr(
@@ -804,6 +805,36 @@ class TestProbeConsultsPreflight:
         caps = engine_mod.WhisperEngine.capabilities()
         assert caps.known is False
         assert "refused" in caps.detail
+
+    def test_capabilities_come_from_the_childs_report_and_never_a_read_here(
+        self, monkeypatch
+    ) -> None:
+        """The in-process read holds the GIL until the native call returns, so one
+        that stalls (Metal device init on macOS) freezes the gateway past every
+        timeout. The child already ran that call under a kill deadline."""
+        monkeypatch.setattr(preflight, "verdict", lambda: preflight.Verdict(True, raw=_AVX2_BUILD))
+        monkeypatch.setattr(
+            caps_mod, "_system_info", lambda binding=None: pytest.fail("read the build in-process")
+        )
+        caps = engine_mod.WhisperEngine.capabilities()
+        assert caps.backend == caps_mod.BACKEND_CPU
+        assert "AVX2" in caps.cpu_features
+        assert caps.raw == _AVX2_BUILD
+
+    def test_a_child_that_timed_out_leaves_capabilities_unknown(self, monkeypatch) -> None:
+        """A probe that outlived its deadline is the host where the read stalls; reading
+        it here instead would stall this process with no deadline at all."""
+        monkeypatch.setattr(
+            preflight,
+            "verdict",
+            lambda: preflight.Verdict(True, detail="the speech runtime probe did not finish"),
+        )
+        monkeypatch.setattr(
+            caps_mod, "_system_info", lambda binding=None: pytest.fail("read the build in-process")
+        )
+        caps = engine_mod.WhisperEngine.capabilities()
+        assert caps.known is False
+        assert caps.accelerated is False
 
 
 class _FakeModel:

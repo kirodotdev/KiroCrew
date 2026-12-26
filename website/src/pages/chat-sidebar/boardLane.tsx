@@ -3,7 +3,8 @@
  *  own folder rows, reorderable per column) and the unfile strip. */
 import { Fragment } from 'react'
 import { OverlayPortal } from '../../components/overlayRoot'
-import { Plus, X, EyeOff, FolderPlus, MessageSquarePlus, ChevronRight, MoreVertical, Tag as TagIcon, GripVertical, Server } from 'lucide-react'
+import { Plus, X, EyeOff, FolderPlus, MessageSquarePlus, ChevronRight, MoreVertical, Tag as TagIcon, GripVertical, Server, Loader2 } from 'lucide-react'
+import { LIST_BODY_CLS } from '../../components/listShell'
 import { FolderBody } from '../../components/FolderBody'
 import { FolderRail } from '../../components/FolderRail'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -17,7 +18,7 @@ import { safeSetItem } from '../../utils/safeStorage'
 import TagManagerList from '../../components/TagManagerList'
 import { DndActiveProbe, DndDroppable } from '../../components/dnd'
 import { collectFolderSubtreeIds, countWithSubfolders } from '../../utils/folderTree'
-import { isEmptyBotSubfolder, isMateManaged } from '../../utils/mateFolders'
+import { isMateManaged } from '../../utils/mateFolders'
 import type { ChatFolder, ChatTag } from '../../types'
 import { SESSION_LANES } from '../chat/sessionLane'
 import { SessionRowWindowScroller } from '../chat/sessionRowWindow'
@@ -32,13 +33,14 @@ import { BOARD_FOLDER_BODY_CLS, FOLDER_BODY_OPEN_PADDING, PinnedSessionDivider, 
 import type { LaneRows } from './laneRows'
 import type { FolderBlocks } from './folderBlocks'
 import type { SidebarScope } from './scope'
+import { SlotListSkeleton } from './SlotListLoading'
 import { offlineProps } from '../../utils/offline'
 
 /** The board lane renderer for one shell render. */
 export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
   const { activeDrag, addColumnAfterMutation, attachStripEdges, boardError, boardFolderCollapsed,
     boardPeerCount, closeColumnPopover, columnEditId, columnMatches, columnPopoverImeLatch, columnPopoverRef,
-    connected, createChatInFolder, deleteColumnWithConfirm, derivedHintCol, dndSensors,
+    connected, gatewayConnecting, createChatInFolder, deleteColumnWithConfirm, derivedHintCol, dndSensors,
     dropSlotMutation, editName, editScope, editingId, flatView, folderCompare, countSubfolderContents, folderCreateError, folderSortMode,
     folderCreateMountAbsent, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef, folderReorderable,
     folderSubtrees, folders, handleSidebarDragCancel, handleSidebarDragEnd, handleSidebarDragStart, heldLane,
@@ -46,7 +48,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
     nativeSessionDrag, onMenuCloseAutoFocus, onOpenSlotInNewTab, orderedColumns, popoverPos,
     renameCommit, renderFolderCreateError, renderFolderMenuItems, renderSessionRow, reorderColumnsMutation, reportDndActive,
     revealFlash, rootFolders, setBoardError, setColumnEditId, setDerivedHintCol, setEditName, setEditScope,
-    setEditingId, setFilterSortOpen, setFolderModal, setFolderOfflineNotice, setFoldersShelved, sidebarRows, slotFolders, foldersHoldingSessions,
+    setEditingId, setFilterSortOpen, setFolderModal, setFolderOfflineNotice, setFoldersShelved, sidebarRows, slotFolders, slotListLoading,
     startsAutomaticSection, stripEdges, tagById, toggleColumnCollapse, unfiledAboveFolders,
     updateColumnMutation } = shell
   // Does any descendant (direct or nested) of `folderId` contain a slot from `slots`?
@@ -77,11 +79,10 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
     // the collapse state it no longer has anything to remember.
     const emptyBody = hideEmptyFolderBody && deepChildren.length === 0 && childSlots.length === 0
     const collapsed = boardFolderCollapsed(columnId, folder)
-    // A mate's folder is managed for the person: open and collapse only. No
-    // menu, rename, new chat, drag, or drop -- the list view's rule.
+    // A mate's folder is managed for the person: open and collapse, and a menu
+    // that holds only the way to its Bot (or Delete folder on an empty
+    // sub-folder). No rename, new chat, drag, or drop -- the list view's rule.
     const mateManaged = isMateManaged(folder, folders)
-    // An empty Bot sub-folder opens a Delete-only menu; the list view's rule.
-    const botDeletable = mateManaged && isEmptyBotSubfolder(folder, folders, foldersHoldingSessions.has(folder.id))
     // Valid "Move folder to" destinations: everything outside this folder's
     // own subtree (cycle guard). One O(1) lookup, computed once per row.
     const subtreeIds = folderSubtrees.get(folder.id) ?? collectFolderSubtreeIds(folders, folder.id)
@@ -162,7 +163,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
         {/* Only the header opens the folder menu; body rows keep their own
          * menus and the rename input keeps its native editing menu. */}
         <ContextMenu>
-          <ContextMenuTrigger asChild disabled={!!forceCollapsed || (mateManaged && !botDeletable) || (editingId === folder.id && editScope === columnId)}>
+          <ContextMenuTrigger asChild disabled={!!forceCollapsed || (editingId === folder.id && editScope === columnId)}>
         {/* Same rule as the tree row: a column copy with no body has nothing to
          *  toggle, so it is not a control - no button role, no tab stop, no
          *  pointer cursor, no expanded state and no handler. It stays draggable,
@@ -209,7 +210,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
               // the row itself. Without it the row swallows every Space typed in a
               // focused DESCENDANT - the inline rename input below - because
               // preventDefault() drops the character and the folder collapses
-              // instead. Same guard as Clickable and UpdateModal.
+              // instead. Same guard as Clickable.
               onKeyDown: (e: React.KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleColumnCollapse(columnId, folder) } },
             })}
         >
@@ -232,12 +233,11 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
             // Double-click rename is a mouse-only power shortcut; the accessible
             // path is the ⋯-menu Rename item, so scope-disable the interaction rule.
             // eslint-disable-next-line jsx-a11y/no-static-element-interactions
-            <span className="flex-1 truncate" title={folderNameTitle(folder, folderSortMode, !mateManaged)} {...(mateManaged ? {} : offlineProps(connected, i18nT('utils.offline.rename_folders')))} onDoubleClick={e => { e.stopPropagation(); if (mateManaged) return; if (!connected) { setFolderOfflineNotice(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.rename_folders') })); return } setEditingId(folder.id); setEditScope(columnId); setEditName(folder.name) }}>{folder.name}</span>
+            <span className="flex-1 truncate" title={folderNameTitle(folder, folderSortMode, !mateManaged)} {...(mateManaged ? {} : offlineProps(connected, i18nT('utils.offline.rename_folders'), undefined, gatewayConnecting))} onDoubleClick={e => { e.stopPropagation(); if (mateManaged) return; if (!connected) { setFolderOfflineNotice(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.rename_folders') })); return } setEditingId(folder.id); setEditScope(columnId); setEditName(folder.name) }}>{folder.name}</span>
           )}
-          <span className="text-[10px] text-muted shrink-0">{count}</span>
           {/* List-view parity: an empty folder's row keeps its action cluster
             *  visible (see the note in renderFolderHeader). */}
-          {(!mateManaged || botDeletable) && !(editingId === folder.id && editScope === columnId) && (
+          {!(editingId === folder.id && editScope === columnId) && (
           <span className={`${emptyBody ? '' : 'opacity-0 '}group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 has-[[data-state=open]]:opacity-100 transition-opacity flex items-center gap-0.5`}>
             {/* ⋯ menu + a primary "new chat in folder" action, mirroring the
              *  list-view folder header (renderFolderHeader) so board view has
@@ -256,7 +256,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
              *  existing stopPropagation stays so the header click/drag
              *  handlers never see the press. */}
             {!mateManaged && (
-            <button type="button" data-testid={`col-${columnId}-folder-${folder.id}-new-chat`} className="text-muted hover:text-accent bg-transparent border-none cursor-pointer p-[2px]" title={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} aria-label={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} {...offlineProps(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name }))}
+            <button type="button" data-testid={`col-${columnId}-folder-${folder.id}-new-chat`} className="text-muted hover:text-accent bg-transparent border-none cursor-pointer p-[2px]" title={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} aria-label={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} {...offlineProps(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name }), gatewayConnecting)}
               onClick={e => { e.stopPropagation(); createChatInFolder(folder.id, { columnId, inNewTab: onOpenSlotInNewTab ? createTabModeForClick(e) : false }) }}
               onMouseDown={e => { e.stopPropagation(); if (e.button === 1 && onOpenSlotInNewTab) e.preventDefault() }}
               onAuxClick={onOpenSlotInNewTab ? (e => {
@@ -270,6 +270,9 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
             </button>)}
           </span>
           )}
+          {/* Last, after the cluster that keeps its width while hidden, so the
+            *  count sits in one column on every row, a Bot's row included. */}
+          <span className="text-[10px] text-muted shrink-0">{!slotListLoading && count}</span>
         </div>
           </ContextMenuTrigger>
           <ContextMenuContent data-testid={`col-${columnId}-folder-${folder.id}-context-menu`} className="min-w-[180px]" onClick={e => e.stopPropagation()} onCloseAutoFocus={onMenuCloseAutoFocus}>
@@ -299,7 +302,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
                   createChatInFolder(folder.id, { columnId, inNewTab: 'background' })
                 }) : undefined}
                 onClick={e => createChatInFolder(folder.id, { columnId, inNewTab: onOpenSlotInNewTab ? createTabModeForClick(e) : false })}
-                title={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} aria-label={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} {...offlineProps(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name }))}
+                title={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} aria-label={i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })} {...offlineProps(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name }), gatewayConnecting)}
                 className="w-full flex items-center gap-2.5 px-4 py-2 rounded-md text-[11px] text-muted hover:text-accent hover:bg-bg-hover transition-all bg-transparent border-none cursor-pointer text-left">
                 <span>{i18nT('pages.chatSidebar.new_chat_in_name', { name: folder.name })}</span><MessageSquarePlus size={11} className="shrink-0 ml-auto" />
               </button>
@@ -556,7 +559,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
                         </span>
                       )}
                     </div>
-                    <span data-testid={`column-count-${col.id}`} className="text-[11px] text-muted shrink-0">{colSlots.length}</span>
+                    <span data-testid={`column-count-${col.id}`} className="text-[11px] text-muted shrink-0">{!slotListLoading && colSlots.length}</span>
                     <button type="button" data-testid={`column-new-folder-${col.id}`} className="text-muted hover:text-accent bg-transparent border-none cursor-pointer shrink-0 p-[2px]" title={i18nT('pages.chatSidebar.new_folder')} aria-label={i18nT('pages.chatSidebar.new_folder')} onClick={() => { setFolderModal({ mode: 'create', parentId: '' }) }}><FolderPlus size={12} /></button>
                     {!laneDef && <button type="button" data-testid={`column-edit-${col.id}`} className="text-muted hover:text-accent bg-transparent border-none cursor-pointer shrink-0 p-[2px]" title={i18nT('pages.chatSidebar.filter_manage_tags')} aria-label={i18nT('pages.chatSidebar.filter_manage_tags')} onClick={() => setColumnEditId(columnEditId === col.id ? null : col.id)}><TagIcon size={12} /></button>}
                     <button
@@ -766,7 +769,9 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
                           </DndContext>
                           )}
                           {!unfiledFirst && ungroupedRows}
-                          {!hasAny && <div className="text-muted text-[12px] text-center py-4">{i18nT('pages.chatSidebar.no_sessions')}</div>}
+                          {!hasAny && (slotListLoading
+                            ? <SlotListSkeleton rows={3} />
+                            : <div className="text-muted text-[12px] text-center py-4">{i18nT('pages.chatSidebar.no_sessions')}</div>)}
                         </>
                       )
                     })()}
@@ -805,5 +810,15 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
           </div>
           </div>
   )
-  return { renderBoardLane }
+  /** The body while a board user's columns are still loading: their lanes are
+   *  not known yet, and the list in their place would be the wrong view. */
+  const renderColumnsLoading = (): React.ReactNode => (
+    <div className={`${LIST_BODY_CLS} flex items-start justify-center`} data-testid="board-columns-loading">
+      <div role="status" className="flex items-center gap-2 px-3 py-4 text-[12px] text-muted">
+        <Loader2 size={14} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+        {i18nT('pages.chatSidebar.loading_board')}
+      </div>
+    </div>
+  )
+  return { renderBoardLane, renderColumnsLoading }
 }

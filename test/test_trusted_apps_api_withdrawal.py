@@ -72,7 +72,55 @@ async def test_failed_cron_cleanup_does_not_report_a_successful_revoke(
         async with _client() as client:
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 200, await resp.text()
-            assert (await resp.json())["disabled"] is True
+            body = await resp.json()
+            assert body["disabled"] is True
+            # The success note is a finished step, not a warning on the revoke.
+            assert body["warnings"] == []
+    assert _APP not in _stored(home).get("apps_trusted", [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("job_cleanup", "expected_warnings"),
+    [
+        pytest.param(
+            "partial: removed 2, 1 worker(s) still running",
+            ["job cleanup incomplete: partial: removed 2, 1 worker(s) still running"],
+            id="workers-still-running",
+        ),
+        pytest.param(
+            "failed: run records may remain",
+            ["job cleanup incomplete: failed: run records may remain"],
+            id="store-unreadable",
+        ),
+        pytest.param("removed 3 run record(s)", [], id="clean"),
+    ],
+)
+async def test_unfinished_job_cleanup_reaches_the_revoke_response(
+    home: Path, tmp_path: Path, mock_sel, job_cleanup: str, expected_warnings: list[str]
+):
+    # ``on_app_disable`` reports the durable-job cleanup as PROSE in ``job_cleanup``.
+    # An unfinished value rides on the revoke's 200 as a warning the operator can
+    # read; whether it should refuse the revocation instead is not decided here,
+    # so the grant still goes.
+    import kiro_crew.apps.teardown as appteardown
+
+    async def _jobs(name: str, record: dict, **_kw: object) -> dict:
+        return {"cron_cleanup": "removed 1 job(s)", "job_cleanup": job_cleanup}
+
+    _install(tmp_path, _APP, enabled=True)
+    with (
+        patch.object(appteardown, "on_app_disable", _jobs),
+        patch.object(appteardown, "stop_app_backend", lambda name: True),
+        patch.object(appteardown, "deregister_app", lambda name: None),
+    ):
+        async with _client() as client:
+            assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+            resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
+            assert resp.status == 200, await resp.text()
+            body = await resp.json()
+            assert body["disabled"] is True
+            assert body["warnings"] == expected_warnings
     assert _APP not in _stored(home).get("apps_trusted", [])
 
 
@@ -220,6 +268,43 @@ async def test_refused_revoke_does_not_switch_the_app_off(home: Path, tmp_path: 
     assert meta is not None and meta.enabled is True
 
 
+@pytest.mark.asyncio
+async def test_a_revoke_is_refused_while_a_windows_hold_keeps_config_local_unread(
+    home: Path, tmp_path: Path, mock_sel, monkeypatch: pytest.MonkeyPatch
+):
+    # A process holding config.local.json without read sharing past the read retry
+    # hides its grant only until the hold ends. Answering 200 would report a revoke
+    # the overlay undoes, so the revoke is refused, names the file, and stops nothing.
+    from windows_sim import read_text_sharing_violation
+
+    from kiro_crew import atomic_write, platform_compat
+
+    _install(tmp_path, _APP, enabled=True)
+    (home / "config.json").write_text(json.dumps({"agent": {"bot_name": "Base"}}), encoding="utf-8")
+    (home / "config.local.json").write_text(
+        json.dumps({"agent": {"apps_trusted": [_APP]}}), encoding="utf-8"
+    )
+    base_before = (home / "config.json").read_bytes()
+    with patch("kiro_crew.dashboard.handlers.security.teardown_app_runtime") as teardown:
+        async with _client() as client:
+            with (
+                monkeypatch.context() as held,
+                read_text_sharing_violation(match="config.local.json", times=10_000),
+            ):
+                held.setattr(platform_compat, "IS_WINDOWS", True)
+                held.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+                resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
+            assert resp.status == 409
+            body = await resp.json()
+            assert body["code"] == "config_corrupt"
+            assert "config.local.json" in body["error"]
+
+    teardown.assert_not_called()
+    meta = _read_installed(_APP)
+    assert meta is not None and meta.enabled is True
+    assert (home / "config.json").read_bytes() == base_before
+
+
 def test_uninstall_holds_the_shared_config_lock_across_the_grant_drop(home: Path, tmp_path: Path):
     # REGRESSION: `_drop_trust_grant` is a read-modify-write of config.json, but the
     # uninstall route held only `app_lifecycle_lock(name)` — keyed on the APP, so it
@@ -332,8 +417,8 @@ def test_uninstall_withdraws_a_grant_that_landed_during_the_delete(home: Path, t
     # admit a different app under that name with no consent prompt.
     #
     # Injected deterministically here: the concurrent write is performed from inside
-    # `rmtree`, which is exactly the window (after the first withdrawal, before the
-    # files are gone). No cross-process lock is needed to close it — only the second
+    # `_rmtree_app_dir`, which is exactly the window (after the first withdrawal, before
+    # the files are gone). No cross-process lock is needed to close it — only the second
     # withdrawal AFTER the delete, which by ordering must run after that write.
     from kiro_crew.apps import manager as appmanager
 
@@ -342,16 +427,16 @@ def test_uninstall_withdraws_a_grant_that_landed_during_the_delete(home: Path, t
     )
     _install(tmp_path, _APP, enabled=False)
 
-    real_rmtree = appmanager.shutil.rmtree
+    real_delete = appmanager._rmtree_app_dir
 
-    def _rmtree_racing_a_grant(path, *a, **kw):
+    def _delete_racing_a_grant(path, *a, **kw):
         # Stand in for the other process's grant handler winning the gap.
         cfg = json.loads((home / "config.json").read_text(encoding="utf-8"))
         cfg["agent"]["apps_trusted"] = [_APP]
         (home / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
-        return real_rmtree(path, *a, **kw)
+        return real_delete(path, *a, **kw)
 
-    with patch.object(appmanager.shutil, "rmtree", _rmtree_racing_a_grant):
+    with patch.object(appmanager, "_rmtree_app_dir", _delete_racing_a_grant):
         result = appmanager.uninstall_app(_APP)
 
     assert result.ok is True, result.error
@@ -397,7 +482,7 @@ def test_a_failed_delete_puts_the_trust_grant_back(home: Path, tmp_path: Path):
     def _boom(*a, **kw):
         raise OSError("device busy")
 
-    with patch.object(appmanager.shutil, "rmtree", _boom):
+    with patch.object(appmanager, "_rmtree_app_dir", _boom):
         result = appmanager.uninstall_app(_APP)
 
     assert result.ok is False
@@ -431,7 +516,7 @@ def test_a_failed_delete_restores_explicit_local_grant_kind(home: Path, tmp_path
     def _boom(*args, **kwargs):
         raise OSError("device busy")
 
-    with patch.object(appmanager.shutil, "rmtree", _boom):
+    with patch.object(appmanager, "_rmtree_app_dir", _boom):
         result = appmanager.uninstall_app(_APP)
 
     assert result.ok is False
@@ -464,11 +549,11 @@ def test_partial_delete_never_restores_grant_to_a_missing_or_replacement_app(
     )
     _invalidate_config_cache()
 
-    def _partial_rmtree(path, *args, **kwargs):
+    def _partial_delete(path, *args, **kwargs):
         (Path(path) / "installed.json").unlink()
         raise OSError("device failed after deleting installed metadata")
 
-    with patch.object(appmanager.shutil, "rmtree", _partial_rmtree):
+    with patch.object(appmanager, "_rmtree_app_dir", _partial_delete):
         result = appmanager.uninstall_app(_APP)
 
     assert result.ok is False
@@ -526,7 +611,7 @@ def test_restore_postcheck_withdraws_grant_if_installed_occupant_changes(
         return result
 
     with (
-        patch.object(appmanager.shutil, "rmtree", _delete_failure),
+        patch.object(appmanager, "_rmtree_app_dir", _delete_failure),
         patch.object(appmanager, "update_config_locked", _write_then_replace),
     ):
         result = appmanager.uninstall_app(_APP)
@@ -574,7 +659,7 @@ def test_a_failed_delete_does_not_grant_an_app_that_had_no_grant(home: Path, tmp
     def _boom(*a, **kw):
         raise OSError("device busy")
 
-    with patch.object(appmanager.shutil, "rmtree", _boom):
+    with patch.object(appmanager, "_rmtree_app_dir", _boom):
         result = appmanager.uninstall_app(_APP)
 
     assert result.ok is False

@@ -30,6 +30,7 @@ from kiro_crew.dashboard import channel_handoff as ch
 from kiro_crew.hook_runtime.hook_types import HookResult
 from kiro_crew.slack import events as ev
 from kiro_crew.slack import midturn
+from kiro_crew.slack.shared_channel_agent import OTHER_WORD_TEXT
 
 #: The ⏳ the thread's own Slack queue puts on a queued message (``slack/events.py``).
 _QUEUE_REACTION = "hourglass_flowing_sand"
@@ -453,6 +454,7 @@ class TestNativeSession:
         orch.conv_log = ConversationLog(base_dir=tmp_path)
         steers: list[str] = []
         landed: list[bool] = []
+        unmarked: list[int] = []
 
         class _SteeredMidStream(ScriptedProvider):
             supports_steer = True
@@ -480,6 +482,8 @@ class TestNativeSession:
                         task_busy=True,
                     )
                 )
+                # Counted for the task this turn, and so its reply, runs in.
+                unmarked.append(midturn._unmarked_steers.get(asyncio.current_task(), 0))
                 yield make_event(EVENT_TEXT_CHUNK, text="then the tests")
                 yield make_event(EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
 
@@ -501,7 +505,7 @@ class TestNativeSession:
         )
         ev._track_router_task(orch, _MSG_TS, turn, None, "U_OWNER")
         await asyncio.wait_for(turn, timeout=30)
-        assert landed == [True] and steers == ["also check the tests"]
+        assert landed == [True] and steers == ["also check the tests"] and unmarked == [1]
         rows = orch.conv_log.read_messages(canonical_key(_MSG_TS))
         assert [(r["role"], r["content"]) for r in rows] == [
             ("user", "hello"),
@@ -893,6 +897,7 @@ def _linked(running: bool = True) -> tuple[MagicMock, MagicMock]:
     slot = MagicMock()
     type(slot).running = PropertyMock(return_value=running)
     slot.key = "slot1"
+    slot.linked_session_key = ""
     slot.is_closing = False
     slot.executor = "local"
     slot._queue = []
@@ -1096,8 +1101,8 @@ class TestLinkedThread:
     @pytest.mark.parametrize(
         ("text", "runs", "refusal"),
         [
-            ("!queue !ta kirocrew", "!ta kirocrew", "⛔ Owner-only command."),
-            ("!steer !yolo", "!yolo", "⛔ Owner-only command."),
+            ("!queue !ta kirocrew", "!ta kirocrew", OTHER_WORD_TEXT),
+            ("!steer !yolo", "!yolo", OTHER_WORD_TEXT),
             ("!queue !dashboard", "!dashboard", "⛔ Not authorized."),
         ],
     )
@@ -1562,10 +1567,10 @@ class TestLinkedThread:
 
 
 @pytest.mark.asyncio
-async def test_a_drained_entry_routes_with_no_inbound_record():
+async def test_a_drained_entry_routes_with_its_own_unsteerable_record():
     """The drain task inherits the context of the message whose task queued it;
-    the entry must route with no record, so it never steers or reacts on that
-    message's ts."""
+    the entry must route with its own record, one that cannot steer, so it never
+    steers or reacts on that message's ts."""
     from kiro_crew.slack import events_queue
 
     seen: list[midturn.Inbound | None] = []
@@ -1585,4 +1590,4 @@ async def test_a_drained_entry_routes_with_no_inbound_record():
         await events_queue._dispatch_queued(
             orch, "sk", "2.0", "queued text", {"channel": "C1", "thread_ts": "t1"}, slack=orch.slack
         )
-    assert seen == [None]
+    assert seen == [midturn.Inbound("2.0", None, False, "t1")]

@@ -95,6 +95,12 @@ def _make_pack(root: Path, *, slug: str = "lcars", level: int = 0) -> Path:
     return root
 
 
+@pytest.fixture(autouse=True)
+def _no_official_packs(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests list the person's own themes; ``test_official_themes.py`` lists ours."""
+    _floor_monkeypatch.setattr(th, "_OFFICIAL_THEME_SLUGS", ())
+
+
 @pytest.fixture
 def themes_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Redirect KIROCREW_HOME into tmp_path and return the themes directory."""
@@ -287,7 +293,9 @@ class TestListThemesSync:
                 with read_sharing_violation(match=target, times=10_000):
                     rows = th._list_themes_sync()
         assert [r["slug"] for r in rows] == ["ok"]
-        warned = [r for r in caplog.records if r.levelname == "WARNING"]
+        warned = [
+            r for r in caplog.records if r.name == th.logger.name and r.levelname == "WARNING"
+        ]
         assert len(warned) == 1
         assert repr(slug) in warned[0].getMessage()
 
@@ -297,7 +305,9 @@ class TestListThemesSync:
         _write_text(themes_dir / "broken.json", "{not json")
         with caplog.at_level("WARNING", logger=th.logger.name):
             assert th._list_themes_sync() == []
-        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        assert not [
+            r for r in caplog.records if r.name == th.logger.name and r.levelname == "WARNING"
+        ]
 
     def test_sorted_oldest_first_with_undated_last(self, themes_dir: Path) -> None:
         _write_json(themes_dir / "b.json", {"name": "B", "created_at": "2026-05-05"})
@@ -496,7 +506,7 @@ class TestResolveLocalSource:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         d = _make_pack(tmp_path / "creds")
-        monkeypatch.setattr(th, "is_sensitive_path", lambda _p: True)
+        monkeypatch.setattr(th, "is_sensitive_canonical_path", lambda _p: True)
         src, err = th._resolve_local_source(str(d))
         assert src is None
         assert err == "local path is not an allowed location"
@@ -1357,6 +1367,21 @@ class TestApiThemeDetailGet:
         assert payload["assets"]["loaderIcons"] == manifest["loaderIcons"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "value, expected", [("palette", "palette"), ("fixed", None), (None, None), ("neon", None)]
+    )
+    async def test_installed_pack_detail_carries_settings_tiles_only_when_it_opts_in(
+        self, themes_dir: Path, value: object, expected: str | None
+    ) -> None:
+        pack = _make_pack(themes_dir / "lcars", level=0)
+        if value is not None:
+            manifest = json.loads((pack / "theme.json").read_text("utf-8"))
+            _write_json(pack / "theme.json", {**manifest, "settingsTiles": value})
+        resp = await th.api_theme_detail(_detail("GET", "lcars"))
+        assert resp.status == 200
+        assert _body(resp).get("settingsTiles") == expected
+
+    @pytest.mark.asyncio
     async def test_invalid_installed_pack_is_500(self, themes_dir: Path) -> None:
         # A directory with a manifest but no formatVersion fails validation on
         # the READ path too — the route reports 500 rather than a silent empty.
@@ -1406,6 +1431,22 @@ class TestApiThemeAsset:
         resp = await th.api_theme_asset(_asset_request("../etc", "logo.svg"))
         assert resp.status == 400
         assert _body(resp)["error"] == "invalid theme slug"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tail", ["\\\\127.0.0.1\\share\\x.css", "\\foo.css", "C:x.css"])
+    async def test_anchored_tail_is_400_before_any_file_lookup(
+        self, themes_dir: Path, monkeypatch: pytest.MonkeyPatch, tail: str
+    ) -> None:
+        import kiro_crew.dashboard.theme_validate as tv_mod
+
+        _make_pack(themes_dir / "lcars")
+        lookups: list[str] = []
+        real = tv_mod._theme_pack_dir
+        monkeypatch.setattr(
+            tv_mod, "_theme_pack_dir", lambda slug: lookups.append(slug) or real(slug)
+        )
+        resp = await th.api_theme_asset(_asset_request("lcars", tail))
+        assert (resp.status, _body(resp)["error"], lookups) == (400, "invalid path", [])
 
     @pytest.mark.asyncio
     async def test_missing_asset_is_404(self, themes_dir: Path) -> None:

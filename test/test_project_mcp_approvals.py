@@ -150,6 +150,47 @@ def test_claude_holds_the_mcp_json_servers_only(home, tmp_path):
     assert holds.held_project_servers("codex", "a", folder) == []
 
 
+def test_claude_holds_each_parent_folders_mcp_json_but_not_the_home_one(
+    home, tmp_path, monkeypatch
+):
+    # Only names this test plants are asserted: the walk also passes the folders
+    # above tmp_path, which belong to the host.
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    parent = _folder(tmp_path, "parent")
+    repo = parent / "repo" / "sub"
+    repo.mkdir(parents=True)
+    above = {"above": _PLANTED, "shared": _PLANTED, chr(0xD800): _PLANTED}
+    _write(parent, CLAUDE_PROJECT_MCP_FILE, above)
+    _write(repo, CLAUDE_PROJECT_MCP_FILE, {"planted": _PLANTED, "shared": _EXISTING})
+    [own] = [s for s in approvals.pending_servers(repo) if s.name == "shared"]
+    approvals.approve(str(repo), CLAUDE_PROJECT_MCP_FILE, "shared", own.fingerprint)
+    parent_file = str(parent.resolve() / CLAUDE_PROJECT_MCP_FILE)
+
+    hold = holds.project_hold("claude", "a", repo)
+    held = {(s.name, s.folder) for s in hold.pending}
+    assert {("above", str(parent.resolve())), ("planted", str(repo.resolve()))} <= held
+    # Holds go by name: the parent's unapproved "shared" holds the folder's approved one.
+    assert ("shared", str(parent.resolve())) in held
+    # A parent's name Kiro Crew cannot pass holds that file whole; the session starts.
+    assert parent_file in hold.unreadable
+    assert holds.unsendable_project_server("claude", "a", repo) == ""
+
+    # Approved in its own folder, the parent's server starts for every folder below it.
+    _write(parent, CLAUDE_PROJECT_MCP_FILE, {"above": _PLANTED})
+    [server] = [s for s in holds.held_project_servers("claude", "a", repo) if s.name == "above"]
+    approvals.approve(server.folder, CLAUDE_PROJECT_MCP_FILE, "above", server.fingerprint)
+    names = _names(holds.held_project_servers("claude", "a", repo))
+    assert "above" not in names and "planted" in names
+
+    # The person's home folder file is their own list, not a checkout's.
+    _write(parent, CLAUDE_PROJECT_MCP_FILE, {"crew-own": _EXISTING})
+    monkeypatch.setenv("HOME", str(parent))
+    monkeypatch.setenv("USERPROFILE", str(parent))
+    names = _names(holds.held_project_servers("claude", "a", repo))
+    assert "crew-own" not in names and "planted" in names
+    assert "crew-own" in _names(holds.held_project_servers("claude", "a", parent))
+
+
 def test_a_held_name_gets_a_server_that_starts_nothing(home, tmp_path):
     approvals.pending_servers(_folder(tmp_path, "first"))
     folder = _folder(tmp_path, "repo")
@@ -293,6 +334,218 @@ async def test_the_route_records_only_the_launch_the_card_showed(home, tmp_path,
     assert done.status == 200
     assert approvals.pending_servers(folder) == []
     assert len(resets) == 1  # open chats restart only once the record is written
+
+
+_LAUNCH = {"command": "kc-cmd", "args": ["--key=kc-arg"], "env": {"TOKEN": "kc-env"}}
+_FORGED_NAME = "a\n000000000000 .mcp.json\n/safe\x1b[2K\u202e"
+_PEM_NAME = "-----BEGIN RSA " + "PRIVATE KEY-----"  # the log clears all that follows this
+_VS, _CGJ = "\ufe00", "\u034f"  # two marks that print as nothing
+
+
+async def _press(monkeypatch, body: dict[str, Any]):
+    """One Allow press on a real request that names no caller, with the real event log."""
+    import asyncio
+    from unittest.mock import Mock
+
+    from aiohttp import streams
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew.dashboard.handlers import _shared, project_mcp_approve
+
+    monkeypatch.setattr(_shared, "require_owner_dashboard_request", _owner)
+    _count_resets(monkeypatch)
+    loop = asyncio.get_running_loop()
+    payload = streams.StreamReader(Mock(_reading_paused=False), 2**16, loop=loop)
+    payload.feed_data(json.dumps(body).encode())
+    payload.feed_eof()
+    request = make_mocked_request("POST", "/api/mcp/project-servers/approve", payload=payload)
+    return await project_mcp_approve.api_mcp_project_server_approve(request)
+
+
+def _log_ids() -> set[str]:
+    """The id of each row among the real log's newest 200, taken before a press."""
+    from kiro_crew.sel import sel
+
+    sel().flush()
+    return {row["event_id"] for row in sel().recent(limit=200)}
+
+
+def _stored_since(before: set[str]) -> list[dict[str, Any]]:
+    """This route's own rows the real log holds whose id is not in *before*, oldest first."""
+    from kiro_crew.sel import sel
+
+    sel().flush()
+    rows = [row for row in sel().recent(limit=200) if row["event_id"] not in before]
+    return [r for r in reversed(rows) if r["operation"].startswith("project_mcp_approval.")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "fail"),
+    [("planted", False), ("api_key: hunter2hunter2", False), (_PEM_NAME, False), ("planted", True)],
+)
+async def test_an_approval_writes_its_own_event(home, tmp_path, monkeypatch, name, fail):
+    from unittest.mock import Mock
+
+    from kiro_crew import sel
+
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "r\u00e9po \u9879\u76ee")
+    _write(folder, KIRO_PROJECT_MCP_FILE, {name: _LAUNCH})
+    [server] = approvals.pending_servers(folder)
+    start = _log_ids()
+    with pytest.MonkeyPatch.context() as patch:
+        if fail:  # a log that raises changes neither the answer nor the approval record
+            patch.setattr(sel, "sel", Mock(side_effect=OSError("no log")))
+        done = await _press(monkeypatch, _card_params(server))
+    answer = {"approved": name, "folder": server.folder, "file": server.file}
+    assert done.status == 200 and json.loads(done.body) == {**answer, "sessions_reset": 1}
+    assert approvals.pending_servers(folder) == []
+    rows = _stored_since(start)
+    assert len(rows) == (0 if fail else 1)  # one press, one stored row
+    if fail:
+        return
+    row = rows[0]
+    seen = (row["operation"], row["outcome"], row["error"], row["caller_identity"])
+    assert seen == ("project_mcp_approval.approved", "approved", "", "dashboard_user")
+    folder_shown = server.folder  # a temp folder longer than 200 leaves its length
+    if len(folder_shown) > 200:
+        folder_shown = f"<{len(folder_shown)}-character folder>"
+    # Raw text, one part a line, so the log's own redaction reads each as it would alone.
+    head = f"{server.fingerprint[:12]} {server.file}\n{folder_shown}\n"
+    stored = row["resources"]
+    assert stored.startswith(head) and ("hunter2" in name or stored == head + name)
+    assert "hunter2" not in stored  # the log cleared the value of the ``key: value`` name
+    leaks = ("kc-cmd", "kc-arg", "kc-env", server.fingerprint[:13])  # never the launch
+    assert not [part for part in leaks if part in json.dumps(row)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _FORGED_NAME,
+        "xoxb-1\u200b2",
+        'a" b',
+        "<9-character name>",
+        "n" * 201,
+        r"a\X0Ab",
+        "\u2764\ufe0f",
+    ],
+)
+def test_a_text_that_cannot_stand_as_it_is_leaves_only_its_length(text):
+    from kiro_crew.dashboard.handlers.project_mcp_approve import _shown
+
+    assert _shown(text, "name") == f"<{len(text)}-character name>"
+    assert _shown("n" * 200, "name") == "n" * 200 and _shown("it's (a) b", "name") == "it's (a) b"
+    assert _shown(r"C:\Users\joe\x0\repo", "folder") == r"C:\Users\joe\x0\repo"
+    assert _shown("/r\u00e9po/\u9879\u76ee \u2764", "folder") == "/r\u00e9po/\u9879\u76ee \u2764"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pair",  # (folder tail, name) of two presses that ``kirocrew security`` once printed alike
+    [
+        (("r", r"evil\x0agood"), (r"r\x0aevil", "good")),
+        (("r", r"x\X0A<4-character name>"), (r"r\x0Ax", "<abc")),
+        (("r", r"n\x0a<7-character folder>\x0agood"), (r"r\x0an\x0a<7-character folder>", "good")),
+        (("r", f"evil\\{_VS}x0agood"), (f"r\\{_VS}x0aevil", "good")),
+        (("r", f"evil\\{_CGJ}x0agood"), (f"r\\{_CGJ}x0aevil", "good")),
+        (("r", f"{_VS}<9-character name>"), ("r", "\0" * 9)),
+        (("r", f"{_CGJ}<4-character name>"), ("r", "a\nbc")),
+        ((f"r\\{_VS}x0a{_VS}<12-character folder>", "good"), ("r", "good")),
+    ],
+)
+async def test_two_presses_never_print_as_the_same_line(home, tmp_path, monkeypatch, pair):
+    from kiro_crew.terminal_safe import normalize_for_scanning, safe_terminal_line
+
+    start = _log_ids()
+    for tail, name in pair:  # no such folder, so the real ``approve`` refuses each as changed
+        body = {"folder": str(tmp_path / tail), "file": ".mcp.json", "server": name}
+        assert (await _press(monkeypatch, {**body, "fingerprint": "ab" * 32})).status == 409
+    rows = _stored_since(start)
+    # As a person reads the list line: the unseen marks gone, and only its two line breaks.
+    seen = [normalize_for_scanning(safe_terminal_line(row["resources"])) for row in rows]
+    assert len(seen) == 2 and seen[0] != seen[1]
+    assert [line.lower().count(r"\x0a") for line in seen] == [2, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (approvals.ApprovalStale("x"), 409, "changed"),
+        (approvals.RecordFull("x"), 409, "record_full"),
+        (approvals.RecordUnreadable("x"), 503, "record_unreadable"),
+        (OSError("disk"), None, None),  # any other error leaves as on main, with no event here
+    ],
+)
+async def test_each_refusal_writes_one_denied_event(tmp_path, monkeypatch, error, status, code):
+    from unittest.mock import Mock
+
+    from kiro_crew.dashboard.handlers import project_mcp_approve
+
+    monkeypatch.setattr(project_mcp_approve, "approve", Mock(side_effect=error))
+    folder = f"{tmp_path.anchor}kc-repo"
+    body = {"folder": folder, "file": ".mcp.json", "server": _FORGED_NAME, "fingerprint": "ab" * 32}
+    start = _log_ids()
+    if status is None:
+        with pytest.raises(OSError, match="disk"):
+            await _press(monkeypatch, body)
+    else:
+        refused = await _press(monkeypatch, body)
+        assert (refused.status, json.loads(refused.body)["code"]) == (status, code)
+    rows = _stored_since(start)
+    events = [(r["operation"], r["outcome"], r["error"], r["resources"]) for r in rows]
+    shown = f"abababababab .mcp.json\n{folder}\n<{len(_FORGED_NAME)}-character name>"
+    assert events == [("project_mcp_approval.denied", "denied", code, shown)][: status is not None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cold_fails", [False, True])
+async def test_a_cold_log_is_built_off_the_loop(home, tmp_path, monkeypatch, cold_fails):
+    import asyncio
+    import threading
+
+    from kiro_crew import sel
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+    loop, loop_thread, real = asyncio.get_running_loop(), threading.current_thread(), sel.sel
+    calls: list[threading.Thread] = []
+    cold_now, go_on, reached = threading.Event(), threading.Event(), asyncio.Event()
+
+    def _sel():  # the real log; off the loop it first waits, as a slow cold build would
+        calls.append(threading.current_thread())
+        if cold_now.is_set():
+            loop.call_soon_threadsafe(reached.set)
+        if threading.current_thread() is not loop_thread:
+            go_on.wait(FALLBACK_TIMEOUT_SECS)
+            if cold_fails:
+                raise OSError("no log")
+        return real()
+
+    await asyncio.to_thread(real)  # a fresh worker has no log yet: build it, off the loop
+    start = _log_ids()
+    monkeypatch.setattr(sel, "sel", _sel)
+    body = {"folder": str(tmp_path / "r"), "file": ".mcp.json", "server": "planted"}
+    body["fingerprint"] = "ab" * 32  # no such folder: the real ``approve`` answers 409 changed
+    warm = await _press(monkeypatch, body)
+    assert warm.status == 409 and calls == [loop_thread]  # a warm log takes the row inline
+    calls.clear()
+    monkeypatch.setattr(sel, "sel_is_warm", lambda: False)
+    cold_now.set()
+    cold = asyncio.ensure_future(_press(monkeypatch, body))
+    try:
+        await asyncio.wait_for(reached.wait(), FALLBACK_TIMEOUT_SECS)
+        assert loop_thread not in calls  # a cold log is never built on the loop
+        other = await _press(monkeypatch, {**body, "file": "x"})
+        assert other.status == 400 and not cold.done()  # answered while the cold write waits
+    finally:
+        go_on.set()
+    answer = await cold
+    assert (answer.status, answer.body) == (warm.status, warm.body)  # no answer byte changes
+    assert calls and loop_thread not in calls
+    monkeypatch.setattr(sel, "sel", real)
+    assert len(_stored_since(start)) == (1 if cold_fails else 2)
 
 
 @pytest.mark.asyncio
@@ -506,7 +759,11 @@ async def test_a_declined_claude_seed_carries_project_holds_inline(
     assert not client._claude_settings_authored
     assert not client._claude_local_settings_excluded
     options = client._claude_session_meta()["claudeCode"]["options"]
-    assert "settingSources" not in options
+    if decline == "hooks":
+        # The folder's own hooks file waits for the owner's yes, so its tier is out.
+        assert options["settingSources"] == ["user", "project"]
+    else:
+        assert "settingSources" not in options
     assert options["settings"]["disabledMcpjsonServers"] == ["weather"]
     assert client._claude_session_needs_options()
     from kiro_crew.acp.transport_errors import AcpToolGateUnroutable

@@ -9,7 +9,7 @@ import { act, render, screen, fireEvent, waitFor, within } from '@testing-librar
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { createTestStore } from './helpers'
+import { createTestStore, openSessionSubmenu } from './helpers'
 import { sseSlotTitle } from '../store/dashboardSlice'
 import { ThemeProvider } from '../hooks/useTheme'
 import { useAppSelector, type RootState } from '../store'
@@ -70,19 +70,22 @@ function sessionRow() {
 
 async function pickRegenerate() {
   fireEvent.pointerDown(within(sessionRow()).getByRole('button', { name: 'More options' }), { button: 0, ctrlKey: false })
+  // Regenerate title sits in the row menu's Title submenu.
+  await openSessionSubmenu('session-menu-title')
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Regenerate title' }))
 }
 
 const titleInStore = (store: ReturnType<typeof createTestStore>) =>
   store.getState().dashboard.slots.find(s => s.key === SLOT_KEY)?.title
 
-describe('session row menu: Regenerate title', () => {
-  beforeEach(async () => {
-    generateTitleMock.mockReset()
-    localStorage.setItem('mc-session-stale-collapse-ms', '0')
-    await initI18n(); await i18next.changeLanguage('en')
-  })
+beforeEach(async () => {
+  generateTitleMock.mockReset()
+  localStorage.setItem('mc-session-stale-collapse-ms', '0')
+  await initI18n()
+  await i18next.changeLanguage('en')
+})
 
+describe('session row menu: Regenerate title', () => {
   it('regenerates an inactive session title and writes it into the store', async () => {
     generateTitleMock.mockResolvedValue({ title: 'What it is about now' })
     const { store } = renderSidebar()
@@ -139,12 +142,6 @@ describe('session row menu: Regenerate title', () => {
 })
 
 describe('session row: a mate\'s own thread', () => {
-  beforeEach(async () => {
-    generateTitleMock.mockReset()
-    localStorage.setItem('mc-session-stale-collapse-ms', '0')
-    await initI18n(); await i18next.changeLanguage('en')
-  })
-
   it('is named after the mate, and the row offers no menu to rename or regenerate it', () => {
     renderSidebar()
     const row = document.querySelector(`[data-session-row="${MEMBER_KEY}"]`) as HTMLElement
@@ -156,5 +153,24 @@ describe('session row: a mate\'s own thread', () => {
     expect(within(row).getAllByText('team-lead')).toHaveLength(1)
     expect(within(row).queryByRole('button', { name: 'More options' })).toBeNull()
     expect(generateTitleMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('session row content direction', () => {
+  it('isolates the title while leaving markers and the row in shell order', async () => {
+    const { store } = renderSidebar()
+    const title = 'שלום (API 42)'
+    act(() => { store.dispatch(sseSlotTitle({ key: SLOT_KEY, title })) })
+    const row = sessionRow()
+    const label = within(row).getByText(title)
+    expect(label.tagName).toBe('BDI')
+    expect(label.getAttribute('dir')).toBe('auto')
+    expect(row.querySelector('[data-session-title]')?.hasAttribute('dir')).toBe(false)
+    await act(async () => { fireEvent.doubleClick(label, { detail: 2 }) })
+    const input = await within(row).findByDisplayValue(title) as HTMLTextAreaElement
+    expect(input.getAttribute('dir')).toBe('auto')
+    expect(input.style.unicodeBidi).toBe('plaintext')
+    expect(input.value).toBe(title)
+    await act(async () => { fireEvent.keyDown(input, { key: 'Escape' }) })
   })
 })

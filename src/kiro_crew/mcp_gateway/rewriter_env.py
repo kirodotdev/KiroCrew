@@ -255,17 +255,22 @@ def _expand_env_placeholders(
     notes: _RewritePassNotes | None = None,
     source: Mapping[str, str] | None = None,
     server: str | None = None,
+    logged: set[tuple[str | None, str]] | None = None,
 ) -> str:
     """Resolve ``${VAR}`` / ``${env:VAR}`` from *source* (default: the filtered
     :func:`_placeholder_source_env` view), leaving an unresolved reference as a
     literal ``${VAR}`` (kiro-cli parity, including dropping the ``env:`` prefix
     on a miss). A reference to a credential-filtered name is the same miss,
-    logged so the operator can tell a refusal from a typo. On Windows a name
+    logged so the operator can tell a refusal from a typo; a set name that only
+    a narrower *source* leaves out is logged as not filled. On Windows a name
     matches in any letter case, as the platform's own environment does.
 
     Encountering any reference marks the pass uncacheable via *notes* (see
     ``_RewritePassNotes.env_placeholder_seen``) — the environment is not a
     fingerprinted input, so a resolved value must never be served from cache.
+
+    A miss whose ``(server, name)`` is already in *logged* is not logged again;
+    a logged one is added to it.
     """
     env_view = _placeholder_source_env() if source is None else source
 
@@ -275,16 +280,28 @@ def _expand_env_placeholders(
             notes.env_placeholder_seen = True
         resolved = _placeholder_value(env_view, name)
         if resolved is None:
+            if logged is not None:
+                if (server, name) in logged:
+                    return f"${{{name}}}"
+                logged.add((server, name))
             key = _placeholder_key(name)
-            if key in os.environ or key in _configured_agent_env():
+            if key not in os.environ and key not in _configured_agent_env():
+                logger.warning(
+                    "declared env placeholder %r for MCP server %r is unset; " "left as a literal",
+                    name,
+                    server,
+                )
+            elif _placeholder_value(_placeholder_source_env(), name) is None:
                 logger.warning(
                     "declared env placeholder ${%s} names a credential-filtered "
                     "variable; left as a literal",
                     name,
                 )
             else:
+                # A narrower caller *source* left out a name the default view holds.
                 logger.warning(
-                    "declared env placeholder %r for MCP server %r is unset; " "left as a literal",
+                    "declared env placeholder ${%s} for MCP server %r is set but "
+                    "not filled by this expansion; left as a literal",
                     name,
                     server,
                 )
@@ -299,6 +316,7 @@ def _expand_env_map(
     *,
     notes: _RewritePassNotes | None = None,
     server: str | None = None,
+    logged: set[tuple[str | None, str]] | None = None,
 ) -> dict[str, Any]:
     """Expand placeholders in string values only; non-str values pass through
     (both readers ``str()``-coerce them identically, keeping the PoolKey hash
@@ -306,7 +324,7 @@ def _expand_env_map(
     source = _placeholder_source_env()
     return {
         k: (
-            _expand_env_placeholders(v, notes=notes, source=source, server=server)
+            _expand_env_placeholders(v, notes=notes, source=source, server=server, logged=logged)
             if isinstance(v, str)
             else v
         )
@@ -393,6 +411,9 @@ def _collect_target_env(
     apart from two different names sharing a key, which is warned about.
     Without it only the names inside this call are known.
     """
+    # Malformed maps carry no targets; the raw declaration census records the gap.
+    if not isinstance(mcp_servers, dict):
+        return
     owners: dict[str, str] = {} if key_owners is None else key_owners
     for server_name, entry in mcp_servers.items():
         if not isinstance(entry, dict) or not (

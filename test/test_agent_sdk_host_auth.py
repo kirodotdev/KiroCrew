@@ -19,13 +19,13 @@ from pathlib import Path
 import pytest
 from source_corpus import parsed_candidates
 
-from kiro_crew import acp_backends, kiro_cli_bundle, security
+from kiro_crew import acp_backends, identity_stores, kiro_cli_bundle, security
 from kiro_crew.acp import types as acp_types
 from kiro_crew.agent_sdk import host_auth, native_allow_stores, tool_gate
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.doctor_checks import render
 from kiro_crew.security import paths as security_paths
-from kiro_crew.security import paths_targets
+from kiro_crew.security import paths_lists, paths_targets
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 SRC = Path(__file__).resolve().parent.parent / "src"
@@ -51,6 +51,7 @@ _ALLOWED_STDLIB = frozenset(
         "os",
         "os.path",
         "pathlib",
+        "shlex",
         "sys",
         "types",
         "typing",
@@ -305,8 +306,22 @@ def test_the_override_pairing_is_the_declaration_projection() -> None:
     relocated token is still fenced. The pairing has to name the same leaf the
     floor fences and the same variable the resolver reads -- it was a third
     hand-maintained copy of both."""
-    assert security_paths._OVERRIDE_ANCHORED_LEAVES == (
-        host_auth.override_anchored_leaves() + native_allow_stores.override_anchored_leaves()
+    declared = (
+        host_auth.override_anchored_leaves()
+        + native_allow_stores.override_anchored_leaves()
+        + identity_stores.override_anchored_leaves()
+        + paths_lists._APPDATA_ANCHORED_LEAVES
+    )
+    # On Windows a row an app backend is sent another spelling of (goose's ``APPDATA``) names it too.
+    spelt = paths_targets._ADAPTER_SPELLING_ENVS
+    assert set(spelt) <= set(paths_targets._PROFILE_FOLDER_ENVS)
+    assert security_paths._OVERRIDE_ANCHORED_LEAVES == tuple(
+        (
+            (leaf, envs, under)
+            if leaf in paths_lists._PROFILE_FOLDER_LEAVES
+            else (leaf, (*envs, *(spelt[e] for e in envs if e in spelt)), under)
+        )
+        for leaf, envs, under in declared
     )
     assert security._OVERRIDE_ANCHORED_LEAVES is security_paths._OVERRIDE_ANCHORED_LEAVES
     assert security_paths._OVERRIDE_ANCHORED_LEAVES, "no leaf is override-anchored; vacuous"
@@ -776,80 +791,79 @@ def test_kas_messages_name_the_route_the_last_spawn_took(monkeypatch):
     from kiro_crew.agent_sdk import kas_bundle
 
     base = host_auth.signed_out_message("kas")
-    monkeypatch.setattr(
-        kas_route,
-        "_LAST_SPAWN_ROUTE",
-        kas_route.KasRoute(bundle=True, reason=kas_route.REASON_NO_KIRO_CLI),
-    )
+    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", kas_route.OWN_ENGINE)
     led = host_auth.signed_out_message("kas")
-    assert led == ("KAS runs on Kiro Crew's own engine because kiro-cli is not installed. " + base)
+    assert led == ("KAS runs on Kiro Crew's own engine. " + base)
     assert host_auth.sign_in_remedy("kas").startswith("KAS runs on Kiro Crew's own engine")
     assert "Kiro Crew's own engine" not in host_auth.signed_out_message("")
-    # A relay pinned to kiro-cli's launcher names kiro-cli's sign-in, and still
-    # ends at sending again, as the bundle route's doctor remedy does.
-    monkeypatch.setattr(
-        kas_route,
-        "_LAST_SPAWN_ROUTE",
-        kas_route.KasRoute(bundle=False, reason=kas_route.REASON_KIRO_CLI_LAUNCHER),
-    )
-    assert host_auth.signed_out_message("kas").endswith(
-        "Run `kiro-cli login` in your terminal, then send your message again."
-    )
+    # A KAS spawn never runs kiro-cli, so its message never names kiro-cli's sign-in.
+    assert "kiro-cli login" not in led
     assert "start a new chat" not in kas_bundle.KAS_BUNDLE_SIGN_IN_REMEDY
 
 
 def test_a_kas_message_for_a_runtime_names_that_runtimes_route(monkeypatch):
     """The route a caller passes is the failing runtime's own, so another
-    chat's later spawn on a different route does not change the message."""
+    chat's later spawn does not change the message."""
     from kiro_crew.acp import kas_route
 
     base = host_auth.declaration_for("kas").signed_out_message
-    bundle = kas_route.KasRoute(bundle=True, reason=kas_route.REASON_NO_KIRO_CLI)
-    launcher = kas_route.KasRoute(bundle=False, reason=kas_route.REASON_KIRO_CLI_LAUNCHER)
-    # The last spawn in the process went to the launcher relay...
-    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", launcher)
+    engine = kas_route.OWN_ENGINE
+    # No spawn in the process recorded a route yet...
+    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", None)
     # ...but this runtime runs Crew's own engine: its message says so.
-    assert host_auth.signed_out_message("kas", route=bundle) == f"{bundle.describe()}. {base}"
-    # And the reverse: a launcher runtime names kiro-cli's sign-in while the last
-    # spawn was the bundle.
-    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", bundle)
-    assert host_auth.signed_out_message("kas", route=launcher).endswith(
-        "Run `kiro-cli login` in your terminal, then send your message again."
-    )
+    assert host_auth.signed_out_message("kas", route=engine) == f"{engine.describe()}. {base}"
+    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", engine)
     # ``None`` is a runtime that recorded no route: the bare sentence.
     assert host_auth.signed_out_message("kas", route=None) == base
     # Unset keeps the process-wide reading for a caller holding no runtime.
-    assert host_auth.signed_out_message("kas") == f"{bundle.describe()}. {base}"
+    assert host_auth.signed_out_message("kas") == f"{engine.describe()}. {base}"
     # Another harness never takes a KAS route, passed or not.
-    assert host_auth.signed_out_message("", route=bundle) == host_auth.signed_out_message("")
+    assert host_auth.signed_out_message("", route=engine) == host_auth.signed_out_message("")
 
 
-def test_every_route_reason_reads_back_from_its_own_sentence():
-    """``kas_sentence_route`` rebuilds the sentence for a listed set of routes, so
-    a ``REASON_*`` added to ``kas_route`` and missed there would quietly keep the
-    English and lose its row kind. Every reason, on the arm a spawn records it on,
-    reads back as the route that wrote it."""
+def test_the_one_route_reads_back_from_its_own_sentence():
+    """``kas_sentence_route`` rebuilds the sentence for the one route a spawn
+    records (:data:`kas_route.OWN_ENGINE`), so the row keeps its kind; the bare
+    sentence reads back as no route."""
     from kiro_crew.acp import kas_route
 
-    reasons = [
-        value
-        for name, value in vars(kas_route).items()
-        if name.startswith("REASON_") and isinstance(value, str)
-    ]
-    assert reasons
-    routes = [kas_route.RELAY, kas_route.KasRoute(bundle=True)]
-    for reason in reasons:
-        if reason == kas_route.REASON_KIRO_CLI_LAUNCHER:
-            # The launcher reason is only ever recorded on the relay arm.
-            routes += [
-                kas_route.KasRoute(bundle=False, reason=reason, crew_auth=crew_auth)
-                for crew_auth in (False, True)
-            ]
-        else:
-            routes.append(kas_route.KasRoute(bundle=True, reason=reason))
-    for route in routes:
-        text = host_auth.signed_out_message("kas", route=route)
-        assert host_auth.kas_sentence_route(text) == route, route
+    assert kas_route.KasRoute() == kas_route.OWN_ENGINE
+    text = host_auth.signed_out_message("kas", route=kas_route.OWN_ENGINE)
+    assert host_auth.kas_sentence_route(text) == kas_route.OWN_ENGINE
+    bare = host_auth.signed_out_message("kas", route=None)
+    assert host_auth.kas_sentence_route(bare) is None
+
+
+def test_a_kas_message_names_the_sign_out_that_lets_a_waiting_key_in(monkeypatch):
+    """``agent.kas_api_key_sign_in`` is on and the key is set, but the engine was
+    started on a stored sign-in: "sign in again" alone hides the way to the key, so
+    the message ends with the sign-out, and only for a route that recorded it."""
+    from kiro_crew.acp import kas_route
+
+    monkeypatch.delenv("KIROCREW_POD", raising=False)
+    plain = kas_route.OWN_ENGINE
+    waiting = kas_route.KasRoute(key_waits=True)
+    base = host_auth.signed_out_message("kas", route=plain)
+    assert "kirocrew kas logout" not in base
+
+    text = host_auth.signed_out_message("kas", route=waiting)
+    assert text == f"{base} {host_auth.kas_key_waits_note(quoted=True)}"
+    assert text.endswith("run `kirocrew kas logout`, then `kirocrew restart`.")
+    # The sentence still reads back as its route, so the row stays a signed-out
+    # row: the dashboard keeps its sign-in strip and Resume.
+    assert host_auth.kas_sentence_route(text) == plain
+    assert host_auth.kas_signed_out_route(text) == "bundle"
+
+    # A caller with no runtime reads the last spawn: the model-refused message,
+    # where an expired sign-in also lands, in the panel's plain form.
+    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", waiting)
+    refused = host_auth.bedrock_auth_remedy("kas")
+    assert refused.endswith("run kirocrew kas logout, then kirocrew restart.")
+    assert "`" not in refused
+
+    # Inside a pod the bare commands would act on the host's Kiro Crew.
+    monkeypatch.setenv("KIROCREW_POD", "1")
+    assert host_auth.signed_out_message("kas", route=waiting) == base
 
 
 # The kiro-cli command named is the one this host's spawn runs
@@ -1065,3 +1079,77 @@ def test_a_host_vault_harness_names_the_config_surface_that_feeds_it() -> None:
     for declaration in declarations:
         for text in (declaration.sign_in_remedy, declaration.signed_out_message):
             assert "Secrets" in text, declaration.backend
+
+
+def test_terminal_kas_sign_in_names_the_pod_home_inside_a_pod(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pod's Crew sign-in lives in its own data home, so the command carries it.
+
+    The bare ``kirocrew kas login`` run from a host shell signs in the host's home
+    and leaves the pod signed out. The dashboard sentence stays as it is.
+    """
+    sentence = host_auth.signed_out_message(ACP_BACKEND_KAS, route=None)
+    monkeypatch.delenv("KIROCREW_POD", raising=False)
+    assert host_auth.KAS_TERMINAL_SIGN_IN in host_auth.for_terminal(sentence)
+
+    home = "/home/u/.kiro/crew/pods/my pod"
+    monkeypatch.setenv("KIROCREW_POD", "1")
+    monkeypatch.setenv("KIROCREW_HOME", home)
+    with monkeypatch.context() as posix:
+        posix.setattr(host_auth.os, "name", "posix")
+        text = host_auth.for_terminal(sentence)
+    assert "`KIROCREW_HOME='/home/u/.kiro/crew/pods/my pod' kirocrew kas login`" in text
+    assert "this pod's dashboard" in text
+    # PowerShell reads a POSIX ``NAME=value`` prefix as a command.
+    monkeypatch.setenv("KIROCREW_HOME", "C:\\pods\\it's")
+    with monkeypatch.context() as nt:
+        nt.setattr(host_auth.os, "name", "nt")
+        windows = host_auth.for_terminal(sentence)
+    assert (
+        "`$prev=$env:KIROCREW_HOME; $env:KIROCREW_HOME='C:\\pods\\it''s'; "
+        "try { kirocrew kas login } finally { $env:KIROCREW_HOME=$prev }`"
+    ) in windows
+    monkeypatch.setenv("KIROCREW_HOME", home)
+    # The doctor's bundle remedy is already in terminal form and gets the same swap.
+    from kiro_crew.agent_sdk import kas_bundle
+
+    assert "KIROCREW_HOME=" in host_auth.for_terminal(kas_bundle.KAS_BUNDLE_SIGN_IN_REMEDY)
+    # The sentence a dashboard matches is untouched.
+    assert host_auth.signed_out_message(ACP_BACKEND_KAS, route=None) == sentence
+
+    monkeypatch.setenv("KIROCREW_POD", "0")
+    assert host_auth.KAS_TERMINAL_SIGN_IN in host_auth.for_terminal(sentence)
+
+
+@pytest.mark.parametrize("quote", ["'", "\u2018", "\u2019", "\u201a", "\u201b"])
+def test_pod_sign_in_command_doubles_every_powershell_single_quote(
+    monkeypatch: pytest.MonkeyPatch, quote: str
+) -> None:
+    """PowerShell ends a single-quoted string on U+2018..U+201B as well as on ASCII
+    ', so a pod home such as ``O\u2019Brien`` must have each one doubled or the
+    pasted sign-in command stops at the path."""
+    home = f"C:\\Users\\O{quote}Brien\\pod"
+    env = {"KIROCREW_POD": "1", "KIROCREW_HOME": home}
+    with monkeypatch.context() as nt:
+        nt.setattr(host_auth.os, "name", "nt")
+        command = host_auth.pod_kas_login_command(env)
+    assert command == (
+        f"$prev=$env:KIROCREW_HOME; $env:KIROCREW_HOME='C:\\Users\\O{quote * 2}Brien\\pod'; "
+        "try { kirocrew kas login } finally { $env:KIROCREW_HOME=$prev }"
+    )
+
+
+def test_doctor_keeps_the_pod_sign_in_command_on_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Split across lines, the home assignment and the login run apart."""
+    home = "/home/u/.kiro/crew/pods/" + "a-long-worktree-name-" * 3
+    env = {"KIROCREW_POD": "1", "KIROCREW_HOME": home}
+    assert host_auth.pod_kas_login_command({}) == ""
+    with monkeypatch.context() as posix:
+        posix.setattr(host_auth.os, "name", "posix")
+        command = host_auth.pod_kas_login_command(env)
+    assert command == f"KIROCREW_HOME={home} kirocrew kas login"
+    render._print_wrapped(f"This is a pod: sign it in with `{command}` (or not)", keep=(command,))
+    assert any(command in line for line in capsys.readouterr().out.splitlines())

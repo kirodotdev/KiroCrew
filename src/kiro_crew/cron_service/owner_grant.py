@@ -18,10 +18,10 @@ This module gives the job that grant with two reads:
   auto-approves only when the stored mode is ``trust``, the fire runs on that
   same Bot's worker, AND the Bot's live Profile mode is still ``trust`` under
   policy. So the job is never above the mode its creator held, and lowering the
-  Bot's Profile lowers the job at its next request. The grant covers the turn's
-  own tool calls only: the session's stored policy and the mode a ``spawn_run``
-  child inherits stay the job's own, so no child keeps a grant the Profile
-  change cannot reach.
+  Bot's Profile lowers the job at its next request. The session's stored policy
+  stays the job's own; what the run starts (a ``spawn_run`` child, a workflow)
+  reads the grant through ``run_mode`` on each request, so the Profile change
+  reaches it too.
 
 The job's own Approval field stays the owner's switch, which no tool can turn on.
 The mode carried here is the Bot's Profile Permissions, which only the owner sets.
@@ -32,8 +32,10 @@ it, with the Bot's Profile mode at that moment.
 
 Anything missing, unreadable or different answers "no grant", which is today's
 behaviour: the call goes to the approval prompt. A held Bot limit still reaches
-the prompt (``fields.auto_job_approver``). ``crons.json`` is a protected file an
-agent cannot write, and a forged stored mode could only lift a job to what the
+the prompt (``fields.auto_job_approver``). The sandbox seals the store's directory
+read-only (``security.md``), so a sandboxed agent cannot forge a stored mode. As a second
+layer a stored grant also counts only when a trusted writer vouched for it
+(``cron_service.auto_vouch``), and even then it could only lift a job to what the
 Bot's live Profile already gives its worker.
 
 shortcut: only ``trust`` carries. A ``trust_reads`` Profile stores its mode but
@@ -108,8 +110,12 @@ def owner_grant_holds(job: Any, execution: Any, config: Any) -> bool:
     *execution* is the record this fire runs (after the swap to the Bot's
     worker) and *config* the live configuration.
     """
+    from kiro_crew.cron_service.auto_vouch import auto_withheld
+
     owner = getattr(job, "owner_member_id", "") or ""
     if not owner or getattr(job, "owner_approval_mode", "") != _CARRIED_MODE:
+        return False
+    if auto_withheld():
         return False
     if execution is None or config is None:
         return False
@@ -131,16 +137,23 @@ def owner_grant_holds(job: Any, execution: Any, config: Any) -> bool:
 
 
 def fire_approval_mode(job: Any, execution: Any, config: Any) -> str:
-    """The mode a single-agent fire of *job* runs with: ``"auto"`` or ``""``.
+    """The mode a single-agent fire of *job* runs with: ``"auto"``, ``"trust_reads"`` or ``""``.
 
-    The job's own ``auto`` (the owner's switch, re-checked against policy), else
-    its Bot grant when :func:`owner_grant_holds`.
+    The job's own ``auto`` (the owner's switch, re-checked against policy). A job
+    the owner set to Reads keeps Reads (or nothing, when the policy withholds it)
+    ahead of its Bot's Trust: the Approval field shows Reads, so writes ask. Any
+    other job takes its Bot grant when :func:`owner_grant_holds`, else asks.
     """
+    from kiro_crew.cron_service import approval_modes as job_modes
     from kiro_crew.cron_service.fields import effective_job_approval_mode
 
-    if effective_job_approval_mode(getattr(job, "approval_mode", "")) == "auto":
-        return "auto"
-    return "auto" if owner_grant_holds(job, execution, config) else ""
+    stored = getattr(job, "approval_mode", "")
+    own = effective_job_approval_mode(stored)
+    if own == job_modes.TRUST:
+        return own
+    if stored == job_modes.READS:
+        return own
+    return job_modes.TRUST if owner_grant_holds(job, execution, config) else own
 
 
 def _proven_owner(record: dict[str, Any], config: Any) -> tuple[str, str]:
@@ -169,7 +182,8 @@ def migrate_owner_grants(store_dir: Path, config: Any = None) -> list[str]:
     """Give each job a Bot made before ``cron_add`` stamped grants its Bot's grant, once.
 
     Never raises. Runs at start, before the scheduler arms, and only while
-    :data:`MIGRATION_MARKER` is absent; the marker is written after a pass that
+    :data:`MIGRATION_MARKER` is absent both beside the store and in the masked
+    vouch directory (``auto_vouch.vouch_dir``); the marker is written after a pass that
     read the store, so a second start is a no-op. A job is stamped only when
     :func:`_proven_owner` proves its maker is the Bot it runs as, with that
     Bot's Profile mode now; a job with a grant already, an unknown or a
@@ -179,15 +193,34 @@ def migrate_owner_grants(store_dir: Path, config: Any = None) -> list[str]:
     """
     from kiro_crew.atomic_write import atomic_write
     from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.cron_service.store import _CRONS_FILE, cron_store_lock
+    from kiro_crew.cron_service.auto_vouch import (
+        publish_store,
+        strip_unvouched_records,
+        vouch_dir,
+    )
+    from kiro_crew.cron_service.store import cron_store_lock
+    from kiro_crew.cron_service.store_location import writable_store_path
+    from kiro_crew.owner_only_files import mkdirs_owner_only
 
     marker = store_dir / MIGRATION_MARKER
-    path = store_dir / _CRONS_FILE
+    # The same marker in the masked vouch directory: deleting the visible one from a
+    # sandbox must not re-run this pass over records the sandbox wrote, because
+    # every field ``_proven_owner`` compares is in the record.
+    held = vouch_dir(store_dir) / MIGRATION_MARKER
+
+    def _mark_done() -> None:
+        atomic_write(marker, "1\n")
+        mkdirs_owner_only(held.parent)
+        atomic_write(held, "1\n")
+
     try:
-        if marker.exists():
+        path = writable_store_path(store_dir)
+        if marker.exists() or held.exists():
+            if not held.exists():
+                _mark_done()
             return []
         if not path.is_file():
-            atomic_write(marker, "1\n")
+            _mark_done()
             return []
         if config is None:
             config = KiroCrewConfig.load()
@@ -196,9 +229,15 @@ def migrate_owner_grants(store_dir: Path, config: Any = None) -> list[str]:
             records = data.get("jobs") if isinstance(data, dict) else None
             if not isinstance(records, list):
                 return []
+            # Never re-publish a grant a sandboxed writer planted (``auto_vouch``),
+            # and never restamp one: a job with a grant already is left as it is.
+            unchecked: set[str] = set()
+            stripped = set(strip_unvouched_records(store_dir, data, unchecked))
             stamped: list[str] = []
             for record in records:
                 if not isinstance(record, dict) or record.get("owner_member_id"):
+                    continue
+                if str(record.get("id") or "") in stripped:
                     continue
                 owner, mode = _proven_owner(record, config)
                 if not owner:
@@ -207,8 +246,8 @@ def migrate_owner_grants(store_dir: Path, config: Any = None) -> list[str]:
                 record["owner_approval_mode"] = mode
                 stamped.append(str(record.get("id") or ""))
             if stamped:
-                atomic_write(path, json.dumps(data, indent=2))
-            atomic_write(marker, "1\n")
+                publish_store(store_dir, path, json.dumps(data, indent=2), unchecked=unchecked)
+            _mark_done()
         return stamped
     except Exception:
         logger.warning("Bot jobs made before owner grants were not stamped", exc_info=True)

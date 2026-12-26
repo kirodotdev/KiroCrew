@@ -17,7 +17,13 @@ from kiro_crew.channel import (
     has_queued_work,
     run_channel_agent,
 )
-from kiro_crew.config.loader import coerce_config_field, config_path, read_config_text
+from kiro_crew.config.load_memo import config_signature
+from kiro_crew.config.loader import (
+    coerce_config_field,
+    config_local_path,
+    config_path,
+    read_merged_config_files,
+)
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:
@@ -96,9 +102,25 @@ _DEFAULT_PRESETS = [
 
 
 def _mgr(request: web.Request) -> ChannelManager:
+    """The channel manager, or a 503 "retry shortly" while the dashboard boots.
+
+    The listener binds before the session restore, and the manager is built
+    after it, so a page opened during a slow restore reaches these routes
+    first. That window is a normal boot state, not a server fault.
+    """
     state: DashboardState = request.app["state"]
     mgr = getattr(state, "channel_manager", None)
-    assert mgr is not None, "ChannelManager not initialized"
+    if mgr is None:
+        raise web.HTTPServiceUnavailable(
+            text=json.dumps(
+                {
+                    "error": "Channels are not ready yet; retry shortly",
+                    "code": "channels_unavailable",
+                }
+            ),
+            content_type="application/json",
+            headers={"Retry-After": "2"},
+        )
     return mgr
 
 
@@ -172,52 +194,114 @@ async def _get_channel_body(request: web.Request):
 # ── List / Get ──
 
 
-#: Cached ``channel_presets`` value, keyed on config.json's
-#: ``(path, st_mtime_ns, st_size)``. Reading, decoding and JSON-parsing the
-#: whole config file on the event loop on every call is what lets an edit land
-#: without a gateway restart; the stat signature preserves that contract
-#: exactly while making the repeat calls (the channel UI refetches on
-#: every panel open) free.
-_presets_cache: tuple[tuple[str, int, int], object] | None = None
+#: Cached ``channel_presets`` value, keyed on the config package's
+#: ``config_signature()`` (both config files' stat fingerprint, replacement
+#: identity included, and the config cache's generation). Reading, decoding and
+#: JSON-parsing the config files on every call is what lets an edit land
+#: without a gateway restart; the signature preserves that contract exactly
+#: while making the repeat calls (the channel UI refetches on every panel open)
+#: free.
+_presets_cache: tuple[tuple, object] | None = None
+
+
+def _optional_str(entry: dict, key: str) -> bool:
+    return isinstance(entry.get(key, ""), str)
+
+
+def _renderable_agent(agent: object) -> bool:
+    return (
+        isinstance(agent, dict)
+        and isinstance(agent.get("role"), str)
+        and _optional_str(agent, "task")
+        and isinstance(agent.get("is_orchestrator", False), bool)
+    )
+
+
+def _renderable_preset(preset: object) -> bool:
+    """Whether *preset* has the shape the New Channel dialog renders.
+
+    The dialog's ``Preset`` type (website/src/pages/ChannelPage.tsx): a non-empty
+    string ``id``, a string ``label`` when present, and an ``agents`` list of
+    objects, each with a string ``role``, a string ``task`` when present and a
+    boolean ``is_orchestrator`` when present (the create route refuses any other).
+    """
+    if not isinstance(preset, dict):
+        return False
+    agents = preset.get("agents")
+    return (
+        isinstance(preset.get("id"), str)
+        and bool(preset["id"])
+        and _optional_str(preset, "label")
+        and isinstance(agents, list)
+        and all(_renderable_agent(a) for a in agents)
+    )
+
+
+def _complete_presets(presets: object) -> object:
+    """*presets* without the entries the New Channel dialog cannot use.
+
+    Each entry not of the dialog's shape (:func:`_renderable_preset`) is dropped,
+    and so is a later preset with an ``id`` already kept, since the dialog selects
+    presets by id. One warning names the count; a list left with none, an empty
+    one included, serves the built-ins.
+    """
+    if not isinstance(presets, list):
+        return presets
+    complete: list = []
+    seen: set[str] = set()
+    for preset in presets:
+        if _renderable_preset(preset) and preset["id"] not in seen:
+            seen.add(preset["id"])
+            complete.append(preset)
+    dropped = len(presets) - len(complete)
+    if dropped:
+        logger.warning(
+            "channel_presets: %d preset(s) the New Channel dialog cannot use not offered",
+            dropped,
+        )
+    return complete or _DEFAULT_PRESETS
 
 
 def _load_presets() -> object:
-    """Return ``channel_presets`` from config.json, re-reading only on change."""
+    """Return ``channel_presets`` as the config load sees it, re-reading only on change.
+
+    config.local.json is the overlay whose keys win over config.json, so a
+    ``channel_presets`` it sets replaces config.json's list whole, as the
+    loader's deep merge replaces a list. When a present file cannot be read or
+    parsed, the files are read again best-effort (the bad one contributes
+    nothing, as in the load) and that answer is not cached, so the next request
+    reads them again.
+    """
     global _presets_cache
-    path = config_path()
-    try:
-        st = path.stat()
-        key = (str(path), st.st_mtime_ns, st.st_size)
-    except OSError:
-        # Missing config — built-in defaults, nothing to cache against.
-        return _DEFAULT_PRESETS
+    key = config_signature()
     cached = _presets_cache
     if cached is not None and cached[0] == key:
         return cached[1]
-    config: dict = {}
+    paths = (config_path(), config_local_path())
     try:
-        parsed = json.loads(read_config_text(path))
-        if isinstance(parsed, dict):
-            config = parsed
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        # Malformed config — fall through to defaults
-        pass
-    presets = coerce_config_field(config, "channel_presets", list, _DEFAULT_PRESETS)
-    _presets_cache = (key, presets)
+        config, readable = read_merged_config_files(*paths, strict=True), True
+    except (OSError, ValueError, RecursionError):
+        config, readable = read_merged_config_files(*paths), False
+    presets = _complete_presets(
+        coerce_config_field(config, "channel_presets", list, _DEFAULT_PRESETS)
+    )
+    if readable:
+        _presets_cache = (key, presets)
     return presets
 
 
 async def api_channel_presets(request: web.Request) -> web.Response:
-    """Return channel presets from config.json, falling back to built-in defaults.
+    """Return channel presets from config.json and config.local.json, else the built-ins.
 
     Picks up an edit to the ``channel_presets`` key without a gateway restart:
-    the read is cached on config.json's stat signature, so a changed file is
+    the read is cached on both files' stat signatures, so a changed file is
     re-read on the next call.
     """
     denied = await _refuse_non_teammate(request, "channels.presets")
     if denied is not None:
         return denied
-    return web.json_response({"presets": _load_presets()})
+    # File IO on a cache miss: off the event loop.
+    return web.json_response({"presets": await asyncio.to_thread(_load_presets)})
 
 
 async def api_channels_list(request: web.Request) -> web.Response:
@@ -579,7 +663,27 @@ async def api_channel_approve_agent(request: web.Request) -> web.Response:
     action = body.get("action", "rejected")  # approved|rejected|trust|trust_command|trust_base
     if action not in ("approved", "rejected", "trust", "trust_command", "trust_base"):
         return web.json_response({"error": "invalid action"}, status=400)
+    # A relayed pane answers one call at a time: a standing grant would outlive
+    # its capability (instance_pane_marker.refuses_standing_approval).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        STANDING_APPROVAL_REFUSED,
+        refuses_standing_approval,
+    )
+
+    if refuses_standing_approval(request, action):
+        return web.json_response(
+            {
+                "error": "a relayed pane can only approve or reject this one call",
+                "code": STANDING_APPROVAL_REFUSED,
+            },
+            status=403,
+        )
     if agent._approval_future and not agent._approval_future.done():
+        # Only a click on the waiting card answers it. A saved card with no id is an earlier one.
+        if body.get("approval_id") != agent._pending_approval_id:
+            # The words the page reads as final (``isTerminalApprovalRefusal``): the clicked
+            # card is over, and pressing it again gets the same answer.
+            return _deny_trust_grant(agent, action, "approval_superseded", "no pending approval")
         if action in ("trust_command", "trust_base"):
             # Per-command grant scoped to THIS agent, derived SERVER-SIDE
             # from the pending approval's canonical shell command (stashed by

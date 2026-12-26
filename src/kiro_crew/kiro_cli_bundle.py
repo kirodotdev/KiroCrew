@@ -131,24 +131,32 @@ def is_bundled_kiro_cli(binary: str, environ: Mapping[str, str]) -> bool:
     return os.path.normpath(os.path.dirname(binary)) == os.path.normpath(bundled_dir)
 
 
-def _is_off_path_override(binary: str, environ: Mapping[str, str]) -> bool:
+def _path_key(path: str) -> str:
+    """*path* as the filesystem compares it: case-folded on Windows, as-is on POSIX."""
+    return os.path.normcase(os.path.normpath(path))
+
+
+def _is_off_path_override(
+    binary: str, environ: Mapping[str, str], resolved_override: str = ""
+) -> bool:
     """Whether *binary* came from ``KIROCREW_KIRO_BIN`` and sits in no ``PATH``
     directory, so a bare ``kiro-cli`` typed in the user's shell would not run it.
 
     Pure string work, like :func:`is_bundled_kiro_cli`: the callers run on the
-    event loop, so no ``which``/stat may happen here. A directory match is the
-    whole test -- an override named ``kiro-cli-chat`` inside a ``PATH`` dir is
-    left bare, which is the pre-existing behaviour for every ``PATH`` install.
+    event loop, so no ``which``/stat may happen here. On Windows the resolver
+    hands *binary* through ``realpath``, which spells an 8.3 short name long, so
+    *resolved_override* carries the override's ``realpath``, read by the caller
+    where it already reads the filesystem. A directory match is the whole test --
+    an override named ``kiro-cli-chat`` inside a ``PATH`` dir is left bare, which
+    is the pre-existing behaviour for every ``PATH`` install.
     """
     override = environ.get(KIRO_BIN_OVERRIDE_ENV, "")
     if not override or not binary:
         return False
-    if os.path.normpath(override) != os.path.normpath(binary):
+    if _path_key(binary) not in {_path_key(p) for p in (override, resolved_override) if p}:
         return False
-    binary_dir = os.path.normpath(os.path.dirname(binary))
-    path_dirs = {
-        os.path.normpath(entry) for entry in environ.get("PATH", "").split(os.pathsep) if entry
-    }
+    binary_dir = _path_key(os.path.dirname(binary))
+    path_dirs = {_path_key(entry) for entry in environ.get("PATH", "").split(os.pathsep) if entry}
     return binary_dir not in path_dirs
 
 
@@ -157,6 +165,7 @@ def login_commands(
     environ: Mapping[str, str],
     *,
     windows: bool,
+    resolved_override: str = "",
 ) -> tuple[str, str, bool]:
     """Sign-in commands for *binary*, plus whether it is the bundled copy.
 
@@ -169,10 +178,11 @@ def login_commands(
     treatment when its resolved file is not what the user's shell would run as
     ``kiro-cli``: the bare command would then fail or sign in a different
     install. Any other resolution keeps the bare constants: the binary is on
-    PATH by construction there.
+    PATH by construction there. *resolved_override* is the override's
+    ``realpath`` on Windows (:func:`_is_off_path_override`).
     """
     bundled = is_bundled_kiro_cli(binary, environ)
-    if bundled or _is_off_path_override(binary, environ):
+    if bundled or _is_off_path_override(binary, environ, resolved_override):
         if windows:
             # A quoted executable path alone is data in PowerShell; its call
             # operator is required. Wrapping the command in powershell.exe keeps

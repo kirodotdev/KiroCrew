@@ -1082,7 +1082,8 @@ class TestGrantedOptInResolution:
             assert managed_mcp_spec_entry(name) is None, f"{name}: a writer never mints a grant"
             entry = managed_mcp_spec_entry(name, include_opt_in=True)
             assert entry is not None and entry["command"], name
-            assert entry["args"] == [name.replace("kirocrew-", "mcp-")]
+            # A chat server may run as ``python -OO ... -m kiro_crew <sub>``.
+            assert entry["args"][-1] == name.replace("kirocrew-", "mcp-")
 
     def test_kiro_projection_asks_for_an_opt_in_invocation(self, tmp_path, monkeypatch):
         from kiro_crew.acp import session_mcp

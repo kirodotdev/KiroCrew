@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation, useNavigationType } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { motion, useReducedMotion } from 'framer-motion'
 import { CalendarCheck, Check, Circle, MessageSquare, Sparkles, TrendingUp, X, type LucideIcon } from 'lucide-react'
@@ -9,6 +9,8 @@ import { Btn, IconButton } from '../ui'
 import { Progress } from '../ui/progress'
 import ErrorNotice from '../ErrorNotice'
 import { useIsMobile } from '../../hooks/useIsMobile'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from '../chat-input/escapeOwners'
 import { i18nT } from '../../i18n/t'
 import { fmtDate, fmtNumber } from '../../i18n/format'
 import { errMessage } from '../../utils/thunkError'
@@ -171,9 +173,16 @@ export default function MilestonesSheet() {
     if (open) refreshMilestones(queryClient)
     else { setError(''); setLoadDismissed(false) }
   }, [open, queryClient])
+  // Closes when the user goes to another page. A REPLACE is a page rewriting
+  // its own address (the start page landing on a session), so it leaves the
+  // sheet open, as the bell's sheet does.
+  const navigationType = useNavigationType()
   useEffect(() => {
-    if (location.pathname !== lastPath.current) { lastPath.current = location.pathname; closeMilestonesPanel() }
-  }, [location.pathname])
+    if (location.pathname !== lastPath.current) {
+      lastPath.current = location.pathname
+      if (navigationType !== 'REPLACE') closeMilestonesPanel()
+    }
+  }, [location.pathname, navigationType])
   useEffect(() => {
     if (!open) return
     const onDown = (e: PointerEvent) => {
@@ -181,11 +190,19 @@ export default function MilestonesSheet() {
       if (!t || sheetRef.current?.contains(t) || t.closest('[data-milestones-trigger]')) return
       closeMilestonesPanel()
     }
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeMilestonesPanel() }
     document.addEventListener('pointerdown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => { document.removeEventListener('pointerdown', onDown); document.removeEventListener('keydown', onKey) }
+    return () => document.removeEventListener('pointerdown', onDown)
   }, [open])
+  // Escape closes the sheet through the page-wide Escape stack (#25202), so one
+  // press closes only the sheet when a flyout or menu is open underneath. The
+  // sheet is non-modal: a flyout can still hover open beside it, so it ranks
+  // with the flyouts, and the newer of the two closes first. A press from
+  // inside another dialog in front (the command bar) is that dialog's.
+  useEscapeLayer(open, e => {
+    if (e.isComposing || escapeFromAnotherDialog(e, sheetRef.current)) return 'yield'
+    closeMilestonesPanel()
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
 
   const loadFailed = milestonesLoadFailed(isError, loadError)
   if (!open || (!data?.enabled && !loadFailed)) return null

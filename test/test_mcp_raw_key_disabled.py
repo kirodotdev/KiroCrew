@@ -17,9 +17,13 @@ from mcp_discovery_helpers import (  # noqa: F401 -- the autouse fixture registe
     _stub_remote_probe_ssrf_vet,
 )
 
+from kiro_crew.mcp_provenance import COPIED_KEY, SOURCE_KEY
+
 RAW = "npm:@playwright/mcp"
 ALIAS = "playwright-mcp"
 SPEC = {"command": "/usr/bin/cat", "args": ["pw"]}
+# A mount the Kiro Crew store created carries the copy stamp, so it leaves with the store.
+STORE_COPY = {**SPEC, COPIED_KEY: True}
 
 
 def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kiro_global: dict) -> SimpleHome:
@@ -113,7 +117,7 @@ def test_switching_off_a_row_another_scope_declares_leaves_the_raw_entry_alone(
     mounted = home.mounted()
     assert mounted[ALIAS]["args"] == ["global"], mounted
     assert mounted[ALIAS].get("disabled") is True, mounted
-    assert [v for v in mounted.values() if v.get("args") == ["pw"]] == [SPEC], mounted
+    assert [v for v in mounted.values() if v.get("args") == ["pw"]] == [STORE_COPY], mounted
 
     assert mcp_mod._set_kirocrew_entry(ALIAS, enabled=True) == "enabled"
     assert json.loads(home.store.read_text())["mcpServers"] == {RAW: SPEC, ALIAS: {}}
@@ -388,6 +392,36 @@ def test_a_folded_copy_hands_its_tool_refs_to_the_one_mount(
     assert f"@{ALIAS}/read" in spec["tools"], spec["tools"]
 
 
+def test_a_folded_hand_added_duplicate_leaves_the_adopted_mount_the_users(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Kiro global's raw key mounts as a stamped copy, the user hand-adds an equal
+    ``playwright-mcp-2``, then the server moves to the store. Adoption folds the user's
+    entry away, so the mount it keeps is the user's: unstamped, it outlives the store
+    entry. Red before: the mount kept the copy stamp and the stamp sweep removed it."""
+    from kiro_crew.agent import rebuild_agent_config
+
+    home = _home(tmp_path, monkeypatch, {RAW: dict(SPEC)})
+    rebuild_agent_config()
+    rendered = home.mounted()[ALIAS]
+    assert rendered.get(COPIED_KEY) is True, rendered
+    spec_doc = json.loads(home.spec.read_text(encoding="utf-8"))
+    spec_doc["mcpServers"][f"{ALIAS}-2"] = {k: v for k, v in rendered.items() if k != COPIED_KEY}
+    home.spec.write_text(json.dumps(spec_doc))
+
+    settings = tmp_path / ".kiro" / "settings" / "mcp.json"
+    settings.write_text(json.dumps({"mcpServers": {}}))
+    home.write_store({RAW: dict(SPEC)})
+    rebuild_agent_config()
+    assert list(home.mounted()) == [ALIAS], home.mounted()
+
+    home.write_store({})
+    rebuild_agent_config()
+    mounted = home.mounted()
+    assert list(mounted) == [ALIAS], mounted
+    assert COPIED_KEY not in mounted[ALIAS], mounted
+
+
 @pytest.mark.parametrize("raw_first", [False, True], ids=["other-key-first", "raw-key-first"])
 def test_a_ref_a_longer_store_key_claims_is_not_moved_by_the_fold(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_first: bool
@@ -420,7 +454,7 @@ def test_a_ref_a_longer_store_key_claims_is_not_moved_by_the_fold(
     rebuild_agent_config()
     spec = json.loads(home.spec.read_text(encoding="utf-8"))
     assert sorted(home.mounted()) == [ALIAS, f"{ALIAS}-2-x"], home.mounted()
-    assert home.mounted()[f"{ALIAS}-2-x"] == other, home.mounted()
+    assert home.mounted()[f"{ALIAS}-2-x"] == {**other, COPIED_KEY: True}, home.mounted()
     assert f"@{ALIAS}/x" not in spec["tools"], spec["tools"]
     assert f"@{ALIAS}-2-x" in spec["tools"], spec["tools"]
 
@@ -550,8 +584,9 @@ def test_adoption_takes_the_store_modifiers_as_a_slash_free_key_does(
         assert mounts[0] == mounts[1], mounts
         return mounts[1]
 
-    assert _layout(RAW) == {ALIAS: SPEC}
-    assert _layout(ALIAS) == {ALIAS: SPEC}
+    expected = {ALIAS: SPEC if authored else STORE_COPY}
+    assert _layout(RAW) == expected
+    assert _layout(ALIAS) == expected
 
 
 def test_a_guard_only_alias_takes_the_raw_key_list_as_without_adoption(
@@ -764,7 +799,7 @@ def test_a_provider_global_declaring_the_alias_keeps_its_own_mount(
     rebuild_agent_config()
     mounted = home.mounted()
     assert mounted[ALIAS] == provider, mounted
-    assert [k for k, v in mounted.items() if v == SPEC] == [f"{ALIAS}-2"], mounted
+    assert [k for k, v in mounted.items() if v == STORE_COPY] == [f"{ALIAS}-2"], mounted
 
 
 @pytest.mark.parametrize(
@@ -808,7 +843,10 @@ def test_an_app_server_aliasing_onto_the_name_is_not_adopted(
             return home.mounted()
 
     mounted = _layout(adopt=True)
-    assert sorted(mounted.values(), key=len) == [SPEC, app], mounted
+    stamped = {**app, SOURCE_KEY: "demo:@playwright/mcp"}
+    # The copy stamp is provenance, not layout: a fold with the app's equal launch can drop it.
+    unstamped = [{k: v for k, v in m.items() if k != COPIED_KEY} for m in mounted.values()]
+    assert sorted(unstamped, key=len) == [SPEC, stamped], mounted
     assert mounted == _layout(adopt=False)
 
 

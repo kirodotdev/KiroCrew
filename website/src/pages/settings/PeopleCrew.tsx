@@ -25,6 +25,7 @@ import { personSource, principalInitials, principalName, waitingInvites, type Pe
 import { SettingsCard, SettingsSection } from '../../components/settings'
 import { Badge, Btn, Input } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import TruncatedText from '../../components/TruncatedText'
 import Modal from '../../components/Modal'
 import { sharedCrewKeys } from '../../hooks/sharedCrew/sharedCrewSocket'
 import { fmtDateTime, fmtNumber } from '../../i18n/format'
@@ -143,7 +144,7 @@ function PersonLine({ row, usageAvailable, invite, ssmInvite, canManage, fallbac
 }) {
   const name = displayName(row)
   // The machine name stays as the detail line when it is all the owner row has.
-  const login = ownerKnownOnlyByMachine(row) ? principalName(row.principal) : row.principal.display.login
+  const login = ownerKnownOnlyByMachine(row) ? row.principal.display.name.trim() : row.principal.display.login
   const activity = activityText(row, usageAvailable)
   const showLogin = !!login && login !== name
   const source = personSource(row, fallbackSource)
@@ -163,7 +164,7 @@ function PersonLine({ row, usageAvailable, invite, ssmInvite, canManage, fallbac
       <Avatar row={row} />
       <div className="flex flex-col gap-0.5 min-w-0 flex-1">
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
-          <span className="text-sm font-medium text-text-strong truncate max-w-full" title={name}>{name}</span>
+          <TruncatedText full={name} className="text-sm font-medium text-text-strong max-w-full" />
           {row.is_viewer && row.is_owner
             ? <Badge variant="muted">{i18nT('sharedCrew.you_host')}</Badge>
             : row.is_viewer
@@ -322,9 +323,8 @@ export function PeopleList({ people, usageAvailable, notes = [], footer, fallbac
   const canManage = !!invites.data
   const title = i18nT('sharedCrew.people_title', { n: fmtNumber(count) })
   return (
-    <SettingsSection title={title}>
+    <SettingsSection title={title} hint={i18nT('sharedCrew.people_list_note')}>
       <SettingsCard>
-        <p className="text-[13px] text-muted pb-2 m-0" data-testid="people-list-note">{i18nT('sharedCrew.people_list_note')}</p>
         {notes.map(note => <p key={note} className="text-[13px] text-muted pb-2" data-testid="people-note">{note}</p>)}
         {people.length + waiting.length + waitingSsm.length === 0 ? (
           !invites.isLoading && (!invites.isError || inviteErrorCode(invites.error) === 'owner_only') && !invites.data?.sync?.error

@@ -113,22 +113,23 @@ export function useChatPaneUploads({ slotKey, slotKeyRef, mountedRef, setInput, 
     // signature mismatch, over-cap): it resolves with { paths: [], error }.
     // So a refusal lands here in onSuccess, not onError — surface res.error
     // (matching ChatPage) instead of silently doing nothing.
-    onSuccess: (res, { forSlot }) => {
-      if (res.error) reportUploadFailure(i18nT('pages.chatPage.upload_failed_error', { error: res.error }), forSlot)
+    // A failure goes where the upload lives now, as its result does (onSettled).
+    onSuccess: (res, { controller, forSlot }) => {
+      if (res.error) reportUploadFailure(i18nT('pages.chatPage.upload_failed_error', { error: res.error }), composerUploadSlot(controller) ?? forSlot)
     },
     // api.uploadFiles throws for three distinct reasons: a client-side image
     // resize failure, a session expiry, and a transport reject. The first two
     // carry a message worth showing. A fetch reject arrives as a TypeError
     // reading "Failed to fetch", which is not user-facing copy, so that case
     // gets the pane's shared connectivity string instead.
-    onError: (err: unknown, { forSlot }) => {
+    onError: (err: unknown, { controller, forSlot }) => {
       // A cancel the user asked for is not a failure: it raises no banner.
       if ((err as Error | undefined)?.name === 'AbortError') return
       const message = (err as Error)?.message
       const reason = (!message || err instanceof TypeError)
         ? i18nT('pages.chatPage.connection_error')
         : message
-      reportUploadFailure(i18nT('pages.chatPage.upload_failed_error', { error: reason }), forSlot)
+      reportUploadFailure(i18nT('pages.chatPage.upload_failed_error', { error: reason }), composerUploadSlot(controller) ?? forSlot)
     },
     onSettled: (data, _err, { controller, forSlot }: UploadVars) => {
       // Where the upload lives now: a memory-mode switch may have handed it,

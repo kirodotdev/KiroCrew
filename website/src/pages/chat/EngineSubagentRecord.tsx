@@ -10,7 +10,8 @@ import { useAppDispatch, useAppSelector } from '../../store'
 import { isActiveSubagent, openActivityToTab, selectSubagent } from '../../store/chatSlice'
 import type { SubagentActivity } from '../../types'
 import { CARD_CHIP, CompletionCardFrame } from './SubagentCompletionCard'
-import type { ParsedBatchCompletion, ParsedSubagentCompletion } from './subagentCompletion'
+import { sameSubagentsApartFrom } from '../../lib/subagentListEquality'
+import type { ParsedBatchCompletion, ParsedSubagentCompletion } from '../../lib/subagentCompletion'
 
 /** How one engine sub-agent ended, as the engine reported it, or `not_reported` when
  *  the turn ended before the engine said. */
@@ -267,6 +268,8 @@ const EngineSubagentRecord = memo(function EngineSubagentRecord({
 export default EngineSubagentRecord
 
 const EMPTY_SUBAGENTS: Record<string, SubagentActivity> = {}
+/** The fields `sseSubagentBatchChunks` writes on every streamed frame. The card draws none. */
+const sameApartFromChunkFields = sameSubagentsApartFrom(new Set(['streaming', 'thinking', 'retrying']))
 function liveEnd(a: SubagentActivity): RowEnd {
   if (isActiveSubagent(a)) return 'running'
   if (a.status === 'done') return 'completed'
@@ -290,8 +293,10 @@ export const EngineSubagentLiveCard = memo(function EngineSubagentLiveCard({ slo
 }) {
   useLanguageGeneration()
   const dispatch = useAppDispatch()
-  const subagents = useAppSelector(s => (slot && slot === s.chat.activeSlot ? s.chat.subagents : s.chat.slotActivity[slot ?? '']?.subagents ?? EMPTY_SUBAGENTS))
-  const engine = useMemo(() => Object.values(subagents).filter(a => a.engine), [subagents])
+  const engine = useAppSelector(
+    s => Object.values(slot && slot === s.chat.activeSlot ? s.chat.subagents : s.chat.slotActivity[slot ?? '']?.subagents ?? EMPTY_SUBAGENTS).filter(a => a.engine),
+    sameApartFromChunkFields,
+  )
   // The turn this card draws: the gateway's key (`engineTurn`) on an engine card still
   // open, which can only be this turn's, since a turn's end closes every one. Kept
   // once seen, so this turn's cards stay listed after they end; an earlier turn's

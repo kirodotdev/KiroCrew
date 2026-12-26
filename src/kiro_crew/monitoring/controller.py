@@ -14,9 +14,10 @@ from kiro_crew.dashboard.state import MONITOR_WAKE_PREFIX
 from kiro_crew.monitoring.also_wake import honoured_also_wake_claim, open_also_wake_targets
 from kiro_crew.monitoring.azure_devops_pull_request import AzureDevOpsPullRequestProvider
 from kiro_crew.monitoring.bitbucket_pull_request import BitbucketPullRequestProvider
-from kiro_crew.monitoring.decision import monitor_budget_reason
+from kiro_crew.monitoring.decision import monitor_budget_note, monitor_budget_reason
 from kiro_crew.monitoring.github_pull_request import GitHubPullRequestProvider
 from kiro_crew.monitoring.gitlab_merge_request import GitLabMergeRequestProvider
+from kiro_crew.monitoring.limits import budget_notice_pct
 from kiro_crew.monitoring.models import (
     MAX_MONITOR_PROVIDER_CONCURRENCY,
     MonitorCreationSurface,
@@ -32,7 +33,7 @@ from kiro_crew.monitoring.models import (
     resolve_probe_result,
     transient_probe_failure,
 )
-from kiro_crew.monitoring.plugins import registered_monitor_kinds
+from kiro_crew.monitoring.plugins import registered_monitor_kind, registered_monitor_kinds
 from kiro_crew.monitoring.pull_request import provider_error_result
 from kiro_crew.monitoring.registry import monitor_kind
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -40,9 +41,20 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 MONITOR_WAKE_MAX_CHARS = 4096
 # GitHub and GitLab monitors intentionally retain their existing ambient CLI
 # identity outside an explicitly authenticated dashboard creation. Every other
-# provider fails closed on channel or legacy-unknown provenance unless it is
-# explicitly added here with matching security docs.
+# built-in provider fails closed on channel or legacy-unknown provenance unless
+# it is explicitly added here with matching security docs. A contributed kind
+# gets the same treatment only when its registration sets
+# ``channel_owner_credentials`` (see ``MonitorKindPlugin``).
 _CHANNEL_OWNER_CREDENTIAL_KINDS = frozenset({"github_pull_request", "gitlab_merge_request"})
+
+
+def _channel_owner_credentials(kind: str) -> bool:
+    """Whether a monitor of *kind* probes with the owner's credentials on any surface."""
+    if kind in _CHANNEL_OWNER_CREDENTIAL_KINDS:
+        return True
+    plugin = registered_monitor_kind(kind)
+    return plugin is not None and plugin.channel_owner_credentials is True
+
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +72,8 @@ class _Loop(Protocol):
 
 
 class _Service(Protocol):
+    async def align_monitor_budget_clock(self, monitor_id: str) -> None: ...
+
     async def stop_monitor_if_budget_exhausted(
         self,
         monitor_id: str,
@@ -199,6 +213,7 @@ class MonitorController:
                     now=now,
                 )
             return MonitorVerdict(decision=MonitorDecision.STOP_BLOCKED)
+        await self._service.align_monitor_budget_clock(loop.id)
         if state.wake_in_flight:
             deadline = state.completion_evidence_deadline
             if state.wake_delivery is MonitorDispatchResult.BUSY:
@@ -261,7 +276,7 @@ class MonitorController:
                     (target, *extras),
                     previous_observations={target: previous_observation},
                     use_owner_credentials=(
-                        dashboard_owner_credentials or state.kind in _CHANNEL_OWNER_CREDENTIAL_KINDS
+                        dashboard_owner_credentials or _channel_owner_credentials(state.kind)
                     ),
                 )
         except Exception:
@@ -391,6 +406,7 @@ class MonitorController:
             canonical=state.last_observation,
             wake_instructions=state.wake_instructions,
             also_wake=also_wake,
+            budget_note=monitor_budget_note(state, now=now, pct=budget_notice_pct()),
         )
         if not await self._service.monitor_dispatch_is_authorized(
             loop.id,
@@ -444,6 +460,7 @@ def format_monitor_wake(
     canonical: Mapping[str, object],
     wake_instructions: str = "",
     also_wake: Mapping[str, object] | None = None,
+    budget_note: str = "",
 ) -> str:
     """Render only allowlisted canonical facts, redacted before the hard cap.
 
@@ -463,7 +480,9 @@ def format_monitor_wake(
     the woken agent scrubbed, not raw.
 
     *also_wake* is the claim of a wake one of the watch's extras caused; it adds
-    one opening line naming that extra and what happened to it.
+    one opening line naming that extra and what happened to it. *budget_note* is
+    the one line ``monitor_budget_note`` builds from the watch's used budget; it
+    sits above the next action and is empty unless the operator turned it on.
     """
     entry = monitor_kind(kind)
     changed: list[str] = []
@@ -494,6 +513,7 @@ def format_monitor_wake(
             f"Also waiting on {subject_noun} {also_wake.get('target')}: it {event}. "
             "The lines below describe the watched one.\n"
         )
+    budget_line = f"{budget_note}\n" if budget_note else ""
     envelope = (
         f"{MONITOR_WAKE_PREFIX}\n"
         f"{opening}"
@@ -501,6 +521,7 @@ def format_monitor_wake(
         f"Fingerprint: {fingerprint}. Classification: {reason_code or 'actionable'}.\n"
         f"Head: {head if isinstance(head, str) else 'unknown'}. "
         f"Changed: {changed_line}.\n"
+        f"{budget_line}"
         f"Next action: {action}"
     )
     envelope, _ = redact_exfiltration_urls(envelope)

@@ -153,3 +153,69 @@ def test_present_agent_still_dispatches() -> None:
     gw = _fire(_job(), missing=False)
     gw.sessions.get_or_create.assert_awaited()
     gw._alert_cron_failure.assert_not_awaited()
+
+
+@pytest.fixture
+def helper_bot(tmp_path, monkeypatch):
+    """A Bot the dashboard shows as "Helper", under a real config home, after a full agent scan."""
+    from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, config_dir
+    from kiro_crew.memory_stores import provision_member_memory
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    (config_dir() / "crons").mkdir(parents=True)
+    cfg = KiroCrewConfig.load()
+    cfg.agents["helper-bot"] = KiroCrewAgentConfig(kiro_agent="kirocrew", display_name="Helper")
+    provision_member_memory(cfg, "helper-bot")
+    cfg.save()
+    with (
+        patch("kiro_crew.config.loader_snapshots.refresh_materialized_agents"),
+        patch(
+            "kiro_crew.config.loader_snapshots.materialized_snapshot_complete", return_value=True
+        ),
+    ):
+        yield
+
+
+def _stored_jobs() -> list:
+    from kiro_crew.config.loader import config_dir
+    from kiro_crew.cron import CronService
+
+    return CronService(base_dir=config_dir()).list_jobs(include_disabled=True)
+
+
+def _tool(name: str, args: dict) -> str:
+    from kiro_crew.mcp_cron import _call_tool_locally
+
+    return _call_tool_locally(name, args)
+
+
+def test_cron_add_refuses_a_bots_display_name_and_names_its_member_id(helper_bot) -> None:
+    job = {"name": "time", "message": "write the time", "every": 600}
+    result = _tool("cron_add", {**job, "agent": "Helper"})
+    assert result.startswith("Error: no agent is named 'Helper', so nothing was saved.")
+    assert "'Helper' (member_id 'helper-bot')" in result
+    assert _stored_jobs() == []
+
+    result = _tool("cron_add", {**job, "member_id": "helper-bot"})
+    assert result.startswith("Added job:")
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    (saved,) = _stored_jobs()
+    assert saved.member_id == KiroCrewConfig.load().agents["helper-bot"].member_id
+
+
+def test_cron_update_refuses_an_agent_no_run_could_start(helper_bot) -> None:
+    _tool(
+        "cron_add", {"name": "time", "message": "write the time", "every": 600, "agent": "kirocrew"}
+    )
+    (job,) = _stored_jobs()
+    result = _tool("cron_update", {"job_id": job.id, "agent": "Helper"})
+    assert result.startswith("Error: no agent is named 'Helper', so nothing was saved.")
+    (kept,) = _stored_jobs()
+    assert kept.agent_id == "kirocrew"
+
+
+def test_a_reminder_runs_no_agent_so_its_agent_name_is_not_judged(helper_bot) -> None:
+    reminder = {"name": "time", "message": "stand up", "every": 600, "notify_only": True}
+    assert _tool("cron_add", {**reminder, "agent": "Helper"}).startswith("Added job:")
+    assert len(_stored_jobs()) == 1

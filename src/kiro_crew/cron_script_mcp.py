@@ -10,7 +10,8 @@ under the launch rules the session and gateway paths apply: a muted or registry
 entry is refused, so is a remote entry the bridge cannot call as configured
 (:func:`_refuse_uncallable_remote`), and ``${VAR}`` in a local server's ``env`` and
 a remote server's ``headers`` is resolved as kiro-cli resolves it.
-``KeptMcpServers.call_tool`` refuses a tool the user switched off.
+``KeptMcpServers.call_tool`` refuses a tool the user switched off, and a call the
+tool gate denies.
 
 Part of :mod:`kiro_crew.cron_script`, the import path callers, tests and docs use: it
 reaches every name here, and a patch through it reaches this module too
@@ -24,6 +25,8 @@ import json
 import logging
 import os
 import queue
+import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -68,7 +71,14 @@ class McpToolError(RuntimeError):
 
     Either the MCP server answered the call with an error, or the tool is one the
     user switched off, which is refused before any server is started.
+
+    *returned* is the error's text when the server sent it, which can hold a confirm
+    token the server hands out, and ``""`` when the runtime refused the call itself.
     """
+
+    def __init__(self, message: str, returned: str = "") -> None:
+        super().__init__(message)
+        self.returned = returned
 
 
 def _joined_text(content: object) -> str:
@@ -123,6 +133,10 @@ class _AnswerLines(io.BytesIO):
 #: ``_READ_TIMEOUT_SECS``, so this bound only names a call that nothing answers.
 _REMOTE_ANSWER_SECS = 630.0
 
+#: How long a stopped server, and on POSIX its descendants, get to exit on SIGTERM
+#: before SIGKILL.
+_STOP_GRACE_SECS = 5.0
+
 
 class McpToolClient:
     """Minimal MCP JSON-RPC client: one server per client, a tool call at a time.
@@ -137,13 +151,40 @@ class McpToolClient:
     answers the id with code -32000) raises ``RuntimeError``, so
     :class:`KeptMcpServers` stops the client; a JSON-RPC error the server sends
     stays :class:`McpToolError`, as for a local server.
+
+    A local call is bounded by *answer_by*, a ``time.monotonic()`` reading: a call
+    made after it is not sent, and a server that has not answered by then raises
+    ``TimeoutError``, which is not an :class:`McpToolError`, so
+    :class:`KeptMcpServers` stops it, with no SIGTERM grace, since a server that
+    stopped answering is not trusted to exit on it in time. ``None`` waits as long
+    as the server takes. A remote call keeps its own ``_REMOTE_ANSWER_SECS``, and
+    *remote_answer_by* ends it sooner, in the same way.
     """
 
     _bridge: Any = None
+    _answer_by: float | None = None
+    _remote_answer_by: float | None = None
+    _server_cwd: str | None = None
+    _stop_grace_secs: float = _STOP_GRACE_SECS
+    #: ``tools/list`` pages :meth:`list_tools` reads at most.
+    _tool_pages_max = 20
+    #: Held while the stderr capture is read for an error or deleted by :meth:`close`.
+    #: A call given up on reads it on its own thread once the stop closes the server's
+    #: stdout, and Windows refuses to delete a file that is still open. One lock serves
+    #: every client in the process; each hold is one tail read or one delete.
+    _capture_lock = threading.Lock()
 
-    def __init__(self, server_name: str, session_key: str = ""):
+    def __init__(
+        self,
+        server_name: str,
+        session_key: str = "",
+        answer_by: float | None = None,
+        remote_answer_by: float | None = None,
+    ):
         self._server_name = server_name
         self._session_key = session_key
+        self._answer_by = answer_by
+        self._remote_answer_by = remote_answer_by
         resolved = _resolve_mcp_server(server_name)
         if not resolved:
             raise RuntimeError(f"MCP server '{server_name}' not found in agent config")
@@ -174,7 +215,8 @@ class McpToolClient:
         # three are load-bearing:
         #   * _clean_cron_env() strips secrets from the INHERITED env;
         #   * _CRON_ENV_DENY is re-applied to the spec overlay so a denied key
-        #     cannot be reintroduced through the config;
+        #     cannot be reintroduced through the config, in any case on Windows,
+        #     where a name is read without regard to case;
         #   * sanitize_spec_env() drops loader/interpreter-injection keys
         #     (LD_*, DYLD_*, and the specific PYTHONPATH/HOME/STARTUP/USERBASE
         #     startup channels -- see env._SPEC_ENV_DENIED_PREFIXES; it is a prefix
@@ -201,9 +243,19 @@ class McpToolClient:
         #     cron deny-set at all -- is covered by the same control instead of a
         #     second copy of it.
         proc_env = _clean_cron_env()
-        proc_env.update(
-            sanitize_spec_env((k, v) for k, v in spec_env.items() if k not in _CRON_ENV_DENY)
+        # A managed entry's own pins (``agent._managed_mcp_env``) are dropped
+        # without a warning.
+        from kiro_crew import agent as _agent
+
+        overlay = sanitize_spec_env(
+            ((k, v) for k, v in spec_env.items() if k not in _CRON_ENV_DENY),
+            pinned=_agent._managed_mcp_env(),
         )
+        if platform_compat.IS_WINDOWS:
+            # After the sanitizer, so it reports a reserved name in any case.
+            denied = platform_compat.env_key_allowed
+            overlay = {k: v for k, v in overlay.items() if not denied(k, _CRON_ENV_DENY)}
+        proc_env.update(overlay)
         if self._session_key:
             # Hard-assigned (not setdefault) AFTER both overlays, for the same
             # reason ScriptContext.notify() hard-assigns ``caller_session``: the
@@ -222,8 +274,18 @@ class McpToolClient:
             mode="w+", prefix="mcp-stderr-", suffix=".log", delete=False
         )
         try:
+            # A script run has no workspace, so without a cwd the server would start
+            # in the gateway's, usually the home directory. A server that indexes its
+            # working directory when it starts then walks the whole home tree on every
+            # run: builder-mcp took 18 s there and 1 s in an empty directory.
+            self._server_cwd = tempfile.mkdtemp(prefix="mcp-cwd-")
+            # Imported here: no helper server's import budget lists the deploy engine
+            # (test_mcp_helper_after_first_calls_budget).
+            from kiro_crew.deploy.engine import aws_spawn_command
+
             self._proc = popen_limited(
-                sandboxed_argv,
+                # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+                aws_spawn_command(sandboxed_argv),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=self._stderr_file,
@@ -231,8 +293,10 @@ class McpToolClient:
                 # (it does not parse) rather than raising out of readline.
                 **UTF8_TEXT,
                 env=proc_env,
+                cwd=self._server_cwd,
             )
         except Exception:
+            self._remove_server_cwd()
             self._stderr_file.close()
             Path(self._stderr_file.name).unlink(missing_ok=True)
             if self._sandbox_cleanup:
@@ -284,12 +348,15 @@ class McpToolClient:
             out=self._answers,
             err=self._bridge_err,
         )
+        # A call given up on leaves its request thread, so the request ends by then too.
+        self._bridge.answer_by = self._remote_answer_by
         self._initialize()
 
     def _send(self, msg: dict) -> None:
         if self._bridge is not None:
             line = json.dumps(msg).encode("utf-8")
-            if "id" not in msg:
+            answer_by = self._remote_answer_by
+            if "id" not in msg and answer_by is None:
                 # A notification is sent before the next message, as Bridge.serve
                 # sends it, so the server sees ``initialized`` before the call.
                 self._bridge.send(line)
@@ -301,10 +368,28 @@ class McpToolClient:
                 daemon=True,
             )
             self._request.start()
+            while "id" not in msg and answer_by is not None and self._request.is_alive():
+                remaining = answer_by - time.monotonic()
+                if remaining <= 0:
+                    raise self._given_up(f"did not take '{msg.get('method')}' in time")
+                self._request.join(min(remaining, 1.0))
             return
         assert self._proc.stdin is not None
-        self._proc.stdin.write(json.dumps(msg) + "\n")
-        self._proc.stdin.flush()
+        try:
+            self._proc.stdin.write(json.dumps(msg) + "\n")
+            self._proc.stdin.flush()
+        except OSError:
+            # A launcher that refuses its sandbox can exit before this write lands.
+            with self._capture_lock:
+                tail = self._stderr_tail()
+            text = (
+                f"MCP server '{self._server_name}' closed its input during "
+                f"'{msg.get('method')}'; stderr tail: {tail or '(empty)'}"
+            )
+            typed = self._sandbox_refusal(str(msg.get("method")), text, tail)
+            if typed is None:
+                raise
+            raise typed from None
 
     def _recv(self) -> dict | None:
         """The next line the server wrote as a JSON object, or ``None`` at EOF.
@@ -372,19 +457,99 @@ class McpToolClient:
     def _rpc(self, method: str, params: dict | None = None) -> dict:
         self._req_id += 1
         req_id = self._req_id
-        name = getattr(self, "_server_name", "?")
-        self._send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}})
+        request = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
+        if self._bridge is None and self._answer_by is not None:
+            return self._local_answer_by(request, self._answer_by)
+        if self._bridge is not None:
+            answer_by = self._remote_answer_by
+            if answer_by is not None and time.monotonic() >= answer_by:
+                raise self._given_up(f"was not sent '{method}': its time had passed")
+        self._send(request)
         if self._bridge is not None:
             return self._remote_answer(method, req_id)
+        return self._local_answer(method, req_id)
+
+    def _local_answer_by(self, request: dict, answer_by: float) -> dict:
+        """Send *request* and return :meth:`_local_answer`, both given up at *answer_by*.
+
+        A request whose time has already passed is not sent. The write and the read
+        run on a daemon thread, because neither a full pipe nor a blocking
+        ``readline`` can be bounded on every platform. One given up on is left to end
+        when the server's pipes close, which the caller's :meth:`close` brings about.
+        """
+        method = request["method"]
+        remaining = answer_by - time.monotonic()
+        if remaining <= 0:
+            raise self._given_up(f"was not sent '{method}': the script's time limit had passed")
+        outcome: queue.Queue[tuple[dict | None, Exception | None]] = queue.Queue(maxsize=1)
+
+        def exchange() -> None:
+            try:
+                self._send(request)
+                outcome.put((self._local_answer(method, request["id"]), None))
+            except Exception as exc:  # handed to the caller, never raised here
+                outcome.put((None, exc))
+
+        name = f"mcp-local-{self._server_name}"
+        threading.Thread(target=exchange, name=name, daemon=True).start()
+        try:
+            answer, error = outcome.get(timeout=remaining)
+        except queue.Empty:
+            raise self._given_up(
+                f"did not answer '{method}' before the script's time limit"
+            ) from None
+        if error is not None:
+            raise error
+        assert answer is not None
+        return answer
+
+    def _given_up(self, what: str) -> TimeoutError:
+        """The error for a call out of time, saying *what* happened; :meth:`close` then
+        stops the server at once."""
+        self._stop_grace_secs = 0.0
+        return TimeoutError(f"MCP server '{self._server_name}' {what}")
+
+    @staticmethod
+    def _sandbox_refusal(method: str, text: str, tail: str) -> Exception | None:
+        """A ``SandboxUnavailableError`` when *method* is ``initialize`` and the stderr
+        *tail* starts with Seatbelt's own refusal line, else ``None``.
+
+        Typed so cron preview can tell a nested Seatbelt from any other exit.
+        """
+        # Imported here, not at module top: this module's served names are
+        # mirrored by the cron_script facade, and these two are not part of it.
+        from kiro_crew.sandbox import SandboxUnavailableError
+        from kiro_crew.sandbox_unavailable import _classify_unavailable
+
+        # shortcut: only Seatbelt's own refusal line counts. The shared
+        # is_sandbox_init_failure_output also takes any "sandbox-exec:" line,
+        # which a missing server binary prints too, and importing it would cross
+        # the agent-SDK boundary. Widen when another backend's wording is seen.
+        refusal = re.compile(
+            r"^\s*(?:sandbox-exec:\s*sandbox_apply\b|sandbox\s+initialization\s+failed)",
+            re.IGNORECASE | re.MULTILINE,
+        )
+        if method != "initialize" or not refusal.search(tail):
+            return None
+        return SandboxUnavailableError(text, kind=_classify_unavailable(False), detail=tail)
+
+    def _local_answer(self, method: str, req_id: int) -> dict:
+        """The local server's answer to *req_id*, read line by line from its stdout."""
+        name = getattr(self, "_server_name", "?")
         for _ in range(1000):
             msg = self._recv()
             if msg is None:
                 rc = self._proc.poll()
-                tail = self._stderr_tail()
-                raise RuntimeError(
+                with self._capture_lock:
+                    tail = self._stderr_tail()
+                text = (
                     f"MCP server '{name}' disconnected during '{method}' "
                     f"(rc={rc}); stderr tail: {tail or '(empty)'}"
                 )
+                typed = self._sandbox_refusal(method, text, tail)
+                if typed is not None:
+                    raise typed
+                raise RuntimeError(text)
             if msg.get("id") == req_id:
                 return msg
         raise RuntimeError(f"MCP server '{name}' did not respond to '{method}' within 1000 lines")
@@ -395,16 +560,22 @@ class McpToolClient:
         Raises ``RuntimeError`` naming the server and the bridge's reason (which
         never carries a header value) when the answer is the bridge's own failure,
         when the request ended without answering *req_id* (a 202 to a request, say),
-        or when nothing answers within ``_REMOTE_ANSWER_SECS``.
+        or when nothing answers within ``_REMOTE_ANSWER_SECS``; ``TimeoutError`` when
+        nothing answers by ``remote_answer_by``.
         """
         name = self._server_name
         deadline = time.monotonic() + _REMOTE_ANSWER_SECS
+        answer_by = self._remote_answer_by
+        if answer_by is not None:
+            deadline = min(deadline, answer_by)
         while True:
             remaining = deadline - time.monotonic()
             try:
                 line = self._answers.lines.get(timeout=max(0.0, min(remaining, 1.0)))
             except queue.Empty:
                 if remaining <= 0:
+                    if deadline == answer_by:
+                        raise self._given_up(f"did not answer '{method}' in time") from None
                     raise RuntimeError(
                         f"MCP server '{name}' did not answer '{method}' within "
                         f"{_REMOTE_ANSWER_SECS:g}s"
@@ -444,14 +615,42 @@ class McpToolClient:
     def call_tool(self, name: str, arguments: dict) -> str:
         r = self._rpc("tools/call", {"name": name, "arguments": arguments})
         if "error" in r:
-            raise McpToolError(f"MCP tool error: {r['error']}")
+            error = str(r["error"])
+            raise McpToolError(f"MCP tool error: {error}", returned=error)
         result = r.get("result", {})
         # A payload only in ``structuredContent`` reaches the script as its JSON.
         result = _structured_text.with_structured_text(result) or result
         content = result.get("content", [])
         if result.get("isError"):
-            raise McpToolError(f"MCP tool error: {_joined_text(content) or 'unknown error'}")
+            text = _joined_text(content)
+            raise McpToolError(f"MCP tool error: {text or 'unknown error'}", returned=text)
         return _joined_text(content)
+
+    def list_tools(self, named: str = "") -> tuple[list[dict], bool]:
+        """The tools the server describes, page by page, and whether that is all of them.
+
+        It stops at the page that has *named*, and after ``_tool_pages_max`` pages.
+        """
+        tools: list[dict] = []
+        params: dict[str, str] = {}
+        for _ in range(self._tool_pages_max):
+            answer = self._rpc("tools/list", params)
+            if "error" in answer:
+                error = answer["error"]
+                message = error.get("message") if isinstance(error, dict) else error
+                raise McpToolError(f"MCP server '{self._server_name}': {str(message)[:300]}")
+            result = answer.get("result")
+            page = result.get("tools") if isinstance(result, dict) else None
+            if not isinstance(page, list):
+                raise RuntimeError(f"MCP server '{self._server_name}' listed no tools")
+            tools += [tool for tool in page if isinstance(tool, dict)]
+            cursor = result.get("nextCursor") if isinstance(result, dict) else None
+            if not isinstance(cursor, str) or not cursor:
+                return tools, True
+            if named and any(tool.get("name") == named for tool in tools):
+                break
+            params = {"cursor": cursor}
+        return tools, False
 
     def is_running(self) -> bool:
         """Whether the server process is still up (a remote client: not yet closed),
@@ -472,9 +671,24 @@ class McpToolClient:
             if platform_compat.IS_WINDOWS:
                 # A server behind a ``.cmd`` wrapper is a grandchild terminate() misses.
                 platform_compat.kill_popen_tree(self._proc)
+                # Its closing ``kill()`` is refused on a server taskkill is already
+                # stopping, and the refusal stores the exit code, so ``wait()`` would
+                # return while the server still holds the stderr capture it inherited,
+                # which Windows will not delete. Cleared, ``wait()`` waits on the process
+                # handle ``Popen`` keeps open, so a server that has exited returns at once.
+                # shortcut: a teardown longer than the grace wait still leaves the
+                # capture, as the fallback's ``kill()`` stores the code again, so its
+                # ``wait()`` returns at once; clearing the code there too needs a bound
+                # on that wait, worth adding if Windows runs show a leftover.
+                self._proc.returncode = None
+                self._proc.wait(timeout=_STOP_GRACE_SECS)
             else:
-                self._proc.terminate()
-            self._proc.wait(timeout=5)
+                # A launcher script without ``exec`` runs the server as a grandchild;
+                # the server stays in the run's process group, which the run's cancel
+                # and timeout stops signal, so only its own tree is read and signalled.
+                platform_compat.terminate_popen_tree_pinned(
+                    self._proc, grace_secs=self._stop_grace_secs
+                )
         except subprocess.TimeoutExpired:
             self._proc.kill()
             self._proc.wait()
@@ -484,19 +698,27 @@ class McpToolClient:
         finally:
             stderr_file = getattr(self, "_stderr_file", None)
             if stderr_file is not None:
-                try:
-                    stderr_file.close()
-                except Exception:
-                    # A failed close must not stop the unlink below.
-                    pass
-                try:
-                    Path(stderr_file.name).unlink(missing_ok=True)
-                except OSError as exc:
-                    logger.warning(
-                        "could not delete MCP stderr capture %s: %s", stderr_file.name, exc
-                    )
+                with self._capture_lock:
+                    try:
+                        stderr_file.close()
+                    except Exception:
+                        # A failed close must not stop the unlink below.
+                        pass
+                    try:
+                        Path(stderr_file.name).unlink(missing_ok=True)
+                    except OSError as exc:
+                        logger.warning(
+                            "could not delete MCP stderr capture %s: %s", stderr_file.name, exc
+                        )
             if self._sandbox_cleanup:
                 Path(self._sandbox_cleanup).unlink(missing_ok=True)
+            self._remove_server_cwd()
+
+    def _remove_server_cwd(self) -> None:
+        """Delete the server's working directory with anything it wrote there; never raises."""
+        if self._server_cwd is not None:
+            shutil.rmtree(self._server_cwd, ignore_errors=True)
+            self._server_cwd = None
 
 
 class KeptMcpServers:
@@ -512,13 +734,26 @@ class KeptMcpServers:
     server of its own, and once both finish only one is kept. :meth:`close`
     stops every kept server and keeps none afterwards.
 
-    A call to a tool the user switched off (:func:`_switched_off_tools`) raises
+    A call to a tool the user switched off (:func:`_switched_off_tools`), or one
+    the tool gate refuses (:func:`_tool_gate_refusal`), raises
     :class:`McpToolError` before any server is taken or started. Which tools are
-    off is read once per server name for the run.
+    off is read once per server name for the run; the gate is asked on every call.
+
+    *answer_by* bounds every local server's answer, the handshake included, and
+    *remote_answer_by* a remote one's (see :class:`McpToolClient`); a call given up
+    on stops its server as any other failed call does.
     """
 
-    def __init__(self, session_key: str = ""):
+    def __init__(
+        self,
+        session_key: str = "",
+        answer_by: float | None = None,
+        remote_answer_by: float | None = None,
+    ):
         self._session_key = session_key
+        self._bounds: dict[str, float | None] = {"answer_by": answer_by}
+        if remote_answer_by is not None:
+            self._bounds["remote_answer_by"] = remote_answer_by
         self._kept_clients: dict[str, McpToolClient] = {}
         self._kept_clients_lock = threading.Lock()
         self._closed = False
@@ -527,13 +762,32 @@ class KeptMcpServers:
     def call_tool(self, server: str, tool: str, args: dict) -> str:
         if _tool_is_switched_off(tool, self._tools_switched_off(server)):
             raise McpToolError(f"tool '{tool}' on MCP server '{server}' is switched off")
+        refusal = _tool_gate_refusal(server, tool, args, self._session_key)
+        if refusal:
+            raise McpToolError(f"tool '{tool}' on MCP server '{server}' is refused: {refusal}")
+        return self._ask(server, "call_tool", tool, args)
+
+    def list_tools(self, server: str, named: str = "") -> tuple[list[dict], bool]:
+        """The tools of *server* a call may name: what it lists, less those switched off.
+
+        *named* and the second value are :meth:`McpToolClient.list_tools`'s.
+        Whether the tool gate allows a call depends on its arguments, so it is asked
+        by :meth:`call_tool`, not here.
+        """
+        off = self._tools_switched_off(server)
+        listed, complete = self._ask(server, "list_tools", named)
+        on = [t for t in listed if not _tool_is_switched_off(str(t.get("name") or ""), off)]
+        return on, complete
+
+    def _ask(self, server: str, method: str, *args: Any) -> Any:
+        """:class:`McpToolClient`'s *method* on *server*'s kept client, or on a new one."""
         client = self._take_kept_client(server)
         kept = False
         try:
             if client is None:
-                client = McpToolClient(server, session_key=self._session_key)
+                client = McpToolClient(server, session_key=self._session_key, **self._bounds)
             try:
-                result = client.call_tool(tool, args)
+                result = getattr(client, method)(*args)
             except McpToolError:
                 kept = self._keep_client(server, client)
                 raise
@@ -622,8 +876,8 @@ def _switched_off_tools(server: str) -> frozenset[str]:
     global ``~/.kiro/settings/mcp.json``, where the dashboard's tool-off action
     writes. A source that cannot be read switches nothing off. The keys are
     compared through :func:`kiro_crew.mcp_utils.mcp_server_alias`, as the KAS path
-    compares them, because the tool-off action writes the key under the alias
-    discovery shows (``playwright-mcp`` for ``npm:@playwright/mcp``). The entries
+    compares them, because the tool-off action writes either the raw key the Kiro
+    global holds (``npm:@playwright/mcp``) or the alias discovery shows. The entries
     are returned as written; :func:`_tool_is_switched_off` matches them.
     """
     # Deferred: an import at module scope here is a name the cron_script facade
@@ -646,6 +900,49 @@ def _tool_is_switched_off(tool: str, entries: frozenset[str]) -> bool:
     from kiro_crew.connected_computers.mcp_filter import tool_is_turned_off
 
     return tool_is_turned_off(tool, entries)
+
+
+class _ScriptToolCall(NamedTuple):
+    """A script's ``call_tool`` request, in the fields the tool gate reads off an event.
+
+    The server and tool are the ones this process is about to call, not prose a
+    model wrote about the call, so the identity is trusted.
+    """
+
+    title: str
+    mcp_server_name: str
+    tool_name: str
+    raw_tool_params: dict
+    mcp_identity_trusted: bool = True
+
+
+def _tool_gate_refusal(server: str, tool: str, args: dict, session_key: str) -> str | None:
+    """Why the tool gate refuses this call, or ``None``; the deny verdicts a chat call gets.
+
+    :func:`kiro_crew.permission_floor.refusal_for` with the run's identity, so the
+    deny rules, the operator's ``auto_deny_tools`` and the governance ceiling and
+    cron profile all apply. Only a deny refuses: a script has no approver, so a
+    call no tier decides runs, as before. Fails closed: a gate that cannot be
+    consulted refuses.
+    """
+    # deferred for the reason given in _switched_off_tools
+    from kiro_crew.hooks import unattended_turn
+    from kiro_crew.permission_floor import refusal_for
+
+    # The title kiro-cli gives a chat MCP call, so governance classifies it as an MCP
+    # call. An ``@server/tool`` title reads as a command or a built-in tool there,
+    # which an allow-mode ``tools`` list refuses. The deny tiers read the trusted
+    # server and tool fields as well.
+    # shortcut: the title splits at its last ``__``, so a tool name containing
+    # ``__`` is judged under a different server by an allow-mode ``mcp`` ceiling,
+    # as the same chat call is; upgrade when governance reads the trusted identity
+    # in place of the title.
+    request = _ScriptToolCall(f"mcp__{server}__{tool}", server, tool, args)
+    # A cron run has nobody watching, so a governance evaluation that fails refuses
+    # the call, as on every other unattended surface. ``kirocrew cron preview`` runs
+    # with no cron key, in a terminal a person is at.
+    with unattended_turn(session_key.startswith("cron:")):
+        return refusal_for(request, session_key=session_key, security_only=False)
 
 
 def _refuse_unlaunchable(name: str, spec: dict[str, Any]) -> None:
@@ -808,7 +1105,8 @@ def _resolve_mcp_server(
     bridge dials) and its headers (:func:`_remote_headers`), or ``None`` when the
     spec declares no such server (an entry that is not a non-empty object counts as
     none). Raises ``RuntimeError`` naming the reason when the entry is one
-    ``ctx.call_tool`` may not start or call (:func:`_refuse_unlaunchable`). The
+    ``ctx.call_tool`` may not start or call (:func:`_refuse_unlaunchable`), or whose
+    ``args`` is something other than ``null`` or a list of strings. The
     per-server ``env`` block is
     required for launchers that shell out to a helper binary only reachable via
     the ``PATH`` the config supplies: dropping it makes the spawned MCP die at the
@@ -836,7 +1134,16 @@ def _resolve_mcp_server(
         from kiro_crew.agent_sdk.agent_specs import remote_bridge_url
 
         return _RemoteMcpServer(remote_bridge_url(url), _remote_headers(name, spec.get("headers")))
-    argv = tuple([spec["command"]] + spec.get("args", []))
+    # `args` is a list of strings or absent; `null` reads as none, as the session
+    # path reads it. Anything else fails with a TypeError that names neither the
+    # server nor the field (a string or a number here, a non-string item at launch),
+    # so it is refused by name like every other entry this call may not start.
+    raw_args = spec.get("args")
+    if raw_args is None:
+        raw_args = []
+    if not isinstance(raw_args, list) or not all(isinstance(a, str) for a in raw_args):
+        raise RuntimeError(f"MCP server '{name}' declares 'args' that is not a list of strings")
+    argv = tuple([spec["command"]] + raw_args)
     # A hand-edited config can spell `env` as anything JSON allows. Only a
     # mapping has .items(), so a string/list/number would raise AttributeError
     # here and fail EVERY ctx.call_tool for that server with a traceback that

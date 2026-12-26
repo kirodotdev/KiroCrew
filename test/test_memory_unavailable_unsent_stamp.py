@@ -56,7 +56,9 @@ async def _fail_turn(
         await chat_runner._run_chat(state, slot, _TEXT, **run_kwargs)
     await _settle(slot)
     error = next(row for row in slot.messages if row["role"] == "error")
-    assert error["meta"] == {"code": "memory_unavailable", "mid": row_mid(error)}
+    # The turn ended on this row, so the gateway marked it (``_mark_turn_end``).
+    ended = {"code": "memory_unavailable", "mid": row_mid(error), "turn_end": True}
+    assert error["meta"] == ended
     record = slot._unsent_resends
     if record is not None:
         assert record[0] is error
@@ -242,6 +244,7 @@ def _bare_turn() -> SimpleNamespace:
         _crew_log_actor="user",
         _recovery_echo_owed=False,
         _turn_provenance_restored=False,
+        _text_injected=False,
         _prompt_depth=0,
         _incoming_message="x",
         _attachments=(),

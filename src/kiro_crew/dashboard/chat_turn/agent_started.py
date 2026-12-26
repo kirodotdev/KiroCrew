@@ -16,6 +16,7 @@ Design record: ``docs/request-for-change/rfc-agent-started-turns.md``.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk import watch_agent_turns
@@ -40,12 +41,26 @@ AGENT_STARTED_ACTOR = "agent"
 AGENT_ORIGIN_META_KEY = "origin"
 
 
-def agent_origin_meta() -> dict[str, str]:
+#: The reasons a turn KAS started for a background job can name (``meta.origin.reason``).
+AGENT_ORIGIN_REASONS = frozenset({"job_end", "check_in"})
+
+
+def agent_origin_meta(wake: object = None) -> dict[str, Any]:
     """``meta.origin`` of an assistant row a turn the agent started wrote.
 
-    A fixed value: nothing the adapter sent reaches a stored field through it.
+    ``{"kind": "agent"}``; a turn KAS started for a background job (*wake*, from
+    ``agent_sdk.background_tasks.STORE.wake_origin``) adds its ``reason``
+    (``job_end`` or ``check_in``) and ``task_id``. Only those two fixed words and an
+    id that passed ``plain_id`` reach the stored field.
     """
-    return {"kind": AGENT_STARTED_ACTOR}
+    out: dict[str, Any] = {"kind": AGENT_STARTED_ACTOR}
+    reason = wake.get("reason") if isinstance(wake, dict) else None
+    if reason in AGENT_ORIGIN_REASONS:
+        from kiro_crew.agent_sdk.background_tasks import plain_id
+
+        out["reason"] = reason
+        out["task_id"] = plain_id(wake.get("task_id")) if isinstance(wake, dict) else None
+    return out
 
 
 def is_agent_started_row(row: object) -> bool:
@@ -67,21 +82,27 @@ def _agent_turn_still_pending(client: Any) -> bool:
         return False
 
 
-async def _close_agent_turn_stream(turn: _ChatTurn) -> None:
-    """Close the agent-started turn's event stream, whatever ended the turn.
+async def _close_event_stream(turn: _ChatTurn) -> asyncio.CancelledError | None:
+    """Close the turn's event stream, whatever ended the turn.
 
-    The client holds the next prompt back while that stream is open, so a turn
-    that leaves its loop early (a Stop, a raise, a ``break``) must not leave it
-    for the garbage collector to close.
+    The client holds the next prompt back while that stream is open, and reads
+    nothing between turns, so a turn that leaves its loop early (its completion, a
+    Stop, a raise) must not leave it for the garbage collector to close.
+
+    A cancellation landing on the close is HELD and returned, as
+    ``_turn_flush_file_changes`` does: raised here it would skip the session's release.
     """
-    stream = turn._agent_turn_stream
+    stream = turn._event_stream
     if stream is None:
-        return
-    turn._agent_turn_stream = None
+        return None
+    turn._event_stream = None
     try:
         await stream.aclose()
+    except asyncio.CancelledError as exc:
+        return exc
     except Exception:
-        logger.debug("closing the agent-started turn stream failed", exc_info=True)
+        logger.debug("closing the turn's event stream failed", exc_info=True)
+    return None
 
 
 async def _send_owed_agent_cancel(turn: _ChatTurn, client: Any, event: Any) -> None:
@@ -132,6 +153,11 @@ def _watch_agent_turns(
     (``agent_sdk.watch_agent_turns`` answers False), and nor does a session
     another provider serves.
     """
+    # The chat's background tasks follow its current session (a no-op for a
+    # non-ACP session).
+    from kiro_crew.dashboard import background_tasks
+
+    background_tasks.watch(state, slot, client)
     try:
         enabled = loaded_cfg is not None and loaded_cfg.agent.agent_started_turns is True
         if enabled:

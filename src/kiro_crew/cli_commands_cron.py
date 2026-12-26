@@ -24,14 +24,13 @@ import time as _time
 import traceback
 from dataclasses import dataclass
 from datetime import datetime
-from typing import NoReturn
+from typing import TYPE_CHECKING, NoReturn
 from zoneinfo import ZoneInfo
 
 from kiro_crew import model_registry
 from kiro_crew.config import config_dir
 from kiro_crew.cron import (
     _JOB_TIMEOUT_SECS,
-    _SUBPROC_CLEANUP_ALLOWANCE_SECS,
     CronSchedule,
     CronService,
     CronStoreBusy,
@@ -51,6 +50,10 @@ from kiro_crew.port_resolution import resolve_client_port_ex
 from kiro_crew.security import redact
 from kiro_crew.sel import sel
 from kiro_crew.terminal_safe import safe_terminal_line
+
+if TYPE_CHECKING:
+    from kiro_crew.cron import CronJob
+
 from kiro_crew.validation import (
     _AGENT_NAME_RE,
     _MODEL_NAME_RE,
@@ -60,9 +63,20 @@ from kiro_crew.validation import (
     MAX_SHORT_STRING,
 )
 
+# CHANNEL_ID_RE in plain words, for a refusal a person reads.
+_CHANNEL_ID_HINT = (
+    "a Slack channel ID starts with C, D, G or W followed by capital letters or "
+    "digits, like C0123ABC; in Slack, open the channel's details and copy the "
+    "Channel ID at the bottom"
+)
+
 
 def _format_schedule(schedule: object, *, tz_name: str = "") -> str:
-    """Human-readable schedule description (CLI shows full date for 'at' jobs)."""
+    """Human-readable schedule description (CLI shows full date for 'at' jobs).
+
+    The zone reads as its IANA name (``Asia/Seoul``), as the Schedule page names
+    it, not as an abbreviation (``KST``).
+    """
     from kiro_crew.cron import resolve_timezone_name
 
     if not isinstance(schedule, CronSchedule):
@@ -70,13 +84,12 @@ def _format_schedule(schedule: object, *, tz_name: str = "") -> str:
     if schedule.kind == "at" and schedule.at_ts:
         try:
             if tz_name:
-                dt = datetime.fromtimestamp(
-                    schedule.at_ts, ZoneInfo(resolve_timezone_name(tz_name) or "UTC")
-                )
-                return f"at {dt:%Y-%m-%d %H:%M %Z}"
-            _, configured_tz = get_local_tz()
+                zone_name = resolve_timezone_name(tz_name) or "UTC"
+                dt = datetime.fromtimestamp(schedule.at_ts, ZoneInfo(zone_name))
+                return f"at {dt:%Y-%m-%d %H:%M} {zone_name}"
+            zone_name, configured_tz = get_local_tz()
             dt = datetime.fromtimestamp(schedule.at_ts, configured_tz)
-            return f"at {dt:%Y-%m-%d %H:%M %Z}"
+            return f"at {dt:%Y-%m-%d %H:%M} {zone_name}"
         except Exception:
             # Same degrade-on-render posture as cron.format_schedule: an
             # extreme stored at_ts (beyond year 9999, epoch milliseconds)
@@ -84,8 +97,84 @@ def _format_schedule(schedule: object, *, tz_name: str = "") -> str:
             # shared renderer, whose own fallback string covers it.
             pass
     if tz_name:
-        return format_schedule(schedule, tz_name=tz_name)
-    return format_schedule(schedule)
+        return format_schedule(schedule, tz_name=tz_name, name_zone=True)
+    return format_schedule(schedule, name_zone=True)
+
+
+def _cron_list_cell(value: str) -> str:
+    """*value* as ONE cell of a ``kirocrew cron list`` row.
+
+    Every field this command prints is written by a surface other than the
+    reader: ``name`` and ``message`` come from ``cron add``, the dashboard
+    editor and an agent's ``cron_add``; the ownership fields come from a
+    session key, an import label or an app manifest. Printed verbatim, a
+    newline in any of them ends the row early and the remainder starts an
+    unprefixed line -- which reads as another job, or as a second job's
+    ownership line. A live escape sequence reaches the terminal as a control
+    code rather than as the text that was stored.
+
+    ``safe_terminal_line`` is the policy every other list surface applies
+    (``agent list``, ``workspace list``, ``artifact list``): controls are
+    stripped or rendered, and a newline becomes the visible ``\\x0a``. The
+    one addition here is the tab, which that function deliberately keeps as
+    content but which is a column break inside a row, so it is rendered as
+    the visible ``\\x09`` for the same reason a newline is.
+    """
+    return safe_terminal_line(value).replace("\t", "\\x09")
+
+
+def _cron_list_clip(text: str, limit: int) -> str:
+    """``text`` cut to *limit* characters, never through an escaped control.
+
+    A cap applied to the CLEANED text is what keeps it a cap on what is
+    actually printed, but the cleaner spends four characters on each
+    ``\\xNN`` escape it renders. Cutting blindly can therefore land between
+    the ``x`` and the code, printing a bare ``\\x0`` that names no byte at
+    all. Backing up to the escape's own backslash costs at most three
+    characters and keeps every printed escape whole.
+    """
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    # A cut can land on, between, or one character into the four-character
+    # escape; every truncated tail below is a prefix of ``\\x0a``/``\\x09``.
+    marker = cut.rfind("\\")
+    if marker != -1 and cut[marker:] in ("\\", "\\x", "\\x0"):
+        cut = cut[:marker]
+    return cut
+
+
+#: How much of a failing job's ``last_error`` its ``cron list`` note shows.
+_CRON_LIST_ERROR_CHARS = 120
+
+
+def _cron_list_health_note(job: CronJob, health: str, cell_id: str) -> str:
+    """The line under a ❌ row: why the job needs attention, in the doctor's terms.
+
+    ``last_error`` is free text a run recorded, so it goes through the same
+    cell cleaning and escape-aware clip as every other field the list prints.
+    An auto-paused job reads differently from one the person paused, which
+    keeps its ⏸ and gets no note: the pause is the person's own choice.
+    """
+    failures = job.consecutive_failures
+    error = _cron_list_clip(_cron_list_cell(job.last_error or ""), _CRON_LIST_ERROR_CHARS)
+    tail = f": {error}" if error else ""
+    if health == "auto_paused":
+        # Not every auto-pause is the failure counter's: a gateway hard exit
+        # pauses a job without counting a failure, so the streak is named only
+        # when there is one and `last_error` carries the cause either way.
+        if failures > 1:
+            cause = f" after {failures} failures in a row"
+        elif failures == 1:
+            cause = " after a failed run"
+        else:
+            cause = ""
+        return (
+            f"auto-paused{cause}{tail}  "
+            f"Fix: `kirocrew cron resume {cell_id}` once the cause is fixed"
+        )
+    streak = f" ({failures} in a row)" if failures > 1 else ""
+    return f"last run failed{streak}{tail}"
 
 
 def _cron_add_bounds(field_name: str) -> tuple[int, int]:
@@ -231,8 +320,9 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
     ``--timeout`` and ``--timeout-secs`` are given, ``_build_job`` at the
     persistence owner validates the pair and the CLI surfaces its
     ``ValueError``; when ``--timeout-secs`` is omitted the CLI passes ``0``,
-    which ``_build_job`` reads as "no wake budget given", so the CLI itself
-    checks ``--timeout`` against the default wake budget it knows will apply.
+    which ``_build_job`` holds to the default wake budget. The CLI runs that
+    same check (``check_wake_budget_covers``) first, so the refusal comes
+    before the vet and any write, in the words every other surface uses.
 
     A ``--script`` file must already live under ``<config_dir>/crons/``
     (``resolve_script_path`` enforces containment) -- the CLI registers, it
@@ -265,6 +355,14 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
     # keyless job on every run that its `remove --managed-by ""` can't find.
     managed_by = getattr(args, "managed_by", None)
     message = args.message or ""
+    # The cron_add tool and POST /api/crons refuse a name that sanitizes to
+    # empty. Judge it the same way, so an unset $NAME, or one of only spaces or
+    # hidden characters, stores no job the Schedule page cannot label. Read
+    # here, not at module level: the facade's import inventory is frozen.
+    from kiro_crew.validation import sanitize_string
+
+    if not sanitize_string(args.name or ""):
+        _cron_add_fail("name is required")
 
     # ── Installer ownership key ──
     # Not stripped: the key is compared on bytes with the one the installer
@@ -317,17 +415,13 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         lo, hi = _cron_add_bounds("timeout_secs")
         if not lo <= int(timeout_secs) <= hi:
             _cron_add_fail(f"--timeout-secs must be within {lo}..{hi}, got {timeout_secs}")
-    effective_timeout_secs = int(timeout_secs) if timeout_secs is not None else _JOB_TIMEOUT_SECS
-    if (
-        zero_token
-        and timeout is not None
-        and timeout_secs is None
-        and int(timeout) + _SUBPROC_CLEANUP_ALLOWANCE_SECS > effective_timeout_secs
-    ):
-        _cron_add_fail(
-            f"--timeout {timeout} plus cleanup exceeds the {effective_timeout_secs}s "
-            "wake budget; pass a larger --timeout-secs"
-        )
+    if zero_token and timeout is not None and timeout_secs is None:
+        from kiro_crew.cron_service.fields import check_wake_budget_covers
+
+        try:
+            check_wake_budget_covers(_JOB_TIMEOUT_SECS, int(timeout), script=bool(script))
+        except ValueError as exc:
+            _cron_add_fail(f"{exc} Pass a larger --timeout-secs.")
 
     # ── Schedule: exactly one of --every / --cron / --at ──
     # A zero or blank value is the schedule flag the caller DID pass (the parser
@@ -376,7 +470,12 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
             if at_ts < _time.time():
                 # Render in the zone parse_time_string resolved the value in,
                 # so the refusal echoes a wall clock the operator recognises.
-                shown_tz = ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
+                try:
+                    shown_tz = (
+                        ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
+                    )
+                except Exception:  # no zone data on this host: get_local_tz's fixed UTC
+                    shown_tz = get_local_tz()[1]
                 local = datetime.fromtimestamp(at_ts, shown_tz)
                 _cron_add_fail(
                     f"resolved time {local.strftime('%Y-%m-%d %I:%M %p %Z')} is in the past"
@@ -385,8 +484,8 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
             _cron_add_fail("--at is outside the supported timestamp range")
 
     # ── Fields validated up front so an invalid value never strands a job ──
-    if channel and (len(channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.match(channel)):
-        _cron_add_fail(f"invalid channel ID format (expected {CHANNEL_ID_RE.pattern.strip('^$')})")
+    if channel and (len(channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.fullmatch(channel)):
+        _cron_add_fail(f"invalid channel ID format: {_CHANNEL_ID_HINT}")
     try:
         model = _cron_model(model)
     except ValueError as e:
@@ -397,6 +496,15 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         kind = "command"
     else:
         kind = "agent"
+    # A member may run on its own harness, whose list is not the one /api/models returns.
+    if model and kind == "agent" and not member_id:
+        # Read here, not at module level: the facade mirrors every module-level
+        # import of its owners, and its import inventory is frozen.
+        from kiro_crew.cli_models import unoffered_model_error
+
+        model_err = unoffered_model_error(model)
+        if model_err:
+            _cron_add_fail(model_err)
 
     # ── Governance: the capabilities.cron on/off gate, at authoring time ──
     # The gateway re-vets every job at fire time, so a job authored under a
@@ -502,6 +610,24 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         project_path = (getattr(args, "project_path", "") or "").strip()
         if project_path:
             fields["project_path"] = project_path
+        # The same for ``--strict-schedule``: only an add that turns it on carries it.
+        if getattr(args, "strict_schedule", False):
+            fields["strict_schedule"] = True
+        # The same for ``--on-tab-close``: only an add that names it carries it.
+        on_tab_close = getattr(args, "on_tab_close", None)
+        if on_tab_close is not None:
+            fields["on_tab_close"] = on_tab_close
+        # The same rule again: ``--no-header`` stores "" (no caption), and an
+        # empty ``--header`` keeps the default caption, as omitting it does.
+        if getattr(args, "no_header", False):
+            fields["header"] = ""
+        elif getattr(args, "header", None):
+            fields["header"] = args.header
+        if not cron_expr:
+            # Before the folder, so a refused interval never creates one.
+            from kiro_crew.cron_service.fields import refuse_every_past_ceiling
+
+            refuse_every_past_ceiling(every)
         if folder_ref:
             # ── Folder: resolved after every vet and BEFORE add_job, the
             # position cron_add resolves it in. ``build_job`` is the store's
@@ -615,6 +741,28 @@ def _cron(args: argparse.Namespace) -> None:
             # A policy refusal (``raise PermissionError("...")``), not the OS:
             # keep it as it was rather than mislabel it an OS refusal.
             raise
+        # Deferred: a module-level name here would be served by the ``cli_commands``
+        # facade, whose name set is pinned.
+        from kiro_crew.cron_script import GrantEpochsMasked
+        from kiro_crew.sandbox_unavailable import agent_confinement_evidence
+
+        # macOS Seatbelt refuses the vault outright, so there the only sign of the
+        # sandbox is the confinement evidence; Linux binds a stand-in instead.
+        vault = os.fspath(config_dir() / ".vault")
+        in_sandbox = isinstance(exc, GrantEpochsMasked) or (
+            exc.filename is not None
+            and os.fsdecode(exc.filename).startswith(vault)
+            and agent_confinement_evidence() is not None
+        )
+        if in_sandbox:
+            print(
+                "Error: this command runs inside the agent sandbox, which hides the "
+                "secret vault, so it cannot retire the job's secret grant and nothing "
+                "was changed. Use the kirocrew-cron cron_remove tool, which the "
+                "gateway runs, the dashboard Schedule page, or your own terminal.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         where = exc.filename or "a Kiro Crew data file"
         print(
             f"Error: the OS refused this process access to {where} ({exc.strerror or exc}). "
@@ -629,22 +777,27 @@ def _ownerless_hint(job: object) -> str:
     """Where a job with no owning session is turned on and off.
 
     The Schedule page leaves out a Bot's goal check-ins, its Heartbeat and the
-    stale-wake job (``GET /api/crons``), so for those the hint names the switch
-    that does control them instead of a page that does not list them.
+    stale-wake job (``GET /api/crons``), so for those the hint names what does
+    control them instead of a page that does not list them. The stale-wake job has
+    no switch: ``cron pause`` stops it, and each field's own ``stale_after_s`` limits it.
     """
     from kiro_crew import member_goals
+    from kiro_crew.dashboard import stale_wake
     from kiro_crew.dashboard.goal_reminder import cadence_of
-    from kiro_crew.dashboard.stale_wake import is_stale_wake_job
 
     cadence = cadence_of(job)
     if cadence == member_goals.CADENCE_HEARTBEAT:
         return "turned on and off by the Heartbeat row on the bot's Schedules tab"
     if cadence is not None:
-        return "turned on and off on the bot's Goals tab"
-    if is_stale_wake_job(job):
+        return "turned on and off by its switch on the bot's Schedules tab"
+    if stale_wake.is_stale_wake_job(job):
+        if not stale_wake.enabled():
+            return "off in the LTS edition; a pause is kept for other builds"
+        if not getattr(job, "enabled", True):
+            return "paused; kirocrew cron resume turns bot wakes back on"
         return (
-            "turned on and off by 'Wake bots to update out-of-date fields' "
-            "in Settings > Developer > Feature Previews"
+            "on by default; kirocrew cron pause stops it, and a Dashboard field "
+            "with stale_after_s: 0 never wakes its bot"
         )
     return "manage from CLI or the dashboard Schedule page"
 
@@ -659,6 +812,7 @@ def _running_since() -> dict[str, float]:
 def _cron_dispatch(args: argparse.Namespace) -> None:
     """Dispatch cron subcommands: list, add, remove, pause, resume."""
     from kiro_crew.cron import job_zone_name
+    from kiro_crew.cron_service.auto_vouch import withheld_note
 
     action = getattr(args, "cron_action", None)
     if action not in (
@@ -676,6 +830,30 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         # Before the service below, which creates cron-history/ on a fresh data home.
         print("Usage: kirocrew cron {list|add|update|remove|pause|resume|trigger|history|preview}")
         return
+    # Local for the facade reason ``trigger`` gives below.
+    from kiro_crew.cron_service.store_location import sandbox_store_refusal
+
+    store_writing = ("adopt", "add", "update", "remove", "pause", "resume")
+    # The store is read-only to every sandboxed process (``sandbox_leaves``).
+    refusal = (
+        sandbox_store_refusal(
+            f"kirocrew cron {action}",
+            "Use the cron tools (cron_add, cron_update, cron_remove, cron_pause, "
+            "cron_resume), which go through the gateway, or run this from your own terminal.",
+        )
+        if action in store_writing
+        else None
+    )
+    if refusal:
+        # A script cron's child has its job's own gateway identity, so its write
+        # goes through the cron tools instead; an agent turn has none and is refused.
+        from kiro_crew import cli_cron_gateway
+
+        if action in cli_cron_gateway.GATEWAY_ACTIONS and cli_cron_gateway.script_cron_caller():
+            cli_cron_gateway.run_through_gateway(action, args)
+            return
+        print(refusal, file=sys.stderr)
+        sys.exit(1)
 
     svc = CronService(base_dir=config_dir())
 
@@ -699,24 +877,71 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
 
         folder_names = {f["id"]: f["name"] for f in load_cron_folders()}
         jobs = svc.list_jobs(include_disabled=True)
+        # A corrupt store lists as empty: refuse rather than print "No cron jobs."
+        svc.raise_if_store_unreadable()
         if want_folder is not None:
             jobs = [j for j in jobs if (j.folder_id or "") == want_folder]
+        if getattr(args, "json", False):
+            # Imported here: a module-level name would be served by the cli_commands facade.
+            from dataclasses import asdict
+
+            # The job store is readable inside an agent's sandbox, where the run
+            # history is not, so this is how a script cron sees each job's last run.
+            rows = [
+                {
+                    "id": j.id,
+                    "name": j.name,
+                    "enabled": j.enabled,
+                    "schedule": asdict(j.schedule),
+                    "last_run_ts": j.last_run_ts,
+                    "last_status": j.last_status,
+                }
+                for j in jobs
+            ]
+            print(json.dumps({"jobs": rows}, indent=2))
+            return
         if not jobs:
             print("No cron jobs." if want_folder is None else "No cron jobs in that folder.")
             return
         from kiro_crew.cron_inflight import running_note
+        from kiro_crew.cron_service.schedule import never_fires, never_fires_fix_hint
 
         running = _running_since()
         for j in jobs:
-            status = "✅" if j.enabled else "⏸️"
+            dateless = never_fires(j.schedule)
+            # The doctor's own test of a failing job, so the two commands agree.
+            health = j.health()
+            if health is not None:
+                status = "❌"
+            elif not j.enabled:
+                status = "⏸️"
+            elif dateless:
+                status = "⚠️"
+            else:
+                status = "✅"
             sched = _format_schedule(j.schedule, tz_name=job_zone_name(j))
             folder = _cron_folder_label(j.folder_id or "", folder_names)
-            # Name and message are agent-authored, like the folder name.
-            name = safe_terminal_line(j.name)
-            message = safe_terminal_line(j.message)[:60]
+            # Every field is written by another surface, like the folder name.
+            # The 60-character cut lands AFTER cleaning, so it cannot stop
+            # inside the ``\x0a`` escape a newline becomes.
+            message = _cron_list_clip(_cron_list_cell(j.message), 60)
+            name = _cron_list_cell(j.name)
+            cell_id = _cron_list_cell(j.id)
             started = running.get(j.id)
             run_note = f"  {running_note(started)}" if started else ""
-            print(f"  {status} {j.id}  {name}  ({sched})  [folder: {folder}]{run_note}  {message}")
+            print(
+                f"  {status} {cell_id}  {name}  ({sched})  [folder: {folder}]{run_note}  {message}"
+            )
+            if health is not None:
+                print(f"      {_cron_list_health_note(j, health, cell_id)}")
+            if withheld_note(j):
+                print(f"      {withheld_note(j)}")
+            if dateless:
+                expr = safe_terminal_line(j.schedule.cron_expr or "")
+                print(
+                    f"      never runs: cron {expr!r} matches no calendar date; "
+                    f"{never_fires_fix_hint(cell_id)}"
+                )
             # Ownership is printed because it decides which surfaces can manage
             # the job at all: a job with no owning session is outside every chat
             # session's scope, so `cron_list` from chat does not list it and the
@@ -725,8 +950,8 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             # was the only place the state existed and nothing showed it -- which
             # is what made a normal, correct state read as a job that had
             # vanished. `cron adopt` is the way back.
-            owner = j.session_key or ""
-            provenance = j.created_by or ""
+            owner = _cron_list_cell(j.session_key or "")
+            provenance = _cron_list_cell(j.created_by or "")
             if owner:
                 detail = f"owner: {owner}"
             else:
@@ -734,11 +959,13 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             if provenance:
                 detail += f"  created by: {provenance}"
             if j.managed_by:
-                detail += f"  managed by: {j.managed_by}"
+                detail += f"  managed by: {_cron_list_cell(j.managed_by)}"
             if j.project_path:
-                detail += f"  project: {j.project_path}"
+                detail += f"  project: {_cron_list_cell(j.project_path)}"
+            if isinstance(j.header, str):
+                detail += f"  caption: {_cron_list_cell(j.header) if j.header else 'none'}"
             if j.member_id:
-                detail += f"  bot: {safe_terminal_line(j.member_id)}"
+                detail += f"  bot: {_cron_list_cell(j.member_id)}"
             print(f"      {detail}")
 
     elif action == "adopt":
@@ -852,7 +1079,9 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             "persistent_session",
             "minimal_context",
             "hide_in_chat",
+            "strict_schedule",
             "silent",
+            "on_tab_close",
         ):
             val = getattr(args, field, None)
             if val is not None:
@@ -865,9 +1094,9 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
                         kwargs[field] = ""
                         kwargs["thread_ts"] = ""
                         continue
-                    if len(val) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.match(val):
+                    if len(val) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.fullmatch(val):
                         print(
-                            f"Error: invalid channel ID format (expected {CHANNEL_ID_RE.pattern.strip('^$')})",
+                            f"Error: invalid channel ID format: {_CHANNEL_ID_HINT}",
                             file=sys.stderr,
                         )
                         sys.exit(1)
@@ -883,15 +1112,28 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
                 sys.exit(1)
             kwargs["agent_id"] = agent_val
         if getattr(args, "approval_mode", None) is not None:
-            kwargs["approval_mode"] = "" if args.approval_mode == "default" else args.approval_mode
+            kwargs["approval_mode"] = args.approval_mode  # the store translates every spelling
         if getattr(args, "project_path", None) is not None:
             kwargs["project_path"] = args.project_path.strip()
+        # "" is no caption; None (``--header=``) is back to the default caption.
+        if getattr(args, "no_header", False):
+            kwargs["header"] = ""
+        elif getattr(args, "header", None) is not None:
+            kwargs["header"] = args.header or None
         if getattr(args, "model", None) is not None:
             try:
                 kwargs["model"] = _cron_model(args.model.strip())
             except ValueError as e:
                 print(f"Error: {e}", file=sys.stderr)
                 sys.exit(1)
+            current = svc.get_job(args.job_id) if kwargs["model"] else None
+            if current is not None and not (current.script or current.command or current.member_id):
+                from kiro_crew.cli_models import unoffered_model_error
+
+                err = unoffered_model_error(kwargs["model"])
+                if err:
+                    print(f"Error: {err}", file=sys.stderr)
+                    sys.exit(1)
         # The store validates the zone; "" resets it to the default, as on cron_update.
         if getattr(args, "timezone", None) is not None:
             kwargs["timezone"] = args.timezone.strip()
@@ -932,6 +1174,18 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         if "every_secs" in kwargs and "cron_expr" in kwargs:
             print("Provide --every or --cron, not both", file=sys.stderr)
             sys.exit(1)
+        if "every_secs" in kwargs:
+            from kiro_crew.cron_service.fields import refuse_every_past_ceiling
+
+            try:
+                refuse_every_past_ceiling(kwargs["every_secs"])
+            except ValueError as e:
+                # A job saved with a longer interval keeps it when the update resends it.
+                # A missing job, or an unreadable store, keeps the store's own refusal.
+                stored = svc.get_job(args.job_id)
+                if stored is not None and stored.schedule.every_secs != kwargs["every_secs"]:
+                    print(f"Error: {e}", file=sys.stderr)
+                    sys.exit(1)
         if folder_ref is not None:
             # Same contract as cron_update's ``folder``: "" ungroups, a missing
             # name is created through the running gateway. Resolved last, after
@@ -985,12 +1239,20 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             print(f"Updated job: {updated.id} ({updated.name})")
             from kiro_crew.cron_service.schedule import never_fires_warning
 
-            if never_fires := never_fires_warning(updated.schedule):
-                print(f"Warning: {never_fires}", file=sys.stderr)
+            if caveat := never_fires_warning(updated.schedule):
+                print(f"Warning: {caveat}", file=sys.stderr)
         else:
             _cron_update_not_found(args.job_id)
 
     elif action == "remove":
+        # Local for the facade reason ``trigger`` gives below.
+        from kiro_crew.cli_commands_gateway_api import _RunStopper
+
+        # The gateway holds the job's run, not this process: end it there, as Cancel
+        # run does, before the removal (the route needs the job listed). A run its
+        # timer starts after this ask, for a job it read as due before the removal,
+        # is not ended here.
+        runs = _RunStopper()
         job_id = getattr(args, "job_id", None)
         managed_by = getattr(args, "managed_by", None)
         if managed_by is not None:
@@ -1014,9 +1276,12 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             # Removed by the ids just read: a re-install that lands in between
             # mints a fresh id, which this removal cannot touch.
             for jid in owned:
+                runs.before_removal(jid)
                 if svc.remove_job(jid, actor="cli", source="cli"):
                     print(f"Removed job: {jid} (managed by {managed_by})")
             return
+        if svc.get_job(job_id) is not None:
+            runs.before_removal(job_id)
         removed = svc.remove_job(job_id, actor="cli", source="cli")
         if removed:
             print(f"Removed job: {job_id}")
@@ -1032,7 +1297,14 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             sys.exit(1)
 
     elif action == "resume":
-        if svc.enable_job(args.job_id, enabled=True):
+        from kiro_crew.cron import CronTurnOnRefused
+
+        try:
+            resumed = svc.enable_job(args.job_id, enabled=True)
+        except CronTurnOnRefused as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
+        if resumed:
             print(f"Resumed job: {args.job_id}")
         else:
             print(f"Job not found: {args.job_id}", file=sys.stderr)
@@ -1046,9 +1318,30 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         secret_path = config_dir() / ".local_secret"
         # Local: a module-level name here would be served by the ``cli_commands``
         # facade, whose name set is pinned.
+        #
+        # From an agent's sandboxed shell the gateway holds the trigger to the jobs
+        # its own session made, so the shell names that session as the cron MCP
+        # server does: the gateway-injected key and, when it has one, its signed
+        # token, over the Unix socket, where the kernel attests a key sent without a
+        # token. A host terminal names nothing, as before. Windows has no such hold
+        # and no gateway socket (``_platform_has_sandbox``), so it keeps the TCP call.
+        from kiro_crew import platform_compat
         from kiro_crew.cron_trigger import ALREADY_RUNNING_STATUS, trigger_cron_job_status
+        from kiro_crew.sandbox_launch_mark import launched_in_sandbox
 
-        ok, msg, http_status = trigger_cron_job_status(args.job_id, port, secret_path)
+        identity: dict[str, str] = {}
+        if launched_in_sandbox() and not platform_compat.IS_WINDOWS:
+            from kiro_crew.mcp_core_parts.gateway import session_identity_headers
+            from kiro_crew.mcp_core_parts.identity import require_strict_session_key
+
+            identity = session_identity_headers(require_strict_session_key("cron trigger")[0])
+        ok, msg, http_status = trigger_cron_job_status(
+            args.job_id,
+            port,
+            secret_path,
+            identity_headers=identity or None,
+            via_socket=bool(identity),
+        )
         # The success line is the command's output; a failure reason goes to
         # stderr like every other cron refusal.
         print(msg, file=sys.stdout if ok else sys.stderr)
@@ -1076,31 +1369,42 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
 
 def _cron_preview(args: argparse.Namespace) -> None:
     """Dry-run a script cron with real MCP tools but suppressed hooks."""
-    # Imported here (not at module top) to avoid a cron_script import cycle.
+    # Imported here (not at module top) to avoid a cron_script import cycle, and
+    # because a module-level name would be served by the pinned cli_commands facade.
     from kiro_crew.cron_script import (
         Done,
         KeptMcpServers,
+        McpToolError,
         Report,
         Skip,
+        _keep_returned,
         _redact_deep,
         _scanned_tool_args,
         resolve_script_path,
     )
+    from kiro_crew.sandbox import SandboxUnavailableError
+
+    def _refuse(message: str, resources: str) -> NoReturn:
+        sel().log_api_access(
+            caller="cli",
+            operation="cron.preview",
+            outcome="denied",
+            source="cli",
+            resources=resources,
+        )
+        print(message, file=sys.stderr)
+        sys.exit(1)
 
     # Resolve and validate script path (same validation as production cron runner:
     # format, existence, sensitive path, containment under ~/.kiro/crew/crons/)
     try:
         script_path, func_name = resolve_script_path(args.script)
     except (ValueError, FileNotFoundError, PermissionError, OSError, RuntimeError) as e:
-        sel().log_api_access(
-            caller="cli",
-            operation="cron.preview",
-            outcome="denied",
-            source="cli",
-            resources=f"script={args.script} reason={type(e).__name__}",
-        )
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
+        _refuse(f"Error: {e}", f"script={args.script} reason={type(e).__name__}")
+
+    # The script check every scheduled run makes, before any of the script runs.
+    if refusal := _vet_script_file(script_path):
+        _refuse(refusal, f"script={script_path}:{func_name} reason=script_check")
 
     # Set env vars before loading module so top-level code can see them
     for kv in args.env or []:
@@ -1119,10 +1423,11 @@ def _cron_preview(args: argparse.Namespace) -> None:
     sys.modules[spec.name] = module
     try:
         spec.loader.exec_module(module)
-    except Exception as e:
-        # A script that fails to import (a syntax error, a missing module) is the
-        # common case while debugging one: report it like the function-error path
-        # below, not as a traceback through the CLI, and still audit the run.
+    except (Exception, SystemExit) as e:
+        # A script that fails to import (a syntax error, a missing module, a
+        # ``sys.exit`` at module level) is the common case while debugging one:
+        # report it like the function-error path below, not as a traceback through
+        # the CLI or a silent exit, and still audit the run.
         sys.modules.pop(spec.name, None)
         print(f"Error: cannot load {script_path}: {type(e).__name__}: {e}", file=sys.stderr)
         traceback.print_exc()
@@ -1161,16 +1466,25 @@ def _cron_preview(args: argparse.Namespace) -> None:
             self.job = _PreviewJob()
             # Bare on purpose: the preview presents no cron identity to its servers.
             self._kept_servers = KeptMcpServers()
+            self._returned: dict[str, str] = {}
+            # Set even when the script catches the error, so the end of the run can say why.
+            self.nested_sandbox_refused = False
 
         def call_tool(self, server: str, tool: str, args: dict) -> str:
-            # The argument scan and one server per name kept for the run, stopped by
-            # close() once the script returns (same as production ScriptContext.call_tool)
+            # The argument scan, told what the same server returned earlier in the run, and
+            # one server per name kept for the run, stopped by close() once the script
+            # returns (same as production ScriptContext.call_tool)
             outcome = "ok"
             try:
-                safe_args = _scanned_tool_args(server, tool, args)
+                safe_args = _scanned_tool_args(server, tool, args, self._returned.get(server, ""))
                 result = self._kept_servers.call_tool(server, tool, safe_args)
-            except Exception:
+                _keep_returned(self._returned, server, result)
+            except Exception as exc:
                 outcome = "error"
+                if isinstance(exc, McpToolError) and exc.returned:
+                    _keep_returned(self._returned, server, exc.returned)
+                if isinstance(exc, SandboxUnavailableError) and exc.kind == "foreign_sandbox":
+                    self.nested_sandbox_refused = True
                 raise
             finally:
                 sel().log_tool_invocation(
@@ -1200,15 +1514,32 @@ def _cron_preview(args: argparse.Namespace) -> None:
             self._suppressed("list_session_folders")
             return []
 
+        def list_sessions(self) -> list[dict]:
+            self._suppressed("list_sessions")
+            return []
+
         def create_session_folder(self, name: str, *, parent_id: str = "") -> dict:
             self._suppressed("create_session_folder", name=name, parent_id=parent_id)
             return {"id": f"{self.job.id}-folder", "name": name, "parent_id": parent_id}
 
         def open_session(
-            self, name: str = "", *, folder_id: str = "", agent: str = "", model: str = ""
+            self,
+            name: str = "",
+            *,
+            folder_id: str = "",
+            agent: str = "",
+            model: str = "",
+            muted: bool = False,
         ) -> str:
+            from kiro_crew.cron_script import require_bool_muted
+
             self._suppressed(
-                "open_session", name=name, folder_id=folder_id, agent=agent, model=model
+                "open_session",
+                name=name,
+                folder_id=folder_id,
+                agent=agent,
+                model=model,
+                muted=require_bool_muted(muted),
             )
             return f"{self.job.id}-slot"
 
@@ -1219,6 +1550,10 @@ def _cron_preview(args: argparse.Namespace) -> None:
         def set_session_mode(self, slot: str, mode: str) -> dict:
             self._suppressed("set_session_mode", slot=slot, mode=mode)
             return {"ok": True, "mode": mode}
+
+        def close_session(self, slot: str) -> dict:
+            self._suppressed("close_session", slot=slot)
+            return {"ok": True}
 
         def crew_log_append(self, type: str, data: dict, *, max_age_s: int | None = None) -> dict:
             self._suppressed("crew_log_append", type=type, data=data, max_age_s=max_age_s)
@@ -1244,6 +1579,16 @@ def _cron_preview(args: argparse.Namespace) -> None:
         print(f"\n📢 Report:\n{r}")
     except Done as d:
         print(f"\n🏁 Done:\n{d}")
+    except SystemExit as e:
+        # A scheduled run's launcher child ends with the function, before its status
+        # line, so the gateway files a failed run ("Bad output", or the exit code).
+        outcome = "error"
+        print(
+            f"\n❌ Error: the function ended the process (SystemExit: {e.code!r}); "
+            "a scheduled run reads that as a failed run. Return, or raise Skip, Done "
+            "or Report, instead."
+        )
+        traceback.print_exc()
     except Exception as e:
         outcome = "error"
         print(f"\n❌ Error: {type(e).__name__}: {e}")
@@ -1256,6 +1601,14 @@ def _cron_preview(args: argparse.Namespace) -> None:
             outcome=outcome,
             source="cli",
             resources=f"script={script_path}:{func_name}",
+        )
+    if ctx.nested_sandbox_refused:
+        print(
+            "Note: ctx.call_tool failed because this preview runs inside a macOS sandbox, "
+            "such as an agent's shell, and macOS cannot start an MCP server's own sandbox "
+            "inside another one. Test the script with a one-shot cron_add job or cron_trigger, "
+            "which the gateway runs, or preview it from your own terminal.",
+            file=sys.stderr,
         )
     if outcome == "error":
         sys.exit(1)

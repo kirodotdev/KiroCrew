@@ -319,6 +319,9 @@ def test_a_provider_that_cannot_apply_here_takes_no_copy(
         "resolve_provider",
         lambda: SimpleNamespace(can_apply=lambda: False, apply=_no_apply_command),
     )
+    # A host whose platform runs commands (the module reads only sys.platform);
+    # Windows has its own message (below).
+    monkeypatch.setattr(update_provider, "sys", SimpleNamespace(platform="linux"))
 
     db = resolve_store_path(DEFAULT_MEMORY_STORE)
     before = memory_backup.list_backups(db)
@@ -331,6 +334,32 @@ def test_a_provider_that_cannot_apply_here_takes_no_copy(
     out = capsys.readouterr().out
     assert "policy-defined update command failed" in out
     assert "Memory snapshot" not in out
+
+
+def test_kirocrew_update_on_windows_names_the_platform_refusal(
+    live_store, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Windows runs none of the policy's commands, so none of them failed: say that."""
+    from kiro_crew.platform import update_provider
+
+    async def _refused():
+        return False  # what CommandProvider.apply() answers on Windows
+
+    monkeypatch.setattr(
+        update_provider,
+        "resolve_provider",
+        lambda: SimpleNamespace(can_apply=lambda: False, apply=_refused),
+    )
+    monkeypatch.setattr(update_provider, "sys", SimpleNamespace(platform="win32"))
+
+    with pytest.raises(SystemExit) as exc:
+        cli_server._update()
+
+    # Still no fallback to the built-in updater: the policy owns updates here.
+    assert exc.value.code == 1
+    out = capsys.readouterr().out
+    assert "update commands do not run on Windows" in out
+    assert "policy-defined update command failed" not in out
 
 
 def test_a_wheel_install_that_cannot_self_update_takes_no_copy(

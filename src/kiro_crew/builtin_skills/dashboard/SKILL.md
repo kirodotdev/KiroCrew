@@ -1,6 +1,6 @@
 ---
 name: dashboard
-description: "Build or change a Bot's Dashboard tab: a page worth returning to, with real work woven into its design. dashboard_save stores it; dashboard_apply puts it live. Values arrive through declared fields, independently of the page."
+description: "Use when you build or change a Bot's Dashboard tab, a page worth returning to with real work woven into its design: dashboard_save stores it, dashboard_apply puts it live, values via declared fields."
 triggers: dashboard, my dashboard, dashboard tab, change my dashboard, another dashboard, dashboard page, show me a different, go back to the old dashboard, build a dashboard, dashboard gallery, dashboard template
 ---
 
@@ -18,7 +18,9 @@ its declared fields. The page, the values and the frame have different jobs:
 ## 1. Save, check, apply
 
 Read `dashboard_fields` for the page in force and its fields, and
-`dashboard_types` for the available folds and row keys. Tell the person what
+`dashboard_types` for the available folds and row keys. Before writing one or
+two fields, pass `dashboard_fields` their `names` to read only those fields and
+their mistake-book rows. Tell the person what
 changed when the new page is live. Work that has grown a lot -- more workstreams, a
 longer history, a new kind of reading -- is a good reason to redesign the page
 once; it is never a reason to redraw it every turn.
@@ -28,6 +30,9 @@ holds the markup, CSS and script; it is the only view, and a stored view of
 blocks is read back as `view.html`. Every field read by a binding or a script belongs in `model`.
 The gateway derives `kind` and `bound_to` from the caller. Saving stores a
 draft; `dashboard_apply` with no arguments makes it a new live version.
+For a page too large to send in one call, write the HTML to a file in your
+working directory or `$KIROCREW_SCRATCH` and pass its absolute path as
+`view_file` instead of `view`.
 
 The save runs the page once, offline, over a synthetic copy of the current
 record: the same fields, list lengths, nulls and types, with invented values.
@@ -284,6 +289,16 @@ live session only, from when it last started; spend across the project is each
 workstream's `credits`, with `credits_reported` false where nothing was measured. Lists expose omitted counts; retain that
 meaning when drawing a subset. Unreported spend differs from measured zero.
 
+**Refresh scripts.** For outside data (CI, tickets), put the poll in the page
+itself: `dashboard_save` takes `refresh`, up to four `{type, every_min,
+script}` entries. `script` is Python source defining `def refresh(ctx)` that
+calls `ctx.crew_log_append(type, data, max_age_s=2 * every_min * 60)`; bind
+`custom.latest.<type>`. It is versioned with the page and runs only once the
+page is applied and the person has turned it on in Schedule (a new or changed
+script waits for that; tell them it does): every `every_min` minutes, on each
+Heartbeat, and when the person presses **Refresh data** on the tab, all with no model turn. A rollback runs the older script. Leave `refresh` out of a save to keep the stored scripts; pass
+`[]` to remove them.
+
 `custom` is what a script cron bound to you feeds without a model turn: each
 `ctx.crew_log_append(type, data)` call lands as the latest record under
 `custom.latest.<type>`, with the script's `data`, its ISO `at` and the `writer`
@@ -316,10 +331,10 @@ values invented for the sake of a chart cannot. The save reply names
 
 The page is a body fragment in a gateway-owned iframe. Inline CSS, SVG and JS
 can draw it. Network access is closed: `connect-src 'none'`; no fetch, XHR,
-websocket, remote fonts or beacons. Libraries are limited to the frame's fixed
-allowlist. Embedded imagery is an inline `data:` URL, in `view.html` or in
-`theme.css`; `theme.css` refuses a `url()` with an address, which would load
-nothing. A page cannot loosen the frame policy.
+websocket, remote fonts or beacons. A page loads no script from any origin,
+CDNs included: a library it needs ships inline in its own script. Embedded
+imagery is an inline `data:` URL, in `view.html` or in `theme.css`; `theme.css`
+refuses a `url()` with an address, which would load nothing. A page cannot loosen the frame policy.
 
 Read `references/frame-contract.md` (next to this file) before you write a
 page's script, data bindings or missing-value handling: what the frame runs,
@@ -350,6 +365,14 @@ for dense detail. A banner has space without covering data. A link to a web
 page or a dashboard path (`/chat?sid=...`) uses `target="_blank"
 rel="noopener noreferrer"`; the host opens it after the person's click, a web
 page in a new tab and a dashboard page in place.
+On a Bot's Dashboard tab two forms open in the Bot's side panel instead:
+`/artifacts/<slug>` for a saved artifact, and the absolute path of a file in
+the Bot's workspace (`/home/.../drafts/receipt.md`, percent-encoded where
+needed), each with that same `target="_blank"`. A path outside the workspace
+opens nothing. File links need a workspace on a POSIX path: when the Bot's
+workspace is a Windows path (`C:\...`), a file link, inside the workspace or
+not, does not open in the side panel and shows no notice, while an
+`/artifacts/<slug>` link still does.
 Data-driven changes stay readable
 while ambient layers give the page continuity. When a bound value moves or a
 new item lands, the `living-ui` skill says how that motion should feel. Skip

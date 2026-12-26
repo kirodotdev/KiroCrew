@@ -37,6 +37,20 @@ vi.mock('../pages/ChatPage', () => ({
   PREFILL_STORAGE_KEY: 'kirocrew_prefill',
 }))
 
+// A text body renders through `PierreCode`, which shows its plain light-DOM
+// text only until the lazy Pierre chunk loads, then swaps in Pierre's shadow DOM
+// that `selectInBody` cannot walk. Whether the chunk has loaded depends on which
+// earlier test in this worker pulled it in, so the body is pinned to the plain
+// render here.
+vi.mock('../pierre', async importOriginal => {
+  const actual = await importOriginal<typeof import('../pierre')>()
+  const { PlainCodeFallback } = await import('../pierre/PlainCodeFallback')
+  return {
+    ...actual,
+    PierreCode: ({ file }: { file: { contents: string } }) => <PlainCodeFallback text={file.contents} />,
+  }
+})
+
 // Narrow-viewport scenes flip this; the default is the desktop layout.
 const viewport = { mobile: false }
 vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => viewport.mobile }))

@@ -266,7 +266,7 @@ describe('FilesHomePanel tree availability', () => {
   })
 
   it.each([
-    ['a deadline', Object.assign(new Error('deadline'), { name: 'TimeoutError' }), "Couldn't load the file tree"],
+    ['a deadline', Object.assign(new Error('deadline'), { name: 'TimeoutError' }), 'Loading the file tree timed out. A git repository or a smaller folder loads faster'],
     ['a refused root', { code: 'unknown_project_dir' }, 'Folder not found'],
   ])('takes the same error arm on %s as on any other failed read', async (_label, failure, copy) => {
     // `useTreeState` splits failures into `recoverable` and `error` for FolderPanel's

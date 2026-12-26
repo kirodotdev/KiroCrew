@@ -12,8 +12,9 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    that worker the next item. When a work item reaches a terminal verdict
    (accepted, rejected, abandoned/void) and its loop is stopped,
    `session_close` that child session in the same cycle — a finished worker
-   has nothing left to re-arm. That `session_close` and your next
-   `work_dispatch` may go out in one step: neither needs the other's reply. A stuck child (stale, no progress, item
+   has nothing left to re-arm. That `session_close`, the item's close write
+   (step 3's pass write or this `action=close`) and your next `work_dispatch`
+   may go out in one step: none needs another's reply. A stuck child (stale, no progress, item
    abandoned) is `session_stop`ped first, then closed. `session_close` archives
    (reopenable); it never deletes. Never close a child that waits on a person
    (a pending approval or an open question to them) or an unmerged PR it is
@@ -47,5 +48,5 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    say nothing. Then write each read's `total` into `next` as that item's
    cursor with `session_ledger_record`. Cost: at most
    two reads per open item per patrol turn (the `since` read, plus the newest
-   10 only on overflow), so at most 20 rows per item, and patrol turns come
+   10 only on overflow), and patrol turns come
    only from a report, a flag or the quiet-run floor.

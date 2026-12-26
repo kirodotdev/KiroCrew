@@ -61,6 +61,24 @@ class TestSetupWorkspaceDir:
         output = capsys.readouterr().out
         assert "Default:" in output
 
+    def test_a_default_that_cannot_be_probed_offers_home_workplace(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """The macOS /Volumes probe raises when /Volumes cannot be searched."""
+
+        def probe():
+            raise PermissionError(13, "Permission denied", "/Volumes/workplace")
+
+        ws_file = tmp_path / "no_such_file"
+        monkeypatch.setattr("kiro_crew.cli_setup._workspace_dir_file", lambda: ws_file)
+        monkeypatch.setattr("kiro_crew.cli_setup._default_workspace_base", probe)
+        with patch("builtins.input", return_value=str(tmp_path / "ws")):
+            from kiro_crew.cli_setup import _setup_workspace_dir
+
+            _setup_workspace_dir()
+        output = capsys.readouterr().out
+        assert str(Path.home() / "workplace" / "kirocrew-workspace") in output
+
     @staticmethod
     def _run_with_chat_config(
         tmp_path,
@@ -489,6 +507,26 @@ class TestGetAlias:
             except SystemExit as e:
                 assert e.code == 1
 
+    @pytest.mark.parametrize(
+        "no_answer",
+        [EOFError(), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")],
+    )
+    def test_exits_with_alias_hint_when_stdin_has_no_answer(self, monkeypatch, capsys, no_answer):
+        monkeypatch.delenv("USER", raising=False)
+        with (
+            patch("os.getlogin", side_effect=OSError("no tty")),
+            patch("builtins.input", side_effect=no_answer),
+        ):
+            from kiro_crew.cli_setup import _get_alias
+
+            with pytest.raises(SystemExit) as exc:
+                _get_alias()
+
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "Cannot determine username" in err
+        assert "--alias" in err
+
 
 class TestManifest:
     """Tests for _manifest."""
@@ -508,7 +546,6 @@ class TestManifest:
                 "commands",
                 "files:read",
                 "files:write",
-                "groups:history",
                 "groups:read",
                 "im:history",
                 "im:read",
@@ -517,21 +554,10 @@ class TestManifest:
                 "users:read",
                 "users:read.email",
             ],
-            "user": [
-                "channels:history",
-                "channels:read",
-                "groups:history",
-                "groups:read",
-                "im:history",
-                "im:read",
-                "mpim:history",
-                "mpim:read",
-                "search:read",
-                "users:read",
-            ],
         }
         bot_events = manifest["settings"]["event_subscriptions"]["bot_events"]
-        assert "message.groups" in bot_events
+        assert "message.groups" not in bot_events
+        assert "app_mention" in bot_events
 
     def _patch_template(
         self, content="name: KiroCrew-{{ALIAS}}\ndisplay_name: KiroCrew-{{ALIAS}}\n"  # brand-ok
@@ -650,12 +676,12 @@ class TestEnsurePrerequisites:
 
     @pytest.mark.parametrize("bundle_route", [True, False])
     def test_node_advice_follows_the_kas_bundle_route(self, monkeypatch, capsys, bundle_route):
-        """On the bundle route the engine runs its bundle's own Node, as doctor says."""
+        """When every role runs on the bundle the engine runs its own Node, as doctor says."""
         from kiro_crew.agent_sdk import kas_bundle
         from kiro_crew.cli_setup import _ensure_prerequisites
 
         monkeypatch.setattr("kiro_crew.cli_setup.shutil.which", lambda name, **_kw: None)
-        monkeypatch.setattr(kas_bundle, "kas_bundle_route", lambda: bundle_route)
+        monkeypatch.setattr(kas_bundle, "kas_selected_for_every_role", lambda: bundle_route)
         monkeypatch.setattr(
             kas_bundle, "installed_bundle", lambda: SimpleNamespace(node_version="22.23.3")
         )
@@ -1096,7 +1122,10 @@ class TestSetupAbortNamesUnfinishedSteps:
         monkeypatch.setattr("builtins.input", _raise_eof)
         if step is not None:
             monkeypatch.setattr(cs, step, lambda *a, **k: cs._input_or_skip("? "))
-        cs._setup(**kwargs)
+        with pytest.raises(SystemExit) as exc:
+            cs._setup(**kwargs)
+        # A script reading the exit code must not see success for a setup that stopped.
+        assert exc.value.code == 1
 
     def test_an_abort_at_the_timezone_names_the_steps_after_it(self, tmp_path, monkeypatch, capsys):
         self._abort_at(monkeypatch, tmp_path, "_setup_timezone")

@@ -93,7 +93,6 @@ export function AddCrewModal({ mode, onMode, onClose, setup, connect }: {
     >
       {choosing ? (
         <div className="space-y-2.5" data-testid="add-crew-choices">
-          <p className="text-[13px] text-muted">{i18nT('pages.settings.remoteCrewPanel.add_crew_desc')}</p>
           <AddChoice
             icon={<Rocket size={16} />}
             title={i18nT('pages.settings.remoteCrewPanel.add_choice_setup')}

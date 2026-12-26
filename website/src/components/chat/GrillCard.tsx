@@ -35,6 +35,7 @@ import ErrorNotice from '../ErrorNotice'
 import StatusNotice from '../StatusNotice'
 import { X } from 'lucide-react'
 import { withReason } from '../../i18n/format'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** The event the card dispatches. The host serving `slot` sets `result`
  *  before it returns: `staged` when the text only reached the chat box, or
@@ -51,6 +52,9 @@ export interface ComposeSendDetail {
   /** Paths of files the card uploaded itself, sent with `text` (or, where
    *  nothing can go out, put in the chat box beside it). */
   files?: string[]
+  /** Never steer: while a turn runs the text queues behind it, whatever the
+   *  composer's busy mode says (the MCP sign-in notice's button). */
+  queue?: boolean
   result: ComposeSendResult | null
   /** `reason`: why a `refused` send was refused, already framed for the
    *  reader, when the host knows (the main chat's isolated send shows it
@@ -77,6 +81,11 @@ type CardResult = 'pending' | 'staged' | 'sent' | 'unconfirmed' | 'failed'
 interface CardState { q: string; must: string; skip: string; files: string[]; result: CardResult | null; reason?: string }
 const cardStates = new Map<string, CardState>()
 const shown = new Map<string, (r: CardResult, reason?: string) => void>()
+/** Test seam: no card holds edits or a result, as at load. */
+function __resetCardStatesForTests(): void {
+  cardStates.clear()
+}
+registerModuleStateReset(__resetCardStatesForTests)
 
 /** Hand `text` to the page serving `slot`; null when none took it (nothing happened). */
 function composeSend(text: string, files: string[], slot: string | undefined, onOutcome: ComposeSendDetail['onOutcome']): ComposeSendResult | null {
@@ -222,6 +231,7 @@ export default function GrillCard({ grill, slotKey, stateKey, wireKey, answered 
       role="group"
       aria-label={t('components.grillCard.label')}
       data-testid="grill-card"
+      data-fills-bubble=""
       data-result={shownResult ?? undefined}
       className="mt-2 min-w-0 flex flex-col gap-2 rounded-lg border border-border bg-card text-card-fg px-3 py-2.5"
     >

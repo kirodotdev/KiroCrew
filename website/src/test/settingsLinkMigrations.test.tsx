@@ -4,8 +4,8 @@
  * instead of plain text, and prose that names an Agent Capabilities tab
  * interpolates the rail / tab labels instead of re-spelling them.
  *
- * The link hosts (OpsMissionControl SettingsPanel, InstancesViewport) are
- * pinned in their own test files; this file covers the shared idiom through a
+ * The link host (InstancesViewport) is pinned in its own test file; this
+ * file covers the shared idiom through a
  * catalog value rendered standalone, and the label single-sourcing.
  */
 import { describe, it, expect } from 'vitest'
@@ -41,9 +41,6 @@ describe('Settings-link migrations', () => {
     const rail = i18nT('nav.agent_capabilities')
     expect(i18nT('apps.mochi.settingsPanel.mcp_empty', mcpServersVars())).toContain(
       `${rail} → ${i18nT('nav.mcp_servers')}`,
-    )
-    expect(i18nT('apps.mdNotebook.knowledge.connectHelp', capabilitiesVars('knowledge'))).toContain(
-      `${rail} → ${i18nT('pages.capabilitiesPage.knowledge_label')}`,
     )
     expect(i18nT('components.projectSkillsTrust.withdraw_hint', capabilitiesVars('skills'))).toContain(
       `${rail} → ${i18nT('pages.capabilitiesPage.skills_label')}`,

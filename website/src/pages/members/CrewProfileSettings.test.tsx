@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within, cleanup } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -32,6 +32,7 @@ const mockApi = vi.hoisted(() => ({
   harnessModels: vi.fn(),
   memberDashboard: vi.fn(),
   kirocrewConfig: vi.fn(),
+  botChannels: vi.fn(),
 }))
 vi.mock('../../api/client', () => ({ api: mockApi }))
 const modelsState = vi.hoisted(() => ({ isDegraded: false }))
@@ -47,6 +48,8 @@ import { ProfilePagePushContext, type ProfilePagePush } from './CrewProfilePanel
 import { isTrustRootTarget } from '../../guide/findTargetPolicy'
 import { ApiError } from '../../api/apiError'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
+import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, setPreviewFlag } from '../../utils/previewFlags'
+import { i18next } from '../../i18n/all'
 
 let lastQc: QueryClient
 let hosts: [HTMLDivElement, HTMLDivElement]
@@ -57,7 +60,7 @@ const member = (overrides: Partial<MemberRosterRow> = {}): MemberRosterRow => ({
   ...overrides,
 } as MemberRosterRow)
 
-function setup(m: MemberRosterRow, slotKey: string | null = 'member-oncall', waiting = false, { openGroup = true } = {}) {
+function setup(m: MemberRosterRow, slotKey: string | null = 'member-oncall', waiting = false, { openGroup = true, openSetting, onSettingOpened }: { openGroup?: boolean; openSetting?: 'acp_backend'; onSettingOpened?: () => void } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   qc.setQueryData(MEMBERS_ROSTER_QUERY_KEY, [m])
   lastQc = qc
@@ -71,7 +74,7 @@ function setup(m: MemberRosterRow, slotKey: string | null = 'member-oncall', wai
     <QueryClientProvider client={qc}>
       <Provider store={store}>
         <ProfilePagePushContext.Provider value={p}>
-          <CrewProfileSettings member={row} slotKey={slotKey} waiting={waiting} />
+          <CrewProfileSettings member={row} slotKey={slotKey} waiting={waiting} openSetting={openSetting} onSettingOpened={onSettingOpened} />
         </ProfilePagePushContext.Provider>
       </Provider>
     </QueryClientProvider>
@@ -98,6 +101,7 @@ const checked = (key: string) => within(page(key)).getByRole('radio', { checked:
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mockApi.botChannels.mockReset()
   modelsState.isDegraded = false
   mockApi.memberDashboard.mockResolvedValue({})
   mockApi.updateKirocrewAgent.mockResolvedValue({ ok: true })
@@ -346,6 +350,35 @@ describe('CrewProfileSettings permission', () => {
     expect(p).not.toHaveTextContent('Pick Normal')
   })
 
+  const SLACK_HINT = "On Trust, a live Slack message from anyone listed under Who it listens to for oncall, a Bot included, can run tools without asking you. With *, so can anyone in its channels. Other Slack messages do not."
+  const connected = { preview: true, channel_types: ['slack'], connections: [{ server: 'slack-oncall', channel_type: 'slack', managed: true, valid: true, allow_senders: ['U0OTHER22'], restart_needed: false }] }
+
+  it('says on the permission page that the listed Slack senders get it too, only for a Bot with a channel connection', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    setPreviewFlag(PREVIEW_MCP_EVENTS, true)
+    onTestFinished(() => { setPreviewFlag(PREVIEW_SLACK_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
+    mockApi.botChannels.mockResolvedValue(connected)
+    setup(member())
+    const p = open('approval_mode')
+    await waitFor(() => expect(p).toHaveTextContent(SLACK_HINT))
+    expect(mockApi.botChannels).toHaveBeenCalledWith('oncall', 'oncall')
+  })
+
+  it.each([
+    ['has no channel connection', true, { ...connected, connections: [] }],
+    ['is connected but the preview is off', false, connected],
+  ])('says nothing about Slack senders when the Bot %s', async (_case, previews, read) => {
+    setPreviewFlag(PREVIEW_SLACK_V2, previews)
+    setPreviewFlag(PREVIEW_MCP_EVENTS, previews)
+    onTestFinished(() => { setPreviewFlag(PREVIEW_SLACK_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
+    mockApi.botChannels.mockResolvedValue(read)
+    setup(member())
+    const p = open('approval_mode')
+    if (previews) await waitFor(() => expect(mockApi.botChannels).toHaveBeenCalled())
+    else expect(mockApi.botChannels).not.toHaveBeenCalled()
+    expect(p).not.toHaveTextContent('Slack senders')
+  })
+
   it('sends one compare-and-set write; the server moves the live thread', async () => {
     setup(member())
     pick('approval_mode', /Normal/)
@@ -490,6 +523,15 @@ describe('CrewProfileSettings model and effort', () => {
     await waitFor(() => expect(mockApi.chatSlotReasoningEffort).toHaveBeenCalledWith('member-oncall', 'high'))
     expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { reasoning_effort: 'high' })
     expect(rowValue('reasoning_effort')).toHaveTextContent('High')
+  })
+
+  it('asks every session for its effort answer again after an effort save', async () => {
+    setup(member({ model: 'claude-opus-5' }))
+    lastQc.setQueryData(['slot-selection-capabilities', 'member-oncall'], { known: true, effort_supported: true })
+    lastQc.setQueryData(['slot-selection-capabilities', 'other-thread'], { known: true, effort_supported: true })
+    pick('reasoning_effort', 'High')
+    await waitFor(() => expect(lastQc.getQueryState(['slot-selection-capabilities', 'member-oncall'])?.isInvalidated).toBe(true))
+    expect(lastQc.getQueryState(['slot-selection-capabilities', 'other-thread'])?.isInvalidated).toBe(true)
   })
 
   it('names the model an inherited pin resolves to, on the Inherited option itself', async () => {
@@ -656,7 +698,8 @@ describe('CrewProfileSettings worker model and effort', () => {
 describe('CrewProfileSettings without a dashboard lock', () => {
   it('offers no lock switch and does not read the dashboard', async () => {
     setup(member())
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
+    await screen.findByTestId('crew-profile-worker-conducts')
+    expect(screen.queryByTestId('crew-profile-dynamic-capabilities')).toBeNull()
     expect(screen.queryByRole('switch', { name: 'Lock dashboard layout' })).toBeNull()
     expect(screen.queryByTestId('crew-profile-dashboard-lock')).toBeNull()
     expect(group()).not.toHaveTextContent("can't replace its dashboard")
@@ -690,53 +733,6 @@ function setupRosterBacked(m: MemberRosterRow) {
   )
 }
 
-describe('CrewProfileSettings Dynamic capabilities preview', () => {
-  const sw = () => within(screen.getByTestId('crew-profile-dynamic-capabilities')).getByRole('switch')
-
-  it('follows a later change to the stored flag after its own save', async () => {
-    setupRosterBacked(member())
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    fireEvent.click(sw())
-    await waitFor(() => expect(sw().getAttribute('aria-checked')).toBe('true'))
-    // An undo from elsewhere writes the roster row back to off.
-    act(() => {
-      lastQc.setQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY, (rows) =>
-        rows?.map((r) => ({ ...r, dynamic_capabilities: false })))
-    })
-    await waitFor(() => expect(sw().getAttribute('aria-checked')).toBe('false'))
-  })
-
-  it('is off for a new crewmate and carries a Preview tag', async () => {
-    setup(member())
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    expect(sw().getAttribute('aria-checked')).toBe('false')
-    expect(screen.getByTestId('crew-profile-dynamic-capabilities-preview')).toHaveTextContent('Preview')
-  })
-
-  it('writes only this crewmate\'s record', async () => {
-    setupRosterBacked(member())
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    fireEvent.click(sw())
-    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { dynamic_capabilities: true }))
-    expect(mockApi.updateKirocrewAgent).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(sw().getAttribute('aria-checked')).toBe('true'))
-  })
-
-  it('turns an on crewmate back off', async () => {
-    setupRosterBacked(member({ dynamic_capabilities: true }))
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    fireEvent.click(sw())
-    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { dynamic_capabilities: false }))
-    await waitFor(() => expect(sw().getAttribute('aria-checked')).toBe('false'))
-  })
-
-  it('shows a crewmate\'s stored flag', async () => {
-    setup(member({ dynamic_capabilities: true }))
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    expect(sw().getAttribute('aria-checked')).toBe('true')
-  })
-})
-
 /* The owner's Workers can conduct switch (`agents.<name>.worker_conducts`), off by
  * default: an older gateway sends no field, and a Bot never switched on has false.
  * Only this card writes it; the server reloads the Bot's workers after a change. */
@@ -756,13 +752,12 @@ describe('CrewProfileSettings Workers can conduct', () => {
     expect(within(row).getByText(SWITCH)).not.toHaveClass('truncate')
   })
 
-  it('names the limit of 4 that applies while Workers at once has no limit', async () => {
+  it('names no fixed limit of its own', async () => {
     setup(member())
     await screen.findByTestId('crew-profile-worker-conducts')
     expect(screen.getByText(
       "On: each worker oncall opens can split its task into tracked items, open further workers of oncall for them, follow them and check their results. " +
       "Those workers keep oncall's identity, memory, permissions and limits and count toward Workers at once. " +
-      "While this is on and Workers at once has no limit, at most 4 of oncall's workers are open at once. " +
       'Off (the default): a worker does its task itself.',
     )).toBeInTheDocument()
   })
@@ -849,6 +844,15 @@ describe('CrewProfileSettings harness', () => {
     model: 'claude-opus-5', acp_backend: '', harness: 'kas', inherited_harness: 'kas',
     harnesses: ['claude', 'codex', 'kas'], worker_harnesses: ['claude', 'kas'],
     ...over,
+  })
+
+  it('opens straight on the Agent harness page when a link names it', async () => {
+    readout()
+    const onSettingOpened = vi.fn()
+    setup(member(), 'member-oncall', false, { openGroup: false, openSetting: 'acp_backend', onSettingOpened })
+    await waitFor(() => expect(within(hosts[1]).getByRole('radio', { name: /Claude Code/ })).toBeInTheDocument())
+    // The host is told once, so it can drop the ask before a remount repeats it.
+    expect(onSettingOpened).toHaveBeenCalledTimes(1)
   })
 
   it('reads Inherited and names what that runs on, with no preview switch', async () => {
@@ -953,6 +957,48 @@ describe('CrewProfileSettings harness', () => {
     const options = open('model')
     await within(options).findByRole('radio', { name: 'sonnet-cc' })
     expect(within(options).queryByRole('radio', { name: 'claude-haiku-4' })).toBeNull()
+  })
+
+  it.each([
+    // Its workers need settings the Settings harness cannot carry, so it runs on KAS.
+    ['worker_spec', 'codex'],
+    // Bots cannot run on the Settings harness, so it falls back.
+    ['fallback', 'claude'],
+    // The legacy member setting picks the member harness.
+    ['legacy', 'kiro'],
+  ])('lists the models of the harness an Inherited bot runs on (%s), not the install list', async (source, settings) => {
+    readout({ acp_backend: '', inherited_harness: 'kas', inherited_source: source, settings_harness: settings })
+    setup(member())
+    await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent(/^Inherited \(Kiro Agent\)$/))
+    await waitFor(() => expect(mockApi.harnessModels).toHaveBeenCalledWith('kas'))
+    expect(mockApi.harnessModels).not.toHaveBeenCalledWith(settings)
+    const options = open('model')
+    await within(options).findByRole('radio', { name: 'sonnet-cc' })
+    expect(within(options).queryByRole('radio', { name: 'claude-haiku-4' })).toBeNull()
+  })
+
+  it("says the list failed when the Inherited bot's own harness list cannot be read", async () => {
+    readout({ acp_backend: '', inherited_harness: 'kas', inherited_source: 'worker_spec', settings_harness: 'codex' })
+    mockApi.harnessModels.mockRejectedValue(new Error('down'))
+    setup(member())
+    expect(await screen.findByTestId('crew-profile-settings-models-error')).toBeInTheDocument()
+  })
+
+  it("lists an Inherited bot's own harness as is, never mapped like a pin", async () => {
+    // The legacy member setting runs the bot on deepseek itself; only a pin to it lands on KAS.
+    readout({ acp_backend: '', inherited_harness: 'deepseek', inherited_source: 'legacy', settings_harness: 'kiro', kas_pin_harnesses: ['deepseek'] })
+    setup(member())
+    await waitFor(() => expect(mockApi.harnessModels).toHaveBeenCalledWith('deepseek'))
+    expect(mockApi.harnessModels).not.toHaveBeenCalledWith('kas')
+  })
+
+  it('keeps the install list for an Inherited bot that follows Settings', async () => {
+    readout({ acp_backend: '', inherited_harness: 'kas', inherited_source: 'settings', settings_harness: 'kas' })
+    setup(member())
+    await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent(/^Inherited \(Kiro Agent\)$/))
+    const options = open('model')
+    expect(within(options).getByRole('radio', { name: 'claude-haiku-4' })).toBeInTheDocument()
+    expect(mockApi.harnessModels).not.toHaveBeenCalled()
   })
 
   it('says so when the pinned harness cannot start, naming it', async () => {
@@ -1168,10 +1214,14 @@ describe('CrewProfileSettings sessions list', () => {
 })
 
 describe('CrewProfileSettings workers at once', () => {
-  it('reads No limit when the record sets none, and says only the owner changes it', () => {
+  it('reads No limit when the record sets none, and says what it counts and that only the owner changes it', () => {
     setup(member())
     expect(rowValue('max_workers')).toHaveTextContent('No limit')
-    expect(open('max_workers')).toHaveTextContent('The most workers oncall can run at the same time. Only you can change this, not oncall.')
+    expect(open('max_workers')).toHaveTextContent(
+      'How many sessions oncall can keep open at once: its workers and every session opened under them. ' +
+      'A session counts until it is closed, even when its work is done, and at the limit a new one is refused until one closes. ' +
+      "Your own chats with oncall and sub-agent runs don't count. Only you can change this, not oncall.",
+    )
     expect(checked('max_workers')).toHaveAccessibleName('No limit')
   })
 
@@ -1195,5 +1245,86 @@ describe('CrewProfileSettings workers at once', () => {
     expect(rowValue('max_workers')).toHaveTextContent('5')
     open('max_workers')
     expect(checked('max_workers')).toHaveAccessibleName('5')
+  })
+
+  // Workers can conduct sets no limit of its own (an owner decision in
+  // docs/decisions): the record's 0 is No limit with the switch on too.
+  it('reads No limit when the record sets none, with Workers can conduct on', () => {
+    setup(member({ worker_conducts: true }))
+    expect(rowValue('max_workers')).toHaveTextContent(/^No limit$/)
+    open('max_workers')
+    expect(checked('max_workers')).toHaveAccessibleName('No limit')
+  })
+
+  it.each([[true], [false]])('reads a limit the owner set as set, and offers No limit for 0 (switch on: %s)', (on) => {
+    setup(member({ max_workers: 3, worker_conducts: on }))
+    expect(rowValue('max_workers')).toHaveTextContent(/^3$/)
+    open('max_workers')
+    expect(checked('max_workers')).toHaveAccessibleName('3')
+    expect(within(page('max_workers')).getByRole('radio', { name: 'No limit' })).toBeInTheDocument()
+  })
+
+  it('sends No limit as 0 with the switch on', async () => {
+    setup(member({ max_workers: 3, worker_conducts: true }))
+    pick('max_workers', 'No limit')
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { max_workers: 0 }))
+  })
+
+  // So is every other number, on the row and on each choice; a pick still saves the plain number.
+  it('writes a set number and every choice in the reader\'s numerals, and still saves the number', async () => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage('bn')
+    setup(member({ max_workers: 8 }))
+    expect(rowValue('max_workers').textContent).toBe('৮')
+    const options = within(open('max_workers')).getAllByRole('radio')
+    expect(options.map((o) => o.textContent)).toEqual([
+      i18next.t('pages.membersPage.profile_worker_cap_none'), '১', '২', '৩', '৪', '৬', '৮', '১২', '১৬', '২৪', '৩২',
+    ])
+    expect(checked('max_workers')).toHaveAttribute('data-testid', 'crew-profile-option-max_workers-8')
+    fireEvent.click(within(page('max_workers')).getByRole('radio', { name: '৩' }))
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { max_workers: 3 }))
+  })
+
+  it('writes a stored number the steps do not list in the reader\'s numerals too', async () => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage('bn')
+    setup(member({ max_workers: 5 }))
+    expect(rowValue('max_workers').textContent).toBe('৫')
+    open('max_workers')
+    expect(checked('max_workers')).toHaveAccessibleName('৫')
+    expect(checked('max_workers')).toHaveAttribute('data-testid', 'crew-profile-option-max_workers-5')
+  })
+
+  // No pick writes such a value, so there is no count to format: it reads as stored, never as NaN.
+  it.each([[2.5, '2.5'], [-1, '-1']])('reads a stored %s, not a whole number, as the record holds it', async (stored, shown) => {
+    onTestFinished(() => i18next.changeLanguage('en'))
+    await i18next.changeLanguage('bn')
+    setup(member({ max_workers: stored }))
+    expect(rowValue('max_workers').textContent).toBe(shown)
+    open('max_workers')
+    expect(checked('max_workers')).toHaveAccessibleName(shown)
+  })
+
+  it('keeps every English choice a plain number', () => {
+    setup(member({ max_workers: 8 }))
+    expect(rowValue('max_workers').textContent).toBe('8')
+    expect(within(open('max_workers')).getAllByRole('radio').map((o) => o.textContent)).toEqual([
+      'No limit', '1', '2', '3', '4', '6', '8', '12', '16', '24', '32',
+    ])
+  })
+
+  it('keeps No limit as the switch is flipped', async () => {
+    setupRosterBacked(member())
+    const value = () => screen.getByTestId('crew-profile-setting-max_workers-value')
+    expect(value()).toHaveTextContent(/^No limit$/)
+    const flip = () => screen.getByRole('switch', { name: "Let oncall's workers hand parts of a task to further workers" })
+    fireEvent.click(flip())
+    // A busy switch takes no press: wait for the save.
+    await waitFor(() => expect(flip()).not.toHaveAttribute('aria-busy', 'true'))
+    expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { worker_conducts: true })
+    expect(value()).toHaveTextContent(/^No limit$/)
+    fireEvent.click(flip())
+    await waitFor(() => expect(flip()).not.toHaveAttribute('aria-busy', 'true'))
+    expect(value()).toHaveTextContent(/^No limit$/)
   })
 })

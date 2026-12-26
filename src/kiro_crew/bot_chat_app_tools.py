@@ -696,8 +696,8 @@ def check_and_filter_projection(
     For each ``<app>:<server>`` alias:
     * If the sidecar has no entry for this alias, it was not part of this session's
       projection; it is stripped (fail-closed: an unrecorded app server cannot mount).
-    * If the generation in the sidecar differs from :data:`_APP_REVOKE_GEN`, the entry
-      is stripped (revocation raced the projection).
+    * If the generation in the sidecar differs from the app's current one in
+      :data:`_APP_GENERATIONS`, the entry is stripped (revocation raced the projection).
     * If :func:`_app_reaches` says the app lacks execution admission, the entry is
       stripped.
 
@@ -1710,8 +1710,8 @@ def revocation_fence_clear(app_name: str) -> None:
 async def app_stop_fence(app_name: str) -> AsyncIterator[None]:
     """Hold the revocation fence for *app_name* for the span of the ``with`` body.
 
-    Every lifecycle operation that stops an app's code (disable, uninstall,
-    trust revoke, the blanket-trust sweep, session-approval re-consent) enters this
+    Every lifecycle operation that stops an app's code (disable, uninstall, trust
+    revoke, the blanket-trust sweep, session re-consent, hook reconcile) enters this
     BEFORE its teardown starts and leaves it AFTER the disabled / uninstalled /
     trust-revoked state is on disk. While it is held, :func:`record_mounted`
     voids the app for every Bot, so a Bot chat that cold-starts during any await

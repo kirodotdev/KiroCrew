@@ -71,6 +71,10 @@ CRED_BITBUCKET_EMAIL = "BITBUCKET_EMAIL"
 
 CRED_BITBUCKET_API_TOKEN = "BITBUCKET_API_TOKEN"
 
+# A Bitbucket Cloud workspace or repository access token, sent as Bearer. It is
+# not tied to a person, so it needs no BITBUCKET_EMAIL and wins over that pair.
+CRED_BITBUCKET_ACCESS_TOKEN = "BITBUCKET_ACCESS_TOKEN"
+
 MANAGED_VAULT_FIXED_CONSUMERS = {
     CRED_JIRA_API_TOKEN: "jira_api_token",
     CRED_WAKATIME_API_KEY: "wakatime_api_key",
@@ -82,6 +86,13 @@ MANAGED_VAULT_FIXED_CONSUMERS = {
 # the spawn paths re-inject it from the .env file after the Docker entrypoint
 # scrubs it out of the gateway's /proc/<pid>/environ.
 CRED_KIRO_API_KEY = "KIRO_API_KEY"
+
+# The Kiro API key saved for pods (``pod/sign_in.py``). Unlike ``KIRO_API_KEY`` no
+# process on this machine signs in with it: only a pod's boot reads it from
+# ``.env``, outside any sandbox, and hands it to the pod gateway it starts. So it IS
+# in ``sandbox._AGENT_DENIED_ENV_KEYS``, ``pod.runtime.build_pod_env`` scrubs it with
+# the rest of this roster, and it is in :data:`UNEXPORTED_CREDENTIAL_KEYS`.
+CRED_POD_KIRO_API_KEY = "POD_KIRO_API_KEY"
 
 CREDENTIAL_KEYS = (
     CRED_SLACK_APP_TOKEN,
@@ -102,8 +113,19 @@ CREDENTIAL_KEYS = (
     CRED_AZURE_DEVOPS_EXT_PAT,
     CRED_BITBUCKET_EMAIL,
     CRED_BITBUCKET_API_TOKEN,
+    CRED_BITBUCKET_ACCESS_TOKEN,
     CRED_KIRO_API_KEY,
+    CRED_POD_KIRO_API_KEY,
 )
+
+# Credentials the roster protects (the ``.env`` mask, the Docker scrub, the child
+# environment scrubs) whose value no process here reads from its own environment,
+# so the loader never puts them into ``os.environ``: not at boot
+# (``KiroCrewConfig.load_credentials``), not on a live ``.env`` change
+# (:func:`apply_env_credential_changes`, which removes them instead). Their readers
+# open ``.env`` themselves. A value the gateway was started with is dropped at boot,
+# so no helper the gateway starts (a browser, a worker, the MCP daemon) inherits it.
+UNEXPORTED_CREDENTIAL_KEYS: frozenset[str] = frozenset({CRED_POD_KIRO_API_KEY})
 
 # Channel secrets whose every reader resolves a ``secret://`` reference through
 # :func:`resolve_env_credentials`, so their ``.env`` line may hold a reference
@@ -232,18 +254,25 @@ def enforce_env_permissions(ep: Path) -> None:
     -- the setup wizard and the dashboard credential writers -- not on a read
     path, because a reader has no business rewriting a descriptor it did not
     create. A failure to chmod warns rather than raising, so a credential read
-    on a file the process cannot re-mode still proceeds.
+    on a file the process cannot re-mode still proceeds. The mode is read back
+    after the chmod and a group or other bit that survived gets the same warning:
+    a filesystem that takes its modes from its mount options (FAT, exFAT) accepts
+    the chmod and keeps the mode it had.
     """
     try:
-        if platform_compat.IS_POSIX and ep.stat().st_mode & 0o077:
-            ep.chmod(0o600)
+        if not (platform_compat.IS_POSIX and ep.stat().st_mode & 0o077):
+            return
+        ep.chmod(0o600)
+        if not ep.stat().st_mode & 0o077:
+            return
     except FileNotFoundError:
         # No file, nothing to enforce. The watcher's reader calls this on every
         # forced cycle, so a home with no ``.env`` must not log a misleading
         # "cannot enforce permissions" warning for a file that does not exist.
-        pass
+        return
     except OSError:
-        logger.warning("SECURITY: cannot enforce owner-only permissions on %s", ep)
+        pass
+    logger.warning("SECURITY: cannot enforce owner-only permissions on %s", ep)
 
 
 def parse_env_lines(text: str) -> dict[str, str]:
@@ -545,6 +574,25 @@ def _env_name_key(name: str) -> str:
     return name.upper() if platform_compat.IS_WINDOWS else name
 
 
+def is_unexported_credential(key: str) -> bool:
+    """Whether *key* names an :data:`UNEXPORTED_CREDENTIAL_KEYS` entry (Windows folds case)."""
+    return _env_name_key(key) in {_env_name_key(k) for k in UNEXPORTED_CREDENTIAL_KEYS}
+
+
+def drop_unexported_credentials(environ: MutableMapping[str, str] | None = None) -> list[str]:
+    """Remove every :data:`UNEXPORTED_CREDENTIAL_KEYS` entry from *environ*.
+
+    *environ* defaults to ``os.environ``. Returns the names removed, never a value,
+    and discards any ``.env`` ownership claim on them.
+    """
+    target = os.environ if environ is None else environ
+    removed = [k for k in list(target) if is_unexported_credential(k)]
+    for k in removed:
+        target.pop(k, None)
+        discard_env_owned_key(k)
+    return removed
+
+
 def is_legal_env_name(key: str) -> bool:
     """Whether *key* is a name ``os.environ[key] = ...`` accepts.
 
@@ -649,6 +697,8 @@ def apply_env_credential_changes(
     # never leaves a partial apply behind. Scrub-skipped credential keys are not
     # written here, so they need no validation.
     for k in changed:
+        if is_unexported_credential(k):
+            continue
         if scrubbed and (k in CREDENTIAL_KEYS or _JIRA_TOKEN_RE.match(k)):
             continue
         v = new.get(k)
@@ -688,6 +738,13 @@ def apply_env_credential_changes(
     applied: set[str] = set()
     entries: dict[str, list[str]] = {}
     for k in changed:
+        if is_unexported_credential(k):
+            # Never written: a saved, replaced or removed value is taken out, so a
+            # value an older build exported does not outlive the change.
+            os.environ.pop(k, None)
+            discard_env_owned_key(k)
+            applied.add(k)
+            continue
         if scrubbed and (k in CREDENTIAL_KEYS or _JIRA_TOKEN_RE.match(k)):
             continue
         if platform_compat.env_key_allowed(k, ("PATH",)):
@@ -972,8 +1029,10 @@ def read_env_file_credential(
     if definitive is not None:
         definitive.append(True)
     # The shared parser, so this per-key read sees the file exactly as the boot
-    # load and the live watcher do (last occurrence of a key wins).
-    return parse_env_lines(text).get(key, "")
+    # load and the live watcher do (last occurrence of a key wins), looked up by
+    # ``os.environ`` entry: on Windows a ``jira_api_token`` line is the value boot
+    # seeded into ``JIRA_API_TOKEN``, so it answers for that key here too.
+    return _effective_entry_values(parse_env_lines(text)).get(_env_name_key(key), "")
 
 
 # Key -> the reason last logged by :func:`resolve_env_credentials`, so a
@@ -1002,11 +1061,12 @@ def resolve_env_credentials(
     unchanged, so a hand-edited ``.env`` keeps working as it is.
 
     A reference that cannot be resolved -- a malformed name, a name the vault
-    does not hold, or a vault that cannot be read -- fails closed: its key is
-    left out of the result (the credential reads as unset, never as the literal
-    reference) and one warning names the key and a short fixed reason. No log
-    line or error carries a secret value or a referenced name: only the
-    allowlisted key is ever named.
+    does not hold, an entry that fails to decrypt, or a vault that cannot be
+    read -- fails closed: its key is left out of the result (the credential
+    reads as unset, never as the literal reference) and one warning names the
+    key and a short fixed reason. An entry that fails to decrypt fails only its
+    own key. No log line or error carries a secret value or a referenced name:
+    only the allowlisted key is ever named.
 
     *home* is the directory holding the ``.env`` and its ``.vault``; it defaults
     to the data home. Blocking file IO when *values* holds a reference: call via
@@ -1028,21 +1088,31 @@ def resolve_env_credentials(
         pending[key] = name
     if pending:
         from kiro_crew.secrets import SecretVault
+        from kiro_crew.secrets.items import resolve_field
 
         vault_home = home if home is not None else env_path().parent
+        fetched: dict[str, str] | None
+        unreadable: set[str] = set()
         try:
-            fetched = SecretVault(vault_home).get_many(list(pending.values()))
+            found, unreadable = SecretVault(vault_home).get_items_readable(list(pending.values()))
+            fetched = {
+                name: resolve_field(item_type, value.reveal(), None)
+                for name, (item_type, value) in found.items()
+            }
         except Exception:  # noqa: BLE001 - any vault fault fails closed
             fetched = None
         for key, name in pending.items():
             if fetched is None:
                 failures[key] = "the secrets vault could not be read"
                 continue
+            if name in unreadable:
+                failures[key] = "the vault entry could not be decrypted"
+                continue
             secret = fetched.get(name)
             if secret is None:
                 failures[key] = "the vault holds no secret by that name"
                 continue
-            resolved[key] = secret.reveal()
+            resolved[key] = secret
     _warn_unresolved_env_credentials(failures, resolved_keys=pending.keys() - failures.keys())
     return resolved
 

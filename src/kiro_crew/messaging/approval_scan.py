@@ -2,14 +2,16 @@
 
 An approval prompt shows only the start of a tool's title, purpose and input, so the
 display-form redaction need read only that much: :func:`bounded_scan` reads a bounded
-head. :data:`_BACKTICK_PAIR_RE` is the zero-width-space break both channels apply so
-no backtick in the input can close the code fence it is shown in. Shared here so the
-Slack card and the Discord prompt cannot drift apart.
+head. :data:`_BACKTICK_PAIR_RE` is the zero-width-space break every fenced prompt
+applies so no backtick in the input can close the code fence it is shown in, and
+:func:`_has_hidden_chars` finds an input no code block can show as it reads. Shared
+here so the Slack card, the Discord prompt and the typed-reply prompt cannot drift apart.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable
 
 #: A backtick followed by another. Each gets a zero-width space after it, so no
@@ -21,6 +23,10 @@ _BACKTICK_PAIR_RE = re.compile(r"`(?=`)")
 #: shows at most a few thousand characters of each, so a 500 KB write costs the scan
 #: what a 16 KB one does, on the event loop every turn shares.
 _SCAN_CHARS = 16 * 1024
+
+#: How much of a tool's arguments a prompt shows, as Telegram's does: enough to judge a
+#: command or a path while the prompt stays one message.
+APPROVAL_INPUT_CHARS = 900
 
 
 def bounded_scan(text: str, scan: Callable[[str], str]) -> str:
@@ -36,3 +42,9 @@ def bounded_scan(text: str, scan: Callable[[str], str]) -> str:
         return scan(text)
     head = scan(text[:_SCAN_CHARS])
     return head if len(head) > _SCAN_CHARS // 2 else scan(text)
+
+
+def _has_hidden_chars(text: str) -> bool:
+    """Control (other than newline/tab) or format characters: bidi overrides,
+    zero-width joiners and the like, which can reorder or hide text on screen."""
+    return any(unicodedata.category(ch) in ("Cc", "Cf") and ch not in "\n\t" for ch in text)

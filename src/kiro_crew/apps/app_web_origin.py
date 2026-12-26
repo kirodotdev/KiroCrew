@@ -54,6 +54,7 @@ import yarl
 from aiohttp import web
 from multidict import CIMultiDict
 
+from kiro_crew.relay_client.proxy_env import env_proxy_for
 from kiro_crew.sel import sel, sel_is_warm
 
 if TYPE_CHECKING:
@@ -203,6 +204,8 @@ def parse_app_host(raw_host: str) -> tuple[str, str] | None | bool:
 def dashboard_loopback_origins(allowed_origins: Iterable[str]) -> list[str]:
     """The dashboard's loopback origins: its own names, on every port it serves.
 
+    A pod's own link host counts on its own port only (``kc-pod-<port>.localhost``).
+
     Read from the live CSRF allowlist, so the gateway's bound port and every port
     the operator opted in through ``KIROCREW_ALLOWED_LOOPBACK_PORTS`` count, and
     nothing else does. Sorted, so a header built from them is stable.
@@ -214,7 +217,8 @@ def dashboard_loopback_origins(allowed_origins: Iterable[str]) -> list[str]:
             continue
         authority = url.raw_authority.lower()
         host = authority.rsplit(":", 1)[0]
-        if host in _DASHBOARD_LOOPBACK_HOSTS:
+        # A pod's own link host on its own port (dashboard.urls.pod_link_origin).
+        if host in _DASHBOARD_LOOPBACK_HOSTS or host == f"kc-pod-{url.explicit_port}.localhost":
             found.add(f"http://{authority}")
     return sorted(found)
 
@@ -476,6 +480,7 @@ async def _relay_http(
             data=request.content if request.body_exists else None,
             timeout=timeout,
             allow_redirects=False,
+            proxy=env_proxy_for(str(target)),
         ) as upstream:
             out = (
                 rewrite(upstream.headers.items())
@@ -612,6 +617,7 @@ async def _relay_websocket(
                 protocols=offered,
                 **_ws_connect_timeouts(),
                 max_msg_size=_MAX_WS_MESSAGE_BYTES,
+                proxy=env_proxy_for(str(target)),
                 autoclose=False,
             )
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:

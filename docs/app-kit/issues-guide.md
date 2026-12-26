@@ -45,7 +45,8 @@ function MyIssues() {
 - `showFilters` adds a bar for state, assignee (`me` included), labels and search
   text. Each edit starts again from the first page.
 - **Load more** follows the response's `nextCursor` and disappears on the last
-  page.
+  page. When a read fails, the button reads **Retry** and asks for the failed
+  page again, or reads the list again when a refresh failed.
 
 Import the SDK as a namespace when you support hosts older than level 6: a named
 import of an export the host lacks fails your whole bundle at load time.

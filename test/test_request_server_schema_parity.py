@@ -69,3 +69,12 @@ def test_a_malformed_call_is_refused_on_its_field(args, field):
     with pytest.raises(ValidationError) as exc:
         validate_tool_args(args, REQUEST_SERVER_SCHEMA)
     assert exc.value.field == field
+
+
+def test_propose_hook_validator_matches_its_advertised_schema():
+    from kiro_crew.validation import PROPOSE_HOOK_SCHEMA
+
+    advertised = {t["name"]: t for t in schemas()}["propose_hook"]["inputSchema"]
+    assert {s.name for s in PROPOSE_HOOK_SCHEMA.fields} == set(advertised["properties"])
+    required = {s.name for s in PROPOSE_HOOK_SCHEMA.fields if s.required}
+    assert required == set(advertised["required"])

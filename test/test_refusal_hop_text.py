@@ -4,16 +4,18 @@ On a V2 content-filter refusal kiro-cli streams the refused model's text, then a
 ``model_fallback`` hop (``cause: refused``), then the fallback model's answer, then a
 promotion notice and ``end_turn`` (``test/fixtures/acp_frames/kiro/refusal-fallback-live.jsonl``).
 ``stream_and_collect`` (cron, heartbeat), the background one-liner, a team-channel
-agent's post, a webhook hook turn, a task-runner step and the task-runner refine turn
-fold every event through ``RefusalHopText``, so what each hands over is the answer
-alone. When nothing answers after the hop, the refused text is kept. Each loop test
-drives the loop's real code, with its provider and the session plumbing scripted.
+agent's post, a webhook hook turn, a task-runner step, the task-runner refine turn,
+the auto-title turn, the prompt optimizer and an eval turn fold every event through
+``RefusalHopText``, so what each hands over is the answer alone. When nothing answers
+after the hop, the refused text is kept. Each loop test drives the loop's real code,
+with its provider and the session plumbing scripted.
 
 Mutation: drop one loop's ``fold`` call and that loop's case goes red.
 """
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,13 +25,17 @@ from kiro_crew import channel as channel_mod
 from kiro_crew import llm_helpers, task_executor
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.engine_fallback import ModelFallbackNotice
-from kiro_crew.acp.types import STOP_REASON_REFUSAL
+from kiro_crew.acp.types import STOP_REASON_REFUSAL, STOP_REASON_TOOL_STALL
 from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard.handlers import hooks as hooks_handlers
+from kiro_crew.dashboard.handlers import optimizer as optimizer_mod
 from kiro_crew.dashboard.handlers.taskrunner import _run_refine
+from kiro_crew.eval.runner import EvalRunner
+from kiro_crew.eval.scenario import Turn
 from kiro_crew.hooks import HookManager
 from kiro_crew.llm_helpers import run_bg_oneliner, stream_and_collect
+from kiro_crew.messaging import auto_title
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
     EVENT_MODEL_FALLBACK,
@@ -163,8 +169,32 @@ async def _refined(provider: _Scripted) -> str:
     return state.broadcast_ws.call_args.args[1]["text"]
 
 
+async def _title(provider: _Scripted) -> str:
+    return await auto_title._stream_title(provider, "name it", source="test")
+
+
+async def _optimized(provider: _Scripted) -> str:
+    sessions = MagicMock()
+    sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
+    request = MagicMock()
+    request.json = AsyncMock(return_value={"prompt": "refactor the auth module", "context": ""})
+    ready = SimpleNamespace(is_ready=lambda: True)
+    request.app = {"state": MagicMock(sessions=sessions), "kiro_prerequisite_service": ready}
+    with patch.object(optimizer_mod, "sel", MagicMock):
+        resp = await optimizer_mod.handle_optimize(request)
+    return json.loads(resp.text or "")["optimized"]
+
+
+async def _eval_response(provider: _Scripted) -> str:
+    runner = EvalRunner(provider_factory=lambda key, **kw: provider)
+    return (await runner._run_turn(provider, Turn(user="go"), "eval-s")).agent_response
+
+
 _LOOPS = {
     "stream-and-collect": lambda provider, _tmp: _collected(provider),
+    "auto-title": lambda provider, _tmp: _title(provider),
+    "optimizer": lambda provider, _tmp: _optimized(provider),
+    "eval-turn": lambda provider, _tmp: _eval_response(provider),
     "background-one-liner": lambda provider, _tmp: _one_liner(provider),
     "channel-post": lambda provider, _tmp: _channel_post(provider),
     "hook-turn": lambda provider, _tmp: _hook_result(provider),
@@ -252,3 +282,86 @@ def _folded(events: list) -> str:
 )
 def test_the_cut_takes_only_the_refused_model_s_text(events, expected):
     assert _folded(events) == expected
+
+
+class _Prompts:
+    """One session that answers each prompt with the next script.
+
+    A script's last item may be an exception, raised once its events are streamed.
+    """
+
+    def __init__(self, *scripts: list) -> None:
+        self._scripts = list(scripts)
+        self.prompts: list[str] = []
+        self.last_prompt_stats = SimpleNamespace(credits=0.0)
+
+    async def stream(self, message: str, **_kw):
+        script = self._scripts[len(self.prompts)]
+        self.prompts.append(message)
+        for event in script:
+            if isinstance(event, BaseException):
+                raise event
+            yield event
+
+
+#: A built-in's silence timer ended the prompt, so the turn goes on with a continuation.
+_STALL = LLMEvent(
+    kind=EVENT_COMPLETE,
+    stop_reason=STOP_REASON_TOOL_STALL,
+    title="Read a file",
+    text=(
+        "verdict=unknown; idle_secs=301; processes_terminated=0; "
+        "silence_timer=builtin: no frame for this call in 301s (bound 300s)"
+    ),
+)
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_nothing_answered_across_a_timed_out_call_keeps_the_providers_words():
+    # The fallback's tool call timed out and its continuation ended ``refusal`` with no
+    # text: one turn, so the cut text comes back as it does within one prompt.
+    provider = _Prompts([_text(_REFUSED), _hop(), _TOOL, _STALL], [_end(STOP_REASON_REFUSAL)])
+    text = await stream_and_collect(provider, "q", retry_transient=False)  # type: ignore[arg-type]
+    assert len(provider.prompts) == 2
+    assert text == _REFUSED
+
+
+@pytest.mark.asyncio
+async def test_a_cron_resume_after_a_recovered_refusal_keeps_only_the_answer(monkeypatch):
+    # A transient error after the fallback began answering: the resume keeps what the
+    # interrupted prompt delivered, which the hop already cut the refused text from.
+    from kiro_crew.slack import gateway
+
+    monkeypatch.setattr(gateway, "transient_retry_delay", lambda _attempt: 0.0)
+    provider = _Prompts(
+        [
+            _text(_REFUSED),
+            _hop(),
+            _text("Here is "),
+            AcpError("ServiceUnavailableException", transient=True),
+        ],
+        [_text("the answer."), _end()],
+    )
+    text, _credits = await gateway._cron_stream_with_posttoken_resume(
+        provider, "q", job_name="j", directive_refusals=[]
+    )
+    assert provider.prompts[1] == gateway._CRON_POSTTOKEN_CONTINUE_MSG
+    assert text == _ANSWER
+
+
+@pytest.mark.asyncio
+async def test_a_cron_resume_nothing_answered_keeps_the_providers_words(monkeypatch):
+    # The error came before the fallback wrote anything, and the continuation ended
+    # ``refusal`` with no text: one turn, so the refused text comes back.
+    from kiro_crew.slack import gateway
+
+    monkeypatch.setattr(gateway, "transient_retry_delay", lambda _attempt: 0.0)
+    provider = _Prompts(
+        [_text(_REFUSED), _hop(), AcpError("ServiceUnavailableException", transient=True)],
+        [_end(STOP_REASON_REFUSAL)],
+    )
+    text, _credits = await gateway._cron_stream_with_posttoken_resume(
+        provider, "q", job_name="j", directive_refusals=[]
+    )
+    assert len(provider.prompts) == 2
+    assert text == _REFUSED

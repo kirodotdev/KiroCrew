@@ -14,6 +14,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
@@ -118,8 +119,8 @@ function renderTab() {
 const EDITOR_CHAIN_TIMEOUT_MS = 5000
 const EDITOR_CHAIN = { timeout: EDITOR_CHAIN_TIMEOUT_MS }
 
-/** The six background-subagent refs the one-click button adds, in order. */
-const SPAWN_FAMILY = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release'].map(t => `@kirocrew-core/${t}`)
+/** The seven background-subagent refs the one-click button adds, in order. */
+const SPAWN_FAMILY = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release', 'spawn_stop'].map(t => `@kirocrew-core/${t}`)
 
 const option = (name: string) => screen.getByRole('option', { name: new RegExp(`^${name}\\b`) })
 
@@ -130,10 +131,13 @@ const openMore = () => {
   return screen.findAllByRole('menuitem')
 }
 
+// Where KIRO_HOME puts the agents folder: the copy must name it, not ~/.kiro/agents.
+const AGENTS_FOLDER = '/srv/kiro-home/agents'
+
 beforeEach(() => {
   Object.values(mockApi).forEach(m => m.mockReset())
   mockDispatch.mockReset(); mockNavigate.mockReset(); mockCreateSlot.mockClear()
-  mockApi.agentTemplates.mockResolvedValue({ templates: [MINE, PKG, RUNTIME, COPY] })
+  mockApi.agentTemplates.mockResolvedValue({ templates: [MINE, PKG, RUNTIME, COPY], agents_folder: AGENTS_FOLDER })
   mockApi.agentDetail.mockImplementation(async (name: string) => ({
     name, description: name === 'reviewer' ? 'Careful reviewer' : 'shipped', model: 'claude-x',
     prompt: `prompt of ${name}`, tools: ['fs_read', '@docs/search'], allowedTools: ['@docs/search'],
@@ -195,15 +199,17 @@ describe('AgentTemplatesTab roster', () => {
     // The read-only banner carries the reason once and the remedy beside it;
     // the header subtitle only says "Read-only".
     expect(screen.getAllByText(/Installed by a package/)).toHaveLength(1)
-    expect(screen.getByText((_, el) => el?.tagName === 'DIV' && el.textContent === 'Read-only · ~/.kiro/agents/Pkg-atlas.json')).toBeInTheDocument()
+    expect(screen.getByText((_, el) => el?.tagName === 'DIV' && el.textContent === 'Read-only · /srv/kiro-home/agents/Pkg-atlas.json')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Duplicate to edit/ })).toBeInTheDocument()
     // The banner leads with a bold two-word reason so the four read-only
     // states can be told apart at a glance.
     expect(screen.getByText('From a package').tagName).toBe('STRONG')
     // Read-only tags are inert, so the Tools caption must not tell the reader
-    // to click one; it says read-only, like Resources.
+    // to click one; it says read-only, like Resources. Both captions render
+    // from atlas's own detail read, which lands after the call waited on
+    // above, so wait for the captions themselves before reading the pane.
+    await waitFor(() => expect(screen.getAllByText('read-only here').length).toBeGreaterThanOrEqual(2))
     expect(screen.queryByText(/Click a tool’s tag/)).toBeNull()
-    expect(screen.getAllByText('read-only here').length).toBeGreaterThanOrEqual(2)
     // A read-only prompt is a visibly locked block, not a disabled textbox
     // that looks like a normal editor.
     await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Prompt' })).toBeNull())
@@ -258,6 +264,26 @@ describe('AgentTemplatesTab roster', () => {
     expect(within(dialog).getByText('Bot pr-bot')).toBeInTheDocument()
     fireEvent.click(within(dialog).getAllByRole('button', { name: /Open/ }).at(-1)!)
     expect(mockNavigate).toHaveBeenCalledWith('/members?member=pr-bot')
+  })
+
+  it('names the conductor-mode use before a delete and in the refusal', async () => {
+    mockApi.agentTemplates.mockResolvedValue({
+      templates: [row({ name: 'reviewer', filename: 'reviewer.json', used_by: [
+        { kind: 'conductor', id: 'crew_mode_agent', label: 'conductor mode' },
+      ] })],
+    })
+    renderTab()
+    await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
+    expect(screen.getByText('Used by conductor mode')).toBeInTheDocument()
+    const items = await openMore()
+    fireEvent.click(items.find(i => i.textContent === 'Delete')!)
+    const dialog = await screen.findByRole('dialog', { name: /Can’t delete reviewer yet/ })
+    expect(mockApi.agentTemplateDelete).not.toHaveBeenCalled()
+    // The row names its kind and the config key that holds it; no Settings
+    // control edits that key, so there is no Open link to follow.
+    expect(within(dialog).getByText('Conductor mode agent')).toBeInTheDocument()
+    expect(within(dialog).getByText('agent.crew_mode_agent')).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: /Open/ })).toBeNull()
   })
 
   it('titles an unpinned model badge as one sentence in English', async () => {
@@ -350,6 +376,37 @@ describe('AgentTemplatesTab editing', () => {
     await waitFor(() => expect(mockApi.agentPatch).toHaveBeenCalledTimes(1))
     expect(mockApi.agentPatch).toHaveBeenCalledWith('reviewer', { prompt: 'prompt only' })
     expect(mockApi.agentPatch.mock.calls[0][1]).not.toHaveProperty('model')
+  })
+
+  // Line breaks in a stored description (#52239): the field holds them, and Save sends them.
+  const withDescription = (description: string) => {
+    const detail = mockApi.agentDetail.getMockImplementation()!
+    mockApi.agentDetail.mockImplementation(async (name: string) => ({ ...(await detail(name)), description }))
+  }
+
+  it('keeps a multi-line description\'s line breaks through an edit, and a typed Enter adds one', async () => {
+    withDescription('zzq-line-one\nzzq-line-two')
+    renderTab()
+    const box = await screen.findByRole('textbox', { name: 'Description' })
+    await waitFor(() => expect(box).toHaveValue('zzq-line-one\nzzq-line-two'), EDITOR_CHAIN)
+    await userEvent.type(box, '{Enter}zzq-line-three')
+    fireEvent.click(screen.getByRole('button', { name: 'Save custom agent' }))
+
+    await waitFor(() => expect(mockApi.agentPatch).toHaveBeenCalledWith('reviewer', {
+      description: 'zzq-line-one\nzzq-line-two\nzzq-line-three',
+    }))
+  })
+
+  it('never resends an untouched multi-line description, Windows line breaks included', async () => {
+    withDescription('zzq-line-one\r\nzzq-line-two')
+    renderTab()
+    const prompt = await screen.findByRole('textbox', { name: 'Prompt' })
+    await waitFor(() => expect(prompt).toHaveValue('prompt of reviewer'), EDITOR_CHAIN)
+    fireEvent.change(prompt, { target: { value: 'prompt only' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save custom agent' }))
+
+    await waitFor(() => expect(mockApi.agentPatch).toHaveBeenCalledTimes(1))
+    expect(mockApi.agentPatch).toHaveBeenCalledWith('reviewer', { prompt: 'prompt only' })
   })
 
   it('writes a saved skill list into the detail cache before the refetch lands', async () => {
@@ -559,6 +616,31 @@ describe('AgentTemplatesTab actions', () => {
     expect(within(dialog).getByText('pr-bot')).toBeInTheDocument()
     // The roster is untouched: the row is still listed.
     expect(option('reviewer')).toBeInTheDocument()
+  })
+
+  it('names the agents folder the server reports in the delete confirm and the New dialog', async () => {
+    mockApi.agentTemplates.mockResolvedValue({ templates: [FREE, PKG, RUNTIME, COPY], agents_folder: AGENTS_FOLDER })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    confirm.mockClear()
+    renderTab()
+    await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
+    const items = await openMore()
+    fireEvent.click(items.find(i => i.textContent === 'Delete')!)
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('only its file is removed from “/srv/kiro-home/agents”;'))
+    fireEvent.click(screen.getByRole('button', { name: /New custom agent/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'New custom agent' })
+    expect(dialog).toHaveTextContent('Saved to /srv/kiro-home/agents/<name>.json and offered in the chat picker right away.')
+    expect(confirm.mock.calls.flat().join(' ')).not.toContain('~/.kiro/agents')
+    expect(document.body).not.toHaveTextContent('~/.kiro/agents')
+  })
+
+  it('leaves the New dialog intro out when the roster read failed, as it names no folder', async () => {
+    mockApi.agentTemplates.mockRejectedValue(new StubApiError(503, 'unavailable', { code: 'templates_unavailable' }))
+    renderTab()
+    fireEvent.click(await screen.findByRole('button', { name: /New custom agent/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'New custom agent' })
+    expect(within(dialog).getByRole('textbox', { name: 'Name' })).toBeInTheDocument()
+    expect(dialog).not.toHaveTextContent('Saved to')
   })
 
   it('names a reserved template id in the create dialog when the server refuses it', async () => {
@@ -1220,6 +1302,20 @@ describe('AgentTemplatesTab — the default custom agent bar (#18411)', () => {
     await waitFor(() => expect(trigger()).not.toBeDisabled())
     expect(screen.queryByTestId('default-template-error')).toBeNull()
     expect(within(screen.getByTestId('default-template-bar')).queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
+  it('keeps the read failure line up, and the picker disabled, while the failed read re-reads', async () => {
+    // A re-read of a readout that never loaded clears `error` while it runs
+    // (the failed read re-reads every 30s, and Retry starts one too).
+    mockApi.defaultAgent.mockRejectedValue(new StubApiError(500, 'boom', { code: 'config_unreadable' }))
+    renderTab()
+    await screen.findByTestId('default-template-error', {}, { timeout: 5000 })
+    const calls = mockApi.defaultAgent.mock.calls.length
+    mockApi.defaultAgent.mockImplementation(() => new Promise(() => {}))
+    fireEvent.click(within(screen.getByTestId('default-template-bar')).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(mockApi.defaultAgent).toHaveBeenCalledTimes(calls + 1))
+    expect(screen.getByTestId('default-template-error')).toHaveTextContent(/^Couldn’t read which custom agent new sessions use\.$/)
+    expect(trigger()).toBeDisabled()
   })
 
   it('says a config.local.json pin up front and disables the picker before any pick', async () => {

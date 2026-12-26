@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         _body_err_code,
         _probe_persisted_session,
         _sel,
+        _slack_post_sender,
         binary_content_is_flagged,
         config_loader,
         effective_session_key,
@@ -433,6 +434,12 @@ async def api_slack_upload_file(request: web.Request) -> web.Response:
     # free of both the Slack handler's config dependency and the ``dashboard``
     # package ``messaging.upload_gate`` may not import.
     session_key = request.headers.get("X-Session-Key", "").strip()
+    # Asked once, before the destination: the code-channel rung below needs it, and
+    # so does the post record. Asking it after resolve_slack would add an await
+    # between that function's tracked-channel answer and the upload.
+    caller_attested = await asyncio.to_thread(
+        upload_destination.code_channel_caller_attested, request, session_key
+    )
     destination = await upload_destination.resolve_slack(
         state,
         slack,
@@ -446,9 +453,7 @@ async def api_slack_upload_file(request: web.Request) -> web.Response:
     if (
         isinstance(destination, upload_destination.SlackTarget)
         and destination.workdir
-        and not await asyncio.to_thread(
-            upload_destination.code_channel_caller_attested, request, session_key
-        )
+        and not caller_attested
     ):
         # The rung authorizes by the caller's session: a declared key the
         # transport does not attest names somebody else's code channel.
@@ -526,17 +531,21 @@ async def api_slack_upload_file(request: web.Request) -> web.Response:
         # same predicate, same value, strictly earlier in this function — so the
         # leg does not re-check it. That gate is the one site for the rule; a
         # second copy here could only drift from it.
-        # The code-channel rung uploads the bytes it scanned and matched to the
-        # session's source, never the outbox path, which any session can
-        # rewrite after the check.
-        await slack.upload_file(
-            destination.channel,
-            destination.thread_ts,
-            raw if destination.workdir else str(resolved),
-            filename,
-            filename,
-            initial_comment=initial_comment,
-        )
+        # Every rung uploads the bytes the gate scanned (the code-channel rung
+        # also matched them to the session's source), never the path, which any
+        # session can rewrite after the check.
+        # Recorded under the session the transport attests, else unknown, as the
+        # send-message leg records it; an app's upload is the app's own.
+        attested = caller_attested and not request.get("app")
+        with _slack_post_sender(session_key if attested else ""):
+            await slack.upload_file(
+                destination.channel,
+                destination.thread_ts,
+                raw,
+                filename,
+                filename,
+                initial_comment=initial_comment,
+            )
         _audit_file_send(
             leg="slack",
             outcome="completed",
@@ -562,16 +571,17 @@ async def api_channel_upload_file(request: web.Request) -> web.Response:
     Destination and authorization come from the shared oracle
     (:func:`kiro_crew.dashboard.upload_destination.resolve_channel`), which for
     this leg is the SAME send ladder the cross-surface reply mirror uses
-    (``_resolve_mirror_target``): channel-scope governance, transport
+    (``_resolve_channel_target``): channel-scope governance, transport
     registration, proactive-send capability, and ``may_send_to`` recipient
     re-authorization, all fail-closed and SEL-audited in one place — plus the
     restricted-session ceiling the renderers' extraction path enforces, on the
-    same shared predicate. The destination comes exclusively from the caller's
-    session map entry — a request cannot name an arbitrary conversation, which is
+    same shared predicate. The destination comes only from what the gateway holds
+    for the caller — its session-map mirror link, else a direct chat's own
+    conversation — so a request cannot name an arbitrary conversation, which is
     what keeps this endpoint from being a broadcast primitive. The oracle also
     resolves the delivery verb, since which channels have one is part of "can
     this file land here": the channels in ``upload_destination.DOCUMENT_CHANNELS``
-    (Telegram, Discord, WeCom, Feishu), each via its own purpose-built name-preserving
+    (Telegram, Discord, WeCom, Feishu, Weixin), each via its own purpose-built name-preserving
     ``send_document``; every other channel is a
     skip until its transport grows that verb. The Slack counterpart above
     resolves through the same module, one rung table away.

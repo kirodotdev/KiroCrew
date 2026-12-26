@@ -1,12 +1,12 @@
 /** The session filter chips: the `SESSION_FILTERS` table, the persisted chip, folder
  *  and tag filter state, the Recent window, the status sets the chips count, and the
  *  unread auto-drain. */
-import { Circle, Zap, Pin, Clock } from 'lucide-react'
+import { Circle, Zap, Pin, Clock, CalendarClock } from 'lucide-react'
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { shallowEqual } from 'react-redux'
 import type { SessionFilterKey, Slot } from './types'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
-import { readStoredHiddenFolders, HIDDEN_FOLDERS_LS_KEY, readStoredTagFilter, TAG_FILTER_LS_KEY, FOLDERS_SHELVED_LS_KEY, FOLDERS_UNREAD_FIRST_LS_KEY, GROUP_BY_KIND_LS_KEY, readStoredRecentWindow, RECENT_WINDOW_LS_KEY, UNREAD_HIDDEN_LS_KEY, RUNNING_HIDDEN_LS_KEY, PINNED_HIDDEN_LS_KEY, readStoredModelFilter, writeStoredModelFilter, type StoredModelFilter } from './persistence'
+import { readStoredHiddenFolders, HIDDEN_FOLDERS_LS_KEY, readStoredTagFilter, TAG_FILTER_LS_KEY, FOLDERS_SHELVED_LS_KEY, FOLDERS_UNREAD_FIRST_LS_KEY, GROUP_BY_KIND_LS_KEY, readStoredRecentWindow, RECENT_WINDOW_LS_KEY, UNREAD_HIDDEN_LS_KEY, RUNNING_HIDDEN_LS_KEY, PINNED_HIDDEN_LS_KEY, CRON_ONLY_LS_KEY, CRON_HIDDEN_LS_KEY, CREW_HIDDEN_LS_KEY, readStoredModelFilter, writeStoredModelFilter, type StoredModelFilter } from './persistence'
 import { useAppSelector } from '../../store'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { previewFlagsLocked } from '../../utils/previewFlags'
@@ -17,6 +17,7 @@ import { slotActivityTs } from '../chat/sessionOrder'
 import { decideUnreadDrain } from '../unreadDrain'
 import { selectUnread, useRowStatusSelect } from './rowStatus'
 import type { ChatFolder } from '../../types'
+import { RECENT_FILTER_EVENT, type RecentFilterRequest } from '../../lib/panelToggleShortcuts'
 
 interface SessionFilterDef {
   key: SessionFilterKey
@@ -53,9 +54,17 @@ export const SESSION_FILTERS: SessionFilterDef[] = [
     icon: (active) => <Clock size={12} className={active ? 'text-[var(--ok)]' : 'text-muted'} />,
   },
   {
+    // A scheduled job's own chats: its tab ("Cron: <job>") and any chat it opens.
+    // A job that keeps one tab per job moves it to the top on every run, so the
+    // hide is the main use: one click takes every job's tab out of the list.
+    key: 'cron', storageKey: CRON_ONLY_LS_KEY, hideStorageKey: CRON_HIDDEN_LS_KEY,
+    color: 'var(--info)',
+    icon: (active) => <CalendarClock size={12} className={active ? 'text-[var(--info)]' : 'text-muted'} />,
+  },
+  {
     // Crew Mode chats only: the roots the server stamps `crew_mode_root`. Their
-    // workers are never rows here, so there is nothing for a hide to drop.
-    key: 'crew', storageKey: 'mc-session-crew-only',
+    // workers are never rows here; the hide drops the root chats themselves.
+    key: 'crew', storageKey: 'mc-session-crew-only', hideStorageKey: CREW_HIDDEN_LS_KEY,
     color: 'var(--accent)',
     // The conductor mode lightning bolt on the gradient, the mark the root rows wear.
     icon: (active) => <span className={`w-3 h-3 rounded-full grid place-items-center ${active ? 'crew-grad' : 'bg-aim-subtle text-aim'}`}><Zap size={8} aria-hidden="true" className="inline-block shrink-0" /></span>,
@@ -367,12 +376,21 @@ export function useSessionFilterState() {
       return new Set()
     })
   }, [])
+  // Without conductor mode the Conductor mode row is not offered, so its stored
+  // hide does not apply: it would drop rows behind a chip the menu cannot undo.
+  // It stays stored and applies again once conductor mode is on.
+  const effectiveHiddenFilters = useMemo(() => {
+    if (crewMode || !hiddenFilters.has('crew')) return hiddenFilters
+    const next = new Set(hiddenFilters)
+    next.delete('crew')
+    return next
+  }, [crewMode, hiddenFilters])
   return {
     activeFilters, pausedFilters, filtersPaused, setAllFiltersPaused, toggleFilterPaused, clearAllFilters,
     filterHiddenFolders, setFilterHiddenFolders, toggleFolderFilter, unhideFolderChain,
     showAllFolders, filterTagIds, toggleTagFilter, clearTagFilter, foldersShelved, setFoldersShelved,
     toggleFoldersShelved, foldersUnreadFirst, toggleFoldersUnreadFirst, toggleFilter, disableFilter, enableFilter, groupByKind, toggleGroupByKind,
-    hiddenFilters, toggleHideFilter, clearHiddenFilters,
+    hiddenFilters: effectiveHiddenFilters, toggleHideFilter, clearHiddenFilters,
     filterModelKeys, filterModelsExcluded, toggleModelFilter, setModelFilterExcluded, clearModelFilter,
   }
 }
@@ -461,6 +479,20 @@ export function useSessionStatusFilters({ activeFilters, pausedFilters, enableFi
     setRecentAmountDraft(String(value))
     setRecentUnitDraft(unit)
   }, [chooseRecentWindow])
+  // The Recent filter shortcuts (Settings > Shortcuts, #49980) ask through a
+  // window event; answering it is the same as picking the preset in the filter
+  // menu, or turning the chip off. `preventDefault` tells the keydown handler a
+  // list took it, so the chord is claimed only while a session list is mounted.
+  useEffect(() => {
+    const onRequest = (e: Event) => {
+      const { windowMs } = (e as CustomEvent<RecentFilterRequest>).detail
+      e.preventDefault()
+      if (windowMs === null) disableFilter('recent')
+      else selectRecentPreset(windowMs)
+    }
+    window.addEventListener(RECENT_FILTER_EVENT, onRequest)
+    return () => window.removeEventListener(RECENT_FILTER_EVENT, onRequest)
+  }, [disableFilter, selectRecentPreset])
   const commitRecentAmount = useCallback(() => {
     const clamped = clampRecentAmount(recentAmountDraft)
     setRecentAmountDraft(String(clamped))

@@ -3,9 +3,10 @@
 ``_AnswerStream`` carries one turn's answer onto Slack: the stream message and its
 rotation, the rolling credential redactor, the delivery debt, the task cards and their
 elapsed-time timer, the text, reasoning and tool-call projections, the pause for an
-approval prompt, and the final flush and seal. Beside it sit the OPTIONS and control-tag
-holds that keep a trailer off the append-only stream until the stream can tell it is one,
-and the bounded message edits the non-streaming fallback uses.
+approval prompt, and the final flush and seal. Beside it sit the bounded message edits the
+non-streaming fallback uses. The OPTIONS and control-tag holds that keep a trailer off the
+append-only stream until the stream can tell it is one are in
+:mod:`kiro_crew.slack.handler_runtime.stream_holds`.
 
 Composed onto :mod:`kiro_crew.slack.handler`; see
 :mod:`kiro_crew.slack.handler_runtime`.
@@ -20,7 +21,6 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.slack.handler import (
-        _COMMENT_HOLD_MAX,
         _CURSOR,
         _EDIT_INTERVAL,
         _NO_RESPONSE,
@@ -33,238 +33,64 @@ if TYPE_CHECKING:
         CONTINUES_BELOW,
         DELIVERY_DEBT_NOTICE,
         LINE_BREAKS,
-        MARKER_WRAPPERS,
-        OPTIONS_RE_LINE,
         SLACK_MSG_LIMIT,
         TRUNCATION_NOTICE,
+        FencePairing,
         LLMEvent,
         QuotedDirectiveFilter,
         SlackClientOps,
         StreamRedactor,
+        SwitchNotice,
+        _append_pieces,
         _convert_tables,
+        _end_fenced,
+        _FenceWalk,
+        _filter_streamed,
+        _resolve_comment_hold,
+        _resolve_options_hold,
+        _settle_fenced,
         _SteeringMarkerFilter,
         could_be_echo,
         echo_prefix_len,
+        edit_into_markdown,
         ends_plain_sentence,
-        is_control_tag_tail,
+        format_raw_command,
         is_echo,
         is_wait_identity,
         logger,
+        markdown_table_parts,
         message_landed_since,
         messages_noted,
         redact,
         redact_credentials,
         redact_exfiltration_urls,
-        relocate_glued_tail_marker,
         seal_stream,
         split_message,
         stream_clock,
         stream_due_for_renewal,
-        strip_control_comments,
-        strip_thinking_tags,
+        strip_thinking_after,
     )
 
 
-def _at_tag_line_start(stream_buffer: str) -> bool:
-    """Whether the next character lands where a control-tag LINE may begin.
-
-    The tag grammar is line-leading with at most three characters of indent
-    (CommonMark: four is an indented code block). The current line is whatever
-    follows the buffer's last newline; an EMPTY buffer is admitted too, because
-    the buffer is cleared at every flush and the hold cannot see what was
-    already appended. That over-approximates once per flush boundary -- a
-    quoted tag whose ``<`` is the first byte after a flush is judged as if
-    line-leading -- and costs at most a hold that the tail rule below releases
-    the moment content follows it; an ordinary comment or prose is released
-    either way.
-    """
-    line = stream_buffer[stream_buffer.rfind("\n") + 1 :]
-    return len(line) <= 3 and line.strip(" \t") == ""
+def _shown_tool_name(title: str) -> str:
+    """A tool call's title as the thread shows it: no ``Running:`` lead, redacted."""
+    tool_name, _ = redact_exfiltration_urls(title.removeprefix("Running: "))
+    tool_name, _ = redact_credentials(tool_name)
+    return tool_name
 
 
-def _comment_hold_is_protocol(hold: str) -> bool:
-    """Whether the held span, from its line-leading ``<``, is so far NOTHING
-    BUT a control-tag tail: complete recognized tag lines (stacked, with their
-    bounded trailing whitespace) and at most one still-arriving tag prefix.
-
-    Decided by the ONE backend grammar (``constants.is_control_tag_tail``,
-    the anchored form of the streaming strip). Any other byte -- a diverging
-    opener (``<div``), an ordinary comment body (``<!-- ordin``), a line break
-    inside a tag, or CONTENT after a complete tag -- makes the span text, and
-    the caller releases it verbatim.
-    """
-    return len(hold) <= _COMMENT_HOLD_MAX and is_control_tag_tail(hold)
+def _tool_line(tool_name: str) -> str:
+    """The line a tool call adds to the answer when the turn does not stream."""
+    return f"\n🫆 `{tool_name}`\n"
 
 
-def _filter_options_brackets(
-    text: str, bracket_hold: str, stream_buffer: str, line_start: bool = True
-) -> tuple[str, str]:
-    """Filter ``[OPTIONS: ...]`` tags and control-tag comments from streaming
-    text character-by-character.
+async def _safe_update(slack: SlackClientOps, channel: str, ts: str, text: str) -> bool:
+    """Update a Slack message, truncating if too long; False when the edit raised.
 
-    Returns the updated *(bracket_hold, stream_buffer)* tuple. The hold is one
-    string and its first character says what it holds: a line-leading ``<``
-    opens the comment hold, anything else the OPTIONS hold. *line_start* says
-    whether the text already sent ends a line, which an empty buffer cannot
-    show; it is read only while the buffer is empty.
-
-    Slack streams by APPENDING and appended text is final (``chat.stopStream``
-    does not replace it), so a control tag can only be kept off the stream by
-    holding the bytes that might be one until the stream can tell. The comment
-    hold is the bracket-hold's twin for ``<!-- keep-visible -->`` and its
-    siblings, with one difference that matters: a recognized tag is NOT
-    dropped when its ``-->`` arrives. Control tags are TAIL-anchored -- the
-    same tag quoted mid-message (a fenced example, a line of prose after it)
-    is visible content -- and an append-only stream learns which one it has
-    only from what follows. So a complete tag stays held while it is still a
-    possible tail (``_comment_hold_is_protocol``), is released verbatim the
-    moment any content follows it, and is settled at the end of the turn by
-    ``_resolve_comment_hold`` against the whole reply. Only what the tail
-    grammar recognizes can ever be withheld: every other comment, a hold that
-    diverges from ``<!--``, or one that spans a line break is released as soon
-    as the diverging byte arrives -- and that byte is then processed on its
-    own, so a ``[`` that ends a hold still opens the bracket-hold.
-    """
-    # A hold that opens at its line's start keeps the whole line, so the line
-    # grammar sees it as delivery does (``_settle_marker_line``). Mid-line, a
-    # ``[`` is held only while it can still spell an OPTIONS head; once it
-    # cannot, it is ordinary text and is released at once. A head ends at the
-    # closer that balances it; one still open at its line's end, or at the end of
-    # the turn, is decided by the line grammar (``OPTIONS_RE_LINE``).
-    head = "[OPTIONS:"
-    for ch in text:
-        if bracket_hold and bracket_hold[0] == "<":
-            if _comment_hold_is_protocol(bracket_hold + ch):
-                bracket_hold += ch
-                continue
-            # The held span is content. It goes out as written, and the byte
-            # that proved it falls through to be judged on its own.
-            stream_buffer += bracket_hold
-            bracket_hold = ""
-        at_line_start = stream_buffer[-1] in LINE_BREAKS if stream_buffer else line_start
-        if bracket_hold and at_line_start:
-            released = _settle_marker_line(bracket_hold, ch)
-            if released is None:
-                bracket_hold += ch
-                continue
-            # Decided: send what the line grammar leaves, and judge the byte that
-            # decided it on its own.
-            stream_buffer += released
-            bracket_hold = ""
-        elif bracket_hold:
-            bracket_hold += ch
-            if not bracket_hold.startswith(head):
-                if head.startswith(bracket_hold):
-                    continue
-                # Not an OPTIONS tag: release the bracket as written, and judge
-                # the byte that proved it on its own (it may open the next one).
-                stream_buffer += bracket_hold[:-1]
-                bracket_hold = ""
-            elif ch == "]" and bracket_hold.count("[") == bracket_hold.count("]"):
-                # The tag ends at the closer that balances it, so a label's own
-                # pair (``list[0]``) never ends it early; a candidate the grammar
-                # refuses (a pair nested deeper than one level) is text.
-                if OPTIONS_RE_LINE.search(bracket_hold) is None:
-                    stream_buffer += bracket_hold
-                bracket_hold = ""
-                continue
-            elif ch in LINE_BREAKS:
-                # A head still open at its line's end: the line grammar decides it,
-                # dropping a marker it accepts (a lookalike closer) and releasing
-                # every other byte; then the break is judged on its own.
-                stream_buffer += OPTIONS_RE_LINE.sub("", bracket_hold[:-1])
-                bracket_hold = ""
-            else:
-                continue
-        at_line_start = stream_buffer[-1] in LINE_BREAKS if stream_buffer else line_start
-        if ch == "[" or (at_line_start and _could_open_marker_line(ch)):
-            bracket_hold = ch
-        elif ch == "<" and _at_tag_line_start(stream_buffer):
-            bracket_hold = ch
-        else:
-            stream_buffer += ch
-    return bracket_hold, stream_buffer
-
-
-def _could_open_marker_line(line: str) -> bool:
-    """Whether *line*, read from its start, can still open a marker line:
-    indentation, at most three wrapper characters, then a prefix of the head."""
-    body = line.lstrip(" \t")
-    rest = body.lstrip(MARKER_WRAPPERS)
-    return len(body) - len(rest) <= 3 and "[OPTIONS:".startswith(rest)
-
-
-def _settle_marker_line(hold: str, ch: str) -> str | None:
-    """Feed *ch* to *hold*, a hold that opened at its line's start.
-
-    Returns ``None`` while the line is undecided (the caller adds *ch* to the
-    hold), else the text to send for *hold*; *ch* is then judged on its own.
-
-    Once the line holds the head it is held to its end, where an accepted
-    marker is dropped with its wrapper. A glued line (prose right after the
-    closer) is a marker only when it ends the reply (``relocate_glued_tail_marker``),
-    so it stays held while only whitespace and a control-tag tail, which delivery
-    strips first, follow it; the end of the turn or a ``wait`` settles it
-    (``_resolve_options_hold``).
-    """
-    if ch.isspace() and (hold[-1] in LINE_BREAKS or (ch not in LINE_BREAKS and hold[-1].isspace())):
-        # A whitespace run decides nothing inside a line; past a glued line, no whitespace does.
-        return None
-    if "[OPTIONS:" not in hold:
-        return None if _could_open_marker_line(hold + ch) else hold
-    end = min((i for i in map(hold.find, LINE_BREAKS) if i >= 0), default=-1)
-    if end >= 0:
-        # Past the end of a glued line: only whitespace and a control-tag tail may follow it.
-        tail = (hold[end + 1 :] + ch).lstrip()
-        return None if not tail or _comment_hold_is_protocol(tail) else hold
-    if ch not in LINE_BREAKS:
-        return None
-    cleaned = OPTIONS_RE_LINE.sub("", hold)
-    if cleaned != hold:
-        return cleaned
-    return None if relocate_glued_tail_marker(hold) != hold else hold
-
-
-def _resolve_options_hold(bracket_hold: str) -> tuple[str, str]:
-    """Settle an OPTIONS hold when the message ENDS; returns *(hold, release)*.
-
-    The hold is the reply's last line (or that line's tail) with any control-tag
-    tail after it, a head that never balanced, or a bare head prefix, so the
-    shared grammar decides it the way delivery does: a control-tag tail is
-    dropped and a glued tail is moved above its marker first, then an accepted
-    marker is dropped and every other byte is sent. A comment hold is not this
-    function's.
-    """
-    if not bracket_hold or bracket_hold[0] == "<":
-        return bracket_hold, ""
-    line = strip_control_comments(bracket_hold)
-    return "", OPTIONS_RE_LINE.sub("", relocate_glued_tail_marker(line))
-
-
-def _resolve_comment_hold(bracket_hold: str, accumulated: str) -> tuple[str, str]:
-    """Settle a comment hold when the stream ENDS; returns *(hold, release)*.
-
-    The stream is over, so the held span is the reply's tail, and the tail
-    grammar can now be asked directly on the whole reply -- fence parity and
-    all: when ``strip_control_comments`` removes something from *accumulated*,
-    the held tail IS the control tag and is dropped; when it removes nothing
-    (an unterminated fence swallows the tail, a tag prefix that never
-    completed, a body over the bound) the span is content and is released for
-    one last append. An OPTIONS hold is not this function's: it keeps the
-    OPTIONS hold's own end-of-turn outcome.
-    """
-    if not bracket_hold or bracket_hold[0] != "<":
-        return bracket_hold, ""
-    if strip_control_comments(accumulated) != accumulated:
-        return "", ""
-    return "", bracket_hold
-
-
-async def _safe_update(slack: SlackClientOps, channel: str, ts: str, text: str) -> None:
-    """Update a Slack message, truncating if too long.
+    A raised edit may still have landed: Slack can apply it and the answer be lost.
 
     Used for progressive streaming edits — truncation is fine here since
-    the final message uses _safe_final_update which splits instead.
+    the final message uses _final_update_landed which splits instead.
     """
     text, _ = redact_exfiltration_urls(text)
     if len(text) > SLACK_MSG_LIMIT:
@@ -273,6 +99,8 @@ async def _safe_update(slack: SlackClientOps, channel: str, ts: str, text: str) 
         await slack.update_message(channel, ts, text)
     except Exception:
         logger.debug("Failed to update message %s", ts, exc_info=True)
+        return False
+    return True
 
 
 async def _safe_final_update(
@@ -309,8 +137,20 @@ async def _final_update_landed(
     thread_ts: str | None = None,
     *,
     raise_on_primary_failure: bool = False,
+    markdown: str = "",
 ) -> bool:
-    """``_safe_final_update``, reporting whether every part of *text* landed."""
+    """``_safe_final_update``, reporting whether every part of *text* landed.
+
+    *markdown* is the same reply before its mrkdwn render. mrkdwn has no table, so
+    a reply ``markdown_table_parts`` gives parts for is edited in as ``markdown``
+    blocks, where Slack draws it; an edit that fails is made with *text* instead.
+    """
+    tables = markdown_table_parts(markdown)
+    if tables:
+        try:
+            return await edit_into_markdown(slack, channel, ts, tables, thread_ts)
+        except Exception:
+            logger.warning("Slack table edit failed; editing the reply in as text", exc_info=True)
     text, _ = redact_exfiltration_urls(text)
     parts = split_message(text)
     complete = True
@@ -474,6 +314,8 @@ class _AnswerStream:
         # it at the start of a turn after one that ended on a tool result. ``None``
         # once the answer's text has started.
         self.echo_held: str | None = ""
+        self.switched = SwitchNotice()  # the line for a turn another model answered
+        self.notices_only = True  # so far every chunk was the adapter's own notice
         self.carried = ""  # the held run carried across a ``wait`` (see ``take_carried``)
         # The message a run held at a ``wait`` ended, and that run. The first text
         # sent after the wait puts the run back on that message (see ``_give_back``).
@@ -489,11 +331,27 @@ class _AnswerStream:
         # Whether the text already sent ends a line, so the hold knows where the
         # next byte lands once the buffer is empty (see ``_filter_options_brackets``).
         self.line_start = True
+        self.fence = FencePairing(_FenceWalk)  # the code fences of the text the hold has read
+        # The text of the answer's sends since the last ``wait``, before their
+        # ``<thinking>`` blocks went (see ``_drop_thinking``).
+        self.read_for_thinking = ""
+        # Text held inside a fence whose fate is not known yet (see ``_filter_streamed``).
+        self.fence_hold: tuple[list[str], list[str], str] | None = None
         self.last_edit = 0.0
+        # The text a reply posted without a stream shows ahead of its cursor: "" for the
+        # placeholder alone; None for no reply posted, one delivery gave the answer, or
+        # one with an edit out or whose last edit raised (what it shows is not known). A
+        # stopped wake turn leaves the reply at it, and leaves a reply at None untouched.
+        self.shown: str | None = None
         self.task_counter = 0  # incrementing task ID for task cards
         self.active_task_id = ""  # current in-progress task
         self.active_task_title = ""  # display title (purpose or tool name)
         self.active_task_has_details = False  # opened with the tool name as details
+        self.active_task_has_purpose = False  # titled with its call's purpose
+        # What a refined title (``on_tool_title``) renames: the running call's
+        # ``tool_call_id`` and, when the turn does not stream, the line it added.
+        self.active_tool_call_id = ""
+        self.tool_line = ""
         self.tool_start_time = 0.0  # monotonic time when current tool started
         self.tool_timer_task: asyncio.Task | None = None  # periodic elapsed-time updater
         self.status_dirty = False  # True when status needs reset to base on next text chunk
@@ -512,7 +370,7 @@ class _AnswerStream:
         """Stop the dead stream and start a fresh one. Returns new ts or None.
 
         Best-effort: MUST NOT raise. The
-        real ``SlackClient`` swallows its own API errors, but a client or
+        ``RealSlackClient`` swallows its own API errors, but a client or
         transport that does not would send the exception up into the streaming
         loop, where the typed ``except`` arms are all ``kiro_crew.acp.client``
         errors — it reaches the generic ``except Exception`` catch-all, renders
@@ -569,7 +427,7 @@ class _AnswerStream:
         if not self.stream_ts:
             return True
         if self.channel_activation == ACTIVATION_REVIEW:
-            return True  # Suppress streaming text in review mode
+            return True
         safe = self.redactor.feed(text)  # redacts the confirmed-safe prefix internally
         if not safe:
             return True  # whole delta withheld (partial credential) — nothing to send yet
@@ -793,7 +651,7 @@ class _AnswerStream:
             return False
         if self.channel_activation == ACTIVATION_REVIEW:
             return True  # Suppress task cards in review mode
-        # Best-effort, and it MUST NOT raise. ``SlackClient.append_task`` swallows
+        # Best-effort, and it MUST NOT raise. ``RealSlackClient.append_task`` swallows
         # its own API errors and returns False, but a client that does not (or a
         # transport that raises before that guard) would send the exception up
         # into the streaming loop, where nothing catches a non-ACP error: the
@@ -960,7 +818,7 @@ class _AnswerStream:
                 )
             except Exception:
                 logger.debug("Failed to reserve thinking slot", exc_info=True)
-        # Best-effort: MUST NOT raise. The real ``SlackClient.start_stream``
+        # Best-effort: MUST NOT raise. ``RealSlackClient.start_stream``
         # swallows its own errors and returns None, but a client or transport
         # that raises instead would escape into the loop's generic catch-all
         # from the first TEXT_CHUNK or TOOL_CALL event. A raise is the same
@@ -981,7 +839,7 @@ class _AnswerStream:
         self.stream_started_at = stream_clock() if self.use_slack_stream else 0.0
         self.stream_messages_noted = noted if self.use_slack_stream else None
         if not self.use_slack_stream:
-            # ``SlackClient.start_stream`` swallows its own errors and returns
+            # ``RealSlackClient.start_stream`` swallows its own errors and returns
             # None, but the ``chat.update`` fallback below goes through the base
             # ``post_message``, which raises (``resp["ts"]``) on a Slack refusal.
             # A raise here escapes the streaming loop while the ACP turn is still
@@ -1004,12 +862,50 @@ class _AnswerStream:
             except Exception:
                 logger.warning("Failed to post chat.update placeholder", exc_info=True)
                 self.stream_ts = None
+            if self.stream_ts:
+                self.shown = ""
+
+    async def _edit_posted(self, ts: str) -> None:
+        """Edit the reply posted without a stream to the answer so far and its cursor.
+
+        ``shown`` follows only an edit that reached Slack; one a native Stop dropped
+        leaves it at the text the thread still shows. While the edit is out, and after
+        one that raised or was cancelled (it may have landed all the same), ``shown`` is
+        None until an edit lands.
+        """
+        from kiro_crew.slack.agent_sessions.fence import turn_muted
+
+        text = redact(self.accumulated)
+        dropped = turn_muted(self.channel, ts=ts)  # the edit's own check, made before it
+        shown, self.shown = self.shown, None
+        if await _safe_update(self.slack, self.channel, ts, text + _CURSOR):
+            self.shown = shown if dropped else text
+
+    def _settle_fence_hold(self) -> None:
+        """Before a tool card or an approval prompt: what a code fence still holds goes
+        out as the holds read it, above the card, because text added after the card
+        reads below it. The fence's own pairing goes on."""
+        if self.fence_hold is not None:
+            self.bracket_hold, self.stream_buffer = _settle_fenced(
+                self.fence_hold, self.bracket_hold, self.stream_buffer, False
+            )
+            self.fence_hold = None
+
+    def _drop_thinking(self) -> None:
+        """Take the buffer's inline ``<thinking>`` blocks out, read in the answer's whole
+        text since the last ``wait``: a tag pair in a fence or inline code an earlier send
+        opened stays."""
+        sent = self.read_for_thinking
+        self.read_for_thinking += self.stream_buffer
+        self.stream_buffer = strip_thinking_after(sent, self.stream_buffer)
 
     async def flush(self) -> None:
         """Send the buffered text, minus inline ``<thinking>`` tags, and empty the buffer."""
         if self.stream_buffer:
-            self.stream_buffer, _ = strip_thinking_tags(self.stream_buffer, strip_whitespace=False)
-            await self.append(self.stream_buffer)
+            self._drop_thinking()
+            # In pieces Slack takes: what a hold releases at once can be long.
+            for piece in _append_pieces(self.stream_buffer):
+                await self.append(piece)
             if self.stream_buffer:
                 self.line_start = self.stream_buffer[-1] in LINE_BREAKS
             self.stream_buffer = ""
@@ -1017,6 +913,9 @@ class _AnswerStream:
     async def on_text(self, event: LLMEvent) -> None:
         """Project one answer chunk: redact it, hold back what may be a trailer, and edit
         the message at most once per ``_EDIT_INTERVAL``."""
+        # Compared against True, as the driver reads it.
+        if event.text and getattr(event, "control_notice", False) is not True:
+            self.notices_only = False
         text = self.quoted_filter.feed(
             "".join(
                 payload for kind, payload in self.steer_filter.feed(event.text) if kind == "text"
@@ -1026,20 +925,21 @@ class _AnswerStream:
 
     async def release_quoted_hold(self) -> None:
         """Project what the text holds back, before a tool call, an approval prompt or
-        the turn's end breaks it off, so it is never lost: the line the quoted-marker
-        filter holds, then the turn's held opening unless it is the whole alternation
-        placeholder, which is dropped."""
-        held = self.quoted_filter.flush()
+        the turn's end breaks it off, so it is never lost: the text the steer-ack
+        filter holds behind a frame still waiting for its own ``]``, the line the
+        quoted-marker filter holds, then the turn's held opening unless it is the
+        whole alternation placeholder, which is dropped."""
+        steered = "".join(payload for kind, payload in self.steer_filter.flush() if kind == "text")
+        held = (self.quoted_filter.feed(steered) if steered else "") + self.quoted_filter.flush()
         if held:
             await self._hold_opening(held)
-        opening = self.echo_held
-        if not opening:
-            return
-        if is_echo(opening):
+        if (opening := self.echo_held) and is_echo(opening):
             self.echo_held = ""
-            return
-        self.echo_held = None
-        await self._project_text(opening)
+        elif opening:
+            self.echo_held = None
+            await self._project_text(opening)
+        if unshown := self.switched.release():
+            await self._project_text(unshown, joined=True)
 
     async def _hold_opening(self, text: str) -> None:
         """Hold the turn's first text while it could still be the alternation placeholder;
@@ -1055,7 +955,11 @@ class _AnswerStream:
             text = held[cut:].lstrip() if cut else held
         await self._project_text(text)
 
-    async def _project_text(self, text: str) -> None:
+    async def _project_text(self, text: str, *, joined: bool = False) -> None:
+        if text and not joined and not self.notices_only:
+            text = self.switched.join(text)
+            if not text:
+                return
         self.take_carried()
         if self.tool_gap and self.accumulated and self.accumulated[-1:] not in ("\n", " "):
             first = text[:1]
@@ -1089,10 +993,16 @@ class _AnswerStream:
         await self.ensure_started()
 
         # ── Hold-back: filter [OPTIONS: ...] and control tags from the stream ──
-        # See ``_filter_options_brackets`` for what is held and when it is decided.
+        # See ``_filter_options_brackets`` for what is held and when it is decided, and
+        # ``_filter_streamed`` for a sample of the footer inside a code fence.
         if self.use_slack_stream:
-            self.bracket_hold, self.stream_buffer = _filter_options_brackets(
-                text, self.bracket_hold, self.stream_buffer, self.line_start
+            self.bracket_hold, self.stream_buffer, self.fence_hold = _filter_streamed(
+                self.fence,
+                text,
+                self.bracket_hold,
+                self.stream_buffer,
+                self.line_start,
+                self.fence_hold,
             )
         else:
             self.stream_buffer += text
@@ -1107,9 +1017,7 @@ class _AnswerStream:
                 # placeholder to edit. Skip the cursor edit — the final
                 # answer is posted at end of turn from ``accumulated``.
                 if self.stream_ts and self.channel_activation != ACTIVATION_REVIEW:
-                    await _safe_update(
-                        self.slack, self.channel, self.stream_ts, redact(self.accumulated) + _CURSOR
-                    )
+                    await self._edit_posted(self.stream_ts)
             self.last_edit = now
 
     async def on_thinking(self, event: LLMEvent) -> None:
@@ -1137,12 +1045,12 @@ class _AnswerStream:
     async def on_tool_call(self, event: LLMEvent) -> None:
         """Project a tool call the provider is already running: show its task card (or
         an inline line without streaming), and seal the message before a ``wait``."""
-        tool_name = event.title.removeprefix("Running: ")
-        tool_name, _ = redact_exfiltration_urls(tool_name)
-        tool_name, _ = redact_credentials(tool_name)
+        tool_name = _shown_tool_name(event.title)
         tool_kind = event.tool_kind or ""
         tool_detail = event.tool_purpose or tool_kind
-        tool_status = f"\n🫆 `{tool_name}`\n"
+        tool_status = _tool_line(tool_name)
+        self.active_tool_call_id = event.tool_call_id or ""
+        self.tool_line = ""
         # Keyed on the tool's programmatic identity when the transport
         # sent one (same rule as SlackRenderer); the title compare is the
         # fallback for a frame without ``_meta.kiro``.
@@ -1169,8 +1077,13 @@ class _AnswerStream:
                 # card, instead of carrying it to the next message. A marker
                 # dropped here makes no buttons: delivery reads only the text
                 # after the last wait.
+                self.bracket_hold, self.stream_buffer = _end_fenced(
+                    self.fence, self.fence_hold, self.bracket_hold, self.stream_buffer
+                )
+                self.fence_hold = None
                 self.bracket_hold, _released = _resolve_options_hold(self.bracket_hold)
                 self.stream_buffer += _released
+            self._settle_fence_hold()
             # Flush any buffered text before the tool status
             await self.flush()
             await self.release_at_boundary()
@@ -1194,6 +1107,9 @@ class _AnswerStream:
             self.active_task_title = event.tool_purpose or tool_name
             self.active_task_title, _ = redact_exfiltration_urls(self.active_task_title)
             self.active_task_title, _ = redact_credentials(self.active_task_title)
+            # One line, cut after redaction, or the ``⏱`` suffix falls off the card.
+            self.active_task_title = format_raw_command(self.active_task_title)
+            self.active_task_has_purpose = bool(event.tool_purpose)
             _details = tool_name if tool_detail else ""
             self.active_task_has_details = bool(_details)
             await self.append_task(
@@ -1205,15 +1121,14 @@ class _AnswerStream:
             self.start_tool_timer()
         else:
             self.accumulated += tool_status
+            self.tool_line = tool_status
             # ``stream_ts`` may be None here: ``ensure_started``
             # demoted (``use_slack_stream`` False) AND its chat.update
             # fallback post failed, so there is no placeholder to edit.
             # Skip the cursor edit — the final answer is posted by the
             # end-of-turn ``else`` branch with a fresh ``post_message``.
             if self.stream_ts and self.channel_activation != ACTIVATION_REVIEW:
-                await _safe_update(
-                    self.slack, self.channel, self.stream_ts, redact(self.accumulated) + _CURSOR
-                )
+                await self._edit_posted(self.stream_ts)
         self.last_edit = time.monotonic()
 
         # wait tool blocks MCP for up to 30min — finalize the
@@ -1267,6 +1182,8 @@ class _AnswerStream:
                 )
             self.stream_ts = None
             self.line_start = True  # the text after the wait opens a new message
+            self.fence = FencePairing(_FenceWalk)
+            self.read_for_thinking = ""
             # The text after the wait is a new answer, so it owns no earlier message.
             self.rotated_ts = []
             self.given_back = ""
@@ -1285,6 +1202,39 @@ class _AnswerStream:
             if self.carried:
                 # The next text continues that run, so no gap goes between them.
                 self.tool_gap = False
+
+    async def on_tool_title(self, event: LLMEvent) -> None:
+        """Rename the running call's step with the title its ``tool_call_update`` sends.
+
+        ``_run_turn`` calls this only on a backend whose capabilities say
+        ``refines_tool_call_titles``, and it acts only for the call ``on_tool_call``
+        showed last. The open card takes the title in place (same task id) unless
+        its call's purpose titles it; without a stream the call's line is rewritten
+        while it still ends the answer. A closed card, a line that text has
+        followed and the ``is using …`` status keep what they showed.
+        """
+        if not event.tool_call_id or event.tool_call_id != self.active_tool_call_id:
+            return
+        tool_name = _shown_tool_name(event.title)
+        if not tool_name:
+            return
+        if self.use_slack_stream:
+            if (
+                self.active_task_id
+                and not self.active_task_has_purpose
+                and tool_name != self.active_task_title
+            ):
+                self.active_task_title = tool_name
+                await self.append_task(self.active_task_id, tool_name, "in_progress")
+        elif self.tool_line and self.accumulated.endswith(self.tool_line):
+            line = _tool_line(tool_name)
+            if line == self.tool_line:
+                return
+            self.accumulated = self.accumulated[: -len(self.tool_line)] + line
+            self.tool_line = line
+            if self.stream_ts and self.channel_activation != ACTIVATION_REVIEW:
+                await self._edit_posted(self.stream_ts)
+                self.last_edit = time.monotonic()
 
     def take_carried(self) -> None:
         """Put the text carried across a ``wait`` back into the answer.
@@ -1306,6 +1256,7 @@ class _AnswerStream:
         if self.use_slack_stream:
             await self.slack.set_thread_status(self.channel, self.reply_ts, "Waiting for approval…")
             self.status_dirty = True
+            self._settle_fence_hold()
             # Flush buffered text before approval pause
             await self.flush()
             await self.release_sentence_end()
@@ -1378,6 +1329,8 @@ class _AnswerStream:
             if self.accumulated.strip():
                 self.last_refused = self.accumulated
             self.refused_drop = True
+            self.switched.taken_back(self.accumulated)
+            self.switched.release()
             # Discard every content-bearing buffer so the fallback's answer opens
             # a fresh segment. The live-channel state (``stream_ts``,
             # ``use_slack_stream``, ``delivered``) is untouched: the seal's
@@ -1395,6 +1348,9 @@ class _AnswerStream:
             self.move_back = None
             self.debt = False
             self.line_start = True
+            self.fence = FencePairing(_FenceWalk)
+            self.read_for_thinking = ""
+            self.fence_hold = None
             self.tool_gap = False
             self.redactor.reset()
         except Exception:  # noqa: BLE001 — refusal drop is best-effort visibility
@@ -1405,10 +1361,11 @@ class _AnswerStream:
     async def finish(self, untrimmed: str) -> None:
         """Complete the last task card and send what the stream still holds.
 
-        An OPTIONS hold is settled by the marker grammar: an accepted marker and a
-        control-tag tail held after it are dropped and anything else is sent; a
-        comment hold is settled against the whole reply and released when it is
-        content.
+        Text held inside a code fence goes first: as written when the reply's last line
+        closes that fence, else as the holds read it. An OPTIONS hold is settled by the
+        marker grammar: an accepted marker and a control-tag tail held after it are
+        dropped and anything else is sent; a comment hold is settled against the whole
+        reply and released when it is content.
         """
         # Mark last task complete
         self.finishing = True
@@ -1418,16 +1375,26 @@ class _AnswerStream:
             self.cancel_tool_timer()
             _ct = f"{self.active_task_title}  {_elapsed}" if _elapsed else self.active_task_title
             await self.append_task(self.active_task_id, _ct, "complete")
+        self.bracket_hold, self.stream_buffer = _end_fenced(
+            self.fence, self.fence_hold, self.bracket_hold, self.stream_buffer
+        )
+        self.fence_hold = None
         self.bracket_hold, _released = _resolve_comment_hold(self.bracket_hold, untrimmed)
         self.stream_buffer += _released
         self.bracket_hold, _released = _resolve_options_hold(self.bracket_hold)
         self.stream_buffer += _released
         if self.stream_buffer:
-            self.stream_buffer, _ = strip_thinking_tags(self.stream_buffer, strip_whitespace=False)
-            await self.append(self.stream_buffer)
+            self._drop_thinking()
+            for piece in _append_pieces(self.stream_buffer):
+                await self.append(piece)
 
     async def seal(
-        self, clean_text: str, *, redacted: bool, footer_blocks: list[dict] | None = None
+        self,
+        clean_text: str,
+        *,
+        redacted: bool,
+        footer_blocks: list[dict] | None = None,
+        markdown: str = "",
     ) -> bool:
         """Seal the stream with the final text, then overwrite it when redaction ran.
 
@@ -1437,6 +1404,7 @@ class _AnswerStream:
         its own message, so it is never lost and never doubled. It is not folded
         when a ``chat.update`` follows the seal (a demoted stream or a redaction
         overwrite), because that update rewrites the message the footer is in.
+        ``markdown`` is ``clean_text`` before its mrkdwn render (``_final_update_landed``).
 
         Disclose real answer text Slack refused for good, while the
         stream is still open (an append after the seal is refused).
@@ -1460,6 +1428,7 @@ class _AnswerStream:
         # this message's final copy starts after it, as the stream did.
         if self.given_back and clean_text.startswith(self.given_back):
             clean_text = clean_text[len(self.given_back) :]
+            markdown = markdown.removeprefix(self.given_back)
         # Sending the last text (in ``finish``) or the held run can fail its retry
         # and demote the stream. Then the update below re-sends the whole text, so
         # there is no gap to disclose.
@@ -1489,6 +1458,7 @@ class _AnswerStream:
                 (_convert_tables(clean_text) if clean_text else "") or _NO_RESPONSE,
                 self.reply_ts,
                 raise_on_primary_failure=True,
+                markdown=markdown,
             )
             if complete and _redact_overwrite:
                 await self._redact_rotated()
@@ -1504,6 +1474,7 @@ class _AnswerStream:
                 self.stream_ts,
                 fallback_text or _NO_RESPONSE,
                 self.reply_ts,
+                markdown=markdown,
             )
             if complete:
                 await self._redact_rotated()

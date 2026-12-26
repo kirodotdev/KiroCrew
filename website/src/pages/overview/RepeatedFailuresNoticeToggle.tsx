@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
+import { saveFailureText } from '../../api/apiError'
 import ErrorNotice from '../../components/ErrorNotice'
 import { SettingsToggle } from '../../components/settings'
 import { Btn } from '../../components/ui'
@@ -28,7 +29,8 @@ export default function RepeatedFailuresNoticeToggle() {
   return (
     <div className="mb-2">
       <SettingsToggle
-        configKey={REPEATED_FAILURES_NOTICE_KEY}
+        // A literal: the settings registry reads only literal props.
+        configKey="memory.repeated_failures_notice"
         label={i18nT('pages.overview.memoryFailuresCard.notice_label')}
         description={i18nT('pages.overview.memoryFailuresCard.notice_description')}
         checked={checked}
@@ -45,7 +47,7 @@ export default function RepeatedFailuresNoticeToggle() {
       />
       <ErrorNotice
         title={i18nT('pages.overview.memoryFailuresCard.notice_save_failed')}
-        message={save.error ? (save.error instanceof Error ? save.error.message : String(save.error)) : null}
+        message={save.error ? saveFailureText(save.error, save.error instanceof Error ? save.error.message : String(save.error)) : null}
         onDismiss={() => save.reset()}
         askAgent={false}
       />

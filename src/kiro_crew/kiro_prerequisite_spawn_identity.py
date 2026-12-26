@@ -45,7 +45,9 @@ def identity_stamp_mismatch(stamp: str, live: str) -> bool:
     component cannot: a harness that strips the key (KAS) authenticates from the
     store or vault, so a key rotation changes the stamp of a child whose actual
     credential never changed. A key change is still seen by the ordinary
-    baseline comparison, which retires idle sessions but spares busy children.
+    baseline comparison, which retires idle sessions but spares busy children; the
+    sweep also parks a busy companion runtime handed the replaced key when both
+    readings carry the key (:func:`spawned_on_other_credential`).
     """
 
     if not stamp or not live or stamp == live:
@@ -136,6 +138,25 @@ def spawned_under(holder: Any, live: str) -> bool:
     # running children. Compare the components it can actually have loaded.
     keyless = _without_api_key_component(live)
     return bool(keyless) and _without_api_key_component(stamp) == keyless
+
+
+def spawned_on_other_credential(holder: Any, live: str) -> bool:
+    """Whether *holder*'s child PROVABLY started on a credential other than the live one.
+
+    A proven :func:`identity_stamp_mismatch`, or, on a child handed Kiro CLI's own
+    ``KIRO_API_KEY`` (:func:`receives_kiro_cli_api_key`), an API-key component that is
+    nonempty on both sides and differs: the key was replaced after the child started.
+    An unstamped child, or an empty *live*, proves nothing.
+    """
+
+    stamp = spawn_identity_of(holder)
+    if identity_stamp_mismatch(stamp, live):
+        return True
+    if not stamp or not live or not receives_kiro_cli_api_key(holder):
+        return False
+    was_key = _identity_components(stamp)[1]
+    now_key = _identity_components(live)[1]
+    return bool(was_key and now_key and was_key != now_key)
 
 
 def _without_api_key_component(fingerprint: str) -> str:

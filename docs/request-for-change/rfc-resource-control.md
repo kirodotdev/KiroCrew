@@ -235,7 +235,7 @@ posture wake that conductor got.
 | Input | Step while `tight` | Step while `critical` | Reason |
 |---|---|---|---|
 | Available memory | 1.0 GB | 0.5 GB | The default gap between `tight` (4 GB) and `critical` (2 GB) is 2 GB; a 1 GB step gives one extra wake halfway through it. Under `critical` the fast layer acts on its own, so the conductor only needs a smaller number of updates about how deep it is: 2 GB → 0 is at most four. |
-| Free space on the worst temp root | 2 percentage points | 1 percentage point | Disk `tight` starts below 10% and `critical` below 3%, so 2 points gives at most three extra wakes inside `tight`. |
+| Free space on the worst temp root (free inodes when roots are short of inodes alone) | 2 percentage points | 1 percentage point | Disk `tight` starts below 10% and `critical` below 3%, so 2 points gives at most three extra wakes inside `tight`. A tmpfs `/tmp` tight on inodes alone steps on its free inode percent, never on swings of space it has to spare; between two wakes space and inodes each keep their own reference, so a figure is only stepped against its own kind; a wake makes its reading the reference of the kind it measured, and the other kind starts again from its next reading. |
 | CPU load | none | n/a | CPU is capped at `tight` and recovers by itself; a step wake on load would wake on normal swings. |
 
 Rules:

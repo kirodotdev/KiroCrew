@@ -27,6 +27,7 @@ dashboard owner keeps the full panel at ``/api/sessions/memory``.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import math
 import sys
@@ -217,21 +218,31 @@ def _measures_as_test_runner(cmdline: bytes) -> bool:
     return len(args) >= 2 and args[1].rsplit(b"/", 1)[-1] == b"pytest"
 
 
-def _largest_test_tree_mb(pid: object) -> float | None:
+def _session_child_map() -> dict[int, list[int]] | None:
+    """The RSS ceiling's measuring map: a run the worker's shell left behind
+    (reparented to init, still in the runtime's session) is still its tree."""
+    from kiro_crew import platform_compat
+
+    return platform_compat.proc_child_map(session_members=True)
+
+
+def _largest_test_tree_mb(
+    pid: object,
+    read_children: Callable[[], dict[int, list[int]] | None] = _session_child_map,
+) -> float | None:
     """RSS of the largest test-runner tree under *pid* (Linux), 0 when none, else ``None``.
 
     A tree is rooted at the topmost process the orphan sweep's structural
     classifier calls a test runner (``_work_sweep_cmdline_is_test_runner``), so a
-    pytest run and its xdist workers are one tree. BLOCKING: walks ``/proc``.
+    pytest run and its xdist workers are one tree. BLOCKING: walks ``/proc``
+    through *read_children*, which :func:`caller_worker_rows` passes cached so one
+    walk serves every worker of a call.
     """
     if not isinstance(pid, int) or isinstance(pid, bool) or not sys.platform.startswith("linux"):
         return None
-    from kiro_crew import platform_compat
     from kiro_crew.session_pid import _PAGE_SIZE, _read_rss_pages
 
-    # The RSS ceiling's measuring map: a run the worker's shell left behind
-    # (reparented to init, still in the runtime's session) is still its tree.
-    children = platform_compat.proc_child_map(session_members=True)
+    children = read_children()
     if children is None:
         return None
 
@@ -286,6 +297,8 @@ def caller_worker_rows(
         if isinstance(row, Mapping) and isinstance(row.get("key"), str):
             by_key.setdefault(ledger_key(row["key"]), row)
     out: list[dict[str, object]] = []
+    # One /proc walk answers every worker's tree, taken on the first row that needs it.
+    read_children = functools.cache(_session_child_map)
     for item in work_ledger.list_work_items(board):
         worker = item.worker_session_key or ""
         if item.is_terminal or not worker or item.worker_instance_id:
@@ -305,7 +318,7 @@ def caller_worker_rows(
                 "procs": figures["procs"],
                 # A shared runtime's tree is not the worker's own, so it is not walked.
                 "test_mb": (
-                    _largest_test_tree_mb(row.get("pid"))
+                    _largest_test_tree_mb(row.get("pid"), read_children)
                     if row is not None and not _session_row_shared(row)
                     else None
                 ),

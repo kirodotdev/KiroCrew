@@ -21,8 +21,8 @@ import tempfile
 import time
 from typing import TYPE_CHECKING
 
-from kiro_crew import platform_compat
-from kiro_crew.sandbox_tiers import _IN_SANDBOX_MARKER
+from kiro_crew import platform_compat, supervised_tree
+from kiro_crew.sandbox_tiers import _IN_SANDBOX_LEVEL_VAR, _IN_SANDBOX_MARKER, _TIER_ORDINALS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -764,9 +764,12 @@ def _probe_unshare_once() -> tuple[bool, bool, str, str]:
 #: removes the FALSE EINVAL, not the real one.
 #:
 #: It is also the more faithful probe. The real launcher is already a fresh
-#: interpreter -- ``wrap_argv`` returns ``[sys.executable, launcher_path, ...]`` --
+#: interpreter -- ``wrap_argv`` returns ``[<interpreter>, launcher_path, ...]`` --
 #: which then forks and unshares. So the fork-based probe was strictly MORE
-#: pessimistic than the spawn it predicts, and this makes the two agree.
+#: pessimistic than the spawn it predicts, and this makes the two agree. It starts the
+#: launcher's interpreter too (``supervised_tree.running_interpreter_prefix``): on Linux
+#: the program the gateway runs, never a virtual environment's ``bin/python``, and under
+#: a dynamic loader that loader with its library options, as the launcher starts.
 #:
 #: Kept deliberately free of ``kiro_crew`` imports and run under ``-I -S``, like
 #: ``_SPAWN_SHIM_CODE``: no site directory, no ``PYTHON*`` environment influence,
@@ -871,7 +874,7 @@ def _probe_unshare_via_spawn() -> tuple[bool, bool, str, str] | None:
     become a sandbox verdict.
     """
     global _probe_spawn_unavailable_logged
-    if not sys.executable:
+    if not all(supervised_tree._started_from()):
         if not _probe_spawn_unavailable_logged:
             _probe_spawn_unavailable_logged = True
             logger.warning(
@@ -887,7 +890,7 @@ def _probe_unshare_via_spawn() -> tuple[bool, bool, str, str] | None:
         # by hand: the child gets only its standard streams, so an orphaned probe
         # cannot hold the gateway lock fd or the dashboard listen socket open.
         proc = subprocess.Popen(
-            [sys.executable, "-I", "-S", "-c", _PROBE_SHIM_CODE],
+            [*supervised_tree.running_interpreter_prefix(), "-I", "-S", "-c", _PROBE_SHIM_CODE],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -1069,14 +1072,34 @@ def is_docker_container() -> bool:
         return False
 
 
+# Why the most recent ``_probe_sandbox_exec()`` call failed, ``None`` after a pass
+# or before any darwin probe. ``detect_backend`` reports it as the probe detail on
+# macOS, where the namespace probe can only ever say "not Linux".
+_last_sandbox_exec_failure: str | None = None
+
+
+def _sandbox_exec_failed(reason: str) -> bool:
+    """Record why the sandbox-exec probe failed and return ``False``."""
+    global _last_sandbox_exec_failure
+    _last_sandbox_exec_failure = reason
+    return False
+
+
+def sandbox_exec_failure_reason() -> str:
+    """Why the last ``_probe_sandbox_exec()`` failed, or ``""`` when it did not."""
+    return _last_sandbox_exec_failure or ""
+
+
 def _probe_sandbox_exec() -> bool:
     """Return True if macOS ``sandbox-exec`` actually works.
 
     Uses a file-based profile with fixed system paths for both
     ``sandbox-exec`` and its ``/usr/bin/true`` target. The probe tests with an
     ``(allow default)`` profile to detect kernel-level rejection, not merely
-    executable presence.
+    executable presence. A failure's reason is kept for
+    :func:`sandbox_exec_failure_reason`.
     """
+    global _last_sandbox_exec_failure
     if sys.platform != "darwin":
         return False
     # Decide empirically — do NOT hard-code a macOS version cutoff. A
@@ -1093,7 +1116,7 @@ def _probe_sandbox_exec() -> bool:
     # Rather than hard-coding version checks, we probe empirically below.
     sb = "/usr/bin/sandbox-exec"
     if not os.path.exists(sb):
-        return False
+        return _sandbox_exec_failed(f"sandbox-exec probe: {sb} not found")
     # Probe with a file-based (allow default) profile against a TRUSTED, fixed
     # system binary. We deliberately do NOT probe the (user-writable) kiro-cli
     # binary: the probe runs under (allow default) with Kiro Crew's credentials,
@@ -1102,7 +1125,7 @@ def _probe_sandbox_exec() -> bool:
     # accepts sandbox_apply, which /usr/bin/true validates safely.
     target = "/usr/bin/true"
     if not os.path.exists(target):
-        return False
+        return _sandbox_exec_failed(f"sandbox-exec probe: {target} not found")
     fd, profile_path = tempfile.mkstemp(suffix=".sb", prefix="kirocrew_probe_")
     try:
         os.write(fd, b"(version 1)(allow default)")
@@ -1140,10 +1163,14 @@ def _probe_sandbox_exec() -> bool:
                     r.returncode,
                     detail,
                 )
-        return r.returncode == 0
+            return _sandbox_exec_failed(
+                f"sandbox-exec probe exited {r.returncode}: {detail or 'no stderr'}"
+            )
+        _last_sandbox_exec_failure = None
+        return True
     except Exception as exc:
-        logger.debug("sandbox-exec probe failed: %s", exc)
-        return False
+        logger.warning("sandbox-exec probe failed: %s", exc)
+        return _sandbox_exec_failed(f"sandbox-exec probe failed: {exc}")
     finally:
         try:
             os.unlink(profile_path)
@@ -1210,6 +1237,23 @@ def _macos_sandbox_state() -> bool | None:
     except Exception as exc:  # missing symbol, ABI change, restricted dyld, ...
         logger.debug("sandbox_check unavailable (%s); sandbox state unknown", exc)
         return None
+
+
+def enclosing_sandbox_tier() -> str | None:
+    """The tier of the Kiro Crew sandbox a spawn from this process runs in unwrapped.
+
+    ``None`` unless this process already runs inside a Kiro Crew sandbox that a spawn
+    passes through: the marker is set (:func:`_inside_kirocrew_sandbox`) and, on macOS,
+    the kernel does not answer "not sandboxed" (:func:`_macos_sandbox_state`). Then the
+    tier the outer launcher exported in ``_IN_SANDBOX_LEVEL_VAR`` (``standard``, ``cc``
+    or ``strict``), or ``"unknown"`` when it exported none this build knows, which
+    proves no tier. ``wrap_argv``'s nested passthrough, ``credential_mask_applies``,
+    ``applied_sandbox_state`` and the backend SDK's install tier read this one answer.
+    """
+    if not (_inside_kirocrew_sandbox() and _macos_sandbox_state() is not False):
+        return None
+    level = os.environ.get(_IN_SANDBOX_LEVEL_VAR) or "unknown"
+    return level if level in _TIER_ORDINALS else "unknown"
 
 
 def _inside_macos_sandbox() -> bool:

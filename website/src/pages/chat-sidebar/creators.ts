@@ -4,32 +4,10 @@
  *  holds, from each row's own `attribution`, the same way the tag and model
  *  filters do. */
 import { useMemo } from 'react'
-import type { SessionAttribution } from '../../api/sharedCrew'
-import { isUnknownPrincipal, principalName, type PeopleRow } from '../../api/sharedCrewUi'
+import { CREATOR_MINE, CREATOR_UNATTRIBUTED, slotCreatorKey } from '../../api/sharedCrewMode'
+import { isOwnerNamedByMachine, isUnknownPrincipal, principalName, type PeopleRow } from '../../api/sharedCrewUi'
 import { i18nT } from '../../i18n/t'
 import type { Slot } from './types'
-
-/** The verified viewer's own sessions. */
-export const CREATOR_MINE = 'mine'
-/** Sessions with no human creator and no named trigger. */
-export const CREATOR_UNATTRIBUTED = 'unattributed'
-
-/** The "Started by" key a row falls under, or `null` when it falls under none.
- *  The same reading as the row's byline (`creatorDisplay`): the viewer's own
- *  session is `mine`, a person's is their principal id, and a creator nobody can
- *  name with no trigger is `unattributed`. A session a schedule or a webhook
- *  started names its trigger, so it is no person's and not Unattributed either.
- *  A row with no attribution (a peer instance's row, an older gateway) has no
- *  datum, so a narrowing filter never shows it.
- *  *viewerIds* is every id that names the viewer (the mode route's
- *  `viewer_ids`: the owner writes under several local ids). */
-export function slotCreatorKey(attribution: SessionAttribution | null | undefined, viewerIds: ReadonlySet<string>): string | null {
-  if (!attribution) return null
-  const creator = attribution.creator
-  if (!isUnknownPrincipal(creator) && creator.kind === 'human') return viewerIds.has(creator.id) ? CREATOR_MINE : creator.id
-  if (attribution.trigger) return null
-  return isUnknownPrincipal(creator) ? CREATOR_UNATTRIBUTED : null
-}
 
 export interface CreatorFilterRow {
   key: string
@@ -78,7 +56,9 @@ export function useSidebarCreators({ shown, selectedKeys, people, viewerIds, row
       // The owner is tagged as People tags them: the owner's sign-in can also
       // reach the Crew as a teammate, and then both rows carry one name.
       const name = principalName(row.principal)
-      push(row.principal.id, row.is_owner && name ? i18nT('sharedCrew.started_by_owner', { name }) : name)
+      // An owner known only by a machine name already reads "Crew owner".
+      const tagged = row.is_owner && name && !isOwnerNamedByMachine(row.principal)
+      push(row.principal.id, tagged ? i18nT('sharedCrew.started_by_owner', { name }) : name)
     }
     for (const [key, name] of counts.names) push(key, name)
     push(CREATOR_UNATTRIBUTED, i18nT('sharedCrew.unattributed'))

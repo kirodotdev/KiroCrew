@@ -1087,8 +1087,9 @@ class TestPlainReadingSharesTelegramFallbacksPasses:
 
 _FENCE_REGRESSION_CASES = [
     ("empty-fence-in-link", "[l](https://x/(a)/AIza``````IOSFODNN7Qm2T8kVpL4xR9cWn3B6hJ1uZaE)"),
-    ("info-string-in-link", "[l](https://x/AIza```junk```IOSFODNN7Qm2T8kVpL4xR9cWn3B6hJ1uZaE)"),
-    ("bare-info-string", "AIza```y```IOSFODNN7Qm2T8kVpL4xR9cWn3B6hJ1uZaE"),
+    # A same-line span now shows its trimmed body, so only an empty or blank span joins.
+    ("blank-span-in-link", "[l](https://x/AIza``` ```IOSFODNN7Qm2T8kVpL4xR9cWn3B6hJ1uZaE)"),
+    ("bare-blank-span", "AIza```   ```IOSFODNN7Qm2T8kVpL4xR9cWn3B6hJ1uZaE"),
 ]
 
 
@@ -1096,8 +1097,9 @@ _FENCE_REGRESSION_CASES = [
 #: then the content up to the closer. Its ``[^\n]*`` and ``.*?`` overlap, so an
 #: unclosed opener backtracks quadratically in the text after it. The shared
 #: pattern splits the newline and same-line cases into alternatives and is linear;
-#: these tests hold it to the direct reading's result and match spans, which is
-#: what every caller (the fallback, the HTML translation and the HR stash) reads.
+#: these tests hold its match spans and its group 1 (the body of a fence with
+#: content on its own lines) to the direct reading's. A same-line body is group 2,
+#: read by ``telegram_fallback_fence_text``.
 _DIRECT_FENCE_READING = re.compile(r"```[^\n]*\n?(.*?)```", re.DOTALL)
 
 

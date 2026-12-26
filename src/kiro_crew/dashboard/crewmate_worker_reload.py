@@ -16,12 +16,8 @@ turn, so it is idle by then. A busy one (a turn in flight, a queued message,
 attached sub-agents) is marked, and reloaded the next time one of its turns
 ends (:func:`note_turn_end`, from ``chat_turn.queue_cycle._end_turn_tail``): a
 few short tries, each re-checking that it is idle, since the turn end itself
-runs while the turn still holds the slot.
-
-The same reload turns a crewmate's conductor onto its new tool list when the
-user applies the card that lets it ask for tools (``mate_tool_access``): the
-conductor then mounts ``request_capabilities`` and is woken to raise that card
-for what its worker was missing.
+runs while the turn still holds the slot, and that the reload is still owed, so
+one owed reload runs once however many turn ends start a try.
 """
 
 from __future__ import annotations
@@ -223,10 +219,19 @@ def schedule_reload_workers(
 
 
 async def _retry(state: Any, slot: Any) -> None:
+    key = getattr(slot, "key", "")
     for attempt in range(RETRIES):
         await asyncio.sleep(RETRY_SECS * (attempt + 1))
-        notice, on_reloaded = _owed(state).get(getattr(slot, "key", ""), (_NOTICE, None))
+        # Claim what is owed: another turn end's retry, or a direct reload, may
+        # already have run it, and one owed reload tears the chat down once.
+        owed = _owed(state).pop(key, None)
+        if owed is None:
+            return
+        notice, on_reloaded = owed
         outcome = await reload_if_idle(state, slot, notice=notice, on_reloaded=on_reloaded)
+        if outcome == GONE:
+            # A failed reload stays owed for the next turn end.
+            _owed(state).setdefault(key, owed)
         if outcome != BUSY:
             return
 

@@ -92,15 +92,19 @@ def _write_store(
 
 
 def _expire_identity_cache(service: "kp.KiroPrerequisiteService") -> None:
-    """Drop the reader's real-time cache.
+    """Drop the reader's real-time cache and the store reads kept for reuse.
 
     The fingerprint is cached for a few seconds so a dashboard poll storm cannot
-    turn into one SQLite read and one SEL audit event per poll. A test that
-    rewrites the store and immediately re-reads is outside that design, so it
-    expires the cache explicitly rather than sleeping.
+    turn into one SQLite read and one SEL audit event per poll, and the store's
+    answer is reused while its files' stat is unchanged. A test that rewrites the
+    store and immediately re-reads is outside that design: a rewrite inside one
+    tick of the filesystem clock keeps the stat, so it expires both explicitly
+    rather than sleeping.
     """
 
     service._identity_cache_at = 0.0
+    with kp._store_reads_lock:
+        kp._store_reads.clear()
 
 
 class _FakeSemaphore:

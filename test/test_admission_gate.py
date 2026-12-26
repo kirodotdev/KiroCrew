@@ -42,6 +42,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS
 from kiro_crew.cron import CronService
 from kiro_crew.subagent import _UNLEARNED_DEDICATED_START_GB
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import await_until, wait_until
 
 
@@ -1141,7 +1142,7 @@ def test_the_user_docs_state_the_hold_bounds_the_code_uses() -> None:
     # en.manual.json holds only hand-authored keys with no source literal.
     for path in (p for p in catalogs if p.name != "en.manual.json"):
         chip = json.loads(path.read_text(encoding="utf-8"))["pages"]["chat"]["subagentQueued"]
-        for key in ("low_memory", "low_memory_no_figures", "memory_pressure"):
+        for key in ("low_memory", "low_memory_no_figures", "memory_pressure", "lane_share"):
             assert "{{limit}}" not in chip[key], (path.name, key)
             assert "{{limit}}" not in chip[f"{key}_no_limit"], (path.name, key)
             assert "{{limit}}" in chip[f"{key}_limit"], (path.name, key)
@@ -1157,13 +1158,19 @@ def test_the_user_docs_state_the_hold_bounds_the_code_uses() -> None:
     for key in ("low_memory_limit", "low_memory_no_figures_limit", "memory_pressure_limit"):
         assert chip_en[key].endswith("they never start if memory stays short for {{limit}}"), key
     assert chip_en["memory_pressure_no_limit"].endswith("they wait with no time limit")
+    # The share holds no memory figure and names no shortage: it is held, not short.
+    assert chip_en["lane_share_limit"].endswith("they never start if it stays held for {{limit}}")
+    assert chip_en["lane_share_no_limit"].endswith("they wait with no time limit")
+    assert "memory" not in chip_en["lane_share"]
 
 
 def test_the_card_and_the_gate_agree_on_the_never_started_prefix() -> None:
     """The run card headlines a wholly never-started wave by matching the gate's
     terminal error, so the two spellings must not drift."""
     from kiro_crew.subagent_wait_reasons import (
+        LANE_SHARE_NEVER_STARTED,
         MEMORY_PRESSURE_NEVER_STARTED,
+        NEVER_STARTED_LANE_SHARE_PREFIX,
         NEVER_STARTED_MEMORY_PREFIX,
         QUEUED_WAIT_EXPIRED_TEXT,
     )
@@ -1174,16 +1181,45 @@ def test_the_card_and_the_gate_agree_on_the_never_started_prefix() -> None:
         )
     )
     assert phrases["neverStartedPrefix"] == NEVER_STARTED_MEMORY_PREFIX
+    assert phrases["neverStartedLaneSharePrefix"] == NEVER_STARTED_LANE_SHARE_PREFIX
     # Both memory terminals open with it, and each ends with its next step.
     for terminal in (MEMORY_PRESSURE_NEVER_STARTED, QUEUED_WAIT_EXPIRED_TEXT):
         assert terminal.startswith(NEVER_STARTED_MEMORY_PREFIX)
         assert "; retry once " in terminal
+    # The share's terminal names no memory: no reading held it.
+    assert LANE_SHARE_NEVER_STARTED.startswith(NEVER_STARTED_LANE_SHARE_PREFIX)
+    assert "; retry once " in LANE_SHARE_NEVER_STARTED
+    assert "memory" not in LANE_SHARE_NEVER_STARTED
     # The card names the reason each run ended with, so the pressure prefix
     # matches the pressure terminal alone.
     pressure = phrases["neverStartedPressurePrefix"]
     assert pressure.startswith(NEVER_STARTED_MEMORY_PREFIX)
     assert MEMORY_PRESSURE_NEVER_STARTED.startswith(pressure)
     assert not QUEUED_WAIT_EXPIRED_TEXT.startswith(pressure)
+
+
+def test_the_share_terminal_follows_the_opening_words_of_the_stored_sentence() -> None:
+    """A store row keeps the deferral sentence it was parked with, so a row
+    parked before a later rewording of the rest of the share's sentence still
+    ends with the share's terminal; any other sentence ends as memory."""
+    from kiro_crew.subagent_wait_reasons import (
+        LANE_SHARE_DETAIL,
+        LANE_SHARE_DETAIL_PREFIX,
+        LANE_SHARE_NEVER_STARTED,
+        QUEUED_WAIT_EXPIRED_TEXT,
+        queued_wait_expired_text,
+    )
+
+    reworded = f"{LANE_SHARE_DETAIL_PREFIX} other subagents go first"
+    assert reworded != LANE_SHARE_DETAIL
+    assert queued_wait_expired_text(reworded) == LANE_SHARE_NEVER_STARTED
+    assert queued_wait_expired_text(LANE_SHARE_DETAIL) == LANE_SHARE_NEVER_STARTED
+    for other in (
+        "",
+        "low memory: 1.0 GB free, needs 3.0 GB; close other apps to free some",
+        "waiting for its turn",  # the prefix without its colon is not the share's sentence
+    ):
+        assert queued_wait_expired_text(other) == QUEUED_WAIT_EXPIRED_TEXT, other
 
 
 def test_event_loop_spawns_validate_the_agent_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1319,7 +1355,7 @@ def test_the_off_loop_agent_check_keys_on_the_canonical_cwd(
     real = tmp_path / "real"
     real.mkdir()
     link = tmp_path / "link"
-    os.symlink(real, link)
+    make_dir_link(link, real)
     threads: list[bool] = []
 
     def _validate(agent: str, cwd: str = "") -> tuple[str, str, str]:
@@ -1342,6 +1378,9 @@ def test_the_off_loop_agent_check_keys_on_the_canonical_cwd(
             mock_cfg.load.return_value.agent.spawn_min_memory_gb = 4.0
             mock_cfg.load.return_value.agent.subagent_cost_gb = 0.5
             mock_cfg.load.return_value.agent.subagent_cwd_allowed_roots = [str(tmp_path)]
+            loaded = mock_cfg.load.return_value  # a bare mock answers every flag as set
+            loaded._base_unreadable = loaded._overlay_unreadable = False
+            loaded._config_layer_unread = False
             check = await mgr._check_agent_off_loop("reviewer", str(link), prevalidated=False)
             info = await mgr.spawn_async(
                 "one", parent_session_key="sess-1", agent="reviewer", cwd=str(link)
@@ -1353,3 +1392,53 @@ def test_the_off_loop_agent_check_keys_on_the_canonical_cwd(
     assert check is not None and check[:2] == ("reviewer", os.path.realpath(real))
     assert info is not None and "cwd" not in (info.error or "")
     assert threads and not any(threads), threads
+
+
+def test_the_off_loop_agent_check_resolves_a_continuations_own_run_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A continuation's own run directory sits under no allowed root. The worker
+    resolves it as the gate does, so a continuation that names an agent is keyed
+    on the same directory and the gate never walks the agents directory on the
+    loop. With no conversation key, or another conversation's, it has no answer."""
+    import os
+
+    import kiro_crew.subagent as subagent_mod
+    from kiro_crew.subagent import SubagentManager
+
+    workspace = tmp_path / "ws"
+    own = workspace / "subagent_abc123"
+    own.mkdir(parents=True)
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    monkeypatch.setenv("KIROCREW_WORKSPACE", str(workspace))
+    threads: list[bool] = []
+
+    def _validate(agent: str, cwd: str = "") -> tuple[str, str, str]:
+        threads.append(threading.current_thread() is threading.main_thread())
+        return agent, "", ""
+
+    monkeypatch.setattr(subagent_mod, "_validate_agent", _validate)
+
+    async def run() -> Any:
+        sessions = MagicMock()
+        sessions.get_agent_selection.return_value = ("template", "")
+        mgr = SubagentManager(
+            sessions=sessions, ctx_builder=MagicMock(), on_done=MagicMock(), max_concurrent=3
+        )
+        with patch("kiro_crew.subagent.KiroCrewConfig") as mock_cfg:
+            mock_cfg.load.return_value.agent.subagent_cwd_allowed_roots = [str(allowed)]
+            loaded = mock_cfg.load.return_value  # a bare mock answers every flag as set
+            loaded._base_unreadable = loaded._overlay_unreadable = False
+            loaded._config_layer_unread = False
+            answers = [
+                await mgr._check_agent_off_loop("reviewer", str(own), conversation_key=key)
+                for key in ("subagent:abc123", "", "subagent:other9")
+            ]
+        await mgr.cancel_all()
+        return answers
+
+    own_check, no_key, other_key = asyncio.run(run())
+    assert own_check is not None and own_check[:2] == ("reviewer", os.path.realpath(own))
+    assert no_key is None and other_key is None
+    assert threads == [False], threads

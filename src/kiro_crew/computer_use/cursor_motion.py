@@ -13,8 +13,10 @@ environmental reasons; keeping the *shape* of the motion here means a regression
 in how the cursor moves is caught by an assertion on numbers rather than by
 somebody watching a screen.
 
-The model, reimplemented from the reference project's ``CursorMotionModel.swift``
-(read for the algorithm, not copied):
+The model follows the cursor curve that open-codex-computer-use publishes in its
+``CursorMotionModel.swift`` (MIT, Copyright (c) 2026 Leo; credited in ``NOTICE`` and
+``THIRD-PARTY-NOTICES``). It is written anew from that design, and no source is
+copied:
 
 * **One cubic Bezier** from ``start`` to ``end``, bowed sideways by a
   perpendicular *arc* whose magnitude is ``clamp(distance * 0.22, 28, 110) *
@@ -201,8 +203,8 @@ class MotionPlan:
 def curve_amount(distance: float, curve_scale: float = DEFAULT_CURVE_SCALE) -> float:
     """The perpendicular arc magnitude for a move of *distance* pixels.
 
-    ``clamp(distance * 0.22, 28, 110) * curve_scale`` — the reference's exact
-    formula, kept as three named constants in ``types``. The floor is what makes a
+    ``clamp(distance * 0.22, 28, 110) * curve_scale``, the formula of the curve this
+    module follows, kept as three named constants in ``types``. The floor is what makes a
     short nudge still read as a movement rather than a jump; the ceiling is what
     stops a cross-screen sweep from bowing into a semicircle.
     """
@@ -224,8 +226,8 @@ def build_path(
     the left-hand normal, negative the right-hand one, and ``0`` means "derive it
     from the travel direction" (rightward moves bow one way, leftward the other,
     so a there-and-back pair traces two different arcs instead of retracing one
-    line — the same trick the reference uses, and the reason repeated moves do not
-    look like a metronome).
+    line, as the curve this module follows does, and the reason repeated moves do
+    not look like a metronome).
 
     Degenerate input is handled rather than guarded against by the caller: a
     zero-length move has no direction, so the normal would be ``0/0``. Distance is

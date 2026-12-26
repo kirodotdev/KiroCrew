@@ -76,7 +76,9 @@ def bundle_installed(monkeypatch, tmp_path):
         node_version="0",
     )
     monkeypatch.setattr("kiro_crew.acp.kas_bundle.installed_bundle", lambda: installed)
-    monkeypatch.setattr("kiro_crew.acp.harness.kas.ensure_engine_bundle_cache", lambda argv: None)
+    monkeypatch.setattr(
+        "kiro_crew.acp.harness.kas.ensure_engine_bundle_cache", lambda argv, **_kw: None
+    )
     monkeypatch.setattr("kiro_crew.acp.harness.kas._chat_sharing_preview_on", lambda: False)
 
 
@@ -172,16 +174,15 @@ def test_the_env_scrub_matches_names_as_the_platform_does(monkeypatch, windows):
     assert env == ({"KEEP": "k"} if windows else {"EXAMPLE_TOKEN": "t", "KEEP": "k"})
 
 
-@pytest.mark.parametrize("sharing", [False, True], ids=["relay", "sharing-preview-bundle"])
 @pytest.mark.asyncio
-async def test_the_relay_route_refuses(configured, monkeypatch, token_file, tmp_path, sharing):
+async def test_kas_bundle_off_still_spawns_the_engine_in_machine_mode(
+    configured, bundle_installed, token_file, tmp_path
+):
+    """A saved ``agent.kas_bundle`` is ignored: machine mode runs Crew's own engine
+    whatever it says, and never refuses for it."""
     configured(_cfg(_agent(kas_token_path=token_file, kas_bundle=False)))
-    monkeypatch.setattr("kiro_crew.acp.harness.kas._chat_sharing_preview_on", lambda: sharing)
-    monkeypatch.setattr(
-        "kiro_crew.acp.kas_route.sharing_preview_selects_bundle", lambda **_: sharing
-    )
-    with pytest.raises(AcpRuntimeError, match=kas_machine.MACHINE_ROUTE_NOT_BUNDLE):
-        await KasHarness().resolve_spawn(_ctx(tmp_path))
+    plan = await KasHarness().resolve_spawn(_ctx(tmp_path))
+    assert "--auth=machine" in plan.argv and plan.host_auth is False
 
 
 def _rerun(cfg, live=None):
@@ -196,7 +197,11 @@ def _rerun(cfg, live=None):
     "case,over,refusal",
     [
         ("token file missing", dict(kas_token_path=""), kas_machine.MACHINE_TOKEN_MISSING),
-        ("kas_bundle off", dict(kas_bundle=False), kas_machine.MACHINE_ROUTE_NOT_BUNDLE),
+        (
+            "cell missing",
+            dict(kas_region="", kas_bundle=False),
+            kas_machine.MACHINE_CELL_MISSING,
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -531,3 +536,42 @@ def test_a_malformed_config_keeps_the_last_fence(token_file, monkeypatch, broken
     doc["agent"]["kas_auth"] = "acp-callback"
     base.write_text(json.dumps(doc), encoding="utf-8")
     assert kas_machine.fenced_token_path() == ""
+
+
+@pytest.mark.parametrize("enforcing", [True, False], ids=["enforcing", "not-enforcing"])
+@pytest.mark.parametrize("on_disk", ["edited", "deleted"])
+def test_with_no_watcher_the_fence_reads_config_json_as_the_loader(
+    token_file, monkeypatch, enforcing, on_disk
+):
+    """Where the sandbox seals config.json, a file edited or deleted on its name after
+    the gateway endorsed it fences what the loader reads: the endorsed copy. Elsewhere
+    the file on disk decides, as it always did."""
+    from kiro_crew.config import loader
+    from kiro_crew.config import loosening_provenance as lp
+    from kiro_crew.config.loader_locations import config_path
+
+    monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: None)
+    monkeypatch.setattr(lp, "enforcement_active", lambda: enforcing)
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = {
+        "agent": {"kas_auth": "machine", "kas_token_path": token_file},
+        "dashboard": {"feature_previews": {"crew_client": True}},
+    }
+    loader.write_config_atomically(path, doc)
+    assert lp.endorsed_bytes("config.json") is not None
+    assert kas_machine.fenced_token_path() == token_file
+    if on_disk == "deleted":
+        path.unlink()
+    else:
+        doc["agent"]["kas_auth"] = "acp-callback"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+    loader._invalidate_config_cache()
+    try:
+        assert loader.KiroCrewConfig.load().agent.kas_auth == (
+            "machine" if enforcing else "acp-callback"
+        )
+    finally:
+        loader._invalidate_config_cache()
+    assert kas_machine.fenced_token_path() == (token_file if enforcing else "")
+    assert kas_machine._fence_from_file() == (token_file if enforcing else "")

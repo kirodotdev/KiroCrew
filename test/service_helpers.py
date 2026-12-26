@@ -33,7 +33,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.service.common import SERVICE_NAME
+from kiro_crew.service.common import SERVICE_NAME, ScopeRestart
 
 
 @pytest.fixture(autouse=True)
@@ -152,14 +152,24 @@ class _FakeClock:
         self.now += secs
 
 
+def unit_is_up() -> ScopeRestart:
+    """``linux.confirm_installed_unit`` for a unit that stayed up."""
+    return ScopeRestart("system", True)
+
+
 @pytest.fixture(autouse=True)
 def _restart_settle_without_waiting(_floor_monkeypatch):
     """Every ``restart()`` here confirms the unit through a fake clock: the
     window (``_RESTART_SETTLE_SECS``) is still walked, poll by poll, but takes
-    no wall time. Tests reach the clock as ``svc_linux.time``."""
+    no wall time. Tests reach the clock as ``svc_linux.time``.
+
+    The controller's check after a (stubbed) ``install()`` would ask the host's
+    own systemd, so it answers "up"; ``test_service_running_gateway.py`` runs the
+    real one."""
     from kiro_crew.service import linux as svc_linux
 
     _floor_monkeypatch.setattr(svc_linux, "time", _FakeClock(), raising=False)
+    _floor_monkeypatch.setattr(svc_linux, "confirm_installed_unit", unit_is_up)
 
 
 # The installer's ``$PATH`` as a Linux or macOS shell hands it over.
@@ -221,6 +231,8 @@ def _fake_systemctl(
     user_fragment="",
     user_id=_UNIT,
     user_load="loaded",
+    user_unit_file_state="",
+    system_unit_file_state="",
     system_load="loaded",
     system_id=_UNIT,
     system_fragment=None,
@@ -239,7 +251,10 @@ def _fake_systemctl(
     ``FragmentPath`` systemd reports for the user unit, ``user_id`` the canonical
     ``Id`` it resolves the name to (another unit's name when ours is an alias) and
     ``user_load`` / ``system_load`` its ``LoadState`` (``masked`` for a mask, which
-    a running unit keeps running under). ``system_fragment`` is the ``FragmentPath``
+    a running unit keeps running under), and ``user_unit_file_state`` the user unit's
+    ``UnitFileState`` (``enabled`` for a unit the manager starts at login; left out
+    of the answer when empty), ``system_unit_file_state`` the system unit's.
+    ``system_fragment`` is the ``FragmentPath``
     reported for the system unit; ``None`` makes it the module's ``UNIT_PATH`` as
     the test left it (the installer's own path), so a test names another location
     only for a unit the installer did not write. ``overrides`` maps a verb to the
@@ -312,6 +327,9 @@ def _fake_systemctl(
                 )
                 if "Started" in props:
                     body += f"ExecMainStartTimestampMonotonic={props['Started']}\n"
+                unit_file_state = user_unit_file_state if user_scope else system_unit_file_state
+                if unit_file_state:
+                    body += f"UnitFileState={unit_file_state}\n"
             return subprocess.CompletedProcess(tokens, 0, body, "")
         if verb == "is-active":
             state = (props or _DEAD)["ActiveState"]

@@ -3,6 +3,8 @@ import type { ThreadHooks } from '../app-sdk/messageRenderers'
 import type { ComposerBusyMode } from './ChatInput'
 import type { ChatInputProps } from './chat-input/props'
 import type { CrewmateIdentity } from '../pages/chat/CrewmateMessage'
+import type { PaneDraftHost } from '../utils/chatPaneDrafts'
+import type { CapabilityFix } from '../pages/chat/ErrorCard'
 
 /** What the top-left split pane does about the shell's sidebar toggle — see
  *  ChatPane's `leading` prop. */
@@ -21,6 +23,15 @@ export interface ChatPaneProps {
    *  the earlier-messages row is hidden rather than shown inert. The optional ts
    *  anchors the destination near the pane's oldest message, not the newest. */
   onOpenFull?: (slot: string, anchorTs?: string, anchorMid?: string) => void
+  /** Shows another session in this pane's place (split view's own leaf). Only
+   *  then does a new session offer the Memory mode chip: a memory-mode switch
+   *  replaces the session, and the replacement must take the pane's place. */
+  onReplaceSession?: (slot: string) => void
+  /** Moves the host page's own unsent draft of a session the pane replaces to its replacement. */
+  carryHostDraft?: (from: string, next: string) => void
+  /** The chat page this Split View pane sits in: the pane opens with the
+   *  page's unsent draft of its chat and keeps the page's saved copy current. */
+  draftHost?: PaneDraftHost
   /** The host declares the slot's agent server-pinned (member DM threads):
    *  the agent picker is not offered at all, instead of offering a control
    *  whose every selection the backend 409s. */
@@ -83,6 +94,10 @@ export interface ChatPaneProps {
    *  above the pane (the Members page's "Couldn't reconnect" notice) sets it,
    *  so the pane does not say "go" one line under a host that says "broken". */
   hideEmptyHint?: boolean
+  /** Withhold the Sign in button on a signed-out (`auth_required`) row, so it
+   *  reads as text. Set where the single-chat page withholds it too (an
+   *  embedded or popout chat); every other pane offers it in place. */
+  noSignIn?: boolean
   /** ISO time of a fresh start on this thread. Rows written before it fold
    *  under one closed "Earlier conversation" divider the reader can open.
    *  Display only: the rows stay in the transcript. */
@@ -110,6 +125,11 @@ export interface ChatPaneProps {
    *  by omission, like `onFileOpen`: a pane with no host reveal leaves the
    *  notice button disabled rather than half-revealing. */
   onOpenCrewTab?: (slot: string) => void
+  /** Open a bot's settings from an error card's fix (a capability refusal, a
+   *  tool-limits refusal): `TranscriptRendererOptions.onOpenCapabilities`.
+   *  Capability by omission, like `onFileOpen`: a host that cannot open a
+   *  bot's settings leaves the card without the button. */
+  onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
   /** Open an artifact named in a reply (`/artifacts/<slug>` link) in the
    *  host's side panel, the way the main chat does. Without it the link is a
    *  plain `target="_blank"` anchor to the standalone artifact view -- a
@@ -146,6 +166,14 @@ export interface ChatPaneProps {
    *  is a link that opens it, so the words that read as a destination are one;
    *  without it the line is plain text. Only meaningful with `crewmate`. */
   onOpenCrewWorkLog?: () => void
+  /** MCP Apps open in the host's side panel (`dashboard.mcp_app_panel`): an app
+   *  row draws the control that calls `onOpenApp` instead of the app, disabled
+   *  while there is none (the thread is not confirmed). `'pending'`: not known
+   *  yet. In both the row starts no app and keeps one it runs; `'refused'`
+   *  stops that one too.
+   *  Only meaningful with `crewmate`. */
+  appInPanel?: boolean | 'pending' | 'refused'
+  onOpenApp?: (toolCallId: string) => void
   /** The host already knows, from data it holds at this render, that the
    *  slot's transcript has messages (a roster row, a slot record). Only then
    *  does the pane draw the transcript skeleton while its first page loads.
@@ -167,8 +195,21 @@ export interface ChatPaneProps {
    *  emptied, while the host does not know which sessions exist (see
    *  `markdown/contexts.ts`), and it should hold only slots the handler can
    *  actually land on (`utils/sessionRoster.sessionTitleRoster`): a chip to a
-   *  destination the switch clears is worse than plain text. */
+   *  destination the switch clears is worse than plain text. `onSessionOpen`
+   *  alone also makes a fork's `↳ <parent>` tag open its parent. */
   onSessionOpen?: (key: string) => void
   sessions?: ReadonlyMap<string, string>
   activeSession?: string
+  /** Draw app session controls (`contributes.sessionControls`) in this pane's
+   *  composer, bound to this pane's own slot. The Members page's Bot thread
+   *  passes it: there the pane is the only composer, so without it a control
+   *  cannot be opened for a Bot at all. Split-view panes and a Bot's Sessions
+   *  tab leave it off and draw no controls. */
+  appSessionControls?: boolean
+  /** Opt-in: the chat is shown for reading only (`ChatPaneReadOnly.tsx` lists
+   *  what goes). No composer, queue, starters, Resume, quoting or threads, and
+   *  no press reaches a writing card's control; the question and approval cards a
+   *  waiting turn needs stay. *readOnlyFooter* takes the composer's place. */
+  readOnly?: boolean
+  readOnlyFooter?: React.ReactNode
 }

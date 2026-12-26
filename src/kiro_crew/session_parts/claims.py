@@ -11,13 +11,15 @@ on an instance reaches every caller.
 
 Instance fields written: ``_allocation``.
 
-Instance fields read: ``_compaction``, ``identity_check_before_acquire``, ``parent_turns``.
+Instance fields read: ``_compaction``, ``_session_map``, ``identity_check_before_acquire``,
+``parent_turns``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import weakref
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -147,6 +149,26 @@ def _has_allocation_reservation(self: SessionManager, key: str) -> bool:
     return self._allocation_boundary().has_allocation_reservation(key)
 
 
+def restoring_start_in_flight(self: SessionManager, key: str) -> bool:
+    """Whether a start in flight on *key* may register its saved conversation.
+
+    An allocation holds the key, no session is registered under it yet, and
+    either a resume prefetch is announced for it or the map still holds its
+    ``sid``. The announcement covers a prefetch of a rewind's fork, whose start
+    drops the map's pointer before it loads. A new chat's eager start has
+    neither, so it does not count. Synchronous and in-memory: read inside the
+    registry lock (``discard_conversation``'s ``refuse_if``).
+    """
+    folded = self._fold_key(key)
+    if self.has_session(folded) or not self._has_allocation_reservation(folded):
+        return False
+    # (event, priority, is a resume prefetch, token, task): ``SpeculativeStart``.
+    announced = self._allocation_boundary().state.speculative_starts.get(folded)
+    if announced is not None and announced[2]:
+        return True
+    return self._session_map.has_sid(folded)
+
+
 def _spawn_in_flight(self: SessionManager, key: str) -> str | None:
     """Why a cold start under *key* is a process an ending caller must name, or None.
 
@@ -261,8 +283,28 @@ def active_providers(self: SessionManager) -> list[LLMProvider]:
 
 
 def any_active_turn(self: SessionManager) -> bool:
-    """Return whether any provider reports an active turn."""
-    return self._allocation_boundary().any_active_turn()
+    """Return whether any provider reports an active turn.
+
+    That is each registered session's provider and each running sub-agent that
+    shares its parent's runtime: such a run keeps its provider on its run record,
+    outside the registry, and its turn goes on after its parent's has ended. The
+    allocation service's own ``any_active_turn`` asks the registry only. The
+    prevent-sleep poll is the reader.
+    """
+    if self._allocation_boundary().any_active_turn():
+        return True
+    runs = self._lifecycle_boundary()._child_teardown
+    if runs is None:
+        return False
+    from kiro_crew.session_parts.provider_probes import _provider_has_active_turn
+
+    try:
+        shared = runs.running_shared_providers()
+    except Exception:
+        # Debug, as the poll's other failures are: it asks every 15 s.
+        logger.debug("listing the shared sub-agent providers failed", exc_info=True)
+        return False
+    return any(_provider_has_active_turn(provider) for provider in shared)
 
 
 def get_pid(self: SessionManager, key: str) -> int | None:
@@ -328,6 +370,11 @@ def parent_work_scratch_dir(self: SessionManager, parent_session_key: str) -> Pa
 def is_session_sharing_eligible(self: SessionManager, parent_session_key: str) -> bool:
     """Return whether the exact parent can share a runtime."""
     return self._allocation_boundary().is_session_sharing_eligible(parent_session_key)
+
+
+def session_sharing_refusal(self: SessionManager, parent_session_key: str) -> str:
+    """Why the exact parent cannot share a runtime, in a few words, or ``""``."""
+    return self._allocation_boundary().session_sharing_refusal(parent_session_key)
 
 
 def aws_profile_split_possible(self: SessionManager, parent_session_key: str) -> bool:
@@ -401,10 +448,16 @@ async def get_or_create(
             # extraction) gets the shared session, never a session created as
             # that agent. A live ``_bg`` already ignores the requested agent.
             agent = BACKGROUND_AGENT
-            if key not in self._sessions:
-                # Created on first use on a shared-runtime backend, and after a
-                # failed boot start on any other: through the same path the boot
-                # uses, so it keeps its start stamping.
+            live = self._sessions.get(key)
+            if live is not None:
+                # Marked used before anything here suspends, so an idle sweep about
+                # to end it declines instead (``SessionCleanup._expire_idle``), and
+                # this claim never cold-starts outside the single-flight start below.
+                live.last_used = time.monotonic()
+            else:
+                # Created on first use on a shared-runtime backend (again after an
+                # idle end), and after a failed boot start on any other: through the
+                # same path the boot uses, so it keeps its start stamping.
                 await self._ensure_background(start_priority=start_priority)
         provider, is_new, resumed = await self._allocation_boundary().get_or_create(
             key,
@@ -427,7 +480,7 @@ async def get_or_create(
 
 
 @contextmanager
-def ending_key(self: SessionManager, key: str) -> Iterator[None]:
+def ending_key(self: SessionManager, key: str, *, refuse_sends: str = "") -> Iterator[None]:
     """Hold the per-key ending fence from a run's kill passes through its terminal record.
 
     The per-key sibling of the manager-wide closing check. While the fence is
@@ -450,14 +503,21 @@ def ending_key(self: SessionManager, key: str) -> Iterator[None]:
     block ends. :class:`SessionEndingError` reaches a caller only when its
     wait outlives the bound, or from ``open_task_session``, which is refused
     while the fence is up rather than held (it reserves only around its create
-    on a shared runtime).
+    on a shared runtime). With *refuse_sends*, a person's send to the key is also
+    turned away with that code while the fence holds (:meth:`send_refusal`): the
+    chat-launch resume holds it so from its new chat's mint to the create's end.
     """
     boundary = self._allocation_boundary()
-    boundary.begin_ending(key)
+    boundary.begin_ending(key, refuse_sends=refuse_sends)
     try:
         yield
     finally:
         boundary.end_ending(key)
+
+
+def send_refusal(self: SessionManager, key: str) -> str:
+    """The code a person's send to *key* is refused with while a fence holds it, or ``""``."""
+    return self._allocation_boundary().send_refusal(key)
 
 
 def allocation_requested_model(self: SessionManager, key: str) -> str:
@@ -834,6 +894,11 @@ def has_queued(self: SessionManager, key: str) -> bool:
     return self._allocation_boundary().has_queued(key)
 
 
+def turn_awaited(self: SessionManager, key: str) -> bool:
+    """Whether a message or another turn waits for the turn that holds *key* to end."""
+    return self._allocation_boundary().turn_awaited(key)
+
+
 def dequeue(self: SessionManager, key: str) -> tuple[str, str, dict] | None:
     """Pop the next non-cancelled queued message."""
     return self._allocation_boundary().dequeue(key)
@@ -891,9 +956,13 @@ async def is_provider_alive(self: SessionManager, key: str) -> bool | None:
     return await self._allocation_boundary().is_provider_alive(key)
 
 
-def get_approval_policy(self: SessionManager, key: str) -> str:
-    """Return a folded session approval policy."""
-    return self._allocation_boundary().get_approval_policy(key)
+def get_approval_policy(self: SessionManager, key: str, *, yolo_session: str = "") -> str:
+    """Return a folded session approval policy.
+
+    *yolo_session*: the chat whose own YOLO also keeps a stored ``"auto"``
+    (``turn_session.yolo_session_of``, for a sub-agent key).
+    """
+    return self._allocation_boundary().get_approval_policy(key, yolo_session=yolo_session)
 
 
 def approval_revocation(self: SessionManager, key: str) -> int:

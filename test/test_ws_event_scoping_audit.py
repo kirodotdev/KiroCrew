@@ -24,7 +24,6 @@ _clear_module_caches = ws_event_scoping_helpers._clear_module_caches
 _clear_ws_scope_module_caches = ws_event_scoping_helpers._clear_ws_scope_module_caches
 
 
-# ---------------------------------------------------------------------------
 # Grants are audited, not just denials.
 #
 # AUTOSDE.yaml `backend-security-controls` (blocking) requires a SEL event for
@@ -36,7 +35,6 @@ _clear_ws_scope_module_caches = ws_event_scoping_helpers._clear_ws_scope_module_
 # `return True`, so a branch added later is covered without remembering to
 # report itself. The per-tier test below is what pins that: it drives one event
 # from EACH tier and asserts all of them produce a record.
-# ---------------------------------------------------------------------------
 
 
 class TestGrantsAreAudited:
@@ -218,7 +216,6 @@ class TestSuppressedDenyCountIsReported:
         self._clear()
 
 
-# ---------------------------------------------------------------------------
 # Direct-send grant auditing in ws.py
 #
 # Three sends reach an app socket WITHOUT passing ``_send_ws_all``, so
@@ -230,7 +227,6 @@ class TestSuppressedDenyCountIsReported:
 # ``_audit_grant_quietly`` helper replaced the inlined ``try``/``except`` --
 # the same failure mode the off-loop guard in this file already documents
 # ("a guard that pins a spelling resists refactoring instead of catching bugs").
-# ---------------------------------------------------------------------------
 
 
 class TestDirectSendGrantsAreAudited:
@@ -482,7 +478,6 @@ class TestDirectSendGrantsAreAudited:
         )
 
 
-# ---------------------------------------------------------------------------
 # Dashboard-user grants reach the SEL trail
 #
 # ``_ws_client_allowed`` records the grant for a ``_is_dashboard_user`` socket
@@ -493,7 +488,6 @@ class TestDirectSendGrantsAreAudited:
 # has one identity in the stream whichever path delivers a frame, and the
 # trail shows what is handed to the operator as well as what is withheld from
 # app tokens.
-# ---------------------------------------------------------------------------
 
 
 def _dashboard_user_ws() -> MagicMock:
@@ -708,21 +702,21 @@ class TestDashboardUserGrantsAreAudited:
         assert (DASHBOARD_USER_AUDITEE, "subscribe_logs", "granted") in _wes._sel_last_audit
 
     def test_subscribe_logs_refuses_a_dashboard_session_that_is_not_the_owners(self, monkeypatch):
-        """``GET /api/logs`` refuses this session, so its socket gets no ring
-        replay and no live log frames either.
+        """``GET /api/logs`` refuses this session, and ``/api/ws`` refuses it before
+        the upgrade, so it gets no ring replay and no live log frames, and the
+        refusal is audited.
         """
-        from kiro_crew.dashboard import ws as dashboard_ws
-        from kiro_crew.dashboard.ws_event_scope import DASHBOARD_USER_AUDITEE
-
         state = self._dashboard_state()
-        with patch.object(dashboard_ws, "_audit_deny") as deny:
+        with patch("kiro_crew.sel.sel") as sel_mock:
             fake_ws = self._drive_one_message(
                 monkeypatch, state, {"type": "subscribe_logs"}, user="U_STRANGER"
             )
 
+        state.register_ws.assert_not_called()
         state.subscribe_logs.assert_not_called()
-        assert not [f for f in fake_ws.sent if f.get("type") == "log"]
-        assert deny.call_args.args == (DASHBOARD_USER_AUDITEE, "subscribe_logs", "owner_only")
+        assert fake_ws.sent == []
+        audit = sel_mock.return_value.log_api_access.call_args.kwargs
+        assert (audit["operation"], audit["outcome"]) == ("ws.connect", "denied")
 
     def test_reconnect_replay_to_the_dashboard_user_takes_the_chokepoint(self, monkeypatch):
         """The subagent reconnect replay writes to the socket directly but

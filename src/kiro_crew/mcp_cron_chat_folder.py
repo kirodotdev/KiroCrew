@@ -60,6 +60,19 @@ def reset_route_call(
     _ROUTE_CALL.reset(token)
 
 
+#: The request key a dispatched ``cron_remove``/``cron_remove_all`` records the ids
+#: it removed under. The tool removes through its own ``CronService``, which holds
+#: none of the gateway's runs, so the route ends those jobs' runs itself.
+REMOVED_JOB_IDS = "kirocrew_cron_tools_removed_job_ids"
+
+
+def note_removed_jobs(job_ids: list[str]) -> None:
+    """Tell the tools route which jobs this call removed; a no-op off the route."""
+    route = _ROUTE_CALL.get()
+    if route is not None:
+        route[0][REMOVED_JOB_IDS] = list(job_ids)
+
+
 def _on_route_loop(loop: asyncio.AbstractEventLoop, coro: Coroutine[Any, Any, _T]) -> _T:
     """Run *coro* on the route's loop and wait for it from this worker thread."""
     try:
@@ -117,7 +130,7 @@ def resolve_chat_folder(
             _caller_reaches_a_channel,
             channel_reachable_refusal,
         )
-        from kiro_crew.dashboard.handlers import cron_jobs
+        from kiro_crew.dashboard.handlers import cron
         from kiro_crew.dashboard.token_auth import KNOWN_INTERNAL_CALLERS
 
         # Filing or moving the job's tab reshapes the person's sidebar, which no
@@ -135,9 +148,9 @@ def resolve_chat_folder(
             )
             return "", f"Error: {_error_text(contained)}"
         state = request.app["state"]
-        folder_id, refused = cron_jobs._resolve_chat_folder_id(state, value)
+        folder_id, refused = cron._resolve_chat_folder_id(state, value)
         if refused is None:
-            refused = cron_jobs._refuse_mate_home_chat_folder(
+            refused = cron._refuse_mate_home_chat_folder(
                 request,
                 state,
                 folder_id,
@@ -177,7 +190,7 @@ def write_holding_chat_folder(folder_id: str, write: Callable[[], _T]) -> _T:
     entered: concurrent.futures.Future[asyncio.Future[_T]] = concurrent.futures.Future()
 
     async def _held() -> _T:
-        from kiro_crew.dashboard.handlers import cron_jobs
+        from kiro_crew.dashboard.handlers import cron
 
         async def _persist() -> _T:
             finished: asyncio.Future[_T] = loop.create_future()
@@ -185,11 +198,9 @@ def write_holding_chat_folder(folder_id: str, write: Callable[[], _T]) -> _T:
             return await finished
 
         try:
-            return await cron_jobs._persist_holding_folder(
-                request.app["state"], folder_id, _persist
-            )
-        except cron_jobs._ChatFolderGone:
-            raise ValueError(_error_text(cron_jobs._unknown_chat_folder_response())) from None
+            return await cron._persist_holding_folder(request.app["state"], folder_id, _persist)
+        except cron._ChatFolderGone:
+            raise ValueError(_error_text(cron._unknown_chat_folder_response())) from None
 
     held = asyncio.run_coroutine_threadsafe(_held(), loop)
     # The hold either lets the write in, or ends first (the folder is gone).
@@ -216,11 +227,11 @@ def move_job_tab(job: CronJob, transition: dict[str, str]) -> None:
     if route is None or "chat_folder_was" not in transition:
         return
     request, loop = route
-    from kiro_crew.dashboard.handlers import cron_jobs
+    from kiro_crew.dashboard.handlers import cron
 
     _on_route_loop(
         loop,
-        cron_jobs.move_cron_job_tab(
+        cron.move_cron_job_tab(
             request.app["state"],
             job,
             transition["chat_folder_was"],

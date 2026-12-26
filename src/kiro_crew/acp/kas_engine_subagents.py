@@ -69,6 +69,11 @@ _SPAWN_TOOLS = frozenset({("kirocrew-core", "spawn_sub_agents"), ("kirocrew-core
 #: it. Only this sentence changes; a prompt that does not hold it (a person's own
 #: ``prompt.md``) is left as it is.
 SPAWN_SUB_AGENTS_SENTENCE = (
+    "`spawn_sub_agents` blocks for inline results and takes no model or backend; use only "
+    "when the user asks you to wait for them or you cannot end the turn without them."
+)
+#: An older release's wording of it, which a ``prompt.md`` copied from that release holds.
+_OLDER_SUB_AGENTS_SENTENCE = (
     "`spawn_sub_agents` blocks for inline results; use only if you cannot end the "
     "turn without them."
 )
@@ -97,6 +102,21 @@ ENGINE_STEPS = (
 SPAWN_RUN_LEAD = (
     "`spawn_run`: background subagents, `tasks` array for parallel work; follow the "
     "lifecycle below. "
+)
+#: What the bullet says of an agent the person names. Claude Code's own agent tool lists
+#: only its own types, so without it a session there said the agent does not exist. A
+#: mounted chat loses it: there the engine's tool does run the person's agents.
+NAMED_AGENT_SENTENCE = (
+    " When the user names an agent, it is a Kiro Crew agent: start it with `spawn_run` and "
+    "its `agent` field, never with the harness's own agent tool, which does not know it. "
+    "`spawn_list` shows the installed ones."
+)
+#: How the delegation rule says to start the helper a person asks for, and what it says
+#: in a mounted chat.
+SPAWN_RUN_ORDER = "start one with `spawn_run`, however small the task."
+ENGINE_ORDER = (
+    f"start one with `{KAS_SUBAGENT_TOOL}` (with `spawn_run` when that is not in your tool "
+    "list), however small the task."
 )
 #: The bullet that replaces that lead and sentence in a mounted chat. It names its
 #: condition, so a chat whose mount was refused (a remote workspace, a helper name
@@ -154,7 +174,9 @@ def engine_subagents_on(
     on: a person's dashboard chat (``dashboard:`` / ``dashboard_`` keys, a crew
     member's, a member dispatch and a Crew panel included), a cron run (``cron:`` /
     ``cron_``) and a messaging channel's chat. Never a conductor's chat, a Bot's own
-    thread among them (:func:`hands_work_to_sessions`), never a Kiro Crew sub-agent
+    thread among them (:func:`hands_work_to_sessions`), never an app's turn for one
+    of its own Bots (``members.is_member_app_turn_key``), which starts no other work
+    (``mate_worker_app_turns``), never a Kiro Crew sub-agent
     run, a workflow, a task runner or a heartbeat session, and never while the
     chat-runtime-sharing preview is on: a chat whose agent can start native
     sub-agents keeps its own process
@@ -163,6 +185,7 @@ def engine_subagents_on(
     *member_dispatch* and *crew_panel* do not narrow it.
     """
     from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
+    from kiro_crew.members import is_member_app_turn_key
 
     del member_dispatch, crew_panel
     return (
@@ -170,6 +193,7 @@ def engine_subagents_on(
         and bool(agent)
         and not hands_work_to_sessions(agent)
         and _is_chat_key(session_key)
+        and not is_member_app_turn_key(session_key)
         and not chat_runtime_sharing_enabled(cfg)
     )
 
@@ -299,16 +323,25 @@ def _with_engine_steps(prompt: str) -> str:
     return prompt
 
 
+def sub_agents_sentence(prompt: str) -> str:
+    """The shipped ``spawn_sub_agents`` sentence *prompt* holds, in either wording, else ``""``."""
+    shipped = (SPAWN_SUB_AGENTS_SENTENCE, _OLDER_SUB_AGENTS_SENTENCE)
+    return next((sentence for sentence in shipped if sentence in prompt), "")
+
+
 def with_engine_sentence(prompt: str) -> str:
     """*prompt* with its one ``spawn_sub_agents`` sentence naming the engine's tool first.
 
-    The shipped three ``spawn_run`` steps become :data:`ENGINE_STEPS` too.
+    The shipped three ``spawn_run`` steps become :data:`ENGINE_STEPS` too, and the
+    delegation rule's order becomes :data:`ENGINE_ORDER`.
     """
-    prompt = _with_engine_steps(prompt)
-    lead = SPAWN_RUN_LEAD + SPAWN_SUB_AGENTS_SENTENCE
-    if lead in prompt:
-        return prompt.replace(lead, ENGINE_ONLY_SUB_AGENT_SENTENCE, 1)
-    return prompt.replace(SPAWN_SUB_AGENTS_SENTENCE, ENGINE_ONLY_SUB_AGENT_SENTENCE, 1)
+    prompt = _with_engine_steps(prompt).replace(NAMED_AGENT_SENTENCE, "", 1)
+    prompt = prompt.replace(SPAWN_RUN_ORDER, ENGINE_ORDER, 1)
+    sentence = sub_agents_sentence(prompt)
+    if not sentence:
+        return prompt
+    lead = SPAWN_RUN_LEAD + sentence
+    return prompt.replace(lead if lead in prompt else sentence, ENGINE_ONLY_SUB_AGENT_SENTENCE, 1)
 
 
 def _helper_file_exists(work_dir: str | Path | None) -> bool:
@@ -697,38 +730,15 @@ def _only_held_tools_settings(raw: Any) -> bool:
 def parent_refuses_helper(parent: dict[str, Any]) -> bool:
     """Whether the session agent's projected entry already denies starting the helper.
 
-    A ``deny`` whose capability KAS expands to ``subagent``
-    (``kas_permissions.META_CAPABILITY_EXPANSION``: ``subagent``, ``builtin``,
-    ``all``) and whose ``match`` covers ``kirocrew-helper`` while its ``exclude``
-    does not, both read as KAS compiles them (``kas_skill_scope._rule_matches`` and
-    ``_cedar_like``: ``*`` is any run, every other character is itself, an absent or
-    empty ``match`` is every name). Mounted, such a chat would keep that deny and
-    lose ``spawn_sub_agents`` too, with no in-turn sub-agent tool left, so it stays
-    on Kiro Crew's own sub-agents instead. Read before the mount, so Kiro Crew's own
-    deny on its agents (``kas_subagent_targets.deny_own_agents``) is not among them.
+    Mounted, a chat whose entry does (``kas_subagent_rules.refuses_agent``) would keep that deny
+    and lose ``spawn_sub_agents`` too, with no in-turn sub-agent tool left, so it
+    stays on Kiro Crew's own sub-agents instead. Read before the mount, so Kiro
+    Crew's own deny on its agents (``kas_subagent_targets.deny_own_agents``) is not
+    among them.
     """
-    from kiro_crew.acp.kas_permissions import META_CAPABILITY_EXPANSION
-    from kiro_crew.acp.kas_skill_scope import _cedar_like, _rule_matches
+    from kiro_crew.acp.kas_subagent_rules import refuses_agent
 
-    held = parent.get("permissions")
-    rules = held.get("rules") if isinstance(held, dict) else None
-    for rule in rules if isinstance(rules, list) else ():
-        if not isinstance(rule, dict) or rule.get("effect") != "deny":
-            continue
-        capability = rule.get("capability")
-        if not isinstance(capability, str):
-            continue
-        if "subagent" not in META_CAPABILITY_EXPANSION.get(capability, (capability,)):
-            continue
-        match = rule.get("match")
-        listed = [p for p in match if isinstance(p, str)] if isinstance(match, list) else []
-        exclude = rule.get("exclude")
-        spared = [p for p in exclude if isinstance(p, str)] if isinstance(exclude, list) else []
-        if any(_rule_matches(KAS_HELPER_AGENT, p) for p in listed or ["*"]) and not any(
-            _cedar_like(KAS_HELPER_AGENT, p) for p in spared
-        ):
-            return True
-    return False
+    return refuses_agent(parent, KAS_HELPER_AGENT)
 
 
 def with_engine_subagents(
@@ -743,6 +753,7 @@ def with_engine_subagents(
     mounted_out: list[str] | None = None,
     own_agents: Callable[[], tuple[list[dict[str, Any]], str]] | None = None,
     own_agents_keep_servers: bool = False,
+    as_parent: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """*custom_agents* with the session agent's entry mounted and the helper appended.
 
@@ -758,6 +769,9 @@ def with_engine_subagents(
     called only once the mount is accepted. *own_agents_keep_servers* is
     :func:`own_agents_keep_their_servers`'s answer for the session: without it, each
     keeps only the MCP servers it shares with the session agent.
+
+    *as_parent* gives the session agent's entry as it is with sub-agents beside it
+    (``kas_user_only_skills.as_subagent_parent``). Called once, on an accepted mount.
 
     The helper runs inside the session agent's turn, so that agent's own spec
     PreToolUse hooks meet its requests: its entry withholds auto-approval for what
@@ -785,6 +799,9 @@ def with_engine_subagents(
         logger.info("KAS sub-agents stay off for %s: %s", agent, unmirrored)
         return custom_agents
     # Before the helper is built, so it excludes their servers as a target's.
+    if as_parent is not None:
+        bare, parent = parent, as_parent(parent)
+        custom_agents = [parent if a is bare else a for a in custom_agents]
     children = _held_children(own_agents, parent, own_agents_keep_servers)
     custom_agents = [*custom_agents, *children]
     # The helper holds its parent's servers. Every other entry's own servers can
@@ -831,6 +848,7 @@ def with_engine_subagents(
 __all__ = [
     "DEFAULT_MEMBER",
     "ENGINE_ONLY_SUB_AGENT_SENTENCE",
+    "NAMED_AGENT_SENTENCE",
     "ENGINE_STEPS",
     "SPAWN_RUN_LEAD",
     "SPAWN_SUB_AGENTS_SENTENCE",
@@ -843,6 +861,7 @@ __all__ = [
     "kas_subagents_preview_on",
     "parent_refuses_helper",
     "unmirrored_restriction",
+    "sub_agents_sentence",
     "with_engine_sentence",
     "with_engine_subagents",
 ]

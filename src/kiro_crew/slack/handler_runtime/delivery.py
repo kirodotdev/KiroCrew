@@ -36,12 +36,12 @@ if TYPE_CHECKING:
         _convert_tables,
         _dashboard_state,
         _display_redactor,
+        _final_update_landed,
         _is_slack_restricted,
         _maybe_auto_title_slack,
         _mirror_to_dashboard,
         _post_review_draft,
         _reply_by_voice,
-        _safe_final_update,
         _SlackTurn,
         annotate_model_fallback,
         auto_title,
@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         expire_slack_options,
         extract_options,
         get_dashboard_state,
+        linked_thread_row_pictures,
         logger,
         mint_options_token,
         options_control_is_stale,
@@ -156,6 +157,20 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         await asyncio.sleep(0)
 
         # ── Cancelled check: suppress response if message was deleted mid-flight ──
+        # A job-end turn has no router task for a Stop to cancel: read its count here,
+        # after the yield and before the first answer send.
+        _stopped_wake = False
+        if turn._wake:
+            from kiro_crew.slack import wake_turns
+
+            _stopped_wake = wake_turns.stop_pressed(turn)
+        if _stopped_wake:
+            # Stopped, not deleted: what the thread already saw stays, as on a typed
+            # turn stopped mid-stream; no final send and no transcript row follow.
+            await wake_turns.seal_stopped(turn)
+            await turn.clear_working_indicators()
+            turn.release_permit()
+            return
         if sessions.is_cancelled(session_key, msg_ts):
             logger.info("Message %s cancelled (deleted) — suppressing response", msg_ts)
             # A clean model completion whose reply the user then deleted is a
@@ -200,6 +215,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=linked_thread_row_pictures(session_key),
                 )
             turn.release_permit()
             return
@@ -298,6 +314,12 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             fallback=clean_text,
             log_message="dashboard.decorate_reply failed; sending undecorated reply",
         )
+        # mrkdwn has no table, so an edit below can put the reply in as Markdown,
+        # where Slack draws one. A reply the per-chunk redaction or the decorator
+        # changed stays text, as one ``markdown_table_parts`` redacts does.
+        _reply_markdown = (
+            _body_text if clean_text == _pre_decorate and not answer.had_redaction else ""
+        )
         # Re-run the redaction passes on any text the decorator INTRODUCED. Redaction
         # above (3493-3498) ran before decoration, so a decorator that appends a URL or
         # a credential-shaped token would otherwise reach Slack unscanned (link-preview
@@ -370,6 +392,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                         source_thread=session_key,
                         source_user=user_id,
                         agent=_agent,
+                        ingested_images=linked_thread_row_pictures(session_key),
                     )
                 except Exception:
                     logger.warning(
@@ -414,7 +437,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         #       * No answer text (tool-only turn): reached by definition.
         #
         #   answer-carrying sends: stream appends, the no-stream fallback send
-        #     (``_safe_final_update`` / ``post_message``), and the timing footer
+        #     (``_final_update_landed`` / ``post_message``), and the timing footer
         #     WHEN it carries [OPTIONS], whose choices ride only there.
         #   decoration sends: the ``stop_stream`` seal, the redaction overwrite of
         #     a delivered stream, thinking posts, the credential notice, and a
@@ -452,6 +475,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                         _render_redacted or exfil_warnings or cred_warnings or answer.refused_drop
                     ),
                     footer_blocks=None if options else _build_footer(None)[0],
+                    markdown=_reply_markdown,
                 )
                 if _answer_text_to_send:
                     _answer_reached = answer.delivered
@@ -461,13 +485,16 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                 # nothing streamed — so a primary-send failure raises and books a
                 # failure; a send that returns is confirmed delivery.
                 final_text = _convert_tables(clean_text) if clean_text else _NO_RESPONSE
-                await _safe_final_update(
+                # The reply carries the answer from here: a stopped wake's seal leaves it.
+                answer.shown = None
+                await _final_update_landed(
                     slack,
                     channel,
                     answer.stream_ts,
                     final_text or _NO_RESPONSE,
                     reply_ts,
                     raise_on_primary_failure=True,
+                    markdown=_reply_markdown,
                 )
                 _answer_reached = True
             else:
@@ -480,6 +507,15 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             # An answer-carrying send failed: the reader received no answer.
             logger.exception("Slack answer delivery failed for %s", session_key)
             await turn.book_failure()
+            if turn._wake and conversation_log and not _is_slack_restricted(session_key):
+                # A job's result has no other record: keep it in the transcript even
+                # though Slack refused it (``slack.wake_turns``).
+                from kiro_crew.slack import wake_turns
+
+                try:
+                    await wake_turns.save_wake_reply(turn)
+                except Exception:
+                    logger.debug("wake reply row not written", exc_info=True)
             try:
                 await slack.post_message(
                     channel,
@@ -571,8 +607,10 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             _url_redactions += _thinking_urls
             thinking_block = _condense_thinking(thinking_mrkdwn)
             if answer.thinking_ts:
+                # It holds the reasoning from here: a stopped wake's seal leaves it.
+                thinking_ts, answer.thinking_ts = answer.thinking_ts, None
                 try:
-                    await slack.update_message(channel, answer.thinking_ts, thinking_block)
+                    await slack.update_message(channel, thinking_ts, thinking_block)
                 except Exception:
                     logger.warning("Failed to update thinking message", exc_info=True)
             else:
@@ -614,13 +652,31 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         # about a turn that has no record is not answerable after a restart.
         _skip_writes = _is_slack_restricted(session_key) or _unsent
         _turn_row_ts: str | None = None
-        if conversation_log and not _skip_writes:
+        _row_text = text
+        if conversation_log and not _skip_writes and turn._wake:
+            # A background job's end opened it: its reply alone (``slack.wake_turns``).
+            from kiro_crew.slack import wake_turns
+
+            _turn_row_ts = await wake_turns.save_wake_reply(turn)
+        elif conversation_log and not _skip_writes:
+            _pictures = linked_thread_row_pictures(session_key)
+            if _pictures:
+                # A dashboard chat's row outlives the handler task's temp files. Stored
+                # once, so the mirror below hands a reopened tab this same row.
+                try:
+                    _row_text = await asyncio.to_thread(
+                        conversation_log.store_ingested_images, session_key, text, _pictures
+                    )
+                except Exception:
+                    logger.warning(
+                        "Slack: keeping pictures failed session=%s", session_key, exc_info=True
+                    )
             # The per-turn hot path: two appends every turn, so this is where the
             # ~12ms of loop time was paid most often.
             _turn_row_ts = await save_conversation_turn_off_loop(
                 conversation_log,
                 session_key,
-                text,
+                _row_text,
                 answer.accumulated,
                 source_thread=session_key,
                 source_user=user_id,
@@ -777,7 +833,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
 
         # ── Bidirectional sync: mirror to dashboard if routed to a dashboard session ──
         if linked_session_key and _dashboard_state and answer.accumulated and not _skip_writes:
-            await _mirror_to_dashboard(linked_session_key, text, answer.accumulated)
+            await _mirror_to_dashboard(linked_session_key, _row_text, answer.accumulated)
         # A Link click while this turn ran may have imported its answer unfinished.
         if _dashboard_state and answer.accumulated and not _skip_writes:
             _backfill_late_link(
@@ -795,7 +851,12 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         # background task fails or returns SKIP, it unclaims the key so the next
         # message retries. A message arriving between claim and unclaim is
         # intentionally skipped (no duplicate).
-        if not turn._had_error and not _skip_writes and not auto_title.is_titled(session_key):
+        if (
+            not turn._had_error
+            and not _skip_writes
+            and not turn._wake
+            and not auto_title.is_titled(session_key)
+        ):
             # The ``is_titled`` peek skips the pin's thread hop for an already-named
             # conversation. Pin BEFORE claiming: the pin awaits a thread, and a
             # ``!stop`` there would strand a process-wide claim until restart. The

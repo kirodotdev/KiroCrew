@@ -12,7 +12,7 @@ read-back child of its own.
 Every session gets a goose home of its own (:func:`build_session_goose_root`, a
 Side Chat session's :func:`build_side_goose_root`), so goose's own
 ``permission.yaml`` cannot run a tool without asking Crew first and its
-``delegate`` sub-agent, which asks for nothing, is not served.
+``delegate`` sub-agent, whose calls name no tool, is not served.
 """
 
 from __future__ import annotations
@@ -85,15 +85,16 @@ _SESSION_ROOT_DIRNAME = "goose-session-root"
 # Config-directory entries a Crew-built home does not link. ``permission.yaml`` is
 # goose's per-tool pre-approval store: in its ``approve`` mode a tool listed under
 # ``user.always_allow`` runs without a permission request, so Crew's gate never sees
-# it (measured on goose 1.50.1). ``config.yaml`` is written instead, with its
+# it (measured on goose 1.61.1). ``config.yaml`` is written instead, with its
 # ``extensions`` block replaced, so no user extension starts.
 _ROOT_UNLINKED = frozenset(
     {"permission.yaml", "permission.yaml.lock", "config.yaml", "config.yaml.lock"}
 )
 # goose's platform extensions a Crew-built home switches off. ``summon`` serves
-# ``delegate``, whose sub-agent runs its tool calls without sending a permission
-# request to the client (measured on goose 1.50.1: the ``delegate`` call itself
-# asked, the sub-agent's shell and write calls did not). ``extensionmanager`` can
+# ``delegate``, whose sub-agent's tool calls reach the client with no tool identity
+# (measured on goose 1.61.1: the ``delegate`` call itself asked; the sub-agent's shell
+# call asked on the parent's session under a call id no ``tool_call`` frame had
+# announced. On 1.50.1 the sub-agent's calls did not ask at all). ``extensionmanager`` can
 # switch an extension back on from inside the session. goose turns every other
 # platform extension on by default unless the config says ``enabled: false``.
 _DISABLED_PLATFORM_EXTENSIONS = ("summon", "extensionmanager")
@@ -305,7 +306,7 @@ class GooseLaunch(ProcessAdapter):
         :func:`build_session_goose_root`. FAIL CLOSED: a session with no scratch
         window, or on a host where no home can be built, is refused, never started
         on the user's own home, where ``permission.yaml`` can pre-approve a tool and
-        ``delegate`` runs a sub-agent that asks for nothing.
+        ``delegate`` runs a sub-agent whose calls name no tool.
         """
         self.apply_spawn_env(env)
         if self._session_scratch is None:

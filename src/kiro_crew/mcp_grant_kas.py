@@ -36,8 +36,10 @@ enter it (kiro-agent ``credential-storage-manager.ts`` ``connectionHash``, check
 c321b1e), and a ``kiro-path-tokens`` entry shares it. From KAS 0.66.135 a browser
 sign-in made with a stored client secret (``_kiro/mcp/oauth/setClientSecret``)
 appends ``|secret:<sha256 of the secret>``, which this check does not mirror: a
-change that sends a secret must key the lookup on it too. An engine upgrade that re-keys this makes the
-check miss; ``test_mcp_grant_kas.py`` pins a recorded hash so that change has to
+change that sends a secret must key the lookup on it too. So a chat message never
+takes a server whose entry names a ``clientId`` for a kept-apart sign-in
+(``session_handle_mcp._take_asked_sign_ins``). An engine upgrade that re-keys this
+makes the check miss; ``test_mcp_grant_kas.py`` pins a recorded hash so that change has to
 be made on purpose.
 """
 
@@ -148,6 +150,14 @@ def kas_tokens_entry_name(mcp_url: str) -> str:
     return f"{_KEY_PREFIX}.{kas_connection_hash(mcp_url)}.{_TOKENS_KIND}"
 
 
+def kas_client_entry_name(mcp_url: str) -> str:
+    """The vault entry name the engine stores this server's client registration under.
+
+    The ``client`` kind, which goes with the ``tokens`` of :func:`kas_tokens_entry_name`.
+    """
+    return f"{_KEY_PREFIX}.{kas_connection_hash(mcp_url)}.{_CLIENT_KIND}"
+
+
 def kas_tokens_entry_names(mcp_url: str) -> tuple[str, ...]:
     """Every vault entry name an engine may store this server's tokens under."""
     digest = kas_connection_hash(mcp_url)
@@ -167,11 +177,26 @@ def kas_saved_sign_in_names(mcp_url: str) -> tuple[str, ...]:
 def _vault_entries(mcp_url: str, store_root: Path | None) -> dict[str, object] | None:
     """The grant vault's entry map, ``{}`` with no vault yet, ``None`` when unknowable.
 
-    The shared read of :func:`kas_grant_presence` and :func:`kas_grant_fingerprint`;
+    The shared read of :func:`kas_grant_presence` and :func:`kas_grant_revisions`;
     see the former for what counts as unknowable. Never opens the key file.
     """
     if not mcp_url.isascii():
         return None
+    return _store_entries(store_root)
+
+
+def kas_vault_names(*, store_root: Path | None = None) -> frozenset[str] | None:
+    """Every entry name the grant vault holds; empty with no vault yet, ``None`` when unknowable.
+
+    Unknowable as for :func:`kas_grant_presence`: a linked store directory or an
+    envelope that cannot be read. Names only; the key file is never opened. Blocking.
+    """
+    entries = _store_entries(store_root)
+    return None if entries is None else frozenset(entries)
+
+
+def _store_entries(store_root: Path | None) -> dict[str, object] | None:
+    """:func:`_vault_entries` for any url: the store half of that read."""
     if store_root is None:
         store_root = grant_store_root(data_home())
     for path in (store_root.parent, store_root, store_root / ".vault"):
@@ -220,12 +245,17 @@ def kas_grant_fingerprint(mcp_url: str, *, store_root: Path | None = None) -> st
     value. Nothing is decrypted and the key file is never opened. ``None`` on absence
     and on anything :func:`kas_grant_presence` cannot answer. Blocking.
     """
+    return next(iter(kas_grant_revisions(mcp_url, store_root=store_root).values()), None)
+
+
+def kas_grant_revisions(mcp_url: str, *, store_root: Path | None = None) -> dict[str, str]:
+    """Each stored sign-in entry for *mcp_url* by name, with its revision. Blocking.
+
+    Empty wherever :func:`kas_grant_fingerprint`, which gives the first, is ``None``.
+    """
     entries = _vault_entries(mcp_url, store_root) or {}
-    for name in kas_tokens_entry_names(mcp_url):
-        entry = entries.get(name)
-        if isinstance(entry, dict):
-            return entry_revision(entry)
-    return None
+    found = ((name, entries.get(name)) for name in kas_tokens_entry_names(mcp_url))
+    return {name: entry_revision(entry) for name, entry in found if isinstance(entry, dict)}
 
 
 async def forget_kas_grant(mcp_url: str, *, store_root: Path | None = None) -> None:

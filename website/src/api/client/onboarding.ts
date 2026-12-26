@@ -46,10 +46,46 @@ export interface KiroPrerequisiteStatus {
    * that serves Crew's own sign-in and nothing else until a sign-in lands.
    */
   lts_sign_in_only?: boolean
+  /**
+   * Sent by an LTS build, and by any build where nothing runs kiro-cli: the
+   * configured harness is KAS on Crew's own engine (the bundle route), which
+   * needs no kiro-cli. The setup screen then names why KAS cannot start
+   * (sandbox, agent specs, engine) and never offers Kiro CLI.
+   */
+  kas_bundle_route?: boolean
+  /** LTS build only, always false: no screen offers Kiro CLI or its sign-in. */
+  kiro_cli_offered?: boolean
+  /**
+   * Any build: no harness this installation runs spawns kiro-cli, first run
+   * included, so no screen offers Kiro CLI, its update or its probe failure.
+   */
+  kiro_cli_unused?: boolean
+  /**
+   * A deployment policy denies every agent harness here: the listed floor is a
+   * placeholder whose spawn refuses, so no setup screen may show success.
+   */
+  policy_denies_every_harness?: boolean
+  /** The spawn's own refusal sentence, set with `policy_denies_every_harness`; shown verbatim. */
+  policy_refusal?: string
+  /**
+   * LTS build only: the status could not be read at all (the handler's
+   * fallback), so its sandbox and spec facts are unknown.
+   */
+  status_check_failed?: boolean
+  /**
+   * Set with `lts_sign_in_only` when the stored sign-in has lapsed: it is still
+   * stored, so the sign-in status reads as signed in and the form must open over it.
+   */
+  lts_sign_in_lapsed?: boolean
   /** Set with `lts_sign_in_only` once a sign-in landed: start Kiro Crew again. */
   lts_signed_in_restart?: boolean
   /** Set with `lts_signed_in_restart`: the command that starts Kiro Crew again. */
   lts_start_command?: string
+  /**
+   * Set with `lts_signed_in_restart` instead of `lts_start_command` in the
+   * desktop app, which starts Kiro Crew again itself.
+   */
+  lts_restarting?: boolean
   /**
    * True when the CLI binary is present and executable but could not be
    * VERIFIED because this host cannot build a sandbox (verification runs the
@@ -91,6 +127,8 @@ export interface KiroPrerequisiteStatus {
    * user with nothing to act on.
    */
   sandbox_remedy: string
+  /** AppImage launch only, by the bundled CLI's path: the `apparmor_userns` fix, else `doctor`. */
+  sandbox_fix_command?: string
   /**
    * Kiro Crew's own agent spec files missing from the kiro-cli agents directory.
    * Non-empty means kiro-cli will answer every session/set_mode with
@@ -195,10 +233,27 @@ export interface KasBundleStatus {
   /** Whether `agent.kas_bundle` is saved at all, so `engine_choice` is the user's. */
   choice_saved?: boolean
   /**
+   * KAS runs only on Kiro Crew's own engine: the gateway ignores `agent.kas_bundle`,
+   * so the card offers no switch to Kiro CLI. Optional: an older gateway sends none.
+   */
+  engine_only?: boolean
+  /**
+   * Whether the saved choice is not yet the engine that runs: the last KAS process
+   * this gateway started took the other one, and keeps it until the gateway
+   * restarts. False before the first one. Optional: an older gateway sends no such key.
+   */
+  restart_pending?: boolean
+  /**
    * Owner only: kiro-cli is signed in here and Kiro Crew is not, so new chats stay on
    * kiro-cli until Kiro Crew is signed in once, then move to the built-in engine.
    */
   sign_in_moves_to_engine?: boolean
+  /**
+   * Owner only: this install used Kiro CLI before the upgrade and the owner has not
+   * closed the one-time notice that Kiro Crew now runs its own engine. Optional: an
+   * older gateway sends none.
+   */
+  kiro_cli_removed_notice?: boolean
   /** The engine version this Kiro Crew release pins. */
   pinned_version: string
   /** The version the harness runs: the pin, unless the gateway's environment overrides it. */
@@ -242,6 +297,29 @@ export interface KasBundleStatus {
    * and from an older gateway that sends no such key.
    */
   chat_needs_sign_in?: boolean
+  /**
+   * A deployment policy denies every agent harness here, so no chat can start;
+   * `policy_refusal` is the spawn's own sentence, shown verbatim.
+   */
+  policy_denies_every_harness?: boolean
+  policy_refusal?: string
+  /**
+   * Owner only: the built-in engine's next spawn signs in with the `KIRO_API_KEY`
+   * set on this host (`agent.kas_api_key_sign_in`), so a chat starts with no sign-in
+   * stored here. A flag only: the key itself never leaves the gateway.
+   */
+  api_key_in_use?: boolean
+  /**
+   * Owner only: a `KIRO_API_KEY` is set on this host, but new chats run on the
+   * built-in engine, which is started without it.
+   */
+  api_key_ignored?: boolean
+  /** Owner only: where the effective key is set, independent of the engine route. */
+  api_key_source?: 'env_file' | 'launch' | ''
+  /** Owner only: `agent.kas_api_key_first`, the key comes before a stored sign-in. */
+  api_key_first?: boolean
+  /** Owner only: key priority can take effect; false under machine or workload sign-in. */
+  api_key_can_take_priority?: boolean
 }
 
 export interface KasLoginStatus {
@@ -278,6 +356,19 @@ export interface KasLoginStatus {
    */
   usable: boolean
   /**
+   * The AWS Region and 12-digit AWS account of the Kiro profile a company
+   * sign-in (IAM Identity Center or External IdP) runs in, from its profile
+   * ARN. null for any other sign-in, whose profile is Kiro's own, and when
+   * signed out; absent on an older gateway.
+   */
+  profile?: { region: string; account: string } | null
+  /**
+   * True when `kasLoginBeginProfileChoice` would offer this sign-in its Kiro
+   * profiles: an IAM Identity Center sign-in whose profile nothing pins. Absent
+   * on an older gateway.
+   */
+  can_change_profile?: boolean
+  /**
    * What the Company SSO form starts filled in with when this browser has
    * submitted none: the saved `agent.kas_sso_start_url` / `agent.kas_sso_region`,
    * else the edition's default. Both '' when nothing supplies one; absent on an
@@ -290,17 +381,20 @@ export interface KasLoginStatus {
    * older gateway.
    */
   local_agent_off_start_urls?: string[]
+  /**
+   * True in an LTS build: only Company SSO can start, since a Builder ID or
+   * social sign-in would close its gate. Absent on an older gateway.
+   */
+  organisation_only?: boolean
 }
 
 /** One stored sign-in as `/api/kas-login/sources` names it. No token, no ARN. */
 export interface KasLoginSourceAccount {
   /** Whether a sign-in is stored; `null` when the store could not be read. */
   stored: boolean | null
-  /** kiro-cli only: a session could run on the stored sign-in (LTS: its access token has not expired). */
-  usable?: boolean
-  /** The kind of account, in `kiro-cli whoami`'s spelling ('BuilderId', 'IamIdentityCenter', 'SocialGoogle'). */
+  /** kiro-cli only: the kind of account, in `kiro-cli whoami`'s spelling ('BuilderId', 'IamIdentityCenter', 'SocialGoogle'). */
   account_type?: string
-  /** Host of the sign-in portal, for an organisation sign-in that recorded one. */
+  /** kiro-cli only: host of the sign-in portal, for an organisation sign-in that recorded one. */
   portal_host?: string
   /** kiro-cli only, and only for the dashboard owner. */
   email?: string
@@ -316,10 +410,6 @@ export interface KasLoginSources {
   name_pending: boolean
   /** The read of kiro-cli's account name failed: the name is unknown, the sign-in is not. */
   name_unreadable: boolean
-  /** Whether the two stored sign-ins are one account; `null` when that cannot be told. */
-  same_account: boolean | null
-  /** Removing this app's own sign-in would put sessions on kiro-cli's. */
-  can_use_kiro_cli: boolean
   /**
    * The main harness is Kiro CLI (kiro-cli's own launch), which runs only on
    * kiro-cli's sign-in: this app's own is used by Kiro Agent alone. Absent from
@@ -352,6 +442,12 @@ export interface KasLoginProfile {
   region: string
 }
 
+/** The HTTP status and the error type of a profile lookup Kiro did not finish. */
+export interface KasLoginRefusal {
+  status: number
+  type?: string
+}
+
 export interface KasLoginPollResult {
   status: 'pending' | 'authorized' | 'expired' | 'error' | 'choose_profile'
   /**
@@ -362,6 +458,10 @@ export interface KasLoginPollResult {
    */
   code?: string
   error?: string
+  /** On `profile_lookup_failed` and `profile_lookup_throttled`: what Kiro answered
+   *  to the profile lookup. `type` is the error type's bare name, when the answer
+   *  named one. Absent when the lookup got no answer to read them from. */
+  refusal?: KasLoginRefusal
   /** On `authorized` after a begin with `replaces`: every other stored slot the
    *  switch removed so the new account is the one the store resolves to. */
   replaced?: string[]
@@ -369,6 +469,15 @@ export interface KasLoginPollResult {
    *  can use, and the one to preselect. The sign-in waits until a poll names one. */
   profiles?: KasLoginProfile[]
   selected?: string
+}
+
+/** The stored company sign-in's profiles, offered again: `login_id` takes the pick or the cancel. */
+export interface KasLoginProfileChoice {
+  login_id: string
+  profiles: KasLoginProfile[]
+  selected: string
+  /** The profile in use; '' when it is not one of `profiles`. */
+  current: string
 }
 
 /**
@@ -501,10 +610,26 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
       post('/api/kas-login/poll', profile_arn ? { login_id, profile_arn } : { login_id }).then(
         j,
       ) as Promise<KasLoginPollResult>,
+    // Lists the stored company sign-in's Kiro profiles again, with no new approval.
+    // `kasLoginPoll(login_id, arn)` stores the pick and `kasLoginCancel` drops it.
+    // A coded 409 says why there is nothing to choose (`no_other_profile`, ...).
+    kasLoginBeginProfileChoice: () =>
+      post('/api/kas-login/profiles').then(j) as Promise<KasLoginProfileChoice>,
     // Loopback begin answers 409 `loopback_unavailable` when this install shape
     // cannot receive the callback (or every allowlisted port is busy); the gate
-    // treats that as "start the device flow instead", not as a failure.
-    kasLoginBeginLoopback: (provider: string, extra?: { replaces?: string }) =>
+    // treats that as "start the device flow instead", not as a failure -- except
+    // for `external_idp` (the organization sign-in), which has no device flow, so
+    // the same 409 is shown as the reason it cannot start. The `external_idp_*`
+    // fields and `region` are that sign-in's optional organization lookup hints.
+    kasLoginBeginLoopback: (
+      provider: string,
+      extra?: {
+        replaces?: string
+        external_idp_domain?: string
+        external_idp_start_url?: string
+        region?: string
+      },
+    ) =>
       post('/api/kas-login/loopback', { provider, ...(extra ?? {}) }).then(
         j,
       ) as Promise<KasLoginLoopbackSession>,
@@ -521,8 +646,16 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
     // Kiro Crew's own KAS engine. The switch is the ordinary config PATCH of
     // `agent.kas_bundle`; these two only read and install the pinned engine. The
     // install answers 202 with the same status shape and runs in the background.
+    // Save the KIRO_API_KEY the built-in engine signs in with (none: keep the one
+    // set and change only `first`), or take it out. The key is sent, never read back.
+    kasApiKeySave: (body: { key?: string; first?: boolean }) =>
+      post('/api/kas-login/api-key', body).then(j) as Promise<{ ok: boolean }>,
+    kasApiKeyRemove: () =>
+      post('/api/kas-login/api-key/remove').then(j) as Promise<{ ok: boolean }>,
     kasBundleStatus: () => get('/api/kas-bundle').then(j) as Promise<KasBundleStatus>,
     kasBundleInstall: () => post('/api/kas-bundle/install').then(j) as Promise<KasBundleStatus>,
+    kiroCliRemovedNoticeDismiss: () =>
+      post('/api/kas-bundle/kiro-cli-notice/dismiss').then(j) as Promise<{ kiro_cli_removed_notice: boolean }>,
     onboardingImportScan: () =>
       get('/api/onboarding/import/scan').then(j) as Promise<AgentImportScanResponse>,
     onboardingImportApply: (body: AgentImportApplyRequest) =>

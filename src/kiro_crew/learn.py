@@ -8,6 +8,7 @@ Storage: ``<config_dir>/lessons.jsonl`` (append-only JSONL).
 
 from __future__ import annotations
 
+import codecs
 import json
 import logging
 import stat
@@ -25,6 +26,7 @@ from kiro_crew.lesson_validation import (
     any_request_overlap,
     contains_volatile_lesson_fact,
     order_by_request_relevance,
+    oversized_lesson_reason,
     render_lesson_tier,
     render_withheld_tier,
     tighter_lesson_budget,
@@ -193,16 +195,23 @@ def _lesson_lines(path: Path) -> list[str | None]:
     the store writes are ASCII, so they read the same either way. Only when the
     whole-file decode fails is the file split into lines, each tried as UTF-8 and
     then with the platform's default codec, so a row saved in that code page
-    still reads and one bad byte costs its own line instead of every lesson.
+    still reads and one bad byte costs its own line instead of every lesson. A
+    leading UTF-8 byte-order mark (a Windows editor's "UTF-8 with BOM") is not
+    content and is dropped first: left on, it makes row 1 unreadable, and the next
+    save deletes that lesson. Rows end at a line feed or a carriage return only.
+    ``str.splitlines`` also cuts at U+2028, U+2029 and U+0085, characters a JSON
+    string may hold unescaped, so a hand-edited row holding one would split into two
+    unreadable halves and the next save would delete the lesson.
     """
+    data = path.read_bytes().removeprefix(codecs.BOM_UTF8)
     try:
-        return list(path.read_text(encoding="utf-8").splitlines())
+        return [raw.decode("utf-8") for raw in data.splitlines()]
     except UnicodeDecodeError:
         import locale  # in-function: only reached for a file that is not all UTF-8
 
         encodings = ("utf-8", locale.getpreferredencoding(False))
     lines: list[str | None] = []
-    for raw in path.read_bytes().splitlines():
+    for raw in data.splitlines():
         for encoding in encodings:
             try:
                 lines.append(raw.decode(encoding))
@@ -464,7 +473,7 @@ class LessonStore:
         return self.load_all()
 
     @named_store_operation
-    def save(self, lesson: Lesson) -> str:
+    def save(self, lesson: Lesson, *, new_lesson: bool = True) -> str:
         """Insert *lesson*, skipping a rule that is already stored.
 
         Deliberately does NOT enrich. Most callers here are automatic --
@@ -476,14 +485,26 @@ class LessonStore:
         Returns the same outcome string as the shared body. Automatic callers use
         ``refused`` to avoid counting, notifying, or ledgering a lesson that did not
         persist; callers that ignore the return remain unaffected.
+
+        *new_lesson* applies the length cap every new lesson meets
+        (``oversized_lesson_reason``). A copy of a lesson already stored elsewhere
+        (a provider move or restore) passes False, as the vector store keeps one,
+        and so does the onboarding import, which keeps its own paragraph limit.
         """
-        return self._insert_or_enrich(lesson, enrich=False)
+        return self._insert_or_enrich(lesson, enrich=False, new_lesson=new_lesson)
 
     @named_store_operation
-    def save_or_enrich(self, lesson: Lesson, *, superseded_out: list[str] | None = None) -> str:
+    def save_or_enrich(
+        self,
+        lesson: Lesson,
+        *,
+        superseded_out: list[str] | None = None,
+        kept_out: list[Lesson] | None = None,
+        evicted_out: list[str] | None = None,
+    ) -> str:
         """Insert *lesson*, or attach its NOT-clause to the record holding the same
         rule, in ONE lock acquisition. Returns
-        ``inserted``/``enriched``/``unchanged``/``refused``.
+        ``inserted``/``enriched``/``unchanged``/``deduped``/``refused``.
 
         For EXPLICIT refinement only -- see :meth:`save` for why automatic writers
         must not reach this.
@@ -495,8 +516,24 @@ class LessonStore:
         A ``preference`` insert also replaces the stored preferences it
         conflicts with (newest wins, :func:`_conflicting_preference`). The rule
         text of each replaced row is appended to *superseded_out* when given.
+        An insert with no NOT-clause that conflicts with a stored preference that
+        has one is not saved and deletes nothing: it returns ``deduped`` and
+        appends that row to *kept_out*. A standing insert over an ``on_topic``
+        row still replaces it. This store keeps no source, so every stored row
+        with a clause that can reach a prompt counts, wherever it came from; one
+        with volatile text or a present but inadmissible scope is replaced.
+
+        An insert into a full store drops older rows to ``_MAX_LESSONS_TOTAL``
+        (:func:`_prune_to_total`); the rule text of each is appended to
+        *evicted_out* when given.
         """
-        return self._insert_or_enrich(lesson, enrich=True, superseded_out=superseded_out)
+        return self._insert_or_enrich(
+            lesson,
+            enrich=True,
+            superseded_out=superseded_out,
+            kept_out=kept_out,
+            evicted_out=evicted_out,
+        )
 
     @named_store_operation
     def replace_rule(self, old_rule: str, old_repo_scope: str | None, lesson: Lesson) -> str:
@@ -559,7 +596,14 @@ class LessonStore:
         return "replaced"
 
     def _insert_or_enrich(
-        self, lesson: Lesson, *, enrich: bool, superseded_out: list[str] | None = None
+        self,
+        lesson: Lesson,
+        *,
+        enrich: bool,
+        superseded_out: list[str] | None = None,
+        kept_out: list[Lesson] | None = None,
+        evicted_out: list[str] | None = None,
+        new_lesson: bool = True,
     ) -> str:
         """Shared body for :meth:`save` and :meth:`save_or_enrich`.
 
@@ -587,6 +631,10 @@ class LessonStore:
         it reports ``unchanged``, matching the vector store for the same case.
         """
         if contains_volatile_lesson_fact(lesson.rule, lesson.negative):
+            return "refused"
+        # Measured as stored: the rule raw, the clause stripped (``wanted_negative``).
+        stored_negative = lesson.negative.strip() if isinstance(lesson.negative, str) else None
+        if new_lesson and oversized_lesson_reason(lesson.rule, stored_negative) is not None:
             return "refused"
         # The same blocked-content screen the vector store runs in validate_semantic,
         # so text that store refuses is not stored here instead when it is absent.
@@ -666,6 +714,7 @@ class LessonStore:
             if outcome == "unchanged":
                 return outcome  # nothing to write; leave the file untouched
             replaced: list[str] = []
+            evicted: list[str] = []
             if not matched and enrich:
                 # Newest wins: an explicit preference replaces the stored
                 # preferences it conflicts with, so two contradicting rules are
@@ -673,10 +722,30 @@ class LessonStore:
                 # this, and nothing but a preference is replaced.
                 kept: list[Lesson] = []
                 for le in updated:
-                    if _conflicting_preference(lesson, le, wanted_scope):
-                        replaced.append(le.rule)
-                    else:
+                    if not _conflicting_preference(lesson, le, wanted_scope):
                         kept.append(le)
+                        continue
+                    # A keyword match cannot tell a restatement from a correction, so
+                    # a re-add with no NOT-clause leaves a stored one's in place and
+                    # writes nothing (the vector store's ``stored_clause_kept``). Only
+                    # a row that can reach a prompt counts: one with volatile text or
+                    # an inadmissible scope is retired, as is an ``on_topic`` row
+                    # under a standing write.
+                    if (
+                        wanted_negative is None
+                        and isinstance(le.negative, str)
+                        and le.negative.strip()
+                        and not contains_volatile_lesson_fact(le.rule, le.negative)
+                        and (not le.repo_scope or scope_is_admissible(le.repo_scope))
+                        and not (
+                            le.applies == LESSON_APPLIES_ON_TOPIC
+                            and lesson.applies != LESSON_APPLIES_ON_TOPIC
+                        )
+                    ):
+                        if kept_out is not None:
+                            kept_out.append(le)
+                        return "deduped"
+                    replaced.append(le.rule)
                 updated = kept
             if not matched:
                 # Insert the normalised clause too, so a whitespace-only one is stored
@@ -684,7 +753,10 @@ class LessonStore:
                 submitted = replace(lesson, negative=wanted_negative, repo_scope=wanted_scope)
                 updated.append(submitted)
                 if len(updated) > _MAX_LESSONS_TOTAL:
+                    before_prune = updated
                     updated = _prune_to_total(updated)
+                    kept_ids = {id(row) for row in updated}
+                    evicted = [row.rule for row in before_prune if id(row) not in kept_ids]
                     # The submission is itself prunable, and at the cap it is the
                     # FIRST candidate when it is the oldest row of the lowest
                     # surviving class -- an `on_topic` write against a full store
@@ -705,6 +777,12 @@ class LessonStore:
             self._write_all(updated)
         if superseded_out is not None:
             superseded_out.extend(replaced)
+        # A cap eviction is a delete the caller did not ask for, so it is named
+        # apart from ``replaced``: the new row did not conflict with these.
+        if evicted_out is not None:
+            evicted_out.extend(evicted)
+        for rule in evicted:
+            logger.info("Evicted lesson at the row cap: %s", _log_rule(rule))
         logger.info("%s lesson: %s", outcome.capitalize(), _log_rule(lesson.rule))
         return outcome
 
@@ -1022,8 +1100,11 @@ class LessonStore:
         ranked_directives = order_by_request_relevance(entries(authored), query_text)
         ranked_directives += order_by_request_relevance(entries(unclassified), query_text)
         directive_room = tighter_lesson_budget(directive_budget, cap)
+        # The vector store's scrub for these blocks, applied after ranking as there.
+        from kiro_crew.vector_memory_runtime.lessons import startup_lesson_entries
+
         directive_block, _ = render_lesson_tier(
-            ranked_directives,
+            startup_lesson_entries(ranked_directives),
             directive_room,
             omission_kind=context_omissions.LESSON_RULES,
             header=LESSON_RULES_HEADER + "]",
@@ -1071,7 +1152,7 @@ class LessonStore:
         else:
             experiences = order_by_request_relevance(experience_entries, query_text)
             experience_block, _ = render_lesson_tier(
-                experiences,
+                startup_lesson_entries(experiences),
                 experience_room,
                 omission_kind=context_omissions.LESSON_FINDINGS,
                 header=(

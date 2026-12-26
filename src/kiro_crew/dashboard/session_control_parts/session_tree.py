@@ -54,12 +54,9 @@ from kiro_crew.dashboard.state import (
     load_window_off_loop,
     note_new_worker,
     read_worker_execution,
+    worker_cap_refusal,
 )
-from kiro_crew.mate_worker_conducts import (
-    effective_worker_cap_refusal,
-    holds_conducting_kit,
-    thread_fork_conducts,
-)
+from kiro_crew.mate_worker_conducts import thread_fork_conducts
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -375,12 +372,10 @@ async def fork_session(
             )
         if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
             raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
-        # A conducting worker that forks keeps the bound its own start gave it. The
-        # check after the bind leaves out the child itself, which a parallel restore
-        # pass may have counted meanwhile.
-        caller_conducts = holds_conducting_kit(state, caller_slot)
-        worker_reason = effective_worker_cap_refusal(
-            state, source_execution, caller_conducts, exclude=getattr(child, "key", "")
+        # The check after the bind leaves out the child itself, which a parallel
+        # restore pass may have counted meanwhile.
+        worker_reason = worker_cap_refusal(
+            state, source_execution, exclude=getattr(child, "key", "")
         )
         if worker_reason is not None:
             raise SessionControlError(worker_reason, code="bot_worker_cap_reached", status=409)
@@ -421,14 +416,14 @@ async def fork_session(
         # its first turn on the conducting kit (``crewmate_approval``).
         seeded_from_profile = thread_fork_conducts(caller_key, source_execution)
         posture["profile_seeded"] = seeded_from_profile
-        # A card-scoped trust ("Trust this crew member") covers the caller and the
-        # subagents it spawns, not a fork, so a fork does not inherit it
-        # (``trust_carries``).
+        # Any trust the caller holds, a card-scoped one ("Trust this crew member")
+        # included (``trust_carries``).
         posture["trust"] = not seeded_from_profile and trust_carries(live_caller)
         posture["trust_reads"] = not seeded_from_profile and bool(
             getattr(live_caller, "_trust_reads", False)
         )
         child._trust = posture["trust"]
+        child._trust_owner_set = False
         child._trust_reads = posture["trust_reads"]
         # Marked inherited, so a later mode change on the caller reaches the fork
         # (``approval_inheritance``; that walk passes over a Bot's workers). A fork
@@ -614,7 +609,7 @@ def _replay_pending(state: "DashboardState", slot_key: str) -> bool | None:
 
     A slot with NO live session is one of those unknown answers, and asking for it
     explicitly is what makes the tri-state real.
-    ``SessionRegistry.provider_switch_replay_pending`` is ``bool(session is not None
+    ``SessionManager.provider_switch_replay_pending`` is ``bool(session is not None
     and session.provider_switch_replay)``, so a missing session and a live one that
     owes nothing both come back ``False`` -- and only ``False`` licenses the mapping.
     That collapse points at the very case the licence is least safe in: the mapping

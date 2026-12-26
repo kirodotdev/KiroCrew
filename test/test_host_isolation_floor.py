@@ -988,6 +988,33 @@ class TestTheSharedKiroPathsArePinned:
             imported = importlib.import_module(module)
             assert hasattr(imported, attr), f"{module} has no attribute {attr!r}"
 
+    def test_the_run_later_home_is_pinned_when_no_test_imported_it_yet(
+        self, tmp_path, monkeypatch, _floor_monkeypatch
+    ) -> None:
+        """A spawn imports ``sandbox_run_later`` at call time, after the floor ran.
+
+        An app test under ``src/`` loads only the rootdir conftest, so nothing imports
+        the module before setup. This drives the fixture BODY with the module evicted
+        from ``sys.modules``: the run-later home can be pinned afterwards only if the
+        fixture imported the module itself.
+        """
+        import kiro_crew
+
+        original = sys.modules["kiro_crew.sandbox_run_later"]
+        monkeypatch.setattr(kiro_crew, "sandbox_run_later", original, raising=False)
+        monkeypatch.delitem(sys.modules, "kiro_crew.sandbox_run_later")
+
+        body = _root._isolate_shared_kiro_paths
+        body = getattr(body, "__wrapped__", body)
+        body(lambda name: tmp_path / name, _floor_monkeypatch)
+
+        reimported = sys.modules.get("kiro_crew.sandbox_run_later")
+        assert reimported is not None and reimported is not original, (
+            "the floor did not import sandbox_run_later, so a spawn in a test that never "
+            "imported it creates the run-later folders in the operator's real home"
+        )
+        assert reimported._DEFAULT_RUN_LATER_HOME == tmp_path / "kiro-home"
+
 
 class TestTheSharedKiroPathRatchet:
     """A NEW import-time ``Path.home()`` binding must not land unpinned.
@@ -1001,10 +1028,6 @@ class TestTheSharedKiroPathRatchet:
     #: Import-time ``Path.home()`` bindings that deliberately need no redirect.
     #: Each entry states why, in the same spirit as
     #: ``test_spawn_preexec_guard.py``'s ``_ALLOWED``.
-    #:
-    #: Note the two shapes here are excluded for OPPOSITE reasons: the launchd paths
-    #: are already redirected somewhere else, while the security anchors must NOT be
-    #: redirected at all.
     _EXCLUDED: dict[tuple[str, str], str] = {
         # Already redirected, by the rootdir conftest's own ``_isolate_launchd_paths``
         # fixture. It has to move the whole macOS launchd set together (PLIST_DIR,
@@ -1019,15 +1042,6 @@ class TestTheSharedKiroPathRatchet:
         # shape and need no exclusion. Their anchor rule ("must name the REAL
         # home"; stub the READER, never move the anchor) is carried forward by
         # ``test_identity_stores.py::TestUsageTuplesAnchorTheRealHome``.
-        # An ALLOW-LIST root, so the same rule applies from the other direction: the
-        # file browser's first permitted root is the operator's real home BY DESIGN,
-        # since that is the directory the user is entitled to browse. Redirecting it
-        # would make every containment test assert against a root that does not ship.
-        # Nothing here writes: the module reads the value to bound path resolution.
-        (
-            "kiro_crew/apps/builtins/file_explorer/server.py",
-            "_HOME",
-        ): "security anchor: the browsing allow-list root",
     }
 
     @staticmethod
@@ -1734,7 +1748,6 @@ class TestGitAutoMaintenanceIsOff:
             "ai_review_git",
             "ai_review_shallow_fetch_env",
             "apps_registry_init",
-            "dev_fleet_allowlisted_env",
             "file_line_cap_git",
             "macos_gate_git_env",
         ],
@@ -1800,12 +1813,6 @@ class TestGitAutoMaintenanceIsOff:
         module._init_registry_fixture_repo(run)
         return run
 
-    def _drive_dev_fleet_allowlisted_env(self, repo, tmp_path):
-        module = importlib.import_module("test_dev_fleet_app")
-        run = self._run_git(repo, module._allowlisted_fixture_git_env())
-        run("init", "-q")
-        return run
-
     def _drive_file_line_cap_git(self, repo, tmp_path):
         module = importlib.import_module("test_file_line_cap")
         module._git(repo, "init", "-q")
@@ -1853,7 +1860,6 @@ class TestGitAutoMaintenanceIsOff:
             "ai_review_git",
             "ai_review_shallow_fetch_env",
             "apps_registry_init",
-            "dev_fleet_allowlisted_env",
             "file_line_cap_git",
             "macos_gate_git_env",
         ],

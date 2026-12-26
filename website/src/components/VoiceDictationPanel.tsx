@@ -45,6 +45,9 @@ interface Props {
   gestureDriven?: boolean
   /** `stt.submit_on_release`: clicking the mic sends in either transport. */
   submitOnRelease?: boolean
+  /** The user edited during this capture, so clicking the mic keeps a draft
+   *  instead of sending, even under `submitOnRelease`. */
+  edited?: boolean
   /** What the speech model this session waits on is doing: fetching, or loading. */
   download?: SttModelProgress | null
   /** The recording is muted: the mic is open, nothing is sent, the timer runs. */
@@ -54,7 +57,7 @@ interface Props {
 }
 
 /** The capture status row and live waveform shown above the composer's text box. */
-export default function VoiceDictationPanel({ sampleRef, transcript, deviceLabel, deviceId, onSelectDevice, deviceSwitchIsLive, streaming, gestureDriven, submitOnRelease, download, muted = false, onToggleMute }: Props) {
+export default function VoiceDictationPanel({ sampleRef, transcript, deviceLabel, deviceId, onSelectDevice, deviceSwitchIsLive, streaming, gestureDriven, submitOnRelease, edited = false, download, muted = false, onToggleMute }: Props) {
   const capturing = useIsPresent()
   const transcriptRef = useRef<HTMLDivElement>(null)
   const followTranscriptRef = useRef(true)
@@ -100,7 +103,7 @@ export default function VoiceDictationPanel({ sampleRef, transcript, deviceLabel
           )}
           {capturing && !gestureDriven && (
             <span className="ml-auto whitespace-nowrap text-text font-normal font-mono text-[11px]">
-              {submitOnRelease
+              {submitOnRelease && !edited
                 ? i18nT('components.voiceDictationPanel.esc_to_cancel_click_mic_to_send')
                 : streaming
                   ? i18nT('components.voiceDictationPanel.esc_to_cancel_enter_to_send')
@@ -109,11 +112,6 @@ export default function VoiceDictationPanel({ sampleRef, transcript, deviceLabel
           )}
         </div>
         <LevelBars sampleRef={sampleRef} />
-        {capturing && streaming && !gestureDriven && (
-          <div className="text-[11.5px] text-muted" data-testid="voice-dictation-edit-locked">
-            {i18nT('components.voiceDictationPanel.editing_resumes_when_you_stop')}
-          </div>
-        )}
         {transcript && (
           <div
             ref={transcriptRef}

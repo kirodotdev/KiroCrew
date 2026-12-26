@@ -1206,7 +1206,7 @@ class TestCronAckedItems:
     """Cron callback with acked_items."""
 
     @pytest.mark.asyncio
-    async def test_acked_items_appended_to_message(self):
+    async def test_acked_items_reach_the_request_prefix(self):
         orch = _make_orchestrator()
         orch.sessions = _mock_sessions()
         orch.ctx_builder = _mock_context_builder()
@@ -1268,9 +1268,9 @@ class TestCronAckedItems:
                     result = await callback(job)
 
         assert result == "acked result"
-        call_args = orch.ctx_builder.build_message.call_args[0][0]
-        assert "item1" in call_args
-        assert "item2" in call_args
+        call = orch.ctx_builder.build_message.call_args
+        assert call.args[0] == "run"
+        assert "- item1\n- item2" in call.kwargs["request_prefix_context"]
 
 
 # ═══════════════════════════════════════════════════════════════════════════

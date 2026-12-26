@@ -143,6 +143,7 @@ def _turn(renderer: Any) -> ChannelTurn:
         user_text="hi",
         renderer=renderer,
         approval_mode="auto",
+        owner="",
     )
 
 
@@ -285,14 +286,15 @@ def test_every_pipeline_channel_stop_path_records_the_stop() -> None:
 
 def test_the_driver_reaches_its_renderer_only_through_the_guarded_surface() -> None:
     """Tripwire for the wrapper: the guard subclasses ``Renderer`` and forwards
-    every declared handler, but the two methods the driver itself calls are the
-    ones that carry the hold logic. A driver that starts calling something else
-    must widen the guard on purpose, not silently bypass it."""
+    every declared handler, but the methods the driver itself calls are the ones
+    that carry the hold logic (``dispatch``, ``on_turn_start``) or must reach the
+    wrapped renderer (``localize_notice``). A driver that starts calling
+    something else must widen the guard on purpose, not silently bypass it."""
     source = (Path(__file__).resolve().parents[1] / "src/kiro_crew/messaging/driver.py").read_text(
         encoding="utf-8"
     )
     used = set(re.findall(r"self\.renderer\.([a-z_]+)", source))
-    assert used == {"dispatch", "on_turn_start"}, used
+    assert used == {"dispatch", "on_turn_start", "localize_notice"}, used
     for name in used:
         assert name in D._TransientCompactionRetryGuard.__dict__, name
 

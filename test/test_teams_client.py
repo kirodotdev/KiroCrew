@@ -664,11 +664,11 @@ class TestOutbound:
     @pytest.mark.asyncio
     async def test_token_fetch_and_connector_send_use_the_proxy(self, monkeypatch) -> None:
         """On a proxy-only network both halves of a send must leave through the proxy."""
-        from urllib import request as urllib_request
+        from kiro_crew import http_proxy
 
         proxy = "http://proxy.invalid:3128"
-        monkeypatch.setattr(urllib_request, "getproxies", lambda: {"https": proxy})
-        monkeypatch.setattr(urllib_request, "proxy_bypass", lambda _host: False)
+        monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {"https": proxy})
+        monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass", lambda _host: False)
         client = TeamsClient(app_id=_APP_ID, app_password="pw")
         session = _FakeSession(
             [

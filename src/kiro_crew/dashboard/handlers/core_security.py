@@ -21,6 +21,7 @@ from kiro_crew.dashboard.handlers._shared import (
 )
 from kiro_crew.executors import discovery_executor
 from kiro_crew.security_posture import build_posture_snapshot_async, posture_counts_async
+from kiro_crew.sel import _UnavailableSecurityEventLog, sel_key_problem
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.core")
 
@@ -115,10 +116,16 @@ async def api_sel_verify(request: web.Request) -> web.Response:
     """GET /api/sel/verify — verify HMAC chain integrity.
 
     ``integrity`` is ``unverifiable`` when the segment dir refused to pin (or
-    was swapped mid-verification): the rotated segments were not checked, and
-    the endpoint must not answer ``ok`` over the live log alone. ``detail``
-    carries the reason and is empty when verifiable.
+    was swapped mid-verification), so the rotated segments were not checked,
+    or when a segment a later rotation record names is missing, unreadable,
+    out of order or shorter than when it was closed, a listed segment does not
+    open or an I/O error stops the check; the endpoint must not answer ``ok``
+    over any of them. ``detail`` carries the reason and is empty when
+    verifiable.
     """
+    denied = await require_owner_for_dashboard_caller(request, "sel.verify")
+    if denied is not None:
+        return denied
 
     # Same offload rationale as api_sel_events, including deferring _sel() into
     # the callable: verify_integrity() reads the whole log file to check the HMAC
@@ -130,12 +137,8 @@ async def api_sel_verify(request: web.Request) -> web.Response:
     result, dropped = await asyncio.get_running_loop().run_in_executor(
         discovery_executor(), _verify
     )
-    if not result.history_verifiable:
-        integrity = "unverifiable"
-    elif result.total == result.valid:
-        integrity = "ok"
-    else:
-        integrity = "compromised"
+    status = result.status
+    integrity = {"unverifiable": "unverifiable", "tampered": "compromised"}.get(status, "ok")
     return web.json_response(
         {
             "total": result.total,
@@ -148,7 +151,7 @@ async def api_sel_verify(request: web.Request) -> web.Response:
     )
 
 
-async def api_security_stats(_request: web.Request) -> web.Response:
+async def api_security_stats(request: web.Request) -> web.Response:
     """GET /api/security/stats — live security feature counts.
 
     Every count is DERIVED from the control it describes (``security_posture``),
@@ -163,6 +166,9 @@ async def api_security_stats(_request: web.Request) -> web.Response:
     Uses ``posture_counts_async`` rather than the full snapshot so serving three
     integers does not build (and serialize) the whole ~45 KB item payload.
     """
+    refusal = await require_owner_for_dashboard_caller(request, "security.stats")
+    if refusal is not None:
+        return refusal
     denied = 0
     try:
         from kiro_crew.dashboard.handlers.security import build_denied_commands_snapshot_async
@@ -191,8 +197,43 @@ async def api_security_posture(request: web.Request) -> web.Response:
     credential material, governance rule contents, or user data. See
     ``security_posture`` for the disclosure contract. Still the owner's (or a
     teammate's) view: which controls are off is a map for an attacker.
+
+    While the security log drops ordinary events (a signing key too short to sign with,
+    a log this process cannot open, or one whose latest events were lost), the
+    ``audit_surfaces`` control also carries ``recording_problem``, the reason.
     """
     denied = await require_owner_for_dashboard_caller(request, "security.posture")
     if denied is not None:
         return denied
-    return web.json_response(await build_posture_snapshot_async())
+
+    # Offloaded for the reason api_sel_events gives: _sel() may construct the log.
+    def _recording_problem() -> str:
+        log = _sel()
+        problem = sel_key_problem(log)
+        if problem:
+            return problem
+        if isinstance(log, _UnavailableSecurityEventLog):
+            return f"The security log cannot be opened ({log._reason()})."
+        # The current streak, not the lifetime count: the next event that lands ends it.
+        if log._drop_streak:
+            return (
+                f"The latest events could not be written to the security log {log._path}. "
+                "The gateway log gives the cause, such as a full disk."
+            )
+        return ""
+
+    # Read before the snapshot, whose audit summary reads the key too: a log that has
+    # opened stays open, so no problem here means no repair line there.
+    try:
+        problem = await asyncio.get_running_loop().run_in_executor(
+            discovery_executor(), _recording_problem
+        )
+    except Exception:  # the snapshot meets the same error and marks the control unavailable
+        logger.warning("Failed to read the security log's state", exc_info=True)
+        problem = ""
+    snapshot = await build_posture_snapshot_async()
+    for control in snapshot["controls"]:
+        # An unavailable control already says its state could not be read.
+        if problem and control["key"] == "audit_surfaces" and not control["unavailable"]:
+            control["recording_problem"] = problem
+    return web.json_response(snapshot)

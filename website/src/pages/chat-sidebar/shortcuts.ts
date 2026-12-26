@@ -22,16 +22,24 @@ export function useShortcutOrder({ sidebarRootRef, dispatch, localSlots }: {
   // columns all fall out of document order for free. Every session row is
   // stamped data-session-row={key} in exactly one place (renderSessionRow);
   // history rows use a separate renderer and are never captured. The no-deps
-  // effect runs after every commit but is double-guarded: setState bails on
-  // an order-identical array, and an empty read (sidebar collapsed, or a
+  // effect runs after every commit but is double-guarded: an order-identical
+  // read keeps the stored array, and an empty read (sidebar collapsed, or a
   // filter matching nothing) keeps the last-known order. For an unmounted
   // sidebar that preserves the pre-existing behavior; for a rendered sidebar
   // whose filter matches nothing it is a deliberate change from the old
   // memo (which published the empty list, falling back to store order) —
   // stale keys are dropped by both consumers, while backend insertion order
   // would be actively wrong.
-  const [shortcutOrderKeys, setShortcutOrderKeys] = useState<string[]>([])
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- run-after-every-commit is the point: the order is READ BACK from the DOM, and any dep list would be a re-derivation that can drift from what actually rendered (the drift this effect exists to eliminate). `[]` would freeze the order at mount. The update chain terminates because shortcutOrderKeys only feeds row BADGES — it never adds, removes or inerts a data-session-row node — so the second pass reads an identical order and the setState updater returns `prev`, which React bails out on.
+  // Held in a ref, not state: a reorder (a row bumped to the top, an unread
+  // flip) must not render the whole sidebar a second time just to refresh the
+  // digit badges, which show only while the jump modifier is held and then
+  // read the press-time snapshot below. `rearm` renders once when the
+  // modifier was held before the first read, so that snapshot is still taken.
+  const orderRef = useRef<string[]>([])
+  const [, rearm] = useState(0)
+  const digitModifierHeld = useDigitModifierHeld()
+  const heldOrderRef = useRef<string[] | null>(null)
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- run-after-every-commit is the point: the order is READ BACK from the DOM, and any dep list would be a re-derivation that can drift from what actually rendered (the drift this effect exists to eliminate). `[]` would freeze the order at mount. The effect renders nothing by itself: it writes a ref, and only re-arms one render when the jump modifier was held before the first read.
   useEffect(() => {
     const root = sidebarRootRef.current
     if (!root) return
@@ -53,9 +61,10 @@ export function useShortcutOrder({ sidebarRootRef, dispatch, localSlots }: {
     // row's badge and its digit's target drift apart.
     const keys = Array.from(new Set(rawKeys))
     if (keys.length === 0) return
-    setShortcutOrderKeys(prev =>
-      prev.length === keys.length && prev.every((v, i) => v === keys[i]) ? prev : keys,
-    )
+    const prev = orderRef.current
+    if (prev.length === keys.length && prev.every((v, i) => v === keys[i])) return
+    orderRef.current = keys
+    if (digitModifierHeld && heldOrderRef.current === null) rearm(n => n + 1)
   })
   // Freeze the shortcut order while the jump modifier is held. Under a
   // last-activity sort, background agent events (touchSlotActivity recency
@@ -68,23 +77,23 @@ export function useShortcutOrder({ sidebarRootRef, dispatch, localSlots }: {
   // same derived-state pattern ChatPage uses for filteredSlotsRef; the
   // `.length` guard re-arms the freeze if the modifier was held before the
   // first slots frame arrived.
-  const digitModifierHeld = useDigitModifierHeld()
-  const heldOrderRef = useRef<string[] | null>(null)
   if (!digitModifierHeld) heldOrderRef.current = null
-  else heldOrderRef.current ??= (shortcutOrderKeys.length ? shortcutOrderKeys : null)
-  const effectiveOrderKeys = heldOrderRef.current ?? shortcutOrderKeys
+  else heldOrderRef.current ??= (orderRef.current.length ? orderRef.current : null)
+  const effectiveOrderKeys = heldOrderRef.current ?? orderRef.current
   // Publish to the store for useKeyboardShortcuts (which reads at keypress
   // time). Diff-guarded so slot-detail churn that doesn't reorder rows never
   // dispatches. Deliberately not cleared on unmount: a last-known display
   // order beats falling back to backend insertion order while the sidebar is
-  // collapsed.
+  // collapsed. No deps, and declared after the read-back effect, so it runs
+  // after that effect in every commit and publishes the order just read.
   const lastPublishedOrderRef = useRef('')
   useEffect(() => {
-    const joined = effectiveOrderKeys.join('\n')
+    const order = heldOrderRef.current ?? orderRef.current
+    const joined = order.join('\n')
     if (joined === lastPublishedOrderRef.current) return
     lastPublishedOrderRef.current = joined
-    dispatch(setSidebarOrder(effectiveOrderKeys))
-  }, [effectiveOrderKeys, dispatch])
+    dispatch(setSidebarOrder(order))
+  })
 
   // First sessions in shortcut order → their jump label ('1'–'9', then the
   // letter sequence — see jumpLabelFor), shown as row badges while the jump

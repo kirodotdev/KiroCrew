@@ -24,14 +24,50 @@ import { createSlice, type PayloadAction } from '@reduxjs/toolkit'
 import type { InstanceDraft, InstanceFormValues } from '../types/instanceForm'
 import type { RemoteCrewAddLink } from '../lib/remoteCrewAddLink'
 import type { PaneRelayCrew } from '../lib/paneRelayCrews'
+import type { CrewIconKey } from '../components/crewIcons'
 
 export interface WarmConn {
   port: number
   token: string
+  /** A minted pane-relay capability (RFC rfc-remote-crew-pane-relay), set only when
+   *  the dashboard is on a non-loopback origin and the pane relay is on: the pane
+   *  then loads from the hub's own origin under `/instance-pane/<capability>/`
+   *  instead of the loopback forward port. Absent on the loopback path, which is
+   *  unchanged. Not the peer relay-client feature (lib/relayCrewPanes.ts). */
+  relayCapability?: string
+  /** The forward `port` the `relayCapability` was minted against. A capability is
+   *  bound to one forward generation; the gateway rebuilds the forward on a new
+   *  port, so a capability whose `relayCapabilityPort` no longer equals `port` is
+   *  stale and must be re-minted before the pane can load. */
+  relayCapabilityPort?: number
+  /** Epoch-ms deadline after which `relayCapability` is expired and must be
+   *  re-minted. Set from the mint's `expires_in_secs`; the viewport renews a few
+   *  seconds ahead of it so a long-lived pane never loads a dead capability. */
+  relayCapabilityExpiresAt?: number
+  /** Epoch-ms of the capability's ORIGINAL one-hour hard deadline. Renewal extends
+   *  only the soft deadline (`relayCapabilityExpiresAt`) and can never pass this, so
+   *  once the soft deadline reaches it there is nothing left to renew: only a fresh
+   *  mint (which starts a new hour and a new URL) continues the pane, once. */
+  relayCapabilityHardExpiresAt?: number
+  /** The forward generation (`connected_at`) `relayCapability` was minted
+   *  against. A same-port rebuild keeps `port` and changes the generation, so a
+   *  capability whose generation no longer matches the reported one is stale. */
+  relayCapabilityGeneration?: number
+  /** The capability can no longer serve the pane (its forward was rebuilt, it
+   *  lapsed, or it reached its hard deadline). The pane keeps its document (and
+   *  any unsent text) and shows a reconnect card instead of navigating itself. */
+  relayReconnectNeeded?: boolean
+  /** The relay refused this pane's capability (the remote runs another version,
+   *  the forward is down): the refusal's text, shown with a Retry in place of the
+   *  localhost-only card. Cleared by Retry. */
+  relayMintError?: string
 }
 
-/** `staleToken`: the dead pane the link's own reconnect replaces; its readiness does not count. */
-export interface PendingPaneSlot { id: string; key: string; staleToken?: string }
+/** What a crew's pane opens once it is ready: a session (`key`, a crew deep link) or a bot's
+ *  page (`member`, a Bots page row). `staleToken`: the dead pane the switch's own reconnect
+ *  replaces; its readiness does not count. */
+export type PendingPaneSlot = { id: string; staleToken?: string }
+  & ({ key: string; member?: never } | { member: string; key?: never })
 
 /** One switcher tab as relayed to an embedded pane (parent → frame). */
 export interface HostTab {
@@ -62,6 +98,9 @@ export interface HostTab {
   /** How the parent reaches this crew, for the row's "Private · <source>" line.
    *  Absent from an older parent's model, whose rows then show the host alone. */
   transport?: 'ssh' | 'ssm' | 'fargate'
+  /** The crew's icon as the parent stored it (components/crewIcons). Absent from an
+   *  older parent's model, whose tabs then show the bare state mark. */
+  icon?: CrewIconKey
 }
 
 /** The embedded pane's OWN tunnel status, used by its readout capsule (item 1). */
@@ -141,6 +180,8 @@ export interface HostModel {
    *  unless that storage holds an explicit choice (`loadChatCompleteNotify`).
    *  An older parent sends none, read as `false`. */
   chatCompleteNotify: boolean
+  /** The host opens its Remote Crews window on `mc-open-remote-crews`. False from an older host. */
+  crewActions?: boolean
 }
 
 /**
@@ -238,9 +279,9 @@ interface InstancesState {
    *  warm entry is dropped.
    *  Optional because tests preload partial slices. */
   connectError?: Record<string, string>
-  /** A `kirocrew://chat?crew=` link waiting for that crew's pane to be ready
-   *  (see lib/crewDeepLink.ts). One in total: a newer link replaces
-   *  it, and any switch to another pane drops it. */
+  /** A `kirocrew://chat?crew=` link, or a click on a bot of another crew, waiting
+   *  for that crew's pane to be ready (see lib/crewDeepLink.ts). One in total: a
+   *  newer one replaces it, and any switch to another pane drops it. */
   pendingPaneSlot: PendingPaneSlot | null
   host: HostModel | null
   crewForms: CrewFormState
@@ -250,6 +291,10 @@ interface InstancesState {
   relayLive?: string[]
   /** The relay Crew filling <main>, or null. */
   relayActive?: string | null
+  /** Relay Crews whose pane's page the desktop shell confirmed drew its own header
+   *  (a `header` pane event). Layout only: it lets the local top bar keep to its tab
+   *  strip above that pane, and decides nothing else. Absent means none. */
+  relayHeaders?: string[]
   /** Bumped by every choice of what fills <main> (Local, an SSH Crew, a relay tab, the start of
    *  a relay open). A relay open's answer makes its Crew active only while this still holds the
    *  value its start returned, so a late answer never overrides a newer choice. */
@@ -265,6 +310,14 @@ export interface RelayTab { id: string; name: string }
 /** Whether a remote Crew, SSH or relay, covers the local one: `setActiveId(null)` brings it forward. */
 export const localCovered = (s: { instances?: Pick<InstancesState, 'activeId' | 'relayActive'> }) =>
   s.instances?.activeId != null || s.instances?.relayActive != null
+
+/** Whether the relay Crew in front draws its own header, as the desktop shell confirmed
+ *  for that pane. False for every other tab, and for a pane whose page is older, still
+ *  loading or reloaded without one: the local top bar then keeps all its controls. */
+export const relayHeaderInFront = (s: { instances?: Pick<InstancesState, 'relayActive' | 'relayHeaders'> }) => {
+  const front = s.instances?.relayActive
+  return front != null && (s.instances?.relayHeaders ?? []).includes(front)
+}
 
 // Switch the page body to instance `id`, or to the local dashboard for null.
 function activate(state: InstancesState, id: string | null) {
@@ -299,9 +352,9 @@ const instancesSlice = createSlice({
   reducers: {
     setWarm(
       state,
-      action: PayloadAction<{ id: string; conn: WarmConn; keepTokenIfPortUnchanged?: boolean }>,
+      action: PayloadAction<{ id: string; conn: WarmConn; keepTokenIfPortUnchanged?: boolean; keepRecency?: boolean }>,
     ) {
-      const { id, keepTokenIfPortUnchanged } = action.payload
+      const { id, keepTokenIfPortUnchanged, keepRecency } = action.payload
       const prev = state.warm[id]
       // A connect warm-writer (`connectInstanceInto`) re-mints a token on every
       // call, so two warm paths firing on load — auto-connect and auto-warm —
@@ -313,17 +366,45 @@ const instancesSlice = createSlice({
       // and a port change (tunnel rebuild) both leave this flag off and swap the
       // token as before.
       const keepToken = !!keepTokenIfPortUnchanged && !!prev && prev.port === action.payload.conn.port && !!prev.token
-      const conn: WarmConn = keepToken ? { ...action.payload.conn, token: prev.token } : action.payload.conn
+      const next: WarmConn = keepToken ? { ...action.payload.conn, token: prev.token } : action.payload.conn
+      // No writer drops a LOADED relay pane's capability. A writer that knows
+      // nothing of the relay (a token refresh, an auto-reconnect, a connect that
+      // lands on a new port) hands back a bare `{port, token}`; dropping the
+      // capability there would unmount the pane and reload it, losing unsent
+      // text. So the relay fields carry over, and a forward that moved to another
+      // port raises the reconnect card instead (the capability is bound to the
+      // old forward, so only the person decides when to start over). A writer
+      // that means to clear them (the reconnect card itself) names the key.
+      const carryRelay = !!prev?.relayCapability && !('relayCapability' in next)
+      const conn: WarmConn = carryRelay
+        ? {
+            ...next,
+            relayCapability: prev.relayCapability,
+            relayCapabilityPort: prev.relayCapabilityPort,
+            relayCapabilityGeneration: prev.relayCapabilityGeneration,
+            relayCapabilityExpiresAt: prev.relayCapabilityExpiresAt,
+            relayCapabilityHardExpiresAt: prev.relayCapabilityHardExpiresAt,
+            relayReconnectNeeded: prev.relayReconnectNeeded || prev.port !== next.port,
+          }
+        : next
       // A new port/token changes the iframe src (srcFor), which reloads the
       // pane — its previous readiness no longer describes what's on screen.
       // Tests preload partial slices, so tolerate a missing `ready` map.
       if (!state.ready) state.ready = {}
-      if (!prev || prev.port !== conn.port || prev.token !== conn.token) {
+      // A relayed pane's URL holds only its capability, so a carried capability
+      // reloads nothing whatever the port or token did.
+      const reloads = !prev
+        || (!carryRelay && (prev.port !== conn.port || prev.token !== conn.token))
+        || prev.relayCapability !== conn.relayCapability
+      if (reloads) {
         delete state.ready[id]
       }
       if (state.connectError) delete state.connectError[id]
       state.warm[id] = conn
-      state.mru = [id, ...state.mru.filter(x => x !== id)]
+      // A background write (a relay capability renewal or status) is not a visit:
+      // it keeps the pane's place in `mru`, which the warm-set eviction reads, so
+      // it never makes another pane the least recent one.
+      if (!(keepRecency && state.mru.includes(id))) state.mru = [id, ...state.mru.filter(x => x !== id)]
     },
     setConnectError(state, action: PayloadAction<{ id: string; error: string }>) {
       if (!state.connectError) state.connectError = {}
@@ -368,7 +449,17 @@ const instancesSlice = createSlice({
       const id = action.payload
       state.relayLive = (state.relayLive ?? []).filter(x => x !== id)
       state.relayTabs = (state.relayTabs ?? []).filter(t => t.id !== id)
+      if (state.relayHeaders) state.relayHeaders = state.relayHeaders.filter(x => x !== id)
       if (state.relayActive === id) state.relayActive = null
+    },
+    /** The shell read whether a pane's page drew its own header: after each load, and again
+     *  while the pane is in front. Anything but `true` takes the Crew off the list. */
+    relayPaneHeader(state, action: PayloadAction<{ id: string; drawn: boolean }>) {
+      const { id, drawn } = action.payload
+      const listed = (state.relayHeaders ?? []).includes(id)
+      // The shell says it again each time the tab comes to the front: no change, no new list.
+      if ((drawn === true) === listed) return
+      state.relayHeaders = drawn === true ? [...(state.relayHeaders ?? []), id] : (state.relayHeaders ?? []).filter(x => x !== id)
     },
     /** Pure client-state teardown for one connection (no API call). */
     removeWarm(state, action: PayloadAction<string>) {
@@ -465,6 +556,7 @@ export const {
   relayOpenEnded,
   relayPaneOpened,
   relayPaneClosed,
+  relayPaneHeader,
   removeWarm,
   setPendingPaneSlot,
   setPaneReady,

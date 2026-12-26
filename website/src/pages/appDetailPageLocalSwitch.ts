@@ -13,7 +13,7 @@
 import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
 import { appDisplayName } from '../components/appstore/appManifest'
-import { backendRefusedNotice } from '../components/appstore/backendRefused'
+import { appActionNotice } from '../components/appstore/backendRefused'
 import type { TrustAppTarget } from '../components/appstore/TrustAppModal'
 import { trustGrants } from '../components/appstore/trustGrants'
 import type { AppInfo } from './appDetailPageTypes'
@@ -49,10 +49,11 @@ export function openLocalSourceSwitch(app: AppInfo, repository: string, handlers
       const result = await api.updateApp(app.name, `registry:${app.name}`, repository) as
         { notice?: string; backend_refused?: string } | undefined
       await handlers.settle()
-      // The same outcomes the Sync path reports: a backend the host refused is
-      // a warning, and an update that newly asks for chat control leaves the
-      // app disabled under its own persistent notice instead of a toast.
-      const refused = backendRefusedNotice(appDisplayName(app), result)
+      // The same outcomes the Sync path reports: a backend the host refused or a
+      // gateway warning is a warning, and an update that newly asks for chat
+      // control leaves the app disabled under its own persistent notice instead
+      // of a toast.
+      const refused = appActionNotice(appDisplayName(app), result, 'update')
       if (refused) handlers.setBackendRefusedMsg(refused)
       else if (result?.notice !== 'session_approval_reconsent') {
         handlers.showSuccess(i18nT('pages.appsPage.updated_from_its_repository', { name: appDisplayName(app) }))

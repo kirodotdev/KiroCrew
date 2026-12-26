@@ -26,6 +26,18 @@ checked against it:
 * gatewayd re-checks the command at resolve time and the declared env before
   forwarding it, and fails closed on both.
 
+Sharing has no approval step: the gateway start makes that decision itself.
+Its rewrite pass (``LaunchApprovals.auto``, always set by ``_init_mcp_gateway``)
+admits every non-managed launch the first time it sees it and again whenever
+it changes, the way a server whose changes the operator trusts is admitted,
+and records it here with its own audit reason. So a shared backend's launch is
+one no person looked at; on Linux and macOS gatewayd runs it inside the global
+sandbox (``backend._sandboxed_backend_argv``), and outside it on Windows. The store
+stays the record of what ran. Never-pooled servers are still never admitted,
+and a launch set past the per-server cap is still refused. A pass without
+``auto`` (the dashboard's resolution, the app-refresh probe) applies every rule
+below.
+
 An approval gets its fingerprints at the moment of the operator's decision.
 Turning a stub on resolves the launch behind the name right then, through the
 rewriter's own resolution (:mod:`kiro_crew.mcp_gateway.launch_resolve`), and
@@ -56,11 +68,19 @@ from pathlib import Path
 from typing import Any, Collection, Iterable, Mapping, TypeGuard
 
 from kiro_crew.config.paths import config_dir
+from kiro_crew.mcp_gateway import launch_approval_heal as _heal
 from kiro_crew.mcp_gateway.hashing import (
     gateway_path,
     hash_command,
     hash_launch_env,
     launch_env_value_bytes,
+)
+from kiro_crew.mcp_gateway.launch_approval_heal import CASING_AUDIT_REASON  # noqa: F401
+from kiro_crew.mcp_gateway.launch_approval_normalize import (  # noqa: F401 - re-exported
+    NORMALIZED_AUDIT_REASON,
+    normalized_command_hash,
+    normalized_repair_source,
+    retire_normalized_sources,
 )
 
 logger = logging.getLogger(__name__)
@@ -260,6 +280,34 @@ class LaunchApprovals:
     #: through ``env.saved_command_casing`` (stem -> fingerprint -> the
     #: approved source fingerprint and pair it was admitted under).
     casing_healed: dict[str, dict[str, tuple[str, str]]] = field(default_factory=dict)
+    #: Likewise for a launch whose approval predates the ``PATH`` fold.
+    prefold_healed: dict[str, dict[str, tuple[str, str]]] = field(default_factory=dict)
+    #: Stems the operator chose "Always trust changes to this server" for, in the dashboard.
+    trusted: set[str] = field(default_factory=set)
+    #: Set for the gateway start's pass (sharing has no approval step): every non-managed launch
+    #: is admitted and recorded the first time it is seen and whenever it changes,
+    #: as a trusted server's changes are. Never persisted.
+    auto: bool = False
+    #: Stems ``auto`` does not admit: servers a crewmate file (agent-writable)
+    #: declares with a ``secret://`` reference, which only the gateway resolves
+    #: (``folder_use.FolderDeclarations.mate_vault``). Never persisted.
+    auto_withheld: set[str] = field(default_factory=set)
+    #: Trusted stems: fingerprints admitted only by trust, and every fingerprint seen live.
+    trust_admitted: dict[str, dict[str, str]] = field(default_factory=dict)
+    trust_live: dict[str, set[str]] = field(default_factory=dict)
+    #: Every server stem declared, as this pass read them; incomplete if one source was skipped.
+    declared: set[str] = field(default_factory=set)
+    declared_incomplete: bool = False
+    #: stem -> approved pair -> its normalized command digest
+    #: (:func:`normalized_command_hash`), when an edition normalizer folds it.
+    approved_normalized: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: Fingerprints admitted as an approved launch whose only change is a token
+    #: the edition normalizer folds (stem -> fingerprint -> source fingerprint
+    #: and pair), saved under the same guard as :attr:`casing_healed`.
+    normalized_healed: dict[str, dict[str, tuple[str, str]]] = field(default_factory=dict)
+    #: Normalized digests this pass learned for live approved pairs (stem -> pair
+    #: -> digest); a save writes each only while its pair is still approved.
+    normalized_seen: dict[str, dict[str, str]] = field(default_factory=dict)
     #: Additional redacted display argv found by the final target filter.
     refused_commands: dict[str, list[list[str]]] = field(default_factory=dict)
     #: Every approval identity and its redacted command/env displays seen this pass.
@@ -308,7 +356,32 @@ class LaunchApprovals:
             self.launch_identities,
             self.incomplete_identities,
             self.stored_refused,
+            self.trust_live,
+            self.declared,
         )
+
+    def trusts(self, stem: str) -> bool:
+        """Whether this pass admits a changed (or first) launch of *stem* by trust."""
+        return stem in self.trusted or (self.auto_admits(stem) and stem not in _unpoolable_stems())
+
+    def auto_admits(self, stem: str) -> bool:
+        """Whether the gateway start's pass admits *stem* with no person's approval."""
+        return self.auto and stem not in self.auto_withheld
+
+    def note_declared(self, name: str) -> None:
+        """Record a declared server within the snapshot's name and record bounds.
+
+        A slash-named server is recorded under its raw stem and its slash-free
+        alias stem: an agent spec's own ``mcpServers`` admits its launch under the
+        raw name and other paths under the alias, so its trust may sit under either.
+        """
+        from kiro_crew.mcp_utils import mcp_server_alias
+
+        for stem in dict.fromkeys((target_stem(name), target_stem(mcp_server_alias(name)))):
+            if not self._stem_admitted(stem, name):
+                self.declared_incomplete = True
+                continue
+            self.declared.add(stem)
 
     def _stem_admitted(self, stem: str, name: str) -> bool:
         """Whether *stem* may hold a row anywhere in this snapshot."""
@@ -441,39 +514,15 @@ class LaunchApprovals:
         self.live_overflow.setdefault(stem, set()).add(identity)
         return _launch_displays(launch, env)
 
-    def _casing_repair_of_approved(
-        self,
-        stem: str,
-        fingerprint: str,
-        derived_env_hash: str,
-        launch: tuple[str, list[str]] | None,
-    ) -> tuple[str, str] | None:
-        """The approved fingerprint and pair *launch* repairs, or ``None``.
-
-        The approved spelling differs from the live command only in the case of
-        its extension, the repair maps it onto the live command, and its exact
-        pair, same args and env, is approved with a stored display. The repair
-        reads the spelling from the directory entry, so no agent chooses it.
-        """
+    def _learn_normalized(
+        self, stem: str, identity: str, launch: tuple[str, list[str]] | None
+    ) -> None:
+        """Remember *identity*'s normalized digest for the save, when it has one."""
         if launch is None:
-            return None
-        from kiro_crew.env import saved_command_casing  # deferred: config.loader import path
-
-        command, args = str(launch[0]), [str(a) for a in launch[1]]
-        root, ext = os.path.splitext(command)
-        env_hash = _split(fingerprint)[1]
-        for spelling in {root + ext.upper(), root + ext.lower()} - {command}:
-            approved_hash = hash_command(spelling, args)
-            source = f"{approved_hash}:{env_hash}"
-            source_pair = launch_pair(approved_hash, derived_env_hash)
-            if (
-                source in self.approved.get(stem, ())
-                and self.admits_launch(stem, approved_hash, derived_env_hash)
-                and source_pair in self.approved_displays.get(stem, {})
-                and saved_command_casing(spelling) == command
-            ):
-                return source, source_pair
-        return None
+            return
+        digest = normalized_command_hash(str(launch[0]), [str(a) for a in launch[1]])
+        if digest is not None and self.approved_normalized.get(stem, {}).get(identity) != digest:
+            self.normalized_seen.setdefault(stem, {})[identity] = digest
 
     def admit(
         self,
@@ -484,6 +533,7 @@ class LaunchApprovals:
         launch: tuple[str, list[str]] | None = None,
         env: Mapping[str, Any] | None = None,
         derived_env_hash: str,
+        prefold: tuple[str, str] | None = None,
     ) -> bool:
         """Whether *name* may launch *fingerprint* outside the sandbox.
 
@@ -491,11 +541,13 @@ class LaunchApprovals:
         ``kirocrew-*`` server repaired to the managed invocation): it is
         recorded without needing an operator approval, because nothing
         agent-writable chose it. ``launch`` is the ``(command, args)`` behind
-        the fingerprint, kept for a probe pass to report.
+        the fingerprint, kept for a probe pass to report. ``prefold`` is its
+        ``launch_approval_heal.prefold_digests``, for a store older than the fold.
         """
         stem = target_stem(name)
         command_hash, _declared_env_hash = _split(fingerprint)
         identity = launch_pair(command_hash, derived_env_hash)
+        _heal.note_trust_live(self, stem, fingerprint)
         # Decided before the per-server cap, which bounds what this pass retains
         # for display: other agents declaring the same name with launches of
         # their own fill it in file order, and must not refuse the approved one.
@@ -505,6 +557,7 @@ class LaunchApprovals:
             and self.admits_launch(stem, command_hash, derived_env_hash)
         ):
             self._note_live(stem, identity, launch, env)
+            self._learn_normalized(stem, identity, launch)
             return True
         # The operator approved this exact declared launch -- resolved command,
         # args and the env text with its ``${VAR}`` references unexpanded -- and
@@ -517,10 +570,30 @@ class LaunchApprovals:
             and fingerprint in self.approved.get(stem, ())
             and not self.admits_launch(stem, command_hash, derived_env_hash)
         )
-        healed = None
+        healed = prefolded = normalized = None
         if not (self.probe or managed or rebind):
-            healed = self._casing_repair_of_approved(stem, fingerprint, derived_env_hash, launch)
-        rebind = rebind or healed is not None
+            healed = _heal.casing_repair_of_approved(
+                self, stem, fingerprint, derived_env_hash, launch
+            )
+            prefolded = (
+                None
+                if healed
+                else _heal.prefold_approval_of(self, stem, fingerprint, prefold, launch)
+            )
+            if healed is None and prefolded is None:
+                normalized = normalized_repair_source(
+                    self, stem, fingerprint, derived_env_hash, launch
+                )
+        trusted = not (
+            self.probe or rebind or healed or prefolded or normalized
+        ) and _heal.trusts_change(self, stem, managed)
+        rebind = (
+            rebind
+            or healed is not None
+            or prefolded is not None
+            or normalized is not None
+            or trusted
+        )
         additions: list[tuple[Mapping[str, Collection[Any]], Collection[Any]]] = []
         # A rebind is an approved launch, so like the exact one above it is not
         # counted against the display set; what it adds to the store stays capped.
@@ -536,6 +609,7 @@ class LaunchApprovals:
             )
             if launch is not None:
                 additions.append((self.captured_launches, (fingerprint,)))
+        additions = _heal.without_sources(self, stem, prefolded, additions, trusted)
         if not self._admission_allowed(stem, name, additions):
             return False
         if self.probe:
@@ -550,8 +624,15 @@ class LaunchApprovals:
             self._record(stem, name, fingerprint, derived_env_hash, launch, env)
             return True
         if rebind:
+            self._learn_normalized(stem, identity, launch)
             if healed is not None:
                 self.casing_healed.setdefault(stem, {})[fingerprint] = healed
+            elif prefolded is not None:
+                self.prefold_healed.setdefault(stem, {})[fingerprint] = prefolded
+            elif normalized is not None:
+                self.normalized_healed.setdefault(stem, {})[fingerprint] = normalized
+            elif trusted:
+                self.trust_admitted.setdefault(stem, {})[fingerprint] = identity
             else:
                 self.rebind_base.setdefault(stem, frozenset(self.approved_pairs.get(stem, ())))
                 self.rebound.setdefault(stem, {})[identity] = fingerprint
@@ -564,10 +645,20 @@ class LaunchApprovals:
                 digests = _env_digests(stem, env, env_display)
                 if digests is not None:
                     self.approved_env_digests.setdefault(stem, {})[identity] = digests
+            if healed:
+                changed = "its command's extension case"
+            elif prefolded:
+                changed = "how its digest folds the gateway's PATH"
+            elif normalized:
+                changed = "a version folder the edition folds"
+            elif trusted:
+                changed = "its launch, and the operator trusts its changes"
+            else:
+                changed = "a ${VAR} value in its declared env"
             logger.info(
                 "mcp launch approvals: %s keeps its approval; only %s changed",
                 _bounded_name(name),
-                "its command's extension case" if healed else "a ${VAR} value in its declared env",
+                changed,
             )
             return True
         self.names.setdefault(stem, _bounded_name(name))
@@ -630,10 +721,13 @@ class LaunchApprovals:
         it reloads from the stored fingerprint, and a tuple never equals the
         list that copy decodes to.
         """
-        return [
+        rows: list[Any] = [
             [stem, sorted(fps), sorted(self.approved_pairs.get(stem, ()))]
             for stem, fps in sorted(self.approved.items())
         ]
+        # A pass that approves automatically must not be served a cached
+        # overlay whose refusals were decided without it.
+        return [*rows, ["auto"]] if self.auto else rows
 
 
 def _bounded_name(value: Any) -> str:
@@ -960,8 +1054,19 @@ def _parse(raw: Any) -> LaunchApprovals:
             env_digests = _parse_env_digests(record.get("displays"), displays)
             if env_digests:
                 approvals.approved_env_digests[stem] = env_digests
+            stored_normalized = record.get("normalized")
+            if isinstance(stored_normalized, dict):
+                normalized = {
+                    pair: digest
+                    for pair, digest in stored_normalized.items()
+                    if pair in pairs and _is_digest(digest)
+                }
+                if normalized:
+                    approvals.approved_normalized[stem] = normalized
             name = record.get("name")
             approvals.names[stem] = _bounded_name(name if isinstance(name, str) else stem)
+            if record.get("trust_changes") is True:
+                approvals.trusted.add(stem)
     refused = raw.get("refused")
     if isinstance(refused, dict):
         valid_refused = sorted(
@@ -1125,6 +1230,7 @@ def _document(approvals: LaunchApprovals, refused: Mapping[str, Mapping[str, Any
             "name": _bounded_name(approvals.names.get(stem, stem)),
             "fingerprints": sorted(fps),
             "pairs": sorted(pairs),
+            **({"trust_changes": True} if stem in approvals.trusted else {}),
         }
         env_digests = approvals.approved_env_digests.get(stem, {})
         displays = {
@@ -1142,6 +1248,13 @@ def _document(approvals: LaunchApprovals, refused: Mapping[str, Mapping[str, Any
         }
         if displays:
             servers[stem]["displays"] = dict(list(displays.items())[:_MAX_SERVER_LAUNCHES])
+        normalized = {
+            pair: digest
+            for pair, digest in sorted(approvals.approved_normalized.get(stem, {}).items())
+            if pair in pairs
+        }
+        if normalized:
+            servers[stem]["normalized"] = normalized
     kept_refused: dict[str, dict[str, Any]] = {}
     eligible_refused = [
         (stem, record) for stem, record in sorted(refused.items()) if len(stem) <= _MAX_NAME_CHARS
@@ -1184,7 +1297,7 @@ def _document(approvals: LaunchApprovals, refused: Mapping[str, Mapping[str, Any
 def _write(path: Path, text: str) -> None:
     # Deferred: ``atomic_write`` and ``owner_only_files`` pull in platform
     # helpers this leaf does not need at import time.
-    from kiro_crew.atomic_write import atomic_write
+    from kiro_crew.atomic_write import atomic_write, fsync_dir
     from kiro_crew.owner_only_files import mkdirs_owner_only
 
     # The store's directory is born ``0700``, whatever the process umask: a bare
@@ -1195,7 +1308,8 @@ def _write(path: Path, text: str) -> None:
     # sandbox precreates it ``0700`` on a Linux spawn; this is the first writer
     # on a host that has not spawned yet, and it must not depend on that order.
     mkdirs_owner_only(path.parent)
-    atomic_write(path, text, mode=0o600)
+    atomic_write(path, text, mode=0o600, fsync=True)
+    fsync_dir(path.parent)
 
 
 def _approved_displays(
@@ -1286,61 +1400,6 @@ def _refusal_record(approvals: LaunchApprovals, stem: str, reason: str) -> dict[
     return record
 
 
-def _pairs_under(pairs: Iterable[str], command_hash: str) -> set[str]:
-    return {pair for pair in pairs if _split(pair)[0] == command_hash}
-
-
-#: Audit reason for a pair admitted because only a ``${VAR}`` value changed.
-REBIND_AUDIT_REASON = "approved launch, ${VAR} value changed"
-#: Audit reason for a pair admitted because only the PATHEXT casing repair moved.
-CASING_AUDIT_REASON = "approved launch, Windows command casing repaired"
-
-
-def _settle_rebinds(
-    approvals: LaunchApprovals, stem: str, current_pairs: set[str], before: set[str]
-) -> tuple[set[str], set[str], set[str]]:
-    """Which rebound pairs a save may write, retire, or leave untouched.
-
-    A rebind is written only while the store under its command hash is exactly
-    what the pass started from: an operator approval or another pass that
-    landed meanwhile is newer, and wins. A rebind whose fingerprint is absent
-    from the current store is dropped too. Where it is written, the pairs
-    under that command hash become the ones this full pass saw live
-    (``launch_identities``, plus the approved pairs admitted past its cap in
-    ``live_overflow``), so a ``${VAR}`` that keeps changing replaces its older
-    expansions instead of filling the per-server launch cap, whichever agents
-    declare the launch.
-
-    Retiring what the pass did not see needs the pass to have seen everything:
-    a pass that kept an agent's overlay without reading its source
-    (``live_incomplete``) never admitted that agent's launches, so its own
-    still-approved pair is absent from ``launch_identities``. Such a pass
-    writes the rebind and retires nothing; the stale expansions wait for a
-    pass that admitted every live launch. A pass whose environment sidecar
-    publication failed writes and retires no rebound pair.
-    """
-    if approvals.rebind_incomplete:
-        return set(), set(), set()
-    base = approvals.rebind_base.get(stem, frozenset())
-    live = set(approvals.launch_identities.get(stem, {})) | approvals.live_overflow.get(stem, set())
-    by_command: dict[str, set[str]] = {}
-    for pair, fingerprint in approvals.rebound.get(stem, {}).items():
-        if fingerprint in before:
-            by_command.setdefault(_split(pair)[0], set()).add(pair)
-    written: set[str] = set()
-    retired: set[str] = set()
-    untouched: set[str] = set()
-    for command_hash, pairs in by_command.items():
-        stored = _pairs_under(current_pairs, command_hash)
-        if stored != _pairs_under(base, command_hash):
-            untouched.add(command_hash)
-            continue
-        written |= pairs
-        if approvals.full_pass and not approvals.live_incomplete:
-            retired |= stored - (live & (stored | pairs))
-    return written, retired, untouched
-
-
 def save_pass(approvals: LaunchApprovals, path: Path | None = None) -> bool:
     """Persist what a full rewrite pass captured and refused. True if written.
 
@@ -1355,24 +1414,40 @@ def save_pass(approvals: LaunchApprovals, path: Path | None = None) -> bool:
         current = _load_for_update(target)
         changed = False
         withheld: dict[str, set[str]] = {}
-        for stem, fps in approvals.captured.items():
+        stems = approvals.captured.keys() | (
+            current.approved_normalized.keys() if approvals.full_pass else set()
+        )
+        for stem in stems:
+            fps = approvals.captured.get(stem, set())
             before = set(current.approved.get(stem, ()))
             before_pairs = set(current.approved_pairs.get(stem, ()))
-            written, retired, untouched = _settle_rebinds(approvals, stem, before_pairs, before)
+            written, retired, untouched = _heal.settle_rebinds(
+                approvals, stem, before_pairs, before
+            )
             dropped = set(approvals.rebound.get(stem, {})) - written
             withdrawn = {
                 approvals.rebound[stem][pair]
                 for pair in dropped
                 if approvals.rebound[stem][pair] not in before
             }
-            # A casing repair is written only while the store still approves its source.
-            for fp, (source, source_pair) in approvals.casing_healed.get(stem, {}).items():
+            # A casing, pre-fold or normalized repair is written only while the
+            # store still approves its source.
+            healed = {
+                **approvals.casing_healed.get(stem, {}),
+                **approvals.prefold_healed.get(stem, {}),
+                **approvals.normalized_healed.get(stem, {}),
+            }
+            for fp, (source, source_pair) in healed.items():
                 if source not in before or source_pair not in before_pairs:
                     withdrawn.add(fp)
                     dropped.add(launch_pair(_split(fp)[0], _split(source_pair)[1]))
+            if not (approvals.auto_admits(stem) or stem in current.trusted):
+                withdrawn |= set(approvals.trust_admitted.get(stem, {}))
+                dropped |= set(approvals.trust_admitted.get(stem, {}).values())
             withheld[stem] = withdrawn
+            superseded = _heal.superseded_sources(approvals, stem, withdrawn)
             fps = {fp for fp in fps if fp not in withdrawn}
-            if not fps:
+            if not fps and not before_pairs:
                 continue
             captured_pairs = {
                 pair
@@ -1384,8 +1459,22 @@ def save_pass(approvals: LaunchApprovals, path: Path | None = None) -> bool:
                 )
             }
             name = approvals.names.get(stem, stem)
-            final_fps = before | fps
-            final_pairs = (before_pairs | captured_pairs) - retired
+            final_fps = (before | fps) - superseded
+            final_pairs = (before_pairs | captured_pairs) - retired - superseded
+            retire_normalized_sources(
+                approvals,
+                stem,
+                current.approved_normalized.get(stem, {}),
+                before,
+                before_pairs,
+                final_fps,
+                final_pairs,
+            )
+            if not fps and final_fps == before and final_pairs == before_pairs:
+                continue
+            final_fps, final_pairs = _heal.retire_trusted(
+                approvals, current, stem, final_fps, final_pairs
+            )
             if not current._admission_allowed(
                 stem,
                 name,
@@ -1416,6 +1505,18 @@ def save_pass(approvals: LaunchApprovals, path: Path | None = None) -> bool:
                 changed or final_fps != before or final_pairs != before_pairs or bool(new_displays)
             )
 
+        # A learned normalized digest is written only beside a pair the merged
+        # store still approves, so a revoke that landed during the pass wins.
+        for stem, seen in approvals.normalized_seen.items():
+            live_pairs = current.approved_pairs.get(stem, set())
+            for pair, digest in seen.items():
+                if (
+                    pair in live_pairs
+                    and current.approved_normalized.get(stem, {}).get(pair) != digest
+                ):
+                    current.approved_normalized.setdefault(stem, {})[pair] = digest
+                    changed = True
+
         def _approved_since(stem: str) -> bool:
             identities = approvals.refused_identities(stem)
             if not identities:
@@ -1442,12 +1543,13 @@ def save_pass(approvals: LaunchApprovals, path: Path | None = None) -> bool:
             if current._stem_admitted(stem, str(record.get("name", stem))):
                 current.stored_refused[stem] = record
         refused = current.stored_refused
-        if refused != original_refused:
-            changed = True
+        changed = (
+            _heal.forget_unseen_trust(approvals, current) or refused != original_refused or changed
+        )
         if not changed:
             return False
         _write(target, _document(current, refused))
-    for reason, fingerprints in _captured_by_reason(approvals, withheld).items():
+    for reason, fingerprints in _heal.captured_by_reason(approvals, withheld).items():
         logger.warning(
             "mcp launch approvals: recorded %d launch fingerprint(s) for %s (%s)",
             sum(len(v) for v in fingerprints.values()),
@@ -1457,28 +1559,12 @@ def save_pass(approvals: LaunchApprovals, path: Path | None = None) -> bool:
     return True
 
 
-def _captured_by_reason(
-    approvals: LaunchApprovals, withheld: Mapping[str, set[str]]
-) -> dict[str, dict[str, set[str]]]:
-    """Split what a pass captured by why it was admitted, for the audit line.
-
-    A rebound fingerprint is an operator-approved declaration whose ``${VAR}``
-    expansion changed, a casing-healed one an approved launch whose command the
-    PATHEXT casing repair rewrote; every other captured fingerprint is a managed launch.
-    A fingerprint in *withheld* (stem -> fingerprints the save did not write) is left out.
-    """
-    by_reason: dict[str, dict[str, set[str]]] = {}
-    for stem, fps in approvals.captured.items():
-        rebound = set(approvals.rebound.get(stem, {}).values())
-        healed = approvals.casing_healed.get(stem, {})
-        for fingerprint in fps - withheld.get(stem, set()):
-            reason = REBIND_AUDIT_REASON if fingerprint in rebound else "managed launch"
-            reason = CASING_AUDIT_REASON if fingerprint in healed else reason
-            by_reason.setdefault(reason, {}).setdefault(stem, set()).add(fingerprint)
-    return by_reason
-
-
-def approve(launches: Mapping[str, Iterable[ResolvedLaunch]], path: Path | None = None) -> None:
+def approve(
+    launches: Mapping[str, Iterable[ResolvedLaunch]],
+    path: Path | None = None,
+    *,
+    trusted: Collection[str] = (),
+) -> None:
     """Record exactly *launches* as the approved launches of their server names.
 
     *launches* maps a server name to the launches it resolved to when the
@@ -1488,7 +1574,10 @@ def approve(launches: Mapping[str, Iterable[ResolvedLaunch]], path: Path | None 
     beside it. The env the daemon may forward is the env those launches
     derived when they were resolved, so a backend the running daemon spawns
     before the next rewrite still gets its declared env; that rewrite derives
-    it again. Gateway-side writer only: the dashboard stub toggle.
+    it again. Gateway-side writer only: the dashboard stub toggle. A name in
+    *trusted* keeps later launch changes shared ("Always trust changes to this
+    server"); every other approved name loses that choice, so each approval is
+    a fresh decision.
     """
     target = path or approvals_path()
     decided: dict[str, tuple[str, set[str], set[str]]] = {}
@@ -1501,6 +1590,7 @@ def approve(launches: Mapping[str, Iterable[ResolvedLaunch]], path: Path | None 
             pairs: set[str] = set()
             displays: dict[str, tuple[list[str], list[str]]] = {}
             digests: dict[str, tuple[str, dict[str, str]]] = {}
+            normalized: dict[str, str] = {}
             for launch in items:
                 fps.add(launch.fingerprint)
                 command_hash, _declared_env_hash = _split(launch.fingerprint)
@@ -1518,6 +1608,9 @@ def approve(launches: Mapping[str, Iterable[ResolvedLaunch]], path: Path | None 
                 )
                 if launch_digests is not None:
                     digests.update({pair: launch_digests for pair in launch_pairs})
+                folded = normalized_command_hash(launch.command, list(launch.args))
+                if folded is not None:
+                    normalized.update({pair: folded for pair in launch_pairs})
                 if len(fps) > _MAX_SERVER_LAUNCHES or len(pairs) > _MAX_SERVER_LAUNCHES:
                     break
             if not fps:
@@ -1534,7 +1627,9 @@ def approve(launches: Mapping[str, Iterable[ResolvedLaunch]], path: Path | None 
             current.approved_pairs[stem] = set(pairs)
             current.approved_displays[stem] = displays
             current.approved_env_digests[stem] = digests
+            current.approved_normalized[stem] = normalized
             current.names[stem] = _bounded_name(name)
+            (current.trusted.add if name in trusted else current.trusted.discard)(stem)
             decided[stem] = (name, fps, pairs)
         refused = {s: r for s, r in current.stored_refused.items() if s not in decided}
         for stem, reason in current.refused.items():
@@ -1560,6 +1655,8 @@ class ApprovalSnapshot:
     refused: dict[str, dict[str, Any]]
     displays: dict[str, dict[str, tuple[list[str], list[str]]]] = field(default_factory=dict)
     env_digests: dict[str, dict[str, tuple[str, dict[str, str]]]] = field(default_factory=dict)
+    trusted: set[str] = field(default_factory=set)
+    normalized: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def revoke(names: Iterable[str], path: Path | None = None) -> ApprovalSnapshot:
@@ -1590,16 +1687,24 @@ def revoke(names: Iterable[str], path: Path | None = None) -> ApprovalSnapshot:
             for stem in stems
             if stem in current.approved_env_digests
         }
+        snapshot.normalized = {
+            stem: dict(current.approved_normalized[stem])
+            for stem in stems
+            if stem in current.approved_normalized
+        }
         snapshot.refused = {
             stem: copy.deepcopy(current.stored_refused[stem])
             for stem in stems
             if stem in current.stored_refused
         }
+        snapshot.trusted = stems & current.trusted
+        current.trusted -= stems
         for stem in stems:
             current.approved.pop(stem, None)
             current.approved_pairs.pop(stem, None)
             current.approved_displays.pop(stem, None)
             current.approved_env_digests.pop(stem, None)
+            current.approved_normalized.pop(stem, None)
             current.names.pop(stem, None)
         refused = {s: r for s, r in current.stored_refused.items() if s not in stems}
         _write(target, _document(current, refused))
@@ -1646,6 +1751,13 @@ def restore(snapshot: ApprovalSnapshot, path: Path | None = None) -> None:
                 if stem in snapshot.env_digests
             }
         )
+        current.approved_normalized.update(
+            {
+                stem: dict(snapshot.normalized[stem])
+                for stem in restore_stems
+                if stem in snapshot.normalized
+            }
+        )
         current.stored_refused.update(
             {
                 stem: copy.deepcopy(snapshot.refused[stem])
@@ -1653,6 +1765,7 @@ def restore(snapshot: ApprovalSnapshot, path: Path | None = None) -> None:
                 if stem in snapshot.refused
             }
         )
+        current.trusted |= snapshot.trusted & restore_stems
         _write(target, _document(current, current.stored_refused))
 
 

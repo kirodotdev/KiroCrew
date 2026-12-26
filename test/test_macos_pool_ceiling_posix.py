@@ -42,6 +42,7 @@ class TestTheMacOsPoolCeiling:
         tmp_path: Path,
         *,
         paths_hit: str = "false",
+        uncapped_hit: str = "false",
         labelled: str = "false",
         head_sha: str = "1" * 40,
         in_progress: str = "0",
@@ -123,6 +124,7 @@ class TestTheMacOsPoolCeiling:
                 "STUB_JOBS_JUNK": jobs_junk,
                 "STUB_RC": gh_rc,
                 "PATHS_HIT": paths_hit,
+                "UNCAPPED_HIT": uncapped_hit,
                 "LABELLED": labelled,
                 "HEAD_SHA": head_sha,
                 "SAMPLE_ONE_IN": "20",
@@ -282,6 +284,27 @@ class TestTheMacOsPoolCeiling:
         assert outputs["reason"] == "pool-cap"
         assert len(gh_calls) == 2 + 6
 
+    def test_an_uncapped_path_queues_instead_of_being_skipped_by_a_full_pool(
+        self, tmp_path: Path
+    ) -> None:
+        """A `darwin_uncapped` hit runs while the pool is full, and spends no API read.
+
+        The Dec 7 nightly broke on BSD `tr` in a `.github/scripts/*.sh` change whose
+        PR hit the path list but was skipped at 4 of 4 live runs. Negative control:
+        the same fixture without the uncapped hit is refused.
+        """
+        outputs, stdout, gh_calls = self._run(
+            tmp_path, paths_hit="true", uncapped_hit="true", in_progress="9", ceiling="4"
+        )
+        assert outputs["run"] == "true"
+        assert outputs["reason"] == "paths"
+        assert "darwin_uncapped" in stdout and "waits in the macOS queue" in stdout
+        assert gh_calls == []
+        control = tmp_path / "control"
+        control.mkdir()
+        capped, _, _ = self._run(control, paths_hit="true", in_progress="9", ceiling="4")
+        assert capped["reason"] == "pool-cap"
+
 
 class TestAForkHeadKeepsOnlyTheLabel:
     """A fork pull request runs the macOS suite only when a maintainer labels it.
@@ -312,6 +335,15 @@ class TestAForkHeadKeepsOnlyTheLabel:
         assert outputs["run"] == "true"
         assert outputs["reason"] == "label"
         # `label` is never capped, so a busy pool cannot silence it on a fork.
+        assert gh_calls == []
+
+    def test_an_uncapped_path_on_a_fork_still_needs_the_label(self, tmp_path: Path) -> None:
+        # Uncapped lifts the ceiling, not the fork rule.
+        outputs, _, gh_calls = self._run(
+            tmp_path, paths_hit="true", uncapped_hit="true", fork="true"
+        )
+        assert outputs["run"] == "false"
+        assert outputs["reason"] == "none"
         assert gh_calls == []
 
     def test_a_same_repository_head_keeps_every_switch(self, tmp_path: Path) -> None:

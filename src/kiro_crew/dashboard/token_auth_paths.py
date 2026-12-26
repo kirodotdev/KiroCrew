@@ -10,6 +10,7 @@ patch; this module never imports it.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import logging
 import re
@@ -17,7 +18,7 @@ from collections.abc import Iterable
 
 from aiohttp import web
 
-from kiro_crew.dashboard.origin import is_proxied_request
+from kiro_crew.dashboard.origin import is_entry_request, is_proxied_request
 from kiro_crew.sel import sel as _sel_fn
 
 logger = logging.getLogger("kiro_crew.dashboard.token_auth")
@@ -62,6 +63,54 @@ _BYPASS_PREFIXES = (
     "/app-frame/",
     "/app-frame-fetch/",
 )
+
+
+#: The remote-crew pane relay prefix (RFC rfc-remote-crew-pane-relay, Phase 1a).
+#: A request under it carries no hub credential; the capability in the path is
+#: its only proof, and the relay route validates it.
+_PANE_RELAY_PREFIX = "/instance-pane/"
+#: The per-document prefix a relayed pane's model-written documents load under;
+#: the doc capability in the path is its only proof, as with the pane prefix.
+_PANE_DOC_PREFIX = "/instance-doc/"
+_PANE_PREFIXES = (_PANE_RELAY_PREFIX, _PANE_DOC_PREFIX)
+
+
+#: What a masked capability reads as in a log line.
+_PANE_CAPABILITY_REDACTED = "<pane-capability>"
+
+
+def redact_capability_in_path(path: str) -> str:
+    """Mask the capability segment of a pane-relay path so a bearer secret in the
+    URL never reaches a log or audit line. ``/instance-pane/<cap>/rest`` becomes
+    ``/instance-pane/<pane-capability>/rest``; any other path is unchanged. Lives
+    here, beside the prefix, so both the relay route and the security middleware's
+    audit sink can mask without importing the relay module (which would cycle)."""
+    for prefix in _PANE_PREFIXES:
+        if path.startswith(prefix):
+            _capability, slash, tail = path[len(prefix) :].partition("/")
+            return f"{prefix}{_PANE_CAPABILITY_REDACTED}{slash}{tail}"
+    return path
+
+
+def is_pane_relay_bypass(request: "web.Request") -> bool:
+    """Whether *request* is exempt from the hub token gate as a pane-relay
+    request. Matched on the RAW (un-decoded) path, NOT the generic decoded-prefix
+    tuple: the decoded ``request.path`` turns ``/instance-pane%2Fx`` into
+    ``/instance-pane/x``, which would widen the exemption to a path that is not
+    actually under the prefix. The TRAILING SLASH is load-bearing too, so
+    ``/instance-pane``, ``/instance-pane-x`` and ``/instance-panex`` still meet
+    the gate and get its 401. Within the prefix, every capability that does not
+    validate gets the same plain 404 from the relay, so the auth status is never
+    an oracle for whether a capability is valid."""
+    raw = getattr(request, "raw_path", None)
+    # Only a real string path can be under the prefix. Guarding on the type keeps
+    # a non-string (a test double's unset attribute) from reading as a bypass,
+    # and fails CLOSED -- an unreadable path meets the token gate, never skips it.
+    if not isinstance(raw, str):
+        return False
+    return raw.split("?", 1)[0].startswith(_PANE_PREFIXES)
+
+
 _BYPASS_EXACT = {
     "/logo.png",
     # Alias of /logo.png for clients that hardcode the favicon path instead of
@@ -139,6 +188,10 @@ TEAMS_WEBHOOK_PATH = "/api/messaging/teams"
 #: up exempt from one control and not the other.
 AGENT_HOOK_PATH = "/api/hooks/agent"
 
+#: Its sibling for a token bound to one chat or Bot. Same scope and same reason: both
+#: handlers start with ``admit_webhook_call``, which checks the bearer and signature.
+SEND_HOOK_PATH = "/api/hooks/send"
+
 #: Method scope shared by every self-authenticating external webhook entry: POST
 #: is the only method whose handler carries its own credential check.
 _SELF_AUTH_WEBHOOK_METHODS = frozenset({"POST"})
@@ -201,8 +254,73 @@ LOCAL_AUTH_AUTHORIZE_PATH = "/oauth/authorize"
 LOCAL_AUTH_TOKEN_PATH = "/oauth/token"
 LOCAL_AUTH_REVOKE_PATH = "/oauth/revoke"
 
+#: An app on another machine trades an entry grant's client id and secret for an access
+#: token here (``crew_api_entry_grants``). It holds no credential yet, so a POST on the
+#: entry port that sends no ``Authorization`` header skips the token gate
+#: (:func:`_exact_method_bypass`); on the gateway's own port it is a Crew API route that
+#: needs a credential like any other. The handler answers only a request that arrived on the entry port, and
+#: gives a token only for a secret the owner was shown when they made the grant.
+ENTRY_TOKEN_PATH = "/v1/crew/token"
+
+#: A pod's own gateway asks this host for an access token, and whether one it was
+#: lent is refused (``dashboard.handlers.pod_host_sign_in``). POST only, and only
+#: while the lend is on in the live configuration (the ``pod_host_sign_in`` preview, or
+#: the owner's ``pods.host_login_allowed``)
+#: (:func:`_exact_method_bypass`); off, they meet the ordinary token gate. The
+#: handler admits only this gateway's unix socket, a same-user peer whose pid is
+#: the named pod unit's main process in this gateway's namespaces, while an
+#: enabled app holds the owner's grant for these routes. It answers an access
+#: token, its expiry and its account metadata, never a refresh token.
+POD_HOST_SIGN_IN_PATHS = frozenset(
+    {"/api/pods/host-sign-in/token", "/api/pods/host-sign-in/refused"}
+)
+
+#: The embed page (``crew_api_embed``): the frame an app shows, its files, the trade of
+#: the owner's one-time code for the embed credential, and the read of one approval
+#: with that credential. A frame in another site's page carries no dashboard cookie, so
+#: each handler judges its own caller: only a direct local request, a POST only from
+#: the gateway's own origin, the read only with an embed credential. The confirm window
+#: (``/embed/confirm``) is a static page the frame hands the credential to. The sign-in
+#: window (``GET /embed/sign-in``) is a static page too: its script asks for a code at
+#: ``POST /embed/sign-in``, which stays behind this gate, since only the host owner
+#: signs it in.
+EMBED_OPEN_METHODS: dict[str, frozenset[str]] = {
+    "/embed": frozenset({"GET"}),
+    "/embed/embed.js": frozenset({"GET"}),
+    "/embed/sign-in": frozenset({"GET"}),
+    "/embed/sign-in.js": frozenset({"GET"}),
+    "/embed/confirm": frozenset({"GET"}),
+    "/embed/confirm.js": frozenset({"GET"}),
+    "/embed/embed.css": frozenset({"GET"}),
+    "/embed/approval": frozenset({"GET"}),
+    "/embed/session": frozenset({"POST"}),
+}
+
+#: ``POST /v1/crew/approvals/{approval_id}/decision`` takes only the embed credential
+#: (``crew_api_embed_decision``). A request that carries one and no other credential
+#: skips the token gate and the handler verifies it; any other meets the gate.
+_EMBED_DECISION_RE = re.compile(r"/v1/crew/approvals/[^/]+/decision")
+#: The credential travels in this header only. No cookie carries it: a cookie of a
+#: loopback host is sent to every port of that host, an app's own server included.
+EMBED_CREDENTIAL_HEADER = "X-Crew-Embed-Credential"
+
+
+def is_embed_decision_request(path: str, request: "web.Request") -> bool:
+    """Whether *request* is the embed page's answer: a POST to the decision route that
+    carries an embed credential and no bearer or internal secret."""
+    return (
+        request.method == "POST"
+        and _EMBED_DECISION_RE.fullmatch(path) is not None
+        and "Authorization" not in request.headers
+        and "X-Internal-Secret" not in request.headers
+        and bool(request.headers.get(EMBED_CREDENTIAL_HEADER))
+    )
+
+
 _BYPASS_EXACT_METHODS: dict[str, frozenset[str]] = {
+    **EMBED_OPEN_METHODS,
     AGENT_HOOK_PATH: _SELF_AUTH_WEBHOOK_METHODS,
+    SEND_HOOK_PATH: _SELF_AUTH_WEBHOOK_METHODS,
     LOCAL_AUTH_METADATA_PATH: frozenset({"GET"}),
     LOCAL_AUTH_AUTHORIZE_PATH: frozenset({"GET"}),
     LOCAL_AUTH_TOKEN_PATH: frozenset({"POST"}),
@@ -215,15 +333,31 @@ _BYPASS_EXACT_METHODS: dict[str, frozenset[str]] = {
 }
 
 
-def _exact_method_bypass(path: str, method: str) -> bool:
+def _exact_method_bypass(path: str, method: str, request: "web.Request | None" = None) -> bool:
     """Whether *path* + *method* skips token auth by an exact, method-scoped grant.
 
-    :data:`_BYPASS_EXACT_METHODS` grants unconditionally. The connector socket's
+    :data:`_BYPASS_EXACT_METHODS` grants unconditionally. ``POST`` to
+    :data:`ENTRY_TOKEN_PATH` is granted only to a *request* that arrived on the entry port
+    and sends no ``Authorization`` header: anywhere else, or with a credential, it meets
+    the token gate like any Crew API route. The connector socket's
     GET is granted only while its preview is on in the live configuration; off,
     or before a configuration is loaded, it meets the token gate like any path.
     """
     if method in _BYPASS_EXACT_METHODS.get(path, frozenset()):
         return True
+    if request is not None and is_embed_decision_request(path, request):
+        return True
+    if path == ENTRY_TOKEN_PATH:
+        return (
+            method == "POST"
+            and request is not None
+            and is_entry_request(request)
+            and "Authorization" not in request.headers
+        )
+    if path in POD_HOST_SIGN_IN_PATHS and method == "POST":
+        from kiro_crew.pod_host_sign_in import live_lend_on as pod_host_sign_in_on
+
+        return pod_host_sign_in_on()
     if path != CONNECTOR_CONNECT_PATH or method != "GET":
         return False
     from kiro_crew.connected_computers.flag import live_preview_on
@@ -402,9 +536,20 @@ def _is_spa_shell_request(request: web.Request) -> bool:
     with no server route -- bare ``/apps/{name}``, plus ``/apps/detail/{name}``
     and ``/apps/migrate/{name}`` -- so those must fall through to the SPA shell.
     """
-    if request.method not in ("GET", "HEAD"):
+    # A guide link opened as an address starts a guide in the shell, so the
+    # shell is its answer only for the person's own navigation, the same rule
+    # its route (``guide_link.go_page``) applies to a signed-in load.
+    if request.path.startswith("/go/") and request.headers.get("Sec-Fetch-User") != "?1":
         return False
-    path = request.path
+    return is_spa_shell_path(request.method, request.path)
+
+
+def is_spa_shell_path(method: str, path: str) -> bool:
+    """:func:`_is_spa_shell_request` for a method and a decoded path, so a caller
+    holding no request (the pane relay, asking about a forwarded path) applies
+    the same rule."""
+    if method not in ("GET", "HEAD"):
+        return False
     # Fast-path: most paths don't start with /apps/
     if not path.startswith("/apps/"):
         if path in _APP_WINDOW_EXCLUDED_PATHS:
@@ -417,6 +562,22 @@ def _is_spa_shell_request(request: web.Request) -> bool:
     # /apps/migrate/{name} — and gets the shell.
     return not _APPS_SPA_EXCLUDED_RE.match(path)
 
+
+# The sign-in page's one script. It is fixed text (``{reason}`` lands only in the
+# heading), so the page's own policy names it by hash and allows no other script; the
+# button is wired here rather than by an ``onclick`` attribute, which a hash cannot
+# allow.
+_403_SCRIPT = (
+    "function go(){var v=document.getElementById('u').value.trim();if(!v)return;"
+    "var t;try{var u=new URL(v);t=u.searchParams.get('token')}"
+    "catch(_){t=v}if(t){var d=new URL(window.location.href);"
+    "d.searchParams.set('token',t);window.location.href=d.toString()}"
+    "else{document.getElementById('e').style.display='block'}}"
+    "document.getElementById('b').addEventListener('click',go);"
+    "document.getElementById('u').addEventListener('keydown',"
+    "function(e){if(e.key==='Enter')go()});"
+)
+_403_SCRIPT_HASH = base64.b64encode(hashlib.sha256(_403_SCRIPT.encode()).digest()).decode()
 
 _403_HTML = (
     "<!DOCTYPE html><html><head><meta charset='UTF-8'><meta name='viewport' "
@@ -448,24 +609,36 @@ _403_HTML = (
     "<div class='logo'>👻</div>"
     "<h1>Sign in required — {reason}</h1>"
     "<p>This browser does not have a dashboard session.</p>"
-    "<p>On a device already signed in, open <strong>Settings → Security → Sign in on mobile</strong>, "
+    "<p>On a device already signed in, open <strong>Connect your phone</strong> in the left rail, "
     "then send the sign-in link to this device. Or paste a sign-in link below.</p>"
     "<p>No other signed-in device? Run <code>kirocrew token</code> in your terminal, then paste the URL below.</p>"
     "<input id='u' type='text' placeholder='Paste sign-in link or token…' autofocus>"
-    "<button onclick='go()'>Connect</button>"
+    "<button id='b'>Connect</button>"
     "<div class='err' id='e'>Invalid URL</div>"
     "</div>"
-    "<script>"
-    "function go(){{var v=document.getElementById('u').value.trim();if(!v)return;"
-    "var t;try{{var u=new URL(v);t=u.searchParams.get('token')}}"
-    "catch(_){{t=v}}if(t){{var d=new URL(window.location.href);"
-    "d.searchParams.set('token',t);window.location.href=d.toString()}}"
-    "else{{document.getElementById('e').style.display='block'}}}}"
-    "document.getElementById('u').addEventListener('keydown',"
-    "function(e){{if(e.key==='Enter')go()}});"
-    "</script>"
+    "<script>" + _403_SCRIPT.replace("{", "{{").replace("}", "}}") + "</script>"
     "</body></html>"
 )
+
+
+def _403_csp(request: web.Request) -> str:
+    """The sign-in page's own policy: its one script by hash, nothing else to load.
+
+    It replaces the shell's policy, which still allows inline script. ``frame-ancestors``
+    is built the way every framed dashboard response builds it, so the Instances embed
+    still shows this page inside its parent.
+    """
+    # Function-local: ``server`` imports this module through the token_auth facade,
+    # and the facade serves every module-level name of its owners.
+    from kiro_crew.dashboard.origin import frame_ancestors_value
+    from kiro_crew.dashboard.server import _extra_frame_ancestors
+
+    ancestors = frame_ancestors_value(_extra_frame_ancestors(request, request.app))
+    return (
+        f"default-src 'none'; script-src 'sha256-{_403_SCRIPT_HASH}'; "
+        "style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; "
+        f"frame-ancestors {ancestors}"
+    )
 
 
 def _credential_fingerprint(value: str) -> str:
@@ -540,7 +713,7 @@ def _deny(request: web.Request, reason: str, code: str = "") -> web.Response:
         text=_403_HTML.format(reason=reason),
         status=403,
         content_type="text/html",
-        headers=headers,
+        headers={**headers, "Content-Security-Policy": _403_csp(request)},
     )
 
 
@@ -551,7 +724,13 @@ def _log_auth(request: web.Request, user_id: str, outcome: str, error: str) -> N
             forwarded=is_proxied_request(request),
             operation="dashboard.token_auth",
             outcome=outcome,
-            resources=request.path,
+            # A pane-relay request that meets the token gate (e.g. an encoded-slash
+            # form the raw-path exemption deliberately does NOT exempt) carries its
+            # capability in the DECODED path; mask it so the 401's audit row never
+            # holds the bearer secret. This writes to the SEL audit STORE, not a
+            # logging handler, so the log_redaction record factory never sees it --
+            # the mask here is required, not a duplicate of that floor.
+            resources=redact_capability_in_path(request.path),
             error=error,
         )
     except Exception:
@@ -568,6 +747,13 @@ def _log_query_token_refused(request: web.Request, user_id: str, reason: str) ->
     never logged.
     """
     _log_auth(request, user_id, "query_token_rejected", reason)
+    # The path is decoded from the URL, so a ``%0D%0A`` (or ``%E2%80%A8``) in a
+    # crafted link would otherwise start a forged-looking line in gateway.log;
+    # ``%r`` escapes every line breaker ``str.splitlines`` honours. A pane-relay
+    # capability in the path is masked by the log_redaction record factory, which
+    # covers this logger like every other -- no per-call masking needed here.
     logger.info(
-        "dashboard link refused (%s); trying the session cookie on %s", reason, request.path
+        "dashboard link refused (%s); trying the session cookie on %r",
+        reason,
+        request.path,
     )

@@ -245,12 +245,10 @@ async def test_shutdown_releases_warm_sessions():
     assert sessions.releases == 3
 
 
-# --------------------------------------------------------------------------- #
 # Per-call agent=/model=/cwd= overrides (parity with build_agent_fn). The
 # ephemeral path must honor ctx.agent(prompt, agent=…, model=…, cwd=…) instead
 # of collapsing every call to the pool default — otherwise a multi-specialist
 # fan-out (a primary dynamic-workflow use case) all runs as one agent/model.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -324,10 +322,8 @@ async def test_shutdown_releases_all_subpools():
     assert sessions.releases == 3  # all three warm sessions released
 
 
-# --------------------------------------------------------------------------- #
 # Per-call effort=: the step's reasoning effort reaches get_or_create, and a
 # warm worker started at one effort never serves a call that asked for another.
-# --------------------------------------------------------------------------- #
 
 
 class _EffortSessions(_FakeSessions):
@@ -866,12 +862,10 @@ async def test_end_to_end_service_pooled_cold_starts_fewer_sessions(monkeypatch)
     assert pooled.clock_ms < unpooled.clock_ms
 
 
-# --------------------------------------------------------------------------- #
 # Per-task timeout is honored (regression). WorkerPool.send threads its
 # per-task bound into worker.send_message(prompt, timeout=…); the worker MUST
 # enforce it so a wedged agent turn is terminated instead of holding a
 # concurrency permit until the far-larger run-level ceiling fires.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -1736,3 +1730,45 @@ async def test_every_reuse_runs_the_account_check_and_a_healthy_session_stays_wa
     assert sessions.identity_checks == 7
     assert sessions.cold_starts == 1
     assert sessions.resets == 0
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_usage_read_settles_the_row(tmp_path):
+    """A Kiro 402 makes the step read usage first; a cancel during that read still
+    settles the admitted row as cancelled, as a cancel during the call does."""
+    import kiro_crew.taskq.model as m
+    from kiro_crew import usage_limit_pause
+    from kiro_crew.taskq.adapters.runner import RunnerAdmission, RunnerLane, workflow_task_id
+    from kiro_crew.taskq.store import TaskStore
+    from kiro_crew.workflows.agent_pool import admitted_agent_fn
+
+    class _Limit(Exception):
+        usage_limit = True
+        kiro_usage_limit = True
+        usage_limit_reset_at = None
+
+    reading = asyncio.Event()
+
+    async def refresher() -> None:
+        reading.set()
+        await asyncio.Event().wait()
+
+    async def agent_fn(prompt: str, opts: dict) -> str:
+        raise _Limit("usage limit")
+
+    store = TaskStore(tmp_path / "tasks.db", network_fs=False).open()
+    usage_limit_pause.set_usage_refresher(refresher)
+    try:
+        admission = RunnerAdmission(store, lane=RunnerLane(2, mode="aimd"))
+        fn = admitted_agent_fn(agent_fn, admission, run_id="ul1", session_key="parent")
+        task = asyncio.ensure_future(fn("x", {}))
+        await await_until(reading)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await await_until(task)
+        await settle_store_writes(store)
+        state = await asyncio.to_thread(store.state_of, workflow_task_id("ul1", 1))
+        assert state == m.CANCELLED, f"a cancel during the usage read settled as {state!r}"
+    finally:
+        usage_limit_pause.reset_state()
+        store.close()

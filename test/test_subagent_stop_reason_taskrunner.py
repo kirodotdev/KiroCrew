@@ -131,10 +131,12 @@ _PROCESS_EXITED = "error: process exited"
 
 
 def _stalled_turns(count: int, stop_reason: str) -> TurnScript:
-    """*count* chat turns on one slot, each ending in *stop_reason*."""
+    """*count* chat turns on one slot, each ending in *stop_reason*; a tool stall
+    carries its evidence, and a stale probe's end carries none, as each does."""
+    evidence = "idle_secs=600" if stop_reason == STOP_REASON_TOOL_STALL else ""
     stall = (
         AcpEvent(kind=EVENT_TEXT_CHUNK, text="half"),
-        AcpEvent(kind=EVENT_COMPLETE, stop_reason=stop_reason, text="idle_secs=600"),
+        AcpEvent(kind=EVENT_COMPLETE, stop_reason=stop_reason, text=evidence),
     )
     script = None
     for _ in range(count):

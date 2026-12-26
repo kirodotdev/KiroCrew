@@ -108,7 +108,6 @@ def vault_signed_in(vault_store: Any) -> None:
     )
 
 
-# --------------------------------------------------------------------------- #
 # The login check: the one LTS sign-in (RFC D4), not kiro-cli whoami
 
 
@@ -238,9 +237,15 @@ def _real_service(tmp_path: Path, whoami: ProcessResult) -> tuple[Any, list[list
 
 
 @pytest.mark.asyncio
-async def test_the_boot_probe_runs_only_version_and_whoami(tmp_path: Path) -> None:
+async def test_the_boot_probe_runs_only_version_and_whoami(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # The spec and acp checks wait for the post-bind probe, which still runs
-    # them: the boot probe leaves the probe not done.
+    # them: the boot probe leaves the probe not done. A host with a Kiro CLI
+    # role, so the installed kiro-cli is one a session spawns.
+    monkeypatch.setattr(
+        "kiro_crew.kiro_prerequisite_probe._kiro_cli_outside_installation", lambda: False
+    )
     service, calls = _real_service(tmp_path, ProcessResult(ok=True))
     status = await service.boot_login_status()
     assert status.authenticated is True and status.ready is False
@@ -251,7 +256,29 @@ async def test_the_boot_probe_runs_only_version_and_whoami(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_a_whoami_timeout_carries_its_failure(tmp_path: Path) -> None:
+async def test_the_post_bind_probe_spawns_no_kiro_cli_nothing_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KAS runs Kiro Crew's own engine: on a host where no role runs kiro-cli,
+    neither the first-run boot probe nor the post-bind probe spawns kiro-cli."""
+    monkeypatch.setattr(
+        "kiro_crew.kiro_prerequisite_probe._kiro_cli_outside_installation", lambda: True
+    )
+    service, calls = _real_service(tmp_path, ProcessResult(ok=True))
+    await service.boot_login_status()
+    assert calls == []
+    await service.snapshot()
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_whoami_timeout_carries_its_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A host where something still runs kiro-cli, so the boot probe reads it.
+    monkeypatch.setattr(
+        "kiro_crew.kiro_prerequisite_probe._kiro_cli_outside_installation", lambda: False
+    )
     service, _calls = _real_service(tmp_path, ProcessResult(ok=False, timed_out=True))
     status = await service.boot_login_status()
     assert status.authenticated is False
@@ -267,7 +294,6 @@ async def test_oss_checks_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     assert await lts_boot.require_kiro_login() is None
 
 
-# --------------------------------------------------------------------------- #
 # The gate starts open on the verified login, and refuses a caller that skipped it
 
 
@@ -300,7 +326,6 @@ def test_gate_refuses_to_install_without_a_login(lts: None) -> None:
     assert gate_mw.GATE_APP_KEY not in app
 
 
-# --------------------------------------------------------------------------- #
 # The gateway: the check runs before any service and the port is never opened
 
 
@@ -394,7 +419,7 @@ async def test_api_server_without_a_login_exits_before_the_bind(
     monkeypatch.setattr(_srv, "data_home", lambda: tmp_path)
     monkeypatch.setattr(_loader, "config_dir", lambda: tmp_path)
     site_start = AsyncMock()
-    monkeypatch.setattr(web.TCPSite, "start", site_start)
+    monkeypatch.setattr(web.SockSite, "start", site_start)
 
     from kiro_crew.dashboard.server import start_api_server
 
@@ -405,7 +430,6 @@ async def test_api_server_without_a_login_exits_before_the_bind(
     assert tcp_listens == []
 
 
-# --------------------------------------------------------------------------- #
 # The governance policy
 
 

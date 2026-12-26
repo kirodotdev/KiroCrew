@@ -9,6 +9,8 @@ chat or the person's, and an app that declares nothing behaves as before.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -109,10 +111,11 @@ def _state(tmp_path, monkeypatch):
 def _client(state, caller_app: str | None = None, user: str = "") -> TestClient:
     from chat_test_helpers import _make_app
 
-    from kiro_crew.dashboard.chat import api_chat_slot_create
+    from kiro_crew.dashboard.chat import api_chat_slot_create, api_chat_slot_mode
 
     app = _make_app(state)
     app.router.add_post("/api/chat/slots", api_chat_slot_create)
+    app.router.add_patch("/api/chat/slots/{slot}/mode", api_chat_slot_mode)
     if caller_app is not None:
 
         @web.middleware
@@ -356,6 +359,218 @@ async def test_a_built_in_worker_mode_needs_no_declaration(tmp_path, monkeypatch
         resp = await client.post("/api/chat/slots", json={"name": "w-1", "mode": "builtin-worker"})
         assert resp.status == 200, await resp.text()
     assert state.get_slot("w-1").mode == "builtin-worker"
+    assert asked == []
+
+
+# ── hiding a chat the app already holds (``PATCH /api/chat/slots/{slot}/mode``) ──
+
+
+@contextlib.asynccontextmanager
+async def _running(slot):
+    """*slot* with a turn in flight until the block ends."""
+    slot.task = asyncio.ensure_future(asyncio.Event().wait())
+    try:
+        yield
+    finally:
+        slot.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await slot.task
+
+
+async def _patch_mode(state, caller_app: str | None, key: str, mode: str) -> tuple[int, dict]:
+    async with _client(state, caller_app=caller_app) as client:
+        resp = await client.patch(f"/api/chat/slots/{key}/mode", json={"mode": mode})
+        return resp.status, await resp.json()
+
+
+@pytest.mark.asyncio
+async def test_an_app_hides_its_own_idle_chat_and_lists_it_again(tmp_path, monkeypatch) -> None:
+    state = _state(tmp_path, monkeypatch)
+    _may_hide(monkeypatch)
+    slot = state.get_or_create_slot(f"{APP}-dj", app=APP)
+    assert await _patch_mode(state, APP, slot.key, APP) == (200, {"ok": True, "mode": APP})
+    assert slot.mode == APP
+    assert await _patch_mode(state, APP, slot.key, "") == (200, {"ok": True, "mode": ""})
+    assert slot.mode == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("caller_app", "mode", "allowed", "prior_mode", "executor", "status", "code"),
+    [
+        # The app may not hide (disabled, uninstalled, untrusted, undeclared).
+        (APP, APP, (), "", "local", 400, "invalid_mode"),
+        # Another app's mode, even one that may hide its own chats.
+        (APP, OTHER, (APP, OTHER), "", "local", 400, "invalid_mode"),
+        # A person's call names no app, so it has no app mode to take.
+        (None, APP, (APP,), "", "local", 400, "invalid_mode"),
+        (APP, APP, (APP,), "member", "local", 409, "member_mode_locked"),
+        (APP, APP, (APP,), "", "remote", 409, "remote_mode_unsupported"),
+        # A mode the chat holds that is neither plain nor the app's own.
+        (APP, APP, (APP,), "builtin-worker", "local", 409, "mode_locked"),
+    ],
+    ids=["may-not-hide", "other-app", "person", "member-thread", "crew-bound", "another-mode"],
+)
+async def test_an_app_hides_only_a_plain_chat_it_may_hide(
+    tmp_path, monkeypatch, caller_app, mode, allowed, prior_mode, executor, status, code
+) -> None:
+    state = _state(tmp_path, monkeypatch)
+    _may_hide(monkeypatch, allowed=allowed)
+    slot = state.get_or_create_slot(f"{APP}-dj", app=APP)
+    slot.mode, slot.executor = prior_mode, executor
+    got_status, body = await _patch_mode(state, caller_app, slot.key, mode)
+    assert (got_status, body.get("code")) == (status, code), body
+    assert slot.mode == prior_mode
+
+
+@pytest.mark.asyncio
+async def test_a_running_chat_is_never_hidden(tmp_path, monkeypatch) -> None:
+    state = _state(tmp_path, monkeypatch)
+    _may_hide(monkeypatch)
+    slot = state.get_or_create_slot(f"{APP}-dj", app=APP)
+    async with _running(slot):
+        status, body = await _patch_mode(state, APP, slot.key, APP)
+    assert (status, body.get("code")) == (409, "session_running"), body
+    assert slot.mode == ""
+
+
+@pytest.mark.asyncio
+async def test_chat_slots_set_hidden_moves_its_own_idle_chat_out_and_back(
+    tmp_path, monkeypatch
+) -> None:
+    from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused, ChatSlotSDK
+
+    state = _state(tmp_path, monkeypatch)
+    allowed = {APP}
+    monkeypatch.setattr(hidden_sessions, "may_hide_sessions", lambda app_id: app_id in allowed)
+    sdk = ChatSlotSDK(APP)
+    slot, _ = await sdk.open(state, f"{APP}-dj")
+    assert await sdk.set_hidden(state, slot, True) is True
+    assert slot.mode == APP
+    async with _running(slot):
+        assert await sdk.set_hidden(state, slot, False) is False
+    assert slot.mode == APP
+    assert await sdk.set_hidden(state, slot, False) is True
+    assert slot.mode == ""
+    allowed.clear()
+    with pytest.raises(ChatSlotRefused):
+        await sdk.set_hidden(state, slot, True)
+    assert slot.mode == ""
+    with pytest.raises(ChatSlotRefused):
+        await ChatSlotSDK(OTHER).set_hidden(state, slot, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("allowed", "prior_mode", "executor"),
+    [((), "", "local"), ((APP,), "member", "local"), ((APP,), "", "remote")],
+    ids=["may-not-hide", "member-thread", "crew-bound"],
+)
+async def test_chat_slots_set_hidden_audits_a_refused_hide_under_its_app(
+    tmp_path, monkeypatch, allowed, prior_mode, executor
+) -> None:
+    import kiro_crew.dashboard.chat_folders as cf
+    from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused, ChatSlotSDK
+
+    state = _state(tmp_path, monkeypatch)
+    _may_hide(monkeypatch, allowed=allowed)
+    slot = state.get_or_create_slot(f"{APP}-dj", app=APP)
+    slot.mode, slot.executor = prior_mode, executor
+    audited: list[dict] = []
+    monkeypatch.setattr(
+        cf, "sel", lambda: MagicMock(log_api_access=lambda **kw: audited.append(kw))
+    )
+    with pytest.raises(ChatSlotRefused) as refused:
+        await ChatSlotSDK(APP).set_hidden(state, slot, True)
+    assert slot.mode == prior_mode
+    (row,) = [kw for kw in audited if kw.get("operation") == "chat.slot_mode"]
+    assert (row["outcome"], row["app"], row["resources"]) == ("denied", APP, slot.key)
+    assert str(refused.value).endswith(f": {row['error']}")
+
+
+# ── a send that recreates a hidden chat (``POST /api/chat``) ─────────────────
+
+
+def _idle_turns(monkeypatch) -> None:
+    async def run_chat(_st, slot, _message, **_kwargs):
+        slot.append("done", "", "done", broadcast=False)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers._run_chat", run_chat)
+
+
+async def _send(client: TestClient, state, key: str, fields: dict):
+    from kiro_crew.testing.wait import await_until
+
+    resp = await client.post("/api/chat?ws=1", json={"slot": key, "message": "hi", **fields})
+    assert resp.status == 200, await resp.text()
+    slot = state.get_slot(key)
+    if slot.task is not None:
+        await await_until(slot.task, what="the send's turn")
+    return slot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("caller_app", "fields", "taken"),
+    [
+        (None, {"embed_app": APP, "mode": APP}, True),
+        (APP, {"mode": APP}, True),
+        (None, {"embed_app": APP, "mode": OTHER}, False),
+        (None, {"mode": APP}, False),
+        (APP, {"mode": OTHER, "embed_app": OTHER}, False),
+        (None, {"embed_app": "idle-app", "mode": "idle-app"}, False),
+    ],
+    ids=[
+        "page-own-app",
+        "token-own-app",
+        "page-other-app",
+        "no-app",
+        "token-other-app",
+        "app-may-not-hide",
+    ],
+)
+async def test_a_send_that_recreates_a_chat_keeps_only_a_mode_the_create_route_takes(
+    tmp_path, monkeypatch, caller_app, fields, taken
+) -> None:
+    """A chat that lived only in memory is recreated by the app's next send after a
+    restart. The send keeps the mode exactly when ``POST /api/chat/slots`` takes it
+    from the same caller, and otherwise recreates a plain chat, which is listed."""
+    state = _state(tmp_path, monkeypatch)
+    # Both apps may hide their own chats: what decides is whose mode it is.
+    _may_hide(monkeypatch, allowed=(APP, OTHER))
+    _idle_turns(monkeypatch)
+    prefix = f"{caller_app}-" if caller_app else ""
+    async with _client(state, caller_app=caller_app) as client:
+        created = await client.post("/api/chat/slots", json={"name": f"{prefix}made", **fields})
+        assert (created.status == 200) is taken, await created.text()
+        slot = await _send(client, state, f"{prefix}sent", fields)
+    assert slot.mode == (fields["mode"] if taken else "")
+
+
+@pytest.mark.asyncio
+async def test_a_send_to_an_open_chat_keeps_its_mode_and_asks_no_app(tmp_path, monkeypatch) -> None:
+    """Naming an app's mode on a send cannot move an open chat out of the person's list."""
+    state = _state(tmp_path, monkeypatch)
+    asked = _may_hide(monkeypatch)
+    _idle_turns(monkeypatch)
+    state.get_or_create_slot("mine")
+    async with _client(state) as client:
+        slot = await _send(client, state, "mine", {"embed_app": APP, "mode": APP})
+    assert slot.mode == ""
+    assert asked == []
+
+
+@pytest.mark.asyncio
+async def test_a_send_keeps_a_built_in_worker_mode_without_asking(tmp_path, monkeypatch) -> None:
+    state = _state(tmp_path, monkeypatch)
+    asked = _may_hide(monkeypatch, allowed=())
+    _idle_turns(monkeypatch)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_handlers._CREATABLE_MODES", ("", "builtin-worker")
+    )
+    async with _client(state) as client:
+        slot = await _send(client, state, "w-2", {"mode": "builtin-worker"})
+    assert slot.mode == "builtin-worker"
     assert asked == []
 
 

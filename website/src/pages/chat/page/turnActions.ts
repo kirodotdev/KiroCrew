@@ -11,9 +11,9 @@ import { type MessageQuote, stripQuoteBlock } from '../../../chat-core/composer/
 import { markDictated } from '../../../chat-core/composer/dictationProvenance'
 import { api } from '../../../api/client'
 import { resolveAskAfterSend } from '../../../lib/resolveAskAfterSend'
-import { isSystemNoticeRow } from '../CompactionCard'
+import { isSystemNoticeRow } from '../../../lib/systemNotice'
 import { injectOpensTurn } from '../RecoveryCard'
-import { mergeRecoveredDraft, setDraft } from '../../../utils/chatDrafts'
+import { markDraftApplied, mergeRecoveredDraft, setDraft } from '../../../utils/chatDrafts'
 import { revealComposer } from '../composerFocus'
 import type { ChatMessage } from '../../../types'
 import type { ErrorReport } from '../../../utils/errorReport'
@@ -46,7 +46,8 @@ export type RefusedPressAction = keyof typeof REFUSED_PRESS_TITLE_KEYS
 
 /** The turn-opening inject kinds whose row is the gateway's own fixed text (a
  *  workflow follow-up, a heartbeat prompt, the sub-agent synthesis kick-off), so
- *  Regenerate re-runs it. Regenerate stops at every `inject` row that opened a turn
+ *  Regenerate re-runs it. A sub-agent health notice is not one: it states a fact that
+ *  may have passed, and a rerun would send it without the gateway's check. Regenerate stops at every `inject` row that opened a turn
  *  (`injectOpensTurn`), and the server refuses the other openers (a cron
  *  notification, an app message, an automation notice). Mirrors
  *  `_RERUN_INJECT_KINDS` and `_turn_opening_inject_kind` in chat_regenerate.py. */
@@ -84,6 +85,8 @@ export interface SteerVars {
   typedText?: string
   /** The composer provenance the steer took; a hand-back puts it back. */
   dictated?: boolean
+  /** Recovered sends the steered draft held; a hand-back marks them on the draft again. */
+  recovered?: readonly string[]
 }
 
 interface SteerDeliveryOptions {
@@ -149,7 +152,7 @@ export function useSteerDelivery({
         ...(sendId ? { meta: { sendId, ...(files?.length ? { files } : {}), ...(quote ? { quote } : {}) } } : {}),
         race: { baseRevision: await baseRevisionForPress(slot, baseAtPress), ...(sendId ? { idempotencyKey: sendIdempotencyKey(sendId) } : {}) },
       }),
-    onSuccess: (receipt, { text, sendId, slot, quote, askId, typedText, dictated }) => {
+    onSuccess: (receipt, { text, sendId, slot, quote, askId, typedText, dictated, recovered }) => {
       // Receipt policy for a steer, owned once in chat-core (issue #9457):
       // applySteerReceipt decides WHICH ruling applies; the adapter below is
       // ChatPage's HOW. The composer was cleared at submit and the optimistic
@@ -184,6 +187,7 @@ export function useSteerDelivery({
         const typed = onScreenNow && quote ? messageQuote.recoverInto(stripQuoteBlock(bare, quote), quote, composerMountedRef.current) : bare
         const back = mergeRecoveredDraft(kept, typed)
         setDraft(drafts.current, slot, back)
+        markDraftApplied(slot, recovered ?? [], back)
         saveDrafts()
         if (onScreenNow) setInput(back)
       }

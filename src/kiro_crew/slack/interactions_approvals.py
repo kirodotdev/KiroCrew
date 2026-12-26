@@ -36,7 +36,12 @@ from kiro_crew.slack.handler import (
     is_shared_user,
     shared_user_refused_for_session,
 )
-from kiro_crew.slack.interactions_context import _orch, register_view_handler
+from kiro_crew.slack.interactions_context import (
+    _orch,
+    _start_interaction_turn,
+    register_view_handler,
+)
+from kiro_crew.slack.message_gate import turn_admitted
 from kiro_crew.slack.shared_access import SHARED_OWNER_ONLY_TEXT, shared_command_refused
 from kiro_crew.start_priority import StartPriority
 
@@ -55,6 +60,25 @@ APPROVAL_OWNER_OR_ASKER_TEXT = (
 )
 APPROVAL_NOT_WAITING_TEXT = (
     "This approval isn't waiting for an answer any more, so nothing changed."
+)
+#: What a shared user's Trust press on a native or transport card says once it is
+#: answered. The grant covers that person's own turns in ``{where}``, never the
+#: session: the owner's turns, other people's and helper agents still ask.
+SHARED_TRUST_ON_TEXT = (
+    "🔓 Trusted for your messages in {where}: their tools run without asking. "
+    "Helper agents still ask. "
+    "Blocked tools stay blocked. "
+    "Type `!trust off` to stop."
+)
+#: ``{where}`` for a thread, and for a 1:1 DM that runs as one session
+#: (``slack.dm_single_session``), where the grant covers every thread of the DM.
+SHARED_TRUST_IN_THREAD = "this thread"
+SHARED_TRUST_IN_FLAT_DM = "this whole DM"
+#: The same press where the thread can hold no such grant (it runs a dashboard
+#: chat's or a cron's session, or a ``permission_mode`` rule denies ``trust``).
+SHARED_TRUST_ONE_TOOL_TEXT = (
+    "✅ Approved this one tool. Trust is not on for your messages here, "
+    "so the next tool asks again."
 )
 
 
@@ -154,11 +178,29 @@ async def _handle_tool_approval(
             "trust_tool": "🤝 Trusted",
             "reject_tool": "🚫 Rejected",
         }.get(effective_action, "")
-        if label:
+        # A shared user's Trust press on a native prompt covers their own turns in
+        # the thread, or only the one tool: say which. The card goes once its turn
+        # resumes, so the presser is also told privately. A linked dashboard slot's
+        # card answers ``trust_tool``: its session's Trust, as the owner's press.
+        own_notice = ""
+        if action_id == "trust_tool" and is_shared_listed(user_id):
+            # The native path keys a turn by its thread, a single-session DM too.
+            own_notice = {
+                "trust_own_turns": SHARED_TRUST_ON_TEXT.format(where=SHARED_TRUST_IN_THREAD),
+                "approve_tool": SHARED_TRUST_ONE_TOOL_TEXT,
+            }.get(effective_action, "")
+        if own_notice or label:
             try:
-                await _orch.slack.update_message(channel, msg_ts, text=label)
+                await _orch.slack.update_message(channel, msg_ts, text=own_notice or label)
             except Exception:
                 pass
+        if own_notice:
+            try:
+                await _orch.slack.post_ephemeral(
+                    channel, user_id, own_notice, thread_ts=thread_ts or None
+                )
+            except Exception:
+                logger.debug("Failed to send the shared Trust notice", exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -318,7 +360,9 @@ async def _handle_review_approve(payload: dict, action: dict) -> None:
         try:
             async with aiohttp.ClientSession() as sess:
                 await sess.post(
-                    response_url, proxy=resolve_proxy(response_url), json={"delete_original": True}
+                    response_url,
+                    proxy=resolve_proxy(response_url),
+                    json={"delete_original": True},
                 )
         except Exception:
             logger.debug("Failed to delete review ephemeral", exc_info=True)
@@ -371,7 +415,9 @@ async def _handle_review_edit(payload: dict, action: dict) -> None:
         try:
             async with aiohttp.ClientSession() as sess:
                 await sess.post(
-                    response_url, proxy=resolve_proxy(response_url), json={"delete_original": True}
+                    response_url,
+                    proxy=resolve_proxy(response_url),
+                    json={"delete_original": True},
                 )
         except Exception:
             logger.debug("Failed to delete review ephemeral", exc_info=True)
@@ -416,7 +462,9 @@ async def _handle_review_cancel(payload: dict, action: dict) -> None:
         try:
             async with aiohttp.ClientSession() as sess:
                 await sess.post(
-                    response_url, proxy=resolve_proxy(response_url), json={"delete_original": True}
+                    response_url,
+                    proxy=resolve_proxy(response_url),
+                    json={"delete_original": True},
                 )
         except Exception:
             logger.debug("Failed to delete review ephemeral", exc_info=True)
@@ -544,7 +592,9 @@ async def _handle_review_revise(payload: dict, action: dict) -> None:
         try:
             async with aiohttp.ClientSession() as sess:
                 await sess.post(
-                    response_url, proxy=resolve_proxy(response_url), json={"delete_original": True}
+                    response_url,
+                    proxy=resolve_proxy(response_url),
+                    json={"delete_original": True},
                 )
         except Exception:
             logger.debug("Failed to delete review ephemeral", exc_info=True)
@@ -640,6 +690,11 @@ async def _handle_review_revise_submit(payload: dict) -> None:
         except Exception:
             logger.debug("review revise: refusal notice failed", exc_info=True)
         return
+    # Before the pop, so a refused revision keeps the draft.
+    if not turn_admitted(
+        _orch, channel=channel, sender_id=caller, thread_ts=thread_ts, entry="review_revise"
+    ):
+        return
 
     draft, _requester = _review_drafts_pop(draft_key)
     if not draft:
@@ -698,9 +753,8 @@ async def _handle_review_revise_submit(payload: dict) -> None:
             )
             logger.exception("Review revision failed for %s in %s", caller, channel)
 
-    t = asyncio.create_task(_do_revise())
-    _orch._handler_tasks.add(t)
-    t.add_done_callback(_orch._handler_tasks.discard)
+    # The thread's router task while it runs, so a message typed meanwhile is answered.
+    _start_interaction_turn(_orch, _do_revise(), thread_ts, thread_ts)
 
 
 register_view_handler("mc_review_revise_submit", _handle_review_revise_submit)

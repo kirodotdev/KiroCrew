@@ -1045,8 +1045,12 @@ def test_real_opencode_a_native_mount_with_an_outranked_deny_refuses(agents_dir,
     seed = oc_harness._opencode_routing_config(
         ACP_BACKEND_OPENCODE, client._session_harness_deny_rules
     )
+    # The project config loads only for a folder the owner turned ON for opencode;
+    # pass that posture (disable_project_config=False) so `probe` mounts and the
+    # native-mount-with-outranked-deny refusal is exercised. An unapproved folder
+    # would hold the project config entirely, which is covered by the gate tests.
     issue, _remedy = oc_harness._verify_opencode_routing(
-        client, ACP_BACKEND_OPENCODE, [binary, "debug", "config"], seed
+        client, ACP_BACKEND_OPENCODE, [binary, "debug", "config"], seed, False
     )
     assert issue and "probe" in issue and "own config" in issue
 

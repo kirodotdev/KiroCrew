@@ -21,13 +21,16 @@ import VirtualTranscript, {
   type VirtualTranscriptHandle,
 } from '../chat-core/transcript/VirtualTranscript'
 import { createTranscriptVersioner } from '../chat-core/transcript/transcriptVersion'
+import { leadMessage, msgIdentityKey, uniqueRowKeys } from '../chat-core/transcript/rowKeys'
+import { useStableMessageKey } from '../chat-core/transcript/useStableMessageKey'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import CollapsibleToolGroup from '../pages/chat/CollapsibleToolGroup'
 import TurnBlock from '../pages/chat/TurnBlock'
-import { createDisplayItemReconciler, hasToolStep, isSynthesisInjection, opensDisplayTurn, REASONING_ROLES } from '../pages/chat/groupDisplayItems'
-import { isSubagentCompletionMessage } from '../pages/chat/subagentCompletion'
+import { createDisplayItemReconciler, CREWMATE_MCP_APP_ROLE, hasToolStep, isSynthesisInjection, opensDisplayTurn, REASONING_ROLES } from '../pages/chat/groupDisplayItems'
+import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { isHiddenSupersededSteer } from '../pages/chat/groupDisplayItems'
 import { isJumpTarget, useJumpReveal } from '../hooks/JumpRevealContext'
+import { quoteMarkRef } from '../pages/chat/quotedReply'
 import { MessageSearchScope } from '../hooks/SearchHighlightContext'
 import {
   type MessageRenderer,
@@ -41,12 +44,22 @@ import type { ChatMessage } from '../types'
 import type { TurnItem, DisplayItem } from '../pages/chat/types'
 import { durableMessageId, type UnreadRun } from '../chat-core/transcript/caughtUpMarker'
 import NewMessagesDivider from './NewMessagesDivider'
+import { withLiveThinking } from './liveThinking'
+import type { DrivingRun } from '../types/drivingRun'
+import { useTurnLive, type TurnLive } from '../pages/chat/turnLiveCards'
+import { RowLiveCards } from '../pages/chat/ComputerUseLiveCard'
+import { useChatSetting } from '../hooks/useChatSetting'
+import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
 import { isToolRefusedRow } from '../lib/toolRowContract'
+import { spawnHoldReason } from '../utils/spawnApprovalText'
 
 // ── Types ──
 
 export interface ChatMessageListProps {
   messages: ChatMessage[]
+  /** The running turn's reasoning, the slot read's `thinking`: drawn as one
+   *  reasoning row where the turn's open burst sits. */
+  liveThinking?: string
   /** The session's queued entries when `messages` leaves them out; handed to
    *  the renderers as `ctx.queued`. */
   queued?: readonly ChatMessage[]
@@ -84,7 +97,7 @@ export interface ChatMessageListProps {
   /** Whether error notices inside the list (a failed approval decision, a
    *  refused tool-output copy) offer the "Ask the agent" hand-off. The hand-off
    *  navigates to the main chat, so a host holding unsaved local state the
-   *  navigation would drop (ChatEmbed's composer draft) passes `false`.
+   *  navigation would drop (ChatEmbed's staged files) passes `false`.
    *  Default `true`. Renderers read it as `ctx.handOff`. */
   handOff?: boolean
   /** Whether a tool row opens its input/output panel on click. Default
@@ -113,6 +126,10 @@ export interface ChatMessageListProps {
    *  Host capability; absent, no sent quote card is a control (see
    *  `MessageRenderContext.onJumpToQuote`). */
   onJumpToQuote?: MessageRenderContext['onJumpToQuote']
+  /** The jump from a sent `>` quote back to the reply it quotes, in this
+   *  host's transcript. Host capability; absent, a sent `>` quote draws no jump
+   *  (see `MessageRenderContext.onJumpToQuotedText`). */
+  onJumpToQuotedText?: MessageRenderContext['onJumpToQuotedText']
   /** Reply threads on this transcript's messages (a crewmate's chat): footer
    *  data per `mid` and the open action. Absent on every other surface. */
   threads?: ThreadHooks
@@ -171,6 +188,14 @@ export interface ChatMessageListProps {
    *  `collapseAllSteps`), as the Sessions chat does; default false, so an
    *  embedded chat keeps showing every step. */
   collapseAllSteps?: boolean
+  /** The session these rows belong to, for a host that shows the Computer Use live
+   *  card (it needs the dashboard's query client): each turn that drives the desktop
+   *  draws that card as the chat page does (TurnBlock's `desktopLiveSessionKey`).
+   *  Absent, a turn renders as before. */
+  liveSessionKey?: string
+  /** That session's sub-agents that drove a window, for a host that sets `liveSessionKey`:
+   *  each has its live card in the turn that started it. Absent, there are none. */
+  drivingRuns?: readonly DrivingRun[]
   /** Tell each row its index in `messages`, so a Find in chat the host runs
    *  (its own `SearchHighlightContext` over this list) can mark the current
    *  match. Set only by a host that supplies that context: under another
@@ -216,33 +241,37 @@ export type { TranscriptEarlierPaging, VirtualTranscriptHandle }
 
 // ── Stable helpers (outside component) ──
 
-function msgKey(m: ChatMessage, i: number): string {
-  return (m.ts || '') + '-' + i + '-' + m.role
-}
+const NO_DRIVING_RUNS: readonly DrivingRun[] = []
+
+/** An MCP App's row in a Bot's chat: its iframe holds what the person typed. */
+const isMcpAppRow = (item: DisplayItem): boolean => item.kind === 'single' && item.msg.role === CREWMATE_MCP_APP_ROLE
 
 /** One virtualized row's content. memo(): a settled row gets the SAME `item`
  *  object back from the reconcile and the same `renderItem` while nothing it
  *  draws from has moved, so a streaming flush or a keystroke in the host's
  *  composer re-renders only the row that changed. Produces no DOM of its own:
  *  the measured `data-display-index` wrapper around it is VirtualTranscript's. */
-const ListRow = memo(function ListRow({ item, index, renderItem, collapseAllSteps }: {
+const ListRow = memo(function ListRow({ item, index, renderItem, collapseAllSteps, liveSessionKey, live }: {
   item: DisplayItem
   index: number
   renderItem: (item: TurnItem, i: number) => React.ReactNode
   collapseAllSteps: boolean
+  liveSessionKey?: string
+  live?: TurnLive
 }) {
   // Every row draws translated text and app-language dates, and a language
   // switch reaches a memo boundary only through its own subscription.
   useLanguageGeneration()
   return item.kind === 'turn'
-    ? <TurnBlock turn={item} renderItem={renderItem} collapseAll={collapseAllSteps} />
-    : <>{renderItem(item, index)}</>
+    ? <TurnBlock turn={item} renderItem={renderItem} collapseAll={collapseAllSteps} desktopLiveSessionKey={liveSessionKey} live={live} />
+    : <>{renderItem(item, index)}<RowLiveCards sessionKey={liveSessionKey} live={live} /></>
 })
 
 // ── Main component ──
 
 const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageListProps>(function ChatMessageList({
-  messages,
+  messages: rows,
+  liveThinking,
   queued,
   running,
   contentWidth = '900px',
@@ -259,6 +288,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   onQuoteMessage,
   onForkMessage,
   onJumpToQuote,
+  onJumpToQuotedText,
   threads,
   renderTool,
   hideCardOwnedOAuth = false,
@@ -267,9 +297,13 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   hiddenRow,
   unreadRun,
   collapseAllSteps = false,
+  liveSessionKey,
+  drivingRuns = NO_DRIVING_RUNS,
   searchRows = false,
   transcript,
 }: ChatMessageListProps, ref) {
+  useLanguageGeneration()
+  const messages = useMemo(() => withLiveThinking(rows, liveThinking), [rows, liveThinking])
   // Row indexing is inferred from the props that consume it, not a separate
   // flag: a host that reads indices supplies onDisplayItems (and hides through
   // hiddenRow); one that supplies neither gets the unwrapped DOM. A virtualized
@@ -336,7 +370,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
       if (item.kind === 'single' && isSynthesisInjection(item.msg)) {
         flushTurn(true)
         turnItems.push(item)
-      } else if (item.kind === 'single' && opensDisplayTurn(item.msg)) {
+      } else if (item.kind === 'single' && (opensDisplayTurn(item.msg) || item.msg.role === CREWMATE_MCP_APP_ROLE)) {
         flushTurn(true)
         turns.push(item)
       } else {
@@ -347,6 +381,8 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
 
     return reconcileRows(turns)
   }, [messages, running, reconcileRows])
+
+  const turnLive = useTurnLive(displayItems, running && !!liveSessionKey, drivingRuns)
 
   // THE ROWS' VIEW OF `messages`: a new object exactly when the transcript
   // version moves (chat-core/transcript/transcriptVersion), which is on every
@@ -384,29 +420,78 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   // Resolve each row through the registry. Host entries are searched first, so
   // the same lookup serves a plain embed and a store-connected dashboard.
   const activeRenderers = useMemo(() => mergeRenderers(renderers), [renderers])
+  const showSectionMarkers = useChatSetting('showSectionMarkers')
 
-  // The row the host's JumpRevealContext names wears the landing ring.
-  const { ts: revealTs, mid: revealMid } = useJumpReveal()
+  // The row the host's JumpRevealContext names wears the landing ring, and
+  // the words of the sent `>` quote that jumped there.
+  const { ts: revealTs, mid: revealMid, quoted: revealQuoted } = useJumpReveal()
+
+  // React keys from each message's own identity, never its position: loading
+  // earlier history prepends rows and renumbers every index, and a positional
+  // key remounts each row, an open Edit & Resend editor and its unsent draft
+  // with it. Keyed on `versioned`, so a streaming flush keeps the same keys.
+  // A server-built streaming row carries no ts or clientTs, and a refetch hands
+  // it back as a new object, so a minted id would remount it on every flush.
+  // Only the tail streams: it holds one fixed key until it settles.
+  const messageIdentity = useStableMessageKey()
+  const stableKey = useCallback((m: ChatMessage) => (
+    m.role === 'streaming' && !m.ts && !m.meta?.clientTs ? 'streaming-tail' : messageIdentity(m)
+  ), [messageIdentity])
+  const messageKeys = useMemo(
+    () => uniqueRowKeys(versioned.messages.map((msg, idx): DisplayItem => ({ kind: 'single', msg, idx })), stableKey),
+    [versioned, stableKey],
+  )
+  // A turn at the top row, its opener above the loaded rows, takes one key
+  // that stays latched to it. A host that re-reads the newest page slides the
+  // list's start through it as its streamed text settles, and a row landing
+  // below closes it; each renames a lead- or tail-derived key, which would
+  // remount it, closing an open step fold and dropping focus inside it. The
+  // holder is the first turn row drawing any message the last holder drew,
+  // wherever a landing puts it, so a turn landing above it keys on its own.
+  // The fixed streaming key moves to whichever row streams next, so it never
+  // names the holder. With no such row, a turn at the top row takes a new key
+  // named by its own lead.
+  const topTurn = useRef<{ key: string; msgs: ReadonlySet<string> } | null>(null)
+  const rowKeys = useMemo(() => {
+    const held = topTurn.current
+    const drewIt = (m: ChatMessage) => held?.msgs.has(stableKey(m)) === true
+    let at = held ? displayItems.findIndex((it) => it.kind === 'turn'
+      && it.items.some((t) => (t.kind === 'single' ? drewIt(t.msg) : t.msgs.some(drewIt)))) : -1
+    let key = held?.key
+    if (at < 0) {
+      const top = displayItems[0]?.kind === 'turn' ? leadMessage(displayItems[0]) : null
+      at = top ? 0 : -1
+      key = top ? `top-${msgIdentityKey(top, stableKey)}` : undefined
+    }
+    const row = at < 0 ? undefined : displayItems[at]
+    const msgs = new Set(row?.kind === 'turn'
+      ? row.items.flatMap((t) => (t.kind === 'single' ? [t.msg] : t.msgs)).map(stableKey).filter((k) => k !== 'streaming-tail')
+      : [])
+    topTurn.current = key && msgs.size ? { key, msgs } : null
+    return uniqueRowKeys(displayItems, stableKey, (_it, i) => (i === at ? key : undefined))
+  }, [displayItems, stableKey])
   const renderMessage = useCallback((m: ChatMessage, i: number) => {
-    const key = msgKey(m, i)
+    const key = messageKeys[i]
     const ring = isJumpTarget(m, revealTs, revealMid) ? ' animate-msg-highlight rounded-lg' : ''
     // What TurnBlock scrolls to once its step fold opens onto this row.
     const jumpTarget = ring ? m.ts : undefined
+    const markRef = ring && revealQuoted ? quoteMarkRef(revealQuoted) : undefined
     const wrapper = (children: React.ReactNode, isUser = false) => (
       <div key={key} className="px-4 mx-auto w-full py-1" style={{ maxWidth: `var(--mc-content-width, ${contentWidth})` }} data-chat-scope="">
-        <div data-jump-target={jumpTarget} className={`group flex flex-col min-w-0 ${isUser ? 'items-end has-[[data-user-side=start]]:items-start' : ''}${ring}`}>
-          <div className={`chat-message-body flex flex-col gap-0.5 min-w-0 overflow-hidden max-w-full ${isUser ? 'items-end has-[[data-user-side=start]]:items-start' : ''}`}>
+        <div ref={markRef} data-jump-target={jumpTarget} className={`group flex flex-col min-w-0 ${isUser ? 'items-end has-[[data-user-side=start]]:items-start' : ''}${ring}`}>
+          <div className={`chat-message-body flex flex-col gap-0.5 min-w-0 overflow-clip max-w-full pb-1 -mb-1 ${isUser ? 'items-end has-[[data-user-side=start]]:items-start' : ''}`}>
             {children}
           </div>
         </div>
       </div>
     )
     const row = (children: React.ReactNode, tight = false) => (
-      <div key={key} data-jump-target={jumpTarget} className={`px-4 mx-auto w-full ${tight ? 'py-0' : 'py-1'}${ring}`} style={{ maxWidth: `var(--mc-content-width, ${contentWidth})` }} data-chat-scope="">
+      <div key={key} ref={markRef} data-jump-target={jumpTarget} className={`px-4 mx-auto w-full ${tight ? 'py-0' : 'py-1'}${ring}`} style={{ maxWidth: `var(--mc-content-width, ${contentWidth})` }} data-chat-scope="">
         {children}
       </div>
     )
 
+    if (!showSectionMarkers && isSectionMarkerRow(m)) return null
     const entry = resolveRenderer(m, activeRenderers)
     if (!entry) return null
 
@@ -435,6 +520,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
       onQuoteMessage,
       onForkMessage,
       onJumpToQuote,
+      onJumpToQuotedText,
       threads,
       hideCardOwnedOAuth,
       handOff,
@@ -448,7 +534,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
     return searchRows && node != null
       ? <MessageSearchScope key={key} messageIdx={i}>{node}</MessageSearchScope>
       : node
-  }, [versioned, queued, running, contentWidth, onFileOpen, onFolderOpen, onArtifactOpen, onQuote, onAsk, onQuoteMessage, onForkMessage, onJumpToQuote, revealTs, revealMid, threads, renderTool, autoDeniedIds, hideCardOwnedOAuth, handOff, toolDetails, activeRenderers, unreadRun, searchRows])
+  }, [versioned, queued, running, contentWidth, onFileOpen, onFolderOpen, onArtifactOpen, onQuote, onAsk, onQuoteMessage, onForkMessage, onJumpToQuote, onJumpToQuotedText, revealTs, revealMid, revealQuoted, threads, renderTool, autoDeniedIds, hideCardOwnedOAuth, handOff, toolDetails, activeRenderers, unreadRun, searchRows, messageKeys, showSectionMarkers])
 
 
   // Render a TurnItem (single or group)
@@ -487,7 +573,9 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
     const batchRows = unresolvedPerms.filter(m => !!m.meta?.approval_id)
     const batchIds = batchRows.map(m => m.meta!.approval_id as string)
     const batchRowMetas = batchRows.map(m => m.meta!)
-    const handleApproveBatch = onApproveBatch && batchIds.length > 1
+    // A spawn prompt that carries a reason is decided on its own, never in a batch.
+    const batchHoldsReason = batchRows.some(m => spawnHoldReason(m.meta?.approval_id, m.content || ''))
+    const handleApproveBatch = onApproveBatch && batchIds.length > 1 && !batchHoldsReason
       ? (decision: string) => onApproveBatch(batchIds, decision, batchRowMetas)
       : undefined
     // Every pending call's meta, so the batch row can preview ALL N commands the
@@ -501,7 +589,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
     const batchMetas = unresolvedPerms.map(m => m.meta ?? {})
 
     return (
-      <div key={'grp-' + item.startIdx} className="px-4 mx-auto w-full py-0" style={{ maxWidth: `var(--mc-content-width, ${contentWidth})` }} data-chat-scope="">
+      <div key={'grp-' + messageKeys[item.startIdx]} className="px-4 mx-auto w-full py-0" style={{ maxWidth: `var(--mc-content-width, ${contentWidth})` }} data-chat-scope="">
         <CollapsibleToolGroup
           count={nonPerm.length}
           // This host groups only reasoning rows and permissions, so the rows it
@@ -525,14 +613,15 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
         </CollapsibleToolGroup>
       </div>
     )
-  }, [renderMessage, running, versioned, contentWidth, onApprove, onApproveBatch, canTrust, handOff])
+  }, [renderMessage, running, versioned, contentWidth, onApprove, onApproveBatch, canTrust, handOff, messageKeys])
 
   // Render a DisplayItem (single, group, or turn)
   const renderDisplayItem = useCallback((item: DisplayItem, i: number) => {
+    const key = rowKeys[i]
     const node = item.kind === 'turn'
-      ? <TurnBlock key={'turn-' + i} turn={item} renderItem={renderItem} collapseAll={collapseAllSteps} />
-      : renderItem(item, i)
-    if (!indexRows) return node
+      ? <TurnBlock key={key} turn={item} renderItem={renderItem} collapseAll={collapseAllSteps} desktopLiveSessionKey={liveSessionKey} live={turnLive(item)} />
+      : <>{renderItem(item, i)}<RowLiveCards sessionKey={liveSessionKey} live={turnLive(item)} /></>
+    if (!indexRows) return <React.Fragment key={key}>{node}</React.Fragment>
     const hidden = hiddenRow != null && (hiddenRow.ts != null
       ? (item.kind === 'single' && item.msg.ts === hiddenRow.ts)
       : hiddenRow.index === i)
@@ -543,11 +632,11 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
     // the message's action strip beneath the card standing in for its bubble —
     // only while the value is `folding`, i.e. while that strip is still uncovered.
     return (
-      <div key={'row-' + i} data-display-index={i} data-image-turn="" data-pinned-standin={hidden ? (hiddenRow?.stripUncovered ? 'folding' : '') : undefined} style={hidden ? { visibility: 'hidden' } : undefined}>
+      <div key={key} data-display-index={i} data-image-turn="" data-pinned-standin={hidden ? (hiddenRow?.stripUncovered ? 'folding' : '') : undefined} style={hidden ? { visibility: 'hidden' } : undefined}>
         {node}
       </div>
     )
-  }, [renderItem, indexRows, hiddenRow, collapseAllSteps])
+  }, [renderItem, indexRows, hiddenRow, collapseAllSteps, liveSessionKey, rowKeys, turnLive])
 
   // Layout effect, not passive: see `onDisplayItems`.
   useLayoutEffect(() => { onDisplayItems?.(displayItems) }, [displayItems, onDisplayItems])
@@ -558,8 +647,8 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   // streaming row and across a keystroke in the host's composer (see
   // `versioned`), so every other mounted row bails out of the redraw.
   const renderRowContent = useCallback((item: DisplayItem, i: number) => (
-    <ListRow item={item} index={i} renderItem={renderItem} collapseAllSteps={collapseAllSteps} />
-  ), [renderItem, collapseAllSteps])
+    <ListRow item={item} index={i} renderItem={renderItem} collapseAllSteps={collapseAllSteps} liveSessionKey={liveSessionKey} live={turnLive(item)} />
+  ), [renderItem, collapseAllSteps, liveSessionKey, turnLive])
   const isRowHidden = useCallback((item: DisplayItem, i: number) => (
     hiddenRow != null && (hiddenRow.ts != null
       ? (item.kind === 'single' && item.msg.ts === hiddenRow.ts)
@@ -600,6 +689,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
         onTopReached={transcript.onTopReached}
         prefetchStartIndex={transcript.prefetchStartIndex}
         announcement={transcript.announcement}
+        keepMounted={displayItems.some(isMcpAppRow) ? isMcpAppRow : undefined}
         isRowHidden={hiddenRow != null ? isRowHidden : undefined}
         hiddenRowStripUncovered={hiddenRow?.stripUncovered === true}
       />

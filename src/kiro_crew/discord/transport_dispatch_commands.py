@@ -85,8 +85,11 @@ async def _handle_link(
     if resumed_key is not None:
         await say("⚠️ A resumed session is active here. Send `!unlink` first.")
         return
+    # Off the loop: the batched whole-map write skips its rename retry on the
+    # loop, so a short Windows file hold would lose the change on disk.
     try:
-        linked = rebind_conversation_location(
+        linked = await asyncio.to_thread(
+            rebind_conversation_location,
             self.sessions,
             key=self._session_key(user_id, thread_id),
             location=self._origin_mirror_link(channel_id),
@@ -128,15 +131,21 @@ async def _handle_unlink(
     key = self._session_key(user_id, thread_id)
     # Persist the refusal BEFORE releasing: mirroring is re-asserted on every
     # inbound turn, so a release alone would be undone by the user's next
-    # message. Batched with the release so the pair is one whole-map write.
-    with self.sessions.batched_save():
-        self.sessions.set_mirror_opt_out(key, True)
-        released, swept = release_conversation_location(
-            self.sessions,
-            key=key,
-            location=self._origin_mirror_link(channel_id),
-            channel="discord",
-        )
+    # message. Batched with the release so the pair is one whole-map write,
+    # off the loop as for /link: on the loop that write skips its rename retry.
+    location = self._origin_mirror_link(channel_id)
+
+    def _unbind() -> tuple[str, list[str]]:
+        with self.sessions.batched_save():
+            self.sessions.set_mirror_opt_out(key, True)
+            return release_conversation_location(
+                self.sessions,
+                key=key,
+                location=location,
+                channel="discord",
+            )
+
+    released, swept = await asyncio.to_thread(_unbind)
     if swept:
         # A swept binding can belong to a dashboard slot whose link chip is
         # projected at push time — nudge the dashboard like every other

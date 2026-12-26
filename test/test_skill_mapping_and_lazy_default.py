@@ -106,6 +106,46 @@ class TestLazyLoadDefault:
         assert "## Available Skills" not in text
 
 
+class TestShortEntryStatesItsCount:
+    def test_short_entry_says_how_many_of_how_many(self, tmp_path, opened):
+        """Eight names of twelve: the entry says so, and points at skill_search.
+
+        Without the count the eight-name entry reads as the whole catalog, so a
+        skill it hides is never looked for.
+        """
+        skills_dir = tmp_path / "skills"
+        for n in range(12):
+            _skill(skills_dir, f"web-{n}")
+        loader = _loader(tmp_path, opened=opened)
+        text = loader.get_context(budget=4000, discovery_only=True)
+        assert "8 of 12 skills listed here; skill_search reaches the rest." in text
+        counts: dict[str, int] = {}
+        loader.get_context(budget=4000, discovery_only=True, index_counts_out=counts)
+        assert counts == {"listed": 8, "total": 12}
+
+    def test_short_entry_that_names_everything_states_no_count(self, tmp_path, opened):
+        skills_dir = tmp_path / "skills"
+        for n in range(3):
+            _skill(skills_dir, f"web-{n}")
+        loader = _loader(tmp_path, opened=opened)
+        counts: dict[str, int] = {}
+        text = loader.get_context(budget=4000, discovery_only=True, index_counts_out=counts)
+        assert "skills listed here" not in text
+        assert counts == {"listed": 3, "total": 3}
+
+    def test_count_outranks_the_family_hint_under_pressure(self, tmp_path, opened):
+        """A budget with room for one of the two keeps the count."""
+        skills_dir = tmp_path / "skills"
+        for n in range(12):
+            _skill(skills_dir, f"web-{n}")
+        loader = _loader(tmp_path, opened=opened)
+        full = loader.get_context(budget=4000, discovery_only=True)
+        assert "More families" in full
+        tight = loader.get_context(budget=len(full) - 10, discovery_only=True)
+        assert "More families" not in tight
+        assert "8 of 12 skills listed here" in tight
+
+
 class TestFamiliesInTheIndex:
     def test_truncated_index_names_the_families_it_drops(self, tmp_path, opened):
         """A count says how much is missing; a family says what it is about.
@@ -738,8 +778,8 @@ async def test_app_reads_a_skill_from_its_own_projectless_slot(tmp_path, monkeyp
     loader._usage._last_flush = time.time()
     scopes = []
 
-    def globs(session_key, agent, *, project_dir, provider_type):
-        scopes.append(project_dir)
+    def globs(session_key, agent, *, project_dir, provider_type, skills=None):
+        scopes.append((project_dir, skills))
         return None
 
     monkeypatch.setattr(prompts, "_get_skills", lambda state: loader)
@@ -768,14 +808,14 @@ async def test_app_reads_a_skill_from_its_own_projectless_slot(tmp_path, monkeyp
         )
         assert own.status == 200
         assert _BODY_MARKER in (await own.json())["matches"][0]["content"]
-        assert scopes == [None]
+        assert scopes == [(None, loader)]
 
         foreign = await client.post(
             "/api/skills/-/discover", json=read, headers={"X-Session-Key": "foreign"}
         )
         assert foreign.status == 404
         assert (await foreign.json())["code"] == "slot_not_found"
-        assert scopes == [None]
+        assert scopes == [(None, loader)]
 
 
 def test_external_provider_target_keeps_global_budget_and_admitted_root(
@@ -857,18 +897,31 @@ def test_regular_global_mapped_namespace_keeps_normal_reader(tmp_path, monkeypat
     key = "mapped/foo"
     _skill(tmp_path / "skills", key)
     loader = _loader(tmp_path, opened=opened)
+    selected = Mock(wraps=loader.load_selected_skill)
+    monkeypatch.setattr(loader, "load_selected_skill", selected)
     reader = Mock(wraps=loader.load_skill)
     monkeypatch.setattr(loader, "load_skill", reader)
     try:
         row = loader.scoped_skills()[0]
         assert row["confine_root"] is None and row["mapping_root"] is None
         assert _BODY_MARKER in loader.read_scoped_skill(key)
-        reader.assert_called_once_with(key, None, max_bytes=99_000, refusal_reasons=ANY)
+        selected.assert_called_once_with(
+            key,
+            Path(row["path"]),
+            None,
+            None,
+            project_dir=None,
+            max_bytes=99_000,
+            refusal_reasons=ANY,
+        )
         loader._search_index.close()
         loader._search_index = None
-        reader.reset_mock()
+        selected.reset_mock()
         assert loader.search_skills("instructions")[0]["key"] == key
-        reader.assert_called_once_with(key, None, max_bytes=None)
+        selected.assert_called_once_with(
+            key, row["path"], None, None, project_dir=None, max_bytes=None
+        )
+        reader.assert_not_called()
     finally:
         loader.close()
 
@@ -908,10 +961,32 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
                 continue
             assert f"'big-{n}'" in warned
             assert (
-                f"skill_search('big-{n}')" in context
+                f"-> skill_search(action='read', key='big-{n}')" in context
             ), "a skipped project skill left the directory"
             # Visible in the prompt itself, inside the required block.
             assert f"skill_search(action='read', key='big-{n}')" in "".join(required)
+
+    def test_a_raised_project_budget_still_reads_each_body_up_to_the_per_file_cap(
+        self, tmp_path, monkeypatch, opened
+    ):
+        """``skills.project_always_budget_chars`` raises the total, not the per-file read."""
+        loader, project = _project_loader(
+            tmp_path,
+            {"large": "a" * 30_000, "small": "b" * 1_000},
+            opened=opened,
+            monkeypatch=monkeypatch,
+        )
+        required: list[str] = []
+        context = loader.get_context(
+            budget=4000,
+            project_dir=project,
+            project_body_budget=60_000,
+            required_parts_out=required,
+        )
+        delivered = "".join(required)
+        assert "b" * 1_000 in delivered
+        assert "a" * 30_000 not in delivered
+        assert "-> skill_search(action='read', key='large')" in context
 
     def test_the_warning_names_the_skill_and_the_revocable_trust_grant(
         self, tmp_path, monkeypatch, opened, caplog
@@ -944,12 +1019,12 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
         )
         # Enumerated and listed, then refused at the body read (a file swapped or
         # removed after the walk).
-        monkeypatch.setattr(loader, "load_skill", lambda *args, **kwargs: None)
+        monkeypatch.setattr(loader, "load_selected_skill", lambda *args, **kwargs: None)
         with caplog.at_level("WARNING", logger="kiro_crew.skills"):
             context = loader.get_context(
                 budget=4000, project_dir=project, project_body_budget=PROJECT_SKILL_BODY_CAP
             )
-        assert "skill_search('gone')" in context
+        assert "-> skill_search(action='read', key='gone')" in context
         assert any("'gone'" in record.getMessage() for record in caplog.records)
 
     def test_a_fitting_body_has_its_own_budget_beside_a_full_operator_cap(
@@ -1086,7 +1161,7 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
             "---\nname: scoped\ndescription: d\nalways: true\n"
             "repo_scope: somewhere/else\n---\nSCOPED BODY\n"
         )
-        monkeypatch.setattr(loader, "load_skill", lambda *args, **kwargs: rescoped)
+        monkeypatch.setattr(loader, "load_selected_skill", lambda *args, **kwargs: rescoped)
         required: list[str] = []
         with caplog.at_level("WARNING", logger="kiro_crew.skills"):
             loader.get_context(

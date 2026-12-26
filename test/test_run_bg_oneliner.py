@@ -22,6 +22,7 @@ from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
+    EVENT_TOOL_CALL,
     JsonRpcMessage,
     TurnUsage,
 )
@@ -219,14 +220,58 @@ async def test_a_refused_session_is_sent_nothing_and_destroyed():
 
 
 @pytest.mark.asyncio
-async def test_image_paths_in_the_prompt_are_not_sent_as_attachments(tmp_path):
+async def test_the_prompt_gate_reaches_the_session_prompt_only_when_given():
+    """A caller's gate rides to the session's prompt, which asks it at the write."""
+    seen: list[dict] = []
+
+    class GatedSession(_FakeSession):
+        async def prompt(self, prompt, **kwargs):
+            seen.append(kwargs)
+            async for event in super().prompt(prompt, allow_image=kwargs["allow_image"]):
+                yield event
+
+    def gate():
+        return None
+
+    for given in (gate, None):
+        sess = GatedSession([SimpleNamespace(kind=EVENT_TEXT_CHUNK, text="reply")])
+        assert await run_bg_oneliner(_FakeSessions(sess), "p", prompt_gate=given) == "reply"
+
+    assert seen == [{"allow_image": False, "prompt_gate": gate}, {"allow_image": False}]
+
+
+@pytest.mark.asyncio
+async def test_the_provider_backed_session_hands_the_gate_to_its_stream():
+    from kiro_crew.session_background import _ProviderBgSession
+
+    streamed: list[dict] = []
+
+    class _Provider:
+        async def stream(self, message, **kwargs):
+            streamed.append(kwargs)
+            yield SimpleNamespace(kind=EVENT_TEXT_CHUNK, text="ok")
+
+    def gate():
+        return None
+
+    entry = SimpleNamespace(provider=_Provider(), semaphore=asyncio.Semaphore(1))
+    for given in (gate, None):
+        handle = _ProviderBgSession(entry)  # type: ignore[arg-type]
+        kwargs = {} if given is None else {"prompt_gate": given}
+        assert [e.text async for e in handle.prompt("p", allow_image=False, **kwargs)] == ["ok"]
+
+    assert streamed == [{"allow_image": False, "prompt_gate": gate}, {"allow_image": False}]
+
+
+@pytest.mark.asyncio
+async def test_image_paths_in_the_prompt_are_not_sent_as_attachments():
     """A one-liner quotes session history; a pasted screenshot's path in it must
     reach the builder as the history marker, never as a readable path it would
     inline as an image block (a text-only model rejects the whole request)."""
     from kiro_crew.image_refs import STRIPPED_IMAGE_MARKER
 
-    shot = tmp_path / "pasted-image-1.png"
-    shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+    # Nothing reads it: a fixed path, since a bare path holding a space is kept as prose.
+    shot = pathlib.Path(os.path.abspath(os.sep)) / "r" / "pasted-image-1.png"
     sent: list[str] = []
 
     class _Capturing(_FakeSession):
@@ -316,13 +361,34 @@ async def test_permission_denial_is_sel_logged_even_without_sel_source(monkeypat
             SimpleNamespace(kind=EVENT_COMPLETE, text=""),
         ]
     )
-    # No sel_source passed — mirrors chat_title / _summarize_one call sites.
+    # No sel_source passed: the generic default applies.
     out = await run_bg_oneliner(_FakeSessions(sess), "p")
     assert out == ""
     assert sess.rejected == ["r1"]
     assert logged, "denial must be SEL-logged even without an explicit sel_source"
     assert logged[0]["outcome"] == "denied"
     assert logged[0]["source"] == "bg_oneliner"
+
+
+@pytest.mark.asyncio
+async def test_tool_call_frame_is_logged_as_invoked_not_approved(monkeypatch):
+    """The ``tool_call`` frame precedes the permission request, which this surface
+    rejects, so its row records the call and never reads as an approval."""
+    logged: list = []
+    import kiro_crew.llm_helpers as mod
+
+    monkeypatch.setattr(
+        mod, "_sel", lambda: SimpleNamespace(log_tool_invocation=lambda **kw: logged.append(kw))
+    )
+    sess = _FakeSession(
+        [
+            SimpleNamespace(kind=EVENT_TOOL_CALL, title="Running: ls", text=""),
+            SimpleNamespace(kind=EVENT_PERMISSION_REQUEST, request_id="r1", text=""),
+            SimpleNamespace(kind=EVENT_COMPLETE, text=""),
+        ]
+    )
+    await run_bg_oneliner(_FakeSessions(sess), "p", sel_source="unit")
+    assert [r["outcome"] for r in logged] == ["invoked", "denied"]
 
 
 @pytest.mark.asyncio
@@ -694,6 +760,72 @@ async def test_the_turn_duration_reaches_the_row(usage_shards):
     assert [r["duration_ms"] for r in _usage_rows(usage_shards)] == [250]
 
 
+class _CutSession(_FakeSession):
+    """A handle whose backend bills a prompt only as it ends.
+
+    The prompt starts and is then cut the way ``timeout`` cuts it; the handle's
+    declared ``close_abandoned_turn`` ends it, delivering ``late_credits``.
+    """
+
+    def __init__(self, late_credits: float) -> None:
+        super().__init__([])
+        self._late_credits = late_credits
+        self._open = False
+        self.closes: list[tuple[bool, bool]] = []
+
+    async def prompt(self, _prompt, *, allow_image=True):
+        self.last_prompt_stats = SimpleNamespace(credits=0.0)
+        self._open = True
+        raise asyncio.TimeoutError
+        yield  # pragma: no cover - makes this an async generator, as prompt() is
+
+    async def close_abandoned_turn(self) -> None:
+        self.closes.append((self._open, self.destroyed))
+        if self._open:
+            self._open = False
+            self.last_prompt_stats.credits += self._late_credits
+
+
+@pytest.mark.asyncio
+async def test_a_cut_turn_bills_its_late_credits_once_before_destroy(usage_shards):
+    sess = _CutSession(late_credits=1.5)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await run_bg_oneliner(_FakeSessions(sess), "p", sel_source="tip")
+
+    assert sess.closes == [(True, False)], "the close ran after destroy(), or not at all"
+    assert [(r["surface"], r["credits"]) for r in _usage_rows(usage_shards)] == [("bg:tip", 1.5)]
+    assert sess.destroyed is True
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_close_still_records_the_row(usage_shards):
+    class _CancelledWhileClosing(_CutSession):
+        async def close_abandoned_turn(self) -> None:
+            await super().close_abandoned_turn()
+            raise asyncio.CancelledError
+
+    sess = _CancelledWhileClosing(late_credits=1.5)
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_bg_oneliner(_FakeSessions(sess), "p", sel_source="tip")
+
+    assert [(r["surface"], r["credits"]) for r in _usage_rows(usage_shards)] == [("bg:tip", 1.5)]
+    assert sess.destroyed is True
+
+
+@pytest.mark.asyncio
+async def test_a_cut_turn_whose_close_reports_nothing_records_nothing(usage_shards):
+    sess = _CutSession(late_credits=0.0)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await run_bg_oneliner(_FakeSessions(sess), "p", sel_source="tip")
+
+    assert sess.closes == [(True, False)]
+    assert _usage_rows(usage_shards) == []
+    assert sess.destroyed is True
+
+
 class _ClaudeSeamStats:
     """Mirrors AcpPromptStats on the claude seam: ``credits`` stays 0 and the
     billing dimensions travel through ``to_turn_usage()`` (the
@@ -890,7 +1022,7 @@ class _PromptRuntime:
     def mark_turn_active(self, session_id: str, active: bool) -> None:
         pass
 
-    async def send_request(self, method: str, params: dict) -> int:
+    async def send_request(self, method: str, params: dict, **_kwargs: object) -> int:
         self.requests.append((method, params))
         self._queue.put_nowait(JsonRpcMessage(id=7, result={"stopReason": "end_turn"}))
         return 7

@@ -152,4 +152,7 @@ def _cfg(idle: float = 6.0, days: int = 30, migrated: bool = False) -> Any:
     cfg.memory.history_idle_hours = idle
     cfg.memory.history_max_days = days
     cfg.memory.migrated = migrated
+    # Both files parsed: a bare MagicMock attribute would read as a half-read config.
+    cfg._base_unreadable = False
+    cfg._overlay_unreadable = False
     return cfg

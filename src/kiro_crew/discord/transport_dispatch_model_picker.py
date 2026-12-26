@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from kiro_crew.discord.renderer import build_model_components
+from kiro_crew.llm_helpers import provider_fallback_active, provider_model_pin_refused
 from kiro_crew.messaging.identity import channel_inbound_permitted
 from kiro_crew.sel import sel
 
@@ -178,6 +179,25 @@ async def _handle_model(
         return
 
     current = self._model_pref.get(scope_id, "")
+    if current and self.sessions.has_session(session_key):
+        # A pick the live switch did not reach (a reply was running, the adapter
+        # refused) is stored for the next conversation while this one keeps its
+        # model, so the header and the mark name the advertised model the session
+        # reports serving. A fallback's model is left to the pick's own follow.
+        # Imported here, from the driver vocabulary, as the facade imports
+        # ``follow_engine_promotion``: no dispatch owner names ``kiro_crew.acp``.
+        from kiro_crew.agent_sdk.drivers.acp_vocab import engine_served_model
+
+        provider = self.sessions.get_provider(session_key)
+        served = str(getattr(provider, "served_model", "") or "")
+        if (
+            served
+            and served != current
+            and any(mid == served for mid, _label in choices)
+            and not provider_fallback_active(provider)
+            and not engine_served_model(provider)
+        ):
+            current = served
     current_label = next(
         (label for mid, label in choices if mid == current),
         current or "Auto",
@@ -249,9 +269,19 @@ async def _apply_model(
     try:
         provider = self.sessions.get_provider(session_key)
         set_model = getattr(getattr(provider, "client", None), "set_model", None)
-        if set_model is None:
+        if provider is None or set_model is None:
             return next_new
         await set_model(model_id)
+        # A shared-runtime session records an adapter's refusal instead of
+        # raising and stays on its old model; read it back as the dashboard's
+        # live switch does, so a refusal is never answered "Now using". The
+        # stored preference still reaches the next conversation.
+        if provider_model_pin_refused(provider):
+            logger.warning("discord !model: live set_model refused for %s", session_key)
+            return (
+                f"⚠️ Couldn't switch this conversation to {label} — it applies to "
+                f"your next conversation (`!new`)."
+            )
     except Exception as exc:
         logger.warning(
             "discord !model: live set_model failed for %s: %s",

@@ -236,11 +236,16 @@ def test_rmtree_force_logs_one_counted_line_without_a_collector(
     tree.mkdir()
     for i in range(4):
         (tree / f"f{i}").write_text("x")
-    monkeypatch.setattr(
-        os, "unlink", lambda p, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied", p))
-    )
+    refused: list[str] = []
+
+    def _refuse(p, *a, **k):
+        refused.append(p)
+        raise PermissionError(13, "denied", p)
+
+    monkeypatch.setattr(os, "unlink", _refuse)
     with caplog.at_level(logging.WARNING, logger=pcf.logger.name):
         assert pcf.rmtree_force(tree) is False
     messages = [r.getMessage() for r in caplog.records]
-    # Four refused files, then the non-empty root.
-    assert messages == [f"Cannot remove 5 entries under {tree}"]
+    # Four refused files, then the non-empty root; the first refusal says why.
+    first = PermissionError(13, "denied", refused[0])
+    assert messages == [f"Cannot remove 5 entries under {tree} (PermissionError: {first})"]

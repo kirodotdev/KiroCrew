@@ -208,7 +208,7 @@ async def test_remote_restart_through_a_proxycommand_finds_the_plugin(gui_gatewa
 @pytest.mark.asyncio
 async def test_diagnostics_ssh_probe_through_a_proxycommand_finds_the_plugin(gui_gateway):
     sysbin, _install, heads = gui_gateway
-    assert await diagnostics._probe_ssh("ds-abc", connect_timeout_secs=5) is True
+    assert await diagnostics._probe_ssh("ds-abc", connect_timeout_secs=5) == (True, "")
     assert _is_resolved_ssh(heads[-1], sysbin)
 
 
@@ -424,17 +424,25 @@ _GATEWAY_UID = 1000
 _THIRD_PARTY_UID = 1001
 
 
-def _tree_owned_by(uid: int, prefix: Path) -> type[Path]:
-    """A ``Path`` whose ``stat`` reports *uid* as the owner of *prefix* and all below it."""
+def _tree_owned_by(uid: int, prefix: Path, *, elsewhere: int | None = None) -> type[Path]:
+    """A ``Path`` whose ``stat`` reports *uid* as the owner of *prefix* and all below it.
+
+    With *elsewhere*, a path outside *prefix* that root does not own reports that uid,
+    so only the tree reads as another account's, whoever runs the suite.
+    """
     root = os.path.realpath(prefix)
 
     class _OwnedPath(type(Path())):  # type: ignore[misc]
         def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
             real = super().stat(follow_symlinks=follow_symlinks)
-            if os.path.commonpath([root, os.path.realpath(self)]) != root:
+            if os.path.commonpath([root, os.path.realpath(self)]) == root:
+                owner = uid
+            elif elsewhere is not None and real.st_uid != 0:
+                owner = elsewhere
+            else:
                 return real
             fields = list(real)
-            fields[4] = uid  # st_uid
+            fields[4] = owner  # st_uid
             return os.stat_result(fields)
 
     return _OwnedPath
@@ -444,9 +452,11 @@ def _refused_in_the_aws_package_tree(monkeypatch, tmp_path, install):
     """A stock AWS ``.pkg`` plugin the check refuses, read once as the cloud preflight does.
 
     ``install`` links into the package tree, as ``/usr/local/bin`` does. A third
-    account owns the tree, so the gateway sees another owner and is offered the
-    root-owner fix. Returns the refusal the preflight reports.
+    account owns the tree and nothing outside it, so the gateway sees another owner
+    and is offered the root-owner fix. Returns the refusal the preflight reports.
     """
+    from kiro_crew import github_runner, platform_compat
+
     prefix = tmp_path / "sessionmanagerplugin"
     (prefix / "bin").mkdir(parents=True)
     binary = prefix / "bin" / "session-manager-plugin"
@@ -457,7 +467,11 @@ def _refused_in_the_aws_package_tree(monkeypatch, tmp_path, install):
     link.symlink_to(binary)
     # The tree's owner and the gateway's uid are pinned, not read from the account
     # running the suite: as root the real owner is 0, which the remedy always allows.
-    monkeypatch.setattr(cloud_ssm, "Path", _tree_owned_by(_THIRD_PARTY_UID, prefix))
+    # The folders on the way to the link read as the gateway's own: the fix is offered
+    # only when no folder outside the tree is refused too.
+    owned = _tree_owned_by(_THIRD_PARTY_UID, prefix, elsewhere=_GATEWAY_UID)
+    for module in (cloud_ssm, github_runner, platform_compat):
+        monkeypatch.setattr(module, "Path", owned)
     monkeypatch.setattr(os, "geteuid", lambda: _GATEWAY_UID)
     monkeypatch.setattr(cloud_ssm, "_AWS_PKG_PLUGIN_PREFIX", str(prefix))
     monkeypatch.setattr(cloud_ssm.platform, "system", lambda: "Darwin")
@@ -525,9 +539,12 @@ def test_removing_a_refused_tool_puts_its_dir_back_on_the_next_ssh_path(gui_gate
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
 @pytest.mark.asyncio
-async def test_mint_names_the_refused_plugin_and_its_fix(refused_spawn, monkeypatch, tmp_path):
+async def test_mint_names_the_refused_plugin_and_its_fix(
+    refused_spawn, monkeypatch, tmp_path, caplog
+):
     _sysbin, install, _heads = refused_spawn
     refusal = _refused_in_the_aws_package_tree(monkeypatch, tmp_path, install)
+    caplog.set_level("WARNING", logger=token_mint.logger.name)
 
     with pytest.raises(token_mint.TokenMintError) as ei:
         await token_mint.mint_remote_token("ds-abc", timeout_secs=FALLBACK_TIMEOUT_SECS)
@@ -537,6 +554,14 @@ async def test_mint_names_the_refused_plugin_and_its_fix(refused_spawn, monkeypa
     assert refusal.reason in msg
     assert refusal.remedy_command in msg
     assert "make it reachable from that PATH" not in msg
+    # The proxy's own "not installed, run setup" output contradicts the refusal,
+    # so it goes to the log instead.
+    assert _NOT_INSTALLED not in msg
+    assert [
+        r.levelname
+        for r in caplog.records
+        if r.name == token_mint.logger.name and _NOT_INSTALLED in r.getMessage()
+    ] == ["WARNING"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
@@ -559,6 +584,8 @@ async def test_tunnel_exit_names_the_refused_plugin_and_its_fix(
     assert refusal.reason in t.status.error
     assert refusal.remedy_command in t.status.error
     assert "make it reachable from that PATH" not in t.status.error
+    # The proxy's own "not installed, run setup" output contradicts the refusal.
+    assert _NOT_INSTALLED not in t.status.error
 
 
 _CLOUDFLARED_MISSING = "bash: cloudflared: command not found"
@@ -846,6 +873,38 @@ def test_a_refused_aws_is_not_blamed_for_a_program_not_in_its_dir(monkeypatch, t
     cause = token_mint.proxy_tool_missing_cause(stderr, "/usr/bin:/bin", "", refused_aws)
 
     assert cause == token_mint.proxy_tool_missing_message("/usr/bin:/bin")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
+def test_a_refused_aws_names_every_file_and_folder_the_check_refuses(monkeypatch, tmp_path):
+    """The check stops at the first refused component. The message names the folders
+    on the way too, so clearing the first does not lead to the next on the next try."""
+    from kiro_crew import github_runner, platform_compat
+
+    install = tmp_path / "usr-local-bin"
+    install.mkdir()
+    cli = _plant(install, "aws")
+    monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(install),))
+    monkeypatch.setattr(engine, "_REFUSED_AWS_BIN_DIRS", set())
+    monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+    monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+    # A third account owns every file and folder this test made, and the gateway's uid is
+    # pinned: as root the real owner is 0, which the check accepts.
+    owned_by_another = _tree_owned_by(_THIRD_PARTY_UID, tmp_path)
+    monkeypatch.setattr(github_runner, "Path", owned_by_another)
+    monkeypatch.setattr(platform_compat, "Path", owned_by_another)
+    monkeypatch.setattr(os, "geteuid", lambda: _GATEWAY_UID)
+    engine.refresh_aws_tool_trust()
+
+    message = token_mint.refused_aws_message().message
+
+    owned = f"is owned by another user (uid {_THIRD_PARTY_UID})"
+    assert (
+        f"but was refused: executable {owned}. The ownership check refuses each of these: "
+        in message
+    )
+    assert f"{os.path.realpath(cli)}: executable {owned}" in message
+    assert f"{os.path.realpath(install)}: executable parent {owned}" in message
 
 
 def test_a_refused_aws_is_not_blamed_when_its_dir_is_already_on_the_path(monkeypatch, tmp_path):

@@ -9,6 +9,7 @@ import pytest
 from cron_gateway_integration_helpers import _make_gw_for_llm, _make_llm_job, _run_llm_callback
 
 from kiro_crew.cron import CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 @pytest.fixture(autouse=True)
@@ -69,7 +70,7 @@ def test_the_flag_round_trips_and_is_refused_with_a_command(tmp_path):
     svc = CronService()
     job = svc.add_job(name="r", message="x", every_secs=3600, notify_only=True)
     plain = svc.add_job(name="p", message="x", every_secs=3600)
-    raw = {j["id"]: j for j in json.loads((tmp_path / "crons.json").read_text())["jobs"]}
+    raw = {j["id"]: j for j in json.loads((tmp_path / _CRONS_FILE).read_text())["jobs"]}
     assert raw[job.id]["notify_only"] is True
     assert "notify_only" not in raw[plain.id]
     assert CronService().get_job(job.id).notify_only is True

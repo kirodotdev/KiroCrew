@@ -613,6 +613,22 @@ class TestTheKitFollowsTheClientsMount:
         assert client._member_dispatch_mounted is False
         assert not _has_kit(client._session_agent_spec)
 
+    @BACKENDS
+    def test_a_zero_tool_worker_spec_mounts_nothing_and_keeps_no_kit(self, composer, backend):
+        """The kit adds grants and a prompt, never a tool, so a worker whose spec
+        declares ``"tools": []`` stays tool-less: no session control, and its spec
+        projected again with no kit."""
+        from kiro_crew.config import paths
+
+        compose, _settings = composer
+        spec = {**BASE, "tools": [], "allowedTools": []}
+        name = mate_worker.MATE_WORKER_AGENT
+        (paths.mate_agents_dir() / f"{name}.json").write_text(json.dumps(spec), encoding="utf-8")
+        client = compose(backend)
+        assert client.spec_zero_tools is True
+        assert client._member_dispatch_mounted is False
+        assert not _has_kit(client._session_agent_spec)
+
     def test_a_narrowed_dashboard_server_on_pi_is_projected_again_without_the_kit(self, composer):
         """pi has no per-tool deny, so its client withholds a dashboard server with a
         tool switched off: a withhold only the composition makes, after the start's
@@ -695,6 +711,24 @@ class TestTheContextBlockFollowsTheMount:
             mate_worker.MATE_WORKER_AGENT, "The contract.", WORKER, mounted
         )
         assert ("You may conduct." in block) is piece
+
+    def test_a_channel_session_keeps_the_bot_s_additions_and_gets_its_brief(self, monkeypatch):
+        # Bot messaging rewrites a channel session's prompt (no worker principles, a
+        # channel brief). The Bot's additions still come off the disk prompt intact.
+        from kiro_crew.channel_host import bot_messaging_session
+        from kiro_crew.context_assembly.agent_spec import _crewmate_worker_prompt
+
+        def rewrite(spec, session_key):
+            prompt = spec.get("prompt") or ""
+            out = prompt.replace(mate_worker.mate_worker_prompt(), "").rstrip()
+            return {**spec, "prompt": f"{out}\n\nTHE BRIEF"}
+
+        monkeypatch.setattr(bot_messaging_session, "channel_session_spec", rewrite)
+        block = _crewmate_worker_prompt(
+            mate_worker.MATE_WORKER_AGENT, "The contract.", WORKER, True
+        )
+        assert "You may conduct." in block and block.endswith("THE BRIEF")
+        assert mate_worker.mate_worker_prompt() not in block
 
     @pytest.mark.parametrize("mounted", [True, False])
     def test_the_resolved_contract_carries_the_mount_through(self, tmp_path, monkeypatch, mounted):

@@ -31,6 +31,7 @@ def _make_agent(pending: bool = True, pending_command: str = "ls /tmp"):
     agent._trusted_commands = set()
     agent._trusted_bases = set()
     agent._pending_approval_command = pending_command if pending else ""
+    agent._pending_approval_id = "open"
     if pending:
         agent._approval_future = asyncio.get_running_loop().create_future()
     else:
@@ -50,7 +51,7 @@ def _make_channel(agent):
 def _make_request(body: dict):
     request = MagicMock()
     request.match_info = {"id": "ch1", "aid": "a1"}
-    request.json = AsyncMock(return_value=body)
+    request.json = AsyncMock(return_value={"approval_id": "open", **body})
     request.app = {"state": MagicMock()}
     return request
 
@@ -393,3 +394,20 @@ class TestChannelApproveRegression:
         assert agent._approval_future.result() == "trust"
         assert ch.trusted is True
         ch._save.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("earlier", ["first", None])
+@pytest.mark.parametrize("action", ["approved", "rejected", "trust", "trust_command"])
+async def test_a_click_on_an_earlier_card_never_answers_the_open_one(action, earlier):
+    agent = _make_agent(pending_command="ls /tmp")
+    agent._pending_approval_id = "second"
+    body = {"action": action, "pattern": "ls /tmp"}
+    resp, ch = await _call({**body, "approval_id": earlier}, agent)
+    refused = json.loads(resp.body)
+    assert resp.status == 400 and refused["code"] == "approval_superseded"
+    assert refused["error"] == "no pending approval", "the page shows such a card as over"
+    assert not agent._approval_future.done() and ch.trusted is False
+    assert agent._trusted_commands == set()
+    resp, _ = await _call({**body, "approval_id": "second"}, agent)
+    assert resp.status == 200 and agent._approval_future.done()

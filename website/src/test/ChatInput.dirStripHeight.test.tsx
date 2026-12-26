@@ -1,10 +1,10 @@
 import React from 'react'
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
-import { act, screen } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { registerComposerUpload, unregisterComposerUpload } from '../utils/composerSendHolds'
-import { PREVIEW_STRIP_H, UPLOAD_STRIP_H, setStripHeight, stubStripHeights } from './stripHeights'
+import { PREVIEW_STRIP_H, setStripHeight, stubStripHeights } from './stripHeights'
 
 // The attachment preview strip now renders for folder references too, but the
 // composer's manual-height compensation used to key off `pendingFiles` alone.
@@ -60,32 +60,50 @@ describe('ChatInput preview-strip height compensation', () => {
     expect(wrapper.style.height).toBe(`${MANUAL_H}px`)
   })
 
-  it.each([
-    { pendingDirs: [], manualHeight: INPUT_DRAG_MIN_H, stagedHeight: 0 },
-    { pendingDirs: ['/repo/website/docs'], manualHeight: MANUAL_H, stagedHeight: PREVIEW_STRIP_H },
-  ])('grows a pinned $manualHeight px composer by the upload height and restores it', ({ pendingDirs, manualHeight, stagedHeight }) => {
-    localStorage.setItem('mc-input-height', String(manualHeight))
+  // An upload in flight is a tile in the attachment tray, so the tray is the
+  // one box measured: with nothing staged the tray appears and the composer
+  // grows by it; with a folder already staged the tray is already there and
+  // the upload joins its row without moving anything.
+  it('grows a pinned composer by the tray when an upload is the first attachment, and restores it', () => {
+    localStorage.setItem('mc-input-height', String(INPUT_DRAG_MIN_H))
     const slot = 'strip-height-upload'
     const controller = new AbortController()
     onTestFinished(() => act(() => unregisterComposerUpload(slot, controller)))
-    renderWithProviders(<ChatInput {...defaultProps} uploadSlot={slot} pendingDirs={pendingDirs} />)
+    renderWithProviders(<ChatInput {...defaultProps} uploadSlot={slot} />)
     const wrapper = screen.getByTestId('input-wrapper')
-    expect(wrapper.style.height).toBe(`${manualHeight}px`)
+    expect(wrapper.style.height).toBe(`${INPUT_DRAG_MIN_H}px`)
 
     act(() => registerComposerUpload(slot, controller, 'report.txt'))
-    expect(screen.getByTestId('composer-upload-strip')).toBeInTheDocument()
-    expect(wrapper.style.height).toBe(`${manualHeight + UPLOAD_STRIP_H}px`)
-    expect(outerOf().style.minHeight).toBe(`${INPUT_DRAG_MIN_H + stagedHeight + UPLOAD_STRIP_H}px`)
+    expect(screen.getByTestId('preview-strip')).toContainElement(screen.getByTestId('composer-upload-chip'))
+    expect(wrapper.style.height).toBe(`${INPUT_DRAG_MIN_H + PREVIEW_STRIP_H}px`)
+    expect(outerOf().style.minHeight).toBe(`${INPUT_DRAG_MIN_H + PREVIEW_STRIP_H}px`)
 
-    act(() => setStripHeight('composer-upload-strip', UPLOAD_STRIP_H + 10))
-    expect(wrapper.style.height).toBe(`${manualHeight + UPLOAD_STRIP_H + 10}px`)
-    expect(outerOf().style.minHeight).toBe(`${INPUT_DRAG_MIN_H + stagedHeight + UPLOAD_STRIP_H + 10}px`)
+    act(() => setStripHeight('preview-strip', PREVIEW_STRIP_H + 10))
+    expect(wrapper.style.height).toBe(`${INPUT_DRAG_MIN_H + PREVIEW_STRIP_H + 10}px`)
 
     act(() => unregisterComposerUpload(slot, controller))
-    expect(screen.queryByTestId('composer-upload-strip')).not.toBeInTheDocument()
-    expect(wrapper.style.height).toBe(`${manualHeight}px`)
-    expect(outerOf().style.minHeight).toBe(`${INPUT_DRAG_MIN_H + stagedHeight}px`)
-    expect(localStorage.getItem('mc-input-height')).toBe(String(manualHeight))
+    expect(screen.queryByTestId('preview-strip')).not.toBeInTheDocument()
+    expect(wrapper.style.height).toBe(`${INPUT_DRAG_MIN_H}px`)
+    expect(outerOf().style.minHeight).toBe(`${INPUT_DRAG_MIN_H}px`)
+    expect(localStorage.getItem('mc-input-height')).toBe(String(INPUT_DRAG_MIN_H))
+  })
+
+  it('keeps the height when an upload joins a tray that is already showing', () => {
+    const slot = 'strip-height-upload-joins'
+    const controller = new AbortController()
+    onTestFinished(() => act(() => unregisterComposerUpload(slot, controller)))
+    renderWithProviders(<ChatInput {...defaultProps} uploadSlot={slot} pendingDirs={['/repo/website/docs']} />)
+    const wrapper = screen.getByTestId('input-wrapper')
+    expect(wrapper.style.height).toBe(`${MANUAL_H}px`)
+
+    act(() => registerComposerUpload(slot, controller, 'report.txt'))
+    expect(screen.getByTestId('preview-strip')).toContainElement(screen.getByTestId('composer-upload-chip'))
+    expect(wrapper.style.height).toBe(`${MANUAL_H}px`)
+    expect(outerOf().style.minHeight).toBe(`${INPUT_DRAG_MIN_H + PREVIEW_STRIP_H}px`)
+
+    act(() => unregisterComposerUpload(slot, controller))
+    expect(screen.queryByTestId('composer-upload-chip')).not.toBeInTheDocument()
+    expect(wrapper.style.height).toBe(`${MANUAL_H}px`)
   })
 
   it('does not inflate the persisted height when an upload is already running at mount', () => {
@@ -96,34 +114,13 @@ describe('ChatInput preview-strip height compensation', () => {
     renderWithProviders(<ChatInput {...defaultProps} uploadSlot={slot} />)
     expect(screen.getByTestId('composer-upload-strip')).toBeInTheDocument()
     expect(screen.getByTestId('input-wrapper').style.height).toBe(`${MANUAL_H}px`)
-    expect(outerOf().style.minHeight).toBe(`${INPUT_DRAG_MIN_H + UPLOAD_STRIP_H}px`)
+    expect(outerOf().style.minHeight).toBe(`${INPUT_DRAG_MIN_H + PREVIEW_STRIP_H}px`)
   })
 
-  // Each chip's cancel is the only way to stop that file, so on a phone a
-  // second chip must wrap onto a new line, not scroll past the right edge with
-  // its cancel hidden. A wrapping strip grows taller, which the measured-height
-  // tests above already follow.
-  it('wraps upload chips instead of scrolling them off the edge', () => {
-    const slot = 'strip-wrap-upload'
-    const a = new AbortController()
-    const b = new AbortController()
-    onTestFinished(() => act(() => { unregisterComposerUpload(slot, a); unregisterComposerUpload(slot, b) }))
-    registerComposerUpload(slot, a, 'a-very-long-recording-name-from-the-phone-camera.mov')
-    registerComposerUpload(slot, b, 'second-file.txt')
-    renderWithProviders(<ChatInput {...defaultProps} uploadSlot={slot} />)
-    const strip = screen.getByTestId('composer-upload-strip')
-    expect(strip).toHaveClass('flex-wrap')
-    expect(strip).not.toHaveClass('overflow-x-auto')
-    const chips = screen.getAllByTestId('composer-upload-chip')
-    expect(chips).toHaveLength(2)
-    for (const chip of chips) {
-      expect(chip).toHaveClass('min-w-0')
-      expect(chip).not.toHaveClass('shrink-0')
-      expect(chip.querySelector('button')).toHaveClass('shrink-0')
-    }
-  })
-
-  it('caps a full upload batch and scrolls vertically while keeping cancels in the wrapped strip', () => {
+  // A full batch stays one row of fixed-size tiles: the tray scrolls sideways
+  // (with its edge cues) instead of growing, and every tile keeps its own
+  // cancel, so each file can still be stopped.
+  it('keeps a full upload batch in one scrolling row with a cancel on every tile', () => {
     const slot = 'strip-full-upload-batch'
     const controllers = Array.from({ length: 20 }, () => new AbortController())
     onTestFinished(() => act(() => {
@@ -131,13 +128,48 @@ describe('ChatInput preview-strip height compensation', () => {
     }))
     controllers.forEach((controller, i) => registerComposerUpload(slot, controller, `long-phone-recording-${i}.mov`))
     renderWithProviders(<ChatInput {...defaultProps} uploadSlot={slot} />)
-    const strip = screen.getByTestId('composer-upload-strip')
-    expect(strip).toHaveClass('max-h-[20svh]', 'overflow-y-auto', 'flex-wrap')
-    expect(strip).not.toHaveClass('overflow-x-auto')
-    expect(screen.getAllByTestId('composer-upload-chip')).toHaveLength(20)
-    expect(strip.querySelectorAll('button')).toHaveLength(20)
-    // The height hook still measures the strip's rendered box, not its content.
-    expect(outerOf().style.minHeight).toBe(`${INPUT_DRAG_MIN_H + UPLOAD_STRIP_H}px`)
+    const tray = screen.getByTestId('preview-strip')
+    expect(tray).toHaveClass('overflow-x-auto')
+    const chips = screen.getAllByTestId('composer-upload-chip')
+    expect(chips).toHaveLength(20)
+    // A phone can only reach an off-screen cancel by scrolling the row, so
+    // each tile must keep its width (shrink-0, never squeezed past its cancel)
+    // and its cancel must be visible at rest: no hover-only reveal, which a
+    // touch screen never triggers.
+    const hiddenAtRest = /(^|\s)(opacity-0|invisible|hidden)(\s|$)/
+    for (const chip of chips) {
+      expect(tray).toContainElement(chip)
+      expect(chip).toHaveClass('shrink-0', 'h-16')
+      const buttons = chip.querySelectorAll('button')
+      expect(buttons).toHaveLength(1)
+      const cancel = buttons[0]
+      expect(cancel.getAttribute('aria-label')).toMatch(/^Cancel uploading /)
+      for (let el: HTMLElement | null = cancel; el && el !== tray; el = el.parentElement) {
+        expect(el.className).not.toMatch(hiddenAtRest)
+      }
+    }
+    expect(outerOf().style.minHeight).toBe(`${INPUT_DRAG_MIN_H + PREVIEW_STRIP_H}px`)
+  })
+
+  // The terminal header sits inside the composer box, so a manually sized
+  // composer must grow by it rather than squeeze the editor under the toolbar.
+  it('grows a pinned composer by the terminal header and restores it', async () => {
+    const TERMINAL_HEADER_H = 40
+    const { rerender } = renderWithProviders(<ChatInput {...defaultProps} terminalCommands="local" />)
+    const wrapper = screen.getByTestId('input-wrapper')
+    expect(wrapper.style.height).toBe(`${MANUAL_H}px`)
+
+    act(() => setStripHeight('composer-terminal-header', TERMINAL_HEADER_H))
+    rerender(<ChatInput {...defaultProps} terminalCommands="local" value="! pwd" />)
+    expect(screen.getByTestId('composer-terminal-header')).toBeInTheDocument()
+    expect(wrapper.style.height).toBe(`${MANUAL_H + TERMINAL_HEADER_H}px`)
+    expect(outerOf().style.minHeight).toBe(`${INPUT_DRAG_MIN_H + TERMINAL_HEADER_H}px`)
+
+    rerender(<ChatInput {...defaultProps} terminalCommands="local" value="pwd" />)
+    await waitFor(() => expect(screen.queryByTestId('composer-terminal-header')).not.toBeInTheDocument())
+    expect(wrapper.style.height).toBe(`${MANUAL_H}px`)
+    expect(outerOf().style.minHeight).toBe(`${INPUT_DRAG_MIN_H}px`)
+    expect(localStorage.getItem('mc-input-height')).toBe(String(MANUAL_H))
   })
 
   it('does not compensate when nothing is staged', () => {

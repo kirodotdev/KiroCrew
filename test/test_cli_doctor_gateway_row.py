@@ -39,7 +39,7 @@ class TestGatewayRowBusyVsDown:
         def _times_out(*_a: object, **_k: object) -> None:
             raise TimeoutError("read timed out")
 
-        monkeypatch.setattr(services.urllib.request, "urlopen", _times_out)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", _times_out)
         issues: list[str] = []
         services._doctor_gateway_reachability(_binding(), issues)
         out = capsys.readouterr().out
@@ -55,7 +55,7 @@ class TestGatewayRowBusyVsDown:
         def _refused(*_a: object, **_k: object) -> None:
             raise urllib.error.URLError(ConnectionRefusedError("refused"))
 
-        monkeypatch.setattr(services.urllib.request, "urlopen", _refused)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", _refused)
         issues: list[str] = []
         services._doctor_gateway_reachability(_binding(), issues)
         out = capsys.readouterr().out
@@ -71,7 +71,7 @@ class TestGatewayRowBusyVsDown:
         def _connect_timeout(*_a: object, **_k: object) -> None:
             raise urllib.error.URLError(TimeoutError("connect timed out"))
 
-        monkeypatch.setattr(services.urllib.request, "urlopen", _connect_timeout)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", _connect_timeout)
         issues: list[str] = []
         services._doctor_gateway_reachability(_binding(), issues)
         out = capsys.readouterr().out
@@ -110,7 +110,6 @@ def _gateway_answers(
         assert isinstance(health, bytes)
         return _Response(health)
 
-    monkeypatch.setattr(services.urllib.request, "urlopen", _urlopen)
     monkeypatch.setattr(loopback_http, "loopback_urlopen", _urlopen)
 
 
@@ -183,12 +182,94 @@ class TestRunningVersionRow:
             probed.append(getattr(req, "full_url", str(req)))
             raise urllib.error.URLError(ConnectionRefusedError("refused"))
 
-        monkeypatch.setattr(services.urllib.request, "urlopen", _refused)
         monkeypatch.setattr(loopback_http, "loopback_urlopen", _refused)
         services._doctor_gateway_reachability(_binding(), [])
         out = capsys.readouterr().out
         assert "running:" not in out
         assert not any(url.endswith("/api/health") for url in probed)
+
+
+class TestRelayKeySetRow:
+    """The ``relay keys:`` row names the issuer key set the gateway cannot fetch,
+    read from the owner ``/api/tunnel/status``, and is silent otherwise."""
+
+    _CHECK = {
+        "key_set_url": "https://issuer.example/.well-known/jwks.json",
+        "key_set_error": "ClientConnectorError",
+        "key_set_error_at": 1700000000.0,
+        "key_set_ever_fetched": False,
+    }
+
+    def _run(
+        self, monkeypatch: pytest.MonkeyPatch, payload: object, reads: list[tuple[int, str]]
+    ) -> list[str]:
+        _select(monkeypatch, "1.2.3")
+        _gateway_answers(monkeypatch, b'{"ok": true, "version": "1.2.3"}')
+
+        def _owner_get(port: int, route: str, *, operation: str) -> object:
+            reads.append((port, route))
+            return payload
+
+        monkeypatch.setattr(cli_server, "_owner_get", _owner_get)
+        issues: list[str] = []
+        services._doctor_gateway_reachability(_binding(), issues)
+        return issues
+
+    def test_unreachable_key_set_names_the_url_and_the_host_to_allow(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        reads: list[tuple[int, str]] = []
+        payload = {"state": "connected", "access_check": dict(self._CHECK)}
+        issues = self._run(monkeypatch, payload, reads)
+        out = capsys.readouterr().out
+        assert reads == [(5476, "tunnel/status")]
+        assert (
+            "relay keys:  ❌ cannot fetch https://issuer.example/.well-known/jwks.json"
+            " (ClientConnectorError)" in out
+        )
+        assert "allow outbound HTTPS (443)" in out
+        assert " issuer.example by name" in out
+        assert "gave up after" not in out
+        assert issues == ["relay issuer key set unreachable (issuer.example)"]
+
+    def test_a_timed_out_fetch_says_the_path_stalls(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        check = dict(self._CHECK, key_set_error="TimeoutError")
+        issues = self._run(monkeypatch, {"access_check": check}, [])
+        out = capsys.readouterr().out
+        assert "(TimeoutError)" in out
+        assert "The fetch gave up after 5 s: the path to it drops or stalls traffic." in out
+        assert issues == ["relay issuer key set unreachable (issuer.example)"]
+
+    def test_keys_still_held_from_an_earlier_fetch_narrow_what_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        check = dict(self._CHECK, key_set_ever_fetched=True)
+        self._run(monkeypatch, {"access_check": check}, [])
+        out = capsys.readouterr().out
+        assert "signed by a key this Crew does not hold yet are refused" in out
+        assert "Requests through the relay are refused" not in out
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            None,
+            {"state": "connected"},
+            {"state": "disabled", "access_check": None},
+            {"state": "connected", "access_check": {"key_set_url": 7}},
+        ],
+        ids=["owner-read-failed", "no-check", "null-check", "malformed-check"],
+    )
+    def test_no_access_check_prints_no_row(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        payload: object,
+    ) -> None:
+        issues = self._run(monkeypatch, payload, [])
+        assert "relay keys:" not in capsys.readouterr().out
+        assert issues == []
 
 
 def _health_server(version: str, hits: list[str]) -> LoopbackHTTPServer:

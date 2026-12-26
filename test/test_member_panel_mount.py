@@ -371,6 +371,12 @@ class TestClaudePanelAppend(
         assert len(matches) == 1
         assert matches[0]["command"] != "old"
 
+    def test_a_zero_tool_spec_withholds(self, panel_granted):
+        """A spec that declares ``"tools": []`` gets no tools, the panel's included."""
+        stub = _ClientStub()
+        stub._spec_zero_tools = True
+        assert self._run(stub) == _base_servers()
+
     @pytest.mark.parametrize(
         "backend",
         [ACP_BACKEND_OPENCODE, ACP_BACKEND_CODEX, ACP_BACKEND_CLAUDE, ACP_BACKEND_GOOSE],

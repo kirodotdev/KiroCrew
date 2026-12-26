@@ -116,6 +116,73 @@ class TestSandboxEscapeSshSelfOwnHost:
         assert "fe80::1" in resolved
         assert "fe80::1%eth0" not in resolved
 
+    def _resolve_with(self, monkeypatch, literal, answer):
+        """Resolve with *literal* as the only interface address; return the set and lookups.
+
+        The stubbed ``getaddrinfo`` answers a literal with *answer*, as the real call
+        spells it, and the host name ``myhost`` with a documentation address.
+        """
+        looked_up: list[str] = []
+
+        def _getaddrinfo(host, *_args, **_kwargs):
+            looked_up.append(host)
+            addr = "198.51.100.20" if host == "myhost" else answer
+            return [(None, None, None, None, (addr, 0))]
+
+        monkeypatch.setattr(security.socket, "gethostname", lambda: "myhost")
+        monkeypatch.setattr(security.socket, "getfqdn", lambda: "myhost")
+        monkeypatch.setattr(security, "_own_interface_addresses", lambda: {literal}, raising=False)
+        monkeypatch.setattr(_argv_floor, "_linux_netlink_addresses", set)
+        # On Linux an empty read counts a miss; teardown puts the process-wide count back.
+        monkeypatch.setattr(_argv_floor, "_NETLINK_MISSES", 0)
+        monkeypatch.setattr(security.socket, "getaddrinfo", _getaddrinfo)
+        resolved, _complete = security._resolve_own_host_names()
+        return resolved, looked_up
+
+    @pytest.mark.parametrize(
+        ("literal", "answer", "spelling"),
+        [
+            ("192.0.2.10", "192.0.2.10", "192.0.2.10"),
+            ("2001:DB8:0:0::10", "2001:db8::10", "2001:db8::10"),
+            ("fe80::10%en0", "fe80::10%en0", "fe80::10"),
+            ("::ffff:c000:20a", "::ffff:192.0.2.10", "::ffff:192.0.2.10"),
+        ],
+    )
+    def test_resolver_adds_address_literals_without_a_lookup(
+        self, monkeypatch, literal, answer, spelling
+    ):
+        # On macOS a getaddrinfo on one of this machine's link-local addresses
+        # counts as local-network access, so the app that started the gateway
+        # shows the Local Network prompt.  The set must hold what that lookup
+        # would have added (*answer* with its zone dropped), with only the host
+        # name looked up.
+        resolved, looked_up = self._resolve_with(monkeypatch, literal, answer)
+        assert resolved == {"myhost", "198.51.100.20", literal, spelling}
+        assert looked_up == ["myhost"]
+
+    def test_resolver_looks_up_a_literal_it_cannot_spell(self, monkeypatch):
+        # Fail closed: when the literal cannot be formatted, it is looked up as a
+        # name is, so the set still gains the spelling getaddrinfo returns.
+        def _no_ntop(*_args):
+            raise OSError("inet_ntop unavailable")
+
+        monkeypatch.setattr(security.socket, "inet_ntop", _no_ntop)
+        resolved, looked_up = self._resolve_with(monkeypatch, "2001:DB8:0:0::10", "2001:db8::10")
+        assert "2001:db8::10" in resolved
+        assert looked_up == ["2001:DB8:0:0::10", "myhost"]
+
+    def test_resolver_cases_restore_the_netlink_miss_count(self, monkeypatch):
+        # On Linux the helper's empty netlink read counts a miss on a
+        # process-wide counter whose third miss in a row logs a warning, so the
+        # helper must restore it.  The Linux branch is forced to run on every OS.
+        monkeypatch.setattr(_argv_floor, "_NETLINK_MISSES", 2)
+        with pytest.MonkeyPatch.context() as inner:
+            inner.setattr(sys, "platform", "linux")
+            inner.setattr(socket, "AF_NETLINK", getattr(socket, "AF_NETLINK", 16), raising=False)
+            self._resolve_with(inner, "192.0.2.10", "192.0.2.10")
+            assert _argv_floor._NETLINK_MISSES == 1  # the pass counted from a fresh 0
+        assert _argv_floor._NETLINK_MISSES == 2
+
     def test_first_command_knows_interface_addresses(self, monkeypatch):
         # Interface addresses belong to the SYNCHRONOUS seed: the very first
         # ssh-family command must already see them.  The DNS enrichment worker
@@ -348,6 +415,57 @@ class TestSandboxEscapeSshSelfOwnHost:
             release.set()
             self._join_resolver()
 
+    @pytest.mark.parametrize(
+        ("target", "lands", "allowed"),
+        [
+            ("198.51.100.9", True, True),
+            ("3325256713", True, True),  # 198.51.100.9, numeric
+            ("203.0.113.66", True, False),  # an own secondary only the table lists
+            ("3405803842", True, False),  # the same address, numeric
+            ("198.51.100.9", False, False),  # the wait ends before the table lands
+        ],
+    )
+    def test_an_ip_literal_checked_off_the_loop_waits_for_the_netlink_table(
+        self, monkeypatch, target, lands, allowed
+    ):
+        # A fresh process with no warm: the first IP-literal check starts the
+        # worker that reads the table.  On the event loop it is refused at once;
+        # off the loop it waits for the read, then judges the literal against
+        # it.  The netlink read is held until the check asks for its wait
+        # budget, so the check provably starts before the table lands.  The
+        # off-loop check is one ``_host_is_self`` call: the gate may read a
+        # line more than once, and a later reading answers from the landed table.
+        release = threading.Event()
+
+        def _held_netlink():
+            release.wait(self._PUBLISH_DEADLINE_SECS)
+            return {"203.0.113.66"}
+
+        def _budget():
+            if not lands:
+                return 0.05
+            release.set()
+            return self._PUBLISH_DEADLINE_SECS
+
+        # A neighbour's resolver exiting mid-wait would end this wait early.
+        for t in threading.enumerate():
+            if t.name == self._RESOLVER_THREAD:
+                t.join(self._RESOLVER_JOIN_SECS)
+        self._open_window(monkeypatch, netlink=_held_netlink)
+        monkeypatch.setattr(_argv_floor, "_host_verdict_wait_left", _budget)
+
+        async def _on_loop():
+            return _denied_by(f"ssh {target} id")
+
+        try:
+            assert asyncio.run(_on_loop()) == self._RULE
+            assert _argv_floor._NETLINK_ADDRS_PUBLISHED is False
+            assert _argv_floor._host_is_self(target) is (not allowed)
+            assert _argv_floor._NETLINK_ADDRS_PUBLISHED is lands
+        finally:
+            release.set()
+            self._join_resolver()
+
     @staticmethod
     def _hook(monkeypatch, warm):
         from kiro_crew.dashboard import server as _server
@@ -449,6 +567,8 @@ class TestSandboxEscapeSshSelfOwnHost:
         # The check reads the names, the publisher lands, then the check
         # reads the flag: it must judge by the flag it saw BEFORE the names.
         monkeypatch.setattr(_argv_floor, "_NETLINK_ADDRS_PUBLISHED", False)
+        # No worker to wait for: a neighbour's resolver thread must not open a wait.
+        monkeypatch.setattr(_argv_floor, "_OWN_HOST_RESOLVE_IN_FLIGHT", False)
 
         def stale_names():
             monkeypatch.setattr(_argv_floor, "_NETLINK_ADDRS_PUBLISHED", True)
@@ -858,6 +978,8 @@ class TestSandboxEscapeSshSelfOwnHost:
         # The netlink layer lives on the owning module; the facade's patch
         # mirroring does not create absent attributes, so stub it directly.
         monkeypatch.setattr(_argv_floor, "_linux_netlink_addresses", set)
+        # On Linux an empty read counts a miss; teardown puts the process-wide count back.
+        monkeypatch.setattr(_argv_floor, "_NETLINK_MISSES", 0)
         resolved, complete = security._resolve_own_host_names()
         assert resolved == frozenset()
         assert complete is False
@@ -1196,14 +1318,15 @@ class TestHostAddressesPlatformReaders:
             return ctypes.addressof(buf)
 
         # sockaddr_in: family + port(2..4) + v4 addr at 4..8; sockaddr_in6:
-        # family + port + flowinfo, v6 addr at 8..24.  An unknown family and
-        # a NULL lpSockaddr entry cover the walker's skip branches.
+        # family + port + flowinfo, v6 addr at 8..24, scope id at 24..28.  An
+        # unknown family and a NULL lpSockaddr entry cover the walker's skip branches.
         sa4 = sockaddr(socket.AF_INET, bytes([10, 11, 12, 13]), 4)
         sa6 = sockaddr(socket.AF_INET6, socket.inet_pton(socket.AF_INET6, "2001:db8::7"), 8)
+        ll6 = socket.inet_pton(socket.AF_INET6, "fe80::9") + (12).to_bytes(4, "little")
         sa_odd = sockaddr(99, bytes(4), 4)
         u_odd = unicast(sa_odd, 0)
         u_null = unicast(0, u_odd)
-        u6 = unicast(sa6, u_null)
+        u6 = unicast(sa6, unicast(sockaddr(socket.AF_INET6, ll6, 8), u_null))
         u4 = unicast(sa4, u6)
         adapter2 = adapter(0, 0)
 
@@ -1238,7 +1361,7 @@ class TestHostAddressesPlatformReaders:
         fake = self._fake_iphlpapi([111, 0], writer)
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setattr(ctypes, "WinDLL", lambda name: fake, raising=False)
-        assert ha._windows_interface_addresses() == {"10.11.12.13", "2001:db8::7"}
+        assert ha._windows_interface_addresses() == {"10.11.12.13", "2001:db8::7", "fe80::9%12"}
 
     def test_windows_reader_error_paths_are_empty(self, monkeypatch):
         import ctypes

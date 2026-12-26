@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import pathlib
 
 import pytest
@@ -16,8 +17,10 @@ from redaction_structured_cases import (
 )
 
 import kiro_crew.security.redaction_structured as rs
+from kiro_crew.apps.app_redaction import redacted_for_app
 from kiro_crew.security.redaction_structured import TAG, TableError, build_table, redact
 from kiro_crew.security.redaction_structured.table import ROWS
+from kiro_crew.testing.synthetic_credentials import synth
 
 SECRET_CASES = secret_cases()
 BENIGN_CASES = benign_cases()
@@ -104,16 +107,49 @@ def test_block_past_max_block_is_unterminated() -> None:
     assert secret_rules(spans) == ["pem.private_key_unterminated"]
 
 
-def test_quoted_assignment_on_a_longer_line_is_a_known_false_negative() -> None:
-    # Owner ruling: the assignment parser is not widened. An AWS label assignment that
-    # sits inside a quoted string, glued to the quote, is not one of the read forms
-    # (line start, or after a blank or ``;``), so the value stays visible.
+def test_quoted_assignment_on_a_longer_line_is_masked() -> None:
+    # An assignment glued to an opening quote is a read form, like one after a blank or
+    # ``;``.
     secret = aws_secret()
-    missed = f'run("AWS_SECRET_ACCESS_KEY={secret}") now'
-    assert redact(missed)[0] == missed
+    glued = f'run("AWS_SECRET_ACCESS_KEY={secret}") now'
+    assert redact(glued)[0] == f'run("AWS_SECRET_ACCESS_KEY={TAG}") now'
     # The same assignment led by a blank inside the quotes is a read form.
     caught = f'run("x AWS_SECRET_ACCESS_KEY={secret}") now'
     assert redact(caught)[0] == f'run("x AWS_SECRET_ACCESS_KEY={TAG}") now'
+
+
+_ESCAPED_PW = synth(24, seed=21)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f'x "Cookie: session={_ESCAPED_PW}" y',
+        f'x "Set-Cookie: session={_ESCAPED_PW}" y',
+        f'run: curl -u user:{_ESCAPED_PW}" x',
+        f'run: mysql -p{_ESCAPED_PW}" x',
+        f'run: docker login -p {_ESCAPED_PW}" x',
+        f'x machine h login u password {_ESCAPED_PW}" y',
+    ],
+    ids=["cookie", "set-cookie", "curl-u", "mysql-p", "docker-login", "netrc"],
+)
+def test_a_masked_value_before_an_escaped_quote_keeps_the_json_decodable(body: str) -> None:
+    # Written into a JSON string, the quote after the value is ``\"``: its backslash is
+    # not part of the value and stays, so the text still decodes.
+    doc = json.dumps({"body": body})
+    out = redacted_for_app(doc)
+    assert _ESCAPED_PW not in out
+    assert json.loads(out) == {"body": body.replace(_ESCAPED_PW, TAG)}
+    assert redacted_for_app(out) == out
+
+
+def test_a_value_with_no_escaped_quote_after_it_is_masked_as_before() -> None:
+    plain = f"Cookie: session={_ESCAPED_PW}; x=1"
+    assert redacted_for_app(plain) == f"Cookie: session={TAG}; x=1"
+    # An even run of backslashes escapes none of them: the value takes the whole run.
+    even = json.dumps({"body": f"x Cookie: session={_ESCAPED_PW}\\"})
+    assert even.endswith('\\\\"}')
+    assert redacted_for_app(even) == '{"body": "x Cookie: session=' + TAG + '"}'
 
 
 def test_known_key_lookups_are_built_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -184,6 +220,7 @@ def test_rule_inventory() -> None:
         "url.secret_param.api_key",
         "url.secret_param.apikey",
         "url.secret_param.private_token",
+        "url.secret_param.auth_token",
         "url.signature_param.sig",
         "url.signature_param.signature",
         "url.signature_param.x_amz_signature",
@@ -194,6 +231,13 @@ def test_rule_inventory() -> None:
         "slack.app_token",
         "slack.webhook_url",
         "discord.webhook_url",
+        "discord.webhook_url.v10",
+        "discord.webhook_url.v9",
+        "discord.webhook_url.v8",
+        "discord.webhook_url.v7",
+        "discord.webhook_url.v6",
+        "slack.response_url",
+        "feishu.webhook_url",
         "huggingface.token",
         "docker.pat",
         "openai.legacy_key",

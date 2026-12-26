@@ -238,7 +238,7 @@ class TestProbeEndpointRespectsProbeIdentity:
             McpServerInfo(name="other", command="bin"),
         ]
         _arrange(monkeypatch, tmp_path, servers, cache)
-        monkeypatch.setattr(mcp_mod, "_annotate_quarantine", lambda rows: None)
+        monkeypatch.setattr(mcp_mod, "_annotate_quarantine", lambda *_args: None)
         armed = _count_arms(monkeypatch)
 
         resp = await mcp_mod.api_mcp_probe_cached(_request(_State()))

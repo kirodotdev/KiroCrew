@@ -115,9 +115,7 @@ def fresh_singletons():
     cu_backend.reset_shared_backend()
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # A. Argument parsing — the shape, never the per-field types
-# ──────────────────────────────────────────────────────────────────────────
 class TestParseCalls:
     """``_parse_calls`` turns argv into ``(tool, args)`` and refuses ambiguity."""
 
@@ -170,6 +168,13 @@ class TestParseCalls:
             (["--calls", '[{"tool": ""}]'], "non-empty string 'tool'"),
             (["--calls", '[{"tool": "x", "args": 3}]'], "'args' must be a JSON object"),
             (["--calls", '[{"tool": "x", "arg": {}}]'], "unknown key(s): arg"),
+            (["--calls-file"], "--calls-file needs a file path"),
+            (["--calls-file", "a.json", "b.json"], "--calls-file takes exactly one file path"),
+            (
+                ["--calls-file", "a.json", "--calls", "[]"],
+                "--calls-file takes exactly one file path",
+            ),
+            ([TOOL_CLICK, "--calls-file", "a.json"], "unknown flag '--calls-file'"),
         ],
     )
     def test_malformed_input_raises_a_user_facing_sentence(self, argv, fragment):
@@ -277,27 +282,8 @@ class TestCallsFile:
         assert f"Error: {fragment}" in err
         assert "Commands:" in err
 
-    @pytest.mark.parametrize(
-        "argv, fragment",
-        [
-            (["--calls-file"], "--calls-file needs a file path"),
-            (["--calls-file", "a.json", "b.json"], "--calls-file takes exactly one file path"),
-            (
-                ["--calls-file", "a.json", "--calls", "[]"],
-                "--calls-file takes exactly one file path",
-            ),
-            ([TOOL_CLICK, "--calls-file", "a.json"], "unknown flag '--calls-file'"),
-        ],
-    )
-    def test_a_malformed_calls_file_argv_is_refused(self, argv, fragment):
-        with pytest.raises(ValueError) as excinfo:
-            cu_cli._parse_calls(argv)
-        assert fragment in str(excinfo.value)
 
-
-# ──────────────────────────────────────────────────────────────────────────
 # B. Execution — one process, one snapshot cache
-# ──────────────────────────────────────────────────────────────────────────
 class TestRunCalls:
     """``run_calls`` is the programmatic form of ``call --calls``."""
 
@@ -351,9 +337,7 @@ class TestRunCalls:
         assert reply.startswith(ERROR_PREFIX)
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # C. The command surface (stdout, exit codes, dispatch)
-# ──────────────────────────────────────────────────────────────────────────
 class TestCommandSurface:
     def test_call_prints_the_reply_and_exits_zero_on_success(self, enabled, capsys):
         cu_cli.run_computer(["call", TOOL_LIST_APPS])
@@ -411,9 +395,7 @@ class TestCommandSurface:
         assert "Unknown command" in capsys.readouterr().err
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # D. The security properties of the new verb, asserted structurally
-# ──────────────────────────────────────────────────────────────────────────
 class TestCallIsNotABypass:
     def test_every_cli_call_goes_through_the_gated_dispatcher(self):
         """Structural, not behavioural: pin that the CLI calls the CHOKEPOINT.

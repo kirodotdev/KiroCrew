@@ -2,9 +2,11 @@
 
 The strict checks the folder and tag tools run before they read the session list or write
 the tree, the app scope that narrows both (``_caller_app_scope``), the caller's own
-sidebar slot, the dispatch-time refusal of a ``channel:`` caller's board write, and
+sidebar slot and the folder a session it creates inherits from it, the dispatch-time
+refusal of a ``channel:`` caller's board write, and
 ``_is_messaging_caller``, which tells a channel or messaging-thread caller apart.
-``SERVER_NAME`` is defined here because those refusals are audited under it.
+``SERVER_NAME`` (declared with the tool list) is bound here because those refusals are
+audited under it.
 :mod:`kiro_crew.mcp_dashboard` binds every name defined here, so each one reads, imports
 and patches as ``kiro_crew.mcp_dashboard.<name>``.
 """
@@ -12,12 +14,12 @@ and patches as ``kiro_crew.mcp_dashboard.<name>``.
 from __future__ import annotations
 
 from kiro_crew.constants import CHANNEL_SESSION_NAMESPACES
+from kiro_crew.mcp_dashboard_folder_tree import _chat_folder_paths
 from kiro_crew.mcp_dashboard_references import _get_rows
+from kiro_crew.mcp_dashboard_tool_list import SERVER_NAME
 from kiro_crew.mcp_tools.table import ToolContext
 from kiro_crew.sel import sel
-from kiro_crew.validation import SLACK_THREAD_TS_RE
-
-SERVER_NAME = "kirocrew-dashboard"
+from kiro_crew.validation_parts.input_bounds import SLACK_THREAD_TS_RE
 
 
 def _refuse_channel_board_write(name: str, caller_key: str) -> str | None:
@@ -187,6 +189,51 @@ def _visible_chat_slots(ctx: ToolContext) -> tuple[list[dict], str | None]:
     if not scope:
         return live, None
     return [r for r in live if str(r.get("app") or "") == scope], None
+
+
+def _caller_folder_id(caller_key: str, rows: list[dict]) -> str:
+    """The folder the caller's own session is filed in, ``""`` when unfiled.
+
+    Read off the caller's own row in the slot list, so only a ``dashboard:`` caller
+    has one: any other caller (a channel, a subagent, a cron) reads as unfiled.
+    """
+    if not caller_key.startswith("dashboard:"):
+        return ""
+    slot_key = caller_key.split(":", 1)[1]
+    for r in rows:
+        if str(r.get("key") or "") == slot_key:
+            return str(r.get("folder_id") or "")
+    return ""
+
+
+def _inherited_caller_folder(ctx: ToolContext) -> tuple[str, str]:
+    """``(folder_id, folder_label)``: the caller's own folder, for a create.
+
+    A session a filed caller creates without naming a folder is filed beside it,
+    the way a fork lands beside its source. Nothing is created, so this is not tree
+    shaping and runs no tree-shaping gate: ``ctx.caller_key`` is the key the
+    ``session_create`` / ``work_dispatch`` row's strict gate verified before the
+    body ran (``ToolTable.call``), and a caller with no ``dashboard:`` key has no
+    folder to inherit. A Crew Mode chat keeps its sessions out of folders, and an
+    app-scoped caller is left to the create route's own refusal, so neither
+    inherits one. A failed read inherits nothing: the session opens at the top
+    level, as a create with no folder always did.
+    """
+    caller_key = ctx.caller_key
+    if not caller_key or not caller_key.startswith("dashboard:"):
+        return "", ""
+    rows, rows_err = _get_rows(ctx.client, "/api/chat/slots")
+    if rows_err:
+        return "", ""
+    if _caller_in_crew_tree(caller_key, rows) or _caller_app_scope(caller_key, rows) != "":
+        return "", ""
+    folder_id = _caller_folder_id(caller_key, rows)
+    if not folder_id:
+        return "", ""
+    folders, folders_err = _get_rows(ctx.client, "/api/chat/folders")
+    if folders_err:
+        return "", ""
+    return folder_id, _chat_folder_paths(folders).get(folder_id, folder_id)
 
 
 def _refuse_tree_shaping_if_unverifiable(

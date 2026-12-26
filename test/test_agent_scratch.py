@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 
+from conftest import requires_symlinks
 from kiro_crew import agent_scratch as sc
 from kiro_crew import platform_compat
 from kiro_crew.config import paths
@@ -488,8 +489,8 @@ class TestScratchRootOverride:
         # The Windows system directories (%SystemRoot%/%WINDIR%, %ProgramData%,
         # %ProgramFiles%, %ProgramFiles(x86)%) are owned by SYSTEM/Administrators/
         # TrustedInstaller; the validator must refuse each one (and anything under it) BEFORE
-        # any adopt or lock, so an elevated gateway never rewrites its ACL. _is_unsafe_home is
-        # POSIX-shaped and misses them.
+        # any adopt or lock, so an elevated gateway never rewrites its ACL. _is_unsafe_home
+        # refuses only each folder itself; this tree check refuses what is under it.
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setenv("SystemRoot", "C:\\Windows")
         monkeypatch.setenv("ProgramData", "C:\\ProgramData")
@@ -876,6 +877,23 @@ class TestLivenessSweep:
         assert f"moved {path.name} to {moved} instead of deleting it" in line
         assert "it has no owner record" in line
 
+    def test_the_scratch_and_its_quarantine_are_made_naming_the_user(
+        self, scratch_root: Path, monkeypatch
+    ) -> None:
+        made: list[Path] = []
+
+        def record(path):
+            made.append(Path(path))
+            os.mkdir(path, 0o700)
+
+        monkeypatch.setattr(platform_compat, "mkdir_with_user_entry", record, raising=False)
+        path = sc.allocate_scratch("unowned")
+        (path / sc.OWNER_FILENAME).unlink()
+        later = time.time() + sc._UNOWNED_IDLE_SECONDS + sc._UNOWNED_GRACE_SECONDS
+
+        assert sc.sweep_dead_scratch(now=later) == 0
+        assert made == [path, sc.quarantine_dir()]
+
     def test_an_ownerless_dir_without_an_allocator_name_is_never_moved(
         self, scratch_root: Path
     ) -> None:
@@ -927,10 +945,6 @@ class TestLivenessSweep:
         assert path.is_dir()
         assert f"it has no owner record, but live pid {os.getpid()} still uses it" in caplog.text
 
-    @pytest.mark.skipif(
-        sys.platform == "win32",
-        reason="Windows has no change time, so a far-future date stands there",
-    )
     def test_a_far_future_mtime_is_not_a_write_but_clock_skew_is(self, scratch_root: Path) -> None:
         # A write stamps the current clock, so a file utime() dated years ahead
         # (a test fixture's) must not keep a dead tree until that date; a few
@@ -997,7 +1011,7 @@ class TestLivenessSweep:
     def test_missing_root_returns_zero(self, scratch_root: Path) -> None:
         assert sc.sweep_dead_scratch() == 0
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privilege")
+    @requires_symlinks
     def test_symlink_child_is_never_followed(self, scratch_root: Path, tmp_path: Path) -> None:
         victim = tmp_path / "victim"
         victim.mkdir()
@@ -1474,6 +1488,24 @@ class TestGitTreesAreQuarantined:
         assert sc.holds_git_repository(path)
         self._swept(path)
 
+    def test_a_tagged_venv_holding_a_repository_is_work(
+        self, scratch_root: Path, upstream: Path
+    ) -> None:
+        # A signed CACHEDIR.TAG does not turn a venv into a tool cache.
+        path = self._dead_scratch()
+        (path / "work" / "src").mkdir(parents=True)
+        (path / "work" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        (path / "work" / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+        _git(path / "work" / "src", "clone", "-q", str(upstream), "pkg")
+
+        assert sc.holds_git_repository(path)
+        moved = self._swept(path)
+        kept = _snapshot(moved)
+
+        assert self._sweep_later(extra=3600) == 0
+        assert (moved / "work" / "src" / "pkg" / ".git").is_dir()
+        assert _snapshot(moved) == kept
+
     def test_a_basetemp_name_inside_a_venv_is_work(
         self, scratch_root: Path, upstream: Path
     ) -> None:
@@ -1586,10 +1618,11 @@ class TestGitTreesAreQuarantined:
 
     # -- the move ----------------------------------------------------------
 
-    def test_every_move_logs_one_info_line_naming_where_it_went(
+    def test_every_move_logs_one_warning_line_naming_where_it_went(
         self, scratch_root: Path, upstream: Path, caplog
     ) -> None:
-        caplog.set_level("INFO", logger=sc.__name__)
+        # WARNING is the gateway's default level, so the notice reaches gateway.log.
+        caplog.set_level("WARNING", logger=sc.__name__)
         clean, _clone = self._clone_into(upstream)
         unsaved, _feature = self._local_feature(upstream)
         now = time.time() + self.LATER
@@ -1600,9 +1633,26 @@ class TestGitTreesAreQuarantined:
         for path in (clean, unsaved):
             moved = self._moved(path)
             [line] = [r for r in caplog.records if str(moved) in r.getMessage()]
-            assert line.levelname == "INFO"
+            assert line.levelname == "WARNING"
             assert f"moved {path.name} to {moved} instead of deleting it" in line.getMessage()
             assert expires in line.getMessage()
+
+    def test_the_move_line_names_the_repair_a_moved_linked_worktree_needs(
+        self, scratch_root: Path, upstream: Path, caplog
+    ) -> None:
+        caplog.set_level("INFO", logger=sc.__name__)
+        path, clone = self._local_feature(upstream)
+        _git(clone, "worktree", "add", "-q", "-b", "work", str(path / "wt"))
+
+        assert self._sweep_later() == 0
+
+        moved = self._moved(path)
+        [line] = [r for r in caplog.records if str(moved) in r.getMessage()]
+        assert "`git -C <repository> worktree repair <worktree>`" in line.getMessage()
+        with pytest.raises(subprocess.CalledProcessError):
+            _git(moved / "wt", "status")
+        _git(moved / "clone", "worktree", "repair", str(moved / "wt"))
+        assert _git(moved / "wt", "log", "-1", "--format=%s") == "feature\n"
 
     def test_a_tree_stays_in_place_when_the_quarantine_cannot_receive_it(
         self, scratch_root: Path, upstream: Path, caplog
@@ -1664,8 +1714,9 @@ class TestGitTreesAreQuarantined:
     # -- the expiry --------------------------------------------------------
 
     def test_a_quarantined_tree_is_deleted_only_after_its_ttl(
-        self, scratch_root: Path, upstream: Path
+        self, scratch_root: Path, upstream: Path, caplog
     ) -> None:
+        caplog.set_level("WARNING", logger=sc.__name__)
         path, _clone = self._local_feature(upstream)
         moved_at = time.time() + self.LATER
         assert sc.sweep_dead_scratch(now=moved_at) == 0
@@ -1675,6 +1726,8 @@ class TestGitTreesAreQuarantined:
         assert moved.exists()
         assert sc.sweep_dead_scratch(now=moved_at + sc.QUARANTINE_TTL_SECONDS + 1) == 1
         assert not moved.exists()
+        # Logged at the gateway's default level, like the move.
+        assert f"deleted {moved}, whose quarantine expired" in caplog.text
 
     def test_each_quarantined_tree_expires_by_its_own_move_time(
         self, scratch_root: Path, upstream: Path

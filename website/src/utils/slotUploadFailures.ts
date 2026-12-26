@@ -15,6 +15,8 @@
  * `MAX_HELD`, so a long-lived tab cannot grow it without bound.
  */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 /** Chats with a failure waiting at once; the oldest is dropped past this. */
 export const MAX_HELD = 50
 
@@ -58,3 +60,4 @@ export function clearSlotUploadFailures(): void {
   waiting.clear()
   listeners.clear()
 }
+registerModuleStateReset(clearSlotUploadFailures)

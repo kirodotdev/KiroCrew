@@ -40,9 +40,11 @@ WHAT :func:`schedule` GUARANTEES.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,6 +65,8 @@ _STATE_LIMIT: Final[int] = 4096
 class _Prime:
     running: bool = False
     rerun: bool = False
+    #: Handed to a shared backfill child already, during this run of the cell.
+    grouped: bool = False
     failures: int = 0
     failed_at: float = 0.0
 
@@ -78,6 +82,9 @@ _executor: "ThreadPoolExecutor | None" = None
 #: Completed folds per key since the last reset. A test seam and a log figure, bounded
 #: by ``_STATE_LIMIT``: past it the oldest cell's count is forgotten.
 _primes_run: "dict[tuple[str, str, str], int]" = {}
+#: ``held`` is the list of submits a :func:`batched` block on this thread holds back,
+#: or absent outside one.
+_batch = threading.local()
 
 
 def _pool() -> ThreadPoolExecutor:
@@ -134,11 +141,44 @@ def schedule(slot: str, name: str, *, for_reader: bool = False) -> bool:
                     del _state[oldest]
             held.running = True
             held.rerun = False
-        _pool().submit(_paths.run_with_data_home, home, _run, key, slot, name)
+            held.grouped = False
+        deferred = getattr(_batch, "held", None)
+        if deferred is not None:
+            deferred.append((home, key, slot, name))
+        else:
+            _pool().submit(_paths.run_with_data_home, home, _run, key, slot, name)
         return True
     except Exception:
         _log_exc("crew log slot prime could not be scheduled for %s/%s", slot, name)
         return False
+
+
+@contextlib.contextmanager
+def batched() -> Iterator[None]:
+    """Hold back the primes :func:`schedule` submits on this thread until the block ends.
+
+    One reader that subscribes to several folds of a slot asks for each cold one in
+    turn, and the prime thread starts the first at once: that prime finds no sibling
+    queued and walks the slot alone, then each later fold walks it again (and, with the
+    backfill child on, starts a child process of its own). Inside the block each cell is
+    marked running as before, so the first prime to run sees every cell of the block
+    queued and folds them over one walk (:func:`_prime_siblings`). Nested blocks join the
+    outermost one.
+    """
+    if getattr(_batch, "held", None) is not None:
+        yield
+        return
+    held: "list[tuple[Path, tuple[str, str, str], str, str]]" = []
+    _batch.held = held
+    try:
+        yield
+    finally:
+        _batch.held = None
+        for home, key, slot, name in held:
+            try:
+                _pool().submit(_paths.run_with_data_home, home, _run, key, slot, name)
+            except Exception:
+                _log_exc("crew log slot prime could not be scheduled for %s/%s", slot, name)
 
 
 def _run(key: "tuple[str, str, str]", slot: str, name: str) -> None:
@@ -202,14 +242,27 @@ def _prime_siblings(key: "tuple[str, str, str]", slot: str, name: str) -> None:
     """Fold *name* and every cell of *slot* queued with it over one walk. Never raises."""
     try:
         from kiro_crew.crew_log import slot_backfill_child
+        from kiro_crew.crew_log.projection_slot_memo import slot_fold_held
         from kiro_crew.crew_log.projection_slot_share import prime_slot_projections
 
-        # shortcut: while the backfill child is usable it folds each cold cell alone; share
-        # those walks too by batching the child's request.
+        child = slot_backfill_child.usable()
         with _lock:
-            names = {k[2] for k, at in _state.items() if k[:2] == key[:2] and at.running}
-        cold = not slot_backfill_child.usable()
-        prime_slot_projections(slot, sorted(names | {name}), cold=cold)
+            queued = {k: at for k, at in _state.items() if k[:2] == key[:2] and at.running}
+            # A cell already handed to a shared child is not handed again: when that child
+            # staged nothing for it, its own read below folds it alone, as on its own.
+            fresh = sorted(k[2] for k, at in queued.items() if not at.grouped)
+            if child:
+                for at in queued.values():
+                    at.grouped = True
+        group = sorted({k[2] for k in queued} | {name})
+        prime_slot_projections(slot, group, cold=not child)
+        if child and len(fresh) > 1:
+            # The cells still cold after the shared resume go to ONE child, which folds
+            # them over one walk and stages a savepoint for each; every cell's own read
+            # below then admits its file and resumes, instead of each starting a child.
+            slot_backfill_child.backfill_group(
+                slot, [one for one in fresh if not slot_fold_held(slot, one)]
+            )
     except Exception:
         _log_exc("crew log slot prime could not share a walk for %s", slot)
 

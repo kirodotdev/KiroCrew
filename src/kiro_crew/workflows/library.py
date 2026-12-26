@@ -17,9 +17,16 @@ from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls, refuses
 from kiro_crew.slugs import slug_hash_fallback
+from kiro_crew.user_json import loads_user_json, wide_bom_reason
 from kiro_crew.workflows.store import default_workflow_library_dir
+from kiro_crew.workflows.validate import validate
 
 logger = logging.getLogger(__name__)
+
+#: The read-only tier shipped in the package: one ``<slug>.py`` per workflow.
+BUILTIN_WORKFLOWS_DIR = Path(__file__).resolve().parent.parent / "builtin_workflows"
+BUILTIN_ID_PREFIX = "builtin:"
+_BUILTIN_SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 _LIBRARY_SUBDIR = "library"
 _SCHEMA_VERSION = 2
@@ -54,6 +61,20 @@ class SensitiveWorkflowSourceError(ValueError):
 
 class WorkflowSlugTakenError(ValueError):
     """Raised when a create that must keep its exact slug finds it already used."""
+
+
+class BuiltinWorkflowError(ValueError):
+    """Raised when a write names a built-in workflow, which only a copy can change."""
+
+    def __init__(self, workflow_ref: str) -> None:
+        super().__init__(
+            f"'{workflow_ref}' is a built-in workflow and cannot be changed or removed; "
+            "save a copy under a new name to change it"
+        )
+
+
+class WorkflowRevisionMovedError(LookupError):
+    """Raised when the owner allows apps on a revision other than the current one."""
 
 
 class WorkflowRefMovedError(LookupError):
@@ -135,6 +156,77 @@ def _is_removed(definition: dict[str, Any]) -> bool:
     return bool(definition.get("removed_at"))
 
 
+def _is_builtin(definition: dict[str, Any]) -> bool:
+    """A record read from the package's built-in tier, never from the library folder."""
+    return definition.get("builtin") is True
+
+
+def _builtin_revision(content_hash: str) -> int:
+    """A built-in's revision: the first 7 hex digits of its source hash, as a number.
+
+    It changes whenever the shipped source does, so a run or a copy that records
+    ``builtin:<slug>@<revision>`` names the exact source it came from, and it stays
+    within the nine digits ``declared_lineage`` reads.
+    """
+    return int(content_hash[:7], 16) or 1
+
+
+def load_builtins(directory: Optional[Path] = None) -> list[dict[str, Any]]:
+    """The built-in workflows shipped in *directory* (the package's by default).
+
+    Each ``<slug>.py`` whose name is a slug and whose source passes ``validate``
+    becomes a read-only record with id ``builtin:<slug>``. A missing directory
+    answers ``[]``; an unreadable or invalid file is skipped with a warning, so one
+    bad file never hides the others or the user's library.
+    """
+    directory = BUILTIN_WORKFLOWS_DIR if directory is None else directory
+    try:
+        paths = sorted(directory.glob("*.py")) if directory.is_dir() else []
+    except OSError:
+        logger.warning("workflow library: cannot list built-in workflows in %s", directory)
+        return []
+    builtins: list[dict[str, Any]] = []
+    for path in paths:
+        slug = path.stem
+        if not _BUILTIN_SLUG_RE.fullmatch(slug):
+            continue  # __init__.py and any helper module
+        try:
+            source = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            logger.warning("workflow library: cannot read built-in workflow %s", path)
+            continue
+        result = validate(source)
+        if result.errors:
+            logger.warning(
+                "workflow library: built-in workflow %s is invalid and is skipped: %s",
+                path,
+                "; ".join(result.errors),
+            )
+            continue
+        meta = result.meta or {}
+        content_hash = _source_hash(source)
+        revision = _builtin_revision(content_hash)
+        builtins.append(
+            {
+                "schema_version": _SCHEMA_VERSION,
+                "id": f"{BUILTIN_ID_PREFIX}{slug}",
+                "slug": slug,
+                "name": str(meta.get("name") or slug),
+                "description": str(meta.get("description") or ""),
+                "format": SOURCE_FORMAT_PYTHON,
+                "created_at": "",
+                "updated_at": "",
+                "revision": revision,
+                "source": source,
+                "content_hash": content_hash,
+                "derived_from": None,
+                "revisions": [{"revision": revision, "source": source, "created_at": ""}],
+                "builtin": True,
+            }
+        )
+    return builtins
+
+
 def _refs(definition: dict[str, Any]) -> set[str]:
     """The refs a record answers to when nothing refuses them: its id and slug."""
     return {str(ref) for ref in (definition.get("id"), definition.get("slug")) if ref}
@@ -190,8 +282,19 @@ def _ref_index(definitions: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any
     """
     definitions = list(definitions)
     reserved = _reserved_refs(definitions)
-    live = [definition for definition in definitions if not _is_removed(definition)]
     index: dict[str, dict[str, Any]] = {}
+    # A built-in's id and slug reach the built-in, before any tombstone or user
+    # record: no saved or hand-placed record can shadow one.
+    for definition in definitions:
+        if _is_builtin(definition):
+            for ref in (_ref_text(definition.get("id")), _ref_text(definition.get("slug"))):
+                if ref:
+                    index.setdefault(ref, definition)
+    live = [
+        definition
+        for definition in definitions
+        if not _is_removed(definition) and not _is_builtin(definition)
+    ]
     for key in ("id", "slug"):
         for definition in live:
             ref = _ref_text(definition.get(key))
@@ -246,10 +349,33 @@ def _presented(definition: dict[str, Any], index: dict[str, dict[str, Any]]) -> 
     own_id = definition.get("id")
     shadowed: list[str] = []
     for ref in (_ref_text(definition.get("slug")), _ref_text(own_id)):
-        reached = _resolve(ref, index) if ref else None
+        reached = _resolve(ref, index)
         if ref and ref not in shadowed and (reached is None or reached.get("id") != own_id):
             shadowed.append(ref)
     return {**definition, "shadowed_refs": shadowed} if shadowed else definition
+
+
+#: The record key that holds the one revision the owner allowed apps to run.
+APPS_ALLOWED_KEY = "apps_allowed_revision"
+
+
+def apps_may_run(definition: dict[str, Any]) -> bool:
+    """Whether a Crew API app may start *definition* as it reads now.
+
+    Only a saved Python workflow whose current revision is the one the owner allowed
+    (``set_apps_allowed``): an edit after the owner's tick is not allowed until the
+    owner ticks again. A built-in has no record to hold the tick, and a task plan runs
+    in Task Runner, which keeps no grant on its run.
+    shortcut: built-ins and task plans stay owner-only; allow them when an app needs one.
+    """
+    allowed = definition.get(APPS_ALLOWED_KEY)
+    return (
+        not _is_builtin(definition)
+        and definition.get("format", SOURCE_FORMAT_PYTHON) == SOURCE_FORMAT_PYTHON
+        and type(allowed) is int
+        and allowed > 0
+        and allowed == definition.get("revision")
+    )
 
 
 def command_ref(definition: dict[str, Any]) -> str:
@@ -269,12 +395,16 @@ def command_ref(definition: dict[str, Any]) -> str:
 class WorkflowDefinitionLibrary:
     """JSON-per-definition library in the agent-protected Crew data home."""
 
-    def __init__(self, base_dir: Optional[Path] = None) -> None:
+    def __init__(
+        self, base_dir: Optional[Path] = None, *, builtin_dir: Optional[Path] = None
+    ) -> None:
         self._library_dir = (
             Path(base_dir) / _LIBRARY_SUBDIR
             if base_dir is not None
             else default_workflow_library_dir()
         )
+        #: The read-only built-in tier, read afresh on every read like the folder.
+        self._builtin_dir = BUILTIN_WORKFLOWS_DIR if builtin_dir is None else Path(builtin_dir)
         #: Each unreadable file already warned about, with the version warned.
         self._unreadable: dict[str, tuple[Any, ...]] = {}
 
@@ -300,22 +430,36 @@ class WorkflowDefinitionLibrary:
             return []
         entries: list[tuple[Path, dict[str, Any]]] = []
         for path in self._library_dir.glob("*.json"):
+            reason: Optional[str] = None
             try:
-                value = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(value, dict) and value.get("id"):
+                raw = path.read_bytes()
+                # A Windows editor saves UTF-8 with a mark, or UTF-16: one
+                # leading UTF-8 mark is dropped, a wide encoding is named.
+                reason = wide_bom_reason(raw)
+                value = None if reason else loads_user_json(raw.decode("utf-8"))
+                # A ``builtin:`` id belongs to the package tier alone: a folder
+                # record carrying one would run under a built-in's identity.
+                if (
+                    isinstance(value, dict)
+                    and value.get("id")
+                    and not str(value["id"]).startswith(BUILTIN_ID_PREFIX)
+                ):
                     # Version 1 predates multi-format definitions and every
                     # record it could contain was validated Python source.
                     value.setdefault("format", SOURCE_FORMAT_PYTHON)
+                    # Only the package's own tier is built in: a file in the
+                    # folder that claims to be one is an ordinary record.
+                    value.pop("builtin", None)
                     entries.append((path, value))
                     # Read again, it is warned about afresh if it breaks again.
                     self._unreadable.pop(str(path), None)
                     continue
             except Exception:  # noqa: BLE001 - one corrupt definition must not hide the library
                 logger.debug("workflow library: skip unreadable %s", path, exc_info=True)
-            self._warn_unreadable(path)
+            self._warn_unreadable(path, reason)
         return entries
 
-    def _warn_unreadable(self, path: Path) -> None:
+    def _warn_unreadable(self, path: Path, reason: Optional[str] = None) -> None:
         """Warn about a library file no read can use, once until it changes.
 
         A removed record's id and slug stay reserved only while its tombstone
@@ -332,23 +476,31 @@ class WorkflowDefinitionLibrary:
             return
         self._unreadable[key] = version
         logger.warning(
-            "workflow library: %s is not a readable workflow record and is skipped; "
+            "workflow library: %s is not a readable workflow record and is skipped%s; "
             "if it was a removed workflow, its id and slash-command name are free again",
             path,
+            f": {reason}" if reason else "",
         )
 
     def _load_all(self) -> list[dict[str, Any]]:
         return [definition for _, definition in self._load_entries()]
 
+    def _builtins(self) -> list[dict[str, Any]]:
+        return load_builtins(self._builtin_dir)
+
+    def _all(self) -> list[dict[str, Any]]:
+        """The built-in tier, then every record in the library folder."""
+        return self._builtins() + self._load_all()
+
     def _live(self) -> list[dict[str, Any]]:
         """Definitions a user can list, search or run, as reads return them."""
-        definitions = self._load_all()
+        definitions = self._all()
         index = _ref_index(definitions)
         return [_presented(item, index) for item in definitions if not _is_removed(item)]
 
     @contextmanager
     def _revisions_lock(self) -> Iterator[None]:
-        """Cross-process lock ordering revision updates and removals.
+        """Cross-process lock ordering creates, revision updates and removals.
 
         Each service has its own in-process lock. The definition library is
         shared by gateway and adapted harness processes, so a read, its check
@@ -414,17 +566,16 @@ class WorkflowDefinitionLibrary:
         Reads the same refs the allocator does, so a slug a removed record
         holds is taken here too, though ``get`` reaches nothing for it.
         """
-        return _slugify(slug) in _taken_refs(self._load_all())
+        return _slugify(slug) in _taken_refs(self._all())
 
     def _unique_slug(self, requested: str, *, excluding_id: str = "") -> str:
         base = _slugify(requested)
         # Every id and slug on disk, live or removed, is taken; only the
         # renamed record's own refs stay free for it.
-        used = _taken_refs(self._load_all(), excluding_id=excluding_id)
+        used = _taken_refs(self._all(), excluding_id=excluding_id)
         if base not in used:
             return base
         suffix = 2
-        candidate = ""
         while True:
             suffix_text = f"-{suffix}"
             candidate = f"{base[: _MAX_SLUG_LENGTH - len(suffix_text)].rstrip('-')}{suffix_text}"
@@ -451,22 +602,16 @@ class WorkflowDefinitionLibrary:
         already showed ``/workflow <slug>`` never saves under another command.
         The slug check and the write share the cross-process revisions lock.
         """
-        platform_compat.make_owner_only_dir(self._library_dir)
-        lock_path = self._library_dir / ".revisions.lock"
-        fd = platform_compat.open_create_or_existing(lock_path, os.O_RDWR, 0o600)
-        try:
-            with platform_compat.file_lock(fd, exclusive=True, wait=True):
-                return self._create_unlocked(
-                    source=source,
-                    name=name,
-                    description=description,
-                    slug=slug,
-                    derived_from=derived_from,
-                    source_format=source_format,
-                    exact_slug=exact_slug,
-                )
-        finally:
-            os.close(fd)
+        with self._revisions_lock():
+            return self._create_unlocked(
+                source=source,
+                name=name,
+                description=description,
+                slug=slug,
+                derived_from=derived_from,
+                source_format=source_format,
+                exact_slug=exact_slug,
+            )
 
     def _create_unlocked(
         self,
@@ -573,16 +718,65 @@ class WorkflowDefinitionLibrary:
         with self._revisions_lock():
             entries = self._load_entries()
             definitions = [definition for _, definition in entries]
-            current = _resolve(workflow_ref, _ref_index(definitions))
+            current = _resolve(workflow_ref, _ref_index(self._builtins() + definitions))
             if current is None:
                 return None
             if expected_id is not None and current.get("id") != expected_id:
                 raise WorkflowRefMovedError(workflow_ref)
+            if _is_builtin(current):
+                raise BuiltinWorkflowError(workflow_ref)
             removed_at = _now()
             for path, definition in entries:
                 if not _is_removed(definition) and definition.get("id") == current["id"]:
                     self._replace({**definition, "removed_at": removed_at}, path)
             return {**current, "removed_at": removed_at}
+
+    def set_apps_allowed(
+        self,
+        workflow_ref: str,
+        allowed: bool,
+        *,
+        expected_id: Optional[str] = None,
+        expected_revision: Optional[int] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Allow Crew API apps to run the current revision of a saved workflow, or stop it.
+
+        Allowing stores that revision under :data:`APPS_ALLOWED_KEY`; stopping drops
+        the key. Returns the definition as reads return it, or ``None`` when no live
+        one matches. A ref resolves as in ``get``; with ``expected_id`` it must still
+        reach that id (``WorkflowRefMovedError`` otherwise). A built-in raises
+        ``BuiltinWorkflowError`` and a task plan ``ValueError``: neither can be
+        allowed (:func:`apps_may_run`). With *expected_revision* the current revision
+        must be that one, the revision the owner saw (``WorkflowRevisionMovedError``
+        otherwise), so a revision saved meanwhile is never the one allowed. Written back to the file it was read from,
+        as a tombstone is, under the revisions lock.
+        """
+        with self._revisions_lock():
+            builtins = self._builtins()
+            entries = self._load_entries()
+            definitions = [definition for _, definition in entries]
+            reached = _resolve(workflow_ref, _ref_index(builtins + definitions))
+            if reached is None:
+                return None
+            if expected_id is not None and reached.get("id") != expected_id:
+                raise WorkflowRefMovedError(workflow_ref)
+            if _is_builtin(reached):
+                raise BuiltinWorkflowError(workflow_ref)
+            current = _live_with_id(str(reached.get("id", "")), definitions)
+            if current is None:
+                return None
+            if expected_revision is not None and current.get("revision") != expected_revision:
+                raise WorkflowRevisionMovedError(workflow_ref)
+            if current.get("format", SOURCE_FORMAT_PYTHON) != SOURCE_FORMAT_PYTHON:
+                raise ValueError("only a Python workflow can be allowed for apps")
+            path = next(path for path, definition in entries if definition is current)
+            updated = {k: v for k, v in current.items() if k != APPS_ALLOWED_KEY}
+            if allowed:
+                updated[APPS_ALLOWED_KEY] = current.get("revision")
+            # No new source, so the source gate does not run again (as a tombstone).
+            self._replace(updated, path)
+            after = [updated if definition is current else definition for definition in definitions]
+            return _presented(updated, _ref_index(builtins + after))
 
     def _update_unlocked(
         self,
@@ -599,6 +793,9 @@ class WorkflowDefinitionLibrary:
         # ``get``; this finds that record again by its id under the lock, and
         # the revision goes back to the file it was read from, as a tombstone
         # does: ``_path_for`` may hold this id's tombstone, which must stay.
+        builtins = self._builtins()
+        if any(builtin.get("id") == workflow_id for builtin in builtins):
+            raise BuiltinWorkflowError(workflow_id)
         entries = self._load_entries()
         definitions = [definition for _, definition in entries]
         current = _live_with_id(workflow_id, definitions)
@@ -634,11 +831,11 @@ class WorkflowDefinitionLibrary:
         # Offered refs come from the library as this write leaves it: a new
         # slug reaches the record, and an unchanged one reaches it as before.
         after = [updated if definition is current else definition for definition in definitions]
-        return _presented(updated, _ref_index(after))
+        return _presented(updated, _ref_index(builtins + after))
 
     def get(self, workflow_ref: str) -> Optional[dict[str, Any]]:
         """Resolve a live definition by id or slug; a ref a removed record holds answers ``None``."""
-        index = _ref_index(self._load_all())
+        index = _ref_index(self._all())
         definition = _resolve(workflow_ref, index)
         return None if definition is None else _presented(definition, index)
 
@@ -652,16 +849,17 @@ class WorkflowDefinitionLibrary:
         An identity check on a record's own id, not a user's ref, so no ref
         refusal applies.
         """
-        return _live_with_id(workflow_id, self._load_all()) is not None
+        return _live_with_id(workflow_id, self._all()) is not None
 
     def lineage_candidates(self) -> List[dict[str, Any]]:
         """Every definition a ``derived_from`` reference may name, removed ones included.
 
         This is the only read that returns tombstoned definitions. Lineage
         names a parent by id and revision, never by slug, so a removed
-        parent still proves where a draft or run came from.
+        parent still proves where a draft or run came from. Built-ins are
+        included, so a copy saved from one records it as its parent.
         """
-        return self._load_all()
+        return self._all()
 
     def search(
         self,

@@ -27,8 +27,12 @@ duration becomes ``<key>``.
 
 Determinism. ``slots_push._slots_broadcast_clock`` is replaced by a clock that
 moves one hour per read, so every ``push_slots_update`` is a leading-edge
-broadcast and no frame depends on a coalescing timer. The provider is a scripted
-double, so no process is spawned and no model is called.
+broadcast and no frame depends on a coalescing timer. The hub's turn heartbeat
+gets an interval wait that never ends, so no ``heartbeat`` frame depends on how
+long the turn took. The provider is a scripted
+double, so no process is spawned and no model is called. The harness awaits every
+task the turn left in ``state._background_tasks`` before it reads the frames, so a
+frame such a task sends is always in the capture.
 """
 
 from __future__ import annotations
@@ -46,6 +50,9 @@ from chat_runner_coverage_helpers import _complete, _drive, _runner_state, _set_
 from kiro_crew.acp._dispatch import classify_notification, parse_session_update
 from kiro_crew.acp.types import AcpEvent, JsonRpcMessage
 from kiro_crew.dashboard import state as dashboard_state
+from kiro_crew.dashboard.state_parts.dashboard_services import _websocket_for
+from kiro_crew.dashboard.turn_heartbeat import TurnHeartbeat
+from kiro_crew.testing.wait import await_until
 
 #: The golden files' directory. Resolved from this file so script and test agree.
 GOLDEN_DIR = Path(__file__).resolve().parent / "fixtures" / "turn_golden"
@@ -81,7 +88,9 @@ VALUE_KEYS = frozenset(
         "governanceGeneration",
         "last_active",
         "last_activity",
+        "run_started_ts",
         "tags_revision",
+        "turn_started_ts",
         "ts",
         "ttft_ms",
         "updated_at",
@@ -206,6 +215,21 @@ class _Normalizer:
         return self(value, key)
 
 
+class _ParkedSleep:
+    """A heartbeat interval wait that never ends, so no ``heartbeat`` frame is sent.
+
+    The real tick sends one per five seconds of turn, so a slow runner would add
+    one to the capture. ``calls`` shows the turn still started the tick.
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def __call__(self, _interval: float) -> None:
+        self.calls += 1
+        await asyncio.Event().wait()
+
+
 class _SteppingClock:
     """A monotonic clock that moves one hour per read, so no window ever holds."""
 
@@ -221,6 +245,29 @@ async def _drain_sends() -> None:
     """Let every fire-and-forget send task the turn scheduled run."""
     for _ in range(50):
         await asyncio.sleep(0)
+
+
+#: How many times :func:`_settle_background` looks for new background tasks. A task
+#: may schedule another (a refresh it pushes sends through the hub's own tasks), so
+#: it looks again after each wait. A turn whose tasks keep scheduling more past this
+#: fails here rather than being read mid-stream.
+_SETTLE_ROUNDS = 10
+
+
+async def _settle_background(state: Any) -> None:
+    """Await every task the turn left in ``state._background_tasks``, then its sends.
+
+    The end of a turn schedules work it does not wait for (the agents folder check,
+    which reads the folders on an executor thread, the titling chain, the summary),
+    so whether a frame one of them sends is captured would depend on thread timing.
+    """
+    for _ in range(_SETTLE_ROUNDS):
+        pending = [task for task in state._background_tasks if not task.done()]
+        if not pending:
+            return
+        await await_until(asyncio.gather(*pending), what="the turn's background tasks")
+        await _drain_sends()
+    raise AssertionError("the turn's background tasks kept scheduling more of themselves")
 
 
 async def run_scenario(scenario: str, tmp_path: Path) -> dict[str, Any]:
@@ -242,6 +289,9 @@ async def run_scenario(scenario: str, tmp_path: Path) -> dict[str, Any]:
     sockets = _sockets()
     state._ws_clients.extend(sockets.values())
     _set_stream(client, turn_events(scenario))
+    hub = _websocket_for(state)
+    heartbeat_sleep = _ParkedSleep()
+    hub.turn_heartbeat = TurnHeartbeat(hub.broadcast_heartbeat, sleep=heartbeat_sleep)
     clock = _SteppingClock()
     # Patched before the slot is created: its creation push stamps the window,
     # and a stamp from the real clock would sit hours past the stepping one, so
@@ -254,6 +304,12 @@ async def run_scenario(scenario: str, tmp_path: Path) -> dict[str, Any]:
         slot._titled = True
         await _drive(state, slot, "hello")
         await _drain_sends()
+        await _settle_background(state)
+    await hub.turn_heartbeat.stop()
+    if not heartbeat_sleep.calls:
+        # The turn stopped holding this tick, so another timer may send heartbeat
+        # frames again and the golden would flake. Find the new seam.
+        raise AssertionError("the turn never started the hub's turn heartbeat")
     if state._slots_broadcast_timer is not None:
         state._slots_broadcast_timer.cancel()
         raise AssertionError("a trailing slots flush is still armed, so a frame was deferred")

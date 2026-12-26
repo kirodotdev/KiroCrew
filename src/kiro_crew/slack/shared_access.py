@@ -6,9 +6,8 @@ bot as the owner does in DMs, mentions and threads, under the owner's identity:
 the owner's files, git and cloud credentials and connected tools. The owner-only
 controls stay with :func:`kiro_crew.slack.handler.is_owner`.
 
-``slack.allowed_users``, ``!allowlist`` and ``/kirocrew @user`` stay inert: this
-list is the only one that admits anybody, so turning the switch on never admits a
-stale allowlist entry.
+``slack.allowed_users`` stays inert: this list is the only one that admits anybody,
+so turning the switch on never admits a stale allowlist entry.
 
 A listed id counts once :func:`check` passes it. By default
 (``slack.shared_access.verify_with_slack`` off) that needs only a well-formed id
@@ -189,11 +188,12 @@ _UNASKED_REASONS = frozenset({REASON_LISTED, REASON_MALFORMED, REASON_OWNER})
 
 
 def is_owner_id(user_id: str, owner_id: str) -> bool:
-    """Whether *user_id* is the owner's, also under the other prefix (W/U, as ``is_owner``)."""
-    return bool(owner_id) and owner_id in (
-        user_id,
-        user_id.replace("W", "U", 1),
-        user_id.replace("U", "W", 1),
+    """Whether *user_id* is the owner's: the same id, or the same member under Slack's
+    other prefix. Only the leading ``U`` or ``W`` may differ; the rest is compared as
+    it is, so a ``U`` or ``W`` further in names another member."""
+    return bool(owner_id) and (
+        user_id == owner_id
+        or (user_id[1:] == owner_id[1:] and {user_id[:1], owner_id[:1]} == {"U", "W"})
     )
 
 
@@ -299,6 +299,18 @@ async def check(client: Any, user_id: str, *, owner_id: str, verify: bool) -> Ve
     return Verdict(user_id, True, REASON_OK, name, now)
 
 
+#: What anyone the bot does not answer reads, privately. ``{owner}`` is
+#: ``code_channels.surface.owner_name()``.
+NOT_AUTHORIZED_TEXT = (
+    "⛔ Only {owner} and the people they share Slack access with can use this bot. "
+    "The owner adds people in the dashboard: Settings → Messaging Channels → Slack → "
+    "Share Slack access."
+)
+#: What the owner reads for ``/<command> users`` and in the config modal.
+ADD_PEOPLE_TEXT = (
+    "Add or remove people in the dashboard: Settings → Messaging Channels → Slack → "
+    "Share Slack access."
+)
 #: The reply a shared user gets for an owner-only command or button.
 SHARED_OWNER_ONLY_TEXT = "Blocked: Only the bot owner can do that."
 

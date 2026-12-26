@@ -29,6 +29,7 @@ import { withMemorySource } from '../../utils/agentLabel'
 import { harnessManagedNoteBackend, type useAutoCompactThreshold } from './autoCompact'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { useGuidePredicate } from '../../guide/guidePredicates'
+import { appRegistryPrefetchHandlers } from '../appRegistryPrefetch'
 
 /* The context shelf under the composer: its measured width (which collapses
    the chips to icons) and the controls that stand on it -- app session
@@ -146,6 +147,8 @@ export function SessionControlChips({ sessionControls, shelfCompact, onSessionCo
       // host's outside-click closes the popover and the chip's toggle
       // then re-opens it — a flicker instead of a dismissal.
       data-session-control-chip=""
+      // Opening a control loads its app bundle, which needs the app registry.
+      {...appRegistryPrefetchHandlers}
       title={chipName}
       aria-label={chipName}
     >
@@ -452,14 +455,17 @@ export function ContextUsageControl({ contextPct, contextUnknown = false, contex
 /** The model chip. It names the level in force beside the model; the level is
  *  CHANGED inside the model picker the chip opens (model and effort are one
  *  control, docs/decisions/2026-06-14-chat-composer-model-and-effort-are-one-control.md). */
-export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault, modelIsAutoChosen, reasoningEffort, effortIsDefault, hasEffort, harnessBackend, isRunning, shelfTiny, composerControl, modelChipPressedFromComposerRef, onModelClick }: {
+export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault, modelIsAutoChosen, modelIsAgentSet, reasoningEffort, effortIsDefault, effortNotOffered = '', hasEffort, harnessBackend, isRunning, shelfTiny, composerControl, modelChipPressedFromComposerRef, onModelClick }: {
   modelName: string
   harnessBackend?: string
   modelIsJevRouted?: boolean
   modelIsInheritedDefault?: boolean
   modelIsAutoChosen?: boolean
+  modelIsAgentSet?: boolean
   reasoningEffort?: string
   effortIsDefault: boolean
+  /** The slot's level when the model does not offer it; `reasoningEffort` is then what runs. */
+  effortNotOffered?: string
   hasEffort?: boolean
   isRunning: boolean
   shelfTiny: boolean
@@ -473,9 +479,15 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
   // state too -- one suffix, appended to each branch.
   // A default and an override show the same level on the chip; the
   // name says which one it is (the picker's own "Default · High").
-  const effortShown = effortIsDefault
-    ? i18nT('components.reasoningEffortDropdown.default_with_level', { level: effortLabel(reasoningEffort || '') })
-    : effortLabel(reasoningEffort || '')
+  // A level the model does not offer stays picked for a model that does, so the
+  // chip names what runs and the name says the pick is not offered here.
+  const effortShown = effortNotOffered
+    ? reasoningEffort
+      ? i18nT('components.reasoningEffortDropdown.not_offered_runs', { running: effortLabel(reasoningEffort), level: effortLabel(effortNotOffered) })
+      : i18nT('components.reasoningEffortDropdown.not_offered_model_own', { level: effortLabel(effortNotOffered) })
+    : effortIsDefault
+      ? i18nT('components.reasoningEffortDropdown.default_with_level', { level: effortLabel(reasoningEffort || '') })
+      : effortLabel(reasoningEffort || '')
   // The chip stays enabled while a response runs -- a pick then is committed
   // and applied from the next message (the gateway answers `deferred: true`;
   // the running reply finishes on the model it started with), the project
@@ -487,11 +499,13 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
     : ''
   const modelChipName = modelIsJevRouted
     ? i18nT('pages.chatPage.model_auto_jev_description')
-    : modelIsInheritedDefault
-      ? i18nT('components.chatInput.model_inherited_default', { name: modelName })
-      : modelIsAutoChosen
-        ? `${i18nT('components.chatInput.model_2', { name: modelName })} · ${i18nT('components.jobForm.auto')}`
-        : i18nT('components.chatInput.model_2', { name: modelName })
+    : modelIsAgentSet
+      ? i18nT('components.chatInput.model_set_by_agent', { name: modelName })
+      : modelIsInheritedDefault
+        ? i18nT('components.chatInput.model_inherited_default', { name: modelName })
+        : modelIsAutoChosen
+          ? `${i18nT('components.chatInput.model_2', { name: modelName })} · ${i18nT('components.jobForm.auto')}`
+          : i18nT('components.chatInput.model_2', { name: modelName })
   // While a response runs the name is followed by the one line that matters
   // then: a pick applies from the next message, as the project chip says.
   // A session on another harness than this install's carries that harness's
@@ -547,22 +561,38 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
         </ErrorBoundary>
       </span>
     )}
-    <span className="truncate max-w-[180px]">
-      {modelIsJevRouted ? i18nT('components.modelDropdownList.auto_jev') : modelName}
+    {/* Ellipsis at the front: a provider-prefixed id such as
+        `<provider>/<model>` names the model only at its end. */}
+    <span className="truncate max-w-[180px] [direction:rtl] text-left">
+      {modelIsJevRouted ? (
+        <bdi dir="ltr">{i18nT('components.modelDropdownList.auto_jev')}</bdi>
+      ) : (
+        // The model id is opaque data (a provider/model string), not prose:
+        // the render-scan i18n gate skips [data-i18n-opaque] so it is not read
+        // as untranslated text. The routed label above stays translatable.
+        <bdi dir="ltr" data-i18n-opaque>{modelName}</bdi>
+      )}
     </span>
     {/* Outside the truncating span: a long provider-prefixed id must
-        ellipsize its own tail, never the marker beside it. A routed chip
+        ellipsize its own text, never the marker beside it. A routed chip
         takes NO marker -- its label is already the policy, and a second
         word next to it would be a marker on a name that is not a model.
         A model the user picked for themselves -- a pin, or the default
         they set -- takes no marker either: the id already names the
         model they chose, and the hover / accessible name above still
-        says it is the inherited default. Only `auto` is marked, because
-        there the id is one the user never chose. */}
+        says it is the inherited default. Only `auto` and `agent` are
+        marked, because there the id is one the user never chose: a router
+        picked it, or the agent set it over the Default Model. */}
     {!modelIsJevRouted && !modelIsInheritedDefault && modelIsAutoChosen && (
       <>
         <span className="opacity-30 select-none shrink-0" aria-hidden="true">·</span>
         <span className="opacity-60 shrink-0">{i18nT('components.jobForm.auto')}</span>
+      </>
+    )}
+    {!modelIsJevRouted && modelIsAgentSet && (
+      <>
+        <span className="opacity-30 select-none shrink-0" aria-hidden="true">·</span>
+        <span className="opacity-60 shrink-0" data-testid="composer-model-chip-agent">{i18nT('components.chatInput.model_set_by_agent_mark')}</span>
       </>
     )}
     {/* The chip shows the concrete level in force and never the word
@@ -570,11 +600,24 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
         something the user needs at a glance, and the hover / accessible
         name above still says which. With no level known (the model
         decides), there is nothing concrete to show, so the segment is
-        left out. */}
-    {hasEffort && !shelfTiny && !!reasoningEffort && (
+        left out -- unless the pick is not offered, where the chip must
+        still say what runs instead: that the model decides. */}
+    {hasEffort && !shelfTiny && (!!reasoningEffort || !!effortNotOffered) && (
       <>
         <span className="opacity-30 select-none shrink-0" aria-hidden="true">·</span>
-        <span className="opacity-60 shrink-0">{effortLabel(reasoningEffort)}</span>
+        <span className="opacity-60 shrink-0">
+          {reasoningEffort ? effortLabel(reasoningEffort) : i18nT('components.reasoningEffortDropdown.model_own_short')}
+        </span>
+      </>
+    )}
+    {/* A level the model does not offer stays picked, so the chip says so in
+        words on its face, not only in the hover / accessible name above. */}
+    {hasEffort && !shelfTiny && !!effortNotOffered && (
+      <>
+        <span className="opacity-30 select-none shrink-0" aria-hidden="true">·</span>
+        <span className="opacity-60 shrink-0" data-testid="composer-model-chip-effort-not-offered">
+          {i18nT('components.reasoningEffortDropdown.not_offered_short', { level: effortLabel(effortNotOffered) })}
+        </span>
       </>
     )}
   </button>
