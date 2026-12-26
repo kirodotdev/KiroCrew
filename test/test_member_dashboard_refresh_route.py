@@ -940,7 +940,7 @@ def test_a_summary_is_turned_on_by_the_host_owner_alone(monkeypatch, tmp_path) -
     monkeypatch.setattr(source_providers, "stale_owner_session_response", lambda _r: None)
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
     monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
-    monkeypatch.setattr(page_summaries, "_REVOKED", set())
+    monkeypatch.setattr(page_summaries, "_PERMITS", set())
     app = {"state": SimpleNamespace(crons=_Crons())}
     digest = page_summaries.definition_digest(_ON_SUMMARY)
     monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: False)
@@ -1031,7 +1031,7 @@ def test_a_summary_is_turned_off_by_its_digest_whatever_name_the_bar_sent(
     monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
     monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
-    monkeypatch.setattr(page_summaries, "_REVOKED", set())
+    monkeypatch.setattr(page_summaries, "_PERMITS", set())
     app = {"state": SimpleNamespace(crons=_Crons())}
     digest = page_summaries.definition_digest(_ON_SUMMARY)
     assert _summary_on(app, {"digest": digest}) == (200, {"ok": True})
@@ -1074,7 +1074,7 @@ def test_a_toggle_queues_a_summary_pass_at_once(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
     monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: tmp_path / "on.json")
-    monkeypatch.setattr(page_summaries, "_REVOKED", set())
+    monkeypatch.setattr(page_summaries, "_PERMITS", set())
     monkeypatch.setattr(route, "_dashboard_slot", lambda _member, _slug: "slot-ada")
     queued: list[tuple[str, str, str]] = []
     monkeypatch.setattr(
@@ -1117,7 +1117,7 @@ def _toggle_world(monkeypatch, tmp_path, fails: bool) -> tuple[dict[str, Any], s
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
     path = tmp_path / "on.json"
     monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: path)
-    monkeypatch.setattr(page_summaries, "_REVOKED", set())
+    monkeypatch.setattr(page_summaries, "_PERMITS", set())
     monkeypatch.setattr(page_summaries, "schedule", lambda *_a: None)
     log = _Sel(fails, path)
     monkeypatch.setattr(sel_module, "sel", lambda: log)
@@ -1162,7 +1162,8 @@ def test_a_turn_off_goes_through_when_the_security_log_cannot_take_it(
 def test_the_state_read_answers_an_error_when_the_yes_list_cannot_be_read(
     monkeypatch, tmp_path
 ) -> None:
-    """Never "off" for a list it cannot read: the bar shows its read error instead."""
+    """Never "off" for a list it cannot read: the bar shows its read error there, and its
+    refresh rows and button stay."""
     from kiro_crew.dashboard import page_summaries
 
     _wire(monkeypatch)
@@ -1177,4 +1178,6 @@ def test_the_state_read_answers_an_error_when_the_yes_list_cannot_be_read(
 
     monkeypatch.setattr(route, "_read_sources", rows)
     status, body = _read({"state": SimpleNamespace(crons=_Crons())})
-    assert (status, body["code"]) == (500, "summary_list_unreadable")
+    # The refresh rows stay: only the summary rows give way to the read error.
+    assert status == 200 and [row["type"] for row in body["sources"]] == ["ci"]
+    assert body["summaries"] == [] and body["summaries_unreadable"] is True

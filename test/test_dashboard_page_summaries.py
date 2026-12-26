@@ -98,7 +98,7 @@ def wired(monkeypatch, tmp_path):
         "clock": clock,
     }
     monkeypatch.setattr(page_summaries, "_book_path", lambda: tmp_path / page_summaries.BOOK_NAME)
-    monkeypatch.setattr(page_summaries, "_REVOKED", set())
+    monkeypatch.setattr(page_summaries, "_PERMITS", set())
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [SUMMARY])
     monkeypatch.setattr(page_summaries, "latest_records", lambda _slot, **_k: world["latest"])
     # The Bot's pause is held on its DM binding's slot: here, the page's own.
@@ -130,10 +130,10 @@ def wired(monkeypatch, tmp_path):
     monkeypatch.setattr(page_summaries, "_summarize", summarize)
     world["summarize"] = summarize
 
-    def record(_slot, _slug, _member, name, text, digest="", _blank=False):
+    def record(_slot, _slug, _member, name, text, digest="", _blank=False, definition=""):
         world.setdefault("records", []).append(text)
         world["latest"][name] = {
-            "data": {"text": text, "inputs_digest": digest},
+            "data": {"text": text, "inputs_digest": digest, "definition": definition},
             "writer": page_summaries.WRITER,
         }
         return True
@@ -312,7 +312,8 @@ def test_a_summary_that_left_the_fold_runs_again(wired) -> None:
     del wired["latest"]["ci_summary"]  # evicted, or overwritten by another writer
     wired["clock"].advance(60)
     assert _tick() == 1 and len(wired["calls"]) == 2
-    assert "text" not in page_summaries._read_book()["ada-bot"]["ci_summary"]
+    # The book holds call times only, never text.
+    assert set(page_summaries._read_book()["ada-bot"]) == {page_summaries.CALLS_KEY}
 
 
 def test_a_tick_during_a_run_is_run_after_it(wired, monkeypatch) -> None:
@@ -348,16 +349,15 @@ def test_an_over_budget_note_starts_no_cooldown(wired) -> None:
     assert _tick() == 1 and len(wired["calls"]) == 1  # not held by the note
 
 
-def test_a_bots_book_rows_are_bounded_and_the_written_one_stays(monkeypatch, tmp_path) -> None:
+def test_the_book_keeps_a_bots_call_times_alone(monkeypatch, tmp_path) -> None:
+    """Rows an older book kept per summary name are dropped on the next write: the
+    record a page shows says what it was written for, so only call times are kept."""
     monkeypatch.setattr(page_summaries, "_book_path", lambda: tmp_path / "book.json")
     page_summaries._write_book(
         {"ada-bot": {f"old_{i}": {"hash": "h", "at": float(i)} for i in range(40)}}
     )
-    page_summaries._mark("ada-bot", "ci_summary", "h2", 1000.0)
-    rows = page_summaries._read_book()["ada-bot"]
-    assert len(rows) == page_summaries.MAX_BOOK_ROWS and rows["ci_summary"]["hash"] == "h2"
-    # The rows touched longest ago went first.
-    assert "old_0" not in rows and "old_39" in rows
+    assert page_summaries._book_call("ada-bot", 1000.0, 1060.0)
+    assert page_summaries._read_book()["ada-bot"] == {page_summaries.CALLS_KEY: [1060.0]}
 
 
 def test_a_bots_delete_drops_its_book_rows(wired, monkeypatch) -> None:
@@ -366,12 +366,8 @@ def test_a_bots_delete_drops_its_book_rows(wired, monkeypatch) -> None:
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [renamed])
     wired["clock"].advance(3600)
     _tick()
-    # A renamed summary's old row stays (hashes and times only) until the Bot goes.
-    assert set(page_summaries._read_book()["ada-bot"]) == {
-        SUMMARY["name"],
-        "ci_status",
-        page_summaries.CALLS_KEY,
-    }
+    # One row a Bot, its call times, whatever its summaries are named, until it goes.
+    assert set(page_summaries._read_book()["ada-bot"]) == {page_summaries.CALLS_KEY}
     page_summaries.forget("ada-bot")
     assert "ada-bot" not in page_summaries._read_book()
 
@@ -712,6 +708,9 @@ def test_a_pause_while_the_send_permit_is_awaited_sends_nothing_and_books_nothin
     from kiro_crew import crew_pause, llm_helpers, members
     from kiro_crew.config import loader
     from kiro_crew.crew_log import emit as crew_log_emit
+    from kiro_crew.platform.context import current_context
+
+    current_context()  # installed up front, as at boot
 
     cfg = SimpleNamespace(agent=SimpleNamespace(resolve_model=lambda _role: "auto"))
     monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda _cls: cfg))
@@ -830,23 +829,6 @@ def test_switching_the_crew_dashboard_off_while_a_prompt_waits_stops_the_send(
         page_summaries._send_gate("s1")
 
 
-def test_a_stop_between_the_record_and_the_book_leaves_no_wrong_summary(wired) -> None:
-    """The record carries its inputs' digest, so a book that still names the earlier
-    digest (the stop came before its write) cannot make the shown summary look current."""
-    assert _tick() == 1  # green summarized
-    wired["latest"]["ci"] = {"data": {"state": "red"}}
-    book = page_summaries._read_book()
-    green_row = dict(book["ada-bot"]["ci_summary"])
-    assert _tick() == 1  # red summarized
-    # The stop: the red record landed, the book still holds the green row.
-    book = page_summaries._read_book()
-    book["ada-bot"]["ci_summary"] = green_row
-    page_summaries._write_book(book)
-    wired["latest"]["ci"] = {"data": {"state": "green"}}  # CI back to green
-    assert _tick() == 1  # the red text on the page is replaced
-    assert wired["records"][-1] == "CI is green."
-
-
 def test_summary_text_goes_through_the_platform_redactor(monkeypatch) -> None:
     from kiro_crew.platform import context
 
@@ -884,7 +866,11 @@ def _model_world(monkeypatch, tmp_path) -> None:
     from kiro_crew import crew_pause, members
     from kiro_crew.config import loader
     from kiro_crew.crew_log import emit as crew_log_emit
+    from kiro_crew.platform.context import current_context
 
+    # Installed up front, as the gateway does at boot: the send gate holds a prompt to
+    # the credential policy its check read under, and one composed mid-check differs.
+    current_context()
     cfg = SimpleNamespace(agent=SimpleNamespace(resolve_model=lambda _role: "auto"))
     monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda _cls: cfg))
     monkeypatch.setattr(page_summaries, "_book_path", lambda: tmp_path / page_summaries.BOOK_NAME)
@@ -1000,8 +986,7 @@ def test_a_summary_the_current_policy_refuses_is_off_and_its_page_still_opens(
 def test_a_bad_book_row_is_dropped_and_the_summary_runs(wired, rows) -> None:
     page_summaries._write_book({"ada-bot": rows})
     assert _tick() == 1
-    book = page_summaries._read_book()["ada-bot"]
-    assert isinstance(book["ci_summary"], dict) and len(_booked()) == 1
+    assert len(_booked()) == 1
 
 
 def test_the_pause_is_read_on_the_bots_dm_binding_not_the_page_slot(wired, monkeypatch) -> None:
@@ -1252,37 +1237,20 @@ def test_a_summary_turned_on_again_before_the_blank_keeps_its_answer(wired) -> N
 
 def test_a_turn_off_while_a_prompt_waits_for_the_send_stops_it(wired, monkeypatch) -> None:
     """The prompt passed its checks; the owner turns the summary off while it waits for
-    the send permit: the memory-only gate refuses it, and it is sent later only after a
-    new turn-on."""
+    the send permit: its permit is void, and a turn-on again does not make it good."""
     from kiro_crew import crew_pause
 
     monkeypatch.setattr(crew_pause, "root_paused", lambda _slot: False)
     digest = page_summaries.definition_digest(SUMMARY)
-    page_summaries._send_gate("s1", "ada-bot", digest)
-    with page_summaries._pending_send("ada-bot", digest):  # the prompt waits
+    with page_summaries._pending_send("ada-bot", digest) as permit:  # the prompt waits
+        page_summaries._send_gate("s1", permit)
         page_summaries.turn_on("ada-bot", digest, on=False, audit=_NO_AUDIT)
-        with pytest.raises(page_summaries._NotSent, match="turned the summary off"):
-            page_summaries._send_gate("s1", "ada-bot", digest)
-    page_summaries.turn_on("ada-bot", digest, audit=_NO_AUDIT)
-    page_summaries._send_gate("s1", "ada-bot", digest)
-
-
-def test_a_page_whose_summaries_are_all_off_and_blank_reads_no_log(wired, monkeypatch) -> None:
-    """Only a name the book marks as maybe showing text can show it: once a read finds
-    it blank, an all-off page's ticks read nothing of the log."""
-    reads: list[str] = []
-    monkeypatch.setattr(
-        page_summaries, "latest_records", lambda slot, **_k: reads.append(slot) or wired["latest"]
-    )
-    wired["yes"] = "file"
-    assert _tick() == 0 and reads == []  # never answered: nothing read
-    wired["yes"] = "all"
-    assert _tick() == 1 and reads
-    wired["yes"] = "file"  # turned off
-    before = len(reads)
-    assert _tick() == 1 and wired["records"][-1] == "" and len(reads) == before + 1
-    assert _tick() == 0 and len(reads) == before + 2  # seen blank: the mark goes
-    assert _tick() == 0 and len(reads) == before + 2  # no mark: no read
+        with pytest.raises(page_summaries._NotSent, match="changed"):
+            page_summaries._send_gate("s1", permit)
+        page_summaries.turn_on("ada-bot", digest, audit=_NO_AUDIT)
+        with pytest.raises(page_summaries._NotSent, match="changed"):
+            page_summaries._send_gate("s1", permit)  # never revived
+    assert page_summaries._PERMITS == set()
 
 
 def test_a_blank_is_written_as_an_empty_answer(monkeypatch) -> None:
@@ -1298,7 +1266,7 @@ def test_a_blank_is_written_as_an_empty_answer(monkeypatch) -> None:
     )
     assert not page_summaries._record("slot-1", "ada-bot", "ada", "ci_summary", "  ")
     assert page_summaries._record("slot-1", "ada-bot", "ada", "ci_summary", "", "", True)
-    assert [e["data"] for e in sent] == [{"text": "", "inputs_digest": ""}]
+    assert [e["data"] for e in sent] == [{"text": "", "inputs_digest": "", "definition": ""}]
 
 
 def test_a_summary_the_policy_refuses_has_its_answer_cleared(wired, monkeypatch) -> None:

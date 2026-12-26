@@ -584,6 +584,39 @@ describe('DashboardRefreshBar', () => {
     expect(screen.queryByTestId('dashboard-refresh-summary-turn-on')).toBeNull()
   })
 
+  it('an unreadable summary list keeps the ages and the button, and shows its error where the summaries go', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('ci')], wait_s: 0, summaries: [], summaries_unreadable: true, summary_calls_an_hour: 24,
+    })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    expect(await screen.findByTestId('dashboard-refresh-summaries-read-failed')).toBeInTheDocument()
+    expect(screen.getByTestId('dashboard-refresh-source')).toHaveTextContent(/^ci · /)
+    expect(screen.getByTestId('dashboard-refresh-button')).toBeInTheDocument()
+  })
+
+  it('one failed toggle stays said while another summary is toggled, and toggles wait for each other', async () => {
+    vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
+      sources: [source('ci')], wait_s: 0, summaries: [summary({ on: true }), summary({ name: 'prs_summary', label: 'PRs', digest: 'd2', on: true })], summary_calls_an_hour: 24,
+    })
+    let fail: (e: unknown) => void = () => {}
+    const on = vi.spyOn(api, 'memberDashboardSummaryOn')
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+      .mockResolvedValue({ ok: true })
+    renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
+    const [first, second] = await screen.findAllByTestId('dashboard-refresh-summary-turn-off')
+    fireEvent.click(first)
+    await waitFor(() => expect(second).toHaveAttribute('aria-disabled', 'true'))  // one at a time
+    fail(new ApiError(503, 'the page is being changed; try again', '{}'))
+    await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-summary-on-failed')).toHaveLength(1))
+    await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-summary-turn-off')[1]).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(screen.getAllByTestId('dashboard-refresh-summary-turn-off')[1])
+    await waitFor(() => expect(on).toHaveBeenCalledWith('ada', 'Ada', 'd2', false))
+    await waitFor(() => expect(on).toHaveBeenCalledTimes(2))
+    // The first one's failure is still said, beside its own row.
+    const rows = screen.getAllByTestId('dashboard-refresh-summary')
+    expect(within(rows[0]).getByTestId('dashboard-refresh-summary-on-failed')).toBeInTheDocument()
+  })
+
   it('a teammate sees each summary on or off with its definition and no button', async () => {
     vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({

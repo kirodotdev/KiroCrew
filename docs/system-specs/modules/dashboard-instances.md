@@ -359,24 +359,28 @@ No other record in that directory can share its name: a panel record is
 dot. Only the page in force's definitions are kept, and deleting the Bot drops the list
 (`forget`). The one reader, `turned_on`, is strict: only a missing list is empty, and
 one that cannot be read raises `TurnedOnUnreadable`, never "off". The bar's state read
-then answers 500 `summary_list_unreadable` and the bar shows its read error with Retry;
+then answers with its refresh rows as they are, no summary rows and
+`summaries_unreadable`, and the bar shows its read error where the summaries go;
 a pass skips, with no prompt and no blank; a write is not made; and a toggle answers the
 same 500 and leaves the list as it is, so one toggle never drops the other summaries'
 yes. Before the yes none
 of the summary's sources is read, noted or sent (`_run_once` filters, and
 `_still_wanted` checks again once the session is had, for the owner's yes and today's
-policy both, `_effectively_on`), and a turn-off is seen by the send gate too
-(`_REVOKED`, set before the off is saved), so a prompt waiting for the send permit is
-not sent after it; so is every yes a toggle drops with a definition the page in force
-does not hold, and every yes of a deleted Bot (`forget`). A failed save puts it back as
-it was. Every page commit (adopt, apply, rollback, in `instance._commit`) stops the
-Bot's waiting prompts the same way (`stop_waiting`), before the new record is published,
-and the session check reads the page under the same write lock, so a commit is either
-read there or stops the prompt; the next tick asks again under the new page. A known limit: a redaction-policy change that lands after the session check
-and before the send is not seen at that gate, since the policy has no single reload
-point to call it from (the companion's patterns, the redaction switch and the exfil
-rules each load on their own), so one prompt of that definition can still go out; its
-answer is dropped and every later tick is refused (#59716). That gate stays in memory: the transport calls it on the event loop
+policy both, `_effectively_on`). Each prompt between that check and the send holds a
+permit in memory (`_pending_send`, `_Permit`). It is void once the Bot is deleted
+(`forget`), its page commits (adopt, apply, rollback, in `instance._commit`, before the
+new record is published), or a toggle takes its yes back (an off, or a definition the
+page in force no longer holds); nothing makes a void permit good again, so a turn-on
+after a turn-off starts a fresh pass instead. At the gate it is void too when the config
+snapshot the gateway holds (`live.snapshot()`, where a Bot deleted from the CLI lands
+on the watcher's next poll) or the installed credential policy that redacted its inputs
+is another object than when the session check began (taken before it, and a check
+during which either moved refuses the send): both are replaced whole when they change,
+so the comparison is by identity, with no disk read (`_held_state`, declared in
+`platform.context.PEEK_CALLERS`). The session check reads the page
+and the yes under their write locks, after the permit is held, so a commit or a
+turn-off is either read there or voids it. The next tick asks again under what is in
+force then. That gate stays in memory: the transport calls it on the event loop
 under its write lock, where no file is read. The bar's state read lists each summary
 (`summaries`): whether it is on, whether today's policy refuses it (`refused`: it does
 not run, its row reads "blocked by the security policy and not running", and the owner
@@ -402,42 +406,26 @@ a Heartbeat or a refresh record), and a teammate sees each row on or off with no
 **What the page shows, on and off.** Every write goes through one door,
 `_record_if_current`, under the page's write lock: text (an answer, the over-budget
 note, the shared-session note) needs the summary effectively on there (turned on and
-not refused, `_effectively_on`), and a blank needs it off, so a reply that arrives
-after **Turn off** is dropped and a turn-on racing the clean-up keeps its answer.
-Before any text is appended the book marks the name as maybe showing text
-(`_note_shown`), so a stop between the two leaves a mark, never an unmarked answer. A
-field an off summary still shows (written for an earlier definition under the same
-name, or before it was turned off or refused) is blanked on the next tick
-(`_clear_answers`), with no model call, and the mark goes only once a later read finds
-the field blank (a blank the log took may not be in the fold yet). The log is read for
-it only while a name is marked (`_answered`), so a page whose summaries are all off and
-blank reads no log on its ticks. A marked row is kept past the book's 16-row bound, up
-to `MAX_MARKED_ROWS` (64).
+not refused, `_effectively_on`), and a blank needs it off or the field to show another
+definition's text, so a reply that arrives after **Turn off** is dropped and a turn-on
+racing the clean-up keeps its answer. Each record carries the definition that wrote it
+(`data.definition`), so the record itself says whose answer it is, after a restart too.
+A field showing text of an off summary, of another definition (the name kept with a new
+prompt or source), or of no noted definition (an older record) is blanked on the next
+pass (`_clear_answers`), with no model call; one pass runs per Bot at a time, so no
+answer of its own lands between the read and the blank. Each pass of a page that has
+summaries reads the fold once, already built (`cold=False`), as the refresh bar does.
 
 | State \ event | Turn on | Turn off | Reply arrives | Gateway stops | Policy changes |
 |---|---|---|---|---|---|
 | Off | yes saved; a pass writes once its inputs are there, a call is left and the Bot is not paused | nothing | (none in flight) | nothing | stays off |
-| On | nothing | yes dropped; a pass blanks | marked, then written | mark kept; blanked once off | off: next pass blanks |
+| On | nothing | yes dropped; a pass blanks | written with its definition | the record keeps its definition | off: next pass blanks |
 | Refused | yes saved; nothing runs | yes dropped; blanked | (none in flight) | nothing | allowed: runs, as On, if yes saved |
-| Reply in flight | nothing | not sent, or not written | written only if on | lost; nothing written | not written |
-| Shared-session notice | nothing | next tick blanks | (no call) | mark kept | next tick blanks |
-| Name reused | new definition runs, replaces it | old answer blanked | an old definition's is dropped | mark kept | as Off or Refused |
-
-The mark also notes the definition the text was written for (`_note_shown`). A field
-whose mark notes another definition, or none, is blanked even while the summary is on
-(`_answered`, `_shows_other_definition`): the name kept with a new prompt or source
-never shows the old question's answer. A blank on an on summary is allowed only then.
-The definition is noted only once the append is taken (a failed one leaves the text's
-earlier note as it was), and a blank is sent once per folded record (`blanked`), so a
-fold that has not caught up yet is not blanked again. The yes is read at the session
-check under the toggle's own lock, after the prompt is held as waiting, so a turn-off
-either is read there or stops it at the send gate.
-
-| Name kept with a new definition | Its source has a record | Its source has no record yet |
-|---|---|---|
-| New one on | old text blanked, then its own answer | old text blanked once; its answer once a record lands |
-| New one off | old text blanked once | old text blanked once |
-| Mark with no definition noted (an older book) | read as unknown: blanked once, then its own answer | blanked once |
+| Reply in flight | its permit stays void | permit void: not sent, or not written | written only if on | lost; nothing written | not sent (another policy) or not written |
+| Shared-session notice | nothing | next pass blanks | (no call) | the record keeps its definition | next pass blanks |
+| Name kept, new definition on | runs; the old text is blanked first | old text blanked | an old definition's is dropped | old text blanked once | as Off or Refused |
+| Name kept, new definition off | as Off | old text blanked once | (none in flight) | old text blanked once | stays off |
+| Record with no noted definition | as On | blanked once | written with its definition | blanked once, then its own answer | blanked once |
 
 Each cell that writes is a test in `test/test_dashboard_page_summaries_states.py`, or in
 `test/test_dashboard_page_summaries.py` where one already pinned it.
@@ -490,7 +478,9 @@ pass reads the fold again.
 **When nothing is sent.** With the Crew Dashboard off (`crew_panel_enabled`) or
 crew-log recording off, no run starts and no answer is written (`_may_reach_model`). A
 paused Bot starts no summary call: its pause is read on its DM binding's slot
-(`_pause_key`), the key the pause is held under, which is not always the page's slot.
+(`_pause_key`), the key the pause is held under, which is not always the page's slot. A
+binding that is there and cannot be read, or that cannot even be looked at (any `lstat`
+error but a missing file), leaves the pause unknown (`None`), and no call is made.
 The switch, the pause, the definition and the sources' digest are checked again once
 the background session is had (`confirm_session`), and a memory-only `prompt_gate`
 stops the send when the Bot was paused, recording turned off or the Crew Dashboard
@@ -503,13 +493,12 @@ summaries run.
 
 **The book** (`_dashboard-summary-book.json` in the gateway-only `crew-panels` directory, beside the turned-on list; it starts with `_`, which no slug does,
 written by the gateway alone and masked from every sandbox, since its call times are the
-hourly limit) holds hashes and times only, never text, under a file lock beside a thread lock (`dashboard/book_lock`), since
+hourly limit) holds each Bot's call times alone, never text, under a file lock beside a thread lock (`dashboard/book_lock`), since
 `kirocrew agent delete` writes it from another process. Only a missing book reads as
 empty: one that cannot be read or parsed runs no summary, is left as it is and is
-logged once. A bad row in a readable book (not an object, or call times that are not a
-list of numbers) is dropped and the run goes on. A renamed or removed summary's row
-stays, up to 16 rows a Bot (`MAX_BOOK_ROWS`; the rows touched longest ago go first),
-until its Bot goes: deleting a Bot drops its rows (`page_summaries.forget`). A summary
+logged once, with no disk read on the loop. A bad row in a readable book (not an object,
+or call times that are not a list of numbers) is dropped and the run goes on, as is any
+other key an older book kept; deleting a Bot drops its row (`page_summaries.forget`). A summary
 never builds or waits for the `custom` fold, as the refresh bar does not:
 `latest_records` reads only what is already folded (`cold=False`) and answers `{}`
 otherwise, and the next record or Heartbeat ticks again once the page's own read built it. A tick that arrives during a Bot's

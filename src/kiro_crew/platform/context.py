@@ -663,6 +663,14 @@ def set_context(ctx: PlatformContext) -> None:
 # must contain the phrase ``no-context answer`` so the justification is greppable
 # and cannot dodge the question it exists to answer.
 PEEK_CALLERS: "dict[str, str]" = {
+    "dashboard/page_summaries.py::_held_state": (
+        "no-context answer is None, compared by identity at the summary send gate: "
+        "a context installed between the session check and the send makes the two "
+        "differ, so the prompt is not sent, the denial direction. With none installed "
+        "at both points the inputs were redacted by the same bare redactor both times. "
+        "The gate runs on the event loop under the transport's write lock, where "
+        "composing a context is not allowed."
+    ),
     "auth/login/endpoints.py::edition_idc_profiles": (
         "no-context answer is no edition sign-in profile: every IAM Identity Center "
         "start URL signs in with the public form, as before the seam existed. The "

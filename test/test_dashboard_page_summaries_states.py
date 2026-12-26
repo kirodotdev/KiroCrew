@@ -12,7 +12,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from test_dashboard_page_summaries import SUMMARY, _booked, _tick, wired  # noqa: F401
+from test_dashboard_page_summaries import (  # noqa: F401
+    _REAL_SUMMARIZE,
+    SUMMARY,
+    _booked,
+    _tick,
+    wired,
+)
 
 from kiro_crew.artifact_store import dashboard_summaries
 from kiro_crew.dashboard import page_summaries
@@ -62,44 +68,6 @@ def test_on_then_turn_off_blanks_the_answer_once(wired) -> None:  # noqa: F811
     _off(wired)
     assert _tick() == 1 and wired["records"] == ["CI is green.", ""]
     assert _tick() == 0 and len(wired["records"]) == 2
-
-
-def test_on_a_reply_is_marked_as_shown_before_it_is_written(
-    wired, monkeypatch  # noqa: F811
-) -> None:
-    """Mark first, then write: a stop between the two leaves a mark, never an
-    unmarked answer the clean-up cannot see."""
-    real = page_summaries._record
-    seen: list[Any] = []
-
-    def record(*args: Any) -> bool:
-        seen.append((page_summaries._read_book().get(SLUG) or {}).get(SUMMARY["name"]))
-        return real(*args)
-
-    monkeypatch.setattr(page_summaries, "_record", record)
-    assert _tick() == 1
-    assert seen and seen[0] and seen[0].get("shown") is True
-
-
-def test_on_a_gateway_stop_after_the_write_still_clears_once_off(
-    wired, monkeypatch  # noqa: F811
-) -> None:
-    """The gateway stops after the answer lands, before anything else is noted: once the
-    summary is off, the answer is still cleared."""
-
-    real_mark = page_summaries._mark
-
-    def stop(*_a: Any) -> None:
-        raise SystemExit("the gateway stops")
-
-    monkeypatch.setattr(page_summaries, "_mark", stop)
-    with pytest.raises(SystemExit):
-        _tick()
-    assert wired["records"] == ["CI is green."]
-    monkeypatch.setattr(page_summaries, "_mark", real_mark)  # a new start
-    page_summaries._RUNNING.clear()
-    _off(wired)
-    assert _tick() == 1 and wired["records"][-1] == ""
 
 
 # ── refused by today's policy ──
@@ -199,38 +167,6 @@ def test_refused_with_a_saved_yes_runs_once_the_policy_allows_it(  # noqa: F811
     assert _tick() == 1 and wired["records"] == ["CI is green."]
 
 
-def test_the_mark_stays_until_the_page_shows_the_field_blank(
-    wired, monkeypatch  # noqa: F811
-) -> None:
-    """A blank the log took is not yet a blank the page shows: the mark goes only once
-    a later read finds the field blank."""
-    assert _tick() == 1
-    appended: list[str] = []
-
-    def record(_slot, _slug, _member, name, text, digest="", _blank=False):
-        appended.append(text)  # taken by the log, not yet in the fold
-        return True
-
-    monkeypatch.setattr(page_summaries, "_record", record)
-    _off(wired)
-    assert _tick() == 1 and appended == [""]
-    shown = page_summaries._read_book()[SLUG][SUMMARY["name"]].get("shown")
-    assert shown is True
-    wired["latest"][SUMMARY["name"]]["data"] = {"text": "", "inputs_digest": ""}
-    assert _tick() == 0 and appended == [""]  # seen blank: nothing more to write
-    assert page_summaries._read_book()[SLUG][SUMMARY["name"]].get("shown") is False
-
-
-def test_a_mark_is_never_pruned_from_the_book(wired) -> None:  # noqa: F811
-    """The book keeps 16 rows a Bot; a name that may still show text keeps its row
-    however many other names come and go."""
-    assert _tick() == 1
-    for i in range(page_summaries.MAX_BOOK_ROWS + 4):
-        wired["clock"].advance(1)
-        page_summaries._mark(SLUG, f"other_{i}", "h", wired["clock"].time())
-    assert page_summaries._read_book()[SLUG][SUMMARY["name"]].get("shown") is True
-
-
 def test_a_policy_change_while_the_session_is_had_stops_the_send(  # noqa: F811
     wired, monkeypatch  # noqa: F811
 ) -> None:
@@ -252,9 +188,9 @@ def test_a_failed_second_turn_off_keeps_the_first_ones_stop(  # noqa: F811
 ) -> None:
     from kiro_crew import atomic_write as atomic_write_module
 
-    with page_summaries._pending_send(SLUG, DIGEST):
+    with page_summaries._pending_send(SLUG, DIGEST) as permit:
         page_summaries.turn_on(SLUG, DIGEST, on=False, audit=_NO_AUDIT)
-        assert (SLUG, DIGEST) in page_summaries._REVOKED
+        assert permit.void
 
         def broken(*_a: Any, **_k: Any) -> None:
             raise OSError("disk full")
@@ -262,7 +198,7 @@ def test_a_failed_second_turn_off_keeps_the_first_ones_stop(  # noqa: F811
         monkeypatch.setattr(atomic_write_module, "atomic_write", broken)
         with pytest.raises(OSError):
             page_summaries.turn_on(SLUG, DIGEST, on=False, audit=_NO_AUDIT)
-        assert (SLUG, DIGEST) in page_summaries._REVOKED
+        assert permit.void
 
 
 def test_a_yes_dropped_with_an_old_definition_stops_its_queued_prompt(  # noqa: F811
@@ -274,30 +210,17 @@ def test_a_yes_dropped_with_an_old_definition_stops_its_queued_prompt(  # noqa: 
     page_summaries.turn_on(SLUG, DIGEST, audit=_NO_AUDIT)
     shorter = {**SUMMARY, "prompt": "Say it shorter."}
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [shorter])
-    with page_summaries._pending_send(SLUG, DIGEST):
+    with page_summaries._pending_send(SLUG, DIGEST) as permit:
         page_summaries.turn_on(SLUG, page_summaries.definition_digest(shorter), audit=_NO_AUDIT)
-        assert (SLUG, DIGEST) in page_summaries._REVOKED
+        assert permit.void
 
 
 def test_deleting_a_bot_stops_its_queued_prompts(wired) -> None:  # noqa: F811
     wired["yes"] = "file"
     page_summaries.turn_on(SLUG, DIGEST, audit=_NO_AUDIT)
-    with page_summaries._pending_send(SLUG, DIGEST):
+    with page_summaries._pending_send(SLUG, DIGEST) as permit:
         page_summaries.forget(SLUG)
-        assert (SLUG, DIGEST) in page_summaries._REVOKED
-
-
-def test_a_stop_is_held_only_while_its_prompt_waits(wired) -> None:  # noqa: F811
-    """The send gate's stops are bounded by the prompts waiting, not by every
-    definition ever turned off: none is kept with nothing waiting, and each goes
-    when its prompt is sent or given up."""
-    page_summaries.turn_on(SLUG, DIGEST, on=False, audit=_NO_AUDIT)
-    assert page_summaries._REVOKED == set()
-    with page_summaries._pending_send(SLUG, DIGEST):
-        with page_summaries._pending_send(SLUG, DIGEST):
-            page_summaries.turn_on(SLUG, DIGEST, on=False, audit=_NO_AUDIT)
-        assert (SLUG, DIGEST) in page_summaries._REVOKED  # one still waits
-    assert page_summaries._REVOKED == set() and page_summaries._PENDING == {}
+        assert permit.void
 
 
 # ── a name kept with a new definition ──
@@ -350,15 +273,14 @@ def test_a_reused_name_on_whose_source_lands_writes_its_own_answer(  # noqa: F81
 def test_an_answer_with_no_noted_definition_is_blanked_once_then_rewritten(  # noqa: F811
     wired,  # noqa: F811
 ) -> None:
-    """A book written before the definition was noted: the shown text's definition is
+    """A record written before the definition was noted in it: whose answer it is is
     unknown, so it is blanked once, and the summary, on, writes its own again."""
-    assert _tick() == 1
-    book = page_summaries._read_book()
-    book[SLUG][SUMMARY["name"]] = {"shown": True, "hash": "old", "at": 1.0}  # no note
-    page_summaries._write_book(book)
-    assert _tick() >= 1 and wired["records"][-2:] == ["", "CI is green."]
-    row = page_summaries._read_book()[SLUG][SUMMARY["name"]]
-    assert row.get("definition") == DIGEST
+    wired["latest"][SUMMARY["name"]] = {
+        "data": {"text": "Old words.", "inputs_digest": "x"},
+        "writer": page_summaries.WRITER,
+    }
+    assert _tick() == 2 and wired["records"] == ["", "CI is green."]
+    assert wired["latest"][SUMMARY["name"]]["data"]["definition"] == DIGEST
     assert _tick() == 0
 
 
@@ -406,31 +328,24 @@ def test_the_consent_check_at_the_session_is_serialized_with_a_toggle(  # noqa: 
 def test_a_failed_write_never_claims_the_old_text_for_the_new_definition(  # noqa: F811
     wired, monkeypatch  # noqa: F811
 ) -> None:
+    """The record itself says which definition wrote it: an answer of the new one that
+    was never written leaves the old text marked as the old one's, so it is cleared."""
     _reuse(wired, monkeypatch, on=True)
     wired["latest"]["deploys"] = {"data": {"state": "green"}}
     monkeypatch.setattr(page_summaries, "_summarize", _answering("Deploys are green."))
-    monkeypatch.setattr(page_summaries, "_record", lambda *_a: False)  # every append fails
+    real_record = page_summaries._record
+    tried: list[str] = []
+
+    def failing(*args: Any) -> bool:
+        tried.append(args[4])
+        return False  # every append fails
+
+    monkeypatch.setattr(page_summaries, "_record", failing)
     _tick()
-    row = page_summaries._read_book()[SLUG][SUMMARY["name"]]
-    assert row.get("shown") is True
-    assert row.get("definition") != page_summaries.definition_digest(NEW_DEF)
-
-
-def test_a_blank_the_fold_has_not_caught_up_with_is_not_written_again(  # noqa: F811
-    wired, monkeypatch  # noqa: F811
-) -> None:
-    assert _tick() == 1
-    appended: list[str] = []
-
-    def record(_slot, _slug, _member, name, text, digest="", _blank=False):
-        appended.append(text)  # taken by the log; the fold still shows the old text
-        return True
-
-    monkeypatch.setattr(page_summaries, "_record", record)
-    _off(wired)
-    _tick()
-    _tick()
-    assert appended == [""]
+    assert "Deploys are green." in tried  # its own answer was tried, and not written
+    shown = wired["latest"][SUMMARY["name"]]["data"]
+    assert shown["text"] == "CI is green." and shown["definition"] == DIGEST
+    monkeypatch.setattr(page_summaries, "_record", real_record)
 
 
 def test_a_reused_name_off_whose_source_has_a_record_is_blanked_once(  # noqa: F811
@@ -448,9 +363,7 @@ def test_an_unnoted_mark_with_no_record_yet_is_blanked_once(
     wired, monkeypatch  # noqa: F811
 ) -> None:
     _reuse(wired, monkeypatch, on=True)
-    book = page_summaries._read_book()
-    book[SLUG][SUMMARY["name"]] = {"shown": True, "at": 1.0}  # an older book: no note
-    page_summaries._write_book(book)
+    wired["latest"][SUMMARY["name"]]["data"].pop("definition")  # an older record
     assert _tick() == 1 and wired["records"][-1] == ""
     assert _tick() == 0 and len(wired["calls"]) == 1
 
@@ -488,7 +401,151 @@ def test_a_bots_delete_stops_its_waiting_prompts_whatever_its_list_says(  # noqa
     wired,  # noqa: F811
 ) -> None:
     _unreadable_list(wired)
-    with page_summaries._pending_send(SLUG, DIGEST):
+    with page_summaries._pending_send(SLUG, DIGEST) as permit:
         page_summaries.forget(SLUG)
-        assert (SLUG, DIGEST) in page_summaries._REVOKED
+        assert permit.void
     assert not page_summaries._yes_path(SLUG).exists()
+
+
+# ── what the send gate holds a waiting prompt to ──
+
+
+def test_a_config_reload_while_a_prompt_waits_voids_it(wired, monkeypatch) -> None:  # noqa: F811
+    """A Bot deleted from the CLI reaches the gateway as a config reload: the prompt
+    checked under the config before it is not sent."""
+    from types import SimpleNamespace
+
+    from kiro_crew.config import live
+
+    snap = SimpleNamespace(degraded_sections=set(), agent=SimpleNamespace(crew_panel=True))
+    monkeypatch.setattr(live, "snapshot", lambda: snap)
+    with page_summaries._pending_send(SLUG, DIGEST) as permit:
+        page_summaries._send_gate("", permit)
+        reloaded = SimpleNamespace(degraded_sections=set(), agent=SimpleNamespace(crew_panel=True))
+        monkeypatch.setattr(live, "snapshot", lambda: reloaded)
+        with pytest.raises(page_summaries._NotSent, match="changed"):
+            page_summaries._send_gate("", permit)
+
+
+def test_a_new_credential_policy_while_a_prompt_waits_voids_it(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    """Its inputs were redacted under the policy the gateway held at the check: a
+    recomposed one may redact them otherwise, so the prompt is not sent."""
+    from types import SimpleNamespace
+
+    from kiro_crew.platform import context
+
+    before = SimpleNamespace(credentials=object())
+    monkeypatch.setattr(context, "installed_context", lambda: before)
+    with page_summaries._pending_send(SLUG, DIGEST) as permit:
+        page_summaries._send_gate("", permit)
+        after = SimpleNamespace(credentials=object())
+        monkeypatch.setattr(context, "installed_context", lambda: after)
+        with pytest.raises(page_summaries._NotSent, match="changed"):
+            page_summaries._send_gate("", permit)
+
+
+def test_an_unreadable_dm_binding_means_no_model_call(wired, monkeypatch) -> None:  # noqa: F811
+    """Its pause cannot be read, so it is not known not to be paused: nothing is sent."""
+    monkeypatch.setattr(page_summaries, "_pause_key", lambda _slug: None)
+    assert _tick() == 0 and wired["calls"] == [] and _booked() == []
+    with pytest.raises(page_summaries._NotSent, match="pause"):
+        page_summaries._send_gate(None)
+
+
+def test_the_pause_key_tells_no_binding_from_an_unreadable_one(monkeypatch, tmp_path) -> None:
+    from kiro_crew import members
+
+    path = tmp_path / "binding.json"
+    monkeypatch.setattr(members, "dm_binding_path", lambda _slug: path)
+    assert page_summaries._pause_key(SLUG) == ""  # none: nothing can be paused on it
+    path.write_text("{not json", encoding="utf-8")
+    assert page_summaries._pause_key(SLUG) is None  # there, but unknown
+
+
+def test_an_answer_of_its_own_definition_is_never_blanked(wired) -> None:  # noqa: F811
+    """The record says which definition wrote it: after a restart the shown answer is
+    still known as this one's, and nothing is cleared or sent again."""
+    assert _tick() == 1
+    assert wired["latest"][SUMMARY["name"]]["data"]["definition"] == DIGEST
+    page_summaries._RUNNING.clear()  # a new start
+    assert _tick() == 0 and wired["records"] == ["CI is green."]
+
+
+def test_an_unreadable_book_is_logged_with_no_disk_read_on_the_loop(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    import threading
+
+    page_summaries._book_path().write_text("{not json", encoding="utf-8")
+    real = page_summaries._book_path
+    on_loop: list[bool] = []
+
+    def book_path() -> Any:
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        return real()
+
+    monkeypatch.setattr(page_summaries, "_book_path", book_path)
+    monkeypatch.setattr(page_summaries, "_UNREADABLE_LOGGED", set())
+    assert _tick() == 0
+    assert on_loop and not any(on_loop)
+
+
+def test_the_shared_notice_checks_for_records_without_redacting(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    def no_redaction(*_a: Any) -> Any:
+        raise AssertionError("the notice redacted inputs on the loop")
+
+    monkeypatch.setattr(page_summaries, "_inputs_of", no_redaction)
+    assert _run(_shared()) == 1
+    assert wired["records"] == [page_summaries.SHARED_SESSION_TEXT]
+
+
+def test_a_policy_change_during_the_session_check_stops_the_send(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    """The gate holds the prompt to the state its check began under: one that moved
+    during the check is not blessed afterwards."""
+    from types import SimpleNamespace
+
+    from kiro_crew.platform import context
+
+    first = SimpleNamespace(credentials=object())
+    monkeypatch.setattr(context, "installed_context", lambda: first)
+    real_check = page_summaries._confirm_still_wanted
+
+    async def check(*args: Any) -> float:
+        placed = await real_check(*args)
+        later = SimpleNamespace(credentials=object())
+        monkeypatch.setattr(context, "installed_context", lambda: later)
+        return placed
+
+    monkeypatch.setattr(page_summaries, "_confirm_still_wanted", check)
+    sent: list[str] = []
+
+    async def model(_sessions, prompt, *, confirm_session=None, prompt_gate=None, **_kw):
+        await confirm_session(SimpleNamespace())
+        prompt_gate()
+        sent.append(prompt)
+        return "CI is green."
+
+    from kiro_crew import llm_helpers
+
+    monkeypatch.setattr(llm_helpers, "run_bg_oneliner", model)
+    monkeypatch.setattr(page_summaries, "_summarize", _REAL_SUMMARIZE)
+    assert _tick() == 0 and sent == [] and _booked() == []
+
+
+def test_a_binding_that_cannot_be_looked_at_is_unknown(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import members
+
+    def denied(_path: Any) -> Any:
+        raise PermissionError("no access")
+
+    monkeypatch.setattr(members, "dm_binding_path", lambda _slug: tmp_path / "b.json")
+    monkeypatch.setattr(page_summaries, "os", SimpleNamespace(lstat=denied))
+    assert page_summaries._pause_key(SLUG) is None

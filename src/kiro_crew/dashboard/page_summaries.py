@@ -27,6 +27,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -34,8 +35,7 @@ from typing import Any, Final
 
 logger = logging.getLogger(__name__)
 
-#: The book of summarized input hashes, ``{slug: {name: {"hash", "at"}}}``, and each
-#: Bot's model call times under :data:`CALLS_KEY`.
+#: The book of each Bot's model call times, ``{slug: {CALLS_KEY: [times]}}``.
 #: Starts with ``_``, which no crew slug does: every panel record in the directory is
 #: ``<slug>.json`` or ``<slug>.<kind>.json``, so no Bot's record can ever name it.
 BOOK_NAME: Final[str] = "_dashboard-summary-book.json"
@@ -60,50 +60,58 @@ _RUNNING: set[str] = set()
 _AGAIN: set[str] = set()
 #: The book paths already logged as unreadable, so a broken book is said once.
 _UNREADABLE_LOGGED: set[str] = set()
-#: ``(slug, definition digest)`` of the prompts past their checks and not yet sent or
-#: given up, with how many wait (:func:`_pending_send`).
-_PENDING: dict[tuple[str, str], int] = {}
-#: Those of :data:`_PENDING` whose yes was taken back meanwhile, read by the
-#: memory-only send gate. Bounded by the prompts waiting: an entry goes with its last.
-_REVOKED: set[tuple[str, str]] = set()
-#: Guards both: the toggle writes them from a worker thread, the run on the loop.
+#: The permits of the prompts between their checks and the send (:func:`_pending_send`).
+_PERMITS: set["_Permit"] = set()
+#: Guards them: a toggle or a page commit voids from a worker thread, the gate reads
+#: on the loop.
 _SEND_LOCK = threading.Lock()
+
+
+class _Permit:
+    """One waiting prompt's leave to be sent, in memory only. Void once the Bot goes,
+    its page changes or the summary is turned off, and nothing makes it good again;
+    void too at the gate once the config the gateway holds (a Bot deleted from the CLI
+    lands there) or the credential policy that redacted its inputs is another."""
+
+    __slots__ = ("slug", "definition", "config", "redactor", "void")
+
+    def __init__(self, slug: str, definition: str) -> None:
+        self.slug, self.definition, self.void = slug, definition, False
+        # Taken again as the session check starts (``_summarize``'s ``confirm``).
+        self.config, self.redactor = _held_state()
+
+
+def _held_state() -> tuple[Any, Any]:
+    """The config snapshot and the credential policy the gateway holds now: attribute
+    reads only, compared by identity, since each is replaced whole when it changes."""
+    from kiro_crew.config import live
+    from kiro_crew.platform.context import installed_context
+
+    ctx = installed_context()
+    return live.snapshot(), getattr(ctx, "credentials", None)
 
 
 @contextlib.contextmanager
 def _pending_send(slug: str, definition: str) -> Any:
-    """Hold *definition*'s prompt as waiting for the send gate while the block runs;
-    its stop, if any, goes with the last such prompt."""
-    key = (slug, definition)
+    """A permit for *definition*'s prompt while the block runs (until sent or given up)."""
+    permit = _Permit(slug, definition)
     with _SEND_LOCK:
-        _PENDING[key] = _PENDING.get(key, 0) + 1
+        _PERMITS.add(permit)
     try:
-        yield
+        yield permit
     finally:
         with _SEND_LOCK:
-            left = _PENDING.get(key, 1) - 1
-            if left > 0:
-                _PENDING[key] = left
-            else:
-                _PENDING.pop(key, None)
-                _REVOKED.discard(key)
+            _PERMITS.discard(permit)
 
 
-def stop_waiting(slug: str) -> None:
-    """Stop every waiting prompt of Bot *slug* at the send gate: its page changed (a
-    commit of ``dashboard_templates.instance``) or the Bot goes. The next tick asks
-    again under what is in force then."""
+def stop_waiting(slug: str, definitions: Any = None) -> None:
+    """Void the waiting prompts of Bot *slug* (of *definitions* only, when given): its
+    page changed (a commit of ``dashboard_templates.instance``), a yes was taken back, or
+    the Bot goes. The next tick asks again under what is in force then."""
     with _SEND_LOCK:
-        waiting = {key for key in _PENDING if key[0] == slug}
-    _stop_waiting(waiting)
-
-
-def _stop_waiting(keys: set[tuple[str, str]]) -> set[tuple[str, str]]:
-    """Stop the waiting prompts of *keys* at the send gate; the stops it added."""
-    with _SEND_LOCK:
-        added = {k for k in keys if k in _PENDING} - _REVOKED
-        _REVOKED.update(added)
-    return added
+        for permit in _PERMITS:
+            if permit.slug == slug and (definitions is None or permit.definition in definitions):
+                permit.void = True
 
 
 _TASKS: set[asyncio.Task[int]] = set()
@@ -257,22 +265,11 @@ def turn_on(
             except Exception as exc:
                 raise TurnOnNotAudited(str(exc)) from exc
         # Every yes this write takes away, an explicit off or one of a definition the
-        # page in force does not hold, is stopped at the send gate before it is saved, so a
-        # prompt of it waiting for the send permit is not sent.
-        dropped = {(slug, d) for d in saved - (kept & current)} | (
-            set() if on else {(slug, digest)}
-        )
-        added = _stop_waiting(dropped)
-        try:
-            atomic_write(_yes_path(slug), json.dumps(sorted(kept & current)) + "\n")
-        except BaseException:
-            with _SEND_LOCK:
-                _REVOKED.difference_update(added)  # not saved: as it was before
-            raise
-        if on:
-            with _SEND_LOCK:
-                _REVOKED.discard((slug, digest))
-        else:
+        # page in force does not hold, voids its waiting prompts before it is saved; a
+        # failed save leaves them void too, and the next tick asks again.
+        stop_waiting(slug, (saved - (kept & current)) | (set() if on else {digest}))
+        atomic_write(_yes_path(slug), json.dumps(sorted(kept & current)) + "\n")
+        if not on:
             try:
                 audit(summary, False)
             except Exception:
@@ -473,27 +470,28 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
             # Neither on nor off: no prompt goes and no field is blanked until it reads.
             logger.warning("page summaries for %s: the turned-on list cannot be read", slug)
             return 0
-        from kiro_crew.artifact_store.dashboard_summaries import refused_by_policy
-
         # Saved under an older policy: only that summary is off, every note included;
-        # the page and its other summaries go on.
-        summaries = [
-            s for s in summaries if definition_digest(s) in on and not refused_by_policy(s)
-        ]
+        # the page and its other summaries go on. Off the loop: the check redacts.
+        summaries = await asyncio.to_thread(_running, summaries, on)
         if not applied or not slot:
             return 0
-        # An answer of an earlier definition (a prompt or source since changed under the
-        # same name, or a summary turned off) is cleared, never left as this one's. Only
-        # a name the book marks as answered can show one, so a page whose summaries are
-        # all off and blank reads no log.
-        off = [s for s in applied if s not in summaries]
-        # An on one too, while its field may show text another definition wrote (the
-        # name kept with a new prompt or source, or a mark with no definition noted).
-        clear = await asyncio.to_thread(_answered, slug, off, summaries)
-        if not summaries and not clear:
-            return 0
         latest = await asyncio.to_thread(latest_records, slot)
+        # Text an off summary still shows, or text another definition wrote (the name
+        # kept with a new prompt or source, or a record of no noted definition), is
+        # blanked: never left as this definition's answer.
+        clear = [
+            s
+            for s in applied
+            if _shown_text(latest.get(s["name"]))
+            and (
+                s not in summaries
+                or _shown_definition(latest.get(s["name"])) != definition_digest(s)
+            )
+        ]
         cleared = await _clear_answers(slot, slug, member, clear, latest)
+        # A cleared field reads as blank for the rest of this pass, so an on summary's
+        # own answer is written now rather than skipped on the text just blanked.
+        latest = {k: v for k, v in latest.items() if k not in {s["name"] for s in clear}}
         if not summaries:
             return cleared
         if _shared_backend(state):
@@ -506,10 +504,9 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
         except Exception:
             # Not "nothing summarized yet": read as empty, every tick would start a
             # model call. The file is left for a person to repair, and said once.
-            path = str(_book_path())
-            if path not in _UNREADABLE_LOGGED:
-                _UNREADABLE_LOGGED.add(path)
-                logger.warning("page summaries: %s is not readable; none run", path)
+            if BOOK_NAME not in _UNREADABLE_LOGGED:  # a key that needs no disk read
+                _UNREADABLE_LOGGED.add(BOOK_NAME)
+                logger.warning("page summaries: %s is not readable; none run", BOOK_NAME)
             return 0
         seen = book.get(slug) or {}
         if not calls_left(seen, time.time()):
@@ -552,7 +549,6 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
                 _record_if_current, slot, slug, member, summary, text, digest
             ):
                 continue
-            await asyncio.to_thread(_mark, slug, summary["name"], digest, time.time())
             ran += 1
         return ran
     except Exception:
@@ -564,6 +560,13 @@ def _shared_backend(state: Any) -> bool:
     """Whether the background model runs in one session every caller shares here."""
     has_runtime = getattr(getattr(state, "sessions", None), "_bg_backend_supports_runtime", None)
     return callable(has_runtime) and not has_runtime()
+
+
+def _has_records(summary: dict[str, Any], latest: dict[str, Any]) -> bool:
+    """Whether every source *summary* reads has a record no summary wrote: a lookup, no
+    redaction or hashing, so it is cheap on the loop."""
+    rows = [latest.get(t) for t in summary.get("from") or []]
+    return bool(rows) and all(isinstance(r, dict) and r.get("writer") != WRITER for r in rows)
 
 
 def _says_shared(row: Any) -> bool:
@@ -584,7 +587,7 @@ async def _say_shared(
     for summary in summaries:
         # Says nothing before every source it reads has a record (a cold fold reads as
         # none), as a summary does not, and nothing again once it shows the note.
-        if _says_shared(latest.get(summary["name"])) or _inputs_of(summary, latest) is None:
+        if _says_shared(latest.get(summary["name"])) or not _has_records(summary, latest):
             continue
         if await asyncio.to_thread(
             _record_if_current, slot, slug, member, summary, SHARED_SESSION_TEXT, ""
@@ -596,69 +599,36 @@ async def _say_shared(
 async def _clear_answers(
     slot: str, slug: str, member: str, summaries: list[dict[str, Any]], latest: dict[str, Any]
 ) -> int:
-    """Blank the shown answer of each of *summaries* (all off) that still shows one; the
-    name's mark (:func:`_note_shown`) goes only once the field is seen blank."""
+    """Blank the field of each of *summaries*: off, or showing another definition's text
+    (as *latest* shows it). One pass per Bot at a time, so no answer of its own lands
+    between that read and the blank."""
     cleared = 0
-    try:
-        marks = (await asyncio.to_thread(_read_book_strict)).get(slug) or {}
-    except (OSError, ValueError):
-        marks = {}
     for summary in summaries:
-        row = latest.get(summary["name"])
-        data = row.get("data") if isinstance(row, dict) else None
-        shows = (
-            isinstance(row, dict)
-            and row.get("writer") == WRITER
-            and isinstance(data, dict)
-            and bool(data.get("text"))
-        )
-        if shows:
-            # The mark stays: a blank the log took is not yet one the page shows, and
-            # a turn-on or page change meanwhile refuses it. A later read decides; one
-            # still showing the record a blank was sent over is not blanked again.
-            seen = inputs_hash({"row": row})[:16]
-            mark = marks.get(summary["name"]) if isinstance(marks, dict) else None
-            if isinstance(mark, dict) and mark.get("blanked") == seen:
-                continue
-            if await asyncio.to_thread(
-                _record_if_current, slot, slug, member, summary, "", "", True
-            ):
-                await asyncio.to_thread(
-                    _note_shown, slug, summary["name"], True, keep_owner=True, blanked=seen
-                )
-                cleared += 1
-            continue
-        if latest:  # a fold not built yet shows nothing, and says nothing of the row
-            await asyncio.to_thread(_note_shown, slug, summary["name"], False)
+        other = _shown_definition(latest.get(summary["name"])) != definition_digest(summary)
+        if await asyncio.to_thread(
+            _record_if_current, slot, slug, member, summary, "", "", True, other
+        ):
+            cleared += 1
     return cleared
 
 
-def _answered(
-    slug: str, off: list[dict[str, Any]], on: list[dict[str, Any]] | None = None
-) -> list[dict[str, Any]]:
-    """The summaries to clear: those of *off* whose name the book marks as maybe showing
-    text (:func:`_note_shown`), and those of *on* whose mark notes another definition,
-    or none. Blocking. An unreadable book marks none: nothing is cleared, as nothing
-    runs."""
-    on = on or []
-    if not off and not on:
-        return []
-    try:
-        rows = _read_book_strict().get(slug)
-    except Exception:
-        return []
-    rows = rows if isinstance(rows, dict) else {}
-    marked = [s for s in [*off, *on] if _shown_by(rows, s) is not None]
-    return [s for s in marked if s in off or _shown_by(rows, s) != definition_digest(s)]
+def _running(summaries: list[dict[str, Any]], on: frozenset[str]) -> list[dict[str, Any]]:
+    """Those of *summaries* that run: turned on, and not refused by today's policy."""
+    from kiro_crew.artifact_store.dashboard_summaries import refused_by_policy
+
+    return [s for s in summaries if definition_digest(s) in on and not refused_by_policy(s)]
 
 
-def _shown_by(rows: Any, summary: dict[str, Any]) -> str | None:
-    """The definition the book notes as writing *summary*'s shown text: ``None`` for a
-    field it marks blank, ``""`` for one marked with no definition noted (unknown)."""
-    row = rows.get(summary["name"]) if isinstance(rows, dict) else None
-    if not (isinstance(row, dict) and row.get("shown") is True):
-        return None
-    return str(row.get("definition") or "")
+def _shown_text(row: Any) -> bool:
+    """Whether *row*, a field's folded record, is a summary's text the page shows."""
+    data = row.get("data") if isinstance(row, dict) else None
+    return isinstance(data, dict) and row.get("writer") == WRITER and bool(data.get("text"))
+
+
+def _shown_definition(row: Any) -> str:
+    """The definition the record says wrote it; ``""`` for one that notes none."""
+    data = row.get("data") if isinstance(row, dict) else None
+    return str(data.get("definition") or "") if isinstance(data, dict) else ""
 
 
 async def _paused(slug: str) -> bool:
@@ -668,22 +638,28 @@ async def _paused(slug: str) -> bool:
     from kiro_crew import crew_pause
 
     key = await asyncio.to_thread(_pause_key, slug)
+    if key is None:
+        return True  # its pause cannot be read: no new model turn, as if paused
     if not key:
         return False
     await crew_pause.ensure_loaded()
     return bool(crew_pause.root_paused(key))
 
 
-def _pause_key(slug: str) -> str:
-    """Bot *slug*'s DM binding slot, the key its pause is held under; ``""`` for none.
-    Blocking."""
+def _pause_key(slug: str) -> str | None:
+    """Bot *slug*'s DM binding slot, the key its pause is held under; ``""`` when it has
+    no binding, ``None`` when one is there and cannot be read: its pause is unknown, so
+    no model call goes. Blocking."""
     from kiro_crew import members as members_mod
 
     try:
-        binding = members_mod.read_dm_binding(slug)
-    except (OSError, members_mod.MemberSlugError):
-        return ""
-    return str(binding.get("slot_key", "") or "") if isinstance(binding, dict) else ""
+        os.lstat(members_mod.dm_binding_path(slug))
+    except FileNotFoundError:
+        return ""  # none: nothing can be paused on it
+    except (OSError, RuntimeError, members_mod.MemberSlugError):
+        return None
+    binding = members_mod.read_dm_binding(slug)
+    return str(binding.get("slot_key", "") or "") or None if isinstance(binding, dict) else None
 
 
 #: Serializes the book's read-modify-write across the worker threads that mark it.
@@ -698,99 +674,15 @@ def _book_locked() -> contextlib.AbstractContextManager[None]:
     return book_locked(_book_path(), _BOOK_LOCK)
 
 
-#: At most this many rows a Bot keeps in the book. A page applies at most four
-#: summaries; the rest are rows of renamed or removed ones.
-MAX_BOOK_ROWS: Final[int] = 16
-#: The most rows a Bot keeps for names that may still show text. shortcut: past it the
-#: oldest such name's text is left on the page; raise it if a Bot ever churns that
-#: many summary names.
-MAX_MARKED_ROWS: Final[int] = 64
-
-
-def _row_time(row: Any) -> float:
-    if not isinstance(row, dict):
-        return 0.0
-    at = row.get("at")
-    return float(at) if isinstance(at, (int, float)) else 0.0
-
-
-def _rows(book: dict[str, Any], slug: str, name: str) -> dict[str, Any]:
-    """Bot *slug*'s rows in *book*, about to hold *name*'s.
-
-    A renamed or removed summary's row stays (a hash and times only), so a rollback
-    cannot reset its floor, and the Bot's delete drops them all (:func:`forget`). Past
-    :data:`MAX_BOOK_ROWS` the rows touched longest ago go, never *name*'s: a summary
-    that loses its row is at worst summarized once more. A row marked as maybe showing
-    text is held to :data:`MAX_MARKED_ROWS` instead."""
+def _rows(book: dict[str, Any], slug: str) -> dict[str, Any]:
+    """Bot *slug*'s row in *book*: its call times alone, under :data:`CALLS_KEY`. A call
+    list that is not a list is dropped, and so is any other key (an older book's
+    per-summary rows), so one bad row stops nothing; the Bot's delete drops the row
+    (:func:`forget`)."""
     rows = book.get(slug)
-    if not isinstance(rows, dict):
-        rows = book[slug] = {}
-    # A row that is not an object is dropped, as is a call list that is not a list:
-    # one bad row stops nothing.
-    for bad in [
-        k
-        for k, v in rows.items()
-        if (k == CALLS_KEY and not isinstance(v, list))
-        or (k != CALLS_KEY and not isinstance(v, dict))
-    ]:
-        del rows[bad]
-    # A name marked as maybe showing text keeps its row past the bound, so its text is
-    # still cleared once it is off; only past :data:`MAX_MARKED_ROWS` do the oldest go.
-    for marked, bound in ((False, MAX_BOOK_ROWS), (True, MAX_MARKED_ROWS)):
-        others = sorted(
-            (
-                k
-                for k in rows
-                if k not in (name, CALLS_KEY) and (rows[k].get("shown") is True) == marked
-            ),
-            key=lambda k: _row_time(rows[k]),
-        )
-        for stale in others[: max(0, len(others) - (bound - 1))]:
-            del rows[stale]
+    calls = rows.get(CALLS_KEY) if isinstance(rows, dict) else None
+    rows = book[slug] = {CALLS_KEY: calls} if isinstance(calls, list) else {}
     return rows
-
-
-def _mark(slug: str, name: str, digest: str, at: float) -> None:
-    """Record that *name*'s inputs *digest* were summarized at *at*, from a strict read.
-
-    Hashes and times only: the book is a file under the data home, so text kept in it
-    could reach the page as the gateway's own summary."""
-    with _book_locked():
-        book = _read_book_strict()
-        rows = _rows(book, slug, name)
-        rows[name] = {**(rows.get(name) or {}), "hash": digest, "at": at}
-        _write_book(book)
-
-
-def _note_shown(
-    slug: str,
-    name: str,
-    shown: bool,
-    definition: str = "",
-    *,
-    keep_owner: bool = False,
-    blanked: str = "",
-) -> None:
-    """Mark *name*'s field as maybe showing text written for *definition* (before any
-    nonblank write), or as blank (only once it is seen blank), from a strict read. A
-    mark with no field behind it costs one more look; a field with no mark would never
-    be cleared. *keep_owner* leaves a marked field's noted definition as it is (before
-    an append that may fail). *blanked* notes the folded record a blank was sent over,
-    so the same record is not blanked twice."""
-    with _book_locked():
-        book = _read_book_strict()
-        rows = _rows(book, slug, name)
-        old = rows.get(name) or {}
-        row = {**old, "shown": shown, "at": time.time()}
-        if not (keep_owner and old.get("shown") is True):
-            row.pop("definition", None)
-            if shown and definition:
-                row["definition"] = definition
-        row.pop("blanked", None)
-        if blanked:
-            row["blanked"] = blanked
-        rows[name] = row
-        _write_book(book)
 
 
 def _book_call(slug: str, now: float, place: float | None) -> bool:
@@ -799,7 +691,7 @@ def _book_call(slug: str, now: float, place: float | None) -> bool:
     Before the send, so a slow send or a renamed summary cannot add a call."""
     with _book_locked():
         book = _read_book_strict()
-        rows = _rows(book, slug, CALLS_KEY)
+        rows = _rows(book, slug)
         calls = _calls(rows, now)
         if place is None or len(calls) >= CALLS_PER_HOUR:
             if calls != rows.get(CALLS_KEY):
@@ -837,7 +729,7 @@ SHARED_SESSION_TEXT: Final[str] = "Not summarized: this backend shares one backg
 
 
 def _still_wanted(
-    slug: str, summary: dict[str, Any], slot: str, digest: str = "", pause_key: str = ""
+    slug: str, summary: dict[str, Any], slot: str, digest: str = "", pause_key: str | None = ""
 ) -> None:
     """Raise :class:`_NotSent` unless *summary* may go to the model right now: the Crew
     Dashboard is on and the crew log records, the Bot is not paused (its pause is held
@@ -849,8 +741,8 @@ def _still_wanted(
 
     if not _may_reach_model():
         raise _NotSent("the Crew Dashboard is off or the crew log does not record")
-    if pause_key and crew_pause.root_paused(pause_key):
-        raise _NotSent("the Bot is paused")
+    if pause_key is None or (pause_key and crew_pause.root_paused(pause_key)):
+        raise _NotSent("the Bot is paused, or its pause cannot be read")
     if slug:
         from kiro_crew.dashboard_templates import instance as instance_store
 
@@ -879,7 +771,7 @@ async def _confirm_still_wanted(
     summary: dict[str, Any],
     slot: str,
     digest: str = "",
-    pause_key: str = "",
+    pause_key: str | None = "",
 ) -> float:
     """``run_bg_oneliner``'s ``confirm_session``: :func:`_still_wanted` once the session
     is had, since getting one can take seconds in which any of its answers can change,
@@ -907,7 +799,7 @@ async def _confirm_still_wanted(
     return place
 
 
-def _send_gate(pause_key: str, slug: str = "", definition: str = "") -> None:
+def _send_gate(pause_key: str | None, permit: "_Permit | None" = None) -> None:
     """``run_bg_oneliner``'s ``prompt_gate``: memory only, since the transport calls it
     on the loop under its write lock. Another turn can hold the send permit for a while
     after :func:`_confirm_still_wanted`, and a pause, the Crew Dashboard switched off or
@@ -915,20 +807,23 @@ def _send_gate(pause_key: str, slug: str = "", definition: str = "") -> None:
     live config watcher's snapshot, the config in force without a disk read; with no
     watcher armed, the off-loop check in :func:`_confirm_still_wanted` is the last one.
     A source replaced meanwhile does not stop it: the answer is kept with the digest it
-    was made from, and the next run redoes it. Turned off meanwhile (``_REVOKED``,
-    set before the off is saved, for a prompt :func:`_pending_send` holds), the summary
-    is not sent."""
+    was made from, and the next run redoes it. A *permit* voided meanwhile (the Bot
+    gone, its page changed, the summary turned off), or one checked under another
+    config or credential policy than the gateway holds now, is not sent; a pause that
+    cannot be read (``None``) is not either."""
     from kiro_crew import crew_pause
     from kiro_crew.config import live
     from kiro_crew.config.loader import DEGRADED_WHOLE_CONFIG
     from kiro_crew.crew_log import emit as crew_log_emit
 
-    if pause_key and crew_pause.root_paused(pause_key):
-        raise _NotSent("the Bot is paused")
-    with _SEND_LOCK:  # a set lookup only: nothing waits under it
-        stopped = bool(slug) and (slug, definition) in _REVOKED
-    if stopped:
-        raise _NotSent("the owner turned the summary off")
+    if pause_key is None or (pause_key and crew_pause.root_paused(pause_key)):
+        raise _NotSent("the Bot is paused, or its pause cannot be read")
+    if permit is not None:
+        with _SEND_LOCK:  # an attribute read only: nothing waits under it
+            void = permit.void
+        config, redactor = _held_state()
+        if void or config is not permit.config or redactor is not permit.redactor:
+            raise _NotSent("the Bot, its page, its yes or the redaction policy changed")
     if not crew_log_emit.enabled():
         raise _NotSent("the crew log does not record")
     snap = live.snapshot()
@@ -956,10 +851,22 @@ async def _summarize(
     sessions = getattr(state, "sessions", None)
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     pause_key = await asyncio.to_thread(_pause_key, slug) if slug else ""
+    if pause_key is None:
+        logger.info("page summary %r: not sent: its pause cannot be read", summary.get("name"))
+        return ""
     booked = {"at": 0.0, "sent": False}
+    held: dict[str, Any] = {"permit": None}
 
     async def confirm(session: Any) -> None:
+        # The state the check reads its inputs under is taken before it, and must not
+        # move during it: the gate then compares against exactly that.
+        before = _held_state()
         booked["at"] = await _confirm_still_wanted(slug, summary, slot, digest, pause_key)
+        after = _held_state()
+        if after[0] is not before[0] or after[1] is not before[1]:
+            raise _NotSent("the config or the redaction policy changed during the check")
+        if held["permit"] is not None:
+            held["permit"].config, held["permit"].redactor = before
         # A conversation of its own, or none: a provider-backed background session is
         # ONE conversation every caller appends to, so another Bot's summary (or any
         # other caller) would read this Bot's data in its history. Met here only when
@@ -968,16 +875,15 @@ async def _summarize(
         if getattr(session, "shares_background_conversation", False) is True:
             raise _SharedSession("the background model has no conversation of its own here")
 
-    definition = definition_digest(summary)
-
     def gate() -> None:
-        _send_gate(pause_key, slug, definition)
+        _send_gate(pause_key, held["permit"])
         booked["sent"] = True
 
-    # Waiting from here until sent or given up, so a turn-off meanwhile stops it.
-    waiting = _pending_send(slug, definition) if slug else contextlib.nullcontext()
+    # A permit from here until sent or given up: a turn-off, a page commit or the
+    # Bot's delete meanwhile voids it.
+    waiting = _pending_send(slug, definition_digest(summary)) if slug else contextlib.nullcontext()
     try:
-        with waiting:
+        with waiting as held["permit"]:
             text = await run_bg_oneliner(
                 sessions,
                 prompt,
@@ -1031,9 +937,11 @@ def _record_if_current(
     text: str,
     digest: str,
     blank: bool = False,
+    other: bool = False,
 ) -> bool:
     """:func:`_record` *text* for *summary* only while that definition is in force and
-    the Crew Dashboard is on.
+    the Crew Dashboard is on. *other*: the pass saw the field show another definition's
+    text, which a blank may clear while the summary is on.
 
     The page may have changed during the model call (a new prompt, or the name reused
     as a refresh type): a result for a definition not in force is dropped, never
@@ -1057,37 +965,15 @@ def _record_if_current(
             # Text needs the summary on; a blank needs it off, or the field's text to be
             # another definition's: a reply that arrives after Turn off is dropped, and
             # a turn-on racing the clean-up keeps its own answer.
-            name, own = str(summary["name"]), definition_digest(summary)
             on = _effectively_on(slug, summary)
-            if not blank and not on:
+            if (not blank and not on) or (blank and on and not other):
                 return False
-            if blank and on and not _shows_other_definition(slug, summary):
-                return False
-            if not blank:
-                # Marked first, so a stop after the append still leaves the clean-up
-                # a name to look at.
-                # The text already there keeps the definition it was noted with until
-                # this append is taken.
-                _note_shown(slug, name, True, own, keep_owner=True)
-            written = _record(slot, slug, member, name, text, digest, blank)
-            if written and not blank:
-                _note_shown(slug, name, True, own)
-            return written
-    except (instance_store.InstanceError, OSError, ValueError, TurnedOnUnreadable):
-        # The lock not had, or the book or the yes list not readable: nothing written.
+            name, own = str(summary["name"]), definition_digest(summary)
+            return _record(slot, slug, member, name, text, digest, blank, own)
+    except (instance_store.InstanceError, OSError, TurnedOnUnreadable):
+        # The lock not had, or the yes list not readable: nothing written.
         logger.warning("page summary for %s: not written", slug, exc_info=True)
         return False
-
-
-def _shows_other_definition(slug: str, summary: dict[str, Any]) -> bool:
-    """Whether the book notes *summary*'s shown text as another definition's, or as of
-    no noted one. Blocking; an unreadable book says no, so nothing is blanked."""
-    try:
-        rows = _read_book_strict().get(slug)
-    except (OSError, ValueError):
-        return False
-    shown_by = _shown_by(rows, summary)
-    return shown_by is not None and shown_by != definition_digest(summary)
 
 
 def _effectively_on(slug: str, summary: dict[str, Any]) -> bool:
@@ -1099,11 +985,19 @@ def _effectively_on(slug: str, summary: dict[str, Any]) -> bool:
 
 
 def _record(
-    slot: str, slug: str, member: str, name: str, text: str, digest: str = "", blank: bool = False
+    slot: str,
+    slug: str,
+    member: str,
+    name: str,
+    text: str,
+    digest: str = "",
+    blank: bool = False,
+    definition: str = "",
 ) -> bool:
     """Append the summary to the Bot's crew log as ``custom.latest.<name>``, with the
-    *digest* of the inputs it was written for in the same entry. Blocking. *blank*
-    writes an empty answer, which clears one left by an earlier definition."""
+    *digest* of the inputs it was written for and the *definition* that wrote it in the
+    same entry, so the record itself says whose answer it is. Blocking. *blank* writes
+    an empty answer, which clears one left by an earlier definition."""
     from kiro_crew import agent_panel
     from kiro_crew.crew_log import emit as crew_log_emit
     from kiro_crew.dashboard.handlers.member_dashboard import _newest_unit
@@ -1117,7 +1011,7 @@ def _record(
     entry = {
         "type": name,
         # Scrubbed here, the one door every summary record goes through.
-        "data": {"text": clean, "inputs_digest": digest},
+        "data": {"text": clean, "inputs_digest": digest, "definition": definition},
         "writer": WRITER,
         "member": slug,
         "crew_key": agent_panel.crew_key(member),

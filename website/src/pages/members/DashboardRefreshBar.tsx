@@ -202,8 +202,13 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
     },
   })
   // The owner's yes to a summary: it spends model credits, so it is off until then.
+  // Each summary's last failed toggle, kept beside its own row until that summary's
+  // next toggle settles: another summary's toggle never hides it.
+  const [toggleErrors, setToggleErrors] = useState<Record<string, unknown>>({})
   const summaryOn = useMutation({
     mutationFn: ({ digest, on }: { digest: string; on: boolean }) => api.memberDashboardSummaryOn(slug, member, digest, on),
+    onSuccess: (_data, { digest }) => { setToggleErrors(({ [digest]: _gone, ...rest }) => rest) },
+    onError: (error, { digest }) => { setToggleErrors((errors) => ({ ...errors, [digest]: error })) },
     onSettled: () => { void queryClient.invalidateQueries({ queryKey: key }) },
   })
   const pressCode = press.isError ? apiErrorCode(press.error) : ''
@@ -301,7 +306,9 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
                 <InfoTip text={t('pages.membersPage.dashboardRefresh.summary_turn_on_tip')} />
               )}
               {offerable && (
-                <Btn type="button" busy={summaryOn.isPending && summaryOn.variables?.digest === summary.digest} onClick={() => summaryOn.mutate({ digest: summary.digest, on: !summary.on })} aria-label={`${status}: ${action}`} data-testid={summary.on ? 'dashboard-refresh-summary-turn-off' : 'dashboard-refresh-summary-turn-on'}>
+                // One toggle at a time: they share one request, so a second never lands
+                // over the first's answer.
+                <Btn type="button" busy={summaryOn.isPending} onClick={() => summaryOn.mutate({ digest: summary.digest, on: !summary.on })} aria-label={`${status}: ${action}`} data-testid={summary.on ? 'dashboard-refresh-summary-turn-off' : 'dashboard-refresh-summary-turn-on'}>
                   {action}
                 </Btn>
               )}
@@ -314,9 +321,23 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
             <span className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-summary-definition">
               {t('pages.membersPage.dashboardRefresh.summary_definition', { sources: fmtList(summary.from), prompt: summary.prompt })}
             </span>
+            {summary.digest in toggleErrors && (
+              <ErrorNotice
+                variant="inline"
+                message={toggleErrors[summary.digest] instanceof Error ? (toggleErrors[summary.digest] as Error).message : String(toggleErrors[summary.digest])}
+                report={reportForError(toggleErrors[summary.digest])}
+                askAgent
+                onStage={onStage}
+                gate={handoffGate}
+                testId="dashboard-refresh-summary-on-failed"
+              />
+            )}
           </div>
         )
       })}
+      {state.data?.summaries_unreadable && (
+        <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} askAgent onStage={onStage} gate={handoffGate} testId="dashboard-refresh-summaries-read-failed" />
+      )}
       {sources.filter(stopped).map((source) => (
         <ErrorNotice
           key={'changed-' + source.type}
@@ -350,17 +371,6 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           testId="dashboard-refresh-script-failed"
         />
       ))}
-      {summaryOn.isError && (
-        <ErrorNotice
-          variant="inline"
-          message={summaryOn.error instanceof Error ? summaryOn.error.message : String(summaryOn.error)}
-          report={reportForError(summaryOn.error)}
-          askAgent
-          onStage={onStage}
-          gate={handoffGate}
-          testId="dashboard-refresh-summary-on-failed"
-        />
-      )}
       {press.isError && pressCode === 'refresh_not_started' && (
         <ErrorNotice
           variant="inline"

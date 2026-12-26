@@ -271,16 +271,11 @@ async def api_member_dashboard_refresh_read(request: web.Request) -> web.Respons
     # start nothing either.
     paused = await page_refresh.bot_paused(slug)
     try:
-        summaries = await asyncio.to_thread(_summaries, slug)
+        summaries, unreadable = await asyncio.to_thread(_summaries, slug), False
     except page_summaries.TurnedOnUnreadable:
-        # Never shown as "off": the bar shows its read error, with Retry.
-        return web.json_response(
-            {
-                "error": "the list of turned-on summaries cannot be read",
-                "code": "summary_list_unreadable",
-            },
-            status=500,
-        )
+        # Never shown as "off": the bar shows its read error where the summaries go,
+        # and keeps the refresh rows and button, which need no summary's yes.
+        summaries, unreadable = [], True
     return web.json_response(
         {
             "sources": sources,
@@ -290,6 +285,7 @@ async def api_member_dashboard_refresh_read(request: web.Request) -> web.Respons
             # The page's summaries, each a row of the bar with its turn-on or turn-off,
             # and the most model calls an hour they make together once on.
             "summaries": summaries,
+            "summaries_unreadable": unreadable,
             "summary_calls_an_hour": page_summaries.CALLS_PER_HOUR,
         }
     )

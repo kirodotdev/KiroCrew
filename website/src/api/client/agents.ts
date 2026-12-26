@@ -508,6 +508,9 @@ export interface DashboardRefreshState {
   summaries?: { name: string; label: string; digest: string; on: boolean; refused?: boolean; from: string[]; prompt: string }[]
   /** The most model calls an hour the page's summaries make together once on. */
   summary_calls_an_hour?: number
+  /** True when the list of turned-on summaries cannot be read: neither on nor off, so
+   *  the bar shows its read error where the summaries go. */
+  summaries_unreadable?: boolean
 }
 
 /** One dynamic-dashboard read, as both dashboard routes answer it.

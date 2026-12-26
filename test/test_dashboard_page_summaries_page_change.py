@@ -32,8 +32,8 @@ def _manifest(template_id: str) -> dict[str, Any]:
 
 
 @pytest.fixture(autouse=True)
-def _home(tmp_path, monkeypatch):
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+def _home(tmp_path, _floor_monkeypatch):
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     root = tmp_path / "builtin"
     for template_id, page in (("fixture-board", PAGE), ("fixture-other", OTHER_PAGE)):
         directory = root / template_id
@@ -42,21 +42,20 @@ def _home(tmp_path, monkeypatch):
             json.dumps(_manifest(template_id)), encoding="utf-8"
         )
         (directory / "template.html").write_text(page, encoding="utf-8")
-    monkeypatch.setattr(catalog, "builtin_dir", lambda: root)
+    _floor_monkeypatch.setattr(catalog, "builtin_dir", lambda: root)
     from kiro_crew.config import live
     from kiro_crew.crew_log import emit as crew_log_emit
 
     # The gate's other checks pass, so its stop list is what decides.
-    monkeypatch.setattr(crew_log_emit, "enabled", lambda: True)
-    monkeypatch.setattr(live, "snapshot", lambda: None)
-    monkeypatch.setattr(page_summaries, "_REVOKED", set())
-    monkeypatch.setattr(page_summaries, "_PENDING", {})
+    _floor_monkeypatch.setattr(crew_log_emit, "enabled", lambda: True)
+    _floor_monkeypatch.setattr(live, "snapshot", lambda: None)
+    _floor_monkeypatch.setattr(page_summaries, "_PERMITS", set())
     yield
 
 
-def _gate_refuses(definition: str) -> bool:
+def _gate_refuses(permit: Any) -> bool:
     try:
-        page_summaries._send_gate("", SLUG, definition)
+        page_summaries._send_gate("", permit)
     except page_summaries._NotSent:
         return True
     return False
@@ -64,26 +63,29 @@ def _gate_refuses(definition: str) -> bool:
 
 def test_a_page_apply_while_a_prompt_waits_stops_it() -> None:
     instance.adopt(SLUG, "fixture-board")
-    with page_summaries._pending_send(SLUG, "d1"), page_summaries._pending_send("other", "d1"):
-        assert not _gate_refuses("d1")  # checked under the old page, waiting to send
+    with (
+        page_summaries._pending_send(SLUG, "d1") as mine,
+        page_summaries._pending_send("other", "d1") as theirs,
+    ):
+        assert not _gate_refuses(mine)  # checked under the old page, waiting to send
         instance.adopt(SLUG, "fixture-other")  # a new page commits
-        assert _gate_refuses("d1")
-        assert ("other", "d1") not in page_summaries._REVOKED  # another Bot's is not
-    assert page_summaries._REVOKED == set()  # the stop goes with the prompt
+        assert _gate_refuses(mine)
+        assert not _gate_refuses(theirs)  # another Bot's is not
+    assert page_summaries._PERMITS == set()  # the permit goes with the prompt
 
 
 def test_a_rollback_while_a_prompt_waits_stops_it() -> None:
     instance.adopt(SLUG, "fixture-board")
     instance.adopt(SLUG, "fixture-other")
-    with page_summaries._pending_send(SLUG, "d1"):
+    with page_summaries._pending_send(SLUG, "d1") as permit:
         instance.rollback(SLUG, 1)
-        assert _gate_refuses("d1")
+        assert _gate_refuses(permit)
 
 
-def test_a_page_change_with_nothing_waiting_keeps_no_stop() -> None:
+def test_a_page_change_with_nothing_waiting_keeps_no_permit() -> None:
     instance.adopt(SLUG, "fixture-board")
     instance.adopt(SLUG, "fixture-other")
-    assert page_summaries._REVOKED == set()
+    assert page_summaries._PERMITS == set()
 
 
 def test_the_prompt_is_stopped_before_the_new_page_is_published(monkeypatch) -> None:
@@ -93,13 +95,15 @@ def test_the_prompt_is_stopped_before_the_new_page_is_published(monkeypatch) -> 
     real_write = instance._write
     at_publish: list[bool] = []
 
+    held: dict[str, Any] = {}
+
     def write(directory: Any, name: str, body: str) -> None:
         if name == instance._RECORD_FILE:
-            at_publish.append(_gate_refuses("d1"))
+            at_publish.append(_gate_refuses(held["permit"]))
         real_write(directory, name, body)
 
     monkeypatch.setattr(instance, "_write", write)
-    with page_summaries._pending_send(SLUG, "d1"):
+    with page_summaries._pending_send(SLUG, "d1") as held["permit"]:
         instance.adopt(SLUG, "fixture-other")
     assert at_publish == [True]
 
