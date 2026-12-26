@@ -1266,6 +1266,11 @@ def _commit(
     if order is not None:
         payload[_FIELD_ORDER_KEY] = order
     body = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    # Before the new record is published: a summary prompt checked under the page it
+    # replaces is refused at the send gate from then on, and its next tick asks again.
+    from kiro_crew.dashboard import page_summaries
+
+    page_summaries.stop_waiting(slug)
     if pinned is not None:
         # The versions subdirectory is opened from the pinned page directory, so it
         # is never reached by name either.

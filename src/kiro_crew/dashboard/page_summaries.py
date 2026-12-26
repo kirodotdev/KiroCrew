@@ -89,6 +89,15 @@ def _pending_send(slug: str, definition: str) -> Any:
                 _REVOKED.discard(key)
 
 
+def stop_waiting(slug: str) -> None:
+    """Stop every waiting prompt of Bot *slug* at the send gate: its page changed (a
+    commit of ``dashboard_templates.instance``) or the Bot goes. The next tick asks
+    again under what is in force then."""
+    with _SEND_LOCK:
+        waiting = {key for key in _PENDING if key[0] == slug}
+    _stop_waiting(waiting)
+
+
 def _stop_waiting(keys: set[tuple[str, str]]) -> set[tuple[str, str]]:
     """Stop the waiting prompts of *keys* at the send gate; the stops it added."""
     with _SEND_LOCK:
@@ -842,17 +851,21 @@ def _still_wanted(
         raise _NotSent("the Crew Dashboard is off or the crew log does not record")
     if pause_key and crew_pause.root_paused(pause_key):
         raise _NotSent("the Bot is paused")
-    if slug and summary not in applied_summaries(slug):
-        raise _NotSent("the page in force has another definition")
     if slug:
-        # Under the toggle's own lock: this prompt is already waiting
-        # (:func:`_pending_send`), so a turn-off either lands first and is read here, or
-        # after, and stops it at the send gate.
-        with _yes_locked(slug):
-            try:
+        from kiro_crew.dashboard_templates import instance as instance_store
+
+        # Under the page's and the toggle's own locks: this prompt is already waiting
+        # (:func:`_pending_send`), so a page commit or a turn-off either lands first and
+        # is read here, or after, and stops it at the send gate.
+        try:
+            with instance_store.write_lock(slug), _yes_locked(slug):
+                if summary not in applied_summaries(slug):
+                    raise _NotSent("the page in force has another definition")
                 wanted = _effectively_on(slug, summary)
-            except TurnedOnUnreadable:
-                raise _NotSent("the turned-on list cannot be read") from None
+        except TurnedOnUnreadable:
+            raise _NotSent("the turned-on list cannot be read") from None
+        except (instance_store.InstanceError, OSError) as exc:
+            raise _NotSent(f"the page lock was not had: {exc}") from None
         if not wanted:
             raise _NotSent("the owner has not turned this summary on, or today's policy refuses it")
     if digest:
@@ -1126,9 +1139,7 @@ def forget(slug: str) -> None:
     try:
         with _yes_locked(slug):
             # Its yeses go with it: a prompt of one still waiting is not sent.
-            with _SEND_LOCK:
-                waiting = {key for key in _PENDING if key[0] == slug}
-            _stop_waiting(waiting)  # whatever the list says, or whether it reads
+            stop_waiting(slug)  # whatever the list says, or whether it reads
             _yes_path(slug).unlink(missing_ok=True)
     except Exception:
         logger.warning(

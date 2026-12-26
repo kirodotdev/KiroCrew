@@ -369,9 +369,14 @@ policy both, `_effectively_on`), and a turn-off is seen by the send gate too
 (`_REVOKED`, set before the off is saved), so a prompt waiting for the send permit is
 not sent after it; so is every yes a toggle drops with a definition the page in force
 does not hold, and every yes of a deleted Bot (`forget`). A failed save puts it back as
-it was. A known limit: a page apply or a policy change that lands after the session
-check and before the send is not seen at that gate, so one prompt of that definition can
-still go out; its answer is dropped and every later tick is refused (#59716). That gate stays in memory: the transport calls it on the event loop
+it was. Every page commit (adopt, apply, rollback, in `instance._commit`) stops the
+Bot's waiting prompts the same way (`stop_waiting`), before the new record is published,
+and the session check reads the page under the same write lock, so a commit is either
+read there or stops the prompt; the next tick asks again under the new page. A known limit: a redaction-policy change that lands after the session check
+and before the send is not seen at that gate, since the policy has no single reload
+point to call it from (the companion's patterns, the redaction switch and the exfil
+rules each load on their own), so one prompt of that definition can still go out; its
+answer is dropped and every later tick is refused (#59716). That gate stays in memory: the transport calls it on the event loop
 under its write lock, where no file is read. The bar's state read lists each summary
 (`summaries`): whether it is on, whether today's policy refuses it (`refused`: it does
 not run, its row reads "blocked by the security policy and not running", and the owner
