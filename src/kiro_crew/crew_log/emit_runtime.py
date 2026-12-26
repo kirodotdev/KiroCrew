@@ -930,6 +930,26 @@ def _queue_tail_repair(previous_sid: str, slot: str, *, walked: "tuple[str, ...]
     )
 
 
+def _queue_predecessor_walk(repaired_sid: str, slot: str) -> None:
+    """Queue the walk on from *repaired_sid*, whose scan succeeded in this process.
+
+    For a re-attach recovery whose predecessor has a True value in
+    :data:`_repair_walked`. Its tail was closed here or found already closed, so its
+    repair would rescan the whole file to close nothing; the walk on from it is what
+    can still find work, a hop further back that was lost, and it runs exactly as the
+    repair's own walk would. Queued in *repaired_sid*'s bucket, like it.
+    """
+    from kiro_crew.crew_log.writer import WriteJob
+
+    _hand_over(
+        repaired_sid,
+        WriteJob.follow_on(
+            lambda: _walk_to_predecessor(repaired_sid, slot, (), scanned=True),
+            "walking on from a superseded crew log this process repaired",
+        ),
+    )
+
+
 def _terminal_dropped(session_id: str) -> "Callable[[], None]":
     """The hook a terminal carries so its DROP re-queues a repair that stood down.
 
@@ -982,7 +1002,8 @@ def _repair_superseded(previous_sid: str, slot: str, *, walked: "tuple[str, ...]
     predecessor (:func:`_walk_to_predecessor`), so a tail a crash left open further
     back in the chain is closed by the next cold start rather than never. *walked*
     is that walk's state, the logs it already repaired, and only the walk passes it.
-    A repair that stands down or refuses below ends the walk with it.
+    A repair that stands down ends before the scan. A scan that refuses still walks
+    on, but records its scan as unsuccessful so a later resumed re-attach retries it.
 
     **The deferral is the queue, not a decision.** This job is submitted into
     ``previous_sid``'s OWN bucket, and the writer runs a session's jobs in
@@ -1109,7 +1130,7 @@ def _repair_superseded(previous_sid: str, slot: str, *, walked: "tuple[str, ...]
             "y" if closed == 1 else "ies",
             previous_sid,
         )
-    _walk_to_predecessor(previous_sid, slot, walked)
+    _walk_to_predecessor(previous_sid, slot, walked, scanned=closed is not None)
 
 
 #: How many crew logs ONE predecessor walk repairs, counting the one it starts on.
@@ -1122,12 +1143,20 @@ def _repair_superseded(previous_sid: str, slot: str, *, walked: "tuple[str, ...]
 #: reaches the bound says so and names the log it stopped before.
 _REPAIR_WALK_HOPS: Final[int] = 32
 
-#: How many repaired crew logs :data:`_repair_walked` remembers.
+#: How many walked crew logs :data:`_repair_walked` remembers.
 _MAX_REPAIR_WALKED: Final[int] = 4096
 
 
-def _walk_to_predecessor(repaired_sid: str, slot: str, walked: "tuple[str, ...]") -> None:
+def _walk_to_predecessor(
+    repaired_sid: str,
+    slot: str,
+    walked: "tuple[str, ...]",
+    *,
+    scanned: bool,
+) -> None:
     """Queue the repair of *repaired_sid*'s own predecessor. WRITER THREAD.
+
+    Record whether this log's own tail scan succeeded, then walk on either way.
 
     The whole durable chain, not one hop. In A -> B -> C, a crash after B's
     opening entry named A but before A's repair ran loses only the repair: the edge is
@@ -1162,7 +1191,7 @@ def _walk_to_predecessor(repaired_sid: str, slot: str, walked: "tuple[str, ...]"
     """
     walked = (*walked, repaired_sid)
     with _lock:
-        _repair_walked[repaired_sid] = None
+        _repair_walked[repaired_sid] = scanned
         _repair_walked.move_to_end(repaired_sid)
         while len(_repair_walked) > _MAX_REPAIR_WALKED:
             _repair_walked.popitem(last=False)

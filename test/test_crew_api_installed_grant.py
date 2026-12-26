@@ -1406,7 +1406,7 @@ class TestARealUpdate:
             if how == "registration":
                 return register(version, scopes)
 
-            async def on_the_loop():  # as a self-managed App's registry update does
+            async def on_the_loop():
                 return register(version, scopes)
 
             return asyncio.run(on_the_loop())
@@ -1529,7 +1529,7 @@ class TestARealUpdate:
     @staticmethod
     def _restart() -> None:
         """What a gateway start does to the grants: nothing in memory, then its reconcile."""
-        la._STOPPED.clear()
+        la._WORKING.clear()
         asyncio.run(crew_api_grant.reconcile_after_listen())
 
     @pytest.mark.parametrize("how", ["update_app", "registration", "registration on the loop"])
@@ -1716,7 +1716,7 @@ class TestARealUpdate:
         sent = Mock(spec=["log_api_access"])
         monkeypatch.setattr("kiro_crew.sel.sel", lambda: sent)
 
-        async def on_the_loop():  # as a self-managed App's registry update does
+        async def on_the_loop():
             return register("1.1.0", left)
 
         with _in_a_thread(lambda: _holding(lock)) as let_go:

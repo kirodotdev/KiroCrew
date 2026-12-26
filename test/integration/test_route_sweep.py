@@ -368,8 +368,25 @@ async def test_every_other_route_is_guarded(gateway_boot) -> None:
         assert not listed_but_changed, f"listed unguarded but status moved: {listed_but_changed}"
 
 
+def _bot_messaging_off(home) -> None:
+    """Turn the default-on ``bot_messaging`` preview off in *home*'s overlay.
+
+    While its chat server starts, every ``/v1/crew/bot-messaging`` route answers
+    503 "bot messaging is starting", which says nothing about an unknown id. With
+    the preview off they answer 404, as their Crew API contract cases read them.
+    Merged into the overlay the harness wrote, so its sandbox consent stays.
+    """
+    path = home / "config.local.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.setdefault("dashboard", {}).setdefault("feature_previews", {})["bot_messaging"] = False
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
 @pytest.mark.asyncio
-async def test_every_parameterized_get_answers_an_unknown_id_below_500(gateway_boot) -> None:
+async def test_every_parameterized_get_answers_an_unknown_id_below_500(
+    gateway_boot, integration_home
+) -> None:
+    _bot_messaging_off(integration_home)
     async with gateway_boot() as gw:
         routes = _parameterized_get_routes(gw)
         assert len(routes) > 100, len(routes)

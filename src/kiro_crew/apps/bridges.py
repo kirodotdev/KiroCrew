@@ -104,6 +104,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _cron_defs_from_manifest,
         _deregister_crons,
         _field_digest,
+        _installed_manifest_cron_defs,
         _join_stamp,
         _left_out_line,
         _manifest_job_fields,

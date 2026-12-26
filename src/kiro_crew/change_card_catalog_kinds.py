@@ -28,6 +28,7 @@ from kiro_crew import change_card_hook as _hook_kind
 from kiro_crew import change_card_mcp_server as _mcp_server_kind
 from kiro_crew import change_card_memory as _memory_kind
 from kiro_crew import change_card_memory_send as _memory_send_kind
+from kiro_crew import change_card_owner_kinds as _owner_kinds
 from kiro_crew import change_card_project_mcp as _project_mcp_kind
 from kiro_crew import mate_capability_catalog as _mate_catalog
 from kiro_crew import member_goals as _goals
@@ -71,6 +72,10 @@ KIND_MCP_SERVER = _mcp_server_kind.KIND_MCP_SERVER
 KIND_HOOK_CREATE = _hook_kind.KIND_HOOK_CREATE
 #: Start one server of a folder's own MCP file (:mod:`kiro_crew.change_card_project_mcp`).
 KIND_PROJECT_MCP_SERVER = _project_mcp_kind.KIND_PROJECT_MCP_SERVER
+#: Owner action cards, all in :mod:`kiro_crew.change_card_owner_kinds`.
+KIND_OWNER_ACTION = _owner_kinds.KIND_OWNER_ACTION
+KIND_OWNER_ACTION_GRANT = _owner_kinds.KIND_GRANT
+KIND_OWNER_ACTION_REVOKE = _owner_kinds.KIND_REVOKE
 KIND_CONNECTION_CONNECT = "connection.connect"
 KIND_SECRET_SAVE = "secret.save"
 KIND_TRUST_APP = "trust.app"
@@ -110,6 +115,7 @@ GATEWAY_RESOLVED_KINDS = frozenset(
         KIND_MCP_SERVER,
         KIND_MCP_ADD_CUSTOM,
         KIND_PROJECT_MCP_SERVER,
+        *_owner_kinds.GATEWAY_ONLY,
         # The scope it offers is the gateway's, from the asking chat.
         KIND_HOOK_CREATE,
     }
@@ -411,6 +417,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # which reads nothing an agent can reach and grants nothing.
         "power.low_battery_pct",
         "session.autocompact_pct",
+        # Background compaction only decides how a long chat's history is shortened;
+        # it spends credits but grants nothing.
+        "session.background_compaction",
         "session.compact_wait_secs",
         "session.compaction_method",
         # Idle compaction only decides whether an idle chat is summarised before
@@ -828,6 +837,7 @@ KINDS: dict[str, KindDef] = {
             _project_mcp_kind.params_schema(),
             (),
         ),
+        *(KindDef(*row) for row in _owner_kinds.rows()),
         KindDef(
             KIND_TEMPLATE_MCP_SERVER,
             "Add one MCP server to an agent template, for every session on it. Raised "
@@ -1833,6 +1843,8 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
         return _hook_kind.clean_params(p)
     if kind == KIND_PROJECT_MCP_SERVER:
         return _project_mcp_kind.clean_params(p)
+    if kind in _owner_kinds.KINDS:
+        return _owner_kinds.clean(kind, p)
     if kind == KIND_CREWMATE_MEMORY:
         return _memory_kind.clean_params(p)
     if kind == KIND_MEMORY_SEND:

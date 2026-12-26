@@ -172,6 +172,17 @@ def register(app: web.Application) -> None:
     # Attach a machine the owner already has for an app, list, check and detach it
     # (dashboard/handlers_hosts_attach.py): the machine owner's own session alone.
     handlers_hosts_attach.register(app)
+    # The one step of an owner action card (dashboard/handlers/owner_actions.py): it runs
+    # only as a step of that card, which the change-card hook admits for the owner alone.
+    from kiro_crew.dashboard.handlers import owner_actions as owner_action_routes
+
+    app.router.add_post("/api/owner-actions/perform", owner_action_routes.api_owner_action_perform)
+    # Standing grants: listed and ended on the app's page, made only by a grant card.
+    app.router.add_get("/api/owner-actions/grants", owner_action_routes.api_owner_action_grants)
+    app.router.add_post("/api/owner-actions/grants", owner_action_routes.api_owner_action_grant)
+    app.router.add_post(
+        "/api/owner-actions/grants/revoke", owner_action_routes.api_owner_action_revoke
+    )
     # Only expose the simulation endpoint in dev/debug environments. Both are local
     # developer switches, which an LTS build ignores (RFC D3).
     _is_dev_env = os.environ.get("KIROCREW_HOME", "").endswith("-dev")
@@ -278,6 +289,12 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/api/security/config-pending/{leaf}/discard", handlers.api_config_pending_discard
     )
+    # Put back the settings from before something else took Bots out of config.json:
+    # machine owner only, never reachable by an agent or MCP tool (handlers/bots_missing.py).
+    app.router.add_get("/api/security/bots-missing", handlers.api_bots_missing)
+    app.router.add_post("/api/security/bots-missing/put-back", handlers.api_bots_missing_put_back)
+    app.router.add_post("/api/security/bots-missing/undo", handlers.api_bots_missing_undo)
+    app.router.add_post("/api/security/bots-missing/keep", handlers.api_bots_missing_keep)
     # Per-app third-party execution grants (Settings > Security opt-IN). The
     # blanket flag is a PUT on a fixed sub-path; grant/revoke are POST/DELETE on
     # {name}, so the two never collide on method+path.

@@ -1,3 +1,4 @@
+import OwnerOnly from '../../components/OwnerOnly'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Trans } from 'react-i18next'
@@ -16,7 +17,7 @@ import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BACKGROUND_COMPACTION, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -110,7 +111,6 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_CHAT_RUNTIME_SHARING: return i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing')
     case PREVIEW_KAS_SUBAGENTS: return i18nT('pages.developer.featurePreviewsTab.kas_subagents')
     case PREVIEW_POD_HOST_SIGN_IN: return i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')
-    case PREVIEW_BACKGROUND_COMPACTION: return i18nT('pages.developer.featurePreviewsTab.background_compaction')
     case PREVIEW_CREW_REPLY_STATUS: return i18nT('pages.developer.featurePreviewsTab.crew_reply_status')
     case PREVIEW_CREW_API_DATA: return i18nT('pages.developer.featurePreviewsTab.crew_api_data')
     case PREVIEW_ASK_KIRO_CREW: return i18nT('desktopAgent.ask')
@@ -261,7 +261,6 @@ export function FeaturePreviewsSection() {
   const chatRuntimeSharing = usePreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING)
   const kasSubagents = usePreviewFlag(PREVIEW_KAS_SUBAGENTS)
   const podHostSignIn = usePreviewFlag(PREVIEW_POD_HOST_SIGN_IN)
-  const backgroundCompaction = usePreviewFlag(PREVIEW_BACKGROUND_COMPACTION)
   const crewReplyStatus = usePreviewFlag(PREVIEW_CREW_REPLY_STATUS)
   const crewApiData = usePreviewFlag(PREVIEW_CREW_API_DATA)
   const automationsPage = usePreviewFlag(PREVIEW_AUTOMATIONS)
@@ -834,19 +833,6 @@ export function FeaturePreviewsSection() {
             onChange={v => setPreviewFlag(PREVIEW_KAS_SUBAGENTS, v)}
           />
         )}
-        {/* Background compaction (`background_compaction`): a gateway switch
-            (`edition_locks.preview_on("background_compaction")`). NO ingress button: the
-            switch to a fresh session happens between two turns of a KAS chat. */}
-        {!previewsOff && (
-          <SettingsToggle
-            /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
-            label={i18nT('pages.developer.featurePreviewsTab.background_compaction')}
-            description={i18nT('pages.developer.featurePreviewsTab.background_compaction_cost')}
-            hint={i18nT('pages.developer.featurePreviewsTab.background_compaction_desc')}
-            checked={backgroundCompaction}
-            onChange={v => setPreviewFlag(PREVIEW_BACKGROUND_COMPACTION, v)}
-          />
-        )}
         {/* App tools in a Bot's chat (`bot_chat_app_tools`): a gateway switch read at
             each Bot chat's session start (`kiro_crew.bot_chat_app_tools.preview_on`).
             NO ingress button: the per-app part lives on the app's own page. */}
@@ -922,13 +908,15 @@ export function FeaturePreviewsSection() {
             the reader decides is whose sign-in a pod uses. A title, one line and
             the switch: NO ingress button, since core links to no specific app. */}
         {!previewsOff && (
-          <SettingsToggle
-            label={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')}
-            description={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in_desc_summary')}
-            hint={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in_desc')}
-            checked={podHostSignIn}
-            onChange={v => setPreviewFlag(PREVIEW_POD_HOST_SIGN_IN, v)}
-          />
+          <OwnerOnly action="config.security">
+            <SettingsToggle
+              label={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')}
+              description={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in_desc_summary')}
+              hint={i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in_desc')}
+              checked={podHostSignIn}
+              onChange={v => setPreviewFlag(PREVIEW_POD_HOST_SIGN_IN, v)}
+            />
+          </OwnerOnly>
         )}
       </PreviewGroup>
 

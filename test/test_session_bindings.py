@@ -393,6 +393,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "tearing_down": ("function", False, "cc5b7dd151c6", "teardown"),
     "touch": ("function", False, "1eda252b53bd", "claims"),
     "try_acquire": ("function", True, "1eda252b53bd", "claims"),
+    "turn_awaited": ("function", False, "1eda252b53bd", "claims"),
     "turn_holder": ("function", False, "f610bbd5c527", "claims"),
     "turn_prompt_in_flight": ("function", False, "1eda252b53bd", "claims"),
     "turn_token": ("function", False, "b3873f9f379c", "claims"),

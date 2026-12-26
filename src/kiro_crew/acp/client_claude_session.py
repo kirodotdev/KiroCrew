@@ -282,8 +282,8 @@ _CLAUDE_SIDE_READ_ONLY_ASK_RULES: tuple[str, ...] = (
 #: a memory file. Read by the CLI from its process env, where it wins over the
 #: ``autoMemoryEnabled`` setting (Claude Code 2.1.318). Sent in
 #: ``_meta.claudeCode.options.env`` and in the flag tier's ``settings.env`` for an
-#: incognito or temporary session, and for a sub-agent spawned with
-#: ``include_memory=false``.
+#: incognito or temporary session, for a sub-agent spawned with
+#: ``include_memory=false``, and for a chat that others read.
 _CLAUDE_DISABLE_AUTO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 
 #: The built-ins a sub-agent run's session leaves out (``disallowedTools``), by the kind
@@ -1415,8 +1415,9 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     additional directory there from reaching a sensitive path. A side session
     with no deny rules to carry raises ``AcpError`` instead of starting.
 
-    An incognito or temporary session (``memory_mode`` not ``persistent``), and a
-    sub-agent spawned with ``include_memory=false`` (``_include_memory``), gets
+    An incognito or temporary session (``memory_mode`` not ``persistent``), a
+    sub-agent spawned with ``include_memory=false`` (``_include_memory``), and a
+    group's or a guest's chat (``is_shared_session_key``) gets
     ``CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`` in ``env`` and in ``settings.env``, so
     Claude Code's auto-memory neither reads nor writes the project's memory
     files. The adapter spreads ``env`` over its own process env, so nothing it
@@ -1662,7 +1663,13 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
                 "carry, so it was not started"
             )
         options["settings"] = _side_chat_settings(options.get("settings"), read_denies)
-    if self.memory_mode != "persistent" or not getattr(self, "_include_memory", True):
+    from kiro_crew.messaging.dispatch import is_shared_session_key
+
+    if (
+        self.memory_mode != "persistent"
+        or not getattr(self, "_include_memory", True)
+        or is_shared_session_key(getattr(self, "_session_key", None) or "")
+    ):
         # Claude Code's auto-memory reads the project's MEMORY.md into the
         # session and writes memory files with no permission request. The
         # adapter spreads this env over its own process env. Claude Code then

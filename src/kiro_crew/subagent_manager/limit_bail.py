@@ -199,7 +199,8 @@ class OwnCalls:
     async def count(self, client: Any, info: Any, turns: int, turn_limit: int, event: Any) -> int:
         """The run's tool-call count after its own permission request *event*.
 
-        The second request for a kept id leaves *turns* as it is; any other counts and
+        The second request for a kept id leaves *turns* as it is, and so does a call made
+        again after its late approval (``LateApprovals.counted``); any other counts and
         may carry the near-limit notice (:func:`warn_near_turn_limit`).
         """
         from kiro_crew import subagent as ns
@@ -210,6 +211,8 @@ class OwnCalls:
             return turns
         if call_id and call_id not in self._ids:
             self._keep(self._ids, call_id, info.id)
+        if info._late_approvals is not None and info._late_approvals.counted(event, client):
+            return turns
         info.turns = turns = turns + 1
         await warn_near_turn_limit(client, turns, turn_limit, log=ns.logger, run_id=info.id)
         return turns
@@ -228,8 +231,10 @@ class OwnCalls:
                 run_id,
             )
 
-    def finished(self, tool_call_id: str) -> None:
-        """Forget a call its terminal result ended."""
+    def finished(self, tool_call_id: str, late: Any = None) -> None:
+        """Forget a call its terminal result ended, in the run's ``LateApprovals`` too."""
+        if late is not None:
+            late.finished(tool_call_id)
         self._ids.discard(tool_call_id)
         self._repeated.discard(tool_call_id)
 

@@ -626,7 +626,9 @@ def aws_spawn_command(sandboxed: list[str]) -> list[str] | WindowsCommandLine:
     ``cmd.exe``, so each argument reaches the CLI as given. Every other head, every other
     platform, and a host with no system ``cmd.exe`` keep the argv.
     """
-    if IS_WINDOWS and os.path.splitext(sandboxed[0])[1].lower() in _COMSPEC_SCRIPT_EXTENSIONS:
+    # Windows drops trailing dots and spaces from a file name, so "x.cmd." runs as x.cmd.
+    head = sandboxed[0].rstrip(". ")
+    if IS_WINDOWS and os.path.splitext(head)[1].lower() in _COMSPEC_SCRIPT_EXTENSIONS:
         cmd_exe = trusted_system_bin("cmd")
         if cmd_exe:
             return windows_batch_command_line(cmd_exe, sandboxed)

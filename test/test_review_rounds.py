@@ -113,6 +113,15 @@ class Lane:
         self.old = self.current
         return text
 
+    def release(self, patch: str, *cases: tuple[str, str], **plan: Any) -> str:
+        """A run whose findings, ``(place, title)``, the adjudicator all released as extreme."""
+        self.plan(patch, **plan)
+        rows = [f"FLAG F{n} {at} -- {what} is extreme\n" for n, (at, what) in enumerate(cases, 1)]
+        (self.out / "released.md").write_text("".join(rows), encoding="utf-8")
+        found = [_item(at, what, "backend-security-controls") for at, what in cases]
+        self.finish(_review(*found), "cleared" if cases else "clear")
+        return self.shown
+
     def record(self, outcome: str, cleared: str = "") -> str:
         line = run_rounds(
             *("record", "--marker", MARKER, "--comments", str(self.comments)),
@@ -165,6 +174,12 @@ class TestTheListOnlyShrinks:
         assert "- LATER src/a.py:200 -- far line loses a row" in lane.shown
         assert lane.state["open"] == []
 
+    def test_a_later_item_shows_its_path_as_written(self, lane: Lane) -> None:
+        _blocked_first_round(lane)
+        lane.plan(V2.replace("src/a.py", ".x/a.py"), delta=FIX.replace("src/a.py", ".x/a.py"))
+        lane.finish(_review(_item("`.x/a.py:200`", "far line loses a row")))
+        assert "- LATER `.x/a.py:200` -- far line loses a row" in lane.shown
+
     def test_new_item_on_changed_code_blocks(self, lane: Lane) -> None:
         _blocked_first_round(lane)
         lane.plan(V2)
@@ -200,6 +215,29 @@ class TestTheListOnlyShrinks:
         assert rr.FENCE_CHAIN == yaml.safe_load(chain.group(1)).replace("[[:space:]]", r"\s")
         assert rr.FENCE_ANCHORS == anchors.group(1)
 
+    @pytest.mark.parametrize("label", ["trigger", "**TRIGGER"])
+    def test_the_fence_reads_a_label_in_any_case(self, lane: Lane, label: str) -> None:
+        """The check that a block states its consequence accepts one in any case too."""
+        _blocked_first_round(lane)
+        lane.plan(V2)
+        found = _item("src/a.py:200", "far line loses a row", "residual/crash-data-loss-corruption")
+        found = found.replace("Trigger", label).replace("Outcome", "outcome")
+        assert "[BLOCK-MERGE]" in lane.finish(_review(found))
+
+    def test_every_later_comment_says_what_was_released_at_which_commit(self, lane: Lane) -> None:
+        full, clock = ("src/a.py:11", "a full disk"), ("Dockerfile:7", "a clock that runs back")
+        first = f"- {OLD_HEAD[:11]}, `Dockerfile:7`: a clock that runs back is extreme"
+        assert first in lane.release(V1, full, clock, head=OLD_HEAD)
+        same = lane.release(V1)
+        assert "the author changed nothing since" in same and same.count("is extreme") == 2
+        more = lane.release(V2, ("src/a.py:12", "a dead disk"), intent="another goal")
+        assert f"- {HEAD[:11]}, `src/a.py:12`: a dead disk" in more and first in more
+        again = lane.release(V1, ("src/a.py:14", "a slow disk"), delta=FIX)
+        assert "a slow disk" in again and "a dead disk" in again and first in again
+        (lane.out / "plan.json").unlink()
+        override = run_rounds("footer", "--out", str(lane.out), stdin=lane.record("override"))
+        assert first in override and "_Review round" not in override
+
     def test_open_item_keeps_blocking_on_a_push_that_does_not_touch_it(self, lane: Lane) -> None:
         lane.plan(V1, OLD_HEAD)
         lane.finish(_review(_item("src/a.py:200", "far line loses a row")))
@@ -208,6 +246,75 @@ class TestTheListOnlyShrinks:
         text = lane.finish(_review(_item("src/a.py:203", "[R1-1] far line loses a row")))
         assert "[BLOCK-MERGE]" in text
         assert [i["id"] for i in lane.state["open"]] == ["R1-1"]
+
+    @pytest.mark.parametrize(
+        ("told", "other"),
+        [
+            (("src/a.py:200", "[R1-1] export skips page 1"), (200, "export skips page 1 of 2")),
+            (("src/a.py:204", "export skips page 1"), (200, "export skips the last page")),
+            (("src/a.py:204", "export skips page 1"), (200, "export skips page 2")),
+            (("src/a.py:204", "export skips page 1"), (200, "page 1 skips export")),
+            (("src/a.py:204", "export skips page 1"), (200, "export skips page -1")),
+            (("`src/a.py:204`", "export skips page 1"), (200, "export skips page 2")),
+        ],
+        ids=["id", "closer-title", "number", "word-order", "sign", "markup"],
+    )
+    @pytest.mark.parametrize("turn", [1, -1])
+    def test_an_open_item_vouches_for_one_item_only(
+        self, lane: Lane, told: tuple[str, str], other: tuple[int, str], turn: int
+    ) -> None:
+        lane.plan(V1, OLD_HEAD)
+        lane.finish(_review(_item("src/a.py:200", "export skips page 1")))
+        lane.plan(V2)
+        text = lane.finish(
+            _review(*[_item(*told), _item(f"src/a.py:{other[0]}", other[1])][::turn])
+        )
+        assert f"{told[0]} -- {told[1]}\n" in text and "[BLOCK-MERGE]" in text
+        assert f"- LATER src/a.py:{other[0]} -- {other[1]}" in lane.shown
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "BLOCKING -- src/a.py:2 -- -v drops *.py",
+            "BLOCKING -- `src/a.py:14` -- [R2-1] -v drops *.py",
+            "**BLOCKING — src/a.py:2 — -v drops *.py**",
+            "- **BLOCKING: `src/a.py`: -v  drops *.py**",
+            "BLOCKING -- -v drops *.py src/a.py:14",
+        ],
+    )
+    def test_the_claim_of_a_title_is_read_without_its_frame(self, title: str) -> None:
+        assert rr.title_text({"title": title}) == "-v drops *.py"
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "**BLOCKING — src/a.py:{}** (origin: validation)",
+            "**BLOCKING — src/a.py:{} (origin: validation)**",
+            "BLOCKING -- `src/a.py:{}` **(origin: validation)**",
+        ],
+    )
+    def test_the_mark_of_an_added_finding_is_no_claim(self, title: str) -> None:
+        """Two findings that validation added in one file read as one, whatever they said."""
+        told = [
+            rr.split_findings(f"{title.format(line)}\nTrigger: {trigger}\nAnchor: defect")[1][0]
+            for line, trigger in ((5, "two saves race"), (300, "an empty name arrives"))
+        ]
+        assert [rr.title_text(item) for item in told] == ["two saves race", "an empty name arrives"]
+        assert not rr.same_item(*told)
+
+    @pytest.mark.parametrize("claim", ["it skips `__init__`", "it rejects refs/heads/*"])
+    def test_the_mark_is_shown_and_the_claim_stays_whole(self, claim: str) -> None:
+        title = f"BLOCKING -- src/a.py:5 -- {claim} (origin: validation)"
+        found = rr.split_findings(f"{title}\nAnchor: defect")[1]
+        assert found[0]["title"] == title and rr.title_text(found[0]) == claim
+
+    def test_a_long_path_does_not_make_two_claims_alike_or_different(self) -> None:
+        place = "src/client/vendors/github/errors.py:10"
+        told = {"title": f"BLOCKING: {place}: Retry on HTTP 401"}
+        again = {"title": f"BLOCKING -- `{place}` -- Retry on HTTP 401"}
+        assert rr.title_match(told, again) == 1.0
+        assert 0 < rr.title_match(told, {"title": f"BLOCKING: {place}: Retry on HTTP 403"}) < 1
+        assert rr.title_match(told, {"title": f"BLOCKING: {place}: Rows are lost"}) == 0
 
     def test_only_the_moved_item_leaves_a_mixed_review(self, lane: Lane) -> None:
         _blocked_first_round(lane)
@@ -278,6 +385,8 @@ class TestRebasesAndReruns:
         assert lane.plan(moved, delta="")["mode"] == "carry"
         text = run_rounds("carry", "--head", HEAD, "--out", str(lane.out))
         assert text.startswith("No findings.") and f"[GPT-REVIEWED] {HEAD}" in text
+        lane.finish(text)
+        assert lane.state["head"] == HEAD and lane.state["round"] == 1, "a carry is no review"
 
     def test_a_rebase_with_an_open_item_settles_it(self, lane: Lane) -> None:
         _blocked_first_round(lane)
@@ -386,11 +495,98 @@ class TestTheMemoryLine:
             "open": items,
             "later": items,
             "ruled": items,
+            "extreme": [[HEAD, "src/a.py:1", items[0]["text"][:900]]],
         }
         line = rr.encode_state("gpt", state)
         assert len(line) <= rr.MAX_STATE_CHARS
         back = rr.decode_state(line, "gpt")
         assert back and [i["id"] for i in back["open"]] == [i["id"] for i in items]
+        assert back["extreme"] == state["extreme"], "other detail goes first"
+        state["extreme"] = [[HEAD, f"src/{n}.py:1", i["text"]] for n, i in enumerate(items)]
+        back = rr.decode_state(rr.encode_state("gpt", state), "gpt")
+        assert back and len(back["extreme"]) == len(items)
+        assert all(why.endswith(" [cut to fit]") for *_, why in back["extreme"])
+
+
+class TestTheRoundLimit:
+    @pytest.fixture
+    def late(self, lane: Lane) -> Lane:
+        """A lane with one open item, about to finish the round after the last one."""
+        for number in range(1, rr.ROUND_LIMIT + 1):
+            lane.plan(V1.replace("+one", f"+one {number}"), f"{number}" * 40)
+            lane.finish(_review(_item("src/a.py:11", "the second save is dropped")))
+        assert lane.state["round"] == lane.state["reviews"] == rr.ROUND_LIMIT
+        return lane
+
+    def test_an_ordinary_item_no_longer_blocks(self, late: Lane) -> None:
+        more = _patch((3, ["+more"]), path="src/new.py")
+        late.plan(V1 + more, delta=FIX + more)
+        still, new = _item("src/a.py:11", "[R1-1] still open"), _item("src/new.py:3", "a row")
+        assert "[BLOCK-MERGE]" not in late.finish(_review(still, new))
+        assert f"after round {rr.ROUND_LIMIT}" in late.shown and late.shown.count("- LATER") == 2
+
+    def test_every_item_this_run_moved_is_shown(self, late: Lane) -> None:
+        late.plan(V2)
+        moved = [_item("src/a.py:12", f"row {chr(65 + n) * 5} is lost") for n in range(45)]
+        assert "[BLOCK-MERGE]" not in late.finish(_review(*moved))
+        assert all(f"row {chr(65 + n) * 5} is lost" in late.shown for n in range(45))
+        late.plan(V1, OLD_HEAD)
+        late.finish(f"No findings.\n[GPT-REVIEWED] {OLD_HEAD}\n")
+        assert late.shown.count("- LATER") == rr.LATER_SHOWN, "the older ones are cut"
+
+    def test_a_crash_loop_blocks_in_any_round(self, late: Lane) -> None:
+        late.plan(V2)
+        found = _item("src/a.py:12", "the loop waits", "persist-before-you-publish", "a crash loop")
+        assert "[BLOCK-MERGE]" in late.finish(_review(found))
+
+    def test_a_memory_line_that_counted_carried_verdicts_starts_at_one(self, late: Lane) -> None:
+        old = {k: v for k, v in late.state.items() if k != "reviews"}
+        late.post(f"{MARKER}\n{rr.encode_state('gpt', old)}\n## GPT 6.2 Review\n")
+        late.plan(V2)
+        late.finish(_review(), "none")
+        assert "_Review round 1:" in late.shown, "a run without a verdict keeps the line"
+        late.plan(V2, delta=FIX)
+        found = _item("src/a.py:12", "export skips page 1")
+        assert "[BLOCK-MERGE]" in late.finish(_review(found))
+        assert "_Review round 2:" in late.shown
+        assert [i["id"] for i in late.state["open"]] == [f"R{rr.ROUND_LIMIT + 1}-1"]
+
+    def test_an_open_item_whose_file_the_author_left_alone_still_blocks(self, late: Lane) -> None:
+        more = _patch((3, ["+more"]), path="src/new.py")
+        late.plan(late.old + more, delta=more)
+        text = late.finish(_review(_item("src/a.py:11", "[R1-1] the second save is dropped")))
+        assert "[BLOCK-MERGE]" in text
+
+    def test_a_dangerous_item_blocks_in_any_round(self, late: Lane) -> None:
+        late.plan(V2)
+        text = late.finish(_review(_item("src/a.py:11", "a key leaks", "residual/security")))
+        assert "[BLOCK-MERGE]" in text
+
+
+class TestWhenABlockingRuleIsWeighed:
+    def _line(self, lane: Lane) -> str:
+        return run_rounds("weigh", "--out", str(lane.out))
+
+    def test_the_flag_decides_until_the_third_review(self, lane: Lane) -> None:
+        lines = []
+        for number in range(1, rr.WEIGH_RULES_FROM + 1):
+            lane.plan(V1.replace("+one", f"+one {number}"), f"{number}" * 40)
+            lines.append(self._line(lane))
+            lane.finish(_review(_item("src/a.py:11", "the second save is dropped")))
+        assert not any(lines[:-1])
+        assert f"RULE FLAGS: WEIGH (review {rr.WEIGH_RULES_FROM} " in lines[-1]
+
+    def test_a_rebase_uses_up_no_review(self, lane: Lane) -> None:
+        for number in range(1, rr.WEIGH_RULES_FROM + 3):
+            lane.plan(V1, f"{number}" * 40)
+            lane.finish(f"No findings.\n[GPT-REVIEWED] {lane.head}\n")
+        lane.plan(V2)
+        assert self._line(lane) == "", "this is the second review that reads code"
+
+    def test_the_contract_waits_for_the_line_the_script_writes(self) -> None:
+        contract = (PROMPTS / "gpt-block-adjudication.md").read_text(encoding="utf-8")
+        assert "`RULE FLAGS: WEIGH`" in contract
+        assert "reason=security-class" in contract.partition("RULE FLAGS: WEIGH")[2]
 
 
 class TestThePlacesInAPatch:

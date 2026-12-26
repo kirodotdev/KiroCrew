@@ -366,7 +366,7 @@ async def _start_channel_host(
     started_with_preview = root is not None and preview_gate(PREVIEW_NAME, root, logger)
     from kiro_crew.channel_host.bot_messaging_boot import start_bot_messaging
 
-    await start_bot_messaging(orch, permitted)
+    await start_bot_messaging(orch)
     # shortcut: the switch is read at start only, so it takes effect after a restart
     # (its Settings row says so); a live start/stop needs the dashboard to reach the
     # orchestrator, which config_watch cannot today. The entries of a host that runs

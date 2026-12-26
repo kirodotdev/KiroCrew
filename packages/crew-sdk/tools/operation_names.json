@@ -73,6 +73,7 @@
   "patch_v1_crew_owner_grants_grant_id": "updateOwnerGrant",
   "delete_v1_crew_owner_grants_grant_id": "revokeOwnerGrant",
   "post_v1_crew_owner_grants_grant_id_resume": "resumeOwnerGrant",
+  "post_v1_crew_owner_grants_grant_id_renew": "renewOwnerRemoteGrant",
   "get_v1_crew_owner_grant_requests": "listOwnerGrantRequests",
   "get_v1_crew_owner_grant_requests_request_id": "getOwnerGrantRequest",
   "post_v1_crew_owner_grant_requests_request_id_decision": "decideOwnerGrantRequest",

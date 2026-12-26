@@ -1637,7 +1637,7 @@ extrapolation from shard count. Full-run coverage combines ordinary shards with
 the required IPv6 artifact.
 
 The Linux coverage command retains the `kiro_crew` package-name boundary. It
-additionally selects only the AWS Control crew packaging directory: it contains
+additionally selects only the crew packaging directory: it contains
 source already included in that boundary's reports, but synthetic builder module
 names can otherwise lose executed lines depending on import order. Selecting
 all of `src/kiro_crew` instead also admits vendored libraries, standalone skill
@@ -4332,8 +4332,7 @@ AL2023 repositories, PyPI and the pinned kiro-cli tarball. Measured cold: ~100 s
 build for a 1.5 GB image. Like `docker-smoke.yml` it is absent from `pr-readiness.yml`'s lane list: that file
 resolves lanes by workflow file and a lane reading "(not started)" freezes the verdict at
 pending, which a paths-filtered lane would do on most PRs. Everything the lane builds and
-runs belongs to the aws-control app, so the workflow leaves the repository with that app;
-Kiro Crew core does not depend on it.
+runs is core's own `src/kiro_crew/crew_image/`.
 
 **`helm-chart-ci.yml`** is paths-filtered to `deploy/helm/**`, its CI inputs in
 `.github/helm-ci/` and itself. It lints and renders the kiro-crew chart, then
@@ -4683,7 +4682,9 @@ Two of its `BLOCK` triggers are read off the evidence rather than judged, so the
 - **Product shape needs a recorded decision (lens 9).** An item that changes a
   default, changes what a first-class loop, monitor, agent, skill or command does by
   default, or removes or replaces an existing user-facing capability, must trace to a
-  decision the repository already recorded: an RFC under `docs/request-for-change/`
+  decision the repository already recorded: an entry under `docs/decisions/` that the
+  description links, that the **base** commit carries and that decides this shape in a part
+  no later entry replaces; an RFC under `docs/request-for-change/`
   that the **base** commit carries with one of exactly four statuses -- `accepted`,
   `in-progress`, `partial`, `implemented`, the directory README's vocabulary for
   "design agreed"; `draft`, `superseded` and any undefined value are not a decision,
@@ -4692,14 +4693,16 @@ Two of its `BLOCK` triggers are read off the evidence rather than judged, so the
   `/ai-review override first-principles <head>`
   on that head. The same-repo and the fork lane both honour the override before the
   model runs. The workflow writes the RFC status list from the base sha in the same
-  step that extracts the contract, so a PR cannot record its own decision by flipping
-  `status:` or shipping the RFC beside the change -- both read as `draft`. That base sha
+  step that extracts the contract. `round_decided` then adds each linked entry as `accepted`.
+  An entry that a later one names on its `Supersedes:` line is added as `partial`. Every
+  later record that names the entry is added too. So a PR cannot record its own decision by
+  flipping `status:` or shipping the RFC beside the change -- both read as `draft`. That base sha
   is the one the triggering event recorded, and a bare re-run reuses it: once the RFC has
   merged, the author pushes a commit (or rebases) to have the lane read a base that
   carries it -- a re-run alone cannot clear (c). Missing
   both: `BLOCK`, punchline `product-shape change without accepted RFC`. This is not
   the lane asking for a document (which it may not do); it reports that a required
-  record is absent and names the two ways it gets made. This is also the First
+  record is absent and names the ways it gets made. This is also the First
   Principles lane's *cannot evaluate*: the recorded decision is the one piece of
   evidence this lane requires and cannot produce itself (consumer counts it greps for
   under lens 5; a decision it may not make), so its absence on a product-shape item is
@@ -4836,33 +4839,36 @@ in. In both lanes such a finding is tagged `(origin: validation)` in the posted
 review, because it is un-falsified by construction: the tag is what lets a reader
 weight it accordingly, and what lets the precision of self-added findings be
 compared against survivors' rather than assumed equal. Pass 2 is the only
-gated verdict. Falsification raises precision *within a single run*. The Opus lane
-carries no state between rounds: it judges only the current SHA's code. The GPT lanes
-do carry state, and the next section says what for.
+gated verdict. Falsification raises precision *within a single run*. The lanes
+also carry state between rounds, and the next section says what for.
 
-### Review rounds: the GPT list only shrinks
+### Review rounds: a list only shrinks, and a pass stays
 
 One review run finds only part of the defects in a change. A lane that reads the whole
 diff again on every push therefore draws a new sample each time, and an author who fixes
-everything still gets new findings on code nobody touched. So both GPT lanes remember
-what they reviewed, and `.github/scripts/review_rounds.py` decides what a later round may
-still block on. The model proposes, and the script decides.
+everything still gets new findings on code nobody touched. So the lanes remember what
+they reviewed, and `.github/scripts/review_rounds.py` decides what a later round may
+still block on. The model proposes, and the script decides. UX and Security Scope do not
+use it.
+
+**GPT and Opus keep a list**, on the same-repo and the fork lane:
 
 | Round | When | What the lane reads | What can block |
 |---|---|---|---|
-| First | no earlier completed review is on record, or nothing is open and the goal changed | the whole diff, in eight discovery passes with four different lenses (`gpt-discovery.sh`), then one falsification pass | every item that passes the BLOCK BAR |
+| First | no earlier completed review is on record, or nothing is open and the goal changed | the whole diff. GPT makes eight discovery passes with four different lenses (`gpt-discovery.sh`), then one falsification pass. Opus makes its two passes, and neither one caps the list | every item that passes the BLOCK BAR |
 | Later | the pull request's own patch changed, or an item is open | the open items, and what the author changed since the last review | an open item that still fails; a new item within 10 lines of a line the author changed; a new item in a dangerous class anywhere |
 | Carried | nothing is open, and neither the patch nor the goal changed (a rebase) | nothing, no model runs | nothing, the earlier verdict stands |
 
 - **What the author changed** is what git finds (`round_delta` in `review-round.sh`). It
   merges the change the last review read onto the current base (`git merge-tree`), then
   compares the result with the code under review. A rebase, a merge of the base or a base
-  that moved leaves nothing. A resolved conflict is the author's change. The merge starts
-  at the fork point that review recorded, so a pull request that moves to another target
-  branch shows the commits this adds.
+  that moved leaves nothing. A resolved conflict is the author's change. A conflict that
+  leaves no markers, such as a file the base deleted, cannot be compared, and the lane
+  reviews the whole diff. The merge starts at the fork point that review recorded, so a
+  pull request that moves to another target branch shows the commits this adds.
 - **The goal** is the title, and the description above its `## What changed` heading. What
   stands below that heading says how, and an author updates it with every fix.
-- **A later push with more than 300 changed lines** gets the eight passes too, because
+- **A later push with more than 300 changed lines** gets GPT's eight passes too, because
   what one pass misses in new code would count as reviewed from then on.
 - **A new item on unchanged code** moves to a `Later` list at the end of the comment. It
   does not block and needs no answer. Fix a cheap one with the next push, or list them
@@ -4872,8 +4878,20 @@ still block on. The model proposes, and the script decides.
   item's Anchor names a `residual/` class, a security rule or one of four other rules, or
   its Trigger or Outcome says so (`data loss`, `credential`). A test keeps the lists in
   `is_dangerous` equal to the fence.
+- **From round 3 (`WEIGH_RULES_FROM`)** the GPT adjudicator weighs a finding anchored to a
+  rule with `blocking: true`. In the first two rounds the flag alone upholds it. The script
+  writes the line that tells the adjudicator (`weigh`). A finding about a permission, an
+  approval or the sandbox, and a dangerous class, are never weighed.
+- **After round 5 (`ROUND_LIMIT`)** only a dangerous class blocks. Every other item moves
+  to `Later`, and the author lists what is left in one follow-up issue. An open item
+  still blocks while the author has not changed its file since the last review, so a push
+  that ignores it does not wait it out.
 - **`fixed` is a claim.** The lane opens the code for each open item. An item that still
   fails stays open, whatever the disposition says. A rebuttal or an override closes it.
+- **An open item is known by its id**, which the lane is told to keep. Without the id, the
+  script compares the words of the title in the same file, which is a best effort: the
+  most alike title wins, then the nearest line. Another claim at the same place is a new
+  item, because an edit elsewhere can have fixed the open one.
 - **The memory** is one `<!-- ai-review-round ... -->` line, the second line of the
   lane's comment. It is read only there and only from `github-actions[bot]`. Model text
   starts below it, so no review can forge one. The text is scrubbed before anything goes
@@ -4881,6 +4899,62 @@ still block on. The model proposes, and the script decides.
   items only of the head it names. A missing or broken line means the next review is a first one.
 - **The scripts and prompts come from the base commit.** A base without them gets one
   pass over the whole diff and no memory, as before.
+
+**Design and First Principles give one verdict**, so they keep the head they passed. A
+later push keeps the pass, and no model runs, until one of these is true:
+
+- The goal changed.
+- The author changed more than 100 lines **and** more than half as many lines as the
+  judged patch has (`STAY_LINES`, `STAY_SHARE`). The count runs from the head that was
+  judged, not from the last push, so many small pushes add up. A changed binary file has
+  no lines to count, so it counts as over the limit.
+
+A `BLOCK` is not remembered: the next push is judged in full. An override counts as a pass
+of that head, on the same two conditions, so a maintainer states one decision once and not
+again on every push. The comment of a kept pass names the judged head, the reason, and
+whether the lane passed it or a person released it.
+
+### Project memory: what the GPT lane is told was already decided
+
+[docs/decisions/](../decisions/README.md) and [docs/request-for-change/](../request-for-change/README.md)
+hold what this repository decided and what it is building. A lane that does not know them
+reports a decided behaviour as a defect, asks for a part that another pull request brings,
+or misses that a change undoes a decision. GPT did not look: it never named the decision
+that a change broke. So before the model runs, `.github/scripts/project_memory.py` picks the
+records nearest to the change. The GPT finder and its adjudicator read them with
+`review-prompts/project-memory.md`, which says how to use them.
+
+- **What is picked:** every record the description cites, then at most 10 decisions, 6
+  running projects (`accepted`, `in-progress`, `partial`) and 2 `implemented` ones. The
+  script ranks them by the words they share with the title, the description and the
+  changed paths. No model runs. The list ends at 20,000 bytes (`MAX_BYTES`), and the
+  records nearest to the change come first.
+- **What is left out:** a `draft`, superseded or withdrawn plan that the description does
+  not cite.
+- **An entry that a later one names on its `Supersedes:` line** says so in its row, up to the
+  newest one. That line is the one way to change a decision ([rule 3](../decisions/README.md)),
+  so the script reads no other wording. Any other agreed record that names one is shown as
+  `also named in ...`. The lane gets the text of all of them and reads what they changed.
+- **First Principles does not get the list.** With it, the lane passed a change it blocks
+  without it: a product shape that only a `draft` supports (measured on #56335). Its lens 9
+  accepts an entry that the description links, and a script (`project_memory.py --linked`)
+  puts that entry in the RFC status list, with the records that name it and a copy of the
+  base commit's text. When the lane had to search for one itself, it passed that change more
+  often.
+- **The other lanes do not get the list either.** Opus and Design search `docs/decisions/`
+  on their own, and the list changed nothing: Opus reported the broken decision in 3 of 4
+  runs with it and without it, and Design named it in 2 of 4.
+- **Only the base commit counts.** The pull request's text decides which records are
+  shown. It cannot add a record or change one: a record it adds or edits is a proposal.
+- **What a record settles:** GPT does not report a decided behaviour as a defect, and the
+  adjudicator downgrades such a finding with `reason=recorded-decision:<file name>`. The
+  script lists the names that count (`settles.txt`): `docs/decisions/` entries that the
+  adjudicator was given and that no later one supersedes. An RFC is context only, because its
+  parts change while it is built. A ruling with another name settles nothing. A record never settles a finding the adjudication fence withholds.
+- **When it fails**, the review runs without the list and the job shows a warning.
+- **The list is not complete.** On 181 merged pull requests whose description links a
+  record, the script found 84% of the linked records from the rest of the text. GPT
+  still greps `docs/decisions/` for the control or key a change touches.
 
 ### Verdicts are structured markers
 
@@ -5522,7 +5596,8 @@ one.
 `pr_status.py` reads the marker too, and reports an accepted record as its own row —
 `GPT: OVERRIDDEN by @<actor>` — rather than as a fresh stamp. The two markers prove
 different things: `[<NAME>-REVIEWED] <sha>` is proof a **model** produced a verdict for
-this commit, and the override record is proof a **writer** adjudicated it (in person, or
+this commit, or for the earlier head whose verdict
+[a review round](#review-rounds-a-list-only-shrinks-and-a-pass-stays) kept, and the override record is proof a **writer** adjudicated it (in person, or
 through their agent with an `agent:` reason) on a path where
 the model is deliberately not re-run, so no stamp exists to find. Without that, an
 accepted override turns the lane's check green while the canonical script still reports
@@ -5537,10 +5612,12 @@ head. The handler validates the command shape, a 7-to-40-hex SHA that must be th
 **current** head, writer-or-above permission, a release class with its requirement,
 and a reason of 20 to 500 characters, then posts a **bot-authored** marker comment
 that the reviewer workflows trust. Raw PR comments can never turn a gate green directly; only that marker can.
-The scope is **this commit only**, so a new push needs a new judgment. The GPT lanes
-keep one part of it: the items that were open when a writer released them stay settled
-(see [Review rounds](#review-rounds-the-gpt-list-only-shrinks)), while code the lane has
-not read yet still gets its review on the next push. The workflow then re-runs the affected reviewer, cancelling an in-flight run first so its stale
+On the UX and Security Scope lanes the scope is **this commit only**, so a new push
+needs a new judgment. The other lanes remember a release (see
+[Review rounds](#review-rounds-a-list-only-shrinks-and-a-pass-stays)). On GPT and Opus the
+items that were open stay settled, and code the lane has not read yet still gets its
+review on the next push. On Design and First Principles the release counts as a pass until
+the goal or most of the patch changes. The workflow then re-runs the affected reviewer, cancelling an in-flight run first so its stale
 verdict cannot race the human decision. The re-run's `Resolve human override` step
 reads the record before any credential or model call and, when it holds, skips the
 review: the lane completes its check `success` and replaces its slot comment with a
@@ -7049,7 +7126,15 @@ long as before. The Opus lane and `gpt-review-core.md` are unchanged.
 GPT runs two passes. Pass 1 discovers candidates, in eight calls when it reads much new
 code and in one otherwise (see "Review rounds"); pass 2 attempts to falsify each
 candidate and emits the only GPT verdict exposed to the comment and gate. Blocking candidates may then receive a
-separate, conditional Opus 5.5 adjudication. Pass 2 also drops or downgrades a
+separate, conditional Opus 5.5 adjudication. It rules on two sets. An ordinary finding is
+downgraded when its remedy costs more than the harm it prevents. A finding anchored to a
+rule with `blocking: true` is upheld for the flag alone until round 3. A security-class finding
+is never downgraded for cost. On a pull request from this repository it is released only
+by a `FLAG`: the adjudicator confirmed the finding, and every condition that reaches it is
+so extreme that it does not block. The comment lists it with the reason and the commit,
+also on every later push. A finding that
+another person can trigger on purpose is never a `FLAG`. A fork pull request releases
+none, because its author is not a writer here. Pass 2 also drops or downgrades a
 candidate that fails the IMPACT FLOOR, a BLOCKING candidate that lacks a
 Trigger or an Outcome it re-derived, and a
 relocated variant of a ledger-adjudicated class; an adjudication goes stale

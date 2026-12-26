@@ -810,8 +810,11 @@ each surface does what it did before.
    `usage_limit_cron_hold.usage_limit_wait` / `usage_limit_held_run`), and the board row carries
    `usage_limit_held_until`, so the Schedule list shows the wait in muted text
    instead of the red Failed badge and the rail does not flag it. The run's tab gets
-   one row naming the reset; the bell rings once per window (two resets within a
-   minute are one window), not once per job, and never for a silent job. A command
+   one row naming the reset, in the job's own zone as its run stamp and
+   schedule label are; a job that follows the host reads the host's clock. The
+   bell rings once per window (two resets within a minute are one window), not
+   once per job, and never for a silent job; it names the reset in the zone of the
+   job it rings for. A command
    or script job and a one-shot (`at`, `delete_after_run`) are not held: a
    one-shot never runs again after a failed run, so it keeps its failure alert.
 4. **Background passes wait.** Every surface that sees the limit records the

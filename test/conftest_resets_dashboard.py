@@ -6,11 +6,23 @@ its own. Plain module, never collected.
 
 from __future__ import annotations
 
+import itertools
 import sys
 from collections import OrderedDict
+from importlib import import_module
 from typing import Any
 
 from conftest_guards import per_test_guard
+
+
+def _if_loaded(name: str) -> Any:
+    """The module *name* once it is in ``sys.modules``, else None: never the first to load it.
+
+    A pool thread the test started may be loading it just then, and ``sys.modules`` holds
+    it from the first line on. ``import_module`` waits on its import lock for the rest.
+    Bound here, so a test that still patches ``importlib`` at teardown does not reach it.
+    """
+    return import_module(name) if sys.modules.get(name) is not None else None
 
 
 @per_test_guard
@@ -64,7 +76,7 @@ def _forget_chat_turn_event_writes():
     """
 
     def clear():
-        module = sys.modules.get("kiro_crew.dashboard.crew_api_chat_turn_events")
+        module = _if_loaded("kiro_crew.dashboard.crew_api_chat_turn_events")
         if module is not None:
             module._PENDING_WRITES.clear()
             module._OPEN_TASKS.clear()
@@ -92,7 +104,7 @@ def _forget_chat_list_event_books():
     """
 
     def clear():
-        module = sys.modules.get("kiro_crew.dashboard.crew_api_chat_list_events")
+        module = _if_loaded("kiro_crew.dashboard.crew_api_chat_list_events")
         if module is not None:
             module._BOOKS.clear()
             module._WAITING.clear()
@@ -100,7 +112,7 @@ def _forget_chat_list_event_books():
             module._SOON.clear()
             module._STARTED.clear()
         # The live turn stream's records (crew_api_chat_stream), keyed by state too.
-        stream = sys.modules.get("kiro_crew.dashboard.crew_api_chat_stream")
+        stream = _if_loaded("kiro_crew.dashboard.crew_api_chat_stream")
         if stream is not None:
             stream._BOOKS.clear()
 
@@ -123,11 +135,11 @@ def _forget_chat_event_streams():
     """
 
     def clear():
-        records = sys.modules.get("kiro_crew.dashboard.crew_api_chat_event_records")
+        records = _if_loaded("kiro_crew.dashboard.crew_api_chat_event_records")
         if records is not None:
             with records._gateway_lock:
                 records._gateway = None
-        events = sys.modules.get("kiro_crew.dashboard.crew_api_chat_events")
+        events = _if_loaded("kiro_crew.dashboard.crew_api_chat_events")
         if events is not None:
             for table in (events._CHATS, events._TURNS, events._SEEN, events._TURN_CHATS):
                 table.clear()
@@ -207,8 +219,8 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     are reset the same way: ``dashboard.background_tasks._UNINSTALL`` (what their install
     undoes) and ``agent_sdk.background_tasks.STORE`` (the gateway's one record, which the
     KAS and Claude adapters write), so no test inherits another's tasks or listeners, and
-    so are ``agent_sdk.held_job_notices._HELD`` (the notices KAS holds for a running turn)
-    and its drop counts.
+    so are ``agent_sdk.held_job_notices._HELD`` (the notices KAS holds for a running turn),
+    its drop counts and the order it holds them in.
     Each module is only reset when it is loaded, so the floor imports nothing.
     """
     for name, attr in (
@@ -237,6 +249,7 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     if held is not None:
         _floor_monkeypatch.setattr(held, "_HELD", OrderedDict())
         _floor_monkeypatch.setattr(held, "_DROPPED", dict.fromkeys(held._DROPPED, 0))
+        _floor_monkeypatch.setattr(held, "_ORDER", itertools.count())
     dash = sys.modules.get("kiro_crew.dashboard.background_tasks")
     if dash is not None:
         _floor_monkeypatch.setattr(dash, "_GRANT_ENDED_AT", [0.0])

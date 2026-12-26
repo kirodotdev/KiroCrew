@@ -18,6 +18,8 @@ from kiro_crew.platform.defaults import (
     BUILTIN_REMOTE_PROVISIONER,
     FARGATE_PROVISIONER_ID,
     FARGATE_REMOTE_PROVISIONER,
+    LIGHTSAIL_PROVISIONER_ID,
+    LIGHTSAIL_REMOTE_PROVISIONER,
     DefaultRemoteProvisionerProvider,
 )
 from kiro_crew.platform.interfaces import (
@@ -26,6 +28,63 @@ from kiro_crew.platform.interfaces import (
     RemoteProvisionerProvider,
 )
 from kiro_crew.sandbox import SandboxCeilingUnsealable
+
+#: The lanes the stock build always lists: EC2 and Lightsail. The others need a
+#: ``cloud.json`` block.
+STOCK_IDS = [BUILTIN_PROVISIONER_ID, LIGHTSAIL_PROVISIONER_ID]
+
+
+class TestLightsailLane:
+    """Always listed, a pod lane that bills and is removed by delete."""
+
+    def test_the_descriptor(self):
+        row = LIGHTSAIL_REMOTE_PROVISIONER
+        assert (row.id, row.kind, row.short_label) == (
+            "aws_lightsail",
+            "aws_lightsail",
+            "Lightsail",
+        )
+        assert row.pod_transport == ("run", "forward")
+        assert row.billed_to_owner is True and row.attaches is False
+        assert row.posix_only is True
+        assert row.confirm_before_launch == ""
+
+    def test_each_lanes_shapes_are_its_size_maps(self):
+        """The descriptors carry the size maps of ``cloud/`` (kept off its import graph)."""
+        from kiro_crew.cloud import lightsail_sizes, sizes
+
+        ec2 = {k: (m, v, r) for k, m, v, r in BUILTIN_REMOTE_PROVISIONER.size_shapes}
+        assert ec2 == {
+            t.key: (t.instance_type, t.vcpu, t.ram_gb) for t in sizes.TIERS_BY_KEY.values()
+        }
+        light = {k: (m, v, r) for k, m, v, r in LIGHTSAIL_REMOTE_PROVISIONER.size_shapes}
+        assert light == {
+            k: (b.bundle_id, b.vcpu, b.ram_gb) for k, b in lightsail_sizes.BUNDLES.items()
+        }
+        assert BUILTIN_REMOTE_PROVISIONER.billing == ("instance",)
+        assert LIGHTSAIL_REMOTE_PROVISIONER.billing == ("instance", "run_command", "session")
+
+    def test_a_lane_row_says_how_long_its_pod_status_may_be_reused(self):
+        """The Lightsail row carries its transport's steady keep, capped by the cache; the
+        EC2 row, whose hosts are read on every call, carries no such key."""
+        from kiro_crew.apps.host_pods_status_cache import MAX_KEEP_SECS
+        from kiro_crew.apps.hosts_sdk import lane_row
+        from kiro_crew.cloud.lightsail_engine import LightsailPodTransport
+
+        steady = LightsailPodTransport.STEADY_KEEP_SECS
+        assert LIGHTSAIL_REMOTE_PROVISIONER.status_cache_secs == steady
+        row = lane_row(LIGHTSAIL_REMOTE_PROVISIONER, ["light"])
+        assert row["status_cache_secs"] == min(steady, MAX_KEEP_SECS) == 600.0
+        assert "status_cache_secs" not in lane_row(BUILTIN_REMOTE_PROVISIONER, ["light"])
+        longer = dataclasses.replace(LIGHTSAIL_REMOTE_PROVISIONER, status_cache_secs=86400.0)
+        assert lane_row(longer, ["light"])["status_cache_secs"] == MAX_KEEP_SECS
+
+    def test_the_engine_is_the_lightsail_one(self, monkeypatch, tmp_path):
+        from kiro_crew.cloud.lightsail_engine import LightsailLaunchEngine
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        engine = DefaultRemoteProvisionerProvider().engine_for(LIGHTSAIL_PROVISIONER_ID)
+        assert isinstance(engine, LightsailLaunchEngine)
 
 
 class TestFargateLane:
@@ -74,7 +133,7 @@ class TestFargateLane:
     ):
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
         provider = DefaultRemoteProvisionerProvider()
-        assert [p.id for p in provider.provisioners()] == [BUILTIN_PROVISIONER_ID]
+        assert [p.id for p in provider.provisioners()] == STOCK_IDS
         with pytest.raises(KeyError):
             provider.engine_for(FARGATE_PROVISIONER_ID)
 
@@ -88,10 +147,7 @@ class TestFargateLane:
         self._write_config(config_dir(), block)
 
         provider = DefaultRemoteProvisionerProvider()
-        assert [p.id for p in provider.provisioners()] == [
-            BUILTIN_PROVISIONER_ID,
-            FARGATE_PROVISIONER_ID,
-        ]
+        assert [p.id for p in provider.provisioners()] == [*STOCK_IDS, FARGATE_PROVISIONER_ID]
         engine = provider.engine_for(FARGATE_PROVISIONER_ID)
         # The spec's fields come from the block, not from a default -- the engine
         # refuses to guess any of them, so a wrong value here is a wrong launch.
@@ -182,7 +238,7 @@ class TestFargateLane:
         self._write_config(config_dir(), {**self._complete_block(), "task_ttl_seconds": 0})
 
         provider = DefaultRemoteProvisionerProvider()
-        assert [p.id for p in provider.provisioners()] == [BUILTIN_PROVISIONER_ID]
+        assert [p.id for p in provider.provisioners()] == STOCK_IDS
         with pytest.raises(KeyError):
             provider.engine_for(FARGATE_PROVISIONER_ID)
 
@@ -202,7 +258,7 @@ class TestFargateLane:
 
         self._write_config(config_dir(), {"cluster": "only-a-cluster"})
         provider = DefaultRemoteProvisionerProvider()
-        assert [p.id for p in provider.provisioners()] == [BUILTIN_PROVISIONER_ID]
+        assert [p.id for p in provider.provisioners()] == STOCK_IDS
         with pytest.raises(KeyError):
             provider.engine_for(FARGATE_PROVISIONER_ID)
 
@@ -222,7 +278,7 @@ class TestFargateLane:
 
         self._write_config(config_dir(), {**self._complete_block(), "secrets": []})
         provider = DefaultRemoteProvisionerProvider()
-        assert [p.id for p in provider.provisioners()] == [BUILTIN_PROVISIONER_ID]
+        assert [p.id for p in provider.provisioners()] == STOCK_IDS
         with pytest.raises(KeyError):
             provider.engine_for(FARGATE_PROVISIONER_ID)
 
@@ -239,7 +295,7 @@ class TestFargateLane:
 
         monkeypatch.setattr(cloud_config.CloudConfig, "load", classmethod(boom))
         provider = DefaultRemoteProvisionerProvider()
-        assert [p.id for p in provider.provisioners()] == [BUILTIN_PROVISIONER_ID]
+        assert [p.id for p in provider.provisioners()] == STOCK_IDS
 
     def test_the_block_is_read_per_call_not_cached(self, monkeypatch, tmp_path):
         """An operator who edits the file gets the answer from the next request."""
@@ -247,11 +303,11 @@ class TestFargateLane:
         from kiro_crew.config.loader import config_dir
 
         provider = DefaultRemoteProvisionerProvider()
-        assert [p.id for p in provider.provisioners()] == [BUILTIN_PROVISIONER_ID]
+        assert [p.id for p in provider.provisioners()] == STOCK_IDS
         self._write_config(config_dir(), self._complete_block())
         assert FARGATE_PROVISIONER_ID in [p.id for p in provider.provisioners()]
         (config_dir() / "cloud.json").unlink()
-        assert [p.id for p in provider.provisioners()] == [BUILTIN_PROVISIONER_ID]
+        assert [p.id for p in provider.provisioners()] == STOCK_IDS
 
     def test_the_descriptor_names_its_own_kind_so_the_dashboard_skips_it(self):
         """``kind`` equals the id, deliberately.
@@ -331,7 +387,7 @@ class TestDescriptor:
 class TestDefaultProvider:
     def test_lists_exactly_the_builtin(self):
         rows = DefaultRemoteProvisionerProvider().provisioners()
-        assert rows == [BUILTIN_REMOTE_PROVISIONER]
+        assert rows == [BUILTIN_REMOTE_PROVISIONER, LIGHTSAIL_REMOTE_PROVISIONER]
 
     def test_engine_for_the_builtin_is_the_ec2_engine(self):
         eng = DefaultRemoteProvisionerProvider().engine_for(BUILTIN_PROVISIONER_ID)
@@ -541,7 +597,7 @@ class TestTheOperatorCanReadTheRecipientBeforeConfirming:
         nothing to show and nothing to confirm."""
         provider = self._provider(monkeypatch, tmp_path, {**self._block(), "cluster": ""})
 
-        assert [p.id for p in provider.provisioners()] == [BUILTIN_PROVISIONER_ID]
+        assert [p.id for p in provider.provisioners()] == STOCK_IDS
 
     def test_the_descriptor_declares_the_field(self):
         """On the shared descriptor, so an edition's lane can carry one too rather than the

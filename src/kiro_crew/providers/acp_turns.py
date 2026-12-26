@@ -110,6 +110,10 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # consumer never reads a contradicted call as an ordinary one.
         tool_call_id_reused=e.tool_call_id_reused,
         shell_classified=e.shell_classified,
+        # Dropping this refuses a codex read that breaks an owner's rule with no card.
+        stated_commands=e.stated_commands,
+        stated_input=e.stated_input,
+        judged_as=e.judged_as,
         # Dropping this would let a KAS spawn reach the prompt unvetted
         # against the spawn policy on this surface.
         spawn_target=e.spawn_target,
@@ -140,6 +144,7 @@ def _to_llm_event(e: Any) -> LLMEvent:
         spec_write_allowlist=e.spec_write_allowlist,
         spec_write_cwd=e.spec_write_cwd,
         session_cwd=e.session_cwd,
+        asking_session=e.asking_session,
         # The self-kill floor's real ``$KIROCREW_SCRATCH``; dropping it only refuses.
         scratch_binding=e.scratch_binding,
         # Same row as spec_granted_builtins, with the denies it is checked against.

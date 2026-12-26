@@ -14,7 +14,7 @@
  * a component's effects in registration order, so moving one is a behaviour
  * change even when every test of the moved code still passes.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type Dispatch, type SetStateAction, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type Dispatch, type SetStateAction, type RefObject } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
 import { RotateCw } from 'lucide-react'
 import { useReducedMotion } from 'framer-motion'
@@ -46,11 +46,13 @@ import MateEntrance from './MateEntrance'
 import CrewmateImportDialog from './CrewmateImportDialog'
 import CrewComposer from './CrewComposer'
 import ErrorBoundary from '../../components/ErrorBoundary'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { useConnected } from '../../hooks/useConnected'
 import { closeAppTabs } from '../../hooks/usePanelTabs'
 import { hasNoCrewmates } from './rosterFilter'
+import { useNoticeHidden } from '../../hooks/useOutageStand'
+import { getTransportOutage, subscribeTransportOutage } from '../../api/transportHealth'
 import { useShellSlot } from '../../hooks/useShellSlot'
 import { useMeasuredHeight } from '../../hooks/useMeasuredHeight'
 import TeamView from './TeamView'
@@ -344,11 +346,24 @@ export function useMembersPageThread({
   const hadConnectionRef = useRef(false)
   const activeRowRef = useRef<MemberRosterRow | undefined>(undefined)
   activeRowRef.current = active
+  const threadFailedRef = useRef(false)
+  // An owner-only refusal is an answer, not an outage: the return does not resend it.
+  threadFailedRef.current = activeThreadFailed && !threadOutcome?.ownerOnly
   useEffect(() => {
     if (!connected) return
-    if (hadConnectionRef.current && activeRowRef.current) postThread(activeRowRef.current)
+    if (hadConnectionRef.current && activeRowRef.current) {
+      threadFailedRef.current = false
+      postThread(activeRowRef.current)
+    }
     hadConnectionRef.current = true
   }, [connected, postThread])
+  // An open that failed while the gateway was away is sent again when it is back,
+  // also when the socket never dropped or this is the page's first connect. The
+  // reconnect above clears the flag, so one return sends one.
+  const gatewayAway = useSyncExternalStore(subscribeTransportOutage, getTransportOutage) !== null
+  useEffect(() => {
+    if (!gatewayAway && threadFailedRef.current && activeRowRef.current) postThread(activeRowRef.current)
+  }, [gatewayAway, postThread])
 
   // The member whose thread POST is IN FLIGHT — the mutation's own pending
   // reading, which follows the LATEST call: a fast re-click (two POSTs out)
@@ -472,6 +487,12 @@ export function useMembersPageThreadView({
     ? Math.max(0, threadHeaderH + PHONE_STACK_TOP_PX - (topbarSlot?.offsetHeight ?? 0))
     : threadHeaderH
   const [betweenHeaderRef, betweenHeaderH] = useMeasuredHeight<HTMLDivElement>()
+  // The ConnectionBanner starts at the page's top edge: tell it how far the stack hangs.
+  const barHang = headerInBar ? headerInset : 0
+  useEffect(() => {
+    document.documentElement.style.setProperty('--bar-hang', `${barHang}px`)
+    return () => { document.documentElement.style.removeProperty('--bar-hang') }
+  }, [barHang])
   const pillStreamState = useAppSelector((s) => (pillSlotKey ? selectSlotStreamState(s, pillSlotKey) : 'idle'))
   const pillLiveSlot = useAppSelector((s) => (pillSlotKey ? slotRowByKey(s.dashboard.slots, pillSlotKey) : undefined))
   const pillQueued = useAppSelector((s) => (pillSlotKey ? (s.chat.subagentQueued?.[pillSlotKey] ?? 0) > 0 : false))
@@ -702,6 +723,12 @@ export function MembersPageThreadColumn({
     openFileGuarded, openFolderGuarded, openSessionGuarded, closedSessionActions, openBotCapabilities,
   } = sidePanel
   const { headerInset, betweenHeaderH, betweenHeaderRef, pillActivity } = threadView
+  // Opening the picked Bot's chat is a request the page makes and repeats when
+  // the gateway is back, so while the ConnectionBanner is up the column says it is opening.
+  const threadOpenFailure = activeThreadFailed && !threadOutcome?.ownerOnly
+    ? t(activeSlot ? 'pages.membersPage.thread_repair_failed' : 'pages.membersPage.thread_open_failed')
+    : null
+  const threadOpenHidden = useNoticeHidden(threadOpenFailure, true)
   // The thread answers the move-to-background chord on its dictation key's
   // terms (`pushToTalk` below): its pane is not `focused`, and the Crew
   // composer has no stop key, so neither answers it there.
@@ -862,9 +889,10 @@ export function MembersPageThreadColumn({
                   </div>
                 )}
                 {teamsNoticeShown && (
-                  <div className="px-4 pt-3 md:hidden">
+                  <div className="px-4 pt-3 md:hidden empty:hidden">
                     <ErrorNotice
                       message={t('pages.membersPage.teams_load_failed')}
+                      read
                       variant="inline"
                       askAgent
                       onDismiss={dismissTeamsNotice}
@@ -937,7 +965,7 @@ export function MembersPageThreadColumn({
                     hold an unsaved schedule draft, and Ask the agent navigates away. */}
                 {(patrol.failed || teamsNoticeShown || starError || ownerCheckFailed) && (
                   <div
-                    className={`${rosterPinned ? 'md:hidden' : ''} flex flex-col gap-2 px-4 pb-2`}
+                    className={`${rosterPinned ? 'md:hidden' : ''} flex flex-col gap-2 px-4 pb-2 empty:hidden`}
                     data-testid="member-main-roster-errors"
                   >
                     {/* The owner check behind Import from file failed: the roster
@@ -946,6 +974,7 @@ export function MembersPageThreadColumn({
                     {ownerCheckFailed && (
                       <ErrorNotice
                         message={t('pages.membersPage.owner_check_failed')}
+                        read
                         variant="inline"
                         askAgent={false}
                         testId="member-thread-owner-check-error"
@@ -954,6 +983,7 @@ export function MembersPageThreadColumn({
                     {patrol.failed && (
                       <ErrorNotice
                         message={t('pages.membersPage.patrol_error_roster')}
+                        read
                         variant="inline"
                         askAgent={false}
                         testId="member-main-patrol-error"
@@ -962,6 +992,7 @@ export function MembersPageThreadColumn({
                     {teamsNoticeShown && (
                       <ErrorNotice
                         message={t('pages.membersPage.teams_load_failed')}
+                        read
                         variant="inline"
                         askAgent={false}
                         onDismiss={dismissTeamsNotice}
@@ -1100,22 +1131,25 @@ export function MembersPageThreadColumn({
                      a cached value the last reading stands; either way the user
                      can ask for the read again in place. No hand-off: the DM
                      composer below holds an unsaved draft. */
-                  <div className="px-4 py-2 flex items-start gap-2" data-testid="member-threads-flag-error-row">
+                  <div className="px-4 py-2 flex items-start gap-2 empty:hidden" data-testid="member-threads-flag-error-row">
                     <ErrorNotice
                       message={t('pages.chat.thread.err_flag_failed')}
+                      read
                       variant="inline"
                       className="flex-1 min-w-0"
                       testId="member-threads-flag-error"
                     />
-                    <Btn
-                      disabled={threadsFlagRetrying}
-                      onClick={retryThreadsFlag}
-                      className="shrink-0"
-                      data-testid="member-threads-flag-retry"
-                    >
-                      <RotateCw className="lucide-inline" aria-hidden />
-                      {t('pages.chat.thread.retry')}
-                    </Btn>
+                    <HiddenWhileWaiting message={t('pages.chat.thread.err_flag_failed')} read>
+                      <Btn
+                        disabled={threadsFlagRetrying}
+                        onClick={retryThreadsFlag}
+                        className="shrink-0"
+                        data-testid="member-threads-flag-retry"
+                      >
+                        <RotateCw className="lucide-inline" aria-hidden />
+                        {t('pages.chat.thread.retry')}
+                      </Btn>
+                    </HiddenWhileWaiting>
                   </div>
                 )}
                 {threadsOn && threadsQuery.isError && (
@@ -1124,22 +1158,25 @@ export function MembersPageThreadColumn({
                      missing (the footers) and offers the read again in place. No
                      hand-off, for the reason the notices around it give: the DM
                      composer below holds an unsaved draft. */
-                  <div className="px-4 py-2 flex items-start gap-2" data-testid="member-threads-error-row">
+                  <div className="px-4 py-2 flex items-start gap-2 empty:hidden" data-testid="member-threads-error-row">
                     <ErrorNotice
                       message={t('pages.chat.thread.err_summary_failed')}
+                      read
                       variant="inline"
                       className="flex-1 min-w-0"
                       testId="member-threads-error"
                     />
-                    <Btn
-                      disabled={threadsQuery.isFetching}
-                      onClick={() => { void threadsQuery.refetch() }}
-                      className="shrink-0"
-                      data-testid="member-threads-retry"
-                    >
-                      <RotateCw className="lucide-inline" aria-hidden />
-                      {t('pages.chat.thread.retry')}
-                    </Btn>
+                    <HiddenWhileWaiting message={t('pages.chat.thread.err_summary_failed')} read>
+                      <Btn
+                        disabled={threadsQuery.isFetching}
+                        onClick={() => { void threadsQuery.refetch() }}
+                        className="shrink-0"
+                        data-testid="member-threads-retry"
+                      >
+                        <RotateCw className="lucide-inline" aria-hidden />
+                        {t('pages.chat.thread.retry')}
+                      </Btn>
+                    </HiddenWhileWaiting>
                   </div>
                 )}
                 {activeThreadFailed && threadOutcome?.ownerOnly && (
@@ -1155,7 +1192,7 @@ export function MembersPageThreadColumn({
                     />
                   </div>
                 )}
-                {activeThreadFailed && !threadOutcome?.ownerOnly && (
+                {threadOpenFailure && !threadOpenHidden && (
                   /* No hand-off while a cached thread is mounted under this line:
                      its DM composer still holds whatever the user typed (ChatPane
                      keeps that draft in local state), and the hand-off navigates
@@ -1169,11 +1206,7 @@ export function MembersPageThreadColumn({
                         conversation the user is looking at — it is the REPAIR
                         that failed, and the copy says so. */}
                     <ErrorNotice
-                      message={t(
-                        activeSlot
-                          ? 'pages.membersPage.thread_repair_failed'
-                          : 'pages.membersPage.thread_open_failed',
-                      )}
+                      message={threadOpenFailure}
                       report={threadOutcome?.errorReport}
                       variant="inline"
                       askAgent={!activeSlot}
@@ -1296,7 +1329,7 @@ export function MembersPageThreadColumn({
                     </ErrorBoundary>
                   </div>
                 ) : (
-                  !activeCollision && !activeThreadFailed && (
+                  !activeCollision && (!activeThreadFailed || threadOpenHidden) && (
                     <div className="flex-1 flex items-center justify-center text-xs text-muted">
                       {t('pages.membersPage.opening_thread')}
                     </div>

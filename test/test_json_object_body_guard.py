@@ -166,10 +166,24 @@ _CAP_REASONS = {
 #: opt-out, ``"<default>"`` for the shared 64 KB ceiling, or the literal
 #: expression passed for a per-route cap.
 _CAP_REGISTER: dict[str, tuple[str, str]] = {
-    # An attach-route body: an app, a destination, a port, a label and a flag, so 4 KiB is
-    # the cap (the attach route reads it, and check and detach through ``_own_host``).
-    "handlers_hosts_attach.py::api_hosts_attach": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
-    "handlers_hosts_attach.py::_own_host": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
+    # An attach-route body: an app, a destination, a port, a label, a flag and a sentence
+    # id, so 4 KiB is the cap (every attach route reads it through ``_body``).
+    "handlers_hosts_attach.py::_body": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
+    # An owner action's request (a tool name, a kind and its small arguments, a wait),
+    # a grant (an app, a kind, a scope, its terms) and a revoke (an id, or an app and a
+    # kind): 16 KiB is above the 4 KiB envelope cap of the request's arguments.
+    "handlers/owner_actions.py::api_owner_action_request": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    "handlers/owner_actions.py::api_owner_action_grant": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    "handlers/owner_actions.py::api_owner_action_revoke": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
     # Pre-existing capped sites -- the bounded read's live consumers.
     "chat_pins.py::api_chat_pins_create": ("<default>", _BOUNDED_BY_DEFAULT),
     # One field: a title of at most 200 characters, or a language model's id.
@@ -275,6 +289,12 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # The desktop agent's open_in_app: one target of at most 256 characters, so the
     # route caps the body at 4 KiB.
     "handlers/desktop_agent_sessions_routes.py::api_desktop_agent_open_in_app": (
+        "MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    # The desktop agent's screen_draw: at most 24 items of 200 points or a text each, so the
+    # route caps the body at 256 KiB.
+    "handlers/desktop_agent_screen_routes.py::api_desktop_agent_screen_draw": (
         "MAX_BODY_BYTES",
         _BOUNDED_SIZED_TO_BODY,
     ),
@@ -574,6 +594,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/aws_access.py::api_aws_access": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # the reviewed version's signature
     "handlers/config_pending.py::_resolve": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # when the loss was found, and the version the owner was shown
+    "handlers/bots_missing.py::_asked": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an op, one entry of at most 2,000 characters and an id
     "handlers/pinned_memory.py::api_pinned_memory": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an id, a verdict and one more id, each at most 600 characters
@@ -590,6 +612,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "crew_api_owner_bot_wake.py::_wake": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an action, a person, a role or one line of at most 200 characters, line numbers
     "handlers/permissions.py::api_slack_permissions": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # an op, a text of at most 2,000 characters, a time rule, an id and the call's own args
+    "handlers/automation.py::api_automation": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # empty or an empty object: every field is refused
     "crew_api_chat_create.py::_create": ("BODY_MAX", _BOUNDED_EXPLICIT),
     # a label, a target, an instruction of at most 2,000 characters and one switch

@@ -25,6 +25,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import weakref
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -38,7 +39,7 @@ from kiro_crew.config import KiroCrewConfig
 from kiro_crew.constants import TOOL_APPROVAL_TIMEOUT
 from kiro_crew.dashboard.approval_opener import OpenerMarks, opened_key, opener_in, opener_of
 from kiro_crew.dashboard.deny_override import call_is_agents_own
-from kiro_crew.dashboard.state import _mark_permission_resolved
+from kiro_crew.dashboard.state import APPROVAL_ANSWERED_RECOVERY_PREFIX, _mark_permission_resolved
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.platform.governance import CU_MCP_SERVER
 from kiro_crew.trust_patterns import extract_bash_command
@@ -59,6 +60,9 @@ LATE_ANSWER_TTL_SECS = 3600.0
 
 #: How many late answers one chat keeps. Past it the oldest goes, and its call asks again.
 LATE_ANSWERS_MAX = 64
+
+#: The most of a call's own text the prompt about its answer repeats.
+ANSWER_INPUT_MAX = 2000
 
 #: Shell arguments that only describe the command. The model words them anew each time
 #: it makes the call, and they change nothing about what runs.
@@ -115,6 +119,60 @@ class LateAnswer:
     #: still hears that the person said yes; the call it then makes draws a card.
     dropped: bool = False
 
+    #: Asked when the yes is used (:func:`yes_holds_while`). ``None``: it holds till its hour.
+    holds: YesHolds | None = None
+
+
+@dataclass(frozen=True)
+class YesHolds:
+    """What a yes depends on until it is used, asked twice then."""
+
+    #: Asked first, in a thread: it reads files, which another process may have changed.
+    on_record: Callable[[], bool]
+    #: Asked last, on the event loop: as things are now. Reads no file. Await nothing between
+    #: it and the use of the yes.
+    now: Callable[[], bool]
+
+
+#: What the yes each of these cards' futures took holds on.
+_HOLDS: "weakref.WeakKeyDictionary[Any, YesHolds]" = weakref.WeakKeyDictionary()
+
+
+def yes_holds_while(future: Any, holds: YesHolds) -> None:
+    """Record, right before *future* takes a yes, what a later use of it depends on: a
+    credential that can be revoked between the answer and the call it approves."""
+    _HOLDS[future] = holds
+
+
+def holds_of(future: Any) -> YesHolds | None:
+    return _HOLDS.get(future)
+
+
+async def still_holds(holds: YesHolds | None) -> bool:
+    """Whether the record lets a kept yes be used; ``False`` also when it cannot be read.
+    Whoever uses the yes then asks :func:`holds_now`, with no await between."""
+    if holds is None:
+        return True
+    try:
+        return await asyncio.to_thread(holds.on_record)
+    except Exception:
+        logger.warning("A kept approval could not be checked, so it is not used", exc_info=True)
+        return False
+
+
+def holds_now(holds: YesHolds | None) -> bool:
+    """Whether a kept yes may be used right now. Reads no file."""
+    return holds is None or holds.now()
+
+
+async def drop_lapsed_answer(slot: Any, key: str) -> None:
+    """Remove the yes kept for *key* when what it holds on is gone: the call draws a card."""
+    answer = slot._late_answers.get(key) if key else None
+    if answer is None or not answer.allowed or await still_holds(answer.holds):
+        return
+    if slot._late_answers.get(key) is answer:
+        del slot._late_answers[key]
+
 
 #: The event fields a harness states a tool's name in. None is read off the model's text.
 _TOOL_NAME_FIELDS = ("mcp_server_name", "tool_name", "harness_tool_id", "deepseek_tool_name")
@@ -139,14 +197,19 @@ def call_key(event: Any) -> str:
     folder and every argument that is not a mere description. Kept in memory, never shown.
     The arguments count only when the harness stated them whole (``raw_params_trusted``):
     the text a card shows, and arguments the request alone carries, can be cut short.
-    A call that may act on what a screen shows has none either (:func:`_may_act_on_a_screen`).
+    A call that may act on what a screen shows (:func:`_may_act_on_a_screen`) has none
+    either, unless what it shows can be named: then that is part of the key
+    (:func:`_page_acted_on`).
     """
     raw = getattr(event, "raw_tool_params", None)
     shown = getattr(event, "tool_input", "") or ""
     if not isinstance(raw, Mapping) or getattr(event, "raw_params_trusted", False) is not True:
         return ""
+    page = ""
     if _may_act_on_a_screen(event, raw):
-        return ""
+        page = _page_acted_on(event, raw)
+        if not page:
+            return ""
     raw = {name: value for name, value in raw.items() if not is_tool_purpose_key(name)}
     names = [str(getattr(event, field, "") or "") for field in _TOOL_NAME_FIELDS]
     is_shell = bool(getattr(event, "is_shell", False))
@@ -167,12 +230,89 @@ def call_key(event: Any) -> str:
                 str(getattr(event, "session_cwd", "") or ""),
                 raw,
                 shown,
+                page,
             ],
             sort_keys=True,
         )
     except (TypeError, ValueError):
         return ""
     return hashlib.sha256(named.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def agents_call_key(event: Any, client: Any) -> str:
+    """:func:`call_key` for a call of *client*'s own agent, or ``""``.
+
+    A sub-agent's call inside *client*'s session has none, nor has one from an engine that
+    does not mark those: its answer would go to the wrong agent.
+    """
+    if not call_is_agents_own(event):
+        return ""
+    if getattr(event, "is_shell", False) and is_claude_backend_name(
+        capabilities_of(client).backend
+    ):
+        # Its shell stays in the folder the last command moved to, which no request names:
+        # the same command made again can run in another folder than the card's.
+        return ""
+    return call_key(event)
+
+
+def call_text(event: Any, title: str, shown: str, redact: Callable[[str], str]) -> str:
+    """How the agent is told which call an answer is for: its *title*, then its input as
+    the card has it (*shown*), both redacted.
+
+    The card of an AWS access call shows the account and role the host found, which are the
+    person's to read, so that call is named by the arguments the agent gave, by *redact*.
+    A title past :data:`ANSWER_INPUT_MAX` is cut and says so; an input past it is left out.
+    """
+    from kiro_crew.aws_vend import state as aws_state
+
+    if aws_state.is_access_call(event):
+        shown = redact(json.dumps(aws_state.call_arguments(event) or {}, ensure_ascii=False))
+    left_out = len(title) - ANSWER_INPUT_MAX
+    if left_out > 0:
+        title = f"{title[:ANSWER_INPUT_MAX]}… [+{left_out} characters not shown]"
+    if not shown or shown == title or len(shown) > ANSWER_INPUT_MAX:
+        return title
+    return f"{title}\n{shown}"
+
+
+def answer_text(
+    named: str,
+    allowed: bool,
+    *,
+    written: str = "",
+    expired: bool = False,
+    by_person: bool = True,
+) -> str:
+    """What the agent is told about the answer to the call *named*. *written* is what the
+    person typed with a no, redacted; *expired* says nobody answered. *by_person* is False
+    for a yes to something else that allows the call too, such as a mode turned on."""
+    if allowed:
+        said = (
+            "The person approved the call that was waiting for approval:"
+            if by_person
+            else "The call that was waiting for approval is allowed now:"
+        )
+        return (
+            f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
+            f"{said}\n{named}\n\n"
+            "It has not run. If you have not made it again since, make the same call now, "
+            "with exactly the same arguments, then finish the work that waited for it. If "
+            "it already ran, do not run it again."
+        )
+    if expired:
+        return (
+            f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
+            f"Nobody answered the call that was waiting for approval:\n{named}\n\n"
+            "Its card is closed and it did not run. Do not make it again. Finish what you "
+            "can without it, and name this step in your answer."
+        )
+    why = f"\nThey wrote: {written}\n" if written else " "
+    return (
+        f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
+        f"The person rejected the call that was waiting for approval:\n{named}\n\n"
+        f"It did not run.{why}Do not make it again."
+    )
 
 
 def _mcp_calls(event: Any, raw: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -213,7 +353,7 @@ def _may_act_on_a_screen(event: Any, raw: Mapping[str, Any]) -> bool:
     tell a page that changed in place. So every desktop control call counts, and every
     ``browser`` call but one that opens the page it names. What the tool of a server that
     is not Kiro Crew's own acts on is not known here, and some drive a browser too, so
-    each of those counts. A wrong match only keeps the window.
+    each of those counts. A wrong match costs a card at most, never a wrong call.
     """
     calls = _mcp_calls(event, raw)
     if any(server not in KIROCREW_BIN_MCP_SERVERS or not tool for server, tool in calls):
@@ -224,6 +364,32 @@ def _may_act_on_a_screen(event: Any, raw: Mapping[str, Any]) -> bool:
         return False
     call = browser_host_trust.browser_call(raw)
     return call is None or not browser_host_trust.opens_page(*call)
+
+
+#: The ``browser`` operations that act on the element their ``ref`` names, and the
+#: arguments with which they act on something else too: a point, or, for the keys a
+#: ``type`` sends after its text, whatever has the focus by then.
+_REF_OPS = frozenset({"click", "select_option", "type", "paste"})
+_NOT_AT_THE_REF = frozenset({"x", "y", "steps", "submit"})
+
+
+def _page_acted_on(event: Any, raw: Mapping[str, Any]) -> str:
+    """What names the element a call of Kiro Crew's own ``browser`` acts on, else ``""``.
+
+    That is an operation whose one target is its ``ref``, and the page as it was not used
+    since (``LiveHub.page_mark``): a ref belongs to one element of one document. A point,
+    the focused control and the page's own history name nothing, so a call that also acts
+    on one of those has no name.
+    """
+    own = (browser_host_trust.BROWSER_SERVER, browser_host_trust.BROWSER_TOOL)
+    if any(call != own for call in _mcp_calls(event, raw)):
+        return ""
+    call = browser_host_trust.browser_call(raw)
+    if call is None or call[0] not in _REF_OPS or not call[1].get("ref"):
+        return ""
+    if not call[1].keys().isdisjoint(_NOT_AT_THE_REF):
+        return ""
+    return browser_host_trust.page_mark(str(getattr(event, "asking_session", "") or ""))
 
 
 def _without_purpose(shown: str) -> str:
@@ -268,13 +434,8 @@ def deferral_key(slot: Any, turn: Any, event: Any, rule: str = "") -> str:
     """
     if not outlives_wait(slot, turn, event):
         return ""
-    if getattr(event, "is_shell", False) and is_claude_backend_name(
-        capabilities_of(getattr(turn, "client", None)).backend
-    ):
-        # Its shell stays in the folder the last command moved to, which no request names:
-        # the same command made again can run in another folder than the card's.
-        return ""
-    key = opened_key(opener_of(slot, turn) or "", call_key(event))
+    call = agents_call_key(event, getattr(turn, "client", None))
+    key = opened_key(opener_of(slot, turn) or "", call)
     if key and rule:
         key = f"{key}:{rule}"
     yeses = getattr(turn, "_call_yeses", None)
@@ -409,13 +570,14 @@ def late_answer_waits(slot: Any, key: str, answer: LateAnswer) -> bool:
 
 
 def take_late_answer(slot: Any, key: str) -> LateAnswer | None:
-    """The approval kept for the call *key* names, removed; ``None`` when no person's is in time."""
+    """The approval kept for the call *key* names, removed; ``None`` when no person's is in
+    time, or what it holds on is gone (:func:`holds_now`). Await nothing before using it."""
     answer = slot._late_answers.get(key) if key else None
     if answer is None or not answer.allowed:
         return None
     del slot._late_answers[key]
     in_time = platform_compat.deadline_now() < answer.expires_at
-    return answer if in_time and not answer.by_mode else None
+    return answer if in_time and not answer.by_mode and holds_now(answer.holds) else None
 
 
 def note_call_approved(slot: Any, event: Any, opener: str | None = "") -> None:

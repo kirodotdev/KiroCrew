@@ -55,6 +55,7 @@ from kiro_crew.config.sections import (
 )
 from kiro_crew.decisions import consent as _consent
 from kiro_crew.decisions import log as _log
+from kiro_crew.decisions import pause as _pause
 from kiro_crew.decisions import provider as _provider
 from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.scan_text import (  # noqa: F401 - clip is for the browser's decide.py
@@ -1123,9 +1124,10 @@ def _text_scrub_reason(text: str) -> str | None:
         return ERROR_SCRUBBED_CREDENTIAL
     try:
         from kiro_crew.security.redaction import redact_credentials
+        from kiro_crew.security.redaction_structured.readings import escapes_as_written
         from kiro_crew.security.redaction_switch import always_scan
 
-        with always_scan():
+        with always_scan(), escapes_as_written():
             _cleaned, warnings = redact_credentials(text)
     except Exception:
         logger.warning("decisions: credential scan failed; refusing the state")
@@ -1232,12 +1234,24 @@ def capabilities(config: Any | None = None) -> _provider.Capabilities | None:
     return replace(caps, latency_ms=max(caps.latency_ms, round(preset.p50_secs * 1000)))
 
 
+def _model_key(config: Any | None) -> str:
+    """The configured endpoint and model, as :mod:`.pause` keeps what it knows of them."""
+    provider = getattr(_decisions_config(config), "provider", None)
+    endpoint = _consent.normalize_endpoint(getattr(provider, "endpoint", ""))
+    return f"{endpoint}\n{getattr(provider, 'model', '')}"
+
+
+def last_failure(config: Any | None = None) -> str:
+    """Why the configured model last failed (a word of :mod:`.pause`), or ``""``."""
+    return _pause.reason(_model_key(config if config is not None else _snapshot()))
+
+
 async def warm(point: str, *, session_key: str | None = None) -> bool:
     """Open the provider's connection before a burst of decisions. Never raises.
 
-    Only where :func:`decide` would send (the same consent, governance and bucket
-    checks), and only to a provider whose client offers ``warm()``; it carries no
-    state and no question. ``False`` when nothing was opened.
+    Only where :func:`decide` would send (the same consent, governance, bucket and
+    :mod:`.pause` checks), and only to a provider whose client offers ``warm()``; it
+    carries no state and no question. ``False`` when nothing was opened.
     """
     try:
         cfg = _snapshot()
@@ -1250,6 +1264,8 @@ async def warm(point: str, *, session_key: str | None = None) -> bool:
         model = lane_model(cfg, lane=LANE_ENDPOINT)
         # The fleet's lists bind the HEAD too: a warm-up is a request to the endpoint.
         if await off_loop(_targets_denied, cfg, session_key, point, model, LANE_ENDPOINT):
+            return False
+        if _pause.held(_model_key(cfg)):
             return False
         oracle = _oracle(LANE_ENDPOINT, provider, model)
         opener = getattr(oracle, "warm", None)
@@ -1408,6 +1424,7 @@ async def decide(
         # and the provider the request is sent to. Reading the live snapshot
         # twice would let a config swap during the keystone await pass consent on
         # the old endpoint and then send to the new one.
+        generation = _pause.generation()
         cfg = config if config is not None else _snapshot()
         if cfg is None:
             # An unprimed watcher fails CLOSED here rather than letting a later
@@ -1569,6 +1586,14 @@ async def decide(
     # an unconsented install, which never reaches this line.
     if await off_loop(_targets_denied, cfg, session_key, point, model, lane):
         return None
+    attempt: _pause.Attempt | None = None
+    # SageMaker is left out: its AWS credentials change where nothing here can see it.
+    if lane == LANE_ENDPOINT and getattr(answering_spec, "id", "") != _provider.PROVIDER_SAGEMAKER:
+        model_key = _model_key(cfg)
+        if _pause.held(model_key):
+            await _write(latency_ms=0, answers=None, error=f"{ERROR_REFUSED_PREFIX}paused")
+            return None
+        attempt = _pause.Attempt(model_key, generation)
 
     started = time.monotonic()
     # When the latest provider attempt started, for the latency sample.
@@ -1640,6 +1665,8 @@ async def decide(
     except asyncio.CancelledError:
         raise
     except Exception as exc:
+        if attempt is not None:
+            attempt.failed(exc)
         # The class, and no traceback: a provider message -- and the locals a
         # traceback renders -- can quote the request back. The class still
         # separates a transport failure from a protocol one. WARNING the first time
@@ -1668,6 +1695,8 @@ async def decide(
         # error rather than as an answer.
         await _write(latency_ms=latency_ms, answers=None, error=ERROR_INVALID_RESULT)
         return None
+    if attempt is not None:
+        attempt.answered()
 
     # Written with the answers in hand, outside ``budget`` and under
     # ``_LOG_BUDGET_SECS``: the write cannot spend the provider deadline, cannot
