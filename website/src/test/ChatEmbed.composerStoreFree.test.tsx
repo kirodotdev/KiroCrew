@@ -124,6 +124,9 @@ describe('ChatEmbed composer is store-free (static)', () => {
     'components/PasteHoverLayer.tsx',
     'components/BusySendButton.tsx',
     'components/chat-input/listContinuation.ts',
+    'chat-core/composer/selectionActions.ts',
+    'app-sdk/useEmbedSelectionQuote.ts',
+    'components/FlyingQuote.tsx',
   ])('nothing %s imports reaches the Redux store', (entry) => {
     const g = importGraph(join(SRC, ...entry.split('/')))
     const storeFiles = g.files.filter(f => relative(SRC, f).startsWith('store/') || relative(SRC, f) === 'store.ts')
