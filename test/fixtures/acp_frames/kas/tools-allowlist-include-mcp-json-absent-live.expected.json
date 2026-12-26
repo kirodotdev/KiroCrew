@@ -37,6 +37,7 @@
             "_kiro/session/compact",
             "_kiro/session/recap",
             "_kiro/session/export",
+            "_kiro/session/unfreeze",
             "_kiro/session/history",
             "_kiro/session/recordRelationship",
             "_kiro/session/delete",
@@ -44,7 +45,9 @@
             "_kiro/job/cancel",
             "_kiro/job/output",
             "_kiro/job/moveToBackground",
+            "_kiro/events/list",
             "_kiro/events/unsubscribe",
+            "_kiro/events/getEvent",
             "_kiro/config/template",
             "_kiro/permissions/presets/list",
             "_kiro/permissions/presets/stores",
@@ -72,19 +75,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "<kiro-home>/logs/20261217T123818768-3683566/kiro.log",
+                "filePath": "<kiro-home>/logs/20261226T184344507-375430/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "<kiro-home>/logs/20261217T123818768-3683566/mcp.log",
+                "filePath": "<kiro-home>/logs/20261226T184344507-375430/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "<kiro-home>/logs/20261217T123818768-3683566/powers.log",
+                "filePath": "<kiro-home>/logs/20261226T184344507-375430/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "<kiro-home>/logs/20261217T123818768-3683566"
+            "logDir": "<kiro-home>/logs/20261226T184344507-375430"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
@@ -160,10 +163,10 @@
           "_meta": {
             "kiro": {
               "resource": {
-                "krn": "krn:workspace:c4274f575dd732a5:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
+                "krn": "krn:workspace:d68e0fb6e2646135:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
                 "layer": "workspace",
                 "readFrom": {
-                  "krn": "krn:workspace:c4274f575dd732a5:file/.kiro/settings/mcp.json",
+                  "krn": "krn:workspace:d68e0fb6e2646135:file/.kiro/settings/mcp.json",
                   "uri": "file:///work/.kiro/settings/mcp.json"
                 },
                 "resourceType": "mcpServer",
@@ -209,6 +212,11 @@
           "description": "web search tools",
           "source": "builtin",
           "tag": "web"
+        },
+        {
+          "description": "subagent delegation tools",
+          "source": "builtin",
+          "tag": "subagent"
         }
       ]
     }
@@ -245,10 +253,10 @@
           "_meta": {
             "kiro": {
               "resource": {
-                "krn": "krn:workspace:c4274f575dd732a5:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
+                "krn": "krn:workspace:d68e0fb6e2646135:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
                 "layer": "workspace",
                 "readFrom": {
-                  "krn": "krn:workspace:c4274f575dd732a5:file/.kiro/settings/mcp.json",
+                  "krn": "krn:workspace:d68e0fb6e2646135:file/.kiro/settings/mcp.json",
                   "uri": "file:///work/.kiro/settings/mcp.json"
                 },
                 "resourceType": "mcpServer",
@@ -294,6 +302,11 @@
           "description": "web search tools",
           "source": "builtin",
           "tag": "web"
+        },
+        {
+          "description": "subagent delegation tools",
+          "source": "builtin",
+          "tag": "subagent"
         }
       ]
     }
