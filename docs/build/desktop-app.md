@@ -1921,8 +1921,15 @@ this snapshot.
   service workers and cache storage once per app+gateway version pair (store key
   `lastCacheVersion`). The launch's connect runs it as its `beforeNavigate` hook,
   so the dashboard loads once. A failed clear leaves the pair unrecorded, so the
-  next launch retries. A clear marks a first or upgraded launch, and `/api/live`
-  answers before a new gateway can serve the dashboard. So after a clear, the
+  next launch retries. The boot waits at most 60 seconds for the clear
+  (`UPGRADE_CACHE_CLEAR_TIMEOUT_MS`). A session call that never returns (another
+  app process holding the disk cache is one suspected cause) logs
+  `upgrade cache: clear timed out ... waiting on <call>`, leaves the pair
+  unrecorded and loads the dashboard. A call that returns after that starts no
+  further call and records nothing, though it may still finish clearing while
+  the dashboard runs; its outcome is logged on a line of its own. A clear marks
+  a first or upgraded launch, and `/api/live` answers before a new gateway can
+  serve the dashboard. So after a clear, the
   hook also waits while `/api/ready` reports the gateway is still starting, for
   up to 15 seconds (`waitWhileGatewayStarts` in `gateway-wait.js`).
 - A renderer-recovery reload
