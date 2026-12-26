@@ -1438,6 +1438,7 @@ aws_lightsail` prints the Lightsail lane's launcher policy instead, and with
 `--part node-trust` or `--part node-policy` the trust and inline policy of the
 role its hosts' agents register under (`cloud/iam_lightsail.py`); the trust
 policy names the profile's account, so that part reads `sts get-caller-identity`.
+`--lane aws_lightsail --host-policies` is refused: that lane attaches no host policy.
 
 ## Config Command
 

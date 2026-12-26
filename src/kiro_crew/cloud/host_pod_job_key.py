@@ -43,8 +43,13 @@ what a script carries and what it prints:
 * **Removal.** ``key_remove`` deletes that line, puts an ``api_key`` mode back to
   ``host`` (the saved setting has no signed-out value), records ``SIGN_IN='none'`` in
   every pod of this job's env file (:func:`record_signed_out`), so a pod that boots
-  again starts signed out, deletes every waiting private half, and ends a wait in
-  progress. A pod that is running keeps the key it booted with until it stops.
+  again starts signed out, deletes every waiting private half (and fails while one
+  stays), ends a wait in progress, and ends every pod's earlier delivery, so a key
+  another pod receives later signs none of them in. A pod that is running keeps the key
+  it booted with until it stops.
+* **Delivery checks.** The ``key`` verb takes a pack only while the waiting worker runs
+  and within its wait's deadline (``liveness``); the delivery polls ``key_status``, which
+  answers the phase and the wait's public facts and nothing of the pod's error or log.
 
 No verb prints the key, the private half or the pack.
 """
@@ -140,9 +145,15 @@ def driver_python(j: Any, driver: str, bin_: str) -> str:
     return j.launcher_python(bin_) if bin_ else ""
 
 
-def _drop(path: str) -> None:
-    with contextlib.suppress(OSError):
+def _drop(path: str) -> bool:
+    """Delete *path*; whether it is gone (``False`` when an unlink of it failed)."""
+    try:
         os.unlink(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return True
 
 
 @contextlib.contextmanager
@@ -384,8 +395,12 @@ def wait(j: Any, name: str, python: str) -> float:
         return 0.0
     public = ""
     if python:
-        made = j.run([python, helper_path(), "receive", folder], timeout=HELPER_SECS, pod=True)
-        public = str(_last_json(made.stdout).get("public") or "") if made.returncode == 0 else ""
+        try:
+            made = j.run([python, helper_path(), "receive", folder], timeout=HELPER_SECS, pod=True)
+        except j.JobError:  # it timed out or could not start: the pod goes up signed out
+            made = None
+        if made is not None and made.returncode == 0:
+            public = str(_last_json(made.stdout).get("public") or "")
     if not PUBLIC_RE.match(public) or not os.path.isfile(private):
         _drop(private)
         _ended(j, name, PYTHON_UNUSABLE)
@@ -427,9 +442,13 @@ def deliver(j: Any, name: str, run_id: str) -> dict:
     if not pack:
         raise j.JobError("invalid_argument", "pack")
     with _handoff(j):
-        state = j.read_state(name)
+        # A worker killed past its ``finally`` leaves the wait's fields behind: only a wait
+        # whose worker runs, within its own deadline, takes a pack.
+        state, alive = j.liveness(name, j.read_state(name))
         python = str(state.get("key_python") or "")
+        since = float(state.get("phase_at") or 0)
         waiting = state.get("phase") == "key_wait" and not state.get("key_state")
+        waiting = waiting and alive and time.time() <= since + j.PHASE_SECS["key_wait"]
         if not waiting or state.get("key_run") != run_id or not os.access(python, os.X_OK):
             raise j.JobError(NOT_WAITING, "no up of this pod waits for a key in this run")
         argv = [python, helper_path(), "open", j.pod_dir(name), name, run_id, crew_dir(j)]
@@ -450,16 +469,22 @@ def remove(j: Any) -> dict:
     with _locked(j) as held:
         if not held:
             raise j.JobError(KEY_BUSY, "another key verb holds the lock")
+        kept = 0
         for private in glob.glob(os.path.join(j.ROOT, "pods", "*", PRIVATE_LEAF)):
-            _drop(private)
+            kept += not _drop(private)
             name = os.path.basename(os.path.dirname(private))
             if j.read_state(name).get("phase") == "key_wait":
                 _ended(j, name, KEY_REMOVED)
+        if kept:
+            raise j.JobError(SAVE_FAILED, "a receive key could not be deleted")
         try:
             for folder in glob.glob(os.path.join(j.ROOT, "pods", "*")):
                 name = os.path.basename(folder)
                 if not j.NAME_RE.match(name):
                     continue
+                if j.read_state(name).get("key_state") == DELIVERED:
+                    # No later boot of this pod may read another pod's delivery as its own.
+                    _ended(j, name, KEY_REMOVED)
                 current = record_signed_out(j.ROOT, name)
                 legacy = record_signed_out(j.ROOT, name, _LEGACY_POD_ENV_PARTS)
                 if not (current or legacy):
@@ -476,6 +501,27 @@ def remove(j: Any) -> dict:
         except (OSError, ValueError, UnicodeDecodeError) as exc:
             raise j.JobError(SAVE_FAILED, type(exc).__name__) from None
     return {"removed": removed, "key_saved": False}
+
+
+def wait_status(j: Any, name: str) -> dict:
+    """The ``key_status NAME`` verb: what a delivery reads of pod *name*'s wait, no more.
+
+    A script's output may be kept where others read it, so this answer carries the phase
+    and the wait's public facts, never the pod's error or log as ``status`` does.
+    """
+    if not confined():
+        raise j.JobError(NOT_CONFINED, "this host is not attached")
+    state, _alive = j.liveness(name, j.read_state(name))
+    out = {"phase": str(state.get("phase") or ""), "key_state": str(state.get("key_state") or "")}
+    if out["phase"] == "key_wait":
+        out["key_run"] = str(state.get("key_run") or "")
+        out["key_public"] = str(state.get("key_public") or "")
+    return out
+
+
+def folder_holds_key(j: Any) -> bool:
+    """Whether this attached host's pods folder holds a key line (the preflight's read)."""
+    return confined() and has_key(crew_dir(j))
 
 
 def status_fields(j: Any, state: dict) -> dict:
@@ -509,6 +555,7 @@ def cleanup_grace(j: Any, phase: str) -> float:
 __all__ = [
     "cleanup_grace",
     "fields_of",
+    "folder_holds_key",
     "DELIVERED",
     "ENV_NAME",
     "KEY_RE",
@@ -526,4 +573,5 @@ __all__ = [
     "status_fields",
     "up_sign_in",
     "wait",
+    "wait_status",
 ]

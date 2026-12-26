@@ -52,17 +52,19 @@ def receive(folder: str) -> int:
 
 
 def _take(path: str) -> bytes:
-    """The private half's bytes, the file deleted first; ``b""`` when there is none."""
+    """The private half's bytes, the file deleted first; ``b""`` when there is none, or
+    when it cannot be deleted: a private half that stays could open this pack again."""
     try:
         with open(path, "rb") as fh:
             data = fh.read(64)
     except OSError:
+        data = b""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError:
         return b""
-    finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
     return data
 
 

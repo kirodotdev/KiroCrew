@@ -78,6 +78,7 @@ _GROUP_EMPTY_POLL_SECS = 0.05
 
 # Indirection so tests can patch out the poll sleep.
 _sleep = time.sleep
+_monotonic = time.monotonic
 
 _PORT_FORWARD_DOC = "AWS-StartPortForwardingSession"
 _SESSION_MANAGER_PLUGIN = "session-manager-plugin"
@@ -144,6 +145,7 @@ def run_command(
     total_wait: int = _CMD_TOTAL_WAIT,
     poll_secs: float = _CMD_POLL_INTERVAL,
     start_within: int = 0,
+    cancelled: Optional[Callable[[], bool]] = None,
 ) -> CommandResult:
     """Run a shell ``command`` on the instance via SSM and return its output.
 
@@ -152,7 +154,10 @@ def run_command(
     the invocation completes or ``total_wait`` elapses, reading the invocation every
     *poll_secs* (at least one second). With *start_within* (at least 30), SSM drops a
     command that has not started running that many seconds after it was sent
-    (``--timeout-seconds``), so a command the caller stopped waiting for never runs late.
+    (``--timeout-seconds``), so a command the caller stopped waiting for never runs late. The time
+    each read takes counts toward ``total_wait`` too. A *cancelled* that answers true stops
+    the wait between reads with status ``Cancelled``; the command itself is left to the
+    caller's teardown.
 
     ``run_as`` is charset-validated (Unix username shape) even though every
     caller uses the default today — this is the SSM command chokepoint, so the
@@ -171,6 +176,7 @@ def run_command(
     deadline = total_wait
     waited = 0.0
     while True:
+        read_started = _monotonic()
         rc, out, err = aws.run_aws(
             [
                 "ssm",
@@ -204,8 +210,11 @@ def run_command(
                     exit_code=exit_code,
                 )
         # "InvocationDoesNotExist" briefly after send — keep polling.
+        waited += max(0.0, _monotonic() - read_started)
         if waited >= deadline:
             return CommandResult(status="TimedOut", stdout="", stderr=err, exit_code=-1)
+        if cancelled is not None and cancelled():
+            return CommandResult(status="Cancelled", stdout="", stderr="", exit_code=-1)
         interval = max(1.0, float(poll_secs))
         _sleep(interval)
         waited += interval

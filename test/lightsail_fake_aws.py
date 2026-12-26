@@ -88,6 +88,9 @@ def _condition_holds(condition: dict, ctx: dict) -> bool:
             if operator == "StringEquals":
                 if ctx.get(key) not in wanted:
                     return False
+            elif operator == "StringLike":
+                if not _matches(wanted, str(ctx.get(key, ""))) or key not in ctx:
+                    return False
             elif operator == "ForAllValues:StringEquals":
                 if any(v not in wanted for v in ctx.get(key, [])):
                     return False
@@ -177,6 +180,8 @@ class Instance:
     ec2_id: str = EC2_ID
     #: The generated id the service names the instance by once it exists.
     arn_id: str = "5f0c2a7e-0000-4000-8000-000000000000"
+    #: ``get-instance``'s ``addOns`` rows (an owner may turn on automatic snapshots).
+    add_ons: list = field(default_factory=list)
 
 
 class World:
@@ -193,6 +198,8 @@ class World:
         self.activations: dict[str, dict] = {}
         self.nodes: list[dict] = []
         self.objects: dict[str, bytes] = {}
+        #: Older versions a versioned bucket keeps of a key, by key.
+        self.versions: dict[str, list[str]] = {}
         self.fail: dict[tuple, AWSError] = {}
         self.role_present = True
         self.attached: list = []
@@ -201,6 +208,8 @@ class World:
         self.sticky_delete = False
         #: A service that names the new instance's id at create, not ``Instance/*``.
         self.create_names_instance = False
+        #: Accepted port closes that Lightsail drops before they take effect.
+        self.dropped_closes = 0
         self.crash_after: Optional[tuple[str, int]] = None
         self._seq = 0
 
@@ -372,6 +381,9 @@ class World:
         inst = self._get(args, "PutInstancePublicPorts")
         if self._instance_state(inst) == "pending":
             raise AWSError("put-instance-public-ports failed", stderr=IN_TRANSITION)
+        if self.dropped_closes:
+            self.dropped_closes -= 1
+            return {"operation": {"status": "Started"}}
         inst.ports = json.loads(_arg(args, "--port-infos"))
         if not inst.ports_closed_at:
             inst.ports_closed_at = self.now
@@ -389,6 +401,8 @@ class World:
                 "name": inst.name,
                 "arn": self._instance_arn(inst.name),
                 "supportCode": f"123456789/{inst.ec2_id}",
+                "createdAt": inst.created_at,
+                "addOns": list(inst.add_ons),
                 "tags": [{"key": k, "value": v} for k, v in inst.tags.items()],
                 "networking": {"ports": [{"fromPort": p} for p in inst.ports]},
             }
@@ -431,7 +445,10 @@ class World:
         field_name = key.replace("FilterKey=", "")
         column = {"ActivationIds": "ActivationId", "DefaultInstanceName": "DefaultInstanceName"}
         rows = [
-            {k: v for k, v in a.items() if k != "Tags"}
+            {
+                **{k: v for k, v in a.items() if k != "Tags"},
+                "Tags": [{"Key": k, "Value": v} for k, v in a["Tags"].items()],
+            }
             for a in self.activations.values()
             if a.get(column[field_name]) == value
         ]
@@ -553,10 +570,20 @@ class World:
         self.objects[key] = b"source"
         return self.BUCKET, key
 
-    def delete(self, tag: str, profile: str, region: str, *, key: str = "") -> dict:
+    def delete(
+        self, tag: str, profile: str, region: str, *, key: str = "", all_versions: bool = False
+    ) -> dict:
         self._authorize("DeleteObject", "s3:DeleteObject", f"arn:aws:s3:::{self.BUCKET}/{key}", {})
         self.argv.append(["s3api", "delete-object", "--key", key])
         self.objects.pop(key, None)
+        if all_versions:
+            bucket = f"arn:aws:s3:::{self.BUCKET}"
+            self._authorize(
+                "ListObjectVersions", "s3:ListBucketVersions", bucket, {"s3:prefix": key}
+            )
+            for version in self.versions.pop(key, []):
+                self._authorize("DeleteObject", "s3:DeleteObjectVersion", f"{bucket}/{key}", {})
+                self.argv.append(["s3api", "delete-object", "--key", key, "--version-id", version])
         return {"removed": True}
 
     def node_reads(self, node_id: str, key: str) -> bool:

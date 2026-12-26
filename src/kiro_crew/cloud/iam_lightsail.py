@@ -27,8 +27,10 @@ What Lightsail lets the launcher policy scope, and what it does not:
   create, the launch is refused with an explicit deny on ``lightsail:TagResource`` and
   nothing is created.
 * ``ssm:CreateActivation`` and the ``ssm:AddTagsToResource`` a tagged activation needs take
-  no resource type either. ``DenyNodeTagging`` stops that grant from marking any managed
-  node or EC2 instance as the lane's, which would open ``SsmOnManagedNodes`` to it.
+  no resource type either, so the create is checked on ``*``. ``DenyNodeTagging`` denies
+  that grant on every resource it takes otherwise (Systems Manager's own, EC2 instances and
+  ECS tasks), so it tags nothing but a new activation: no managed node (which would open
+  ``SsmOnManagedNodes`` to it), document, parameter or window.
 * Another lane's hybrid nodes carry ``kirocrew:managed=true`` too. This lane's activations
   also set ``kirocrew:lane=aws_lightsail``, and ``SsmOnManagedNodes`` requires it, so the
   policy reaches this lane's nodes only.
@@ -39,9 +41,10 @@ What Lightsail lets the launcher policy scope, and what it does not:
   public access, list it, and put and delete objects under ``lightsail/`` only, so it cannot
   replace another lane's archive; the node role may read only objects under
   ``lightsail/<its own session id>/``, so one host cannot read another's source.
-* The Session Manager plugin opens a forward's data channel (``ssmmessages:OpenDataChannel``)
-  on the caller's own session only: the session's ``aws:ssmmessages:session-id`` tag must
-  be the caller's ``aws:userid``.
+* The Session Manager plugin opens a forward's data channel (``ssmmessages:OpenDataChannel``),
+  and reconnects one whose connection dropped (``ssm:ResumeSession``), on the caller's own
+  session only: the session's ``aws:ssmmessages:session-id`` tag must be the caller's
+  ``aws:userid``.
 * No IAM write: a launcher that could write the node role's policy could make it an
   administrator and register a machine of its own under it.
 """
@@ -49,6 +52,7 @@ What Lightsail lets the launcher policy scope, and what it does not:
 from __future__ import annotations
 
 import json
+import shlex
 import urllib.parse
 from typing import Any
 
@@ -58,7 +62,8 @@ from kiro_crew.cloud.iam import (
     START_SESSION_TARGETS,
 )
 
-#: The role every Lightsail host's agent registers under, and its one inline policy.
+#: The role every Lightsail host's agent registers under, at the root path (the default of
+#: ``aws iam create-role``), and its one inline policy.
 NODE_ROLE_NAME = "kirocrew-lightsail-node"
 NODE_POLICY_NAME = "kirocrew-lightsail-node"
 NODE_ROLE_ARN = f"arn:aws:iam::*:role/{NODE_ROLE_NAME}"
@@ -79,6 +84,19 @@ LANE_TAG_VALUE = "aws_lightsail"
 #: That tag as ``ssm create-activation --tags`` takes it.
 LANE_TAG = f"Key={LANE_TAG_KEY},Value={LANE_TAG_VALUE}"
 SSM_SERVICE = "ssm.amazonaws.com"
+#: Every resource ``ssm:AddTagsToResource`` takes, as the service's authorization reference
+#: lists them: its own resources, EC2 instances and ECS tasks. A tagged activation create is
+#: checked on ``*``, which none of these matches.
+SSM_TAGGABLE_ARNS = ["arn:aws:ssm:*:*:*", "arn:aws:ec2:*:*:instance/*", "arn:aws:ecs:*:*:task/*"]
+
+
+def print_command(profile: str = "", region: str = "") -> str:
+    """The command that prints this lane's documents for *profile* and *region*'s account."""
+    words = ["kirocrew cloud iam-policy --lane aws_lightsail"]
+    words += [f"--profile {shlex.quote(profile)}"] if profile else []
+    words += [f"--region {shlex.quote(region)}"] if region else []
+    return " ".join(words)
+
 
 #: What a Systems Manager agent on a hybrid node calls for Run Command and Session
 #: Manager. Narrower than the managed ``AmazonSSMManagedInstanceCore`` set: no parameter
@@ -223,15 +241,24 @@ def launcher_policy_document() -> dict[str, Any]:
             # Only this lane's keys (:func:`source_key`): another lane's archives stay out.
             "Sid": "SourceObjects",
             "Effect": "Allow",
-            "Action": ["s3:PutObject", "s3:DeleteObject"],
+            "Action": ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"],
             "Resource": f"arn:aws:s3:::kirocrew-src-*/{SOURCE_PREFIX}/*",
         },
         {
-            # The Session Manager plugin opens the forward's data channel of the caller's
-            # own session only.
+            # A bucket the owner turned versioning on for keeps a deleted archive as an
+            # older version: the removal lists the key's versions and deletes each.
+            "Sid": "SourceVersions",
+            "Effect": "Allow",
+            "Action": "s3:ListBucketVersions",
+            "Resource": "arn:aws:s3:::kirocrew-src-*",
+            "Condition": {"StringLike": {"s3:prefix": f"{SOURCE_PREFIX}/*"}},
+        },
+        {
+            # The Session Manager plugin opens the forward's data channel, and resumes it
+            # after a dropped connection, on the caller's own session only.
             "Sid": "SsmOwnDataChannel",
             "Effect": "Allow",
-            "Action": "ssmmessages:OpenDataChannel",
+            "Action": ["ssmmessages:OpenDataChannel", "ssm:ResumeSession"],
             "Resource": "arn:aws:ssm:*:*:session/*",
             "Condition": {
                 "StringEquals": {"ssm:resourceTag/aws:ssmmessages:session-id": "${aws:userid}"}
@@ -245,10 +272,12 @@ def launcher_policy_document() -> dict[str, Any]:
             "Resource": LIGHTSAIL_NAMED_INSTANCE_ARN,
         },
         {
+            # Every resource the tag grant could reach, nodes among them: only the tagged
+            # create of an activation, checked on ``*``, passes.
             "Sid": "DenyNodeTagging",
             "Effect": "Deny",
             "Action": "ssm:AddTagsToResource",
-            "Resource": [MANAGED_INSTANCE_ARN, "arn:aws:ec2:*:*:instance/*"],
+            "Resource": list(SSM_TAGGABLE_ARNS),
         },
         {
             # The same statement as the EC2 policy's, from the same tuple: a principal that
@@ -327,6 +356,8 @@ def _normal(value: Any, parent: tuple[str, ...] = ()) -> Any:
     if isinstance(value, dict):
         result = {}
         for k, v in value.items():
+            if k == "Sid" and parent[-1:] == ("Statement",):
+                continue  # a label only: it grants nothing
             if k == "Statement" and isinstance(v, dict):
                 v = [v]
             elif isinstance(v, str) and (
@@ -393,11 +424,13 @@ __all__ = [
     "NODE_POLICY_NAME",
     "NODE_ROLE_ARN",
     "NODE_ROLE_NAME",
+    "SSM_TAGGABLE_ARNS",
     "launcher_policy_document",
     "node_policy_document",
     "node_role_problems",
     "node_trust_document",
     "policy_chars",
+    "print_command",
     "same_document",
     "source_key",
 ]

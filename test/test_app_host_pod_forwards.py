@@ -43,6 +43,9 @@ class _Fwd:
         self.closes = 0
         self.session = True
 
+    def link_url(self, token: str) -> str:
+        return f"http://pod.test:{self.local_port}/?t={token}"
+
     def alive(self) -> bool:
         return self.session and not self.closes
 

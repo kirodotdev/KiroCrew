@@ -1376,26 +1376,33 @@ def may_remain(job: Any) -> dict[str, str]:
         names["lightsail_instance"] = job.tag
         names["managed_node"] = job.instance_id or str(lane.get("node") or "")
         node = names["managed_node"] or f"named {job.tag}"
-        if str(job.removal_error or "").startswith("host_identity_mismatch"):
-            # The name belongs to another instance, which removal kept on purpose.
-            arn = str(lane.get("instance_arn") or "")
-            recorded = [
+        arn = str(lane.get("instance_arn") or "")
+        recorded = ", ".join(
+            r
+            for r in (
                 f"Lightsail resource id {arn.rsplit('/', 1)[-1]}" if arn else "",
                 f"EC2 instance id {lane.get('ec2_id')}" if lane.get("ec2_id") else "",
                 f"managed node {lane.get('node')}" if lane.get("node") else "",
-            ]
+                f"activation {lane.get('activation_id')}" if lane.get("activation_id") else "",
+                f"source object {lane.get('source_key')}" if lane.get("source_key") else "",
+            )
+            if r
+        )
+        match = (
+            "Before deleting or deregistering anything, match it against what this launch "
+            f"recorded: {recorded or 'nothing was recorded'}."
+        )
+        if str(job.removal_error or "").startswith("host_identity_mismatch"):
+            # The name belongs to another instance, which removal kept on purpose.
             names["delete_by_hand"] = (
                 f"The instance now named {job.tag} in the Lightsail console, Region "
-                f"{job.region}, is not the one this launch created: keep it. Before deleting "
-                "or deregistering anything, match it against what this launch recorded: "
-                + (", ".join(r for r in recorded if r) or "nothing was recorded")
-                + "."
+                f"{job.region}, is not the one this launch created: keep it. {match}"
             )
             return names
         names["delete_by_hand"] = (
             f"In the Lightsail console, Region {job.region}, delete the instance {job.tag}. "
             f"In the Systems Manager console, Fleet Manager, same Region, deregister the "
-            f"managed node {node}."
+            f"managed node {node}, and delete any activation or source object left. {match}"
         )
     return names
 
