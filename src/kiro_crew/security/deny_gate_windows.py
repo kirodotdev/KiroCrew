@@ -100,7 +100,8 @@ _ENV_DRIVE_LIST_RE = re.compile(r"(?<![\w$:-])env:(?=[\s|;&)\"']|\Z)")
 # ``env:PATH`` reads one named variable: not a dump, so its ``env`` is not a dump word.
 _ENV_DRIVE_NAMED_RE = re.compile(r"(?<![\w$:-])env:(?=[\w*])")
 # ``Set-Location`` and the other ``Set-`` cmdlets are not cmd's ``set``.
-_SET_CMDLET_RE = re.compile(r"(?<![\w-])set-(?=\w)")
+# Only where a command starts: ``python set-policy.py`` names a file, not a cmdlet.
+_SET_CMDLET_RE = re.compile(r"((?:\A|[|;&(\n])[ \t]*)set-(?=\w)")
 # cmd's ``findstr`` and PowerShell's ``Select-String`` (alias ``sls``) filter as grep does.
 _WIN_FILTER_RE = re.compile(r"(?<![\w-])(?:findstr(?:\.exe)?|select-string|sls)(?![\w-])")
 # A Windows lister piped on, where a command starts: cmd's bare ``set``, ``set`` with a
@@ -224,7 +225,7 @@ def env_read_view(lower: str) -> str:
     view = _ENV_REF_RE.sub(_read, view)
     view = _ENV_DRIVE_NAMED_RE.sub("envdrive:", view)
     view = _ENV_DRIVE_LIST_RE.sub("env", view)
-    return _SET_CMDLET_RE.sub("set_", view)
+    return _SET_CMDLET_RE.sub(r"\1set_", view)
 
 
 def script_block_view(text: str) -> str:

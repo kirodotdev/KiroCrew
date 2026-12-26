@@ -187,6 +187,14 @@ class TestTheViewIsAdded:
             is None
         )
 
+    @pytest.mark.usefixtures("on_windows")
+    def test_a_file_name_is_not_read_as_a_set_cmdlet(self) -> None:
+        # ``set-`` is a cmdlet only where a command starts, so an exact operator rule
+        # for another script does not meet ``python set-policy.py``.
+        rule = [r"^python set_policy\.py$"]
+        assert is_denied("python set-policy.py", denied_regexes=rule) is None
+        assert is_denied("python set_policy.py", denied_regexes=rule) is not None
+
     def test_segment_views_are_unchanged(self) -> None:
         cmd = f"echo {D}env:AWS_SECRET_ACCESS_KEY"
         assert f"echo {D}aws_secret_access_key" not in _deny_segment_views(cmd)
