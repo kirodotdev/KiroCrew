@@ -266,6 +266,7 @@ class McpStdioClient:
             except (OSError, ChannelServerError) as exc:
                 # The server runs without its log rather than not at all.
                 logger.warning("auto events: stderr log not opened (%s); discarded", exc)
+        from kiro_crew import platform_compat
         from kiro_crew.sandbox_rlimit import (
             RLIMIT_PROFILE_SESSION_HOST,
             create_subprocess_limited,
@@ -281,7 +282,8 @@ class McpStdioClient:
                 env=env,
                 cwd=self.cwd,
                 limit=_LINE_MAX,
-                start_new_session=True,
+                start_new_session=platform_compat.IS_POSIX,
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
             )
             if isinstance(command, WindowsCommandLine):
                 from kiro_crew.platform_compat_offloop_spawn import create_subprocess_command_line

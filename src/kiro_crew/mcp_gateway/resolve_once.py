@@ -77,6 +77,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.constants import KIROCREW_SPAWN_INSTANCE_ENV
 from kiro_crew.platform_compat import SIGKILL, kill_and_reap
@@ -830,7 +831,8 @@ async def install(
         # handshake deadline, which killpg's for exactly this.
         spawn_kwargs: dict[str, Any] = dict(
             env=spawn_env,
-            start_new_session=True,
+            start_new_session=platform_compat.IS_POSIX,
+            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
