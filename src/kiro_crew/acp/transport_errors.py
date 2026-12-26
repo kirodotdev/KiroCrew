@@ -22,6 +22,7 @@ import sys as _sys
 from typing import TYPE_CHECKING, Any, Sequence
 
 from kiro_crew import _facade_mirror, kiro_cli
+from kiro_crew.acp import user_rate_limit_errors as _url
 from kiro_crew.acp.compaction_errors import (  # noqa: F401 - re-exported via this module's facade
     _COMPACTION_DETAIL_KEYS,
     _COMPACTION_DETAIL_MAX_CHARS,
@@ -289,6 +290,9 @@ class AcpError(Exception):
         self.throttle: bool | None = None
         self.server_error: bool | None = None  # a TRANSIENT provider 5xx, same rules
         self.user_rate_limit: bool = False  # a throttle on Kiro's per-user limit (every model)
+        # The same throttle from Kiro CLI or KAS, the backends the request limit gate
+        # paces (``request_limit_gate.paces``). Another backend's frame never sets it.
+        self.user_rate_limit_gated: bool = False
         self.model_unavailable: bool = False  # TRANSIENT capacity/rollout refusal: offer the picker
         # Set by :func:`_raise_acp_error` when the frame's ``data`` names
         # ``errorKind: cloud_credential_error``: the process cached credentials
@@ -1463,8 +1467,12 @@ def _raise_acp_error(
     raw_message_field = str(error.get("message", "") or "") if isinstance(error, dict) else ""
     _data_kind = classify_provider_error(raw_data, data=raw_data_field).kind
     err.model_unavailable = bool(err.transient) and _data_kind == PROVIDER_ERROR_MODEL_UNAVAILABLE
-    err.user_rate_limit = bool(err.throttle) and is_user_rate_limit(
-        f"{raw_data_field} {raw_message_field}"
+    _frame_text = f"{raw_data_field} {raw_message_field}"
+    err.user_rate_limit = _url.pace_user_rate_limit(err.throttle, _frame_text, backend)
+    # Only Kiro CLI and KAS frames reach the gate's pacing (``request_limit_gate.paces``).
+    err.user_rate_limit_gated = err.user_rate_limit and backend in (
+        ACP_BACKEND_KIRO,
+        ACP_BACKEND_KAS,
     )
     if err.user_rate_limit and backend in (ACP_BACKEND_KIRO, ACP_BACKEND_KAS):
         note_user_rate_limit()  # pauses the dashboard's background one-liners

@@ -38,7 +38,8 @@ error chains and tracebacks still name the path callers import it from.
 | `acp/plain_throttle_errors.py` | a provider's HTTP 429 relayed in plain words ("too many requests", "too many tokens", "rate-limited"), read only in its throttle form and never beside an explicit non-429 4xx status or a day-scale or spent-allowance word (`plain_word_throttle`), called by `transport_errors_classification._throttle_match` after it rules out auth and session expiry |
 | `acp/malformed_request_errors.py` | the two refusals of a request the model service could not parse (`_RE_MALFORMED_REQUEST`, and the claude adapter's `is_adapter_invalid_json_body` with its user text), read by `transport_errors` |
 | `acp/model_registry_errors.py` | the engine's model-list refusal (`ModelRegistryUnavailableError`) and its wording, read by `transport_errors` so it is never worded as an HTTP 5xx |
-| `acp/user_rate_limit_errors.py` | Kiro's per-user request-rate limit (`USER_REQUEST_RATE_EXCEEDED`) and its wording, read by `transport_errors` so it carries no switch-model advice; the retry verdict stays the throttle's. It also records the time of the last per-user frame on Kiro CLI or KAS (`note_user_rate_limit`, written by `_raise_acp_error`), and `user_rate_limit_in_force` answers for the minute after it, which `agent_sdk/user_rate_limit_pause.py` reads to pause the dashboard's background title, tips and suggestions |
+| `acp/user_rate_limit_errors.py` | Kiro's per-user request-rate limit (`USER_REQUEST_RATE_EXCEEDED`) and its wording, read by `transport_errors` so it carries no switch-model advice; the retry verdict stays the throttle's. It also records the time of the last per-user frame on Kiro CLI or KAS (`note_user_rate_limit`, written by `_raise_acp_error`), and `user_rate_limit_in_force` answers for the minute after it, which `agent_sdk/user_rate_limit_pause.py` reads to pause the dashboard's background title, tips and suggestions. `pace_user_rate_limit` reports each per-user frame to the request limit gate |
+| `acp/request_limit_gate.py` | the one admission gate every Kiro `session/prompt` in the gateway passes (`admit`), fed by each per-user throttle (`note_throttle`): the shared cool-down, the learned cap on prompts in flight, the priority order and `resource_status`'s lines; see "Kiro request limit gate" |
 | `acp/thinking_binding_errors.py` | the preserved-thinking signature refusal (`_is_thinking_binding_mismatch`) and its changed-`tools`-list reason (`_is_tools_list_refusal`), read by `transport_errors` |
 | `acp/error_frames.py` | `raw_error_detail`, the redacted, bounded one-line rendering of the raw error frame kept on `AcpError.raw_detail` |
 | `acp/runtime_models.py` | the advertised model catalog: `DEFAULT_MODEL`, `model_is_unusable`, `resolve_usable_model`, `resolve_pin_spelling`, `resolve_pin_spelling_on`, `pick_served_default`, the model-substitution advisory |
@@ -142,6 +143,7 @@ permission deferral).
 | `acp/harness_notices.py` | not a member owner: on a backend in `ACP_BACKENDS_HARNESS_NOTICES` (claude), a `notice` and a mode-changing `current_mode_update` read as notices (see *Claude's checklist, notices and mode changes*) |
 | `acp/read_path_arg.py` | not a member owner: on a backend in `ACP_BACKENDS_READ_PATH_ARG` (claude, antigravity: its `view_file` is a `read` call with `rawInput.file_path`), the argument a `read` call names its file in (`file_path`, set as `AcpEvent.read_path_arg`), for the row's image thumbnails (see claude-code-provider, *Images Claude reads*) |
 | `acp/relaunch_reload.py` | not a member owner: relaunching a live client's process and loading the same session in it, and the MCP mark a relaunch-reload harness applies at its next turn boundary (see *An MCP change applied by relaunch*) |
+| `acp/request_limit_admission.py` | not a member owner: the decorators `send_message` and `stream_events` take to hold each prompt at the Kiro request limit gate (`gated_send`, `gated_stream`); an aborted wait sends nothing; see "Kiro request limit gate" |
 | `acp/client_class.py` | the class statement: the constructor, the properties, the class defaults, the member table that binds every owner's members, and the members that stay class-resident |
 | `acp/client_lifecycle.py` | the child after it is spawned: the stderr drain, process-tree tracking, kill, failed-start classification, state reset, the workspace and sandbox discards, re-binding a live process, and shutdown |
 
@@ -5900,6 +5902,108 @@ changes*.
 **Per-call context readings (kiro).** kiro-cli sends one `_kiro.dev/metadata` frame after every model call, carrying the `contextUsagePercentage` that call left, and closes the turn with a frame whose `meteringUsage` lists one credit entry per call and repeats the last percentage; a session also sends one frame when it opens, before its first call (live-probe confirmed, kiro-cli 2.27.1). Both `_track_metadata()` paths (`AcpClient`, `AcpSessionHandle`) hand every frame to the shared `AcpPromptStats.note_metadata_frame(pct, metering)` after the percentage is applied: a frame with `meteringUsage` adds its credit entries to `metered_calls` and records nothing else, and any other frame adds the call's context in tokens (percentage × known window) to a running sum, counted in `call_readings`, with the turn's first reading kept beside them (fixed size, however many calls the turn makes). Nothing is recorded with the window unknown, or while a real `usage_update` holds the meter. `to_turn_usage()` reports the call count as `TurnUsage.num_turns` (`metered_calls`, else the number of readings) and the sum as `TurnUsage.context_sum_tokens`; a turn with exactly one reading more than it metered calls leaves out its first reading, which is the session-open frame. Any other mismatch keeps every reading, as does a turn whose metering frame never arrived (a cancelled first turn whose frame missed that bounded read then counts the session-open reading), and a turn that compacts mid-way records kiro-cli's post-compaction report like a call's reading, so those sums are approximate. All of it is per-turn and dropped by `carry_over()`. A backend that sends no metadata keeps both at 0, so its `TurnUsage` is unchanged.
 
 **Per-turn cost and token counts (claude seam).** The `claude-agent-acp` adapter bills in cost/tokens instead of credits: a session-cumulative `cost: {amount, currency}` rides `usage_update`, and turn-scoped token counts (`inputTokens`/`outputTokens`/`cachedReadTokens`/`cachedWriteTokens`) ride the PromptResponse. Both are validated at the shared `_dispatch.py` chokepoints (`parse_usage_cost`, `parse_prompt_token_usage` — same defensive posture as `parse_usage_update`). `parse_usage_cost` additionally drops the whole cost when a `currency` is present and not exactly `"USD"`, since every consumer stores the result in USD-denominated fields; an absent currency stays accepted for adapters that omit it. Validated readings are folded into `AcpPromptStats`: the cumulative cost is converted to a per-turn delta by `apply_cost_cumulative`, and the baseline belongs to one ACP session. `session/new` starts it at a known zero (`begin_cost_session`). A restore (`session/load` or `session/resume`, on both `AcpClient` and `AcpRuntime.load_session`) calls `restore_cost_session`, because the claude harness brings a resumed session's cost ledger back from its own transcript: the counter carries the session's whole lifetime spend, not zero. A baseline measured on that same session survives the adapter-process restart (`_reset_state` leaves it alone) and keeps billing deltas; any other baseline is marked unknown, and the next reading is adopted as the baseline and bills $0. A reading below a known baseline also rebases and bills $0 rather than being taken whole, which would re-bill a restored lifetime. Both rebases log a WARNING naming the session and the readings, so a gap in the usage rows explains itself: Crew under-counts at most one turn after a restore and never re-bills earlier spend. The baseline survives `carry_over()` like the context fields and is zeroed by `reset_context_state()`. The token counts accumulate via `apply_prompt_token_usage` (`_track_prompt_usage` on both `AcpClient` and `AcpSessionHandle`). The four counts are disjoint, which is how claude-agent-acp, codex-acp (it takes the cached tokens out of `inputTokens` itself) and opencode send them: Copilot CLI counts its cache reads and writes inside `inputTokens`, so `AcpClient._track_prompt_usage` takes them back out on a Copilot session (`_is_copilot`; Copilot never runs on the shared runtime's handle). A reader can then add the four, or take `cache_read / (cache_read + cache_write + input)` as the share of the prompt read from the cache, on every harness that reports cache counts. Every `EVENT_COMPLETE` construction site builds its `TurnUsage` through the single `AcpPromptStats.to_turn_usage()` helper, so `cost_usd` and the token dimensions populate uniformly and the per-turn persist gate fires on the claude seam. kiro-cli sends neither signal, so on the kiro path the new dimensions stay 0 and `credits` flows exactly as before (harness parity — no `_is_claude` branch anywhere on this wiring).
+
+## Kiro request limit gate
+
+Kiro's per-user request limit (`USER_REQUEST_RATE_EXCEEDED`, `acp/user_rate_limit_errors.py`)
+counts every model and every session of one user. `acp/request_limit_gate.py` holds one
+gate for the gateway process, installed in `service_boot.run` just past
+`KIROCREW_READY`. With no gate installed, as in the CLI, a tool server or a test, every
+call there holds and records nothing, and a prompt sent before the install is neither
+held nor counted. Its two config keys are read as the switch read below describes.
+`agent.request_limit_gate` is off by default, and off when the config cannot be read
+(`gate_enabled`), as the accepted RFC `rfc-provider-throttle-queue.md` §4.6 records.
+The rules below apply while it is on.
+
+- **Admission.** `AcpSessionHandle.prompt` and the direct client's `stream_events`
+  and `send_message` await `request_limit_gate.admit(owner, backend)` before the
+  prompt is built and written, and release the ticket when the prompt ends. The two
+  direct client paths take the decorators in `acp/request_limit_admission.py` (`gated_send`,
+  `gated_stream`), which enter `request_limit_gate.admitted(owner, backend)`, an
+  `async with` block that awaits `admit` and releases the ticket when the block ends.
+  `send_message_stream` has no callers and is not gated. Only the Kiro backends (`kas` and the kiro-cli harness, runtime id `""`)
+  are counted or held.
+- **Report.** `_raise_acp_error` calls `pace_user_rate_limit`, which reports each
+  per-user throttle frame a Kiro backend sent to the gate, and `_raise_acp_error`
+  marks that error `AcpError.user_rate_limit_gated`. The same frame from another
+  harness still reads as the per-user limit (`AcpError.user_rate_limit`), as on
+  main, but is not reported and is not paced (`request_limit_gate.paces` and the
+  taskq `provider:kiro-user` scope need the gated mark), so it cools no Kiro session
+  and its chat keeps its own ladder. With the switch off, the gate records the
+  throttle for the status snapshot and logs it at debug level, with no cool-down
+  warning.
+- **Cool-down.** A throttle outside an open cool-down opens one for the process: 30 s,
+  doubled for each throttled window in a row up to 120 s, with equal jitter. The
+  shared retry schedule draws it (`recovery/policy.py` `LayerPolicy`, base 30 s and
+  cap 120 s, the streak as the attempt). A
+  throttle inside an open cool-down came from a prompt already in flight and changes
+  nothing.
+- **Cap.** The same throttle caps prompts in flight at half the smaller of the cap and
+  the prompts in flight, never below 2. The cap grows by 1 per 60 s without a throttle
+  while it holds work back, and is dropped after 900 s without a throttle and with no
+  waiter. While it applies, non-interactive starts are at least 2 s apart. The cap is
+  soft: a prompt it alone has held for 180 s starts over it, because a turn in flight
+  can wait on a sub-agent that waits at the gate. That start still waits its turn and
+  the 2 s spacing. The cool-down is never soft.
+- **Priority.** Waiters start by priority, then arrival: a turn the session's own person
+  sent (`_directive_user_origin`, bound by the chat runner) is never held by the cap,
+  only by the cool-down; chat deliveries, fleet wakes, crons and app turns are
+  `PRIORITY_NORMAL`; a sub-agent run (`run_lifecycle._run_impl`) is
+  `PRIORITY_BACKGROUND`. A typed turn queued in a cool-down is ahead of every other
+  waiter when it ends. A waiter whose event loop closed leaves the queue, so it holds
+  no waiter behind it. The chat runner's `request_limit_gate.bind` holds the priority,
+  the hold row, the wait watch and the wait expiry for the turn's own task only. A task
+  that the turn starts, such as a tool-risk check, copies the turn's context but waits
+  as it would with no binding, with no row and no expiry.
+- **Switch read.** The gate reads `agent.request_limit_gate` and
+  `agent.request_limit_wait_secs` from the config watcher's snapshot
+  (`config.live.snapshot`), an attribute read with no file access on the event loop.
+  Only a process with no watcher reads them through `config.load_memo`, at most once
+  per 5 s.
+- **Stop.** `AcpSessionProvider.cancel` and `AcpProvider.cancel` end a prompt's wait
+  first (`abort_waiting`) and answer `acked`; the stream then ends on a `cancelled`
+  completion with nothing sent.
+- **Chat.** A chat turn held 3 s shows the ladder's pending `transient_throttle_retrying`
+  row once (`chat_turn/request_limit_notice.py`). A per-user re-send keeps that row from
+  the ladder's first retry (`_keeps_pending_row`, `_pending_notice_tail`), so a held
+  turn that Kiro then throttles shows one pending row. A Stop during the hold ends the turn
+  with nothing sent, and the turn's `finally` appends the ladder's throttle give-up row,
+  as the ladder's own Stop arm does. A held re-send takes the ladder's pending row when its
+  wait starts (`_wait_started`), so a Stop before 3 s settles that row too. For a turn
+  Kiro throttled before its first token, `agent.request_limit_wait_secs` (900 s) from
+  the ladder's first retry is the whole
+  budget, and `TRANSIENT_RETRIES` does not apply (`request_limit_gate.paces`). The
+  ladder re-sends only when the rest of the cool-down ends inside that wait, and waits
+  only that rest. When the cool-down ends past the wait, the turn ends on the throttle
+  row with Resume. The wait also bounds the re-send's hold at the gate. A ladder that the
+  gate paced sets `_transient_ladder_paced`, and `_bind_request_limit` binds the rest of
+  the wait as the re-send's expiry (`request_limit_gate.bind(expiry=)`). When a cool-down
+  that another throttle extends, or the cap, holds the re-send past it, the gate ends the
+  wait with nothing sent and the turn settles as after a Stop in the hold. A 5xx or
+  connection ladder binds no expiry, so its re-send waits at the gate as before. The
+  throttle row does not count toward the poisoned-conversation streak
+  (`_on_acp_error_card`), because the limit is the account's, not the conversation's.
+- **Waits.** A wait at the gate is the gateway's own, and the clocks that time a sent
+  prompt skip it. A chat turn's 60 s first-event notice is disarmed while its prompt
+  waits, then armed again with `first_event_ms` restarted when the gate admits it. A
+  sub-agent's wait pauses its start clock and is skipped by the idle-stall check
+  (`_request_limit_waiting`), and the admission restarts its activity clock.
+- **Dependency scope.** While a gate is installed and on (`active`), a per-user throttle
+  takes the scope `provider:kiro-user` whatever model it names
+  (`taskq/adapters/acp_provider.scope_for`), and its `retry_at` is no earlier than the
+  gate's cool-down end, so a parked sub-agent wakes when its prompt can be admitted.
+- **Status.** `resource_status` renders `request_limit_summary_lines(snapshot())`
+  (`resource_status.py`) in the gateway, where the gate's module is loaded; a tool server
+  never loads it and renders the same snapshot from `GET /api/spawn/adaptive`
+  (`request_limit`) with the same helper. One GET there serves this block and the
+  adaptive block (`_gateway_adaptive_payload`, cached per call), so a gateway that
+  never answers costs one 5 s timeout. The block and the throttle log call the cap a
+  soft cap, because typed turns and long-held prompts go over it.
+- `agent.request_limit_gate = false`, the default, admits every prompt at once, and the
+  ladder, the sub-agent scope and its `retry_at`, and the chat rows are as they were
+  without the gate. A throttle while it is off is only counted, so a gate turned on
+  later starts with no cap and no cool-down. The gate is per process: a pod or a second gateway on the host has
+  its own.
 
 ## Exceptions
 

@@ -268,6 +268,7 @@ class _ChatSlot:
         "_tool_stall_exhausted_emitted",
         "_transient_5xx_retries",
         "_transient_ladder_started",
+        "_transient_ladder_paced",
         "_retry_wait_until",
         "_turn_retries",
         "_infra_retries",
@@ -800,6 +801,7 @@ class _ChatSlot:
     _tool_stall_exhausted_emitted: bool
     _transient_5xx_retries: int
     _transient_ladder_started: float
+    _transient_ladder_paced: bool
     _retry_wait_until: float
     _turn_retries: dict[str, int]
     _infra_retries: int

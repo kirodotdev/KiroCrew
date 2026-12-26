@@ -81,12 +81,14 @@ def _parked_on_dependency(info: SubagentInfo) -> bool:
 
 def crew_owns_the_wait(info: SubagentInfo) -> bool:
     """Whether the run's silence is Kiro Crew's own wait: a person's tool approval, its
-    prompt-start hooks, a usage limit it is parked on, its own background jobs' ends, or
-    a dependency adapter's park once the slot is given up. Such a run is not stalled."""
+    prompt-start hooks, a usage limit it is parked on, Kiro's request limit gate holding
+    its prompt, its own background jobs' ends, or a dependency adapter's park once the
+    slot is given up. Such a run is not stalled."""
     return bool(
         info._awaiting_approval
         or info._prompt_hooks_running
         or info._usage_limit_wait
+        or info._request_limit_waiting
         or info._jobs_wait
         or _parked_on_dependency(info)
     )

@@ -83,6 +83,7 @@ from kiro_crew.acp.prompt_blocks import (
     build_prompt_blocks,
     command_drops_pictures,
 )
+from kiro_crew.acp.request_limit_admission import gated_send, gated_stream
 from kiro_crew.acp.session_handle_native_children import (
     NATIVE_CHILD_ROSTER_CAP,
     closed_child_sid,
@@ -761,6 +762,7 @@ async def _consult_liveness_model_wait(self: AcpClient) -> tuple[str, str]:
 # ── Public API ──
 
 
+@gated_send
 async def send_message(self: AcpClient, message: str, timeout: float | None = None) -> str:
     """Send a prompt and return the full response text."""
     timeout = await _effective_prompt_timeout_async(timeout)
@@ -926,6 +928,7 @@ async def send_message_stream(
     self._turn_done.set()
 
 
+@gated_stream
 async def stream_events(
     self: AcpClient,
     message: str,

@@ -753,6 +753,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_tool_stall_retries": ("value", "0"),
     "_transient_5xx_retries": ("value", "0"),
     "_transient_ladder_started": ("value", "0.0"),
+    "_transient_ladder_paced": ("value", "False"),
     "_retry_wait_until": ("value", "0.0"),
     "_trust_card_scoped": ("value", "False"),
     "_trust_owner_set": ("value", "False"),
