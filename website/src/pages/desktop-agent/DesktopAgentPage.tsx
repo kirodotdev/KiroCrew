@@ -4,6 +4,7 @@ import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import PendingQuestionCard, { questionKeyOf, useQuestionRequest } from '../../components/PendingQuestionCard'
 import { openQuestion } from '../../components/useQuestionCard'
+import { registerQuestionDraftTarget } from '../../lib/questionDraftHandBack'
 import { useToolApproval } from '../../components/chat-input/approval'
 import { api } from '../../api/client'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
@@ -96,6 +97,10 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const still = useReducedMotion()
   const dispatch = useAppDispatch()
   const { live, listening, state, feed, slot } = panel
+  // A handed-back question draft (a dismissed or expired card's) goes to this panel's field, not a
+  // chat composer. Held for the page's life: the card itself unmounts when its retirement frame lands.
+  const { handBack } = panel
+  useEffect(() => (slot ? registerQuestionDraftTarget(slot, handBack) : undefined), [slot, handBack])
   const bridge = desktopAgentBridge()
   usePanelInputMarks()
   useIslandDocument()
