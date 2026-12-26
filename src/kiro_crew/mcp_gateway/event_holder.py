@@ -39,6 +39,7 @@ from kiro_crew.channel_host.mcp_stdio import EVENTS_EXTENSION
 from kiro_crew.channel_host.shim import _EVENT_ID_MAX as EVENT_ID_MAX_CHARS
 from kiro_crew.channel_host.shim import SPEC_CURSOR, SPEC_POLL_MAX_SECS, SPEC_POLL_MIN_SECS
 from kiro_crew.mcp_gateway.backend_wire import _log_safe_identifier
+from kiro_crew.mcp_gateway.event_stream import Stream, push_loop, push_names, route, stream_ids
 from kiro_crew.mcp_gateway.resource_holder import (
     REQUEST_TIMEOUT_SECS,
     HolderPaused,
@@ -158,6 +159,11 @@ class EventHolder:
         self._poll_min = poll_min_secs
         self._sleep = sleep
         self._polls: dict[str, _Poll] = {}
+        #: The open ``events/stream`` requests of the live connection, by request id.
+        self._streams: dict[str, Stream] = {}
+        self._next_stream_id = stream_ids()
+        #: The event names the live connection's server offers by push.
+        self._push: frozenset[str] = frozenset()
         self._conn: Optional[_Connection] = None
         self._live = asyncio.Event()
         #: Set when the server gave a definite answer that it serves no events (such as a
@@ -224,6 +230,12 @@ class EventHolder:
     ) -> asyncio.Event:
         """Poll *name* with *arguments* for *row_id*, from *cursor* (None: from now). The
         answer is set once the first page is stored."""
+        kept = self._polls.get(row_id)
+        if kept is not None and (kept.name, kept.arguments) == (name, dict(arguments)):
+            if kept.task is None or not kept.task.done():
+                # The same subscription (a repeat subscribe that only changes its text):
+                # its reader and what it holds unread stay; the row holds the text.
+                return kept.first
         old = self._polls.pop(row_id, None)
         if old is not None and old.task is not None and old.task is not asyncio.current_task():
             old.task.cancel()
@@ -358,6 +370,7 @@ class EventHolder:
             pump = asyncio.create_task(self._pump(conn))
             tasks.append(pump)
             await self._initialize(conn)
+            self._push = await push_names(self, conn)
             self._conn = conn
             self.trouble = ""
             self._refused.clear()
@@ -373,6 +386,7 @@ class EventHolder:
         finally:
             self._live.clear()
             self._conn = None
+            self._streams.clear()
             for poll in self._polls.values():
                 if poll.task is not None:
                     poll.task.cancel()
@@ -438,6 +452,8 @@ class EventHolder:
                 continue
             if not isinstance(msg, dict):
                 continue
+            if route(self._streams, msg):
+                continue  # an open stream's frame, or its final answer
             msg_id, method = msg.get("id"), msg.get("method")
             if method is None and isinstance(msg_id, str) and msg_id in conn.pending:
                 future = conn.pending[msg_id]
@@ -456,6 +472,10 @@ class EventHolder:
     # -- polls ------------------------------------------------------------
 
     def _spawn_poll(self, conn: _Connection, row_id: str, poll: _Poll) -> "asyncio.Task[None]":
+        if poll.name in self._push:
+            return asyncio.create_task(
+                push_loop(self, conn, row_id, poll), name=f"mcp-event-stream-{row_id}"
+            )
         return asyncio.create_task(
             self._poll_loop(conn, row_id, poll), name=f"mcp-event-poll-{row_id}"
         )

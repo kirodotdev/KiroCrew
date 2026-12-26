@@ -4665,7 +4665,7 @@ answers `tools/list` from):
   durable inbox, so an owed or waiting wake survives a restart; the 60 s fold
   and 48 a day stay (`events/resource_source.py`)
 - **MCP events through the Event service** (`rfc-mcp-events` phases 1 to 3, stdio
-  servers the gateway fronts, poll delivery): `list(kind=sources)` pages through the
+  servers the gateway fronts, poll or push delivery): `list(kind=sources)` pages through the
   session's servers that offer events (50 servers, 50 names each, `after` to page),
   and `list(kind=sources, server, event)` gives one event's description (2,000
   characters) and `inputSchema` (16 KiB), all marked as outside data.
@@ -4708,8 +4708,19 @@ answers `tools/list` from):
   server asked and not answered is `unreachable`, one not asked waits for the next page. The `events` directory is HIDDEN in every
   sandbox mode (security.md). One holder per server, so a broken server marks only its own rows
   (`retrying`, `gone`, `denied`). Listed while `mcp_gateway.event_subscriptions.enabled`
-  is on and `channel_servers.wakes` names a store. Not yet: remote servers,
-  `events/stream`, Bot rows from `auto_event_subscriptions`, and the per-subscription
+  is on and `channel_servers.wakes` names a store. An event type whose `delivery`
+  names `push` is read by `events/stream` on the holder's one connection, one stream
+  per row side by side (`mcp_gateway/event_stream.py`; frames and the cursor rule are
+  `channel_host/stream_frames.py`, shared with the channel host): each event is stored
+  alone (one send, one wake) before its cursor is used, a heartbeat's or `active`'s
+  cursor only while nothing before it was refused, `terminated` ends the row with its
+  notice, three silent heartbeats or the stream's end open a new one from the stored
+  cursor, and a row's queue holds at most 64 frames (past it the stream is cancelled
+  and reopened from the stored cursor). The gateway daemon routes `notifications/events/*`
+  frames by `subscriptionId` to the stream's own caller and treats the request as a
+  stream, as `subscriptions/listen` (`_STREAM_METHODS`). A webhook-only type is refused
+  `unsupported_delivery`. Not yet: remote servers,
+  Bot rows from `auto_event_subscriptions`, and the per-subscription
   approval card (RFC §4.1)
 - **AWS access:** `aws_access` (optional `profile`, a profile name the owner gave,
   the default setup when left out; optional `task`, one line the person reads.
@@ -8560,7 +8571,8 @@ one, and so does every server other than `kirocrew-core`. A forwarded
 (`_PendingRequest.cancelled`). The backend answers a cancelled call with no
 response, so the entry ages forever: the hard ceiling skips it, while the
 two-condition rule still counts it, so a backend whose pings have also stopped
-is recycled as on main. An open `subscriptions/listen` is skipped by the ceilings
+is recycled as on main. An open `subscriptions/listen` or SEP-3415 `events/stream`
+(`_STREAM_METHODS`) is skipped by the ceilings
 the same way: a client of the 2026-07-28 protocol keeps that one request open for its
 whole session, so its age says nothing about stuck work, while the two-condition
 rule still counts it. Notification attribution and the last-stub recycle

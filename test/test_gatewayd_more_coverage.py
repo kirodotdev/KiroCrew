@@ -1498,6 +1498,7 @@ class TestDisconnectTeardown:
             "resources/templates/list",
             "server/discover",
             "subscriptions/listen",
+            "events/stream",
         }
 
     def test_an_open_subscription_listen_does_not_count_as_tool_work(self):

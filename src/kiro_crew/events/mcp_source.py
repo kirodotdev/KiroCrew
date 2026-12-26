@@ -312,10 +312,11 @@ def listed_name(entry: dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _pollable(entry: dict[str, Any]) -> bool:
-    from kiro_crew.channel_host.auto_detect import _pollable as pollable
-
-    return pollable(entry.get("delivery"))
+def _readable(entry: dict[str, Any]) -> bool:
+    """Whether the holder can read *entry*'s events: no ``delivery`` (the default,
+    poll), or one that names ``poll`` or ``push``. Webhook alone it cannot."""
+    delivery = entry.get("delivery")
+    return not isinstance(delivery, list) or "poll" in delivery or "push" in delivery
 
 
 def _terminal(row: dict[str, Any]) -> bool:
@@ -718,7 +719,7 @@ class McpSource:
                     return _unreachable(server, exc.reason)
                 except Exception as exc:  # noqa: BLE001 - one server marks only itself
                     return _unreachable(server, str(exc))
-            fit = [n for n in (listed_name(e) for e in listed if _pollable(e)) if n]
+            fit = [n for n in (listed_name(e) for e in listed if _readable(e)) if n]
             entry: dict[str, Any] = {
                 "server": server,
                 "health": HEALTH_OK,
@@ -822,8 +823,8 @@ class McpSource:
         grant: str,
         binding: Binding,
     ) -> dict[str, Any]:
-        if not _pollable(entry):
-            raise Refused("unsupported_delivery", f"{event!r} is not offered by poll")
+        if not _readable(entry):
+            raise Refused("unsupported_delivery", f"{event!r} is not offered by poll or push")
         # The server checks the arguments against its inputSchema: a refusal of the first
         # poll is this subscribe's answer, so the gateway loads no schema checker.
         digest = _digest(arguments)

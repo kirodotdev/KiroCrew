@@ -336,14 +336,14 @@ async def test_a_gone_chat_ends_its_rows(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_subscribe_refusals_name_the_cause(tmp_path: Path) -> None:
-    push_only = [{"name": "thing.happened", "delivery": ["push"]}]
+    webhook_only = [{"name": "thing.happened", "delivery": ["webhook"]}]
     holders = _Holders(
-        {"fake": _Holder(LISTED), "push": _Holder(push_only), "down": _Holder([], fail="x")}
+        {"fake": _Holder(LISTED), "hook": _Holder(webhook_only), "down": _Holder([], fail="x")}
     )
     source = _source(tmp_path, _Inbox(), holders)
     cases = {
         "nobody": "server_not_attached",
-        "push": "unsupported_delivery",
+        "hook": "unsupported_delivery",
         "down": "unavailable",
     }
     for server, code in cases.items():

@@ -37,6 +37,7 @@ from kiro_crew.mcp_gateway.backend_leases import (
     _RESOURCES_SUBSCRIBE_METHOD,
     _RESOURCES_UNSUBSCRIBE_METHOD,
 )
+from kiro_crew.mcp_gateway.backend_liveness import _EVENTS_STREAM_METHOD
 from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_wire import (
     TOOL_SURFACE_STUB_PREFIX,
@@ -529,6 +530,12 @@ async def forward_from_stub(
                     # shared backend into its ceiling, while notification
                     # attribution and the last-stub recycle still see it.
                     cancelled.cancelled = True
+                    if cancelled.method == _EVENTS_STREAM_METHOD:
+                        # A push stream gets no answer once cancelled either, and a
+                        # holder reopens streams for as long as it subscribes: the
+                        # entry goes now, so reopens cannot pile up, and a late frame
+                        # for it names no pending stream and is dropped.
+                        del self._pending_requests[cancel_fid]
         # Trust boundary: unconditionally strip any stub-supplied caller
         # identity on EVERY forwarded request regardless of method, then
         # inject the authoritative caller block when known.
