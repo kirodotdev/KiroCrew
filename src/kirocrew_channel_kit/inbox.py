@@ -147,8 +147,9 @@ class Inbox:
             st = json.loads(read_state(self.state_file).decode("utf-8"))
         events = list(st.get("pending") or [])
         fetched = int(st.get("fetched", 0))
-        # An ack saved ahead of the feed (an older build, a hand edit) starts at the feed.
-        acked = {b: min(int(c), fetched) for b, c in (st.get("acked") or {}).items()}
+        # An ack saved ahead of the feed (an older build, a hand edit) is dropped: what
+        # is queued is delivered again rather than taken as seen.
+        acked = {b: int(c) for b, c in (st.get("acked") or {}).items() if int(c) <= fetched}
         _check_pending(events, fetched)
         self.acked, self.events, self.fetched, self.loaded = acked, events, fetched, True
         for event in self.events:
@@ -274,10 +275,10 @@ class Inbox:
         """*bot* has every event up to *cursor*; drop what no bot still needs.
 
         Not while held: nothing was shown, so a cursor from before the hold (another
-        range of ids, say) must not drop what is parked. Never past what was fetched:
-        a stored ack ahead of the feed would skip every event numbered up to it."""
-        cursor = min(cursor, self.fetched)
-        if self.held or cursor <= self.acked.get(bot, 0):
+        range of ids, say) must not drop what is parked. Nor a cursor past what was
+        fetched: it names no event this inbox gave out, and taking it (or the head in
+        its place) would drop events the host never saw."""
+        if self.held or cursor > self.fetched or cursor <= self.acked.get(bot, 0):
             return
         self.acked[bot] = cursor
         floor = min(self.acked.get(b, 0) for b in self.allow) if self.allow else cursor

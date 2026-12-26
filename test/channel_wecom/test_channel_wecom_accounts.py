@@ -322,7 +322,7 @@ def test_a_dm_with_no_msgid_is_named_by_its_request_id(tmp_path: Path) -> None:
     anyio.run(main)
 
 
-def test_an_ack_past_the_feed_neither_sticks_nor_skips_the_next_dm(tmp_path: Path) -> None:
+def test_a_cursor_past_the_feed_neither_drops_nor_skips_a_dm(tmp_path: Path) -> None:
     from kiro_crew.bot_channels import bot_id_tag
 
     state = tmp_path / "servers" / "wecom-momo"
@@ -339,10 +339,12 @@ def test_an_ack_past_the_feed_neither_sticks_nor_skips_the_next_dm(tmp_path: Pat
             mcp = wecom_server.create_server(_env(state, fake.url))
             async with mcp.settings.lifespan(mcp):
                 assert (await _one_dm(fake, mcp, "m1"))["data"]["message_id"] == "m1"
-                # A cursor sent past the feed acks only what was fetched.
+                # A host back with a cursor from another inbox: m1, which it never saw,
+                # is neither acked away nor skipped.
                 page = await poll(mcp, HARNESS, "500")
-                assert page["events"] == [] and int(page["cursor"]) <= 6
-                await _one_dm(fake, mcp, "m2")
+                assert [e["data"]["message_id"] for e in page["events"]] == ["m1"]
+                await poll(mcp, HARNESS, page["cursor"])
+                assert (await _one_dm(fake, mcp, "m2"))["data"]["message_id"] == "m2"
         finally:
             await fake.stop()
 
