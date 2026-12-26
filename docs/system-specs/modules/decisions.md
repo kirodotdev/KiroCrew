@@ -582,6 +582,24 @@ proves the seam: the same `reflex` call, through the real gate, runs a fast wide
 provider with images in `realtime` and a slow one-at-a-time text-only provider in
 `virtual_time`, with only the registry entry changed.
 
+**After a failure (`decisions/pause.py`).** One rule for every provider of the endpoint lane, by what its exception carries and never by its name.
+
+| The provider raised | Shown on the point's row | Then |
+|---|---|---|
+| a status 401 or 403, or `failure = "key_refused"` | `key_refused` | no decision is sent for 10 minutes |
+| a status 402, or `failure = "quota_used"` | `quota_used` | the same |
+| `failure = "no_key"` | `no_key` | the same |
+| `DecisionRefused("signed-out")` | `no_key` | nothing: it sent nothing, and is asked again |
+| anything else, a late answer too | as before | nothing |
+
+- SageMaker is left out: its AWS credentials change where nothing here can see it. Neither a vault that cannot be read nor a `provider.api_key` that is not the supported reference is a missing key: saving one would not help.
+- A held decision writes its row with `error: "refused:paused"` and calls nothing. `gate.warm()` sends nothing to a held model either.
+- A change of the model, of the consent or of its key asks again at once (`pause.clear`). A change of the endpoint, the model or the key reference is seen by the live config watcher, wherever it was made, and no other change under `decisions.provider` counts; the provider PUT clears only when it changed nothing. A vault entry counts only when the provider in use is sent it (`reads_decision_key`), so never for an address on this machine. A decision that read its config before that changes nothing when it ends, since it used the old key or setting.
+- Decisions overlap: a usable answer takes away only a failure that was there when its own attempt began. An answer that does not pass `_answers_are_valid` takes away none.
+- The reason stays on the row of the Decisions card, with what to do about it, until an answer comes. An open card reads its points again on a `decisions_failure` frame, one for each time the reason comes, changes or goes. The first read of the card binds this, so a gateway nobody asks loads none of it.
+
+All of it is kept in memory, by address and model. A provider needs no pause of its own.
+
 ## 17. Decision models an edition adds (`PlatformContext.decision_models`)
 
 `_REGISTRY` stays a closed table. An edition adds a decision model one way: a
@@ -601,7 +619,14 @@ what is sent and where; a `position` (`first`: above the built-in models; `last`
 after them, before "No model"); the `policy_endpoint`, an `https://` address of the
 host a decision reaches; the `model` id and `timeout_ms` written to the config
 (`timeout_ms` is at most `decision_models.MAX_TIMEOUT_MS`, 5,000, what the slowest
-built-in model gets); a `provider` factory; and an async `check`. The `model` id
+built-in model gets); its declared speed, `latency_ms` (1 to its own `timeout_ms`,
+read as 1000 when omitted) and `max_in_flight` (1 to `decision_models.MAX_IN_FLIGHT`,
+8, read as 1 when omitted), the two section 16 capability fields, which
+`provider.entry_spec` carries to the spec so a caller that paces itself reads them
+through `gate.capabilities()` and never by the entry's id (boot checks a declared
+value only, so an entry that names neither boots and behaves as before the fields
+existed, also with a `timeout_ms` under 1000); a `provider` factory; and an async
+`check`. The `model` id
 is held to the rule that the gate's scrub holds every model id to
 (`decision_model_id.MODEL_ID_RE`: a letter or digit, then letters, digits, dots,
 dashes and underscores, 64 characters at most, so no `:` and no `/`). Boot and the
@@ -842,7 +867,7 @@ The desktop agent's hands-free voice session (`docs/system-specs/modules/compute
 
 **Scope.** What was heard may be other people's talk, a category no other scope covers, so the point needs the keystone's strict `desktop_text` scope (`consent.STATE_KEY_DESKTOP_TEXT`, `consent.consented_desktop_text`, `gate.POINTS_NEEDING_DESKTOP_TEXT`): absent reads as NOT granted and only a literal `true` grants, with no copy of the browser's default-on exception. It is written like the other scopes through `PUT /api/decisions/consent` (`KEEP_DESKTOP_TEXT` for an omitted field, a 400 for a non-boolean, cleared by a disabling write, refused as a grant under a governance pin), and the GET reports it. Without it, only what the core rules take is taken: named speech, the utterance after a bare name, and the utterance that starts within 8 s after a whole reply that ended on a question.
 
-**Bounds and thresholds.** The point asks only a provider whose declared `latency_ms` (section 16) is within `addressed.REALTIME_LATENCY_MS` (500), and waits at most that long (`decide(max_wait_s=...)`). The panel waits at most `ADDRESSED_DEADLINE_MS` (1,500 ms) for the whole request, the route's reads around that wait included, and a request past it reads as `none`. An entry an edition registers (section 17) carries the spec's default `latency_ms` (1000), so this point never asks it. An answer is taken at or above `ADDRESSED_ACT_P_MIN` (0.85) for `act` and `ADDRESSED_REPLY_P_MIN` (0.7) for `reply`, both in `addressed.py`: a wrong act moves the person's apps, so it needs more certainty than a reply. It fails closed: no consent, a slow provider, a missed wait, `None`, a low score and an exception all read as `none`, and the exception is logged by its type only.
+**Bounds and thresholds.** The point asks only a provider whose declared `latency_ms` (section 16) is within `addressed.REALTIME_LATENCY_MS` (500), and waits at most that long (`decide(max_wait_s=...)`). The panel waits at most `ADDRESSED_DEADLINE_MS` (1,500 ms) for the whole request, the route's reads around that wait included, and a request past it reads as `none`. An entry an edition registers (section 17) is asked when the `latency_ms` it declares is within the same bar; one that declares none reads as 1000 and is never asked. An answer is taken at or above `ADDRESSED_ACT_P_MIN` (0.85) for `act` and `ADDRESSED_REPLY_P_MIN` (0.7) for `reply`, both in `addressed.py`: a wrong act moves the person's apps, so it needs more certainty than a reply. It fails closed: no consent, a slow provider, a missed wait, `None`, a low score and an exception all read as `none`, and the exception is logged by its type only.
 
 **What none means.** A `none` leaves no trace: the utterance is kept in the panel's memory for 8 s, so a click on the pulsing ghost can take it, and is never stored, logged or sent to the session. Beyond the speech recognizer, nothing a hands-free capture hears reaches a model before this point: the capture ends each utterance with its own voice-activity detection (`?endpoint=vad`, `stt-streaming.md`), never the semantic endpointer, and runs no AI Cleanup. The decisions log keeps the option keys only, and the route audits only its refusals.
 

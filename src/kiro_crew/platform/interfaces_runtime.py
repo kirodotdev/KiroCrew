@@ -1101,6 +1101,16 @@ class DecisionModelEntry:
     boot refuses any other, so no ``:`` and no ``/``. ``timeout_ms`` is at most
     ``decision_models.MAX_TIMEOUT_MS``, the longest a built-in model takes.
 
+    ``latency_ms`` and ``max_in_flight`` declare the entry's speed, the way a
+    built-in provider declares its own: the typical answer time in milliseconds (1
+    to the entry's ``timeout_ms``) and how many requests it takes at once without
+    queueing them (1 to ``decision_models.MAX_IN_FLIGHT``). A caller that adapts to
+    the provider reads them through ``gate.capabilities()`` and never the entry's
+    name: the browser and the desktop agent ask a provider whose ``latency_ms`` is
+    above their own 500 ms wait nothing that waits on it. An
+    entry that leaves them out is read as 1000 ms and one request, as every entry was
+    before these fields existed; only a value it does declare is checked at boot.
+
     ``provider(provider_config, model)`` builds the provider for one decision.
     *model* is always this entry's ``model``. Core then awaits ``ask(state,
     questions, call=DecisionCall(point, time_left_s))``, which returns every answer
@@ -1140,6 +1150,10 @@ class DecisionModelEntry:
     position: str = DECISION_MODEL_LAST
     #: The ``provider.timeout_ms`` written when the entry is picked.
     timeout_ms: int = 1000
+    #: Declared typical answer time in milliseconds, 1 to ``timeout_ms``.
+    latency_ms: "int | None" = None
+    #: Declared requests taken at once without queueing, 1 to 8.
+    max_in_flight: "int | None" = None
 
 
 class DecisionModelRegistry(Protocol):

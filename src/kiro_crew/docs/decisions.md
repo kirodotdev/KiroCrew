@@ -202,6 +202,18 @@ Enabling the decision model allows the message excerpt to leave the machine -- w
 
 A sampled selection waits for a bounded answer. `timeout_ms` controls the provider budget; its default is 1000 milliseconds, a value at or below zero is floored to 1 millisecond rather than disabling the timeout, and the wait is capped at ten seconds whatever that value says. A missing key, unavailable provider or short budget can make the feature fall back without changing the selected skills. There is no automatic retry.
 
+When the model gives no answer, its rows on the Decisions card say why, and opening a row says what to do:
+
+| The row says | What it means | What happens |
+|---|---|---|
+| **Key refused** | The model did not take your key | Nothing is asked for 10 minutes, or until you save another key or pick another model |
+| **Quota used up** | Your allowance with the model is spent | The same |
+| **No key** | There is no key, or you are signed out | The same. After you sign in to a model, refresh the Decisions card or wait up to 10 minutes |
+
+With SageMaker the rows say nothing of this kind, and it is asked every time.
+
+Meanwhile Kiro Crew does what it does without the decision model. The word goes away with the next answer.
+
 ## What a decision leaves on its reply
 
 When a sampled turn asks the decision model something, the reply that turn produces carries a record of each decision. A record belongs to one reply. It is never copied onto a later one, and a turn that made no decision carries nothing at all. A turn that made both decisions carries both, one line each.
