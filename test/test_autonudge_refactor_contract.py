@@ -242,7 +242,7 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "_timer": ("method+async", "e290ef84f151"),
     "_unpublish": ("method", "35d06f40fb45"),
     "_update_locked": ("method+async", "426a50e84b7e"),
-    "_update_monitor_admitted": ("method+async", "36817a5b72b8"),
+    "_update_monitor_admitted": ("method+async", "169bcd0b173d"),
     "_update_unserialized": ("method+async", "426a50e84b7e"),
     "_waits_for_terminal_completion": ("method", "3a33d55b099b"),
     "_withdraw_judge_suppression": ("method", "fa9fb3019298"),
@@ -314,7 +314,7 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "stop_monitor_if_budget_exhausted": ("method+async", "7ab50d99dd32"),
     "subscribe": ("method", "7a1b8e1c52f1"),
     "update": ("method+async", "db9765212236"),
-    "update_monitor": ("method+async", "9901ed7bb7ff"),
+    "update_monitor": ("method+async", "3e9dad0d7f93"),
 }
 
 #: The same, for the maintenance view.

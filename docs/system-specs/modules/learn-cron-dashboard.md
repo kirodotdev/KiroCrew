@@ -9128,6 +9128,18 @@ never the loop's own key echoed back), and only on the two admitted producers. I
 slots cannot host any persisted automation loop; admission rechecks both the
 slot identity and these mode boundaries immediately before arming.
 
+**A Slack thread in Temporary or Incognito hosts none either.** Its mode lives in
+the privacy tracker, so `slack_thread_hosting_refusal` restores the thread's
+durable privacy record and asks `privacy_mode.is_restricted`. The arm and the
+structured-monitor update deny with the same text and 403, and each hands the
+store an admission check that reads the mode again under the store lock (409 on a
+switch in between). The session-monitor reading carries the text as
+`hosting_refusal`. The Slack wake asks before it takes the session, once the
+prompt is built, at the driver's last authorization, and through a `prompt_gate`
+the provider calls before each prompt it writes. A refused wake runs no turn and
+records `monitor_fire` / `denied`: a plain loop is kept; a monitor is `BUSY` while
+the mode is held (`privacy_mode.is_held`), then `UNAVAILABLE`. `slack:` keys only.
+
 **Refusal visibility.** The MCP tool answers "requested" over its own pipe
 before the directive consumer runs, and gateway-off the consumer's outcome can
 only overwrite the transcript's `tool_result` row, never the model's tool

@@ -40,6 +40,7 @@ from kiro_crew.autonudge_authz import (  # noqa: F401 - re-exported
     authorize_and_update_nudge,
     loop_hosting_refusal,
     resolve_stop_sentinel,
+    slack_thread_hosting_refusal,
 )
 from kiro_crew.autonudge_service.model import SERVICE_SHUTTING_DOWN_MESSAGE
 from kiro_crew.autonudge_service.store_loader import ADDRESSING_FIELDS
@@ -798,15 +799,20 @@ async def api_session_monitor_get(request: web.Request) -> web.Response:
         return web.json_response({"enabled": False, "monitor": None})
     # Why the authorizer will refuse ANY arm on this session, judged by its own
     # predicate on the live slot, so the arming tools can say so in band instead
-    # of acknowledging a request the turn boundary is certain to deny. Only a
-    # dashboard slot carries a memory mode; the key is added only when it
-    # refuses, so every other reading keeps its exact shape.
+    # of acknowledging a request the turn boundary is certain to deny. A
+    # dashboard slot carries a memory mode and a Slack thread a privacy mode; the
+    # key is added only when it refuses, so every other reading keeps its exact
+    # shape.
     hosting_refusal = ""
     if not is_channel_key(binding):
         slots = getattr(request.app.get("state"), "_slots", None)
         slot = slots.get(binding) if isinstance(slots, dict) else None
         if slot is not None:
             hosting_refusal = loop_hosting_refusal(slot)
+    else:
+        hosting_refusal = await slack_thread_hosting_refusal(
+            getattr(request.app.get("state"), "sessions", None), binding
+        )
 
     def _reading(payload: dict[str, Any]) -> web.Response:
         if hosting_refusal:
