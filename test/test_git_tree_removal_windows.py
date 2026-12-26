@@ -146,6 +146,19 @@ class TestRule1RemovingAGitTreeClearsTheReadOnlyBit:
         assert failed == []
         assert sorted(p.name for p in (home / "workspace").iterdir()) == ["note.md"]
 
+    def test_a_refused_restore_removes_its_partial_rollback_copy(
+        self, tmp_path: Path, read_only_objects: None, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        backup = tmp_path / "rollback"
+        _plant_checkout(backup / "workspace" / "proj")
+
+        snap._discard_partial_rollback(backup, None, tmp_path / "never-made")
+
+        out = capsys.readouterr().out
+        assert not backup.exists()
+        assert out.count("Removed partial rollback copy") == 1
+        assert "Partial rollback copy left" not in out
+
     def test_a_pod_home_goes_with_the_clones_its_gateway_adopted_apps_from(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read_only_objects: None
     ) -> None:
@@ -302,6 +315,7 @@ _GIT_TREE_SITES = [
     ("snapshot_restore.py", "_clear_store_directories", "entry"),
     ("snapshot_restore.py", "_do_replace_mutations", "d"),
     ("snapshot_restore.py", "_restore_everything_from_rollback", "target"),
+    ("snapshot_restore.py", "_discard_partial_rollback", "d"),
     # `workspace create --copy-from` stages a copy that keeps the source's `.git`.
     ("cli_commands_workspace.py", "_handle_workspace", "staging"),
     ("cli_commands_workspace.py", "_handle_workspace._drop_staging", "staged_path"),

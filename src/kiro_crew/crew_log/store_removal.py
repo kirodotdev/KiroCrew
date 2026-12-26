@@ -18,6 +18,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.config.paths import data_home
 from kiro_crew.crew_log.errors import CODE_ALREADY_OWNED, CODE_BAD_ROOT, CrewLogError
 from kiro_crew.crew_log.lease import LEASE_FILE
@@ -613,9 +614,9 @@ def _eager_folder_paused() -> "AbstractContextManager[bool]":
 def _remove_unit_contents(directory: Path) -> "tuple[int, int]":
     """Delete everything in *directory* except the lease. ``(failures, history_gone)``.
 
-    Ordered, and every failure counted: ``rmtree(ignore_errors=True)`` reports
-    success over a subtree it left standing, and on Windows a sharing violation
-    on one held file is exactly that case. Segments go first because they are the
+    Ordered, and every failure counted. On Windows a sharing violation on one
+    held file leaves its subtree standing, and a read-only entry is cleared and
+    retried before it counts. Segments go first because they are the
     history; the lease stays for the caller to remove last, under its own hold.
     Call while holding the lease.
 
@@ -641,22 +642,21 @@ def _remove_unit_contents(directory: Path) -> "tuple[int, int]":
         # A linked entry is unlinked as a NAME, never followed: ``is_dir`` is true
         # through a link to a directory, and walking it would delete the target.
         if child.is_dir() and not is_link(child):
-            # ``ignore_errors`` rather than a callback: ``onerror`` is deprecated
-            # since 3.12 and slated for removal, and ``onexc`` does not exist on
-            # every version this runs on. Neither is needed, because the
-            # correctness here does not come from the callback -- it comes from the
-            # existence check below. That is the same reason this cannot simply
-            # trust ``rmtree``: it reports success over a subtree it left standing,
-            # which on Windows is exactly what a sharing violation produces.
-            shutil.rmtree(child, ignore_errors=True)
-            if child.exists():
+            if platform_compat.IS_POSIX:
+                shutil.rmtree(child, ignore_errors=True)
+                gone = not child.exists()
+            else:
+                gone = platform_compat.rmtree_force(child, failures=[])
+            if not gone:
                 failures += 1
             continue
+        stuck: list[str] = []
         try:
             child.unlink()
-        except OSError:
+        except OSError as exc:
+            platform_compat._clear_readonly_and_retry(os.unlink, str(child), exc, failed=stuck)
+        if stuck:
             failures += 1
-        else:
-            if was_history:
-                history_gone += 1
+        elif was_history:
+            history_gone += 1
     return (failures, history_gone)

@@ -161,6 +161,130 @@ class TestUnlinkWithin:
         with pytest.raises(OSError):
             pcl._win_unlink_within(1, "a")
 
+    @pytest.mark.parametrize(("value", "directory"), [(0x01, False), (0x21, False), (0x11, True)])
+    def test_a_read_only_entry_is_cleared_through_its_handle_before_the_delete(
+        self, entry: list[int], monkeypatch: pytest.MonkeyPatch, value: int, directory: bool
+    ) -> None:
+        self._unlink_with_attributes(monkeypatch, value, directory=directory)
+        assert entry == [0, 4], "FileBasicInfo clears the bit, then FileDispositionInfo"
+
+    @pytest.mark.parametrize(("value", "cleared"), [(0x01, 0x80), (0x21, 0x20)])
+    def test_the_clear_writes_the_other_bits_or_normal(
+        self, entry: list[int], monkeypatch: pytest.MonkeyPatch, value: int, cleared: int
+    ) -> None:
+        written: list[int] = []
+
+        def recording(_handle: Any, info_class: int, info: Any, _size: Any) -> int:
+            if info_class == 0:
+                written.append(info._obj.FileAttributes)
+            return 1
+
+        _kernel32(monkeypatch, SetFileInformationByHandle=_Fn(recording))
+        self._unlink_with_attributes(monkeypatch, value)
+        assert written == [cleared]
+
+    def test_the_entry_is_opened_with_write_attributes(
+        self, entry: list[int], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        accesses: list[int] = []
+
+        def opening(path: str, access: int) -> int:
+            accesses.append(access)
+            return os.open(tmp_path / "entry", os.O_RDONLY)
+
+        monkeypatch.setattr(pcl, "_win_open_without_following", opening)
+        pcl._win_unlink_within(1, "a")
+        assert len(accesses) == 1
+        assert accesses[0] & pcl._WIN_FILE_WRITE_ATTRIBUTES
+        assert accesses[0] & pcl._WIN_DELETE
+
+    def test_an_entry_refusing_write_attributes_is_deleted_without_a_clear(
+        self, entry: list[int], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        accesses: list[int] = []
+
+        def access_denied(path: str, access: int) -> int:
+            accesses.append(access)
+            if access & pcl._WIN_FILE_WRITE_ATTRIBUTES:
+                refused = PermissionError(errno.EACCES, "refused", path)
+                refused.winerror = 5  # type: ignore[attr-defined]
+                raise refused
+            return os.open(tmp_path / "entry", os.O_RDONLY)
+
+        monkeypatch.setattr(pcl, "_win_open_without_following", access_denied)
+        self._unlink_with_attributes(monkeypatch, 0x21)
+        assert accesses == [
+            pcl._WIN_FILE_READ_ATTRIBUTES | pcl._WIN_FILE_WRITE_ATTRIBUTES | pcl._WIN_DELETE,
+            pcl._WIN_FILE_READ_ATTRIBUTES | pcl._WIN_DELETE,
+        ]
+        assert entry == [4]
+
+        entry.clear()
+        _kernel32(monkeypatch, SetFileInformationByHandle=_Fn(lambda _h, c, *_r: entry.append(c)))
+        with pytest.raises(OSError):
+            self._unlink_with_attributes(monkeypatch, 0x21)
+        assert entry == [4], "no FileBasicInfo call on a handle without write-attributes"
+
+    def test_a_sharing_violation_is_raised_from_the_one_open(
+        self, entry: list[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        accesses: list[int] = []
+        held = PermissionError(errno.EACCES, "held open", "a")
+        held.winerror = 32  # type: ignore[attr-defined]
+
+        def sharing_violation(path: str, access: int) -> int:
+            accesses.append(access)
+            raise held
+
+        monkeypatch.setattr(pcl, "_win_open_without_following", sharing_violation)
+        with pytest.raises(PermissionError) as raised:
+            pcl._win_unlink_within(1, "a")
+        assert raised.value is held
+        assert len(accesses) == 1
+        assert entry == []
+
+    def test_a_refused_clear_still_tries_the_delete(
+        self, entry: list[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[int] = []
+
+        def refusing_clear(_handle: Any, info_class: int, *_rest: Any) -> int:
+            calls.append(info_class)
+            return 0 if info_class == 0 else 1
+
+        _kernel32(monkeypatch, SetFileInformationByHandle=_Fn(refusing_clear))
+        self._unlink_with_attributes(monkeypatch, 0x31, directory=True)
+        assert calls == [0, 4]
+
+    def test_a_refused_clear_and_delete_restores_nothing(
+        self, entry: list[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[int] = []
+
+        def refusing(_handle: Any, info_class: int, *_rest: Any) -> int:
+            calls.append(info_class)
+            return 0
+
+        _kernel32(monkeypatch, SetFileInformationByHandle=_Fn(refusing))
+        with pytest.raises(OSError):
+            self._unlink_with_attributes(monkeypatch, 0x21)
+        assert calls == [0, 4]
+
+    def test_a_refused_delete_sets_the_read_only_bit_again(
+        self, entry: list[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[tuple[int, int | None]] = []
+
+        def refusing_delete(_handle: Any, info_class: int, info: Any, _size: Any) -> int:
+            attrs = info._obj.FileAttributes if info_class == 0 else None
+            calls.append((info_class, attrs))
+            return 0 if info_class == 4 else 1
+
+        _kernel32(monkeypatch, SetFileInformationByHandle=_Fn(refusing_delete))
+        with pytest.raises(OSError):
+            self._unlink_with_attributes(monkeypatch, 0x21)
+        assert calls == [(0, 0x20), (4, None), (0, 0x21)]
+
 
 @requires_symlinks
 @pytest.mark.skipif(

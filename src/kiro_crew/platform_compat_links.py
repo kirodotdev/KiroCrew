@@ -22,7 +22,7 @@ import stat
 import sys
 from ctypes import wintypes
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from kiro_crew import platform_lock_compat
 from kiro_crew.platform_compat_native import (
@@ -1008,6 +1008,18 @@ def _win_check_within(directory_fd: int, fd: int, path: str) -> None:
     raise OSError(errno.EXDEV, "the entry is not inside the pinned directory", path)
 
 
+def _win_set_attributes(kernel32: Any, handle: Any, attrs: int) -> bool:
+    basic = _FileBasicInfo(0, 0, 0, 0, attrs or _WIN_FILE_ATTRIBUTE_NORMAL)
+    return bool(
+        kernel32.SetFileInformationByHandle(
+            handle,
+            0,  # FILE_INFO_BY_HANDLE_CLASS.FileBasicInfo
+            ctypes.byref(basic),
+            ctypes.sizeof(basic),
+        )
+    )
+
+
 def _win_unlink_within(directory_fd: int, path: str, *, directory: bool = False) -> None:
     """Delete the entry *path* only if it really sits in *directory_fd*.
 
@@ -1020,9 +1032,22 @@ def _win_unlink_within(directory_fd: int, path: str, *, directory: bool = False)
     access. A delete by path would then land outside. So the entry is opened (the
     reparse point itself, never its target), the kernel's final path for THAT handle
     is compared with the final path of the pinned directory, and the delete is issued
-    through the same handle, leaving no name to re-resolve in between.
+    through the same handle, leaving no name to re-resolve in between. A read-only
+    attribute is cleared through that handle first, and if the delete then fails, the
+    bit is set again where the kernel allows it. A refused clear still tries the
+    delete. An entry whose ACL refuses ``FILE_WRITE_ATTRIBUTES`` is opened without it
+    and keeps its attribute.
     """
-    fd = _win_open_without_following(path, access=_WIN_FILE_READ_ATTRIBUTES | _WIN_DELETE)
+    writable = True
+    try:
+        fd = _win_open_without_following(
+            path, access=_WIN_FILE_READ_ATTRIBUTES | _WIN_FILE_WRITE_ATTRIBUTES | _WIN_DELETE
+        )
+    except PermissionError as exc:
+        if getattr(exc, "winerror", None) != 5:
+            raise
+        writable = False
+        fd = _win_open_without_following(path, access=_WIN_FILE_READ_ATTRIBUTES | _WIN_DELETE)
     try:
         attrs = getattr(os.fstat(fd), "st_file_attributes", 0) or 0
         # A cloud-files or dedup directory carries a reparse tag that stands for no
@@ -1042,14 +1067,23 @@ def _win_unlink_within(directory_fd: int, path: str, *, directory: bool = False)
             wintypes.DWORD,
         ]
         kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
+        handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))  # type: ignore[attr-defined]
+        cleared = (
+            writable
+            and bool(attrs & _WIN_FILE_ATTRIBUTE_READONLY)
+            and _win_set_attributes(kernel32, handle, attrs & ~_WIN_FILE_ATTRIBUTE_READONLY)
+        )
         disposition = wintypes.BOOL(True)
         if not kernel32.SetFileInformationByHandle(
-            wintypes.HANDLE(msvcrt.get_osfhandle(fd)),  # type: ignore[attr-defined]
+            handle,
             4,  # FILE_INFO_BY_HANDLE_CLASS.FileDispositionInfo
             ctypes.byref(disposition),
             ctypes.sizeof(disposition),
         ):
-            raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
+            error = ctypes.get_last_error()  # type: ignore[attr-defined]
+            if cleared:
+                _win_set_attributes(kernel32, handle, attrs)
+            raise ctypes.WinError(error)  # type: ignore[attr-defined]
     finally:
         os.close(fd)
 
@@ -1141,18 +1175,10 @@ def unlink_path_if_identity(
             wintypes.DWORD,
         ]
         kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
-        if attrs & _WIN_FILE_ATTRIBUTE_READONLY:
-            writable_attrs = attrs & ~_WIN_FILE_ATTRIBUTE_READONLY
-            if writable_attrs == 0:
-                writable_attrs = _WIN_FILE_ATTRIBUTE_NORMAL
-            basic = _FileBasicInfo(0, 0, 0, 0, writable_attrs)
-            if not kernel32.SetFileInformationByHandle(
-                wintypes.HANDLE(get_osfhandle(fd)),
-                0,  # FILE_INFO_BY_HANDLE_CLASS.FileBasicInfo
-                ctypes.byref(basic),
-                ctypes.sizeof(basic),
-            ):
-                return False
+        if attrs & _WIN_FILE_ATTRIBUTE_READONLY and not _win_set_attributes(
+            kernel32, wintypes.HANDLE(get_osfhandle(fd)), attrs & ~_WIN_FILE_ATTRIBUTE_READONLY
+        ):
+            return False
         disposition = wintypes.BOOL(True)
         if not kernel32.SetFileInformationByHandle(
             wintypes.HANDLE(get_osfhandle(fd)),
@@ -1160,6 +1186,8 @@ def unlink_path_if_identity(
             ctypes.byref(disposition),
             ctypes.sizeof(disposition),
         ):
+            if attrs & _WIN_FILE_ATTRIBUTE_READONLY:
+                _win_set_attributes(kernel32, wintypes.HANDLE(get_osfhandle(fd)), attrs)
             return False
         return True
     except (AttributeError, OSError, OverflowError, ValueError):

@@ -13,9 +13,11 @@ unit is written into a data home of the test's own.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 import pytest
+from windows_sim import readonly_unlink_refused
 
 from conftest import requires_symlinks
 from kiro_crew import crew_log as lg
@@ -211,6 +213,19 @@ def test_a_directory_that_cannot_be_listed_counts_one_failure_and_no_history(
     tmp_path: Path,
 ) -> None:
     assert store._remove_unit_contents(tmp_path / "missing") == (1, 0)
+
+
+def test_a_read_only_entry_is_cleared_and_removed(tmp_path: Path) -> None:
+    segment = tmp_path / "log.2.jsonl"
+    nested = tmp_path / "carry" / "state.json"
+    nested.parent.mkdir()
+    for path in (segment, tmp_path / "meta.json", nested):
+        path.write_text("x", encoding="utf-8")
+        os.chmod(path, 0o444)
+    with readonly_unlink_refused() as sim:
+        assert store._remove_unit_contents(tmp_path) == (0, 1)
+    assert sim["refused"]
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_companion_cleanup_that_raises_is_a_refusal_logged_as_text(
