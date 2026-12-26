@@ -433,6 +433,7 @@ from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,
     is_unc_shape,
     safe_read_file_bytes,
+    safe_read_file_bytes_nolink,
     safe_read_prefix,
     unc_probe_allowed,
     unc_root_refused,
@@ -615,6 +616,13 @@ def _subagent_parent_session_key(state: DashboardState, session_key: str) -> str
         if isinstance(key, str) and key:
             return key
     return ""
+
+
+def _slack_post_sender(sender: str) -> contextlib.AbstractContextManager[None]:
+    """``slack.sent_log.posted_by``, loaded with the first Slack upload, not on the start path."""
+    from kiro_crew.slack import sent_log
+
+    return sent_log.posted_by(sender)
 
 
 def _sel():

@@ -57,10 +57,12 @@ export default function CapabilitiesPage() {
   // Skills row a waiting candidate is invisible from every other tab. Same key
   // and fetcher as the queue itself, so the two read one cache entry and the
   // `skills.pending_changed` frame refreshes both.
-  const { data: pendingSkills, error: pendingSkillsError } = useQuery<{ pending?: unknown[] }>({
+  const { data: pendingSkills, error: pendingSkillsError } = useQuery<{ pending?: unknown[]; check_hours?: number | null }>({
     queryKey: ['skills-pending'],
     queryFn: () => api.skillsPending(),
   })
+  // Undefined until the first answer and while no check for skills can run: then no hours and no last check show.
+  const skillCheckHours = pendingSkills?.check_hours ?? undefined
   const pendingList = pendingSkills?.pending
   const pendingSkillCount = Array.isArray(pendingList) ? pendingList.length : 0
   // Shared servers waiting for an approval; the Customize rail row carries the
@@ -136,7 +138,7 @@ export default function CapabilitiesPage() {
             would replace the whole dashboard with the app-shell error screen. */}
         {tab === 'templates' && <ErrorBoundary><Suspense fallback={<ContentSkeleton rows={6} />}><AgentTemplatesTab /></Suspense></ErrorBoundary>}
         {/* A phone's open tab has no rail footer to report a failed read. No hand-off: a skill edit may be unsaved. */}
-        {tab === 'skills' && <><SkillDraftingStatus reportsFailure={isMobile} className="mb-2" /><SkillsTab /></>}
+        {tab === 'skills' && <><SkillDraftingStatus reportsFailure={isMobile} className="mb-2" showsLast={skillCheckHours !== undefined} /><SkillsTab checkHours={skillCheckHours} /></>}
         {tab === 'mcp-servers' && <ErrorBoundary><Suspense fallback={<ContentSkeleton rows={6} />}><McpPage embedded /></Suspense></ErrorBoundary>}
         {tab === 'powers' && <KiroPowersTab />}
         {/* ErrorBoundary preserves the crash isolation the /knowledge route

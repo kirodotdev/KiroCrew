@@ -78,30 +78,38 @@ def _event(cursor: int, kind: str = "message") -> dict[str, Any]:
 
 
 class _Server:
-    """What the shim polls: *count* messages waiting from the first poll on, and the
-    Stop presses a test adds. A poll with nothing new stays open, as a long poll does."""
+    """What the shim streams: *count* messages waiting from the first open on, and the
+    Stop presses a test adds. A stream with nothing new stays open, as a quiet one does."""
 
     def __init__(self, count: int = 0, *, gated: bool = False) -> None:
         self.messages = [_event(n) for n in range(1, count + 1)]
         self.stops: list[dict[str, Any]] = []
         self.stop_queries = 0
         self.polled = asyncio.Event()
-        #: Set by the test to let the first poll answer (set from the start unless *gated*).
+        #: Set by the test to let the first stream answer (set from the start unless *gated*).
         self.go = asyncio.Event()
         if not gated:
             self.go.set()
 
-    async def call_tool(self, name: str, args: dict[str, Any], timeout: float) -> dict[str, Any]:
-        if args["name"] == shim.STOP_QUERY:
-            self.stop_queries += 1
-            stops, self.stops = self.stops, []
-            return {"events": stops, "cursor": args["cursor"], "hasMore": False}
-        self.polled.set()
-        await self.go.wait()
-        waiting = [e for e in self.messages if int(e["cursor"]) > int(args["cursor"])]
-        if not waiting:
+    async def request(self, method: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:
+        assert (method, params["name"]) == ("events/poll", shim.STOP_QUERY)
+        self.stop_queries += 1
+        stops, self.stops = self.stops, []
+        return {"events": stops, "cursor": params["cursor"], "hasMore": False}
+
+    @contextlib.asynccontextmanager
+    async def stream(
+        self, method: str, params: dict[str, Any], idle: Any
+    ) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
+        async def frames() -> AsyncIterator[dict[str, Any]]:
+            self.polled.set()
+            await self.go.wait()
+            for e in self.messages:
+                if int(e["cursor"]) > int(params["cursor"]):
+                    yield {"method": "notifications/events/event", "params": e}
             await asyncio.Event().wait()
-        return {"events": waiting, "cursor": waiting[-1]["cursor"]}
+
+        yield frames()
 
 
 class _Shim(shim.EventsShim):
@@ -141,9 +149,16 @@ async def _take_all(event: dict[str, Any]) -> bool:
 class TestBusyChat:
     @pytest.mark.asyncio
     async def test_five_messages_at_once_each_start_when_the_turn_before_ends(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         loop = asyncio.get_running_loop()
+
+        async def inline(fn: Any, *args: Any) -> Any:
+            return fn(*args)
+
+        # Each stream opens from the stored cursor, read on a thread: run it inline,
+        # so the fake clock steps every wait the shim makes.
+        monkeypatch.setattr(shim.asyncio, "to_thread", inline)
         server = _Server(count=5, gated=True)
         turns: list[asyncio.Future[None]] = []
         timers: list[asyncio.TimerHandle] = []
@@ -164,8 +179,7 @@ class TestBusyChat:
         s.turn = lambda: turns[-1] if turns and not turns[-1].done() else None
         task = asyncio.create_task(s.run())
         try:
-            # The cursor is read on a thread before the first poll: real time, once.
-            await await_until(server.polled, what="the shim's first poll")
+            await await_until(server.polled, what="the shim's first open")
             with fake_clock() as clock:
                 began = loop.time()
                 server.go.set()

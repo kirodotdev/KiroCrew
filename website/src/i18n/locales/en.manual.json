@@ -341,12 +341,6 @@
     }
   },
   "apps": {
-    "awsControl": {
-      "console": {
-        "library_remove_confirm_slug": "This empties the cloud folder <folder>{{folder}}</folder>.",
-        "setup_searched_region": "No drive found in {{region}}. Only this region was searched, so a drive in another region of this account will not show here."
-      }
-    },
     "workflows": {
       "workflowRunGraph": {
         "failed_see_tree": "Failed. Open Tree for the detail.",
@@ -2723,7 +2717,18 @@
         "mcp_share_paused_title": "A shared MCP server is paused",
         "mcp_share_paused_body": "Paused: {{names}}. Review shared servers to approve the update and share again.",
         "mcp_share_paused_link": "Review shared servers",
-        "app_permissions_waiting_title": "{{name}} has new permissions waiting",
+        "bots_missing_title": "Bots are missing from your settings",
+        "bots_missing_body_one": "Your settings now have {{count}} Bot; before this change they had {{before}}. Put the earlier settings back, or keep the change if you made it.",
+        "bots_missing_body_other": "Your settings now have {{count}} Bots; before this change they had {{before}}. Put the earlier settings back, or keep the change if you made it.",
+        "bots_missing_link": "Review missing Bots",
+        "bots_loss_stopped_title": "A change that would remove all your Bots was stopped",
+        "stores_loss_stopped_body": "Your memory stores and settings are as they were. If you did not make this change, look for a script that saves settings.",
+        "stores_loss_stopped_title": "A change that would remove all your memory stores was stopped",
+        "loss_stopped_body": "Your Bots and settings are as they were. If you did not make this change, look for a script that saves settings.",
+        "sandbox_off_title": "Agents can change your {{productName}} settings",
+        "sandbox_off_body": "The sandbox is off, so an agent can rewrite your Bots and settings. Turn the sandbox on to stop that.",
+        "sandbox_off_link": "Open the sandbox setting",
+        "app_permissions_waiting_title":"{{name}} has new permissions waiting",
         "app_permissions_waiting_body": "An update asks for new permissions. They stay off until you review and approve them on the app's page.",
         "app_permissions_waiting_link": "Review permissions",
         "moved_to_history_title": "Sessions moved to History",
@@ -7955,6 +7960,9 @@
         "last_search_failed": "Last search: failed",
         "sync_failed_notice": "The last sync of this source failed.",
         "pending_import_budget": "Waiting: this minute's import budget (knowledge.import_chunk_budget) is used up. Sync again in a minute.",
+        "partly_indexed_documents": "Partly indexed documents: {{n}}",
+        "partly_indexed_lines": "Partly indexed: searchable up to line {{n}} of {{total}}",
+        "partly_indexed_start": "Partly indexed: only the start is searchable",
         "confirm_account_to_enable": "Confirm the AWS account above to add this source.",
         "enter_region_to_add": "Enter the AWS region to add this source.",
         "profile_blank_uses_default_chain": "Leave blank to use the default AWS credentials.",
@@ -10407,6 +10415,25 @@
         "channel_tip_crew_api": "When an app you connected to this {{productName}} sends you a notification. Each one shows the app's name."
       },
       "securityPanel": {
+        "botsMissing": {
+          "version_one": "Settings from {{time}}, with {{count}} Bot. Keys and tokens from then come back too.",
+          "version_other": "Settings from {{time}}, with {{count}} Bots. Keys and tokens from then come back too.",
+          "version_gone": "The earlier settings are gone or cannot be read. They cannot be put back.",
+          "changed_since": "Your settings changed again after this. Putting the earlier ones back also undoes those later changes.",
+          "settings_changed": "Your settings changed again since. Nothing was put back. Read this again, then choose.",
+          "put_back": "Put back",
+          "saved_first": "You can undo this. Your settings as they are now are saved first.",
+          "undo": "Undo",
+          "undo_moved": "Your settings changed again since. This can no longer be undone.",
+          "restored_one": "Your earlier settings are back, with {{count}} Bot.",
+          "restored_other": "Your earlier settings are back, with {{count}} Bots.",
+          "keep_none": "Continue with no Bots",
+          "keep_one": "Keep {{count}} Bot",
+          "keep_other": "Keep {{count}} Bots",
+          "kept_anyway": "Your earlier settings stay saved for a while if you do not put them back.",
+          "read_failed": "Could not check for missing Bots.",
+          "search_description": "When Bots go missing from your settings, put the earlier settings back or keep the change."
+        },
         "configPending": {
           "title": "{{file}} was changed outside {{productName}}",
           "intro": "This edit is not in effect yet. Apply it to use it, or discard it to restore the version {{productName}} last saved.",
@@ -13487,6 +13514,7 @@
     "error_revision_required": "Check the changes below first, then add them.",
     "error_template_required": "Choose an agent first.",
     "error_template_unreadable": "That agent can't be read. Choose another one, or check that it still exists.",
+    "error_template_unreadable_field": "{{productName}} can't read {{field}} in that agent's file. Fix that field in the file, or choose another agent.",
     "error_template_restrictions_uncarried": "That agent sets permission rules, tool settings or hooks the worker can't keep. Choose another one.",
     "group_policy": "Hooks, permissions and tool settings (worker)",
     "error_template_restrictions_uncarried_named": "That agent's {{fields}} can't be kept exactly by this bot. Choose another one.",
@@ -13498,6 +13526,10 @@
     "change_without_auto_run": "{{name}} (without auto-run writes)",
     "error_template_policy_backend": "That agent sets {{fields}}, which this bot's backend can't apply. Run the bot on Kiro Agent, or choose another one.",
     "error_invalid_spec": "This bot's config file can't be read. Fix or restore the file, then try again.",
+    "error_invalid_spec_field": "{{productName}} can't read {{field}} in this bot's file. Fix that field in the file, then try again.",
+    "error_invalid_spec_field_file": "{{productName}} can't read {{field}} in this bot's file, {{file}}. Fix that field in the file, then try again.",
+    "error_spec_too_large": "This change would make the bot's file too large to open again. Remove what you don't need from its {{field}} field, then try again.",
+    "error_spec_too_large_file": "This change would make the bot's file, {{file}}, too large to open again. Remove what you don't need from its {{field}} field, then try again.",
     "error_not_a_mate_file": "This bot has no config file of its own, so abilities can't be added to it.",
     "error_invalid_request": "The request couldn't be read. Reload the page and try again.",
     "group_connections": "MCP servers",

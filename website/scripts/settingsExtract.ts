@@ -181,6 +181,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // SecurityPanel.tsx mounts as its banner. No extractable primitive; mapped so
   // the hand-written `security.config-pending` entry stays anchored to its source.
   'SecurityPanelConfigPending.tsx': 'security',
+  // Same for the card for missing Bots, in the same banner.
+  'SecurityPanelBotsMissing.tsx': 'security',
   'OAuthAppPanel.tsx': 'connections',
   // The MCP sign-ins switch SettingsPage mounts under the Connections page.
   'McpSignInsSection.tsx': 'connections',

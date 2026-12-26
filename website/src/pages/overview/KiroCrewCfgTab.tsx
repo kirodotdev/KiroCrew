@@ -514,6 +514,11 @@ export default function KiroCrewCfgTab() {
           <div data-setting-key={AGENT_SANDBOX_HIGHLIGHT_ANCHOR}>
           {sandboxHeld && <OwnerOnlyNotice />}
           <CfgSelect key={`sandbox-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.sandbox')} path="agent.sandbox" value={cfg.agent.sandbox} options={['auto', 'strict', 'off']} disabled={sandboxHeld} hint={i18nT('pages.overview.kiroCrewCfgTab.applies_to_sessions_started_after_the_change')} onSave={save} />
+          {cfg.agent.sandbox === 'off' && (
+            <p data-testid="sandbox-off-warning" className="m-0 mt-1 text-[12px] text-warn-text leading-relaxed">
+              {i18nT('components.notifications.systemNote.sandbox_off_body')}
+            </p>
+          )}
           </div>
           <div className={readonlyCls}><span className="text-muted"><Lock className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.embedding_provider')}</span><span className="text-text font-mono text-[13px]">{cfg.memory.embedding_provider}</span></div>
           <CfgToggle key={`autoupdate-${rev}`} label={i18nT('pages.settings.aboutPanel.overnight_update')} path="overnight_update" value={cfg.overnight_update ?? false} hint={i18nT('pages.overview.kiroCrewCfgTab.next_update_check_cycle')} onSave={save} />

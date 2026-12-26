@@ -37,6 +37,7 @@ from .entity_resolution import resolve_entity, resolve_or_add_entity, sqlite_tex
 from .extractor import EntityExtractor, _is_harness_refusal, extraction_failed, extraction_source
 from .ingestion_budget import ImportChunkBudget, _import_chunk_budget
 from .ingestion_jobs import record_failed_extractions
+from .partial_index import mark_partial
 from .readers import FileReader
 from .store import AUTO_ADDED_PROP, MAX_ENTITY_ALIAS_LEN, MAX_ENTITY_ALIASES, KnowledgeStore
 
@@ -1237,6 +1238,7 @@ class IngestionPipeline:
                         extraction_failed=extraction_failed(extraction),
                     )
                     created_item_ids.append(new_id)
+                    mark_partial(self.store, new_id, chunk.get('partial'))
                     self.store.add_source_location(
                         item_id=new_id, source_id=source_id,
                         chunk_range=f"{chunk.get('line_start', 0)}-{chunk.get('line_end', 0)}",
@@ -1546,6 +1548,7 @@ class IngestionPipeline:
                         extraction_failed=extraction_failed(extraction),
                     )
                     created_item_ids.append(new_id)
+                    mark_partial(self.store, new_id, chunk.get('partial'))
                     self.store.add_source_location(
                         item_id=new_id, source_id=source_id,
                         chunk_range=f"{chunk.get('line_start', 0)}-{chunk.get('line_end', 0)}",

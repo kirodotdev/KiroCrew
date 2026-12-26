@@ -5917,7 +5917,8 @@
         "auto_event_subscriptions": {},
         "auto_event_sessions": [],
         "inboxes": {},
-        "wakes": {}
+        "wakes": {},
+        "webhook_inbox": false
       }
     },
     {
@@ -6064,6 +6065,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "channel_servers.webhook_inbox",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Webhook inbox",
+      "help": "When on, a webhook connection's message that has to wait for a busy chat or Bot is written to a durable inbox before it is answered, and still starts its turn after a gateway restart; a message whose turn starts at once is not written. Off (the default), a waiting message is kept in memory only. Takes effect after a restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
     },
     {
       "path": "stt",

@@ -28,6 +28,8 @@ ANSWERED_BY = "answered_by"
 #: "manual_restart"}`` when a cutover staged the new checkout and restarted nothing.
 OUTCOME = "outcome"
 STAGED_ONLY = "staged_only"
+#: The code of a press whose end nobody knows: the card is settled for a person to check.
+OUTCOME_UNKNOWN = "outcome_unknown"
 
 _PARAMS = ("request_id", "kind", "app", "app_label", "tool", "args", "facts")
 _REQUEST_ID_RE = re.compile(r"^[0-9a-f]{12}\Z")
@@ -141,6 +143,17 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
     out["apply"] = [step("POST", PERFORM_ROUTE, body)]
 
 
+def is_outcome_unknown(answer: Any) -> bool:
+    """Whether a press's *answer* is core's word that the end is not known. An app may put
+    the same code into a refusal of its own; that one was not done."""
+    outcome = answer.get("owner_action") if isinstance(answer, Mapping) else None
+    return (
+        isinstance(outcome, Mapping)
+        and outcome.get("state") == "approved"
+        and outcome.get("code") == OUTCOME_UNKNOWN
+    )
+
+
 def summary(
     p: Mapping[str, Any], status: str, answered_by: Any = None, title: str = "", outcome: Any = ""
 ) -> str:
@@ -152,7 +165,7 @@ def summary(
     (it runs on the event loop). With no title the line is rebuilt from the kind.
     """
     shown = title or line(p)
-    if status in ("cancelled", "expired"):
+    if status in ("cancelled", "expired") and answered_by is None:
         return f"The owner did not say yes, so nothing was done: {shown}"
     who = "The owner"
     if isinstance(answered_by, Mapping) and isinstance(answered_by.get("caller"), str):
@@ -169,12 +182,16 @@ def summary(
         )
     if status == "applied":
         return f"{who} said yes, and it was done: {shown}"
+    if status == "partial":
+        return f"{who} said yes, but whether it was done is not known, so check it: {shown}"
     return f"{who} said yes, but it was not done: {shown}"
 
 
 __all__ = [
     "ANSWERED_BY",
     "OUTCOME",
+    "OUTCOME_UNKNOWN",
+    "is_outcome_unknown",
     "KIND_OWNER_ACTION",
     "STAGED_ONLY",
     "PERFORM_ROUTE",
