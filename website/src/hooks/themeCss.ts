@@ -529,6 +529,255 @@ function _groupAllowed(group: string): boolean {
 const _DECL_DENY_RE =
   /@import|expression\s*\(|javascript:|-moz-binding|url\s*\(\s*['"]?\s*(?:https?:)?\/\//i
 
+// Mirror of the backend `_css_external_image_set`: image-set() takes a bare
+// STRING as an image URL, with no url( in front. Its argument is walked with
+// parentheses balanced at any depth (a gradient holding a color function before the
+// string) and strings skipped whole; an http(s) or protocol-relative string is
+// external, and so is a var() (its string is set elsewhere and substituted
+// here). data: and pack-relative strings stay allowed.
+// Sticky: matched only where the scan stands, so the walk stays linear.
+const _IMAGE_SET_RE = /image-set\s*\(/iy
+// The URL parser drops every ASCII tab, LF and CR in a URL and leading C0
+// controls and spaces, so `"ht\9tps://…"` (a decoded tab) is `https://…`.
+const _EXTERNAL_STRING_RE = /^['"][\s\x00-\x20]*(?:https?:)?\/\//i
+function _skipQuoted(text: string, i: number): number {
+  const q = text[i]
+  i++
+  while (i < text.length && text[i] !== q) {
+    // An unescaped newline ends a CSS string (a bad string), so the text after it
+    // is CSS again, not hidden inside the string. Mirrors `_css_skip_quoted`.
+    if (text[i] === '\n' || text[i] === '\r' || text[i] === '\f') return i
+    i += text[i] === '\\' ? 2 : 1
+  }
+  return i + 1
+}
+
+/** `text` with each closed comment outside a string replaced by `repl`. A `/*`
+ *  inside a quoted value (`content:"src/*.ts"`) is text, as a CSS tokenizer
+ *  reads it; strings end as `_skipQuoted` ends them, a backslash outside a
+ *  string escapes the next char, and an unclosed `/*` is left as text. Mirrors
+ *  the backend `_css_comment_spans`. */
+function _stripComments(text: string, repl: string): string {
+  let out = ''
+  let at = 0
+  let i = 0
+  const n = text.length
+  while (i < n) {
+    const c = text[i]
+    if (c === '\\') {
+      i += 2 // an escaped char (`owner\'s`) is text: no quote, no comment
+    } else if (c === '"' || c === "'") {
+      i = _skipQuoted(text, i)
+    } else if (c === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2)
+      if (end === -1) break
+      out += text.slice(at, i) + repl
+      i = at = end + 2
+    } else {
+      i++
+    }
+  }
+  return out + text.slice(at)
+}
+
+/** Index just past a `url(...)` token starting at `text[i]` (string-aware), or
+ *  `i` when none starts there. Mirrors the backend `_css_skip_url`: an unquoted
+ *  data URL may hold `{`, `}` and `;` that are not CSS structure. */
+function _skipUrl(text: string, i: number): number {
+  if (text.slice(i, i + 4).toLowerCase() !== 'url(') return i
+  let j = i + 4
+  let depth = 1
+  while (j < text.length && depth > 0) {
+    const c = text[j]
+    if (c === '\\') {
+      j += 2
+      continue
+    }
+    if (c === '"' || c === "'") {
+      j = _skipQuoted(text, j)
+      continue
+    }
+    if (c === '(') depth++
+    else if (c === ')') depth--
+    j++
+  }
+  return j
+}
+
+// Mirror of the backend `_css_bad_token`: a bad string (an unescaped newline
+// inside quotes) or a bad url (a `(`, quote or inner whitespace in an unquoted
+// url()) makes the browser recover at a different point than these scans, and an
+// escape-spelled `image-set` name hides from the literal match. None occurs in
+// working CSS, so a sheet holding one is dropped whole.
+const _IDENT_RUN_RE = /(?:[\w-]|\\[0-9a-fA-F]{1,6}[ \t\n\r\f]?|\\[^\n\r\f0-9a-fA-F])+/y
+const _WS = ' \t\n\r\f'
+function _badToken(text: string): boolean {
+  const n = text.length
+  let i = 0
+  while (i < n) {
+    const c = text[i]
+    if (c === '"' || c === "'") {
+      let j = i + 1
+      while (j < n && text[j] !== c) {
+        if (text[j] === '\n' || text[j] === '\r' || text[j] === '\f') return true
+        j += text[j] === '\\' ? 2 : 1
+      }
+      if (j >= n) return true
+      i = j + 1
+      continue
+    }
+    if ((c === 'u' || c === 'U') && text.slice(i, i + 4).toLowerCase() === 'url(') {
+      let j = i + 4
+      while (j < n && _WS.includes(text[j])) j++
+      if (j < n && (text[j] === '"' || text[j] === "'")) {
+        i = j
+        continue
+      }
+      while (j < n && text[j] !== ')') {
+        const ch = text[j]
+        if (ch === '\\') {
+          // A whole escape: up to six hex digits and the one whitespace that may
+          // end them (`lo\67 o.svg` is `logo.svg`), or one char.
+          const esc = /^\\(?:[0-9a-fA-F]{1,6}[ \t\n\r\f]?|[\s\S])/.exec(text.slice(j, j + 9))
+          j += esc ? esc[0].length : 2
+          continue
+        }
+        if (_WS.includes(ch)) {
+          let k = j
+          while (k < n && _WS.includes(text[k])) k++
+          if (k < n && text[k] !== ')') return true
+          j = k
+          continue
+        }
+        if (ch === '(' || ch === '"' || ch === "'" || ch.charCodeAt(0) < 0x20) return true
+        j++
+      }
+      i = j + 1
+      continue
+    }
+    _IDENT_RUN_RE.lastIndex = i
+    const m = _IDENT_RUN_RE.exec(text)
+    if (m && m[0].length) {
+      const end = i + m[0].length
+      if (m[0].includes('\\')) {
+        const name = _decodeCssEscapes(m[0])
+        const calls = text[end] === '('
+        if (calls && name.toLowerCase().endsWith('image-set')) return true
+        // The browser decodes the name first, so `\75rl(` is a url token; and an
+        // escaped quote or brace is plain text to it, while the block scanners
+        // read it as a string or rule boundary. Mirrors `_css_bad_token`.
+        if (calls && name.toLowerCase() === 'url') return true
+        if (/["'{}]/.test(name)) return true
+      }
+      i = end
+      continue
+    }
+    i++
+  }
+  return false
+}
+
+function _externalImageSet(text: string): boolean {
+  let k = 0
+  while (k < text.length) {
+    const ch = text[k]
+    if (ch === '\\') {
+      k += 2 // an escaped char (`a\"`) is text, not a string opener
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      k = _skipQuoted(text, k)
+      continue
+    }
+    _IMAGE_SET_RE.lastIndex = k
+    const m = ch === 'i' || ch === 'I' ? _IMAGE_SET_RE.exec(text) : null
+    if (!m || m.index !== k) {
+      k++
+      continue
+    }
+    let i = k + m[0].length
+    k = i
+    let depth = 1
+    while (i < text.length && depth > 0) {
+      const c = text[i]
+      if (c === '\\') {
+        i += 2
+        continue
+      }
+      if (c === '"' || c === "'") {
+        const end = _skipQuoted(text, i)
+        // Decode the string's own escapes; its boundaries come from the raw text.
+        const url = _decodeCssEscapes(text.slice(i, end)).replace(/[\t\n\r]/g, '')
+        if (_EXTERNAL_STRING_RE.test(url)) return true
+        i = end
+        continue
+      }
+      if ((c === 'v' || c === 'V') && text.slice(i, i + 4).toLowerCase() === 'var(') return true
+      if (c === '(') depth++
+      else if (c === ')') depth--
+      i++
+    }
+  }
+  return false
+}
+
+/** CSS Nesting: `&` is the parent selector; an inner selector without `&` is a
+ *  descendant of the parent (`.x` inside `.topbar` is `.topbar .x`). */
+// Each nesting level multiplies the selector list and copies the parent once per
+// `&`; past either cap the rule is dropped (the backend refuses the pack). No
+// legit pack comes near them.
+const _NESTED_SELECTOR_CAP = 256
+const _NESTED_SELECTOR_TEXT_CAP = 16 * 1024
+
+function _resolveNested(parents: string[], prelude: string): string[] | null {
+  const parts = prelude.split(',')
+  if (parents.length * parts.length > _NESTED_SELECTOR_CAP) return null
+  // Projected size before any string is built.
+  let total = 0
+  for (const p of parents)
+    for (const s of parts) {
+      const amps = s.split('&').length - 1
+      total += amps ? s.length + amps * (p.length - 1) : p.length + 1 + s.length
+    }
+  if (total > _NESTED_SELECTOR_TEXT_CAP) return null
+  const out: string[] = []
+  for (const p of parents)
+    for (const s of parts) {
+      const sel = s.trim()
+      out.push(sel.includes('&') ? sel.split('&').join(p.trim()) : `${p.trim()} ${sel}`)
+    }
+  return out
+}
+
+/** Index of the last `;` outside strings and brackets, or -1. A `;` in a data
+ *  URL (`url(data:…;base64,…)`) belongs to its value, not to a boundary. */
+function _lastTopLevelSemicolon(s: string): number {
+  let depth = 0
+  let last = -1
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (c === '"' || c === "'") {
+      i++
+      while (i < s.length && s[i] !== c) i += s[i] === '\\' ? 2 : 1
+    } else if (c === '(' || c === '[') depth++
+    else if ((c === ')' || c === ']') && depth > 0) depth--
+    else if (c === ';' && depth === 0) last = i
+  }
+  return last
+}
+
+/** True if `s` holds a `{` outside quoted strings (a nested rule). */
+function _hasTopLevelBrace(s: string): boolean {
+  for (let i = 0; i < s.length; ) {
+    const c = s[i]
+    if (c === '"' || c === "'") i = _skipQuoted(s, i)
+    else if ((c === 'u' || c === 'U') && _skipUrl(s, i) !== i) i = _skipUrl(s, i)
+    else if (c === '{') return true
+    else i++
+  }
+  return false
+}
+
 // Evasion normalization: a browser decodes CSS
 // `\`-escapes during tokenization, so `\75 rl(` becomes `url(`. Comments are
 // already stripped globally below. Decode escapes and run the denylist on the
@@ -550,7 +799,10 @@ function _decodeCssEscapes(s: string): string {
 }
 /** True if a declaration body hits the denylist raw OR after escape-decoding. */
 function _declDenied(block: string): boolean {
-  return _DECL_DENY_RE.test(block) || _DECL_DENY_RE.test(_decodeCssEscapes(block))
+  const decoded = _decodeCssEscapes(block)
+  // image-set() is walked on the raw block, so an escaped quote cannot move a
+  // string boundary (escape-spelled names are caught by `_badToken`).
+  return _DECL_DENY_RE.test(block) || _DECL_DENY_RE.test(decoded) || _externalImageSet(block)
 }
 
 // Mirror of the backend font-pin denylist (`_overrides_font_violation`): a pack's
@@ -601,6 +853,12 @@ function _declaredProps(block: string): string[] {
     if (ch === '(' || ch === '[' || ch === '{') depth++
     else if (ch === ')' || ch === ']' || ch === '}') {
       if (depth > 0) depth--
+      if (ch === '}' && depth === 0) {
+        // A nested rule just closed: it is not a declaration, and the text after
+        // it (`&:hover{…} font-family:x`) starts the parent's next one.
+        buf = ''
+        continue
+      }
     } else if (ch === ';' && depth === 0) {
       flush()
       continue
@@ -663,17 +921,37 @@ export function scopeOverridesCss(css: string): {
    * `dropped`. */
   droppedRules: string[]
 } {
-  const src = css.replace(/\/\*[\s\S]*?\*\//g, '') // strip comments
+  // Line endings first, as the install check reads the file
+  // (`theme_validate.py`): a CRLF or lone CR is one newline, so a backslash
+  // before it is one escaped newline in every scan below (`_badToken`,
+  // `_skipQuoted`, the unquoted `url()` escape), not a backslash-CR then a bare LF.
+  const src = _stripComments(css.replace(/\r\n?/g, '\n'), '')
+  if (_badToken(src)) {
+    // Fail closed: the install check refuses such a sheet; one that reached the
+    // store another way applies nothing rather than something misread.
+    return { css: '', kept: 0, dropped: 1, droppedRules: ['overrides.css (unterminated string, malformed url(), or an escaped image-set/url name, quote or brace)'] }
+  }
   let kept = 0
   let dropped = 0
   const droppedRules: string[] = []
 
-  const walk = (input: string): string => {
+  // `parents` is set while walking the body of a kept style rule (CSS Nesting):
+  // the text outside inner blocks is that rule's own declarations and is kept,
+  // and each inner rule is checked as the selector the browser resolves it to.
+  const walk = (input: string, parents?: string[]): string => {
     const out: string[] = []
     let i = 0
     let buf = ''
     while (i < input.length) {
       const ch = input[i]
+      // An unquoted url() (a data URL) may hold `{`, `}` and `;` that are not
+      // structure: copy it whole, as the backend's `_css_skip_url` skips it.
+      if ((ch === 'u' || ch === 'U') && _skipUrl(input, i) !== i) {
+        const end = _skipUrl(input, i)
+        buf += input.slice(i, end)
+        i = end
+        continue
+      }
       // Skip quoted strings verbatim so braces/quotes inside them (e.g.
       // `content:"}"`) can't desync the brace walker. Mirrors the backend
       // `_css_skip_string`. (Comments are already stripped above.)
@@ -696,8 +974,17 @@ export function scopeOverridesCss(css: string): {
         continue
       }
       if (ch === '{') {
-        const prelude = buf.trim()
+        let prelude = buf.trim()
         buf = ''
+        if (parents) {
+          // Inside a rule, the text before an inner block is the parent's own
+          // declarations, then the inner selector after the last top-level `;`.
+          const cut = _lastTopLevelSemicolon(prelude)
+          if (cut >= 0) {
+            out.push(prelude.slice(0, cut + 1))
+            prelude = prelude.slice(cut + 1).trim()
+          }
+        }
         let depth = 1
         i++
         const start = i
@@ -723,13 +1010,27 @@ export function scopeOverridesCss(css: string): {
         }
         const block = input.slice(start, i)
         i++ // skip closing }
-        if (prelude.startsWith('@')) {
+        const isAt = prelude.startsWith('@')
+        const group = isAt ? [] : parents ? _resolveNested(parents, prelude) : prelude.split(',')
+        if (group === null) {
+          dropped++
+          droppedRules.push(_droppedRuleId(prelude, block, false))
+        } else if (isAt) {
           if (/^@media\b/i.test(prelude)) {
-            const inner = walk(block)
-            if (inner.trim()) out.push(`${prelude}{${inner}}`)
+            // Inside a rule, a nested @media holds the parent's declarations and
+            // rules; the parent's resolved selectors still apply to them, so its
+            // own declarations get the parent's deny and font-pin checks.
+            const pinned = parents ? _fontPinDenied(parents.join(','), block) : false
+            if (parents && (_declDenied(block) || pinned)) {
+              dropped++
+              droppedRules.push(_droppedRuleId(prelude, block, pinned))
+            } else {
+              const inner = walk(block, parents)
+              if (inner.trim()) out.push(`${prelude}{${inner}}`)
+            }
           }
           // all other at-rules (@import, @font-face, @supports, …) are dropped
-        } else if (_groupAllowed(prelude)) {
+        } else if (_groupAllowed(group.join(','))) {
           // Fail-closed on declaration BODIES too, not just selectors:
           // mirror the backend install denylist at runtime so a declaration that
           // EVADES install-time validation (encoding drift, future CSS features)
@@ -737,13 +1038,17 @@ export function scopeOverridesCss(css: string): {
           // unaffected — their declarations already passed the identical check at
           // install. Closes the selector-allowlist / declaration-fail-open
           // asymmetry pending the #316 CSSOM consolidation.
-          const fontPin = _fontPinDenied(prelude, block)
+          const fontPin = _fontPinDenied(group.join(','), block)
           if (_declDenied(block) || fontPin) {
             dropped++
             droppedRules.push(_droppedRuleId(prelude, block, fontPin))
           } else {
             kept++
-            out.push(`${prelude}{${block}}`)
+            // A nested inner rule is filtered like any other rule; checking only
+            // the outer selector would let `.topbar { .approval-card button {…} }`
+            // reach a surface the allowlist exists to keep packs off.
+            const body = _hasTopLevelBrace(block) ? walk(block, group) : block
+            out.push(`${prelude}{${body}}`)
           }
         } else {
           dropped++
@@ -754,6 +1059,7 @@ export function scopeOverridesCss(css: string): {
         i++
       }
     }
+    if (parents && buf.trim()) out.push(buf) // the rule's trailing own declarations
     return out.join('\n')
   }
 
