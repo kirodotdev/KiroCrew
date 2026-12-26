@@ -594,6 +594,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/aws_access.py::api_aws_access": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # the reviewed version's signature
     "handlers/config_pending.py::_resolve": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # when the loss was found, and the version the owner was shown
+    "handlers/bots_missing.py::_asked": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an op, one entry of at most 2,000 characters and an id
     "handlers/pinned_memory.py::api_pinned_memory": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an id, a verdict and one more id, each at most 600 characters

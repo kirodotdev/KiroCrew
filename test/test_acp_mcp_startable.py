@@ -58,7 +58,10 @@ def test_an_absolute_file_without_the_execute_bit_is_unstartable(tmp_path):
 def test_a_bare_name_on_no_path_is_unstartable(monkeypatch):
     monkeypatch.setattr("kiro_crew.acp.mcp_startable.mcp_search_path", lambda _base: "")
     reason = unstartable_reason(_stdio("bad", "no-such-mcp-server-g19"))
-    assert reason == "command not found on PATH: no-such-mcp-server-g19"
+    assert reason == (
+        "command not found on PATH: no-such-mcp-server-g19; restart Kiro Crew if you "
+        "installed it after the gateway started"
+    )
 
 
 def test_a_bare_name_on_the_elements_own_path_is_startable(tmp_path, monkeypatch):

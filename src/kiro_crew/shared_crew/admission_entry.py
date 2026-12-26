@@ -75,6 +75,11 @@ def startable_work_id(slot: Any, named: object) -> str:
     return named if isinstance(named, str) and named and named in ids else ""
 
 
+def slot_work_id(slot: Any) -> str:
+    """*slot*'s waiting turn, else ``""``; a parked one, or the turn it waits behind, never is."""
+    return _PENDING_SLOTS.get(slot.key) or ""
+
+
 async def cancel_waiting_send(slot_key: str) -> bool:
     """Cancel the work a dashboard send on *slot_key* waits in, as a person's Stop.
 
@@ -1034,6 +1039,7 @@ __all__ = [
     "admit_subagent",
     "admitted_scope",
     "mark_admission_pending",
+    "slot_work_id",
     "startable_work_id",
     "subagent_cancel",
     "subagent_probe",
