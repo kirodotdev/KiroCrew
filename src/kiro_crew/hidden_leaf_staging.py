@@ -168,6 +168,21 @@ def auth_store_staging_dir(home: Path) -> Path:
         # names. Refusing on the read bit too would fail an ordinary mount.
     else:
         st = os.lstat(staging)
+        if os.name != "nt" and st.st_mode & 0o022:
+            # The chmod returned and the write bit is still there: the mount reports a
+            # fixed mode and drops the change (WSL drvfs without ``metadata``, a drive
+            # mounted ``umask=000``). The refusal stands, because other local accounts can
+            # really write here, but no chmod fixes it, so the message must not ask for one.
+            raise AuthStoreStagingRefused(
+                errno.EPERM,
+                f"{staging} is group- or world-WRITABLE (mode {stat.S_IMODE(st.st_mode):o}) "
+                "because the mount it is on does not keep permission bits: a chmod to 700 "
+                "returned and changed nothing. Refusing to stage a gateway auth store "
+                "through it, since another local account could replace the staged file and "
+                "install a signing key it chose. No chmod can fix this mount; move the data "
+                "home (KIROCREW_HOME) to a filesystem that keeps permission bits, then "
+                "restart the gateway.",
+            )
     if os.name != "nt" and st.st_mode & 0o022:
         raise AuthStoreStagingRefused(
             errno.EPERM,

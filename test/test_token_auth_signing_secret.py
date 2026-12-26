@@ -497,6 +497,40 @@ def test_signing_secret_refuses_a_group_writable_staging_dir(tmp_path, monkeypat
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes only")
+def test_a_mount_that_ignores_chmod_is_refused_with_a_fix_that_works(tmp_path, monkeypatch) -> None:
+    """A mount that reports 0777 and ignores chmod gets "move the data home", not "chmod".
+
+    WSL drvfs without ``metadata`` and a drive mounted ``umask=000`` accept the chmod and
+    keep reporting 0777. The refusal stays, because another local account really can write
+    there. But the refusal and the signing-key warning must not ask for a chmod the mount
+    already ignored: no operator can follow that, so the key would stay ephemeral forever.
+    """
+    from kiro_crew.dashboard import token_secret as ts
+
+    monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path)
+    staging = tmp_path / ts._AUTH_STORE_STAGING_LEAF
+    staging.mkdir(parents=True, exist_ok=True)
+    os.chmod(staging, 0o777)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- the world-writable mode IS this test's input. lockdown-ok: a tmp_path directory, not a published artifact.  # noqa: E501  # fmt: skip
+    # The chmod returns without error and changes nothing, as on drvfs.
+    monkeypatch.setattr(ts.platform_compat, "restrict_dir_to_owner", lambda _p: None)
+
+    with pytest.raises(ts.AuthStoreStagingRefused) as caught:
+        ts.auth_store_staging_dir(tmp_path)
+    text = str(caught.value)
+    assert "chmod 700 it" not in text, "the mount already ignored that chmod"
+    assert "does not keep permission bits" in text and "move the data home" in text
+
+    warnings: list[str] = []
+    monkeypatch.setattr(ts.logger, "warning", lambda msg, *a, **kw: warnings.append(str(msg) % a))
+    ts._load_or_create_secret()
+    assert not (tmp_path / ts._SECRET_KEY_FILE).exists(), "the refusal must still hold"
+    refusal = [w for w in warnings if "ephemeral secret" in w]
+    assert refusal, "the signing key degraded without a warning"
+    assert "Fix the directory" not in refusal[0], "no fix to the directory works here"
+    assert "move the data home" in refusal[0], "the warning must carry the fix that works"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes only")
 def test_signing_secret_persists_in_place_when_the_home_cannot_stage_at_all(
     tmp_path, monkeypatch
 ) -> None:
