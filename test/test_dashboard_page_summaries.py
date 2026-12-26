@@ -169,12 +169,18 @@ def test_no_call_is_sent_before_the_owner_turns_a_summary_on(wired, monkeypatch)
     assert page_summaries.turned_on("ada-bot") == {page_summaries.definition_digest(shorter)}
 
 
-def test_a_turned_on_list_that_cannot_be_read_turns_nothing_on(monkeypatch, tmp_path) -> None:
+def test_a_turned_on_list_that_cannot_be_read_is_an_error_never_off(monkeypatch, tmp_path) -> None:
+    """One reader, strict: only a missing list is empty, so an unreadable one is never
+    taken for "off"."""
     path = tmp_path / "on.json"
     monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: path)
-    for body in ("{not json", '{"a": 1}', ""):
+    assert page_summaries.turned_on("ada-bot") == frozenset()
+    deep = "[" * 100_000 + "]" * 100_000  # the decoder's own recursion limit
+    for body in ("{not json", '{"a": 1}', "", '["d1", 2]', deep):
         path.write_text(body, encoding="utf-8")
-        assert page_summaries.turned_on("ada-bot") == frozenset()
+        with pytest.raises(page_summaries.TurnedOnUnreadable):
+            page_summaries.turned_on("ada-bot")
+    assert not hasattr(page_summaries, "_turned_on_strict")
 
 
 def test_unchanged_inputs_run_no_model(wired) -> None:

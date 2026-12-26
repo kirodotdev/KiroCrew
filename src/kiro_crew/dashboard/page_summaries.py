@@ -183,29 +183,21 @@ class TurnOnNotAudited(RuntimeError):
     """The security log did not take a turn-on: nothing was turned on."""
 
 
-def _turned_on_strict(slug: str) -> frozenset[str]:
-    """The turned-on list for the locked update: only a missing file is empty, so a
-    toggle never writes over a list it could not read. Raises
-    :class:`TurnedOnUnreadable`."""
+def turned_on(slug: str) -> frozenset[str]:
+    """The definitions of Bot *slug*'s summaries its owner turned on. Blocking. Only a
+    missing list is empty; one that cannot be read raises :class:`TurnedOnUnreadable`,
+    never "off": the bar says it cannot read it, a pass skips (no prompt, no blank) and
+    a toggle writes nothing over it."""
     try:
         raw = json.loads(_yes_path(slug).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return frozenset()
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise TurnedOnUnreadable(str(exc)) from exc
-    if not isinstance(raw, list):
-        raise TurnedOnUnreadable("not a list")
-    return frozenset(d for d in raw if isinstance(d, str))
-
-
-def turned_on(slug: str) -> frozenset[str]:
-    """The definitions of Bot *slug*'s summaries its owner turned on. Blocking. Any
-    file that cannot be read turns none on: off is the safe answer."""
-    try:
-        raw = json.loads(_yes_path(slug).read_text(encoding="utf-8"))
-    except Exception:
-        return frozenset()
-    return frozenset(d for d in raw if isinstance(d, str)) if isinstance(raw, list) else frozenset()
+    # The whole list or none of it: an entry dropped would read as that summary "off".
+    if not isinstance(raw, list) or not all(isinstance(d, str) for d in raw):
+        raise TurnedOnUnreadable("not a list of definitions")
+    return frozenset(raw)
 
 
 def _yes_locked(slug: str) -> contextlib.AbstractContextManager[None]:
@@ -248,7 +240,7 @@ def turn_on(
         # Only the definitions of the page in force are kept: a yes to an older
         # prompt is dropped once the page holds another.
         current = {definition_digest(s) for s in applied}
-        saved = _turned_on_strict(slug)
+        saved = turned_on(slug)
         kept = saved | {digest} if on else saved - {digest}
         if on:
             try:
@@ -466,7 +458,12 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
         applied = summaries = await asyncio.to_thread(applied_summaries, slug)
         # Off until the machine owner turns each on, as a refresh script is: nothing of
         # one without the yes is read, noted or sent.
-        on = await asyncio.to_thread(turned_on, slug) if summaries else frozenset()
+        try:
+            on = await asyncio.to_thread(turned_on, slug) if summaries else frozenset()
+        except TurnedOnUnreadable:
+            # Neither on nor off: no prompt goes and no field is blanked until it reads.
+            logger.warning("page summaries for %s: the turned-on list cannot be read", slug)
+            return 0
         from kiro_crew.artifact_store.dashboard_summaries import refused_by_policy
 
         # Saved under an older policy: only that summary is off, every note included;
@@ -852,7 +849,10 @@ def _still_wanted(
         # (:func:`_pending_send`), so a turn-off either lands first and is read here, or
         # after, and stops it at the send gate.
         with _yes_locked(slug):
-            wanted = _effectively_on(slug, summary)
+            try:
+                wanted = _effectively_on(slug, summary)
+            except TurnedOnUnreadable:
+                raise _NotSent("the turned-on list cannot be read") from None
         if not wanted:
             raise _NotSent("the owner has not turned this summary on, or today's policy refuses it")
     if digest:
@@ -1060,8 +1060,8 @@ def _record_if_current(
             if written and not blank:
                 _note_shown(slug, name, True, own)
             return written
-    except (instance_store.InstanceError, OSError, ValueError):
-        # The lock not had, or the book not readable for the mark: nothing written.
+    except (instance_store.InstanceError, OSError, ValueError, TurnedOnUnreadable):
+        # The lock not had, or the book or the yes list not readable: nothing written.
         logger.warning("page summary for %s: not written", slug, exc_info=True)
         return False
 
@@ -1126,7 +1126,9 @@ def forget(slug: str) -> None:
     try:
         with _yes_locked(slug):
             # Its yeses go with it: a prompt of one still waiting is not sent.
-            _stop_waiting({(slug, d) for d in turned_on(slug)})
+            with _SEND_LOCK:
+                waiting = {key for key in _PENDING if key[0] == slug}
+            _stop_waiting(waiting)  # whatever the list says, or whether it reads
             _yes_path(slug).unlink(missing_ok=True)
     except Exception:
         logger.warning(

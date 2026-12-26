@@ -453,3 +453,42 @@ def test_an_unnoted_mark_with_no_record_yet_is_blanked_once(
     page_summaries._write_book(book)
     assert _tick() == 1 and wired["records"][-1] == ""
     assert _tick() == 0 and len(wired["calls"]) == 1
+
+
+def _unreadable_list(world: dict[str, Any]) -> None:
+    world["yes"] = "file"
+    page_summaries._yes_path(SLUG).write_text("{not json", encoding="utf-8")
+
+
+def test_a_pass_that_cannot_read_the_yes_sends_nothing_and_blanks_nothing(  # noqa: F811
+    wired,  # noqa: F811
+) -> None:
+    assert _tick() == 1
+    _unreadable_list(wired)
+    wired["latest"]["ci"] = {"data": {"state": "red"}}  # changed data, so it would run
+    assert _tick() == 0
+    assert len(wired["calls"]) == 1 and wired["records"] == ["CI is green."]
+
+
+def test_a_write_that_cannot_read_the_yes_is_not_made(wired) -> None:  # noqa: F811
+    assert _tick() == 1
+    _unreadable_list(wired)
+    assert not page_summaries._record_if_current("slot-1", SLUG, "ada", SUMMARY, "", "", True)
+    assert not page_summaries._record_if_current("slot-1", SLUG, "ada", SUMMARY, "x", "d")
+    assert wired["records"] == ["CI is green."]
+
+
+def test_a_bots_delete_drops_a_yes_list_it_cannot_read(wired) -> None:  # noqa: F811
+    _unreadable_list(wired)
+    page_summaries.forget(SLUG)
+    assert not page_summaries._yes_path(SLUG).exists()
+
+
+def test_a_bots_delete_stops_its_waiting_prompts_whatever_its_list_says(  # noqa: F811
+    wired,  # noqa: F811
+) -> None:
+    _unreadable_list(wired)
+    with page_summaries._pending_send(SLUG, DIGEST):
+        page_summaries.forget(SLUG)
+        assert (SLUG, DIGEST) in page_summaries._REVOKED
+    assert not page_summaries._yes_path(SLUG).exists()

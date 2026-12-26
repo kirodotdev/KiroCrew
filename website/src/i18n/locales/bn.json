@@ -21658,8 +21658,9 @@
         "summary_turn_off": "বন্ধ করো",
         "summary_definition": "{{sources}} পড়ে: “{{prompt}}”",
         "summary_refused": "সারাংশ “{{source}}” নিরাপত্তা নীতি দ্বারা অবরুদ্ধ এবং চলছে না",
-        "summary_cost": "মডেল ক্রেডিট খরচ হয়: দিনে সর্বোচ্চ {{calls}}টি কল।",
-        "summary_turn_on_tip": "{{sources}} বদলালে সেগুলি নিয়ে একটি ছোট লেখা লেখে।"
+        "summary_cost": "শুধু {{sources}} বদলালে মডেল ক্রেডিট খরচ হয়, ঘণ্টায় সর্বোচ্চ {{calls}}টি কল।",
+        "summary_turn_on_tip": "এই পাতায় সেগুলি নিয়ে একটি ছোট লেখা লেখে।",
+        "summary_remove_approval": "অনুমোদন সরাও"
       }
     },
     "tasksCapacityCard": {

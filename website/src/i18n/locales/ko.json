@@ -21151,8 +21151,9 @@
         "summary_turn_off": "끄기",
         "summary_definition": "{{sources}} 읽기: ‘{{prompt}}’",
         "summary_refused": "요약 ‘{{source}}’이(가) 보안 정책으로 차단되어 실행되지 않음",
-        "summary_cost": "모델 크레딧 사용: 하루 최대 {{calls}}회 호출.",
-        "summary_turn_on_tip": "{{sources}}이(가) 바뀌면 짧은 글을 씁니다."
+        "summary_cost": "{{sources}}이(가) 바뀔 때만 모델 크레딧을 쓰며, 시간당 최대 {{calls}}회 호출합니다.",
+        "summary_turn_on_tip": "이 페이지에 그에 대한 짧은 글을 씁니다.",
+        "summary_remove_approval": "승인 취소"
       }
     },
     "tasksCapacityCard": {

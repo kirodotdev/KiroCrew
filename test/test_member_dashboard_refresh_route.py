@@ -1001,7 +1001,7 @@ def test_the_state_read_lists_each_summary_with_its_definition_and_whether_it_is
             "prompt": "Say whether CI is healthy.",
         }
     ]
-    assert body["summary_calls_a_day"] == 576
+    assert body["summary_calls_an_hour"] == 24
     page_summaries.turn_on(
         "ada-bot", page_summaries.definition_digest(_ON_SUMMARY), audit=lambda *_a: None
     )
@@ -1157,3 +1157,24 @@ def test_a_turn_off_goes_through_when_the_security_log_cannot_take_it(
     log.fails = True
     assert _summary_on(app, {"digest": digest, "on": False}) == (200, {"ok": True})
     assert page_summaries.turned_on("ada-bot") == frozenset()
+
+
+def test_the_state_read_answers_an_error_when_the_yes_list_cannot_be_read(
+    monkeypatch, tmp_path
+) -> None:
+    """Never "off" for a list it cannot read: the bar shows its read error instead."""
+    from kiro_crew.dashboard import page_summaries
+
+    _wire(monkeypatch)
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [_ON_SUMMARY])
+    path = tmp_path / "on.json"
+    path.write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(page_summaries, "_yes_path", lambda _slug: path)
+    monkeypatch.setattr(route, "_package", lambda _slug: {"model": {"types": {}}})
+
+    async def rows(*_a: Any) -> list[dict[str, Any]]:
+        return [{"type": "ci", "at": None}]
+
+    monkeypatch.setattr(route, "_read_sources", rows)
+    status, body = _read({"state": SimpleNamespace(crons=_Crons())})
+    assert (status, body["code"]) == (500, "summary_list_unreadable")

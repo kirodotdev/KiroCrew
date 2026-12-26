@@ -22165,8 +22165,9 @@
         "summary_turn_off": "Désactiver",
         "summary_definition": "Lit {{sources}} : « {{prompt}} »",
         "summary_refused": "Le résumé « {{source}} » est bloqué par la politique de sécurité et ne s’exécute pas",
-        "summary_cost": "Utilise des crédits de modèle : jusqu’à {{calls}} appels par jour.",
-        "summary_turn_on_tip": "Écrit un court texte sur {{sources}} quand ils changent."
+        "summary_cost": "Utilise des crédits de modèle seulement quand {{sources}} changent, au plus {{calls}} appels par heure.",
+        "summary_turn_on_tip": "Écrit un court texte à leur sujet sur cette page.",
+        "summary_remove_approval": "Retirer l’approbation"
       }
     },
     "tasksCapacityCard": {

@@ -21658,8 +21658,9 @@
         "summary_turn_off": "Ausschalten",
         "summary_definition": "Liest {{sources}}: „{{prompt}}“",
         "summary_refused": "Zusammenfassung „{{source}}“ ist von der Sicherheitsrichtlinie blockiert und läuft nicht",
-        "summary_cost": "Verbraucht Modell-Credits: bis zu {{calls}} Aufrufe am Tag.",
-        "summary_turn_on_tip": "Schreibt einen kurzen Text über {{sources}}, wenn sie sich ändern."
+        "summary_cost": "Verbraucht Modell-Credits nur, wenn sich {{sources}} ändern, höchstens {{calls}} Aufrufe pro Stunde.",
+        "summary_turn_on_tip": "Schreibt einen kurzen Text darüber auf diese Seite.",
+        "summary_remove_approval": "Freigabe entfernen"
       }
     },
     "tasksCapacityCard": {

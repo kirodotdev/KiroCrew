@@ -537,7 +537,7 @@ describe('DashboardRefreshBar', () => {
 
   it('a summary is off until the owner turns it on; the row shows what the yes is to and what it spends', async () => {
     const read = vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
-      sources: [source('ci')], wait_s: 0, summaries: [summary()], summary_calls_a_day: 576,
+      sources: [source('ci')], wait_s: 0, summaries: [summary()], summary_calls_an_hour: 24,
     })
     const on = vi.spyOn(api, 'memberDashboardSummaryOn').mockResolvedValue({ ok: true })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
@@ -547,8 +547,8 @@ describe('DashboardRefreshBar', () => {
     expect(button).toHaveTextContent(/^Turn on$/)
     expect(button).toHaveAccessibleName('“CI” summary is off: Turn on')
     // The row says what it costs; what it does is the tip beside Turn on.
-    expect(screen.getByTestId('dashboard-refresh-summary-cost')).toHaveTextContent(/^Uses model credits: up to 576 calls a day\.$/)
-    expect(screen.getByTitle('Writes a short text about ci and deploys when they change.')).toBeInTheDocument()
+    expect(screen.getByTestId('dashboard-refresh-summary-cost')).toHaveTextContent(/^Uses model credits only when ci and deploys change, at most 24 calls an hour\.$/)
+    expect(screen.getByTitle('Writes a short text about them on this page.')).toBeInTheDocument()
     fireEvent.click(button)
     await waitFor(() => expect(on).toHaveBeenCalledWith('ada', 'Ada', 'd1', true))
     await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(1))  // read again after the yes
@@ -556,14 +556,14 @@ describe('DashboardRefreshBar', () => {
 
   it('an on summary has a turn-off for the owner, sent for the definition shown', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
-      sources: [source('ci')], wait_s: 0, summaries: [summary({ on: true })], summary_calls_a_day: 576,
+      sources: [source('ci')], wait_s: 0, summaries: [summary({ on: true })], summary_calls_an_hour: 24,
     })
     const on = vi.spyOn(api, 'memberDashboardSummaryOn').mockResolvedValue({ ok: true })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
     const button = await screen.findByTestId('dashboard-refresh-summary-turn-off')
     expect(screen.getByTestId('dashboard-refresh-summary-status')).toHaveTextContent('“CI” summary is on')
     // The cost stays on the row while it is on.
-    expect(screen.getByTestId('dashboard-refresh-summary-cost')).toHaveTextContent('Uses model credits: up to 576 calls a day.')
+    expect(screen.getByTestId('dashboard-refresh-summary-cost')).toHaveTextContent('Uses model credits only when ci and deploys change, at most 24 calls an hour.')
     expect(button).toHaveTextContent('Turn off')
     fireEvent.click(button)
     await waitFor(() => expect(on).toHaveBeenCalledWith('ada', 'Ada', 'd1', false))
@@ -571,15 +571,15 @@ describe('DashboardRefreshBar', () => {
 
   it('a summary the policy refuses says so; the owner keeps only the turn-off of a saved yes', async () => {
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
-      sources: [source('ci')], wait_s: 0, summaries: [summary({ on: true, refused: true }), summary({ name: 'prs_summary', label: 'PRs', refused: true })], summary_calls_a_day: 576,
+      sources: [source('ci')], wait_s: 0, summaries: [summary({ on: true, refused: true }), summary({ name: 'prs_summary', label: 'PRs', refused: true })], summary_calls_an_hour: 24,
     })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
     await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-summary-status').map((n) => n.textContent)).toEqual([
       '“CI” summary is blocked by the security policy and not running',
       '“PRs” summary is blocked by the security policy and not running',
     ]))
-    // The approved one keeps Turn off, which takes the yes back; neither offers Turn on.
-    expect(screen.getAllByTestId('dashboard-refresh-summary-turn-off')).toHaveLength(1)
+    // The approved one keeps a button that takes the yes back; neither offers Turn on.
+    expect(screen.getAllByTestId('dashboard-refresh-summary-turn-off').map((n) => n.textContent)).toEqual(['Remove approval'])
     expect(screen.queryByTestId('dashboard-refresh-summary-cost')).toBeNull()
     expect(screen.queryByTestId('dashboard-refresh-summary-turn-on')).toBeNull()
   })
@@ -587,7 +587,7 @@ describe('DashboardRefreshBar', () => {
   it('a teammate sees each summary on or off with its definition and no button', async () => {
     vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
-      sources: [source('ci')], wait_s: 0, summaries: [summary(), summary({ name: 'prs_summary', label: 'PRs', on: true })], summary_calls_a_day: 576,
+      sources: [source('ci')], wait_s: 0, summaries: [summary(), summary({ name: 'prs_summary', label: 'PRs', on: true })], summary_calls_an_hour: 24,
     })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
     await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-summary-status').map((n) => n.textContent)).toEqual([

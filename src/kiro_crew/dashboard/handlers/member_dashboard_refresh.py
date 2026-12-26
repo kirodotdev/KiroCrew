@@ -270,16 +270,27 @@ async def api_member_dashboard_refresh_read(request: web.Request) -> web.Respons
     # True while the Bot is paused: its own schedule skips every run, so a press could
     # start nothing either.
     paused = await page_refresh.bot_paused(slug)
+    try:
+        summaries = await asyncio.to_thread(_summaries, slug)
+    except page_summaries.TurnedOnUnreadable:
+        # Never shown as "off": the bar shows its read error, with Retry.
+        return web.json_response(
+            {
+                "error": "the list of turned-on summaries cannot be read",
+                "code": "summary_list_unreadable",
+            },
+            status=500,
+        )
     return web.json_response(
         {
             "sources": sources,
             "wait_s": wait,
             "recording": recording,
             "paused": paused,
-            # The page's summaries the owner has not turned on, each a row of the bar
-            # with its turn-on, and the most model calls a day they can make once on.
-            "summaries": await asyncio.to_thread(_summaries, slug),
-            "summary_calls_a_day": page_summaries.CALLS_PER_HOUR * 24,
+            # The page's summaries, each a row of the bar with its turn-on or turn-off,
+            # and the most model calls an hour they make together once on.
+            "summaries": summaries,
+            "summary_calls_an_hour": page_summaries.CALLS_PER_HOUR,
         }
     )
 

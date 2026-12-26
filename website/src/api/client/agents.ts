@@ -506,8 +506,8 @@ export interface DashboardRefreshState {
    *  policy refuses it (then it does not run, whatever `on` says), and the sources and
    *  prompt the yes is to (scrubbed). Absent from an older gateway. */
   summaries?: { name: string; label: string; digest: string; on: boolean; refused?: boolean; from: string[]; prompt: string }[]
-  /** The most model calls a day the page's summaries make once on. */
-  summary_calls_a_day?: number
+  /** The most model calls an hour the page's summaries make together once on. */
+  summary_calls_an_hour?: number
 }
 
 /** One dynamic-dashboard read, as both dashboard routes answer it.

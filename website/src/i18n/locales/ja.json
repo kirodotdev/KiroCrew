@@ -21151,8 +21151,9 @@
         "summary_turn_off": "オフにする",
         "summary_definition": "{{sources}} を読みます：「{{prompt}}」",
         "summary_refused": "要約「{{source}}」はセキュリティポリシーによりブロックされ、実行されていません",
-        "summary_cost": "モデルのクレジットを使います：1 日最大 {{calls}} 回の呼び出し。",
-        "summary_turn_on_tip": "{{sources}} が変わると短い文を書きます。"
+        "summary_cost": "{{sources}} が変わったときだけ、1 時間に最大 {{calls}} 回までモデルのクレジットを使います。",
+        "summary_turn_on_tip": "このページにそれらについての短い文を書きます。",
+        "summary_remove_approval": "承認を取り消す"
       }
     },
     "tasksCapacityCard": {

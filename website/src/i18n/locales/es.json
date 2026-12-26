@@ -22165,8 +22165,9 @@
         "summary_turn_off": "Desactivar",
         "summary_definition": "Lee {{sources}}: “{{prompt}}”",
         "summary_refused": "El resumen “{{source}}” está bloqueado por la política de seguridad y no se ejecuta",
-        "summary_cost": "Usa créditos del modelo: hasta {{calls}} llamadas al día.",
-        "summary_turn_on_tip": "Escribe un texto breve sobre {{sources}} cuando cambian."
+        "summary_cost": "Usa créditos del modelo solo cuando cambian {{sources}}, como máximo {{calls}} llamadas por hora.",
+        "summary_turn_on_tip": "Escribe un texto breve sobre ellas en esta página.",
+        "summary_remove_approval": "Quitar aprobación"
       }
     },
     "tasksCapacityCard": {

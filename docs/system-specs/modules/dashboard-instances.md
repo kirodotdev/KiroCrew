@@ -357,9 +357,12 @@ the gateway writes and every sandbox masks, so a Bot's shell cannot turn its own
 No other record in that directory can share its name: a panel record is
 `<slug>.json`, every other per-Bot record `<slug>.<kind>.json`, and a slug holds no
 dot. Only the page in force's definitions are kept, and deleting the Bot drops the list
-(`forget`). A list that cannot be read turns none on, and a toggle over it answers 500
-`summary_list_unreadable` and leaves it as it is (`_turned_on_strict`: only a missing
-file is empty), so one toggle never drops the other summaries' yes. Before the yes none
+(`forget`). The one reader, `turned_on`, is strict: only a missing list is empty, and
+one that cannot be read raises `TurnedOnUnreadable`, never "off". The bar's state read
+then answers 500 `summary_list_unreadable` and the bar shows its read error with Retry;
+a pass skips, with no prompt and no blank; a write is not made; and a toggle answers the
+same 500 and leaves the list as it is, so one toggle never drops the other summaries'
+yes. Before the yes none
 of the summary's sources is read, noted or sent (`_run_once` filters, and
 `_still_wanted` checks again once the session is had, for the owner's yes and today's
 policy both, `_effectively_on`), and a turn-off is seen by the send gate too
@@ -372,11 +375,13 @@ still go out; its answer is dropped and every later tick is refused (#59716). Th
 under its write lock, where no file is read. The bar's state read lists each summary
 (`summaries`): whether it is on, whether today's policy refuses it (`refused`: it does
 not run, its row reads "blocked by the security policy and not running", and the owner
-keeps only the turn-off of a saved yes), and the sources (by the labels the age line shows) and prompt
+keeps only **Remove approval**, which takes a saved yes back), and the sources (by the labels the age line shows) and prompt
 the yes is to, scrubbed, which its row shows so the owner sees what they turn on;
-beside it `summary_calls_a_day` (576). The owner's row of a summary that is off or on
-says what it costs, with that number; an off one's **Turn on** has a tip saying what it
-writes, and an on one ends in **Turn off** (`POST /api/members/{slug}/dashboard/summaries/on`, `{"digest"}`, with
+beside it `summary_calls_an_hour` (24). The owner's row of a summary that is off or on
+says what it costs, in one sentence ("Uses model credits only when {{sources}} change,
+at most {{calls}} calls an hour."): it is the consequence the owner must see before
+acting, so it stays on the row; an off one's **Turn on** has a tip saying it writes a
+short text on the page, and an on one ends in **Turn off** (`POST /api/members/{slug}/dashboard/summaries/on`, `{"digest"}`, with
 `"on": false` to turn it off: the digest alone names the definition, since the name
 the bar shows is scrubbed; checked and saved under the page's write lock, 409
 `summary_changed` when the page holds no such definition, 503 `summary_busy` while an

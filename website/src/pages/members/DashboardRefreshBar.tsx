@@ -286,16 +286,19 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
           : summary.on
           ? t('pages.membersPage.dashboardRefresh.summary_on', { source: name })
           : t(owner ? 'pages.membersPage.dashboardRefresh.summary_off' : 'pages.membersPage.dashboardRefresh.summary_off_teammate', { source: name })
-        const action = summary.on
+        // A blocked one runs nothing: its button only takes the earlier yes back.
+        const action = summary.on && summary.refused
+          ? t('pages.membersPage.dashboardRefresh.summary_remove_approval')
+          : summary.on
           ? t('pages.membersPage.dashboardRefresh.summary_turn_off')
           : t('pages.membersPage.dashboardRefresh.summary_turn_on')
-        const offerable = owner && state.data?.summary_calls_a_day !== undefined && (summary.on || !summary.refused)
+        const offerable = owner && state.data?.summary_calls_an_hour !== undefined && (summary.on || !summary.refused)
         return (
           <div key={'summary-' + summary.name} className="flex flex-col gap-0.5" data-testid="dashboard-refresh-summary">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-summary-status">{status}</span>
               {offerable && !summary.on && (
-                <InfoTip text={t('pages.membersPage.dashboardRefresh.summary_turn_on_tip', { sources: fmtList(summary.from) })} />
+                <InfoTip text={t('pages.membersPage.dashboardRefresh.summary_turn_on_tip')} />
               )}
               {offerable && (
                 <Btn type="button" busy={summaryOn.isPending && summaryOn.variables?.digest === summary.digest} onClick={() => summaryOn.mutate({ digest: summary.digest, on: !summary.on })} aria-label={`${status}: ${action}`} data-testid={summary.on ? 'dashboard-refresh-summary-turn-off' : 'dashboard-refresh-summary-turn-on'}>
@@ -305,7 +308,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
             </div>
             {offerable && !summary.refused && (
               <span className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-summary-cost">
-                {t('pages.membersPage.dashboardRefresh.summary_cost', { calls: fmtNumber(state.data?.summary_calls_a_day ?? 0) })}
+                {t('pages.membersPage.dashboardRefresh.summary_cost', { sources: fmtList(summary.from), calls: fmtNumber(state.data?.summary_calls_an_hour ?? 0) })}
               </span>
             )}
             <span className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-summary-definition">
