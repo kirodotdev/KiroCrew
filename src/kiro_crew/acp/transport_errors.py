@@ -516,6 +516,16 @@ class AcpToolGateUnroutable(AcpError):  # noqa: N818
     """
 
 
+class AcpSideConfinementRefused(AcpToolGateUnroutable):  # noqa: N818
+    """A side or thread session was refused because its confinement is unproved.
+
+    An opencode plugin or custom tool could shadow a read-only built-in, so the
+    side or thread session must not start. Non-retryable like its parent: the
+    configuration must change before a retry can run. The thread turn maps it to
+    its actionable confinement message rather than the generic failure text.
+    """
+
+
 class AcpHeldProjectConfig(AcpError):  # noqa: N818
     """A held opencode / MiMo folder whose project config would run code is not started.
 
@@ -686,6 +696,7 @@ for _raised in (
     AcpDelegateLaunchFailed,
     AcpRegistrationRateLimited,
     AcpToolGateUnroutable,
+    AcpSideConfinementRefused,
     PiGateExtensionTampered,
     AcpModelUnavailable,
     AcpPromptBusy,

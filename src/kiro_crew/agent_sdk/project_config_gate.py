@@ -134,6 +134,13 @@ def is_gated_backend(backend: str | None) -> bool:
     return backend in DISABLE_ENV_VAR
 
 
+def project_scan_exhausted(work_dir: str, backend: str) -> bool:
+    """Whether the bounded ancestor scan for a gated backend is incomplete."""
+    if not is_gated_backend(backend) or not work_dir:
+        return False
+    return _project_dirs(work_dir)[1]
+
+
 def _project_dirs(work_dir: str) -> tuple[list[Path], bool]:
     """``(dirs, exhausted)``: *work_dir* and each ancestor up to the git worktree root.
 
@@ -186,8 +193,13 @@ def _project_dirs(work_dir: str) -> tuple[list[Path], bool]:
     return dirs, exhausted
 
 
-def _walk_tree(root: str, found: list[Path]) -> bool:
-    """Append every regular file under *root* to *found*; return True if the cap was hit.
+def _walk_tree(root: str, found: list[Path]) -> str:
+    """Append every regular file under *root* to *found*; return the cut cause.
+
+    ``""`` when the whole tree was walked, ``"files"`` when :data:`_MAX_FILES` was hit,
+    or ``"sensitive"`` when a resolved directory is a protected path: that directory is
+    screened BEFORE it is listed, so its entry names are never read and the scan reads
+    back incomplete.
 
     Symlinks ARE followed, at every depth: opencode imports a plugin through a symlinked
     directory (``.opencode/plugin`` -> a checkout dir, or a nested ``plugin/lib`` -> a
@@ -195,11 +207,14 @@ def _walk_tree(root: str, found: list[Path]) -> bool:
     and let an edit past it slip through on the old consent. A realpath visited-set makes
     the follow cycle-safe (a link loop cannot spin); a link that escapes into a large or
     sensitive tree is bounded by :data:`_MAX_FILES` (the folder reads back as blocked) and
-    by the per-file :func:`_file_digest` screen (a sensitive target is never read). A
-    local plugin's ``node_modules`` is pruned -- one dependency is thousands of files and
-    ``.bin`` links that would trip the cap -- while its ``package.json`` and lockfile,
-    which sit above it, stay hashed, so a dependency change still re-asks.
+    by the sensitive-directory screen here plus the per-file :func:`_file_digest` screen
+    (a sensitive target is never listed or read). A local plugin's ``node_modules`` is
+    pruned -- one dependency is thousands of files and ``.bin`` links that would trip the
+    cap -- while its ``package.json`` and lockfile, which sit above it, stay hashed, so a
+    dependency change still re-asks.
     """
+    from kiro_crew.security.paths import is_sensitive_resolved_path
+
     seen: set[str] = set()
     stack: list[str] = [root]
     while stack:
@@ -211,6 +226,12 @@ def _walk_tree(root: str, found: list[Path]) -> bool:
         if real in seen:
             continue
         seen.add(real)
+        try:
+            sensitive = is_sensitive_resolved_path(real)
+        except Exception:  # noqa: BLE001 - fail closed: an unscreenable dir is not vouchable
+            sensitive = True
+        if sensitive:
+            return "sensitive"
         try:
             entries = sorted(os.scandir(here), key=lambda e: e.name)
         except OSError:
@@ -228,8 +249,8 @@ def _walk_tree(root: str, found: list[Path]) -> bool:
             # so a non-regular plugin file fails closed instead of being dropped here.
             found.append(Path(entry.path))
             if len(found) >= _MAX_FILES:
-                return True
-    return False
+                return "files"
+    return ""
 
 
 @dataclass
@@ -334,10 +355,12 @@ def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[P
     tree -- its sha enters the digest so a pull that moves it re-asks. ``cut`` names WHY
     the scan could not see every file, ``""`` when it saw everything: ``"files"`` (the
     file count hit :data:`_MAX_FILES`), ``"git"`` (the tracked-dependency listing timed
-    out or overflowed), or ``"depth"`` (the ancestor walk hit :data:`_MAX_WALK_DEPTH`
-    before the worktree root). Any non-empty value makes the caller treat the folder as
-    un-vouchable (held, never consentable) and lets it word the owner's card from the
-    real cause, rather than hash a subset or name the wrong fix.
+    out or overflowed), ``"sensitive"`` (a resolved config directory is a protected path
+    and was never listed), or ``"depth"`` (the ancestor walk hit
+    :data:`_MAX_WALK_DEPTH` before the worktree root). Any non-empty value makes the
+    caller treat the folder as un-vouchable (held, never consentable) and lets it word
+    the owner's card from the real cause, rather than hash a subset or name the wrong
+    fix.
     """
     names = _PROJECT_FILES.get(backend, ())
     proj_dir = _PROJECT_DIR.get(backend)
@@ -358,9 +381,10 @@ def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[P
         pdir = base / proj_dir
         if pdir.is_dir():
             walked: list[Path] = []
-            if _walk_tree(str(pdir), walked):
+            walk_cut = _walk_tree(str(pdir), walked)
+            if walk_cut:
                 found.extend(walked)
-                return sorted(set(found), key=str)[:_MAX_FILES], gitlinks, "files"
+                return sorted(set(found), key=str)[:_MAX_FILES], gitlinks, walk_cut
             # _walk_tree pruned every node_modules; the scan carries the git-TRACKED ones
             # to add back (a clone's committed dependency is outsider code the harness
             # runs), plus the tracked set that tells a local tool write apart from a
@@ -601,17 +625,29 @@ def _read_config_text(path: Path) -> str | None:
         os.close(fd)
 
 
+def read_vouchable_config_text(path: str | Path) -> str | None:
+    """Read an existing config file only when its target is safe and bounded.
+
+    Shares the project-config reader's sensitive-path screen, no-reparse final
+    open, regular-file check and byte limit with callers that inspect harness
+    config without participating in the consent digest.
+    """
+    return _read_config_text(Path(path))
+
+
 def _cut_blocked_text(cut: str) -> str:
     """The owner-facing reason a cut scan cannot be vouched for, by its cause.
 
     ``""`` for no cut. Each names the REAL cause so the card and the refusal point the
-    owner at the right fix, instead of always blaming the file cap (the three cuts --
-    file cap, git listing, ancestor depth -- reach the same block).
+    owner at the right fix, instead of always blaming the file cap (the four cuts --
+    file cap, git listing, protected target, ancestor depth -- reach the same block).
     """
     if cut == "files":
         return f"more than {_MAX_FILES} files under the project config dir"
     if cut == "git":
         return "the project config listing could not be read in full (the git scan timed out or overflowed)"
+    if cut == "sensitive":
+        return "the project config dir links to a protected path; cannot vouch for it"
     if cut == "depth":
         return "the project root is deeper than the scan bound; cannot vouch for it"
     return ""
@@ -622,11 +658,12 @@ def _scan(work_dir: str, backend: str) -> tuple[str | None, str]:
 
     ``digest`` is ``None`` when the folder has no project config. ``blocked_reason`` is
     ``""`` when every present file was fully hashed; otherwise a short reason naming why
-    the folder cannot be vouched for -- the scan was cut (file cap, git listing, or
-    ancestor depth), or a file is not a regular file, is too large, or is unreadable. A
-    blocked folder stays held and cannot be consented to (:func:`project_config_held`,
-    ``set_choice``); the owner is told the reason. The digest still changes with the
-    readable bytes so a later fix that removes the offending file is noticed.
+    the folder cannot be vouched for -- the scan was cut (file cap, git listing, protected
+    target, or ancestor depth), or a file is not a regular file, is too large, or is
+    unreadable. A blocked folder stays held and cannot be consented to
+    (:func:`project_config_held`, ``set_choice``); the owner is told the reason. The
+    digest still changes with the readable bytes so a later fix that removes the
+    offending file is noticed.
     """
     paths, gitlinks, cut = _config_paths(work_dir, backend)
     return _digest_and_block(work_dir, paths, gitlinks, cut)
@@ -732,6 +769,38 @@ def project_config_blocked(work_dir: str, backend: str) -> str:
 #: ``command`` / ``agent`` / ``mode`` are markdown the model invokes through the asked
 #: tool gate, so they are data, not code, and do not trigger the refusal.
 _PROJECT_CODE_SUBDIRS = ("plugin", "plugins", "tool", "tools")
+
+
+def project_config_candidates(work_dir: str, backend: str) -> list[Path]:
+    """Existing named config candidates, retaining links for safe inspection.
+
+    For a caller that must fail closed when a harness-visible config exists but cannot
+    be safely read. It does not resolve a candidate or follow it while deciding whether
+    it exists.
+    """
+    names = _PROJECT_FILES.get(backend, ())
+    proj_dir = _PROJECT_DIR.get(backend)
+    if not names or proj_dir is None or not work_dir:
+        return []
+    out: list[Path] = []
+    seen: set[str] = set()
+    dirs, _exhausted = _project_dirs(work_dir)
+    for base in dirs:
+        candidates = [base / name for name in names]
+        candidates.extend(base / proj_dir / name for name in names)
+        for candidate in candidates:
+            try:
+                if not os.path.lexists(candidate):
+                    continue
+            except (OSError, ValueError):
+                # The caller cannot identify which candidate failed, so mark the
+                # scan incomplete and let its fail-closed exception path handle it.
+                raise
+            key = os.path.normcase(os.path.abspath(candidate))
+            if key not in seen:
+                seen.add(key)
+                out.append(candidate)
+    return out
 
 
 def project_code_dirs(work_dir: str, backend: str) -> list[str]:

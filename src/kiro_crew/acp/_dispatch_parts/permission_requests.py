@@ -58,12 +58,13 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
+    ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
 )
 from kiro_crew.mcp_gateway.tool_surface import mcp_identity_name, mcp_identity_unreadable
 from kiro_crew.platform.guest_paths import GuestPathParams
-from kiro_crew.platform.tool_names import KIRO_CLI_NAME_BY_KAS_TOOL
+from kiro_crew.platform.tool_names import KIRO_CLI_NAME_BY_KAS_TOOL, OPENCODE_READ_ONLY_BUILTINS
 from kiro_crew.session_environment import WORKSPACE_DENY_ALIASES, WORKSPACE_TOOL_KINDS
 
 # Logs under the facade's name, which operators and tests filter on.
@@ -436,6 +437,12 @@ def strands_envelope_identity(envelope: dict[str, Any]) -> StrandsCallIdentity |
 STRANDS_SIDE_READ_ONLY_REFUSAL = (
     "this side chat is read-only, and on Strands only the harness's own file read "
     "of an absolute path runs here"
+)
+
+#: Why an opencode Side Chat call that is not a proven allowed built-in is refused.
+OPENCODE_SIDE_READ_ONLY_REFUSAL = (
+    "this side chat is read-only, and on opencode only its own read, grep and glob "
+    "built-ins naming an absolute path run here"
 )
 
 
@@ -1562,6 +1569,7 @@ def build_permission_event(
     # name is what the READ_ONLY gate accepts as a read, and in any other session
     # it would also bind kiro-cli-named deny and governance rules to claude calls.
     _harness_builtin_tool = ""
+    _opencode_side_read = False
     if (
         side_read_only
         and harness_backend == ACP_BACKEND_CLAUDE
@@ -1602,6 +1610,52 @@ def build_permission_event(
             # goose does state is kept, and a non-read one still refuses the call.
             if tool_kind in ("", "other"):
                 tool_kind = "read"
+    # opencode names its built-in tools only in the initial ``tool_call`` frame's
+    # title (later ``tool_call_update`` refinements carry the command or target
+    # and do not rewrite ``harness_tool_name_cache``; a reused id is rewritten by
+    # the next ``tool_call`` frame), and sends no ``_meta`` identity. The proof
+    # therefore relies on that frame arriving before the permission request, as
+    # the 1.19.6 capture shows. On a Side Chat session the stated name is checked against
+    # ``OPENCODE_READ_ONLY_BUILTINS``: a listed name whose target argument is an
+    # ABSOLUTE path is named as the kiro-cli read built-in the READ_ONLY gate takes;
+    # anything else, a relative or missing target included, is not proved. The
+    # side launch refuses a session whose registry a plugin or custom tool could
+    # shadow, so the stated name is the harness's own built-in. The READ_ONLY gate's
+    # ``read_only_builtin_paths_proven`` judges the search root and glob pattern.
+    # opencode states ``search`` for ``grep`` and ``glob`` (captured live on
+    # 1.19.6), which the READ_ONLY gate does not take, so a proven grep/glob kind
+    # ``search`` is read as ``read``; any other kind is kept and still refuses.
+    # Side Chat only.
+    elif (
+        side_read_only
+        and harness_backend == ACP_BACKEND_OPENCODE
+        and harness_tool_name_cache is not None
+        and tool_call_id
+    ):
+        _opencode_entry = OPENCODE_READ_ONLY_BUILTINS.get(harness_tool_name_cache.get(_ck, ""))
+        if _opencode_entry is not None:
+            _opencode_policy, _opencode_target_key = _opencode_entry
+            # opencode can raise the permission request BEFORE the in-progress
+            # tool_call_update that caches the arguments (measured on 1.19.6 for
+            # grep and glob; read's update precedes it). The request frame's own
+            # ``rawInput`` is then the only arguments the harness wrote for the
+            # call, so the proof reads it and exposes it to the gate as the call's
+            # params, so the deny tiers judge the very target the proof accepted.
+            if _resolved_raw_params is None:
+                _opencode_inline = tool_call.get("rawInput")
+                if isinstance(_opencode_inline, dict):
+                    _resolved_raw_params = canonical_tool_params(harness_backend, _opencode_inline)
+            _opencode_target = (
+                _resolved_raw_params.get(_opencode_target_key)
+                if isinstance(_resolved_raw_params, dict)
+                else None
+            )
+            if isinstance(_opencode_target, str) and os.path.isabs(_opencode_target):
+                _harness_builtin_tool = _opencode_policy
+                if tool_kind == "search":
+                    tool_kind = "read"
+                _opencode_side_read = tool_kind == "read"
+
     # goose's own file writes (``write``, ``edit``) state no ACP kind either, and
     # the identity channel reports their ``developer`` pair with no server, as it
     # does the shell (``tool_call_identity``). The trusted name is the write, so
@@ -1686,6 +1740,12 @@ def build_permission_event(
             _harness_builtin_tool = "fs_read"
         else:
             _side_read_only_refusal = STRANDS_SIDE_READ_ONLY_REFUSAL
+    elif side_read_only and harness_backend == ACP_BACKEND_OPENCODE and not _opencode_side_read:
+        # Refuse every opencode side call not proved above before the shared
+        # classifier: a read-only shell command (``pwd``) would otherwise pass
+        # the READ_ONLY gate's shell arm, and an opencode side turn runs no
+        # command.
+        _side_read_only_refusal = OPENCODE_SIDE_READ_ONLY_REFUSAL
 
     # dsh's permission frame names only the toolCallId, so which dsh tool a
     # request is for comes only from the name its preceding tool_call frame

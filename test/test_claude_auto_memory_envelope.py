@@ -363,7 +363,9 @@ def _claude_side_turn(tmp_path, monkeypatch, mode: str):
     """A claude Side Chat whose parent chat runs in *mode*; returns
     ``(state, parent, created)``, ``created`` the kwargs of each acquisition."""
     side_tests._configure_backend(monkeypatch, ACP_BACKEND_CLAUDE)
-    monkeypatch.setattr(side_mod, "claude_adapter_honours_session_options", lambda: True)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.side_confinement.claude_adapter_honours_session_options", lambda: True
+    )
     monkeypatch.setattr(side_mod, "stream_and_collect", mock.AsyncMock(return_value="ok"))
     state, parent, _events, created = side_tests._side_turn_fixture(tmp_path, "run-1")
     parent.memory_mode = mode
@@ -406,7 +408,9 @@ async def test_a_reply_thread_withholds_memory_on_a_restricted_chat(tmp_path, mo
     slot, mid = threads_tests._member_slot(state)
     slot.memory_mode = mode
     calls = threads_tests._arm_turn(state, monkeypatch, answer="ok", backend="claude")
-    monkeypatch.setattr(chat_threads, "claude_adapter_honours_session_options", lambda: True)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.side_confinement.claude_adapter_honours_session_options", lambda: True
+    )
     assert threads_tests._seed_reply(state, slot, mid, "user", "hi") == "ok"
     identity = threads_tests._identity(state, slot)
 

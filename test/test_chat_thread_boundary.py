@@ -14,8 +14,9 @@ from kiro_crew.dashboard import chat_threads
         chat_threads.THREAD_BOUNDARY_PROMPT_NO_SHELL,
         chat_threads.THREAD_BOUNDARY_PROMPT_LISTING,
         chat_threads.THREAD_BOUNDARY_PROMPT_FILE_READS,
+        chat_threads.THREAD_BOUNDARY_PROMPT_FILE_READS_AND_SEARCH,
     ],
-    ids=["shell", "no_shell", "listing", "file_reads"],
+    ids=["shell", "no_shell", "listing", "file_reads", "file_reads_and_search"],
 )
 def test_every_read_only_boundary_says_why_changes_go_to_the_main_chat(boundary: str) -> None:
     # A bare "ask in the main chat" reads to the user as a setting left off.

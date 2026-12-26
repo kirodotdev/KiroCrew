@@ -116,8 +116,7 @@ async def _thread_turn(tmp_path, monkeypatch) -> tuple[str, str]:
 
     monkeypatch.setattr(chat_threads, "warm_project_agent_names", _no_warm)
     monkeypatch.setattr(
-        chat_threads,
-        "publish_readonly_spec",
+        "kiro_crew.dashboard.side_confinement.publish_readonly_spec",
         lambda base, project=None: PublishedSpec(name=f"{base}--readonly", digest="d" * 64),
     )
     monkeypatch.setattr(

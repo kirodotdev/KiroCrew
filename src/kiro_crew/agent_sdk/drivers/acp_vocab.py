@@ -84,6 +84,7 @@ from kiro_crew.acp.transport_errors import (
     AcpError,
     AcpProcessDied,
     AcpSandboxInitFailed,
+    AcpSideConfinementRefused,
     AcpTimeoutError,
 )
 from kiro_crew.acp.types import (
@@ -134,6 +135,7 @@ __all__ = [
     "ToolCallFacts",
     "is_runtime_death",
     "is_sandbox_init_failure",
+    "is_side_confinement_refusal",
     "is_user_worded_failure",
     "AUTO_REJECT_MISSING_SECURITY_CONTEXT",
     "AUTO_REJECT_STRANDED_BETWEEN_TURNS",
@@ -264,6 +266,11 @@ def is_sandbox_init_failure(exc: BaseException) -> bool:
     this test, which application code must not spell itself.
     """
     return isinstance(exc, AcpSandboxInitFailed)
+
+
+def is_side_confinement_refusal(exc: BaseException) -> bool:
+    """Whether *exc* is a side/thread confinement refusal from the harness launch."""
+    return isinstance(exc, AcpSideConfinementRefused)
 
 
 def is_user_worded_failure(exc: BaseException) -> bool:

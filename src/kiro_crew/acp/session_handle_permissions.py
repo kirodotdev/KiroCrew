@@ -1104,7 +1104,10 @@ def _crew_shell_ask_only(handle: AcpSessionHandle, entries: list[Any]) -> bool:
     return all(crew_adds_shell_ask(registered, e) for e in (session_entry, *entries))
 
 
-def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpEvent | None:
+def _build_permission_event(
+    self: AcpSessionHandle,
+    msg: JsonRpcMessage,
+) -> AcpEvent | None:
     """Build an AcpEvent for a permission request via the shared parser.
 
     Delegates to _dispatch.build_permission_event so this transport reads the

@@ -723,13 +723,13 @@ with `base_spec_missing` before a session exists.
 **The allowance is a harness capability, granted by positive membership.**
 Whether a side turn may execute read-only tools at all is
 `ACP_BACKENDS_SIDE_READONLY` (`agent_sdk/backends_routing.py`, harness-parity H6):
-kiro-cli, KAS, claude, goose, deepseek and strands. A harness has its own pre-approval surface
+kiro-cli, KAS, claude, opencode, goose, deepseek and strands. A harness has its own pre-approval surface
 (claude-agent-acp `permissions.allow` / `bypassPermissions`, KAS `permissions`
 rules from its own store, goose's `permission.yaml`) that the host gate cannot see: a call it pre-approves
 would run with no READ_ONLY decision and no SEL row. A member therefore starts
 the side session in a shape where that surface cannot reach a write — kiro-cli
 through the derived spec above, KAS through the same spec taken over the wire,
-claude and goose through the session shapes below, deepseek through Crew's verified gate plugin, and strands through Crew's gate module. KAS receives `<agent>--readonly` as a
+claude and goose through the session shapes below, opencode through its read-back-verified asking seed and a side refusal of plugin or custom tools, deepseek through Crew's verified gate plugin, and strands through Crew's gate module. KAS receives `<agent>--readonly` as a
 projected custom agent (`acp/kas_agents` puts it in `customAgents`), and the
 derivation empties its `permissions` block with the other grants, so every KAS
 tool call raises `session/request_permission` (measured on kiro-cli 2.29.0,
@@ -781,6 +781,51 @@ command included, carries `side_read_only_refusal` and is refused in
 `llm_helpers` before the gate, so the gate's shell classifier never sees it. The
 prompt is `SIDE_BOUNDARY_PROMPT_FILE_READS`: file reads only, no shell, search
 or web. Thread replies take the same posture (`THREAD_BOUNDARY_PROMPT_FILE_READS`).
+On opencode the seeded asking posture is read back out of the harness's resolved
+config (a native allow rule is outranked by the seed's trailing ``"*": "ask"``, and a
+permissive per-agent override refuses the session). A side or thread session whose
+registry a plugin or custom tool could shadow refuses before session creation, with
+an actionable instruction to remove it, move it out of OpenCode's scanned
+directories (``.opencode/plugin``, ``.opencode/tool``), or use a folder without it.
+The launch repeats the check for extensions added after preflight. A resolved plugin, a
+``{plugin,plugins,tool,tools}/*.{js,ts}`` module under a config directory, or a
+project ``.opencode/plugin|tool`` directory (a custom tool named ``read`` replaces the
+built-in and can run without asking, measured on 1.19.6). A side turn
+(``side_read_only``) maps the tool name the initial ``tool_call`` frame states in
+``title`` through ``OPENCODE_READ_ONLY_BUILTINS`` (``read``->``fs_read``,
+``grep``->``grep``, ``glob``->``glob``) only when its target argument (``filePath``
+/ ``path``) is absolute, reading the permission frame's own ``rawInput`` when the
+request precedes the in-progress update (captured on 1.19.6,
+``acp_frames/opencode/side-read-only-live.jsonl``: ``read``, ``grep`` and ``glob``
+ran, ``write`` and ``bash`` were refused and left no file). The name proof relies on
+opencode sending that initial ``tool_call`` frame before
+``session/request_permission``: refinements never rewrite
+``harness_tool_name_cache``, and a reused id takes the next ``tool_call`` frame's
+name. ``grep``/``glob`` state kind ``search``, read as ``read`` for that proven call;
+any other non-read kind still refuses, every other opencode side call (a read-only
+shell command included) carries `side_read_only_refusal` and is refused in
+`llm_helpers` before the gate so its shell classifier never sees it, and the
+sensitive-path tier judges the same target. Its binding records ``opencode_read_only``;
+thread turns take the same shape, with
+`THREAD_BOUNDARY_PROMPT_FILE_READS_AND_SEARCH`. The opencode boundary prompt is
+``SIDE_BOUNDARY_PROMPT_FILE_READS_AND_SEARCH``: file reads and codebase search work,
+and it states there is no shell and no web or page-fetch tool (unproven calls such
+as `bash`, `webfetch` and `websearch` are refused before the gate).
+`GET /api/chat/side/tools` has no slot, so its
+opencode shadow check covers the user-level config directories and config files only;
+it reports ``read_only_tools: false`` when a shadow is found. The turn preflight also
+checks the project's config files and `.opencode` code dirs and refuses before acquiring
+a session. When the launch's project-config layer is held, project config declarations
+are skipped because OpenCode disables that layer for both read-back and spawn; project
+`.opencode` code dirs are still scanned because the hold does not disable their discovery.
+Refusal diagnostics keep bounded source/reason text rather than plugin names or full code-dir
+listings. When project config is not held, the bounded project-ancestor scan must reach its
+git root, home boundary or filesystem root; an incomplete scan refuses as unverified rather
+than treating the visible window as complete. Every scanned config-file candidate, including
+global, `OPENCODE_CONFIG` and eligible project files, is read only through the
+sensitive-path-screened, size-bounded reader; an existing file that cannot be safely read is
+treated as unverified and refuses. A shadow
+that appears after preflight still refuses the session at launch.
 Another
 harness may have its own pre-approval surface the host gate cannot see. Off the set,
 or with the harness unknown because the config never loaded, `_run_side_turn`

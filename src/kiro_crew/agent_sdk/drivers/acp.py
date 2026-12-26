@@ -42,6 +42,8 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.agent_sdk.drivers.acp_opencode_shadow import opencode_side_shadow_issue
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
     from contextlib import AbstractContextManager
@@ -84,6 +86,7 @@ __all__ = [
     "kas_start_was_refused",
     "kiro_cli_resolves",
     "narrowed_agent_permissions",
+    "opencode_side_shadow_issue",
     "provider_error_client",
     "provider_label",
     "provider_label_for_backend",
