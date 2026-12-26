@@ -7095,6 +7095,9 @@
         "skill_md": "SKILL.md",
         "skills": "Skills",
         "drafting_status": "Checking recent sessions for skills to draft…",
+        "last_check": "Last check for skills to draft: {{when}}",
+        "last_check_none": "Last check for skills to draft: {{when}}, none found",
+        "auto_create_on": "{{productName}} checks sessions for skills to draft when they time out, or once they have been idle for about {{hours}}, controlled by <settingRef/>.",
         "auto_create_hint": "{{productName}} can also draft skills from completed sessions automatically — off by default, controlled by <settingRef/>.",
         "approval_required_hint": "Candidates wait here for your approval. New prose-only skills can go live automatically when <settingRef/> is off — skills that bundle scripts, and any update to an existing skill, always require review, unless skills.auto_refine_on_deviation is on."
       },
