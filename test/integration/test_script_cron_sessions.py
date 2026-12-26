@@ -1166,6 +1166,8 @@ _OWN_SLOT_ROUTES = [
     ("POST", "/workspace", {"workspace": "default"}, (200, None)),
     ("POST", "/agent", {"agent": "kirocrew"}, (200, None)),
     ("POST", "/fork", {}, (400, "no_messages_to_fork")),
+    ("POST", "/stop", {}, (200, None)),
+    ("POST", "/interrupt", {}, (200, None)),
     ("DELETE", "", None, (200, None)),
 ]
 
@@ -1174,7 +1176,7 @@ _OWN_SLOT_ROUTES = [
 @pytest.mark.parametrize(
     ("method", "suffix", "body", "answer"),
     _OWN_SLOT_ROUTES,
-    ids=["project", "workspace", "agent", "fork", "close"],
+    ids=["project", "workspace", "agent", "fork", "stop", "interrupt", "close"],
 )
 async def test_a_switched_off_gateway_still_admits_a_sandboxed_cron_on_its_own_slot(
     gateway_boot,
@@ -1185,7 +1187,7 @@ async def test_a_switched_off_gateway_still_admits_a_sandboxed_cron_on_its_own_s
     body: dict | None,
     answer: tuple[int, str | None],
 ) -> None:
-    """With ``agent.session_control`` off the five own-slot routes still admit a cron
+    """With ``agent.session_control`` off the own-slot routes still admit a cron
     on a slot it opened, while opening a chat and sending a turn stay refused."""
     from kiro_crew.dashboard.state import SlotOrigin
 
@@ -1215,6 +1217,78 @@ async def test_a_switched_off_gateway_still_admits_a_sandboxed_cron_on_its_own_s
         await _assert_switched_off_refusal(
             await _cron_post(gw, "/api/chat?ws=1", {"slot": slot.key, "message": "Triage."})
         )
+
+
+async def _held_turn(gw, key: str, token: str, job_id: str = ""):
+    """Start a turn on *key*, as the owner or as *job_id*, that streams one chunk and
+    then holds on *token* until it is stopped: no clock ends it under the test."""
+    from kiro_crew.testing.fake_acp_backend import SLOW_CHUNK_TEXT, slow_hold_trigger
+
+    body = {"slot": key, "message": f"{slow_hold_trigger(token)}\nOn-shift check."}
+    if job_id:
+        resp = await _cron_post(gw, "/api/chat?ws=1", body, job_id)
+    else:
+        resp = await gw.post("/api/chat?ws=1", body)
+    text = await resp.text()
+    assert resp.status == 200, text
+    slot = gw.state._slots[key]
+    await async_wait_until(
+        lambda: slot.running and SLOW_CHUNK_TEXT.strip() in json.dumps(slot.messages),
+        describe=lambda: f"the held turn on {token!r} never streamed its first chunk",
+    )
+    return slot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["stop", "interrupt"])
+async def test_a_sandboxed_cron_stops_a_turn_on_its_own_slot_and_not_on_the_owners(
+    gateway_boot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    """Stop and Interrupt from a script's sandbox: refused on the owner's running chat,
+    which runs on, and taken on a slot the job opened, whose turn ends."""
+    from kiro_crew.testing.fake_acp_backend import SLOW_HOLD_DIR_ENV
+
+    # Nothing releases the holds: each turn stays in flight until a Stop reaches it.
+    monkeypatch.setenv(SLOW_HOLD_DIR_ENV, str(tmp_path))
+    _place_cron_calls(monkeypatch, "sandbox")
+    async with gateway_boot() as gw:
+        _register_script_job(gw)
+        resp = await gw.post("/api/chat/slots", {"name": "Owner chat"})
+        text = await resp.text()
+        assert resp.status == 200, text
+        owners = await _held_turn(gw, json.loads(text)["key"], "owners")
+        own = await _held_turn(gw, await _cron_opens(gw, "On-shift check"), "own", _JOB_ID)
+        if verb == "interrupt":
+            # Interrupt runs the next queued message, so each chat has one waiting.
+            for slot, sender in ((owners, ""), (own, _JOB_ID)):
+                body = {"slot": slot.key, "message": "Next."}
+                queued = await (
+                    _cron_post(gw, "/api/chat?ws=1", body, sender)
+                    if sender
+                    else gw.post("/api/chat?ws=1", body)
+                )
+                assert queued.status == 200, await queued.text()
+                await async_wait_until(
+                    lambda slot=slot: bool(slot._queue), describe=lambda: "nothing was queued"
+                )
+        owners_turn, own_turn = owners.task, own.task
+
+        for _ in range(2):  # a second Stop is the one that hard-kills
+            refused = await _cron_post(gw, f"/api/chat/slots/{owners.key}/{verb}", {})
+            text = await refused.text()
+            assert (refused.status, json.loads(text).get("code")) == (403, "owner_only"), text
+        taken = await _cron_post(gw, f"/api/chat/slots/{own.key}/{verb}", {})
+        text = await taken.text()
+        assert (taken.status, json.loads(text).get("ok")) == (200, True), text
+
+        await async_wait_until(own_turn.done, describe=lambda: "the job's own turn ran on")
+        assert not owners_turn.done() and owners._stop_state == "idle"
+        assert len(owners._queue) == (1 if verb == "interrupt" else 0)
+        # The owner's Stop still works on both.
+        for key in (owners.key, own.key):
+            resp = await gw.post(f"/api/chat/slots/{key}/stop?force=true", {})
+            assert resp.status == 200, await resp.text()
+        await async_wait_until(owners_turn.done, describe=lambda: "the owner's turn ran on")
 
 
 #: A second job, with the shape of a minted id, and the tab the gateway names for it.
