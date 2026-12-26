@@ -53,6 +53,11 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("GET", "/api/security/config-pending"),
         ("POST", "/api/security/config-pending/{leaf}/apply"),
         ("POST", "/api/security/config-pending/{leaf}/discard"),
+        # Putting the earlier settings back is the machine owner's own step too.
+        ("GET", "/api/security/bots-missing"),
+        ("POST", "/api/security/bots-missing/put-back"),
+        ("POST", "/api/security/bots-missing/undo"),
+        ("POST", "/api/security/bots-missing/keep"),
         # A narrower soft-confirm allow is the machine owner's own write.
         ("PATCH", "/api/security/soft-confirm-allows"),
         # The Computer Use live view's two routes, described above.
