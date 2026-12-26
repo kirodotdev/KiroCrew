@@ -88,7 +88,9 @@ def _runs_per_test(node: ast.AST) -> bool:
         scope = keywords.get("scope")
         if not (isinstance(autouse, ast.Constant) and autouse.value is True):
             return False
-        if scope is not None and not (isinstance(scope, ast.Constant) and scope.value == "function"):
+        if scope is not None and not (
+            isinstance(scope, ast.Constant) and scope.value == "function"
+        ):
             return False
     return True
 
@@ -204,7 +206,11 @@ class FloorStatements:
                     for entry in tuples.get(sub.id, ()):
                         for hit in _DOTTED.findall(entry):
                             found |= _with_parents(hit)
-                text = _fold(sub, consts) if isinstance(sub, (ast.Constant, ast.Name, ast.BinOp)) else None
+                text = (
+                    _fold(sub, consts)
+                    if isinstance(sub, (ast.Constant, ast.Name, ast.BinOp))
+                    else None
+                )
                 if text is None:
                     continue
                 for hit in _DOTTED.findall(text):
