@@ -230,6 +230,12 @@ def write_remote_state(board: str, item_id: str, state: RemoteState) -> None:
 
     mkdirs_owner_only(path.parent)
     _write_record(path, state.to_dict())
+    try:
+        from kiro_crew.dashboard import crew_work
+
+        crew_work.remote_moved(board, item_id, state)
+    except Exception:  # noqa: BLE001
+        logger.debug("crew work refresh failed for %s", item_id, exc_info=True)
 
 
 def remote_liveness(board: str, item: WorkItem) -> tuple[bool, bool] | None:
