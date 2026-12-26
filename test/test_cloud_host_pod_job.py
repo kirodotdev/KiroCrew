@@ -1147,8 +1147,8 @@ def test_a_check_after_a_fill_that_runs_out_of_time_counts_nothing_as_missing(
     monkeypatch.setattr(hb, "fill_missing", _fill_then_no_probe_time)
     bundle = hb.build(str(m["work"]), m["head"], fetch_bases=True)
     assert bundle.pack == "whole" and bundle.missing_bases == 0
-    assert "fetch_bases fetched, but the check after it ran out of time" in bundle.note
-    assert f"had no time to check {m['count']} earlier file version(s)" in bundle.note
+    assert "fetch_bases fetched, but the check after it did not finish" in bundle.note
+    assert f"could not check {m['count']} earlier file version(s)" in bundle.note
     assert "makes the next one thin" not in bundle.note
     assert "the next bundle checks them again" in bundle.note
     assert "fetch_bases=True" not in bundle.note
