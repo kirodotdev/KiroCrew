@@ -13226,7 +13226,9 @@
         "ask_kiro_crew_desc": "Öffnet ein kleines Panel über der App, die du gerade nutzt. Dort sagst du {{productName}}, was es darin tun soll.",
         "ask_kiro_crew_mac_app": "Nur in der Mac-Desktop-App",
         "ask_kiro_crew_mac_app_on": "In der Mac-Desktop-App aktiviert",
-        "ask_kiro_crew_setup": "Computer Use öffnen"
+        "ask_kiro_crew_setup": "Computer Use öffnen",
+        "wecom_v2": "Jedem Bot eine eigene WeCom Bot ID und alle WeCom-Werkzeuge geben",
+        "wecom_v2_desc": "WeCom unter Chat-Plattformen ist eine Verbindung, die alle Bots teilen; hier bekommt jeder Bot seine eigene Bot ID."
       },
       "kasBundleCard": {
         "installed": "Integrierte Engine {{version}}",
@@ -21456,7 +21458,26 @@
         "off_failed_updated": "Aktualisierung von {{source}} wurde nach einem Fehler ausgeschaltet · aktualisiert {{ago}}",
         "not_recording": "Aktualisierungen sind pausiert: Crew zeichnet gerade keine Seitendaten auf.",
         "bot_paused": "Aktualisierungen sind pausiert, solange dieser Bot pausiert ist."
-      }
+      },
+      "bot_channels_wecom": "WeCom",
+      "bot_channels_wecom_bot_id": "Bot ID",
+      "bot_channels_wecom_secret": "Secret",
+      "bot_channels_wecom_bot_id_where": "Öffne in der WeCom-Admin-Konsole „安全与管理 > 管理工具 > 智能机器人“, wähle deinen aus, schalte „API 模式“ mit „长连接“ (lange Verbindung) ein und kopiere seine Bot ID.",
+      "bot_channels_wecom_secret_where": "Kopiere auf derselben Seite das Secret. Dort kannst du es auch zurücksetzen.",
+      "bot_channels_wecom_senders_hint": "WeCom-Benutzer-IDs, durch Kommas getrennt. Deine ID unbekannt? Lass das Feld leer, speichere und schreib diesem Bot dann in WeCom. Deine ID erscheint in dieser WeCom-Zeile.",
+      "bot_channels_wecom_err_ids": "Eine WeCom-ID enthält nur Buchstaben, Ziffern und . _ @ -.",
+      "bot_channels_status_builtin_same_bot": "Nicht verbunden: WeCom unter Einstellungen > Chat-Plattformen nutzt diese Bot ID schon. Gib eine andere Bot ID ein oder schalte das eingebaute WeCom unter Einstellungen > Chat-Plattformen aus und starte dann neu.",
+      "bot_channels_status_preview_off": "Nicht verbunden: Schalte diese Chat-App unter {{place}} ein.",
+      "bot_channels_status_taken_over": "Getrennt: Ein anderes Programm nutzt diese Bot ID. Halte es dort an und starte dann neu.",
+      "bot_channels_status_credentials_rejected": "Nicht verbunden: WeCom hat diese Bot ID oder dieses Secret abgelehnt. Öffne sie, prüfe Bot ID und Secret und speichere dann.",
+      "bot_channels_status_same_bot_twice": "Nicht verbunden: {{name}} nutzt diese Bot ID schon. Gib hier eine andere Bot ID ein.",
+      "bot_channels_status_unreachable": "WeCom ist nicht erreichbar. Neuer Versuch läuft.",
+      "bot_channels_wecom_hears_nobody": "Verbunden, hört aber noch niemanden. Schreib diesem Bot in WeCom: Deine ID erscheint hier.",
+      "bot_channels_wecom_refused": "Nicht auf der Liste: {{id}}, {{ago}}",
+      "bot_channels_wecom_add": "Hinzufügen",
+      "bot_channels_status_connecting": "Verbindung mit WeCom wird hergestellt.",
+      "bot_channels_status_inbox_unreadable": "Nicht verbunden: Die gespeicherten Nachrichten dieser Verbindung können nicht gelesen werden. Neuer Versuch läuft.",
+      "bot_channels_status_bot_id_changed": "Nicht verbunden: Diese Bot ID wurde außerhalb dieser Seite geändert. Gib die Bot ID hier neu ein oder gib einem von Hand geschriebenen Eintrag einen neuen Namen."
     },
     "tasksCapacityCard": {
       "title": "Aufgaben & Kapazität",

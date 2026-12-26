@@ -13201,6 +13201,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.wecom_v2",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: wecom_v2",
+      "help": "Turn on the 'wecom_v2' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.widgets",
       "kind": "core",
       "type": "boolean",

@@ -14037,7 +14037,9 @@
         "ask_kiro_crew_desc": "Kullandığınız uygulamanın üzerinde küçük bir panel açar; o uygulamada ne yapılacağını {{productName}} uygulamasına buradan söylersiniz.",
         "ask_kiro_crew_mac_app": "Yalnızca Mac masaüstü uygulaması",
         "ask_kiro_crew_mac_app_on": "Mac masaüstü uygulamasında açık",
-        "ask_kiro_crew_setup": "Bilgisayar Kullanımı'nı aç"
+        "ask_kiro_crew_setup": "Bilgisayar Kullanımı'nı aç",
+        "wecom_v2": "Her Bot'a kendi WeCom Bot ID'sini ve tüm WeCom araçlarını ver",
+        "wecom_v2_desc": "Mesajlaşma Kanalları'ndaki WeCom, tüm Bot'ların paylaştığı tek bir bağlantıdır; bu, her Bot'a kendi Bot ID'sini verir."
       },
       "kasBundleCard": {
         "engine_builtin": "Yerleşik altyapı",
@@ -16059,7 +16061,26 @@
         "off_failed_updated": "{{source}} yenilemesi başarısız olduktan sonra kapatıldı · {{ago}} güncellendi",
         "not_recording": "Yenilemeler duraklatıldı: Crew şu anda sayfa verilerini kaydetmiyor.",
         "bot_paused": "Bu Bot duraklatıldığı sürece yenilemeler de duraklatılır."
-      }
+      },
+      "bot_channels_wecom": "WeCom",
+      "bot_channels_wecom_bot_id": "Bot ID",
+      "bot_channels_wecom_secret": "Secret",
+      "bot_channels_wecom_bot_id_where": "WeCom yönetici konsolunda “安全与管理 > 管理工具 > 智能机器人” bölümünü aç, kendininkini seç, “API 模式” ile “长连接” (uzun bağlantı) seçeneğini aç ve Bot ID'sini kopyala.",
+      "bot_channels_wecom_secret_where": "Aynı sayfada Secret'ı kopyalayın. Orada sıfırlayabilirsiniz de.",
+      "bot_channels_wecom_senders_hint": "Virgülle ayrılmış WeCom kullanıcı kimlikleri. Kimliğini bilmiyor musun? Boş bırakıp kaydet, sonra WeCom'da bu Bot'a mesaj yaz. Kimliğin bu WeCom satırında görünür.",
+      "bot_channels_wecom_err_ids": "Bir WeCom kimliğinde yalnızca harf, rakam ve . _ @ - olur.",
+      "bot_channels_status_builtin_same_bot": "Bağlı değil: Ayarlar > Mesajlaşma Kanalları'ndaki WeCom bu Bot ID'yi zaten kullanıyor. Başka bir Bot ID gir ya da Ayarlar > Mesajlaşma Kanalları'nda yerleşik WeCom'u kapat, sonra yeniden başlat.",
+      "bot_channels_status_preview_off": "Bağlı değil: bu sohbet uygulamasını {{place}} içinde aç.",
+      "bot_channels_status_taken_over": "Bağlantı kesildi: başka bir program bu Bot ID'yi kullanıyor. Onu orada durdur, sonra yeniden başlat.",
+      "bot_channels_status_credentials_rejected": "Bağlı değil: WeCom bu Bot ID veya Secret değerini reddetti. Aç, Bot ID ve Secret'ı kontrol et, sonra kaydet.",
+      "bot_channels_status_same_bot_twice": "Bağlı değil: {{name}} bu Bot ID'yi zaten kullanıyor. Buraya başka bir Bot ID gir.",
+      "bot_channels_status_unreachable": "WeCom'a ulaşılamıyor. Yeniden deneniyor.",
+      "bot_channels_wecom_hears_nobody": "Bağlı, ama henüz kimseyi dinlemiyor. WeCom'da bu Bot'a mesaj yaz: kimliğin burada görünür.",
+      "bot_channels_wecom_refused": "Listede yok: {{id}}, {{ago}}",
+      "bot_channels_wecom_add": "Ekle",
+      "bot_channels_status_connecting": "WeCom'a bağlanılıyor.",
+      "bot_channels_status_inbox_unreadable": "Bağlı değil: bu bağlantının kayıtlı mesajları okunamıyor. Yeniden deneniyor.",
+      "bot_channels_status_bot_id_changed": "Bağlı değil: bu Bot ID bu sayfanın dışında değiştirildi. Bot ID'yi buraya yeniden gir ya da elle yazılmış bir girdiye yeni bir ad ver."
     },
     "migrationPage": {
       "app_migration": "Uygulama Taşıma",

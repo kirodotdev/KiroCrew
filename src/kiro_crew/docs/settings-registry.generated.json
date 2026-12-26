@@ -2058,6 +2058,14 @@
       "guidable": true
     },
     {
+      "id": "developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools",
+      "label": "Give each Bot its own WeCom Bot ID and full WeCom tools",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools",
+      "hint": "WeCom under Messaging Channels is one connection all Bots share; this gives each Bot its own Bot ID.",
+      "guidable": true
+    },
+    {
       "id": "developer.jev-api-key",
       "label": "Jev API key",
       "tab": "developer",

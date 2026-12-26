@@ -306,6 +306,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.artifact-deploy': ['deploy an artifact', 'publish artifact', 'host artifact on aws', 'share artifact publicly'],
   'developer.mcp-events': ['mcp events', 'events shim', 'wake bots', 'events poll'],
   'developer.give-each-bot-its-own-slack-app-and-full-slack-tools': ['slack v2', 'channel servers', 'second slack connection', 'channel mcp server'],
+  'developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools': ['wecom v2', '企业微信', 'wecom ai bot', 'channel mcp server'],
   'developer.automatic-cards-for-all-sessions': ['session cards', 'all dashboards', 'auto cards', 'next steps cards'],
   'developer.chat-on-a-crew': ['remote crew chat', 'chat on another machine', 'connected crew'],
   'developer.connected-computers': ['my laptop folder', 'work on my computer', 'local folder from server', 'remote computer'],

@@ -1,7 +1,8 @@
 """A Bot's channel connections: ``/api/members/{slug}/channels``.
 
-The Bots page's Channels section reads and writes these while the
-``slack_v2`` Feature Preview is on (with ``mcp_events``, which it requires). One writer for what it shows: the PUT and
+The Bots page's Channels section reads and writes these while a chat app's
+channel-server Feature Preview is on (``slack_v2``, or ``wecom_v2`` for WeCom; each
+with ``mcp_events``, which it requires); a chat app is offered only under its own. One writer for what it shows: the PUT and
 DELETE here are the only code that writes a Bots-page entry under
 ``channel_servers.servers`` (:mod:`kiro_crew.bot_channels` builds it) and its tokens
 in the vault.
@@ -29,6 +30,7 @@ from aiohttp import web
 
 from kiro_crew import bot_channels
 from kiro_crew import members as members_mod
+from kiro_crew.channel_host.settings import valid_name
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.origin import is_direct_local_request
@@ -79,11 +81,13 @@ def _resolve_bot(cfg: KiroCrewConfig, slug: str, member: object) -> tuple[str, w
     return member, None
 
 
-def _preview_on(cfg: KiroCrewConfig) -> bool:
+def _preview_on(cfg: KiroCrewConfig, kind: str) -> bool:
+    """Whether *kind*'s servers' Feature Preview is on (``app_previews.preview_for``)."""
+    from kiro_crew.channel_host.app_previews import preview_for
     from kiro_crew.channel_host.boot import PREVIEW_NAME
     from kiro_crew.edition_locks import preview_on
 
-    return preview_on(PREVIEW_NAME, cfg)
+    return preview_on(preview_for(kind, PREVIEW_NAME), cfg)
 
 
 def _slack_relay(cfg: KiroCrewConfig) -> bool:
@@ -93,11 +97,19 @@ def _slack_relay(cfg: KiroCrewConfig) -> bool:
     return getattr(getattr(cfg, "slack", None), "transport", "") == SLACK_TRANSPORT_RELAY
 
 
+def _bot_label(cfg: Any, bot: str) -> str:
+    """The name the Bots page shows for Bot *bot*: its display name, else its name."""
+    agent = (getattr(cfg, "agents", None) or {}).get(bot)
+    return str(getattr(agent, "display_name", "") or bot)
+
+
 def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
     from kiro_crew.channel_host.boot import (
         STATE_DIRNAME,
         config_applied,
         config_denied,
+        config_held,
+        config_held_by,
         config_shared,
         host_running,
         server_listening,
@@ -115,16 +127,21 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         config_denied(),
         config_shared(),
         server_listening,
+        config_held(),
+        config_held_by(),
     )
     for row in connections:
         if row["channel_type"] == "slack":
             row["senders"] = bot_sender_views(row["allow_senders"], row.get("owner_id") or "")
+        if row.get("held_by"):
+            row["held_by"] = _bot_label(cfg, row["held_by"])
     return {
-        "preview": _preview_on(cfg),
+        "preview": any(_preview_on(cfg, kind) for kind in bot_channels.CHANNEL_TYPES),
         # Whether a host runs: a save and a connection restart apply at once then.
         # Without one only a restart of Kiro Crew starts a connection.
         "live": host_running(),
-        "channel_types": sorted(bot_channels.CHANNEL_TYPES),
+        # Only the chat apps whose own preview is on.
+        "channel_types": sorted(k for k in bot_channels.CHANNEL_TYPES if _preview_on(cfg, k)),
         "connections": connections,
         # "relay" or "socket": the Slack form asks for tokens only over Socket Mode.
         "slack_transport": "relay" if _slack_relay(cfg) else "socket",
@@ -208,19 +225,31 @@ async def api_bot_channels_get(request: web.Request) -> web.Response:
     return web.json_response(await asyncio.to_thread(_payload, cfg, slug, bot))
 
 
+def _seen_entry(value: object) -> str:
+    """The entry name a request says it was read from, "" when it names none."""
+    return value if isinstance(value, str) and valid_name(value) else ""
+
+
 def _mutate_entry(
-    server: str,
+    kind: str,
+    slug: str,
     build: Callable[[object], dict[str, Any]] | None,
     cfg: KiroCrewConfig,
     *,
     creating: bool,
+    wecom_bot_id: str = "",
+    seen: str = "",
 ):
-    """The ``update_config_locked`` mutation that sets (*build*) or drops *server*.
+    """The ``update_config_locked`` mutation that sets (*build*) or drops Bot *slug*'s
+    *kind* entry, found under the lock (``bot_channels.own_entry``). A typed WeCom
+    Bot ID names the entry (``bot_channels.entry_name``): another one replaces the old
+    entry with a new one, which starts from its own state.
 
     *build* gets the entry being edited (``None`` on a create) and returns the new
     one, so a kept token's reference is read under the config lock. Refuses
     (``ChannelRequestError``) to touch an entry the Bots page did not write, and a
-    create over an existing entry of that name.
+    create over an existing entry of that name, and (*wecom_bot_id*) a WeCom Bot ID
+    another entry signs in as, against the entries as they are under the lock.
     """
 
     def mutate(data: dict) -> dict:
@@ -230,24 +259,58 @@ def _mutate_entry(
         servers = section.get("servers")
         if not isinstance(servers, dict):
             servers = {}
-        current = servers.get(server)
-        if current is not None and (
-            not isinstance(current, dict) or current.get("managed_by") != bot_channels.MANAGED_BY
-        ):
+        old = bot_channels.own_entry(servers, kind, slug)
+        if not creating and (not seen or seen != old):
+            # An edit or remove names the connection it was read from: one another save
+            # replaced since (a new Bot ID), or a request naming none, is never applied
+            # to the one there now.
             raise bot_channels.ChannelRequestError(
-                "not_managed", "this connection was written by hand; edit it in config.json"
+                "not_found", "this connection changed since it was opened; reload the page"
             )
+        server = (
+            bot_channels.entry_name(kind, slug, wecom_bot_id)
+            if wecom_bot_id
+            else old or bot_channels.server_name(kind, slug)
+        )
+        # Only this Bot's own entry (found by its grant) is edited or removed: any other
+        # entry under the name this save writes, hand-written or another Bot's, is
+        # refused, never taken over.
+        occupant = servers.get(server) if server != old else None
+        if occupant is not None:
+            managed = isinstance(occupant, dict)
+            if not managed or occupant.get("managed_by") != bot_channels.MANAGED_BY:
+                raise bot_channels.ChannelRequestError(
+                    "not_managed", "this connection was written by hand; edit it in config.json"
+                )
+            raise bot_channels.ChannelRequestError(
+                "exists", "another connection already has this name"
+            )
+        current = servers.get(old) if old else None
         if build is None:
             if current is None:
                 raise bot_channels.ChannelRequestError("not_found", "no such connection")
-            servers.pop(server)
+            servers.pop(old)
         else:
             if creating != (current is None):
                 raise bot_channels.ChannelRequestError(
                     "exists" if creating else "not_found",
                     "this Bot already has this connection" if creating else "no such connection",
                 )
+            if old and old != server:
+                servers.pop(old)
             servers[server] = build(current)
+            if wecom_bot_id:
+                from kiro_crew.channel_host.app_previews import SAME_BOT_TWICE, wecom_bot_user
+
+                if holder := wecom_bot_user(servers, wecom_bot_id, server):
+                    # One WeCom bot id, one Bot: the refusal names the Bot that has it.
+                    other = bot_channels.grant_bot(servers.get(holder))
+                    raise bot_channels.ChannelRequestError(
+                        SAME_BOT_TWICE,
+                        "another Bot's WeCom connection uses this Bot ID",
+                        # A hand-written entry that names no Bot is named by its entry.
+                        {"refused_bot": _bot_label(cfg, other) if other else holder},
+                    )
             # Asked under the config lock, against the other Bots' entries as they
             # are now. The host asks again at its start: this is only the early word.
             from kiro_crew.channel_host.boot import config_applied, config_shared
@@ -310,7 +373,9 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
     """PUT /api/members/{slug}/channels/{kind} — add or edit one connection.
 
     Body ``{"member", "create": bool, "tokens": {<id>: <value>},
-    "allow_senders": [<user id>, ...], "owner_id": <member id or "">}``. With
+    "allow_senders": [<user id>, ...], "add_senders": [<user id>, ...],
+    "owner_id": <member id or "">}``; ``allow_senders`` left out on an edit keeps the
+    stored list, and ``add_senders`` are appended to it under the config lock. With
     ``slack.transport: relay`` a Slack save needs no token and at least one channel
     id (:func:`kiro_crew.bot_channels.parse_request`). The typed tokens go to the vault under
     this save's own names first, then the entry to ``config.json`` with
@@ -342,9 +407,11 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
     bot, refused = _resolve_bot(cfg, slug, body.get("member", ""))
     if refused is not None:
         return refused
-    if not _preview_on(cfg):
+    if not _preview_on(cfg, request.match_info["kind"]):
         return _refuse(
-            "preview_off", "turn on MCP events and Slack v2 in Feature previews first", 409
+            "preview_off",
+            "turn on MCP events and this chat app's preview in Feature previews first",
+            409,
         )
     creating = body.get("create") is True
     # A new connection only: an existing one stays editable (a token rotated, the
@@ -358,9 +425,14 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
     relay = kind == "slack" and _slack_relay(cfg)
     try:
         parsed = bot_channels.parse_request(kind, body, creating=creating, relay=relay)
+        # Vault names stay on the Bot's base name: the entry's own name is found under
+        # the config lock, and a new Bot ID gives it another.
         server = bot_channels.server_name(kind, slug)
     except bot_channels.ChannelRequestError as exc:
         return _refuse(exc.code, str(exc))
+    # Asked under the config lock (``_mutate_entry``); the tokens stored for it are
+    # dropped again when it is refused.
+    typed_bot_id = str(parsed["tokens"].get("bot_id") or "") if kind == "wecom" else ""
     ct = bot_channels.channel_type(kind)
     rev = secrets_mod.token_hex(6)
     now = time.time()
@@ -387,7 +459,17 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
             kind, slug, bot, parsed, now=now, rev=rev, current=current, relay=relay
         )
 
-    failed = await _write_config(_mutate_entry(server, build, cfg, creating=creating))
+    failed = await _write_config(
+        _mutate_entry(
+            kind,
+            slug,
+            build,
+            cfg,
+            creating=creating,
+            wecom_bot_id=typed_bot_id,
+            seen=_seen_entry(body.get("entry")),
+        )
+    )
     if failed is not None:
         await _drop_unpublished(vault, set(fresh.values()))
         return failed
@@ -415,10 +497,14 @@ async def api_bot_channel_delete(request: web.Request) -> web.Response:
     kind = request.match_info["kind"]
     try:
         bot_channels.channel_type(kind)
-        server = bot_channels.server_name(kind, slug)
+        bot_channels.server_name(kind, slug)  # a Bot name too long for any entry
     except bot_channels.ChannelRequestError as exc:
         return _refuse(exc.code, str(exc))
-    failed = await _write_config(_mutate_entry(server, None, cfg, creating=False))
+    failed = await _write_config(
+        _mutate_entry(
+            kind, slug, None, cfg, creating=False, seen=_seen_entry(request.query.get("entry"))
+        )
+    )
     if failed is not None:
         return failed
     logger.info("bot channels: removed %s for Bot slug %s", kind, slug)
@@ -501,6 +587,9 @@ async def api_bot_channel_restart(request: web.Request) -> web.Response:
         return _refuse("denied", "the channels policy turns this connection off", 409)
     if row.get("refused"):
         return _refuse(row["refused"], "the shared connection could not be started", 409)
+    if row.get("held"):
+        # Held back (another entry has its bot, or its preview is off): nothing started.
+        return _refuse(row["held"], "the host holds this connection back", 409)
     if row["restart_needed"]:
         # The host says it does not listen, or the Bot has no key file (written
         # when it listens): the server did not come back, on a refused token, say.

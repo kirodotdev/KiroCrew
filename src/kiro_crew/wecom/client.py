@@ -243,6 +243,9 @@ class WeComClient:
         # anti-kick), the server kicks the bot, or a healthy connection closes
         # cleanly (that report also resets the dedupe, see _run_loop).
         self.on_status: Callable[[bool, str], None] | None = None
+        #: Told WeCom's answer to each subscribe, True when it accepted it. Unset for
+        #: the built-in channel; the WeCom channel server's "Connected" waits for it.
+        self.on_subscribe_answer: Callable[[bool], None] | None = None
         self._last_status: bool | None = None
 
     @property
@@ -1038,6 +1041,11 @@ class WeComClient:
         the dashboard while the gateway runs, and the backoff already prevents a
         hot loop.
         """
+        if self.on_subscribe_answer is not None:
+            try:
+                self.on_subscribe_answer(errcode in (0, None))
+            except Exception:  # never let an observer break the WS loop
+                logger.exception("WeCom on_subscribe_answer callback failed")
         if errcode in (0, None):
             return
         # The code and message are externally-derived frame content, so neither

@@ -13556,7 +13556,9 @@
         "ask_kiro_crew_desc": "Abre un pequeño panel sobre la app que estás usando, donde le dices a {{productName}} qué hacer en ella.",
         "ask_kiro_crew_mac_app": "Solo en la app de escritorio para Mac",
         "ask_kiro_crew_mac_app_on": "Activado en la app de escritorio para Mac",
-        "ask_kiro_crew_setup": "Abrir Computer Use"
+        "ask_kiro_crew_setup": "Abrir Computer Use",
+        "wecom_v2": "Dar a cada Bot su propio Bot ID de WeCom y todas las herramientas de WeCom",
+        "wecom_v2_desc": "WeCom en Canales de mensajería es una conexión que comparten todos los Bots; esto da a cada Bot su propio Bot ID."
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",
@@ -21954,7 +21956,26 @@
         "off_failed_updated": "La actualización de {{source}} se desactivó tras fallar · actualizado {{ago}}",
         "not_recording": "Las actualizaciones están en pausa: Crew no está registrando los datos de la página ahora.",
         "bot_paused": "Las actualizaciones están en pausa mientras este Bot esté en pausa."
-      }
+      },
+      "bot_channels_wecom": "WeCom",
+      "bot_channels_wecom_bot_id": "Bot ID",
+      "bot_channels_wecom_secret": "Secret",
+      "bot_channels_wecom_bot_id_where": "En la consola de administración de WeCom, abre «安全与管理 > 管理工具 > 智能机器人», elige el tuyo, activa «API 模式» con «长连接» (conexión larga) y copia su Bot ID.",
+      "bot_channels_wecom_secret_where": "En la misma página, copia el Secret. También puedes restablecerlo ahí.",
+      "bot_channels_wecom_senders_hint": "ID de usuario de WeCom, separados por comas. ¿No conoces tu ID? Déjalo vacío, guarda y escribe a este Bot en WeCom. Tu ID aparecerá en esta fila de WeCom.",
+      "bot_channels_wecom_err_ids": "Un ID de WeCom solo tiene letras, dígitos y . _ @ -.",
+      "bot_channels_status_builtin_same_bot": "Sin conectar: WeCom en Ajustes > Canales de mensajería ya usa este Bot ID. Escribe otro Bot ID o apaga el WeCom integrado en Ajustes > Canales de mensajería y luego reinicia.",
+      "bot_channels_status_preview_off": "Sin conectar: activa esta app de chat en {{place}}.",
+      "bot_channels_status_taken_over": "Desconectado: otro programa está usando este Bot ID. Detenlo allí y luego reinicia.",
+      "bot_channels_status_credentials_rejected": "Sin conectar: WeCom rechazó este Bot ID o Secret. Ábrelo, revisa el Bot ID y el Secret y guarda.",
+      "bot_channels_status_same_bot_twice": "Sin conectar: {{name}} ya usa este Bot ID. Escribe aquí otro Bot ID.",
+      "bot_channels_status_unreachable": "No se puede conectar con WeCom. Reintentando.",
+      "bot_channels_wecom_hears_nobody": "Conectado, pero aún no escucha a nadie. Escribe a este Bot en WeCom: tu ID aparecerá aquí.",
+      "bot_channels_wecom_refused": "No está en la lista: {{id}}, {{ago}}",
+      "bot_channels_wecom_add": "Añadir",
+      "bot_channels_status_connecting": "Conectando con WeCom.",
+      "bot_channels_status_inbox_unreadable": "Sin conectar: no se pueden leer los mensajes guardados de esta conexión. Reintentando.",
+      "bot_channels_status_bot_id_changed": "Sin conectar: este Bot ID se cambió fuera de esta página. Vuelve a escribir aquí el Bot ID o da un nombre nuevo a una entrada escrita a mano."
     },
     "tasksCapacityCard": {
       "title": "Tareas y capacidad",

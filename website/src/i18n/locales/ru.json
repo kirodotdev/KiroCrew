@@ -13886,7 +13886,9 @@
         "ask_kiro_crew_desc": "Открывает небольшую панель поверх приложения, в котором ты работаешь: там ты говоришь {{productName}}, что в нём сделать.",
         "ask_kiro_crew_mac_app": "Только в приложении для Mac",
         "ask_kiro_crew_mac_app_on": "Включено в приложении для Mac",
-        "ask_kiro_crew_setup": "Открыть Computer Use"
+        "ask_kiro_crew_setup": "Открыть Computer Use",
+        "wecom_v2": "Дать каждому Bot свой Bot ID WeCom и все инструменты WeCom",
+        "wecom_v2_desc": "WeCom в разделе «Каналы сообщений» — одно подключение на все Bot; здесь каждый Bot получает свой Bot ID."
       },
       "kasBundleCard": {
         "installed": "Встроенный движок {{version}}",
@@ -22452,7 +22454,26 @@
         "off_failed_updated": "Обновление {{source}} выключено после сбоя · обновлено {{ago}}",
         "not_recording": "Обновления приостановлены: Crew сейчас не записывает данные страницы.",
         "bot_paused": "Обновления приостановлены, пока этот Bot на паузе."
-      }
+      },
+      "bot_channels_wecom": "WeCom",
+      "bot_channels_wecom_bot_id": "Bot ID",
+      "bot_channels_wecom_secret": "Secret",
+      "bot_channels_wecom_bot_id_where": "В консоли администратора WeCom открой «安全与管理 > 管理工具 > 智能机器人», выбери свой, включи «API 模式» с «长连接» (долгое соединение) и скопируй его Bot ID.",
+      "bot_channels_wecom_secret_where": "На той же странице скопируй Secret. Там же его можно сбросить.",
+      "bot_channels_wecom_senders_hint": "ID пользователей WeCom через запятую. Не знаешь свой ID? Оставь поле пустым, сохрани и напиши этому Bot в WeCom. Твой ID появится в этой строке WeCom.",
+      "bot_channels_wecom_err_ids": "ID WeCom состоит только из букв, цифр и . _ @ -.",
+      "bot_channels_status_builtin_same_bot": "Не подключено: WeCom в Настройки > Каналы сообщений уже использует этот Bot ID. Введи другой Bot ID или выключи встроенный WeCom в Настройки > Каналы сообщений, затем перезапусти.",
+      "bot_channels_status_preview_off": "Не подключено: включи это чат-приложение в {{place}}.",
+      "bot_channels_status_taken_over": "Отключено: другая программа использует этот Bot ID. Останови её там, затем перезапусти.",
+      "bot_channels_status_credentials_rejected": "Не подключено: WeCom отклонил этот Bot ID или Secret. Открой, проверь Bot ID и Secret и сохрани.",
+      "bot_channels_status_same_bot_twice": "Не подключено: {{name}} уже использует этот Bot ID. Введи здесь другой Bot ID.",
+      "bot_channels_status_unreachable": "Не удаётся связаться с WeCom. Пробуем снова.",
+      "bot_channels_wecom_hears_nobody": "Подключено, но пока никого не слушает. Напиши этому Bot в WeCom: твой ID появится здесь.",
+      "bot_channels_wecom_refused": "Нет в списке: {{id}}, {{ago}}",
+      "bot_channels_wecom_add": "Добавить",
+      "bot_channels_status_connecting": "Подключение к WeCom.",
+      "bot_channels_status_inbox_unreadable": "Не подключено: сохранённые сообщения этого подключения не читаются. Повторная попытка.",
+      "bot_channels_status_bot_id_changed": "Не подключено: этот Bot ID изменили вне этой страницы. Введи Bot ID здесь заново или дай записи, написанной вручную, новое имя."
     },
     "tasksCapacityCard": {
       "title": "Задачи и ёмкость",

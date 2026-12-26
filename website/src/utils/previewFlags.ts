@@ -116,6 +116,14 @@ export const PREVIEW_MCP_EVENTS = `${PREVIEW_FLAG_PREFIX}mcp-events`
 export const PREVIEW_SLACK_V2 = `${PREVIEW_FLAG_PREFIX}slack-v2`
 
 /**
+ * WeCom v2: each Bot's own WeCom AI bot, served as a channel MCP server
+ * (`kirocrew_channel_wecom`, `channel_host/app_previews.py`). Requires
+ * {@link PREVIEW_MCP_EVENTS}. Server-only and read at gateway start. Default OFF,
+ * and OFF starts no WeCom server; the built-in WeCom works as before either way.
+ */
+export const PREVIEW_WECOM_V2 = `${PREVIEW_FLAG_PREFIX}wecom-v2`
+
+/**
  * Bot messaging: channels in the Bot list where the owner and Bots talk
  * (`channel_host/bot_messaging.py`). The gateway reads
  * `dashboard.feature_previews.bot_messaging` to start the chat server and its event
@@ -136,6 +144,7 @@ export const PREVIEW_BOT_MESSAGING = `${PREVIEW_FLAG_PREFIX}bot-messaging`
  */
 export const PREVIEW_REQUIRES: Readonly<Record<string, readonly string[]>> = {
   [PREVIEW_SLACK_V2]: [PREVIEW_MCP_EVENTS],
+  [PREVIEW_WECOM_V2]: [PREVIEW_MCP_EVENTS],
 }
 
 /** The prerequisites of *flag* that are off, by the *isOn* reading. */
@@ -388,6 +397,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_BRIDGE_APPROVALS,
   PREVIEW_MCP_EVENTS,
   PREVIEW_SLACK_V2,
+  PREVIEW_WECOM_V2,
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
   PREVIEW_POD_HOST_SIGN_IN,

@@ -34,7 +34,7 @@ MAX_ALLOW_CONVERSATIONS = 500
 #: How a chat app's conversation id marks a one-to-one direct message, by
 #: ``channel_type``. A chat app not named here has no direct-message rule, so a
 #: bot's conversation list holds for every conversation of it.
-_DM_PREFIX = {"slack": "D"}
+_DM_PREFIX = {"slack": "D", "wecom": "u:"}
 
 
 def entry_fingerprint(raw: dict[str, Any]) -> str:
