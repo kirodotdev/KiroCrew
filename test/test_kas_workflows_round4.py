@@ -668,13 +668,16 @@ async def test_an_ask_withdrawn_by_a_mode_change_retires_its_note(tmp_path):
             session_id = "acp-parent"
 
     router.note_chat_session(
-        "chat-1", _Provider(), lambda: (mode[0], mode[0]), identity=lambda: ("", "")
+        "chat-1",
+        _Provider(),
+        lambda _: (mode[0], mode[0]),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     sink.on_step_request(12, "step-1", PERM, _perm("npm test"))
     await async_wait_until(lambda: router.approvals())
     key = router.approvals()[0]["key"]
     mode[0] = "trust"
-    assert await router.recheck_pending() == 1
+    assert await router.recheck_pending({"chat-1"}) == 1
     assert seen.retired == [key]
 
 
@@ -792,6 +795,36 @@ def test_recipes_changed_bumps_the_recipes_revision() -> None:
     router = _router()
     sink = router.sink_for(FakeRuntime())
     sink.on_notification(wire.NOTIFY_RECIPES_CHANGED, {"recipes": []})
+    assert router.recipes_revision == 1
+
+
+# ── The dashboard's push: every revision move reaches the ``changed`` hook ──
+
+
+def test_every_revision_bump_reaches_the_changed_hook() -> None:
+    router = _router()
+    seen: list[int] = []
+    router.set_dashboard_hooks(DashboardHooks(changed=seen.append))
+    sink = router.sink_for(FakeRuntime())
+    sink.on_notification(wire.NOTIFY_RECIPES_CHANGED, {"recipes": []})
+    sink.on_notification(
+        wire.NOTIFY_RUN_START,
+        {"workflowId": "w1", "workflowName": "investigate", "nodeTree": []},
+    )
+    assert router.revision >= 2
+    assert seen == list(range(1, router.revision + 1))
+
+
+def test_a_changed_hook_that_raises_leaves_the_revision_moved() -> None:
+    router = _router()
+
+    def broken(_revision: int) -> None:
+        raise RuntimeError("socket gone")
+
+    router.set_dashboard_hooks(DashboardHooks(changed=broken))
+    sink = router.sink_for(FakeRuntime())
+    sink.on_notification(wire.NOTIFY_RECIPES_CHANGED, {"recipes": []})
+    assert router.revision == 1
     assert router.recipes_revision == 1
 
 

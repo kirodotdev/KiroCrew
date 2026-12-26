@@ -23,6 +23,7 @@ __all__ = [
     "normalize_for_scanning",
     "reads_as_written",
     "safe_terminal_line",
+    "streamed_terminal_text",
     "strip_control_characters",
 ]
 
@@ -148,9 +149,11 @@ _TERMINAL_TEXT_MAX = 2000
 # What a pattern scanner reads past. A control code is not text a reader sees, so a
 # scanner that matches a pattern reads a text with its control codes taken out as well as
 # the text as written, and applies every verdict to the text as written
-# (``security.redaction._credential_redaction_plan``). Nothing here rewrites a text: these
-# patterns only name the stretches a scan reads past, once for each kind of reader, because
-# the readers disagree on which printable characters belong to a control code.
+# (``security.redaction._credential_redaction_plan``). These patterns only name the
+# stretches a scan reads past, once for each kind of reader, because the readers disagree
+# on which printable characters belong to a control code. The terminal's reading also
+# decides what the chat prints of a streamed reply (:func:`streamed_terminal_text`), so a
+# change to it changes both the redaction and what the terminal shows.
 #
 # Tab, newline and carriage return are content: no reading drops one, and a code ends at
 # one. So does NUL, the padding of wide-encoded text, which its own pass reads
@@ -340,3 +343,38 @@ def safe_terminal_line(value: str) -> str:
     if len(cleaned) > _TERMINAL_TEXT_MAX:
         return cleaned[: _TERMINAL_TEXT_MAX - 1] + "…"
     return cleaned
+
+
+#: A character that starts a control code a later chunk can still finish.
+_CODE_STARTS = "\x1b\x90\x98\x9b\x9d\x9e\x9f"
+
+
+def _kept(code: re.Match[str]) -> str:
+    """A ``TERMINAL_CODE_RE`` match as the terminal is given it: a colour code, or nothing."""
+    text = code.group()
+    if text.startswith("\x1b[") and text.endswith("m") and not text[2:-1].strip("0123456789;:"):
+        return text
+    # A lone invisible character the pattern names for scanners is text, not a code.
+    return text if len(text) == 1 and not CONTROL_RE.match(text) else ""
+
+
+def streamed_terminal_text(held: str, chunk: str, *, end: bool = False) -> tuple[str, str]:
+    """A streamed *chunk* as the terminal is given it, and what to hold for the next one.
+
+    A model's reply can repeat a web page, a file or a tool result, and a control code in
+    it would move the cursor, redraw or scroll what is on screen, or set the window title,
+    a link or the clipboard. Each whole code ``TERMINAL_CODE_RE`` reads goes (with the
+    character a backspace in the same chunk strikes out), and so does every carriage
+    return and NUL; tab, newline and SGR colour codes stay, so a reply without a code
+    prints as written. *held* is what the call before returned to hold: a code still
+    running at the end of a chunk waits for the next one (it ends at its line's end at the
+    latest), and one still unfinished when *end* is set is dropped.
+    """
+    text, held = held + chunk, ""
+    start = -1 if end else max(map(text.rfind, _CODE_STARTS))
+    # A "0" goes on every code still running (as a parameter, a final character or a
+    # string's payload) and on none that has ended, so only an unfinished code waits.
+    code = TERMINAL_CODE_RE.match(text + "0", start) if start >= 0 else None
+    if code is not None and code.end() > len(text):
+        text, held = text[:start], text[start:]
+    return TERMINAL_CODE_RE.sub(_kept, text).replace("\r", "").replace("\x00", ""), held

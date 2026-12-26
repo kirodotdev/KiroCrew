@@ -220,6 +220,27 @@ export type FormatUnit =
   // instead of a localized size with a Latin `/s` welded on.
   | 'kilobyte-per-second' | 'megabyte-per-second'
 
+/** The empty gap between a digit and an adjacent Han character, either order. */
+const DIGIT_HAN_BOUNDARY = /(?<=\d)(?=\p{Script=Han})|(?<=\p{Script=Han})(?=\d)/gu
+
+/**
+ * Locales whose style guide asks for one space between a digit and an adjacent
+ * Chinese character: zh-CN (`style/zh-CN.md`, `第 3 轮`). ja has no such rule,
+ * so its compound `6 時間15 分` is left as CLDR joins it.
+ */
+const DIGIT_HAN_SPACED_LOCALES = new Set(['zh-CN'])
+
+/**
+ * Put `separator` in every empty digit-Han gap of `text`, for the sentence
+ * widths (`short`, `long`) in a locale that asks for it. `narrow` is the
+ * tight-chrome width and keeps CLDR's output, so zh's `6分钟38秒` stays closed.
+ */
+function spaceDigitHan(text: string, separator: string, options?: NumberOptions): string {
+  if ((options?.unitDisplay ?? 'narrow') === 'narrow') return text
+  if (!DIGIT_HAN_SPACED_LOCALES.has(activeLocale())) return text
+  return text.replace(DIGIT_HAN_BOUNDARY, separator)
+}
+
 export function fmtUnit(value: number, unit: FormatUnit, options?: NumberOptions): string {
   if (!Number.isFinite(value)) return '—'
   // A quantity is one atom: never let a line break fall between the number and
@@ -233,7 +254,15 @@ export function fmtUnit(value: number, unit: FormatUnit, options?: NumberOptions
   // U+00A0 (class GL: breaks prohibited on both sides) makes the behaviour the
   // same in all 12 locales. Only plain spaces are touched; U+202F and U+00A0 are
   // already non-breaking.
-  return fmtNumber(value, { style: 'unit', unit, unitDisplay: 'narrow', ...options }).replace(/ /g, '\u00A0')
+  const quantity = fmtNumber(value, { style: 'unit', unit, unitDisplay: 'narrow', ...options }).replace(/ /g, '\u00A0')
+  // `short` and `long` are the forms callers put inside a sentence, such as the
+  // schedule cadence `每 {{amount}}`. zh-CN's CLDR writes them with the digit
+  // welded to the Han unit (`6小时`), where zh-TW and ja already separate the two
+  // (`6 小時`, `6 時間`), and the zh-CN style guide asks for one space between a
+  // digit and a Chinese character (`第 3 轮`). Insert a U+00A0 there, for the same
+  // no-orphan reason as above. `narrow` stays as CLDR has it: it is the
+  // tight-chrome form, and `fmtDuration`'s zh compound `6分钟38秒` is built from it.
+  return spaceDigitHan(quantity, '\u00A0', options)
 }
 
 /**
@@ -279,9 +308,15 @@ export function fmtDuration(
   const rendered = used.map(([value, unit]) => fmtUnit(value, unit, numberOptions))
   if (rendered.length === 1) return rendered[0]
   const locale = activeLocale()
-  return memo('durationList', locale, null, () =>
+  const joined = memo('durationList', locale, null, () =>
     new Intl.ListFormat(locale, { localeMatcher: 'lookup', type: 'unit', style: 'narrow' }),
   ).format(rendered)
+  // zh joins the parts with nothing, so a sentence-width compound would read
+  // `1 小时30 分钟`: each part spaced inside by `fmtUnit`, the next part's digit
+  // welded to this part's unit. Space that joint too. Each part's inner gap is
+  // already U+00A0, so only the joints are left to match. They get a plain space,
+  // the breakable joint en, ko, ru and fr already use between parts.
+  return spaceDigitHan(joined, ' ', numberOptions)
 }
 
 /**
@@ -552,7 +587,7 @@ export function fmtWeekday(isoIndex: number, style: 'long' | 'short' | 'narrow' 
 
 export type RelativeStyle = 'long' | 'short' | 'narrow'
 
-const RELATIVE_THRESHOLDS: Array<{ unit: Intl.RelativeTimeFormatUnit; seconds: number }> = [
+export const RELATIVE_THRESHOLDS: Array<{ unit: Intl.RelativeTimeFormatUnit; seconds: number }> = [
   { unit: 'year', seconds: 365 * 86400 },
   { unit: 'month', seconds: 30 * 86400 },
   { unit: 'day', seconds: 86400 },
@@ -655,6 +690,20 @@ export function fmtList(
   return memo('list', locale, { type, style }, () =>
     new Intl.ListFormat(locale, { localeMatcher: 'lookup', type, style }),
   ).format(items.filter((item) => item !== ''))
+}
+
+/** `fmtList` as parts, so a caller can set the items apart from the words that
+ *  join them (command names in mono, "or" in prose). */
+export function fmtListParts(
+  items: readonly string[],
+  options?: { type?: 'conjunction' | 'disjunction' | 'unit'; style?: 'long' | 'short' | 'narrow' },
+): { type: 'element' | 'literal'; value: string }[] {
+  const type = options?.type ?? 'conjunction'
+  const style = options?.style ?? 'long'
+  const locale = activeLocale()
+  return memo('list', locale, { type, style }, () =>
+    new Intl.ListFormat(locale, { localeMatcher: 'lookup', type, style }),
+  ).formatToParts(items.filter((item) => item !== ''))
 }
 
 /**

@@ -12,6 +12,7 @@ The Amazon companion subclasses or replaces these in its composition root.
 from __future__ import annotations
 
 import dataclasses
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -388,6 +389,9 @@ class DefaultMcpToolingProvider:
     def extra_skills(self) -> List[Path]:
         return []
 
+    def agent_owned_skill_roots(self) -> List[Path]:
+        return []
+
     def extra_mcp_scopes(self) -> List["McpScope"]:
         return []
 
@@ -400,7 +404,18 @@ class DefaultMcpToolingProvider:
     def launch_token_normalizer(self, token: str) -> str:
         return token
 
+    def mcp_call_meta(
+        self, server: str, session_key: str, command_args_hash: str, env_hash: str
+    ) -> Dict[str, Optional[str]]:
+        return {}
+
     def folder_free_mcp_servers(self) -> FrozenSet[str]:
+        return frozenset()
+
+    def extra_mcp_body_fields(self) -> Tuple[Tuple[str, str, str], ...]:
+        return ()
+
+    def per_chat_mcp_servers(self) -> FrozenSet[str]:
         return frozenset()
 
 
@@ -507,13 +522,21 @@ class DefaultExternalAccessPolicy:
     cloud deployment, so the default must stay permissive or an ordinary install
     would lose both browsers and the deploy page. A managed edition overrides this
     to allowlist its own registry and to withhold cloud deployment.
+
+    The one exception is cloud deployment on native Windows, where the deploy
+    scripts need bash. Deploy, pending confirm and verify already answered 400
+    there with a "use WSL" message, so admitting it would advertise a deploy page
+    and a Publish destination that always fail. Withholding it makes
+    ``_cloud_gated`` answer 403 ``cloud_deployment_denied`` on those routes and on
+    the deploy config save and profile add, edit and delete routes, which had no
+    Windows check. Recall, destroy and teardown stay ungated.
     """
 
     def admits_registry(self, kind: str, name: str, api_base: str) -> bool:
         return True
 
     def admits_cloud_deployment(self, target: str) -> bool:
-        return True
+        return os.name != "nt"
 
 
 class DefaultAppRegistryPolicy:
@@ -760,6 +783,10 @@ BUILTIN_REMOTE_PROVISIONER = RemoteProvisioner(
     kind=BUILTIN_PROVISIONER_ID,
     label="AWS EC2 in your own account",
     posix_only=True,
+    # Run Command and Session Manager port forwards (``cloud/ec2_pod_transport.py``).
+    pod_transport=("run", "forward"),
+    billed_to_owner=True,
+    short_label="EC2",
 )
 
 #: The id a launch request names as ``provider_id`` for the Fargate lane.
@@ -773,6 +800,8 @@ FARGATE_REMOTE_PROVISIONER = RemoteProvisioner(
     kind=FARGATE_PROVISIONER_ID,
     label="AWS Fargate in your own account",
     posix_only=True,
+    billed_to_owner=True,
+    short_label="Fargate",
 )
 
 #: The id a launch request names as ``provider_id`` for the Lambda MicroVM lane.
@@ -805,6 +834,8 @@ MICROVM_REMOTE_PROVISIONER = RemoteProvisioner(
     kind=MICROVM_PROVISIONER_ID,
     label="AWS Lambda MicroVM in your own account",
     posix_only=True,
+    billed_to_owner=True,
+    short_label="MicroVM",
     step_labels=(
         ("preflight", "Check the region and this lane's configuration"),
         ("provision", "Run the MicroVM and wait for the crew to enroll"),

@@ -987,8 +987,13 @@ class TestWorkflowListCancelRerun:
         assert m.call_args[0][0] == "/api/workflows/runs/r1/cancel"
         assert "cancelled" in out
 
-        with patch.object(mcp_core, "_post", return_value={"cancelled": False}):
+        ended = {"run_id": "r1", "status": "finished"}
+        with (
+            patch.object(mcp_core, "_post", return_value={"cancelled": False}),
+            patch.object(mcp_core, "_get", return_value=ended) as read,
+        ):
             assert "not cancellable" in _call_tool("workflow_cancel", {"run_id": "r1"})
+        assert read.call_args[0][0] == "/api/workflows/runs/r1"
 
         with patch.object(mcp_core, "_post", return_value={"error": "unknown run"}):
             assert _call_tool("workflow_cancel", {"run_id": "r1"}) == "workflow_cancel: unknown run"
@@ -1126,6 +1131,7 @@ class TestSkillSearch:
         self._gateway(monkeypatch, [], scoped=True)
         out = _call_tool("skill_search", {"query": "babysit"})
         assert "No skills matched 'babysit'. Search covers only this agent's skill://" in out
+        assert "for a custom agent, the skills in ~/.kiro/skills and a trusted" in out
         assert "not found" in out
 
     def test_pid_walked_identity_never_selects_a_project(self, monkeypatch: pytest.MonkeyPatch):
@@ -1332,10 +1338,16 @@ class TestKnowledgeDedup:
         monkeypatch.setattr(
             mcp_core,
             "KnowledgeStore",
-            lambda _p: SimpleNamespace(db=SimpleNamespace(close=lambda: None)),
+            # ``execute`` answers the audience read: no source is for one bot.
+            lambda _p: SimpleNamespace(
+                close=lambda: None,
+                db=SimpleNamespace(
+                    execute=lambda *_a: SimpleNamespace(fetchall=lambda: [], fetchone=lambda: None),
+                ),
+            ),
         )
 
-        def _sweep(_store: object, apply: bool) -> list[dict]:
+        def _sweep(_store: object, apply: bool, **_scope: object) -> list[dict]:
             applied.append(apply)
             return results
 
@@ -1363,6 +1375,10 @@ class TestKnowledgeDedup:
         applied = self._patch_store(
             monkeypatch,
             [{"loser": "a.md", "winner": "b.md", "items_deleted": 1, "reason": "same hash"}],
+        )
+        # The gateway says this caller may change the library.
+        monkeypatch.setattr(
+            mcp_core, "_get", lambda *_a, **_k: {"member": None, "may_change": True}
         )
         out = _call_tool("knowledge_dedup", {"apply": True})
         assert applied == [True]

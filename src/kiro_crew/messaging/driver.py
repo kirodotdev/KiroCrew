@@ -31,6 +31,7 @@ from kiro_crew.acp.types import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPACTION_STATUS,
     EVENT_COMPLETE,
+    EVENT_MODEL_FALLBACK,
     EVENT_PERMISSION_REQUEST,
     EVENT_STEER_CONSUMED,
     EVENT_SUBAGENT_ACTIVITY,
@@ -50,6 +51,7 @@ from kiro_crew.acp.types import (
     TERMINAL_TOOL_STATUSES,
     classify_stop_reason,
 )
+from kiro_crew.channel_spec_hooks import spec_agent
 from kiro_crew.constants import (
     _STEERING_TAIL_PREFIX_RE,
     DENY_CAUSE_APPROVAL_TIMEOUT,
@@ -60,6 +62,7 @@ from kiro_crew.constants import (
 )
 from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
 from kiro_crew.executors import run_in_tool_gate_pool
+from kiro_crew.hooks import approver_present
 from kiro_crew.messaging import session_trust
 from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
 from kiro_crew.messaging.directive_tracker import DirectiveTracker
@@ -76,10 +79,13 @@ from kiro_crew.messaging.empty_turn_copy import (
     UNFINISHED_TURN_NOTICE,
 )
 from kiro_crew.messaging.link import CHANNEL_SESSION_NAMESPACES, channel_namespace_of
+from kiro_crew.messaging.person_holds import asks_person, held_for_person, mode_approves
 from kiro_crew.messaging.renderer import (
     COMPACTION,
     DONE,
     PROMPT_CHOICE,
+    REFUSAL_HOP,
+    REFUSAL_KEPT,
     STEER_CONSUMED,
     TEXT_CHUNK,
     THINKING,
@@ -94,6 +100,7 @@ from kiro_crew.messaging.script_hooks import ScriptHookTurn, with_hook_context
 from kiro_crew.messaging.steer_ack import STEER_MARKER_RE as _STEER_MARKER_RE
 from kiro_crew.messaging.steer_ack import STEER_PREFIX as _STEER_PREFIX
 from kiro_crew.messaging.steer_ack import balanced_close, strip_steering_acks
+from kiro_crew.messaging.switch_notice import SwitchNotice
 from kiro_crew.messaging.tool_hooks import ChannelTurnHooks
 from kiro_crew.monitoring.completion import (
     MonitorCompletionHook,
@@ -105,9 +112,9 @@ from kiro_crew.security import StreamRedactor, redact_credentials, redact_exfilt
 from kiro_crew.sel import sel
 from kiro_crew.tool_call_title import derive_tool_call_title
 from kiro_crew.tool_gate_busy import TOOL_GATE_BUSY_REASON
+from kiro_crew.tool_grant_launch_audit import follow_agent_switch
 from kiro_crew.tracing import steps as trace_steps
 from kiro_crew.tracing import surfaces as trace_surfaces
-from kiro_crew.wrapper_chain import effective_agent
 
 logger = logging.getLogger(__name__)
 
@@ -586,6 +593,9 @@ class TurnDriver:
         ``auto_approve_session``. For a grant that covers the turn sender's own
         calls only: it receives the EVENT so the caller can refuse a helper
         agent's call, which arrives on the same stream.
+    owners_turn:
+        False when the sender is not the channel's owner: no mode then confirms an AWS
+        account and role on this turn (``person_holds.left_to_person``).
     directive_consumer:
         Optional async callback ``(kind, args) -> None``. When set, the driver
         decodes session-directive markers from genuine directive-tool results
@@ -621,7 +631,8 @@ class TurnDriver:
         The agent the channel resolved for this turn, whose spec's own ``hooks``
         Crew fires on a backend whose harness never receives them
         (:mod:`kiro_crew.messaging.tool_hooks`). The agent the provider's session
-        was started with wins when it names one, and a KAS batch's recorded
+        was started with wins when it names one, a Crew Bot's name read as its
+        template (``channel_spec_hooks.spec_agent``); a KAS batch's recorded
         agent wins over both.
     is_new_session:
         This attempt opened a new session, so ``AgentSpawn`` hooks fire.
@@ -637,6 +648,7 @@ class TurnDriver:
         auto_approve_tool: AutoApprovePredicate | None = None,
         auto_approve_session: Callable[[], bool] | None = None,
         auto_approve_sender: AutoApprovePredicate | None = None,
+        owners_turn: bool = True,
         deny_all_tools: bool = False,
         tool_gate: Callable[[Any], str] | None = None,
         directive_consumer: DirectiveConsumer | None = None,
@@ -651,6 +663,7 @@ class TurnDriver:
         hook_agent: str = "",
         is_new_session: bool = False,
         soft_confirm_yolo: Callable[[], bool] | None = None,
+        stopped: Callable[[], bool] | None = None,
     ) -> None:
         self.provider = provider
         # A surface a person drives passes its own YOLO check: a cloud command
@@ -678,6 +691,7 @@ class TurnDriver:
         self.auto_approve_tool = auto_approve_tool
         self.auto_approve_session = auto_approve_session
         self.auto_approve_sender = auto_approve_sender
+        self.owners_turn = owners_turn
         self.deny_all_tools = deny_all_tools
         # Audit identity ONLY — injected by the caller (which owns the session
         # key and agent name) so the driver's security-decision audit rows are
@@ -703,9 +717,8 @@ class TurnDriver:
         # post-turn bookkeeping (e.g. COMPACTION_FAILED -> session reset).
         self.last_stop_reason: str = ""
         # Whether run() saw an EVENT_COMPLETE or settled a pre-stream user cancel.
-        # ``last_stop_reason`` is
-        # "" both before any completion and for a completion that carries no
-        # reason, and the two mean opposite things to the post-compaction
+        # ``last_stop_reason`` is "" both before any completion and for a completion
+        # that carries no reason, and the two mean opposite things to the post-compaction
         # re-injection bookkeeping (no completion: the prompt never landed; an
         # empty reason: a normal end of turn), so the presence is kept apart.
         self.completion_observed: bool = False
@@ -739,8 +752,8 @@ class TurnDriver:
         # and `run()` owns that line. Raising from it aborts the turn before any
         # prompt is registered. A driver built without one keeps the old ungated
         # behaviour, so a stand-in predating the parameter still works.
-        self.closing_gate = closing_gate
-        self.prompt_gate = prompt_gate
+        self.closing_gate, self.prompt_gate = closing_gate, prompt_gate
+        self.stopped = stopped  # a user Stop since the claim, read by ``retry_refused_model``
 
     async def run(self, message: str) -> str:
         """Drive one turn; return the accumulated channel-safe assistant text."""
@@ -772,6 +785,7 @@ class TurnDriver:
         # while it initialises (``acp.prompt_blocks`` reads ``messaging.raster``).
         from kiro_crew.agent_sdk.capabilities import capabilities_of
         from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls
+        from kiro_crew.llm_helpers import retry_refused_model
 
         accumulated = ""
         self.empty_turn_notice = ""
@@ -798,6 +812,7 @@ class TurnDriver:
         quoted_marker_filter = QuotedDirectiveFilter()
         steering_filter = _SteeringMarkerFilter()
         stream_redactor = StreamRedactor(_redact)
+        switched = SwitchNotice()
         # Last character fed to the redactor this turn, and whether a tool call
         # ran since. Text either side of a tool call is one run to every
         # renderer that joins its chunks -- Slack lays a message's markdown
@@ -827,6 +842,9 @@ class TurnDriver:
         # How much raw text had been fed when ``segment_tail`` was taken: a
         # second call before any MORE text keeps the run the first one saw.
         tail_fed_at = 0
+        # ``RefusalHopText``'s state on ``accumulated``: where the text since the last call starts.
+        refused_start = 0
+        refusal_kept = ""
         pending_steer_events = 0
         unmatched_marker_events = 0
         # The last compaction status this turn was ``started``, and its notice
@@ -909,8 +927,10 @@ class TurnDriver:
             break_after = None
             return safe
 
-        async def emit_text(text: str) -> None:
+        async def emit_text(text: str, *, joined: bool = False) -> None:
             nonlocal accumulated, fed_raw, tool_gap, break_after
+            if not joined and not notices_only:
+                text = switched.join(text)
             if not text:
                 return
             if tool_gap:
@@ -947,7 +967,9 @@ class TurnDriver:
             the rest comes, so the run is handed over whole. ``final`` closes a
             pending tail even when nothing is left.
             """
-            nonlocal accumulated, segment_tail, tail_released
+            nonlocal accumulated, segment_tail, tail_released, refused_start, refusal_kept
+            if refusal_kept and safe.strip():
+                refusal_kept = ""  # a model answered after the hop
             if segment_tail is not None and (safe or final):
                 if safe.startswith(segment_tail):
                     cut = len(segment_tail)
@@ -965,6 +987,7 @@ class TurnDriver:
                 safe = safe[cut:]
                 segment_tail, tail_released = None, ""
                 accumulated += head
+                refused_start = len(accumulated)
                 self.partial_text = accumulated
                 await self.renderer.dispatch(
                     OutputEvent(
@@ -994,6 +1017,7 @@ class TurnDriver:
                 # start is the text.
                 cut = echo_prefix_len(held)
                 await emit_text(held[cut:].lstrip() if cut else held)
+            await emit_text(switched.release(), joined=True)
 
         def steer_entered_turn() -> bool:
             try:
@@ -1018,6 +1042,38 @@ class TurnDriver:
             if fed_raw:
                 await emit_text("\n")
                 await flush_redactor()
+
+        async def drain_filters() -> None:
+            """Release what the compaction, quoted-marker and steering filters hold, in order."""
+            pending = quoted_marker_filter.feed(compaction_filter.flush())
+            pending += quoted_marker_filter.flush()
+            if pending:
+                await dispatch_frames(steering_filter.feed(pending))
+            await dispatch_frames(steering_filter.flush())
+
+        async def take_back_refused() -> None:
+            """Cut the refused text since the last tool call, here and on the renderer.
+
+            What the filters and the redactor hold is released first, ended as at a
+            steer boundary, so none of the run comes out later in front of the answer.
+            """
+            nonlocal accumulated, refusal_kept
+            await drain_filters()
+            await settle_echo_hold()
+            if stream_redactor.held or segment_tail is not None:
+                await emit_text("\n")
+                await flush_redactor()
+            run = accumulated[refused_start:]
+            if not run.strip():
+                return
+            # Its leading whitespace (the tool-call break) stays.
+            cut = refused_start + len(run) - len(run.lstrip())
+            refused = accumulated[cut:]
+            refusal_kept = refused
+            switched.taken_back(refused)
+            accumulated = accumulated[:cut]
+            self.partial_text = accumulated
+            await self.renderer.dispatch(OutputEvent(kind=REFUSAL_HOP, text=refused))
 
         async def dispatch_frames(frames: list[tuple[str, str]]) -> None:
             nonlocal pending_steer_events, unmatched_marker_events
@@ -1077,10 +1133,12 @@ class TurnDriver:
         # check refuses, or a turn the closing gate refuses, has still fired it.
         hooks = await ChannelTurnHooks.prepare(
             self.provider,
-            effective_agent(self.provider) or self.hook_agent,
+            await spec_agent(self.provider, self.hook_agent),
             self.script_hooks or ScriptHookTurn(self.audit_session_key, message, store_hooks=False),
             admits_tools=not self.deny_all_tools,
         )
+        if self.is_new_session:
+            await self._notice_held_settings(hooks.spec.lost)
         message = await with_hook_context(
             message, await hooks.prompt_context(is_new=self.is_new_session)
         )
@@ -1089,11 +1147,7 @@ class TurnDriver:
                 return accumulated
         # The closing gate remains yield-free with stream registration. Monitor
         # acceptance below is synchronous, so it cannot reopen that race.
-        if (
-            self.script_hooks is not None
-            and self.script_hooks.cancelled is not None
-            and self.script_hooks.cancelled()
-        ):
+        if (cancelled := getattr(self.script_hooks, "cancelled", None)) is not None and cancelled():
             # A Stop during the hook has no provider turn to cancel yet. Settle
             # it like a user-cancelled terminal, without registering a prompt.
             self.last_stop_reason = STOP_REASON_CANCELLED
@@ -1115,7 +1169,15 @@ class TurnDriver:
             stream = self.provider.stream(prompt, **gated)
             return stream if opened == 1 else drop_echo(stream)
 
-        async for event in continue_timed_out_calls(open_prompt, message):
+        async for event in retry_refused_model(
+            lambda prompt: continue_timed_out_calls(open_prompt, prompt),
+            self.provider,
+            message,
+            session_key=self.audit_session_key,
+            switched=switched,
+            stopped=self.stopped,
+            gate=getattr(self.closing_gate, "again", self.closing_gate),
+        ):
             if self.event_tap is not None:
                 try:
                     self.event_tap(event)
@@ -1197,6 +1259,8 @@ class TurnDriver:
                 if segment_tail is None and stream_redactor.held:
                     segment_tail = stream_redactor.held
                     tail_fed_at = len(fed_raw)
+                if segment_tail is None:
+                    refused_start = len(accumulated)
                 if refines_titles and event.tool_call_id:
                     card_titles[str(event.tool_call_id)] = (
                         _title,
@@ -1293,9 +1357,8 @@ class TurnDriver:
                     )
                 await hooks.on_tool_result(event)
             elif kind == EVENT_AGENT_SWITCHED:
-                # The harness switched this session's agent in place: a grant a
-                # sender made for their own turns named the agent before it.
-                self._end_sender_grants("agent_switched")
+                self._end_sender_grants("agent_switched")  # sender grants named the old agent
+                follow_agent_switch(self.tool_gate, self.provider, event)
             elif kind == EVENT_PERMISSION_REQUEST:
                 # Untrusted sender: no tool runs, full stop. This precedes even
                 # the PreToolUse gate's auto_approve branch and the
@@ -1349,9 +1412,11 @@ class TurnDriver:
                     # ``mc-toolgate`` pool. Same verdict, and the gate's
                     # ``last_deny_reason`` is read only after it returns. A call
                     # no gate worker ran answers ``_GATE_UNJUDGED``: refused.
-                    _gate = await run_in_tool_gate_pool(
-                        self.tool_gate, event, on_queue_timeout=_gate_unjudged
-                    )
+                    _asks = self.approval_mode == APPROVAL_INTERACTIVE and self.decider is not None
+                    with approver_present(_asks):  # only the buttons below can answer
+                        _gate = await run_in_tool_gate_pool(
+                            self.tool_gate, event, on_queue_timeout=_gate_unjudged
+                        )
                     if _gate in ("deny", _GATE_UNJUDGED):
                         _audit_reason = (
                             "reason=gate_unjudged"
@@ -1422,17 +1487,13 @@ class TurnDriver:
                     )
                     await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
-                from kiro_crew.mate_held_rules import held_for
-                from kiro_crew.person_ask import held_phrases
+                from kiro_crew.messaging.person_holds import auto_reason, holds_on
+                from kiro_crew.person_ask import soft_card_line
 
-                # A held Bot limit (``mate_held_rules``), or a call only a person
-                # may approve (``person_ask``): only a person
-                # approves it; with no decider ``_approve`` refuses it.
-                _held = list(
-                    await asyncio.to_thread(
-                        held_for, event, session_key=self.audit_session_key, agent=self.audit_agent
-                    )
-                ) + await held_phrases(event, soft_confirm=self._soft_confirm_asks())
+                # A held Bot limit (``mate_held_rules``), or a call no rule may approve
+                # (``person_ask``): a person or a mode answers it (``person_holds``);
+                # with neither ``_approve`` refuses it.
+                _held = await holds_on(self, event)
                 if not self._soft_confirm_asks():
                     from kiro_crew.security import soft_confirm
 
@@ -1512,15 +1573,7 @@ class TurnDriver:
                 # no buttons, no decider wait.
                 #  - hook: auto_approve_subagent_spawn -> spawn_run
                 #  - per-session Trust / global YOLO (injected predicate)
-                _auto_reason = ""
-                if _held:
-                    pass
-                elif self.auto_approve_tool is not None and self.auto_approve_tool(event):
-                    _auto_reason = "hook_auto_approve"
-                elif self.auto_approve_session is not None and self.auto_approve_session():
-                    _auto_reason = "session_trust"
-                elif self.auto_approve_sender is not None and self.auto_approve_sender(event):
-                    _auto_reason = "sender_trust"
+                _auto_reason = auto_reason(self, event, _held)
                 if _auto_reason:
                     approval_sent = await self.provider.approve_tool(event.request_id)
                     sel().log_api_access(
@@ -1543,9 +1596,7 @@ class TurnDriver:
                 # so posting buttons would leave the user with dead controls.
                 # The prompt is answerable from its dispatch: its wait starts here.
                 _asked = trace_steps.asked_now()
-                if (
-                    self.approval_mode == APPROVAL_INTERACTIVE or _held
-                ) and self.decider is not None:
+                if asks_person(self, _held) and self.decider is not None:
                     # The prompt names the tool from the PERMISSION event's own
                     # title, and its purpose from the tool_call that shares the
                     # id. A renderer that instead remembers the last titled
@@ -1573,6 +1624,8 @@ class TurnDriver:
                             tool_input=_redact(getattr(event, "tool_input", "") or ""),
                             mcp_server=_redact(_mcp_server),
                             tool_name=_redact(_mcp_tool),
+                            # A held irreversible cloud command's high-risk line.
+                            notice=await soft_card_line(_held, event),
                         )
                     )
                 approved = await self._approve(event, asked=_asked, held=_held)
@@ -1598,6 +1651,10 @@ class TurnDriver:
                     source="messaging",
                     resources=f"request_id={event.request_id} mode={self.approval_mode}",
                 )
+            elif kind == EVENT_MODEL_FALLBACK:
+                notice = event.model_fallback
+                if notice is not None and not notice.promoted and notice.cause == "refused":
+                    await take_back_refused()
             elif kind == EVENT_COMPACTION_STATUS:
                 # Before the dispatch, so a renderer that raises cannot lose it.
                 if event.text == "completed":
@@ -1618,6 +1675,7 @@ class TurnDriver:
                 # perform itself (it holds no session key).
                 self.last_stop_reason = event.stop_reason or ""
                 self.completion_observed = True
+                self.completion_usage = getattr(event, "usage", None)
                 if self.monitor_completion is not None and is_monitor_completion_evidence(
                     event.stop_reason,
                     synthetic=event.synthetic_completion,
@@ -1632,13 +1690,15 @@ class TurnDriver:
                             "monitor turn completion callback failed",
                             exc_info=True,
                         )
-                pending = quoted_marker_filter.feed(compaction_filter.flush())
-                pending += quoted_marker_filter.flush()
-                if pending:
-                    await dispatch_frames(steering_filter.feed(pending))
-                await dispatch_frames(steering_filter.flush())
+                await drain_filters()
                 await settle_echo_hold()
                 await flush_redactor()
+                if refusal_kept and event.stop_reason == STOP_REASON_REFUSAL:
+                    # Nothing answered the hop: the refused text is the reply.
+                    accumulated += refusal_kept
+                    self.partial_text = accumulated
+                    await self.renderer.dispatch(OutputEvent(kind=REFUSAL_KEPT, text=refusal_kept))
+                    refusal_kept = ""
                 # After the flushes: ``accumulated`` is final only now, and the
                 # verdict must read the same text the renderer was handed. A
                 # turn that ended on a terminal directive AND closed cleanly
@@ -1723,11 +1783,7 @@ class TurnDriver:
             # files the same wrong story. No DONE is dispatched: the dispatcher's
             # ``finally`` (or its own synthetic DONE) closes the renderer; the
             # verdict is still owed to the transcript.
-            pending = quoted_marker_filter.feed(compaction_filter.flush())
-            pending += quoted_marker_filter.flush()
-            if pending:
-                await dispatch_frames(steering_filter.feed(pending))
-            await dispatch_frames(steering_filter.flush())
+            await drain_filters()
             await settle_echo_hold()
             await flush_redactor()
             self.empty_turn_notice = empty_turn_notice(
@@ -1738,6 +1794,21 @@ class TurnDriver:
             # it abandoned, or one that ended on a refusal or an error.
             await hooks.stop(accumulated)
         return accumulated
+
+    async def _notice_held_settings(self, lost: tuple[str, ...]) -> None:
+        """Show, once per new session, the folders whose Claude settings this run holds.
+
+        Shown in the thread only, never in the reply the turn returns.
+        """
+        from kiro_crew.agent_sdk.claude_project_settings_gate import (
+            held_settings_notice,
+            split_held_settings,
+        )
+
+        held, _rest = split_held_settings(list(lost))
+        if held:
+            notice = _redact(held_settings_notice(held))
+            await self.renderer.dispatch(OutputEvent(kind=TEXT_CHUNK, text=f"{notice}\n\n"))
 
     def _end_sender_grants(self, reason: str) -> None:
         """Drop the grants senders made for their own turns on this session, audited."""
@@ -1882,19 +1953,19 @@ class TurnDriver:
         """Apply the approval ladder to a permission-request event.
 
         *asked* is when the prompt became answerable, for its trace span's wait.
-        *held* names the moved Bot's limits the call falls under: a person decides.
+        *held* names why only a person may approve the call (``person_holds``).
         """
         from kiro_crew.approval_mode_policy import session_mode_permitted
 
-        if held:
+        if held_for_person(self, held):
             if self.decider is None:
                 return False
         elif self.approval_mode == APPROVAL_AUTO:
-            return True
+            return mode_approves(self, event)
         # A session mode the ``permission_mode`` policy denies falls through to the
         # interactive ladder below rather than auto-approving.
         elif self.approval_mode == APPROVAL_TRUST and session_mode_permitted("trust"):
-            return True
+            return mode_approves(self, event)
         elif self.approval_mode == APPROVAL_TRUST_READS and session_mode_permitted("trust_reads"):
             return bool(getattr(event, "tool_kind", "") == "read")
         # interactive: deny-by-default unless a decider approves.

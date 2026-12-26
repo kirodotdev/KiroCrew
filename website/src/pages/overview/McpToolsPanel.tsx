@@ -66,7 +66,7 @@ export default function McpToolsPanel({ id, labelledBy, edgeClassName, server, t
               : effectivelyEnabled ? i18nT('pages.overview.mcpTab.click_to_disable_pending_until_apply') : i18nT('pages.overview.mcpTab.click_to_enable_pending_until_apply')}
           ><span className={`w-1.5 h-1.5 rounded-full shrink-0 ${effectivelyEnabled ? 'bg-ok' : 'bg-muted'}`} />{t}</button>
           {/* Beside Disable: stop asking for this one tool (the approval card's grant). */}
-          {effectivelyEnabled && !serverOff && <McpToolAlwaysAllow server={server} tool={t} />}</div>
+          {!serverOff && <McpToolAlwaysAllow server={server} tool={t} toolOff={!effectivelyEnabled} />}</div>
         })}</div>
       </div>
     </motion.div>

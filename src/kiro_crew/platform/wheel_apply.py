@@ -44,7 +44,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, update_restart_ready
 
 # The module, not its names: every engine call resolves at call time, so a test
 # (or a caller) that patches ``wheel_engine`` patches this path too.
@@ -687,6 +687,16 @@ async def run_wheel_apply(
             handle.cancel()
         _IN_FLIGHT.discard(running)
     outcome = classify(None if future.cancelled() else future.exception())
+    # An apply can point the stable link back at the running tree before it
+    # fails; a restart then starts the running version, not the staged one.
+    note = update_restart_ready.current()
+    if (
+        outcome.status != "promoted"
+        and note is not None
+        and note.reason == update_restart_ready.REASON_STAGED
+        and not await asyncio.to_thread(restart_reaches, note.version)
+    ):
+        update_restart_ready.clear(update_restart_ready.REASON_STAGED)
     if outcome.status in ("failed", "timed_out", "incompatible", "snapshot_failed"):
         logger.error("Wheel update to %s %s: %s", version, outcome.status, outcome.message)
     elif outcome.status != "promoted":

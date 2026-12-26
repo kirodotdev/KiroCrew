@@ -50,20 +50,37 @@ chat asks you again for the same account and role. Another account or role
 asks again. The agent is told the account and the role, never a
 credential, and a credential with no end time is not handed out.
 
-The first request for an account and role asks a person. No approval mode
-answers it, so until you have said yes a chat with
-nobody to ask (a scheduled run, for example) gets no AWS access. If your setup
+In a chat, a sub-agent or a scheduled job on Trust, or where YOLO is on, the first
+request shows no card. In a messaging channel, only your own Trust or YOLO does this, on
+a message you sent: the default `auto` approval mode does not. The mode's yes covers that
+one session and the sub-agents that run beside it, so a chat on neither still asks you,
+and the security log names the mode. While a sub-agent that follows neither mode runs
+beside it, such as one that a Dashboard card's reply started, the mode's yes hands out
+nothing there until that sub-agent ends. With neither mode on,
+the first request for an account and role asks a person, and a run with nobody to
+ask gets no AWS access until you have said yes. If your setup
 does not resolve, for example because a sign-in ran out, the agent is told to
 report the step you take in your own terminal.
+
+For an AWS project (a profile you made with `aws login`), that step is
+`aws login` again. The agent is told to hand you the command to run yourself,
+with `--remote` on a computer that has no browser, and never to ask for the
+sign-in code in a chat: you type the code into your own terminal. See
+[AWS project login](configuration.md#an-aws-profile-per-project).
 
 On a host with an enterprise governance policy, or where such a policy raises
 the sandbox tier, Kiro Crew does not hand out AWS credentials, and no sign-in
 changes that. The agent is told so, and asks you which way to AWS that host's
-administrator set up.
+administrator set up. You get no AWS confirm card for it.
 
-Each chat is also told this once, before any refusal, in an `[AWS ACCESS]` note
-on its first turn and again after a compaction. A Bot's own chat is told that
-its worker does AWS work.
+Each chat is also told the first steps once, before any refusal, in an
+`[AWS ACCESS]` note on its first turn and again after a compaction: run `aws`
+plainly, do not retry it, and ask once with `aws_access`. When that tool gives
+no access, its answer says what can hide your AWS files. An agent that does not
+have the tool is told all of this in the note. A Bot's own chat is told that
+its worker does AWS work. A dispatch-only conductor's chat (the goal, pipeline
+and security conductors) is told AWS work is a work item, with the plain-`aws`,
+profile, no-retry, `aws_access` and `aws login` rules.
 
 AWS keys set in the environment the gateway runs in are not passed to agents:
 the key id, the secret key, the session token and the older security token
@@ -84,6 +101,7 @@ pins it.
 | Class | Examples | Why |
 |---|---|---|
 | Credential files | `~/.aws`, `~/.ssh`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.config/gcloud`, `~/.azure`, `~/.docker/config.json`, `~/.kube/config` | The bytes are a bearer credential. An agent that can read them can act as you anywhere they are accepted. |
+| Desktop app session | the desktop app's cookie jar, `Network` under its app-data folder | It holds the dashboard session cookie. The app's `logs` folder beside it stays readable. |
 | Enterprise SSO session | the SSO cookie store on a corporate host | A live session token. Fenced for reading as well as writing, so it cannot be copied into a cookie jar either. |
 | The governance trust root | `security_policy.json`, `profiles/`, `admission_policy.json`, `denied_commands.json` | This is the ceiling the agent is governed by. File tools and the tool gate refuse these files, and the OS sandbox makes them read-only to agent code, so the agent cannot write (and so cannot disable) its own ceiling. Reading them is allowed by design. |
 | Exfiltration shapes | `curl -d @file`, `wget --post-file`, `/dev/tcp/` redirects | Reading a local file into an outbound request body is indistinguishable from exfiltration, whatever the destination. |
@@ -354,11 +372,35 @@ third compares the file's hash with the manifest's.
 ## Adjusting the rules
 
 Every built-in rule ships off. **Settings → Security** lets you turn individual
-built-in rules on and off, turn them all off at once, and add, edit and sort your
+built-in rules on and off, move them all with **Set all rules**, and add, edit and sort your
 own patterns; your own patterns apply as soon as you add them. You can also turn
 a built-in rule on by hand: add its id to the `enabled_ids` list in
 `denied_commands.json` in your data home. An id in that file's `disabled_ids`
-list, or `"disable_all": true`, keeps a rule off even when `enabled_ids` names it. When you add your own rule, fill
+list, or `"disable_all": true`, keeps a rule off even when `enabled_ids` names it.
+Settings has no switch that sets `disable_all`; when an older setup left it on,
+the section says so and offers a button that turns it off.
+
+A rule with an override card has a **scope stop** instead of a switch: Off,
+Normal, Approve for me or Trust. It applies, and its card shows, in every
+chat mode from Normal up to the stop (Reads counts as Normal), and a mode above
+the stop answers it. A rule you turn on stops at Trust, so YOLO runs the command with
+no card. **Set all rules** moves every rule that is on and has a slider at once; a rule
+left off stays off, and Off turns every rule with a stop off. In the file, the stops are
+the `scope` map (`{"<rule id>": "normal"}`); a rule that is on with no entry, or with
+`"yolo"`, stops at Trust. The always-on floors refuse in every mode.
+
+A few rules are held for you: wiping a disk or a home folder (`rm -rf` on a path under
+`/` or `~`, `mkfs`, `dd` onto a device), a push that can reach a protected branch,
+and a reverse shell. Each has a switch in place of the slider. While it is on, its row
+says **Asks even in YOLO**: no mode answers its card, whatever the `scope` map says.
+Under Trust or YOLO every call asks, and the card offers **Allow once** only.
+
+Your organization's security policy can set a lowest stop for a rule, or for
+every rule (`deny_rule_min_stop`), up to YOLO. The slider then shows a lock line, a
+lower stop snaps up to it, and **Set all rules** raises each rule to it. Off still
+turns the rule off.
+
+See [Security model](security-model.md#denied-command-rules). When you add your own rule, fill
 in the **note** field: that note is what the agent is shown when your rule fires,
 instead of a raw regex it has to guess the intent of.
 
@@ -424,16 +466,21 @@ command that cannot be undone: deleting a stack, a bucket, a database or a
 project, terminating an instance, releasing an address, and similar commands for
 `aws`, `az`, `gcloud`, `gsutil`, `bq`, `oci` and `aliyun`. Nothing is refused.
 
-- In Normal and Trust modes the call waits on a card that says it is high risk
+- In every mode but YOLO the call waits on a card that says it is high risk
   and cannot be undone. **Allow once** runs this one call. **Reject** refuses it.
-  **Always allow** (on your own dashboard chat only) stops asking in every chat,
+- On Trust the allow button names what your yes covers, for example **Allow for this
+  session: all aws ec2 commands**. Other such commands of that service then run with no
+  card in that chat and the sub-agents it starts, until the chat ends or Kiro Crew
+  restarts. A command of another service, such as `aws s3`, asks once of its own.
+- **Always allow** (on your own dashboard chat only) stops asking in every chat,
   at the reach you pick: **this exact command**, **this command with any arguments**
   (shown as its root, for example `gcloud compute instances delete`), or **all of these commands** (the
   whole rule). Global options such as `--region` do not change what an allow
   matches.
-- YOLO never asks.
-- A run with nobody to ask (a cron job, the task runner, a workflow step, a
-  background sub-agent) runs the command as before and records it in the
+- YOLO never asks. Turning YOLO on while such a card waits answers it with
+  **Allow once**.
+- A run with nobody to ask (a cron job, the task runner, a workflow step, or a
+  sub-agent one of them starts) runs the command with no card and records it in the
   security log.
 - Reads (`describe`, `get`, `list`, `show`) never ask.
 

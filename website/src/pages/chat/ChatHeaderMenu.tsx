@@ -239,8 +239,11 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
                   available-height var: 340px keeps the MCP tools submenu compact
                   while preserving the viewport never-clip floor (a bare max-h
                   would override the primitive, since cn()'s tailwind-merge dedupes
-                  max-h-*). overflow is left to the primitive. */}
-              <DropdownMenuSubContent className="min-w-[240px] max-w-[300px] max-h-[min(340px,var(--radix-dropdown-menu-content-available-height))] px-3 py-2">
+                  max-h-*). overflow is left to the primitive. The width cap is
+                  min()'d with the viewport too: on a phone the submenu opens
+                  inside the menu, which adds its indent and padding, and a full
+                  300px panel pushed that menu past a 320px screen. */}
+              <DropdownMenuSubContent className="min-w-[240px] max-w-[min(300px,calc(100vw_-_2.5rem))] max-h-[min(340px,var(--radix-dropdown-menu-content-available-height))] px-3 py-2">
                 <McpToolsPanel
                   servers={servers}
                   toolsByServer={toolsByServer}

@@ -11,15 +11,21 @@ and an ``[OPTIONS:]`` line the model only planned inside it is no ask.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew.dashboard import slot_projection
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.session_map import SessionMap
+from kiro_crew.testing.clock import ManualClock
 
 _TS = [f"2026-12-09T10:00:0{i}+00:00" for i in range(6)]
+#: The row builder reads "now" a few seconds after the stamps, so an options
+#: ending stays inside the waiting cutoff whatever day the suite runs.
+_NOW = datetime.fromisoformat(_TS[-1]).timestamp() + 5
 
 #: The scratchpad plans an ask; the answer the bubble draws asks nothing.
 _PLANNED_ASK = (
@@ -45,6 +51,7 @@ _REAL_ASK = (
 def _state(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> DashboardState:
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     monkeypatch.setattr("kiro_crew.session_map.config_dir", lambda: tmp_path)
+    ManualClock(_NOW).install(monkeypatch, slot_projection)
     sessions = MagicMock(count=0)
     sessions._session_map = SessionMap()
     state = DashboardState(

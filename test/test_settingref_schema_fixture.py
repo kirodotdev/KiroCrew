@@ -204,17 +204,10 @@ class TestDecisionsSettingCrossLayer:
         ``decisionsPreview.ts`` and no edit here -- which also keeps two branches
         each adding a point from colliding on this file.
 
-        The ANNOTATING point is the one name held here rather than discovered: it
-        draws a badge on the tool card instead of a line in the strip, so the
-        reader exports no constant for it. The backend-minus-frontend difference
-        therefore has to come out as exactly that one name, never as a point whose
-        record no surface draws.
-
         Discovery is asserted non-empty and anchored on the skills point, because a
         scan that silently matched nothing would pass while measuring nothing.
         """
         from kiro_crew.decisions.gate import DECISION_POINT_NAMES
-        from kiro_crew.decisions.points.tool_risk import POINT as ANNOTATION_POINT
 
         source = DECISIONS_READER_PATH.read_text(encoding="utf-8")
         names = re.findall(r"export const (DECISIONS_\w+_POINT)\b", source)
@@ -232,11 +225,10 @@ class TestDecisionsSettingCrossLayer:
             f"the reader names {sorted(frontend - backend)} which the backend does "
             "not ship: a strip line waiting for a record nothing writes"
         )
-        assert backend - frontend == {ANNOTATION_POINT}, (
-            f"the backend ships {sorted(backend - frontend - {ANNOTATION_POINT})} with "
-            f"no reader constant; only the annotating point {ANNOTATION_POINT!r} draws "
-            "outside the strip, and a point is an egress path -- name it in "
-            "decisionsPreview.ts so some surface shows what was sent"
+        assert backend == frontend, (
+            f"the backend ships {sorted(backend - frontend)} with no reader constant; "
+            "a point is an egress path -- name it in decisionsPreview.ts so some "
+            "surface shows what was sent"
         )
 
 

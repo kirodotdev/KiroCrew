@@ -8,10 +8,11 @@ import { queryWords } from '../../utils/highlightText'
  *  mark half the excerpt), quotes and a leading `-` (an excluded word) dropped. */
 export function matchRanges(text: string, query: string): Array<[number, number]> {
   const words = queryWords(query)
-  const lower = text.toLowerCase()
+  // 'İ' lower-cases to two code units, which would shift every range after it.
+  const lower = text.replace(/İ/g, 'i').toLowerCase()
   const ranges: Array<[number, number]> = []
   for (const word of words) {
-    const needle = word.toLowerCase()
+    const needle = word.replace(/İ/g, 'i').toLowerCase()
     for (let at = lower.indexOf(needle); at >= 0; at = lower.indexOf(needle, at + needle.length)) {
       ranges.push([at, at + needle.length])
     }

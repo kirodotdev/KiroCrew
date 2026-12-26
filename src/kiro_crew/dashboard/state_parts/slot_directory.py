@@ -306,6 +306,15 @@ class SlotOrigin:
     APP = "app"  # initiated by an app SDK call (carries owner _app)
     CRON = "cron"  # initiated by a cron job
     SYSTEM = "system"  # gateway-internal (startup, migration, etc.)
+    # The desktop agent's chat: set ONLY by its ask route
+    # (``handlers/computer_use_desktop_agent``), never from a request body. Computer
+    # Use reads it as the desktop agent identity (``computer_use.desktop_agent``).
+    DESKTOP_AGENT = "desktop_agent"
+    # A new chat an owner's webhook connection opens for each message
+    # (``webhook_delivery``). It follows its own Trust and YOLO as the owner's chats do
+    # (``deny_override.slot_takes_chat_mode``), and is not USER: no person opened it, so
+    # ``slots:user`` shows an app none of it.
+    WEBHOOK = "webhook"
 
 
 def request_slot_origin(app: str, *, cron_creator: str = "") -> str:
@@ -949,10 +958,11 @@ def get_or_create_slot(
                 slot.linked_session_key = resolved
                 self.note_crew_log_class(slot)
     # The history key is final now: share the binding of any live alias on it, so
-    # this slot and its peers hold one project directory for their one session.
+    # this slot and its peers hold one project directory for their one session. Its
+    # saved line, if it has one, is the caller's to read next.
     from kiro_crew.dashboard.transcript_binding import bind_transcript
 
-    bind_transcript(self, slot)
+    bind_transcript(self, slot, line_pending=True)
     try:
         if self.sessions:
             from kiro_crew.dashboard.chat_utils import effective_session_key

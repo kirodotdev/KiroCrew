@@ -2,8 +2,9 @@
 
 The idle sweep adds what the installed hold names to ``session.idle_exempt_keys`` at
 every sweep, and asks again just before each idle reset, so a key the hold starts
-naming while the sweep is suspended is kept too. It holds the idle axis only: a closed
-tab still reaps a held session as orphaned.
+naming while the sweep is suspended is kept too. ``remove_if_unclaimed`` keeps a
+pre-warm it names. Nothing else reads it: a closed tab still reaps a held session as
+orphaned.
 """
 
 from __future__ import annotations
@@ -94,6 +95,26 @@ async def test_a_key_the_hold_names_while_the_sweep_waits_is_kept() -> None:
     await manager._expire_idle(IDLE_LIMIT_SECS)
 
     assert HELD_KEY in manager._sessions, "the hold must be asked again before the reset"
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_prewarm_the_hold_names_is_kept_by_the_unclaimed_removal() -> None:
+    # Given: two pre-warms no turn has claimed, one of them named by the hold
+    manager = _manager()
+    manager.set_idle_hold(lambda: [HELD_KEY])
+    for key in (HELD_KEY, OTHER_KEY):
+        await manager.get_or_create(key, speculative=True)
+        manager.release(key)
+
+    # When: the pre-warm teardown (the resume pre-warm's limit, the eviction) runs on both
+    removed = [await manager.remove_if_unclaimed(key) for key in (HELD_KEY, OTHER_KEY)]
+
+    # Then: the held one is kept, and the next claim of it is still its first
+    assert removed == [False, True]
+    _provider, is_new, _resumed = await manager.get_or_create(HELD_KEY)
+    manager.release(HELD_KEY)
+    assert is_new is True
     await manager.close_all()
 
 

@@ -9,6 +9,8 @@ acknowledged it. The delivery is the one place that knows when a conversation
 may have lost what it was sent, so the block goes out again after every such
 event. The block has its own slot in the delivery, beside a member's
 essentials, so a chat with a crew member is sent it once per conversation too.
+Its suggest_followup paragraph, which only a turn a person sent carries, has a
+slot of its own, so an automated turn between two of theirs changes neither.
 On every other harness, and when the harness is not known, the block goes out on
 every message.
 
@@ -23,6 +25,7 @@ from unittest.mock import AsyncMock
 import pytest
 from member_essential_context_helpers import env  # noqa: F401 (a fixture, bound by name)
 
+from kiro_crew import session_surface
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
@@ -38,8 +41,10 @@ from kiro_crew.acp.types import (
 from kiro_crew.acp_backends import BASELINE_SELECTABLE_BACKENDS
 from kiro_crew.context import ContextBuilder
 from kiro_crew.context_assembly import turn as turn_owner
+from kiro_crew.essential_delivery import RULES_SLOT
 from kiro_crew.hooks import HookResult
 from kiro_crew.memory import MemoryStore
+from kiro_crew.providers import acp as acp_provider
 from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.providers.base import LLMEvent, LLMProvider
 from kiro_crew.skills import SkillsLoader
@@ -47,6 +52,8 @@ from kiro_crew.skills import SkillsLoader
 MARKER = "[REPLY FORMAT RULES]"
 RULE = "If presenting choices, end with [OPTIONS:"
 REQUEST = "[CURRENT USER REQUEST"
+ASK = "(The ask_question tool"
+FOLLOWUP = "(The suggest_followup tool"
 ESSENTIALS = "[V2 ESSENTIAL CONTEXT"
 SESSION = "dashboard:chat-format"
 
@@ -104,6 +111,14 @@ class _Wire:
     async def new_conversation(self) -> None:
         self._session_id = self.session_id = "the-next-conversation"
 
+    async def stream_unsolicited(self, timeout: float | None = None) -> AsyncIterator[AcpEvent]:
+        """A turn the agent started: its events, with no prompt sent."""
+        for event in self.events:
+            yield event
+
+    #: The turn the engine started on this session (a Kiro Workflows step).
+    observe_turn = stream_unsolicited
+
 
 def _direct(wire: _Wire) -> LLMProvider:
     """The direct client provider over *wire*: its real stream, identity and receipts."""
@@ -120,6 +135,11 @@ def _shared(wire: _Wire) -> LLMProvider:
 
 
 PROVIDERS = {"direct": _direct, "shared": _shared}
+
+
+def _wrapped(wire: _Wire) -> LLMProvider:
+    """``AcpProvider`` over the shared runtime provider: each layer has its own delivery."""
+    return _direct(_shared(wire))  # type: ignore[arg-type]
 
 
 def _builder(tmp_path: Path) -> ContextBuilder:
@@ -172,6 +192,14 @@ class _Chat:
     async def command(self, command: str) -> None:
         async for _event in self.target.stream_command(command):
             pass
+
+
+async def _sent(chat: _Chat, *, person: bool, **kw: object) -> str:
+    """One turn a person sent (*person*) or an automated one; the prompt on the wire."""
+    message = chat.build(directive_user_origin=person, **kw)
+    assert _carries_rules(message), "every built message carries the block"
+    assert (FOLLOWUP in message) is person, "only a person's turn carries the paragraph"
+    return await chat.send(message)
 
 
 @pytest.fixture
@@ -256,6 +284,119 @@ class TestSentOncePerEngineConversation:
         await chat.send(unattended)
 
         assert await chat.turn() is False
+
+
+class TestTheBlockLayout:
+    """Each paragraph starts a line, and the request header starts its own."""
+
+    @pytest.mark.parametrize("person", [True, False], ids=["person-turn", "automated-turn"])
+    def test_the_block_opens_on_its_first_rule_and_the_header_starts_a_line(
+        self, chat: _Chat, person: bool
+    ) -> None:
+        message = chat.build(directive_user_origin=person)
+
+        assert f"{MARKER}\n({RULE}" in message
+        assert f")\n\n{REQUEST}" in message
+        assert f"{MARKER}\n\n" not in message
+        assert f"){REQUEST}" not in message
+        block = message[message.index(MARKER) : message.index(REQUEST)]
+        paragraphs = block[len(MARKER) + 1 :].split("\n\n")
+        assert paragraphs[-1] == ""
+        assert all(p.startswith("(") and p.endswith(")") for p in paragraphs[:-1])
+        assert (paragraphs[-2] == turn_owner.SUGGEST_FOLLOWUP_GUIDANCE.lstrip("\n")) is person
+
+    def test_the_breakdown_books_the_block_and_the_header_apart(self, chat: _Chat) -> None:
+        """The header starts a line, so the context breakdown finds it where it is."""
+        from kiro_crew.context_blocks import measure_prompt
+
+        message = chat.build(directive_user_origin=True)
+        block = message[message.index(MARKER) : message.index(REQUEST)]
+        header = message[message.index(REQUEST) :].split("\n", 1)[0] + "\n"
+
+        reading = measure_prompt(
+            message, user_span=(len(message) - len("hello"), len(message)), lifecycle="warm"
+        )
+
+        assert reading["blocks"]["reply_format_rules"]["chars"] == len(block)
+        assert reading["blocks"]["request_header"]["chars"] == len(header)
+
+
+class TestAnAutomatedTurn:
+    """A turn no person sent (a sub-agent completion, a cron notification, a wake).
+
+    Its built message carries the rules without the suggest_followup paragraph.
+    That paragraph has its own slot, so such a turn between two of a person's
+    turns is sent neither, and neither is the person's turn after it.
+    """
+
+    @BOTH
+    @pytest.mark.asyncio
+    async def test_between_person_turns_no_rules_are_sent_again(self, chat: _Chat) -> None:
+        first = await _sent(chat, person=True, is_new_session=True)
+        assert MARKER in first and FOLLOWUP in first
+
+        injected = await _sent(chat, person=False)
+        for held in (MARKER, RULE, ASK, FOLLOWUP):
+            assert held not in injected
+        assert REQUEST in injected
+
+        person = await _sent(chat, person=True)
+        assert MARKER not in person and FOLLOWUP not in person
+
+    @BOTH
+    @pytest.mark.asyncio
+    async def test_a_first_automated_turn_leaves_the_paragraph_to_the_first_person_turn(
+        self, chat: _Chat
+    ) -> None:
+        """The paragraph then goes out alone, with no marker, right before the header.
+
+        Intended: the rest of the block is held, and the paragraph explains itself.
+        """
+        injected = await _sent(chat, person=False, is_new_session=True)
+        assert MARKER in injected and FOLLOWUP not in injected
+
+        person = await _sent(chat, person=True)
+        assert MARKER not in person and RULE not in person
+        paragraph = turn_owner.SUGGEST_FOLLOWUP_GUIDANCE.lstrip("\n")
+        assert f"{paragraph}\n\n{REQUEST}" in person
+
+        again = await _sent(chat, person=True)
+        assert MARKER not in again and FOLLOWUP not in again
+
+    @BOTH
+    @pytest.mark.asyncio
+    async def test_the_rules_digest_does_not_follow_who_sent_the_turn(self, chat: _Chat) -> None:
+        delivery = chat.target.essential_delivery
+        digests, sent = [], []
+        for person in (False, True, False):
+            message = chat.build(directive_user_origin=person)
+            digests.append(delivery._pending[RULES_SLOT].digest)
+            sent.append(MARKER in await chat.send(message))
+
+        assert len(set(digests)) == 1
+        assert sent == [True, False, False]
+
+    @BOTH
+    @pytest.mark.asyncio
+    async def test_it_is_sent_none_of_the_block(self, chat: _Chat) -> None:
+        await _sent(chat, person=True)
+
+        message = chat.build(directive_user_origin=False)
+        block = message[message.index(MARKER) : message.index(REQUEST)]
+
+        assert len(await chat.send(message)) <= len(message) - len(block)
+
+    @pytest.mark.parametrize("backend", ["goose", "opencode"])
+    @pytest.mark.asyncio
+    async def test_a_harness_that_does_not_report_compaction_is_sent_each_turn_as_built(
+        self, backend: str, tmp_path: Path
+    ) -> None:
+        wire = _Wire(backend, work_dir=tmp_path)
+        chat = _Chat(_builder(tmp_path), wire, _direct(wire))
+
+        for person in (True, False, True):
+            message = chat.build(directive_user_origin=person)
+            assert await chat.send(message) == message
 
 
 class TestOnlyAnAcknowledgedTurnCounts:
@@ -371,13 +512,39 @@ async def _another_engine_session(chat: _Chat) -> None:
     chat.wire._session_id = chat.wire.session_id = "another-session"
 
 
+async def _self_started(chat: _Chat, reader: str) -> None:
+    """A turn no prompt opened, read with *reader*, that compacts the conversation."""
+    prompts = len(chat.wire.sent)
+    chat.wire.events = [AcpEvent(kind=EVENT_COMPACTION_STATUS, text="completed"), *GOOD]
+    with pytest.MonkeyPatch.context() as patch:
+        # ``AcpProvider`` reads such a turn from a client of this class only.
+        patch.setattr(acp_provider, "AcpClient", _Wire)
+        seen = [event.kind async for event in getattr(chat.target, reader)()]
+    chat.wire.events = list(GOOD)
+    assert EVENT_COMPACTION_STATUS in seen and len(chat.wire.sent) == prompts
+
+
+async def _agent_started(chat: _Chat) -> None:
+    await _self_started(chat, "stream_unsolicited")
+
+
+async def _engine_started(chat: _Chat) -> None:
+    await _self_started(chat, "stream_observe")
+
+
 # Every event that can drop what a conversation was sent, and how it happens on
 # each kind of provider. An event with one entry cannot happen on the other
 # kind: a session on a shared runtime never restarts its own provider (its
 # ``start`` does nothing; the runtime makes a new provider, the reload row), and
-# only the direct provider resets a conversation in place.
+# only the direct provider resets a conversation in place. An engine starts a turn
+# only on a session of the shared runtime.
 EVENTS: dict[str, dict[str, Callable[[_Chat], Awaitable[None]]]] = {
     "a compaction seen on the stream": {"direct": _seen_compaction, "shared": _seen_compaction},
+    "a compaction in a turn the agent started": {
+        "direct": _agent_started,
+        "shared": _agent_started,
+    },
+    "a compaction in a turn the engine started": {"shared": _engine_started},
     "a native clear": {"direct": _native_clear, "shared": _native_clear},
     "an agent change": {"direct": _agent_change, "shared": _agent_change},
     "/compact": {"direct": _compact_command, "shared": _compact_command},
@@ -453,26 +620,81 @@ class TestEveryEventThatCanDropTheRules:
         assert await chat.turn() is True
         assert await chat.turn() is False, "and it is sent once, not from here on"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("started", "event"),
+        [
+            pytest.param(path, happens, id=f"{path}-{name}")
+            for name, paths in EVENTS.items()
+            for path, happens in paths.items()
+        ],
+        indirect=["started"],
+    )
+    async def test_an_automated_turn_before_it_holds_nothing_back(
+        self, started: _Chat, event: Callable[[_Chat], Awaitable[None]]
+    ) -> None:
+        """After the event, a person's turn carries the rules and its paragraph again."""
+        chat = started
+        assert chat.provider is not None
+        chat.target = await chat.provider(chat.wire)
+        await _sent(chat, person=True, is_new_session=True)
+        assert MARKER not in await _sent(chat, person=False)
+
+        await event(chat)
+
+        person = await _sent(chat, person=True)
+        assert MARKER in person and FOLLOWUP in person
+        again = await _sent(chat, person=True)
+        assert MARKER not in again and FOLLOWUP not in again
+
     @BOTH
     @pytest.mark.asyncio
-    async def test_a_compaction_in_a_turn_the_agent_started(self, chat: _Chat) -> None:
-        """The one event the delivery cannot see, so the builder forces the envelope.
-
-        The turn is read with ``stream_unsolicited``, which sends no prompt and
-        passes no delivery stream; its compaction reaches only the session's
-        re-injection flag.
-        """
+    async def test_the_sessions_re_injection_mark(self, chat: _Chat) -> None:
+        """A build handed the mark sends the rules again, whatever the delivery itself saw."""
         await chat.turn()
         assert await chat.turn() is False
 
         assert await chat.turn(needs_reinjection=True) is True
         assert await chat.turn() is False
 
+    @BOTH
     @pytest.mark.asyncio
-    async def test_that_compaction_sets_the_flag_the_bind_is_forced_by(
+    async def test_an_automated_turn_that_reads_the_mark_leaves_the_paragraph_to_go_out(
+        self, chat: _Chat
+    ) -> None:
+        """The compaction may have taken the paragraph that turn does not carry."""
+        await _sent(chat, person=True)
+        assert FOLLOWUP not in await _sent(chat, person=True)
+
+        assert MARKER in await _sent(chat, person=False, needs_reinjection=True)
+
+        person = await _sent(chat, person=True)
+        assert FOLLOWUP in person and MARKER not in person
+        assert FOLLOWUP not in await _sent(chat, person=True)
+
+    @BOTH
+    @pytest.mark.asyncio
+    async def test_a_turn_that_is_not_interactive_that_reads_the_mark_leaves_the_rules_to_go_out(
+        self, chat: _Chat
+    ) -> None:
+        """A cron turn (``cron_turn``) and a task step (``task_executor``) read the mark
+        and build no rules. The next interactive turn must not lose the rules to a
+        receipt from before the compaction."""
+        await chat.turn()
+        assert await chat.turn() is False
+
+        unattended = chat.build(interactive=False, needs_reinjection=True)
+        assert MARKER not in unattended
+        await chat.send(unattended)
+
+        assert await chat.turn() is True
+        assert await chat.turn() is False
+
+    @pytest.mark.asyncio
+    async def test_a_compaction_in_a_turn_the_agent_started_sets_that_mark(
         self, tmp_path: Path
     ) -> None:
-        """The other half: the dashboard's own run of an agent-started turn marks the session."""
+        """The dashboard's own run of such a turn marks the session."""
         from unittest.mock import MagicMock
 
         from dashboard_approval_helpers import (
@@ -573,11 +795,57 @@ class TestEveryEventThatCanDropTheRules:
         assert await chat.turn() is False
 
 
+class TestAWakeThatNeverReadsTheMark:
+    """A nudge or a sub-agent's completion in a channel thread, after such a compaction.
+
+    Both builds are interactive and pass no ``needs_reinjection``
+    (``nudge_channel_fire``, ``subagent_injection``), so only the delivery can tell
+    them that the compaction took the rules.
+    """
+
+    THREAD = "slack:C1:1.0"
+
+    @pytest.mark.parametrize("tab", ["tab-open", "no-tab"])
+    @pytest.mark.parametrize(
+        ("provider", "compacts"),
+        [
+            pytest.param(_direct, _agent_started, id="client-agent-started"),
+            pytest.param(_shared, _agent_started, id="session-agent-started"),
+            pytest.param(_shared, _engine_started, id="session-engine-started"),
+            pytest.param(_wrapped, _agent_started, id="both-layers-agent-started"),
+            pytest.param(_wrapped, _engine_started, id="both-layers-engine-started"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_it_carries_the_rules_again(
+        self,
+        provider: Callable[[_Wire], LLMProvider],
+        compacts: Callable[[_Chat], Awaitable[None]],
+        tab: str,
+        tmp_path: Path,
+        monkeypatch,
+    ) -> None:
+        open_tabs = frozenset({self.THREAD} if tab == "tab-open" else ())
+        monkeypatch.setattr(session_surface, "_dashboard_surfaced", open_tabs)
+        wire = _Wire("kas", work_dir=tmp_path)
+        chat = _Chat(_builder(tmp_path), wire, provider(wire))
+
+        async def wake() -> str:
+            return await chat.send(chat.build("[nudge] check", session_key=self.THREAD))
+
+        assert MARKER in await wake()
+        assert MARKER not in await wake()
+
+        await compacts(chat)
+
+        assert _carries_rules(await wake())
+        assert MARKER not in await wake()
+
+
 # Every harness a person can select, and whether Kiro Crew sees its compaction.
 # Written out, not read from the set, so a harness added to either side is a
 # decision somebody made here too.
 COMPACTION_SEEN = {
-    "": True,  # kiro
     "kas": True,
     "codex": True,
     "claude": True,

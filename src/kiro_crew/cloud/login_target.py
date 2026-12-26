@@ -475,11 +475,20 @@ def whoami_names_personal_account() -> bool:
     agent-writable too, so ``whoami`` runs inside the sandbox
     (``kiro_cli._sandboxed_probe``), as the dashboard's identity fetch runs it.
     No pinned kiro-cli, or a ``whoami`` that could not run, answers ``False``.
+
+    Where nothing runs kiro-cli (``crewmate_harness.kiro_cli_outside_installation``)
+    the engine reading the specs is signed in through Crew's vault, so the vault's
+    account type answers (:func:`local_vault_identity`) and kiro-cli is not run.
     """
-    pinned, _unpinned = pin_kiro_cli()
-    if not pinned:
-        return False
-    identity = _sandboxed_whoami(pinned)
+    from kiro_crew.crewmate_harness import kiro_cli_outside_installation  # noqa: PLC0415
+
+    if kiro_cli_outside_installation():
+        identity = local_vault_identity()
+    else:
+        pinned, _unpinned = pin_kiro_cli()
+        if not pinned:
+            return False
+        identity = _sandboxed_whoami(pinned)
     account_type = str((identity or {}).get("account_type") or "")
     return bool(account_type) and is_personal_account_type(account_type)
 

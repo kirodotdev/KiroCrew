@@ -53,6 +53,7 @@ _NOT_SERVED_PARTS = {
     "request-body": "Request body fields",
     "request-headers": "Request headers",
     "response-headers": "Response headers",
+    "events": "Event types",
 }
 _PARAMETER_PLACES = {
     "path": "Path parameters",
@@ -228,9 +229,18 @@ def _field_rows(
 
 
 def _body(
-    spec: _Spec, content: Mapping[str, Any], doc: str, what: str, marked: Sequence[str] = ()
+    spec: _Spec,
+    content: Mapping[str, Any],
+    doc: str,
+    what: str,
+    marked: Sequence[str] = (),
+    events_marked: Sequence[str] = (),
 ) -> list[str]:
-    """The fields of each media type of a request or response body."""
+    """The fields of each media type of a request or response body.
+
+    *events_marked* are the event types ``x-crew-not-served-yet`` names: an SSE body
+    lists them apart from the ones the gateway sends.
+    """
     lines: list[str] = []
     for media, body in content.items():
         schema = body.get("x-crew-sse-data", body.get("schema", {}))
@@ -239,8 +249,15 @@ def _body(
         if "x-crew-sse-data" in body:
             lines += [f"{what} (`{media}`): each `data:` line is one {shape}.", ""]
             events = body.get("x-crew-sse-events")
-            if events:
-                lines += ["Event types: " + ", ".join(_code(event) for event in events) + ".", ""]
+            unknown = set(events_marked) - set(events or ())
+            if unknown:
+                raise ValueError(f"x-crew-not-served-yet names unlisted events {sorted(unknown)}")
+            served = [event for event in events or () if event not in events_marked]
+            if served:
+                lines += ["Event types: " + ", ".join(map(_code, served)) + ".", ""]
+            if events_marked:
+                planned = ", ".join(map(_code, events_marked))
+                lines += ["Event types not served yet: " + planned + ".", ""]
         elif rows:
             lines += [f"{what} fields (`{media}`), {shape}:", ""]
             lines += _table(("Field", "Type", "Required", "Description"), rows)
@@ -291,7 +308,11 @@ def _status(operation: Mapping[str, Any]) -> str:
         return "Available now: owner and apps"
     if callers == {"app"}:
         return "Available now: apps only"
-    raise ValueError(f"x-crew-available-to is {served!r}: expected owner, app, or owner and app")
+    if callers == {"embed"}:
+        return "Available now: the embed page only"
+    raise ValueError(
+        f"x-crew-available-to is {served!r}: expected owner, app, owner and app, or embed"
+    )
 
 
 def _stability(operation: Mapping[str, Any]) -> str:
@@ -422,7 +443,13 @@ def _operation(spec: _Spec, tier: str, method: str, path: str, op: Mapping[str, 
         if headers:
             lines += ["Response headers:", ""]
             lines += _table(("Name", "Type", "Description"), headers)
-        lines += _body(spec, response.get("content", {}), response_doc, "Response body")
+        lines += _body(
+            spec,
+            response.get("content", {}),
+            response_doc,
+            "Response body",
+            events_marked=not_served.get("events", ()),
+        )
     return lines + _errors(spec, op["responses"], doc, not_served.get("response-headers", ()))
 
 

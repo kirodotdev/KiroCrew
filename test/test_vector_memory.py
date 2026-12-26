@@ -87,6 +87,13 @@ class TestSemanticCRUD:
         results = store.search_semantic("pref.backend.*")
         assert len(results) == 2
 
+    def test_search_by_prefix_treats_underscore_literally(self, tmp_path: Path, opened) -> None:
+        store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db"))
+        store.init()
+        store.set_semantic("pref.my_x.a", "one", 0.9, "user_explicit")
+        store.set_semantic("pref.myyx.a", "two", 0.9, "user_explicit")
+        assert [r["key"] for r in store.search_semantic("pref.my_x.*")] == ["pref.my_x.a"]
+
     def test_resurrect_deleted(self, tmp_path: Path, opened) -> None:
         store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db"))
         store.init()

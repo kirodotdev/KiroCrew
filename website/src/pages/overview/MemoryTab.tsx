@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom'
 import { XCircle, CheckCircle, RefreshCw, Hourglass, Check, BookOpen, X } from 'lucide-react'
 import { api } from '../../api/client'
 import { requestRefresh } from '../../lib/pollRule'
-import { Card, CardTitle, Btn, SendBtn, Input, Badge, EmptyState, FilteredEmpty, SearchInput, Skeleton, IconButton, PanelSectionHeader, Toggle } from '../../components/ui'
+import { Card, CardTitle, Btn, SendBtn, Input, Textarea, Badge, EmptyState, FilteredEmpty, SearchInput, Skeleton, IconButton, PanelSectionHeader, Toggle } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
 import SimpleSelect from '../../components/SimpleSelect'
 import { findReport, parseErrorCode, parseErrorField } from '../../utils/errorReport'
@@ -23,10 +23,13 @@ import {
   useMemoryStores,
 } from './MemoryStoreCard'
 import { MemoryEmbeddedLine } from './memoryPage/MemoryEmbeddedLine'
+import { MemoryUndecodableNotice } from './memoryPage/MemoryUndecodableNotice'
 import { MemoryGraphPanel } from './memoryPage/MemoryGraphPanel'
 import MemoryRetiredCard from './MemoryRetiredCard'
 import MemoryBackupsCard from './MemoryBackupsCard'
 import MemoryFailuresCard from './MemoryFailuresCard'
+import LessonSweepNoticeToggle from './LessonSweepNoticeToggle'
+import { lessonDedupedText } from './lessonDedupedText'
 import MemberMemoryPanel from './MemberMemoryPanel'
 import MemoryPageShell, { type MemoryPageTab } from './memoryPage/MemoryPageShell'
 import MemoryList from './memoryPage/MemoryList'
@@ -360,7 +363,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
   const [editing, setEditing] = useState<{ key: string; row: Lesson; text: string; saving?: boolean } | null>(null)
   const [editError, setEditError] = useState<{ step: 'save' | 'refresh'; message: string } | null>(null)
   const [lessonFeedback, setLessonFeedback] = useState<{
-    tone: 'info' | 'warning' | 'error'
+    tone: 'info' | 'warning'
     text: string
   } | null>(null)
   const [idleHours, setIdleHours] = useState(3); const [maxDays, setMaxDays] = useState(90); const [settingsSaved, setSettingsSaved] = useState(false)
@@ -549,7 +552,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
       queryClient.invalidateQueries({ queryKey: prefix })
     }
   }, [refreshTrigger, showLessons, queryClient])
-  const consolidate = async () => {
+  const runConsolidate = async () => {
     if (consolidateClearRef.current !== null) {
       clearTimeout(consolidateClearRef.current)
       timeoutsRef.current = timeoutsRef.current.filter(t => t !== consolidateClearRef.current)
@@ -673,6 +676,21 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
     setConsolidateStanding(failed === 0 && skipped > 0)
     if (failed === 0 && skipped === 0) consolidateClearRef.current = scheduleClear(() => { consolidateClearRef.current = null; setConsolidateMsg('') }, 4000)
   }
+  // An unexpected throw (a list of the wrong shape) must not leave the button on "Running".
+  const consolidate = async () => {
+    try {
+      await runConsolidate()
+    } catch (err) {
+      setConsolidateFailure({
+        title: i18nT('pages.overview.memoryTab.consolidate_list_failed'),
+        summary: i18nT('pages.overview.memoryTab.consolidate_list_failed_summary'),
+        raw: err instanceof Error ? err.message : String(err),
+        count: 0,
+      })
+    } finally {
+      setConsolidating(false)
+    }
+  }
   // Clamped to the inputs' own min/max (the server clamps to the same bounds),
   // so an emptied box saves and shows the minimum rather than sending 0.
   const savePinnedMemory = async (on: boolean) => {
@@ -680,7 +698,11 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
     setRemindersSaving(true)
     try {
       await api.saveMemorySettings({ pinned_memory: on ? 'enforce' : 'off' })
-      setPinnedMemory(on)
+      // The switch shows what the runtime applies, read back from the server: off
+      // on a half-read config even after an on was saved. The saved value stands
+      // in when that read fails.
+      const read = await api.memorySettings().catch(() => null)
+      setPinnedMemory(read ? (read.pinned_memory ?? 'off') !== 'off' : on)
       // Each chat's Pinned memory item and pin lines follow the switch at once.
       void queryClient.invalidateQueries({ queryKey: ['chat-pinned-memory'] })
     } catch (e: unknown) {
@@ -797,24 +819,15 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
       return
     }
     if (result.outcome === 'deduped') {
-      setLessonFeedback({
-        tone: 'warning',
-        text: i18nT('pages.overview.memoryTab.lesson_already_covered', {
-          reason: result.reason,
-        }),
-      })
+      setLessonFeedback({ tone: 'warning', text: lessonDedupedText(result) })
       return
     }
-    setLessonFeedback({
-      tone: 'error',
-      text: i18nT('pages.overview.memoryTab.lesson_not_saved', {
-        reason: result.reason,
-      }),
-    })
+    // A refused save keeps the draft, like a refused request.
+    setLessonRequestError(i18nT('pages.overview.memoryTab.lesson_not_saved', { reason: result.reason }))
   }
   const globalLabel = i18nT('memoryPage.global_memory')
   return (<>
-    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} switcherLine={switcherLine} notices={notices} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={keptTab ?? (focusFailures ? 'failures' : focusGraph ? 'graph' : focusSettings ? 'settings' : 'memories')} onTabChange={onTabChange} canCreate canRecall onCreated={() => { void showLessons('load') }}
+    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} switcherLine={switcherLine} notices={<>{notices}<MemoryUndecodableNotice gate={leave} /></>} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={keptTab ?? (focusFailures ? 'failures' : focusGraph ? 'graph' : focusSettings ? 'settings' : 'memories')} onTabChange={onTabChange} canCreate canRecall onCreated={() => { void showLessons('load') }}
       memories={controls => <>
         {/* With vector memory off the store has no records to list; its lessons are the card below. */}
         {!(vectorSettled && !vectorActive) && <MemoryList jump={controls.jump} store="default" storeName={globalLabel} privateMemory={false} focusKey={focusLessons ? focusLessonKey : undefined} focusLessons={focusLessons}
@@ -843,13 +856,9 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
             />
             {lessonFeedback && (
               <span
-                role={lessonFeedback.tone === 'error' ? 'alert' : 'status'}
-                className={`text-[13px] ${
-                  lessonFeedback.tone === 'error'
-                    ? 'text-danger'
-                    : lessonFeedback.tone === 'warning'
-                      ? 'text-warn'
-                      : 'text-muted'
+                role="status"
+                className={`text-[13px] [overflow-wrap:anywhere] ${
+                  lessonFeedback.tone === 'warning' ? 'text-warn' : 'text-muted'
                 }`}
               >
                 {lessonFeedback.text}
@@ -894,7 +903,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
               const key = lessonKey(l)
               // The rule cell holds the same text as a box while editing.
               const draft = editing?.key === key ? editing.text : null
-              return <tr key={key} className="hover:bg-bg-hover transition-colors"><td className="px-2.5 py-2 border-b border-border text-sm">{draft === null ? l.rule : <Input className="w-full" aria-label={i18nT('pages.overview.memoryTab.edit_rule')} autoFocus disabled={editing?.saving} value={draft} onChange={e => setEditing(old => old && { ...old, text: e.target.value })} />}</td><td className="px-2.5 py-2 border-b border-border text-sm"><Badge variant="ok">{l.category}</Badge></td><td className="px-2.5 py-2 border-b border-border text-sm">{scopeCell(l)}</td><td className="px-2.5 py-2 border-b border-border text-sm">{sourceCell(l)}</td><td className="px-2.5 py-2 border-b border-border text-sm whitespace-nowrap">{fmtDateTimeNumeric(l.ts)}</td>
+              return <tr key={key} className="hover:bg-bg-hover transition-colors"><td className="px-2.5 py-2 border-b border-border text-sm whitespace-pre-wrap">{draft === null ? l.rule : <Textarea className="w-full" aria-label={i18nT('pages.overview.memoryTab.edit_rule')} autoFocus disabled={editing?.saving} value={draft} onChange={e => setEditing(old => old && { ...old, text: e.target.value })} />}</td><td className="px-2.5 py-2 border-b border-border text-sm"><Badge variant="ok">{l.category}</Badge></td><td className="px-2.5 py-2 border-b border-border text-sm">{scopeCell(l)}</td><td className="px-2.5 py-2 border-b border-border text-sm">{sourceCell(l)}</td><td className="px-2.5 py-2 border-b border-border text-sm whitespace-nowrap">{fmtDateTimeNumeric(l.ts)}</td>
                 <td className="px-2.5 py-2 border-b border-border text-sm"><div className="flex gap-1.5">{draft === null ? <>
                   {/* Edit only on a JSONL row (one that names its file tier); vector lessons
                       are edited in the Semantic browser. No Edit where the scope cannot be
@@ -935,7 +944,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
             rows={8}
             placeholder={i18nT('pages.overview.memoryTab.loading')}
             read={s => api.memoryPreferences(s)}
-            write={(c, s) => api.saveMemoryPreferences(c, s)}
+            write={(c, s, base) => api.saveMemoryPreferences(c, s, base)}
           />
           <MemoryDocCard
             key={`projects-${store}`}
@@ -946,7 +955,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
             rows={8}
             placeholder={i18nT('pages.overview.memoryTab.loading')}
             read={s => api.memoryProjects(s)}
-            write={(c, s) => api.saveMemoryProjects(c, s)}
+            write={(c, s, base) => api.saveMemoryProjects(c, s, base)}
           />
           <MemoryDocCard
             key={`history-${store}`}
@@ -958,7 +967,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
             mono
             placeholder={i18nT('pages.overview.memoryTab.no_history_yet')}
             read={s => api.memoryHistory(s)}
-            write={(c, s) => api.saveMemoryHistory(c, s)}
+            write={(c, s, base) => api.saveMemoryHistory(c, s, base)}
           />
         </>)}
         </>,
@@ -1023,6 +1032,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
                 </div>
               </div>
             )}
+            <LessonSweepNoticeToggle />
             {/* No hand-off, for the same unsaved drafts as the notice below. */}
             <ErrorNotice
               className="basis-full"

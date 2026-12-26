@@ -470,7 +470,12 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
             if at_ts < _time.time():
                 # Render in the zone parse_time_string resolved the value in,
                 # so the refusal echoes a wall clock the operator recognises.
-                shown_tz = ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
+                try:
+                    shown_tz = (
+                        ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
+                    )
+                except Exception:  # no zone data on this host: get_local_tz's fixed UTC
+                    shown_tz = get_local_tz()[1]
                 local = datetime.fromtimestamp(at_ts, shown_tz)
                 _cron_add_fail(
                     f"resolved time {local.strftime('%Y-%m-%d %I:%M %p %Z')} is in the past"
@@ -605,6 +610,9 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         project_path = (getattr(args, "project_path", "") or "").strip()
         if project_path:
             fields["project_path"] = project_path
+        # The same for ``--strict-schedule``: only an add that turns it on carries it.
+        if getattr(args, "strict_schedule", False):
+            fields["strict_schedule"] = True
         # The same for ``--on-tab-close``: only an add that names it carries it.
         on_tab_close = getattr(args, "on_tab_close", None)
         if on_tab_close is not None:
@@ -615,6 +623,11 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
             fields["header"] = ""
         elif getattr(args, "header", None):
             fields["header"] = args.header
+        if not cron_expr:
+            # Before the folder, so a refused interval never creates one.
+            from kiro_crew.cron_service.fields import refuse_every_past_ceiling
+
+            refuse_every_past_ceiling(every)
         if folder_ref:
             # ── Folder: resolved after every vet and BEFORE add_job, the
             # position cron_add resolves it in. ``build_job`` is the store's
@@ -764,22 +777,27 @@ def _ownerless_hint(job: object) -> str:
     """Where a job with no owning session is turned on and off.
 
     The Schedule page leaves out a Bot's goal check-ins, its Heartbeat and the
-    stale-wake job (``GET /api/crons``), so for those the hint names the switch
-    that does control them instead of a page that does not list them.
+    stale-wake job (``GET /api/crons``), so for those the hint names what does
+    control them instead of a page that does not list them. The stale-wake job has
+    no switch: ``cron pause`` stops it, and each field's own ``stale_after_s`` limits it.
     """
     from kiro_crew import member_goals
+    from kiro_crew.dashboard import stale_wake
     from kiro_crew.dashboard.goal_reminder import cadence_of
-    from kiro_crew.dashboard.stale_wake import is_stale_wake_job
 
     cadence = cadence_of(job)
     if cadence == member_goals.CADENCE_HEARTBEAT:
         return "turned on and off by the Heartbeat row on the bot's Schedules tab"
     if cadence is not None:
         return "turned on and off by its switch on the bot's Schedules tab"
-    if is_stale_wake_job(job):
+    if stale_wake.is_stale_wake_job(job):
+        if not stale_wake.enabled():
+            return "off in the LTS edition; a pause is kept for other builds"
+        if not getattr(job, "enabled", True):
+            return "paused; kirocrew cron resume turns bot wakes back on"
         return (
-            "turned on and off by 'Wake bots to update out-of-date fields' "
-            "in Settings > Developer > Feature Previews"
+            "on by default; kirocrew cron pause stops it, and a Dashboard field "
+            "with stale_after_s: 0 never wakes its bot"
         )
     return "manage from CLI or the dashboard Schedule page"
 
@@ -863,6 +881,25 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         svc.raise_if_store_unreadable()
         if want_folder is not None:
             jobs = [j for j in jobs if (j.folder_id or "") == want_folder]
+        if getattr(args, "json", False):
+            # Imported here: a module-level name would be served by the cli_commands facade.
+            from dataclasses import asdict
+
+            # The job store is readable inside an agent's sandbox, where the run
+            # history is not, so this is how a script cron sees each job's last run.
+            rows = [
+                {
+                    "id": j.id,
+                    "name": j.name,
+                    "enabled": j.enabled,
+                    "schedule": asdict(j.schedule),
+                    "last_run_ts": j.last_run_ts,
+                    "last_status": j.last_status,
+                }
+                for j in jobs
+            ]
+            print(json.dumps({"jobs": rows}, indent=2))
+            return
         if not jobs:
             print("No cron jobs." if want_folder is None else "No cron jobs in that folder.")
             return
@@ -1042,6 +1079,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             "persistent_session",
             "minimal_context",
             "hide_in_chat",
+            "strict_schedule",
             "silent",
             "on_tab_close",
         ):
@@ -1074,7 +1112,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
                 sys.exit(1)
             kwargs["agent_id"] = agent_val
         if getattr(args, "approval_mode", None) is not None:
-            kwargs["approval_mode"] = "" if args.approval_mode == "default" else args.approval_mode
+            kwargs["approval_mode"] = args.approval_mode  # the store translates every spelling
         if getattr(args, "project_path", None) is not None:
             kwargs["project_path"] = args.project_path.strip()
         # "" is no caption; None (``--header=``) is back to the default caption.
@@ -1136,6 +1174,18 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         if "every_secs" in kwargs and "cron_expr" in kwargs:
             print("Provide --every or --cron, not both", file=sys.stderr)
             sys.exit(1)
+        if "every_secs" in kwargs:
+            from kiro_crew.cron_service.fields import refuse_every_past_ceiling
+
+            try:
+                refuse_every_past_ceiling(kwargs["every_secs"])
+            except ValueError as e:
+                # A job saved with a longer interval keeps it when the update resends it.
+                # A missing job, or an unreadable store, keeps the store's own refusal.
+                stored = svc.get_job(args.job_id)
+                if stored is not None and stored.schedule.every_secs != kwargs["every_secs"]:
+                    print(f"Error: {e}", file=sys.stderr)
+                    sys.exit(1)
         if folder_ref is not None:
             # Same contract as cron_update's ``folder``: "" ungroups, a missing
             # name is created through the running gateway. Resolved last, after
@@ -1195,6 +1245,14 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             _cron_update_not_found(args.job_id)
 
     elif action == "remove":
+        # Local for the facade reason ``trigger`` gives below.
+        from kiro_crew.cli_commands_gateway_api import _RunStopper
+
+        # The gateway holds the job's run, not this process: end it there, as Cancel
+        # run does, before the removal (the route needs the job listed). A run its
+        # timer starts after this ask, for a job it read as due before the removal,
+        # is not ended here.
+        runs = _RunStopper()
         job_id = getattr(args, "job_id", None)
         managed_by = getattr(args, "managed_by", None)
         if managed_by is not None:
@@ -1218,9 +1276,12 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             # Removed by the ids just read: a re-install that lands in between
             # mints a fresh id, which this removal cannot touch.
             for jid in owned:
+                runs.before_removal(jid)
                 if svc.remove_job(jid, actor="cli", source="cli"):
                     print(f"Removed job: {jid} (managed by {managed_by})")
             return
+        if svc.get_job(job_id) is not None:
+            runs.before_removal(job_id)
         removed = svc.remove_job(job_id, actor="cli", source="cli")
         if removed:
             print(f"Removed job: {job_id}")
@@ -1236,7 +1297,14 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             sys.exit(1)
 
     elif action == "resume":
-        if svc.enable_job(args.job_id, enabled=True):
+        from kiro_crew.cron import CronTurnOnRefused
+
+        try:
+            resumed = svc.enable_job(args.job_id, enabled=True)
+        except CronTurnOnRefused as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
+        if resumed:
             print(f"Resumed job: {args.job_id}")
         else:
             print(f"Job not found: {args.job_id}", file=sys.stderr)
@@ -1280,31 +1348,42 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
 
 def _cron_preview(args: argparse.Namespace) -> None:
     """Dry-run a script cron with real MCP tools but suppressed hooks."""
-    # Imported here (not at module top) to avoid a cron_script import cycle.
+    # Imported here (not at module top) to avoid a cron_script import cycle, and
+    # because a module-level name would be served by the pinned cli_commands facade.
     from kiro_crew.cron_script import (
         Done,
         KeptMcpServers,
+        McpToolError,
         Report,
         Skip,
+        _keep_returned,
         _redact_deep,
         _scanned_tool_args,
         resolve_script_path,
     )
+    from kiro_crew.sandbox import SandboxUnavailableError
+
+    def _refuse(message: str, resources: str) -> NoReturn:
+        sel().log_api_access(
+            caller="cli",
+            operation="cron.preview",
+            outcome="denied",
+            source="cli",
+            resources=resources,
+        )
+        print(message, file=sys.stderr)
+        sys.exit(1)
 
     # Resolve and validate script path (same validation as production cron runner:
     # format, existence, sensitive path, containment under ~/.kiro/crew/crons/)
     try:
         script_path, func_name = resolve_script_path(args.script)
     except (ValueError, FileNotFoundError, PermissionError, OSError, RuntimeError) as e:
-        sel().log_api_access(
-            caller="cli",
-            operation="cron.preview",
-            outcome="denied",
-            source="cli",
-            resources=f"script={args.script} reason={type(e).__name__}",
-        )
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
+        _refuse(f"Error: {e}", f"script={args.script} reason={type(e).__name__}")
+
+    # The script check every scheduled run makes, before any of the script runs.
+    if refusal := _vet_script_file(script_path):
+        _refuse(refusal, f"script={script_path}:{func_name} reason=script_check")
 
     # Set env vars before loading module so top-level code can see them
     for kv in args.env or []:
@@ -1366,16 +1445,25 @@ def _cron_preview(args: argparse.Namespace) -> None:
             self.job = _PreviewJob()
             # Bare on purpose: the preview presents no cron identity to its servers.
             self._kept_servers = KeptMcpServers()
+            self._returned: dict[str, str] = {}
+            # Set even when the script catches the error, so the end of the run can say why.
+            self.nested_sandbox_refused = False
 
         def call_tool(self, server: str, tool: str, args: dict) -> str:
-            # The argument scan and one server per name kept for the run, stopped by
-            # close() once the script returns (same as production ScriptContext.call_tool)
+            # The argument scan, told what the same server returned earlier in the run, and
+            # one server per name kept for the run, stopped by close() once the script
+            # returns (same as production ScriptContext.call_tool)
             outcome = "ok"
             try:
-                safe_args = _scanned_tool_args(server, tool, args)
+                safe_args = _scanned_tool_args(server, tool, args, self._returned.get(server, ""))
                 result = self._kept_servers.call_tool(server, tool, safe_args)
-            except Exception:
+                _keep_returned(self._returned, server, result)
+            except Exception as exc:
                 outcome = "error"
+                if isinstance(exc, McpToolError) and exc.returned:
+                    _keep_returned(self._returned, server, exc.returned)
+                if isinstance(exc, SandboxUnavailableError) and exc.kind == "foreign_sandbox":
+                    self.nested_sandbox_refused = True
                 raise
             finally:
                 sel().log_tool_invocation(
@@ -1414,10 +1502,23 @@ def _cron_preview(args: argparse.Namespace) -> None:
             return {"id": f"{self.job.id}-folder", "name": name, "parent_id": parent_id}
 
         def open_session(
-            self, name: str = "", *, folder_id: str = "", agent: str = "", model: str = ""
+            self,
+            name: str = "",
+            *,
+            folder_id: str = "",
+            agent: str = "",
+            model: str = "",
+            muted: bool = False,
         ) -> str:
+            from kiro_crew.cron_script import require_bool_muted
+
             self._suppressed(
-                "open_session", name=name, folder_id=folder_id, agent=agent, model=model
+                "open_session",
+                name=name,
+                folder_id=folder_id,
+                agent=agent,
+                model=model,
+                muted=require_bool_muted(muted),
             )
             return f"{self.job.id}-slot"
 
@@ -1479,6 +1580,14 @@ def _cron_preview(args: argparse.Namespace) -> None:
             outcome=outcome,
             source="cli",
             resources=f"script={script_path}:{func_name}",
+        )
+    if ctx.nested_sandbox_refused:
+        print(
+            "Note: ctx.call_tool failed because this preview runs inside a macOS sandbox, "
+            "such as an agent's shell, and macOS cannot start an MCP server's own sandbox "
+            "inside another one. Test the script with a one-shot cron_add job or cron_trigger, "
+            "which the gateway runs, or preview it from your own terminal.",
+            file=sys.stderr,
         )
     if outcome == "error":
         sys.exit(1)

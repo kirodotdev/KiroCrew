@@ -91,9 +91,16 @@ def load_denied_commands_state() -> dict:
     parsed from the same path, so the gate keeps the owner's rules. It serves that
     state's ``user_added`` rules and, as ``enabled_ids``, the built-in rules it had
     turned on (its ``enabled_ids`` less its ``disabled_ids``, none under
-    ``disable_all``), so a read that fails turns no rule on or off. Only with no
+    ``disable_all``), and its ``scope`` stops, so a read that fails turns no rule
+    on or off and moves no stop. Only with no
     earlier good read does it fall back to ``{}``.
     """
+    return _read_denied_commands_state()[0]
+
+
+def _read_denied_commands_state() -> tuple[dict, bool]:
+    """:func:`load_denied_commands_state` and whether the file was read: ``False``
+    when the read raised and the fallback was served."""
     from kiro_crew.config import loosening_provenance
     from kiro_crew.config.loader import denied_commands_path
     from kiro_crew.user_json import loads_user_json
@@ -121,16 +128,16 @@ def load_denied_commands_state() -> dict:
                 "read from it.",
                 type(exc).__name__,
             )
-            return _last_good_rules(loads_user_json(last_good))
+            return _last_good_rules(loads_user_json(last_good)), False
         logger.warning(
             "denied_commands.json could not be read (%s); its deny rules are not applied, "
             "only governance pins and the always-on floors are. Fix or re-save the file.",
             type(exc).__name__,
         )
-        return {}
+        return {}, False
     if eff is None:
         _publish_denied_state(key, None, gen)
-        return {}
+        return {}, True
     try:
         text = eff.decode("utf-8")
         raw = loads_user_json(text)
@@ -141,16 +148,16 @@ def load_denied_commands_state() -> dict:
             "only governance pins and the always-on floors are. Fix or re-save the file.",
             type(exc).__name__,
         )
-        return {}
+        return {}, True
     if not isinstance(raw, dict):
         _publish_denied_state(key, None, gen)
         logger.warning(
             "denied_commands.json is not a JSON object; its deny rules are not applied, "
             "only governance pins and the always-on floors are. Fix or re-save the file."
         )
-        return {}
+        return {}, True
     _publish_denied_state(key, text, gen)
-    return raw
+    return raw, True
 
 
 def _last_good_rules(raw: object) -> dict:
@@ -169,6 +176,9 @@ def _last_good_rules(raw: object) -> dict:
     served: dict = {"user_added": raw.get("user_added", []) if isinstance(raw, dict) else []}
     if on:
         served["enabled_ids"] = [i for i in parsed.denied_commands_enabled_ids if i in on]
+    if isinstance(raw, dict) and isinstance(raw.get("scope"), dict):
+        # Each rule's scope stop: dropping it would move a YOLO stop back to Trust.
+        served["scope"] = raw["scope"]
     return served
 
 

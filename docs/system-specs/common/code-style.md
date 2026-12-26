@@ -45,7 +45,7 @@ Paths below are relative to `src/kiro_crew/`.
 | Managed MCP server specs | `agent.py` | `_MANAGED_MCP_SERVERS`: which servers are auto-registered and refreshed while preserving user customizations. |
 | AgentCore policy-field validators | `platform/agentcore_schema.py` | `AGENTCORE_GATEWAY_URL_MAX`, `WORKLOAD_NAME_MIN` / `WORKLOAD_NAME_MAX`, `normalize_agentcore_gateway_url`, `normalize_agentcore_workload_name`. AWS-free so governance can parse a policy without the optional extra. |
 | Kiro relay protocol v1 | `relay_client/protocol.py` | Every frame size, timeout, close code and error code of the relay's host leg (`PING_INTERVAL_SECONDS`, `SILENCE_REPLACE_SECONDS`, `BACKOFF_STEPS_SECONDS`, `MAX_TEXT_FRAME_BYTES`, `CLOSE_*`, `ERR_*`). `test/test_relay_client_protocol.py` pins them to the copied contract fixtures. The relay's own names have no built-in default: they come from the lease answer, or from the `RelaySettings` an edition builds with its own host token source (`relay_client/provider.py`). |
-| Built-in skills | `builtin_skills/<name>/SKILL.md` | Frontmatter (`always`, `triggers`, `dir`) is the skill's own contract. This is the only tree copied into a user's `~/.kiro/crew/skills/`, so a skill any shipped feature, tool or doc references MUST live here. The top-level `skills/` tree is repo-checkout-only and reaches no installed user. |
+| Built-in skills | `builtin_skills/<name>/SKILL.md` | Frontmatter (`always`, `triggers`, `dir`) is the skill's own contract. It and `deploy/skills/` (installed by `kiro_crew.deploy`) are the core trees copied into every user's `~/.kiro/crew/skills/`, so a skill any shipped feature, tool or doc references MUST live in one of them. The top-level `skills/` tree is repo-checkout-only and reaches no installed user. |
 
 Other style rules:
 
@@ -221,8 +221,10 @@ a plain re-export silently stops the patch reaching the moved code.
 Windows) on every change, including the leaf-test and frontend-only reductions,
 and pins every rule. Only tracked files count, so `git add` a new file before
 checking it locally.
-Generated output, vendored code, data, prose and workflow YAML are exempt; the
-script's `EXEMPTIONS` table names each one with its reason. A line counts the way
+Generated output (the regenerated Python client under
+`packages/kirocrew-client-py/kirocrew_client/_generated/` included), vendored code,
+data, prose and workflow YAML are exempt; the script's `EXEMPTIONS` table names each
+one with its reason. A line counts the way
 `wc -l` counts it, plus one for an unterminated last line.
 
 The files that were already over the cap are listed in
@@ -418,7 +420,11 @@ same move as `PYTHONIOENCODING` for a Python child: prefix the command with
 known. Pinning only this end raises `UnicodeDecodeError` on a legacy code page,
 and leaving both ends on the code page silently best-fits an unrepresentable
 character away. Use the BOM-less `UTF8Encoding` spelling so no host prepends a
-byte-order mark to the first field.
+byte-order mark to the first field. Constrained Language Mode (an AppLocker or
+WDAC policy) refuses that assignment and keeps the code page, so a read that must
+work there writes ASCII instead: `process_command_line` has PowerShell print the
+UTF-16 code units in decimal (`[int[]][char[]]$text -join ' '`) and joins them
+back in Python.
 
 ## Frontend
 

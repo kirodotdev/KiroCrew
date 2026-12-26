@@ -1,7 +1,8 @@
 """The spawn audit's benign-spawn rows for the desktop: computer use, speech and voice.
 
-These spawns run on the user's own desktop session: the computer-use overlay and app
-launches, the speech and transcription helpers, and the host voice list.
+These spawns run on a desktop session, the user's own or the private desktop: the
+computer-use overlay, app launches and private desktop trees, the speech and
+transcription helpers, and the host voice list.
 ``spawn_audit_helpers.BENIGN_PACKAGE_SPAWNS`` is the union of this table, the agent
 harness table in ``spawn_audit_agent_spawns.py`` and the rest of the package's rows. A
 row is keyed by ``<relpath>::<enclosing function>``, and a comment above a row or a run
@@ -81,16 +82,23 @@ BENIGN_DESKTOP_SPAWNS: frozenset[str] = frozenset(
         # computer-use.md § Known limitations), not a new plane.
         "computer_use/launch_windows.py::spawn_detached",
         "computer_use/launch_macos.py::spawn_detached",
-        # The upstream desktop driver child: argv is the installed, hash-verified
-        # pinned binary plus the fixed ``mcp`` verb; env is the allowlist fence in
-        # ``driver_runtime/env.py``; cwd its private home. Tool calls travel on its
-        # pipes as data, never as argv, and only a closed allowlist of tool names.
-        "computer_use/driver_runtime/supervisor.py::_default_spawn",
         # Linux app launch: the argv is the Exec line of a root-owned desktop entry
         # in a root-owned system directory, resolved to a root-owned program, with
         # every field code removed; the caller supplies only the NAME that selects
         # the entry (pinned by test_computer_use_launch_linux.py).
         "computer_use/launch_linux.py::spawn_detached",
+        # The private desktop's tied trees: fixed helper argv and the launch targets above.
+        "computer_use/private_desktop.py::_spawn_tree",
+        # The send gate's fresh Accessibility read: `<this interpreter> -P -m
+        # kiro_crew.computer_use.ax_trust_probe`, a fixed argv (a module constant)
+        # with no shell, stdin on DEVNULL, a 3 s timeout and nothing from a caller.
+        # Spawned as the permission probe child is, and NOT sandbox-routed for the
+        # same reason: it reads the grant macOS holds for this gateway's
+        # responsible app, which a sandbox that rewrites the process identity would
+        # answer wrongly. A subprocess because the gateway's own reading never
+        # changes after its first one, and a ctypes fault ends the child, not the
+        # gateway.
+        "computer_use/ax_trust_probe.py::_spawn",
         # Apple on-device speech (macOS only). None of these takes an agent-authored
         # command: the argv is a fixed toolchain path or the helper Kiro Crew itself
         # compiled. `_build_helper` runs swiftc over a file that ships inside the

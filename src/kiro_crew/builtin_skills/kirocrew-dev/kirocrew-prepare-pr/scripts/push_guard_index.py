@@ -14,7 +14,6 @@ state, no class, and nothing its functions read at import time.
 from __future__ import annotations
 
 import os
-import shlex
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -31,6 +30,7 @@ if TYPE_CHECKING:
         _follow_renames,
         _git_paths,
         _indented,
+        _quoting,
         _tool_argv,
         _top,
         _write_list,
@@ -195,11 +195,10 @@ def _report_staged(foreign, git_dir, lead="", op=None):
                 "from what is staged, so it may hold edits of yours."
             )
         elif list_file:
-            text.append(
-                "  To clear them here instead — only when none is yours: git restore "
-                "--source=HEAD --staged --worktree --pathspec-from-file={} "
-                "--pathspec-file-nul".format(shlex.quote(list_file))
-            )
+            text.append("  To clear them here instead — only when none is yours:")
+            restore = ["git", "restore", "--source=HEAD", "--staged", "--worktree"]
+            restore += ["--pathspec-from-file=" + list_file, "--pathspec-file-nul"]
+            text += _quoting.shell_lines([restore], windows=os.name == "nt")
     else:
         text.append(
             "  Yours (staged on purpose during the {0}): unstage them, keeping your "

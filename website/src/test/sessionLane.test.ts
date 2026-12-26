@@ -58,6 +58,20 @@ describe('inferLane precedence', () => {
     expect(inferLane({ has_options: true })).toBe('waiting')
   })
 
+  it('files a session whose own turn runs under working, though its last reply offered options', () => {
+    // A sub-agent result, an inject or a wake starts a turn with no user row, so the
+    // row keeps the last reply's options while that turn runs.
+    expect(inferLane({ has_options: true, running: true })).toBe('working')
+    // A turn still waiting in fair admission is in flight, as without the options.
+    expect(inferLane({ has_options: true, running: true, admission_queued: true })).toBe('working')
+    // Once that turn ends or is cancelled, the options still wait on the person.
+    expect(inferLane({ has_options: true, running: false })).toBe('waiting')
+    expect(inferLane({ has_options: true, interrupted: true })).toBe('waiting')
+    // An owed approval or question still outranks the running turn.
+    expect(inferLane({ has_options: true, running: true, needs_input: true })).toBe('waiting')
+    expect(inferLane({ has_options: true, running: true, pending_approval: true })).toBe('needs_approval')
+  })
+
   it('files a conductor whose crew still moves under working, despite its options line', () => {
     expect(inferLane({ has_options: true }, { crewBusy: true })).toBe('working')
     expect(inferLane({}, { crewBusy: true })).toBe('working')

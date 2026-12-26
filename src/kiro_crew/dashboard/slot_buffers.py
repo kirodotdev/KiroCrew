@@ -97,6 +97,35 @@ _LOWERCASE_HEX_DIGITS = frozenset("0123456789abcdef")
 #: The longest parent session key a fork keeps: the session-key bound the note hold uses.
 MAX_FORK_PARENT_KEY_CHARS = STOP_DECLINED_KEY_MAX_CHARS
 
+#: The most of the metadata line a turn's opening-row copy may take, measured as
+#: the line encodes it (JSON with ASCII escaping): ``pinned_memory.HEADER_MAX_BYTES``
+#: (the 64 KiB ``TRANSCRIPT_HEADER_MAX_BYTES`` less 8 KiB for the line's other
+#: fields), less 8 KiB more so a chat holding this copy still has room for a pin.
+TURN_PROMPT_LINE_MAX_BYTES = TRANSCRIPT_HEADER_MAX_BYTES - 16 * 1024
+
+
+def turn_prompt_for_line(prompt: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*prompt* when the metadata line can carry it as ``turn_in_flight_prompt``, else ``None``.
+
+    A longer copy would make export, pins and ``/note`` read the chat's header as
+    unreadable for the whole turn. Only the writers of the line apply it: the slot
+    keeps its in-memory copy, and a restore still checks a stored copy under
+    ``local_turn_prompt_within_bounds`` alone. ``None`` is the dropped-copy path,
+    where the generation alone flags the turn.
+    """
+    if prompt is None:
+        return None
+    size = turn_prompt_line_bytes(prompt)
+    return prompt if size is not None and size <= TURN_PROMPT_LINE_MAX_BYTES else None
+
+
+def turn_prompt_line_bytes(prompt: dict[str, Any]) -> int | None:
+    """*prompt*'s size as the metadata line encodes it, or ``None`` when it does not encode."""
+    try:
+        return len(json.dumps(prompt))
+    except (TypeError, ValueError):
+        return None
+
 
 def bounded_transcript_created_at(value: object) -> str:
     """A transcript's `created_at` when it fits `MERGED_FROM_MAX_CREATED_AT_CHARS`.

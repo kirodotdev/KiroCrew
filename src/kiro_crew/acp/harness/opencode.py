@@ -23,12 +23,14 @@ import logging
 import os
 import re
 import subprocess as subprocess_mod
-from typing import Any, Collection
+import time
+from typing import Any, Collection, Sequence
 
 import kiro_crew.agent_sdk.project_config_gate as project_config_gate
 from kiro_crew import acp_tool_gate, platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.harness.base import ProcessAdapter, ProcessSession, SpawnContext, SpawnPlan
+from kiro_crew.acp.harness.version_check import version_check_outcome
 from kiro_crew.acp.harness_tool_names import (
     MAX_HARNESS_CONFIG_MCP_SERVERS,
     MAX_HARNESS_TOOL_NAME_LEN,
@@ -129,6 +131,17 @@ def _opencode_version_remedy() -> str:
     )
 
 
+def _opencode_version_check_remedy() -> str:
+    """What an operator does when the version check itself did not finish."""
+    return (
+        "Kiro Crew runs this check with a time limit and, when one is on, its sandbox, "
+        "so it can fail on a busy computer even when a tested release is installed. "
+        "Send the message again to retry. If it keeps failing, run "
+        f"'{OPENCODE_BIN} {' '.join(_OPENCODE_VERSION_ARGS)}' and install a tested release "
+        f"with '{OPENCODE_INSTALL_COMMAND}' if that command fails too."
+    )
+
+
 #: The first dotted version pair in a harness banner. The banner's exact wording is
 #: the binary's to choose, so the scan looks for the number rather than anchoring the
 #: line: "1.19.0", "opencode 2.0.27" and a build-prefixed string all carry the major
@@ -186,9 +199,11 @@ def _opencode_reported_major(session: ProcessSession, argv: list[str]) -> int | 
     same trust level; it carries no config seed, since the version has nothing to
     do with any session's routing.
 
-    ``None`` covers every failure -- the child would not run, exited non-zero, or
-    printed no readable version -- so the caller's refusal closes the gate on an
-    answer it could not read rather than opening it.
+    ``None`` when the child exited 0 with no readable version. A child that would
+    not run, ran out of time or exited non-zero raises ``OSError`` or
+    ``SubprocessError``: the check did not finish, which says nothing about the
+    installed version. The caller refuses both, closing the gate on an answer it
+    could not read rather than opening it.
     """
     # The session's own credential repair and PATH augmentation, owned by the client
     # and read there at call time, so the probe's environment is built by the same
@@ -202,30 +217,27 @@ def _opencode_reported_major(session: ProcessSession, argv: list[str]) -> int | 
         )
     )
     env["PATH"] = augmented_path(env.get("PATH", ""))
-    try:
-        # In its own process group, so a timeout ends everything the probe started.
-        completed = platform_compat.run_killing_tree_on_timeout(
-            argv,
-            cwd=session._spawn_work_dir,
-            env=env,
-            start_new_session=platform_compat.IS_POSIX,
-            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=_OPENCODE_VERSION_TIMEOUT_S,
-        )
-    except (OSError, subprocess_mod.SubprocessError):
-        return None
+    # In its own process group, so a timeout ends everything the probe started.
+    completed = platform_compat.run_killing_tree_on_timeout(
+        argv,
+        cwd=session._spawn_work_dir,
+        env=env,
+        start_new_session=platform_compat.IS_POSIX,
+        creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=_OPENCODE_VERSION_TIMEOUT_S,
+    )
     if completed.returncode != 0:
-        return None
+        raise subprocess_mod.CalledProcessError(completed.returncode, argv, stderr=completed.stderr)
     return _parse_opencode_major(completed.stdout)
 
 
 async def _opencode_version_refusal(
     session: ProcessSession,
-    opencode_bin: str,
+    command: Sequence[str],
     *,
     sandbox_mode: str,
     hidden: tuple[str, ...],
@@ -251,15 +263,23 @@ async def _opencode_version_refusal(
     version_argv, cleanup = await launch_mod.wrap_harness_child(
         wrap_argv_async,
         ACP_BACKEND_OPENCODE,
-        [opencode_bin, *_OPENCODE_VERSION_ARGS],
+        [*command, *_OPENCODE_VERSION_ARGS],
         mode=sandbox_mode,
         strip_python_env=True,
         extra_hidden_dirs=hidden,
         extra_expose_files=expose,
         _prepare=wrap_argv,
     )
+    started = time.monotonic()
     try:
         major = await asyncio.to_thread(_opencode_reported_major, session, version_argv)
+    except (OSError, subprocess_mod.SubprocessError) as exc:
+        outcome = version_check_outcome("opencode", exc, time.monotonic() - started)
+        return (
+            f"the version check of the resolved binary did not finish ({outcome}), so the "
+            f"launch cannot establish it is the tested major {tested}",
+            _opencode_version_check_remedy(),
+        )
     finally:
         # The same contract as the read-back's artifact: wrap_argv leaves a
         # launcher file the child consumes at exec, reclaimed as soon as the
@@ -952,7 +972,7 @@ def refuse_native_mount_of_unhonoured(session: ProcessSession) -> None:
 
 async def _wrapped_opencode_read_back(
     session: ProcessSession,
-    opencode_bin: str,
+    command: Sequence[str],
     config_content: str,
     sandbox_mode: str,
     hidden: tuple[str, ...],
@@ -972,7 +992,7 @@ async def _wrapped_opencode_read_back(
     readback_argv, readback_cleanup = await launch_mod.wrap_harness_child(
         wrap_argv_async,
         ACP_BACKEND_OPENCODE,
-        [opencode_bin, *_OPENCODE_CONFIG_READBACK_ARGS],
+        [*command, *_OPENCODE_CONFIG_READBACK_ARGS],
         mode=sandbox_mode,
         strip_python_env=True,
         extra_hidden_dirs=hidden,
@@ -1031,6 +1051,13 @@ class OpencodeLaunch(ProcessAdapter):
         opencode_bin, argv, spawn_label, stderr_label = await launch_mod.resolve_self_served_launch(
             self.backend
         )
+        # On Windows an npm ``.cmd`` shim would start every child through cmd.exe, which
+        # drops a UNC work dir, so the probe, the read-back and the session run the file
+        # it launches. OFF-LOOP: it stats the npm layout.
+        command = await asyncio.to_thread(
+            launch_mod.self_served_command, self.backend, opencode_bin, session._extra_env
+        )
+        argv = [*command, *argv[1:]]
         # Translate the agent spec into this session's MCP array HERE, for exactly
         # the reason the claude adapter does it in its own launch: the translation
         # reads disk, and doing it at the shared session/new call site would put an
@@ -1047,7 +1074,7 @@ class OpencodeLaunch(ProcessAdapter):
         # read-back it was never measured against never runs.
         version_issue, version_remedy = await _opencode_version_refusal(
             session,
-            opencode_bin,
+            command,
             sandbox_mode=ctx.sandbox_mode,
             hidden=hidden,
             expose=expose,
@@ -1129,7 +1156,7 @@ class OpencodeLaunch(ProcessAdapter):
                 )
         routing_issue, routing_remedy = await _wrapped_opencode_read_back(
             session,
-            opencode_bin,
+            command,
             self._config_content,
             ctx.sandbox_mode,
             hidden,
@@ -1186,7 +1213,7 @@ class OpencodeLaunch(ProcessAdapter):
             if servers_off != self._config_content:
                 off_issue, _remedy = await _wrapped_opencode_read_back(
                     session,
-                    opencode_bin,
+                    command,
                     servers_off,
                     ctx.sandbox_mode,
                     hidden,

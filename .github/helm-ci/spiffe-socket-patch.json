@@ -1,0 +1,4 @@
+[
+  {"op": "add", "path": "/spec/template/spec/volumes/-", "value": {"name": "spiffe-workload-api", "csi": {"driver": "csi.spiffe.io", "readOnly": true}}},
+  {"op": "add", "path": "/spec/template/spec/initContainers/0/volumeMounts/-", "value": {"name": "spiffe-workload-api", "mountPath": "/spiffe-workload-api", "readOnly": true}}
+]

@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
+import subprocess
+import sys
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from typing import Any
 
 import aiohttp
+
+logger = logging.getLogger(__name__)
 
 #: The environment keys the HTTP clients read, before stdlib normalization.
 _PROXY_ENV_VARS = (
@@ -21,6 +28,12 @@ _PROXY_ENV_VARS = (
 #: The normalized keys returned by ``getproxies_environment``.
 HTTP_PROXY_KEYS = ("https", "http", "all")
 _USABLE_PROXY_SCHEMES = frozenset({"http", "https"})
+#: The current user's Windows proxy settings; ``AutoConfigURL`` names a setup (PAC) script.
+_INTERNET_SETTINGS_KEY = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+#: The macOS configuration-store tool, by absolute path so no ``PATH`` entry answers for it.
+_SCUTIL = "/usr/sbin/scutil"
+_SCUTIL_TIMEOUT_SECS = 2.0
+_PAC_NOTICE_TASK: asyncio.Task[None] | None = None  # process-cache-ok: notice task ref, never read
 
 
 class ProxyUnavailable(aiohttp.ClientError):
@@ -85,13 +98,25 @@ def _channel_system_proxy() -> str | None:
     return proxies.get("https") or proxies.get("http") or None
 
 
+def names_proxy(env: dict[str, str]) -> bool:
+    """Whether the environment snapshot *env* sets a ``*_proxy`` variable besides ``NO_PROXY``.
+
+    ``NO_PROXY`` (the ``no`` key) lists hosts to reach directly and names no route,
+    so an environment holding only it leaves the route to the OS settings, as an
+    empty one does and as :func:`env_or_system_proxy` does.
+    """
+    return any(key != "no" for key in env)
+
+
 def _pick(env: dict[str, str], *, for_aiohttp: bool = True) -> str | None:
     """Select from an environment snapshot, else the OS settings.
 
-    The OS is read only when the environment sets no proxy variable at all, as
-    ``urllib.request.getproxies()`` does, so a lone ``NO_PROXY`` stays direct.
+    The OS is read when the environment sets no proxy variable besides
+    ``NO_PROXY``, so a lone ``NO_PROXY`` does not hide the OS route
+    (``urllib.request.getproxies()`` would return the environment mapping and
+    stop there).
     """
-    if env:
+    if names_proxy(env):
         return usable_proxy(env, HTTP_PROXY_KEYS, schemeless=True, for_aiohttp=for_aiohttp)
     return usable_proxy(_system_proxies(), configured_keys=("socks",))
 
@@ -110,17 +135,17 @@ def resolve_proxy(url: str, *, for_aiohttp: bool = True) -> str | None:
     HTTP proxy. aiohttp rejects one with an error that repeats it, password
     included, so for aiohttp it is refused with the redacted ``ProxyUnavailable``.
 
-    As on main, nothing configured returns before the bypass list is read, so the
-    settings are read no more often than ``getproxies()`` and ``proxy_bypass()`` did.
-    A bypassed destination stays direct even when the configured route is unusable.
+    Nothing configured returns before the bypass list is read. A bypassed
+    destination stays direct even when the configured route is unusable.
     """
+    env = proxy_environment()
     try:
-        proxy = _pick(proxy_environment(), for_aiohttp=for_aiohttp)
+        proxy = _pick(env, for_aiohttp=for_aiohttp)
     except ProxyUnavailable:
-        if is_bypassed(url):
+        if is_bypassed(url, env):
             return None
         raise
-    if proxy is None or is_bypassed(url):
+    if proxy is None or is_bypassed(url, env):
         return None
     return proxy
 
@@ -171,10 +196,10 @@ def usable_entry(
             # included, so for aiohttp one with userinfo is unusable, not passed on.
             if for_aiohttp and "@" in proxy:
                 continue
-            # A bare ``host:port`` reads as ``http://host:port``, as the HTTP clients read it.
+            # aiohttp needs an absolute proxy URL even for a bare host:port.
             url = f"http://{proxy}"
         if _scheme(url) in _USABLE_PROXY_SCHEMES:
-            return proxy
+            return url if for_aiohttp else proxy
     return None
 
 
@@ -190,6 +215,90 @@ def _os_reader() -> Callable[[], dict[str, str]] | None:
     )
 
 
+def warn_pac_only_proxy() -> None:
+    """Log one warning when the Windows or macOS proxy is set only by a setup (PAC) script.
+
+    The Windows and macOS settings readers return only a static proxy and nothing
+    here runs a PAC script, so with no proxy variable set such a host connects
+    directly.
+    """
+    if sys.platform not in ("win32", "darwin"):
+        return
+    if names_proxy(proxy_environment()) or _system_proxies():
+        return
+    windows = sys.platform == "win32"
+    if _pac_script_url() if windows else _macos_pac_script_url():
+        logger.warning(
+            "%s proxy: only a setup script (PAC) is set, which the gateway cannot "
+            "run, so it connects directly; if this network needs a proxy, set "
+            "HTTPS_PROXY to the proxy the script returns and NO_PROXY to the hosts it "
+            "sends direct",
+            "Windows" if windows else "macOS",
+        )
+
+
+def _pac_script_url() -> str:
+    """The current user's ``AutoConfigURL``, or ``""`` when none is set."""
+    # Typed ``Any``: mypy runs with ``--platform linux``, where ``winreg``'s
+    # attributes are absent (the shape ``browser_harness.discover`` uses).
+    import winreg as _winreg
+
+    winreg: Any = _winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _INTERNET_SETTINGS_KEY) as key:
+            return str(winreg.QueryValueEx(key, "AutoConfigURL")[0])
+    except OSError:
+        return ""
+
+
+def _macos_pac_script_url() -> str:
+    """The enabled ``ProxyAutoConfigURLString`` that ``scutil --proxy`` prints, or ``""``.
+
+    Only top-level keys count, the global settings the static reader also reads;
+    a nested dictionary (``__SCOPED__``) holds one interface's settings.
+    """
+    try:
+        done = subprocess.run(
+            [_SCUTIL, "--proxy"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_SCUTIL_TIMEOUT_SECS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    settings: dict[str, str] = {}
+    depth = 0
+    for line in done.stdout.splitlines():
+        entry = line.strip()
+        if entry.startswith("}"):
+            depth -= 1
+        elif depth == 1:
+            key, _, value = entry.partition(" : ")
+            settings[key] = value
+        if entry.endswith("{"):
+            depth += 1
+    if settings.get("ProxyAutoConfigEnable") != "1":
+        return ""
+    return settings.get("ProxyAutoConfigURLString", "")
+
+
+def start_pac_proxy_notice() -> None:
+    """Schedule the notice in the background so it never delays gateway readiness."""
+    global _PAC_NOTICE_TASK
+
+    async def _run() -> None:
+        try:
+            await asyncio.to_thread(warn_pac_only_proxy)
+        except Exception:
+            logger.debug("PAC proxy notice failed", exc_info=True)
+
+    _PAC_NOTICE_TASK = asyncio.create_task(_run(), name="pac-proxy-notice")
+
+
 def _scheme(proxy: str) -> str:
     """The proxy URL's scheme, or ``""`` when it names no host or a malformed port."""
     try:
@@ -200,13 +309,27 @@ def _scheme(proxy: str) -> str:
     return parsed.scheme.lower() if parsed.hostname else ""
 
 
-def is_bypassed(url: str) -> bool:
+def is_bypassed(url: str, env: dict[str, str]) -> bool:
     """Whether the environment or OS bypass names *url*'s host and port.
 
+    *env* is the caller's :func:`proxy_environment` snapshot.
     ``urllib.request.proxy_bypass`` reads the environment's ``NO_PROXY`` when any
-    proxy variable is set and the Windows or macOS bypass list otherwise.
+    ``*_proxy`` variable is set and the Windows or macOS bypass list otherwise.
+    When *env* holds only ``NO_PROXY``, the route is the OS's, so the OS bypass
+    list applies beside ``NO_PROXY``.
     """
-    return _host_matches(url, [urllib.request.proxy_bypass])
+    checks: list[Callable[[str], bool]] = [urllib.request.proxy_bypass]
+    os_bypass = _os_bypass()
+    if env and os_bypass is not None and not names_proxy(env):
+        checks.append(os_bypass)
+    return _host_matches(url, checks)
+
+
+def _os_bypass() -> Callable[[str], bool] | None:
+    """Return the Windows or macOS bypass-list check, if this platform has one."""
+    return getattr(urllib.request, "proxy_bypass_registry", None) or getattr(
+        urllib.request, "proxy_bypass_macosx_sysconf", None
+    )
 
 
 def _host_matches(url: str, checks: list[Callable[[str], bool]]) -> bool:

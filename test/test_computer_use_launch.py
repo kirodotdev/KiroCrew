@@ -99,6 +99,20 @@ class TestLaunchResolutionTrust:
     :class:`TestWindowsHostCatalog`, which stays Windows-only.
     """
 
+    @pytest.fixture(autouse=True)
+    def _standard_token(self, _floor_monkeypatch):
+        """The token holds no privilege that changes a file whatever its DACL says.
+
+        A standard user's token, on every host: off Windows the privilege read answers
+        unknown, and CI's elevated runner holds take-ownership and restore, either of which
+        refuses every target before the rules here are reached.
+        """
+        from kiro_crew.computer_use import windows_rights_by_open
+
+        _floor_monkeypatch.setattr(
+            windows_rights_by_open, "held_privileges", lambda: frozenset(), raising=False
+        )
+
     @staticmethod
     def _protected(monkeypatch, root, *, writable=False):
         r"""Treat *root* as a protected install root, with its folder and file answers scripted.
@@ -652,6 +666,18 @@ class TestLaunchResolutionTrust:
         launch = self._catalog(monkeypatch, [self._entry("cmd.exe", real)])
         with pytest.raises(ComputerUseError) as caught:
             launch.resolve_target("cmd")
+        assert "command interpreter" in str(caught.value)
+
+    @pytest.mark.parametrize("exe", ["git-bash.exe", "git-cmd.exe", "mintty.exe"])
+    def test_a_git_for_windows_shell_host_is_refused(self, monkeypatch, tmp_path, exe):
+        # Git for Windows installs these under Program Files, so they pass the
+        # protected-root rule like cmd.exe does, and each opens an interactive shell.
+        root = tmp_path / "Program Files"
+        real = self._binary(root, exe)
+        self._protected(monkeypatch, root)
+        launch = self._catalog(monkeypatch, [self._entry(exe, real)])
+        with pytest.raises(ComputerUseError) as caught:
+            launch.resolve_target(exe[: -len(".exe")])
         assert "command interpreter" in str(caught.value)
 
     def test_a_shell_QUERY_is_refused_even_when_it_resolves_elsewhere(self, monkeypatch):

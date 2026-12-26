@@ -400,10 +400,11 @@ export function stateLabelKey(state: McpRowState, refusal?: LaunchRefusal): stri
  * The one line a row's Details gives for WHY it is in its state. Read only from
  * what the gateway sent: the row's own flags and, for a paused row, its refusal.
  * A row that cannot share names its reason in this order: it opts into the
- * session label, it asks for the chat's roots, it is denylisted. A row with
- * none of these has no stdio pipe. The label comes first because no folder
- * answer changes it, so a server that both opts in and asks for roots must not
- * offer the roots answer that would change nothing (`offersRootsAnswer`).
+ * session label, the edition keeps it per chat, it is denylisted, it asks for
+ * the chat's roots. A row with none of these has no stdio pipe. Roots come
+ * last because no folder answer changes the others, so a server that
+ * also asks for roots must not offer the roots answer that would change nothing
+ * (`offersRootsAnswer`).
  */
 export function detailsWhyKey(
   s: McpManagedServer,
@@ -413,8 +414,9 @@ export function detailsWhyKey(
   switch (state) {
     case 'no_stub':
       if (s.session_label === true) return 'pages.mcpManagement.why_session_label'
-      if (s.cwd_roots === true) return 'pages.mcpManagement.why_roots'
-      return s.denylisted ? 'pages.mcpManagement.why_credentials' : 'pages.mcpManagement.why_no_stdio'
+      if (s.edition_per_chat === true) return 'pages.mcpManagement.why_edition_per_chat'
+      if (s.denylisted) return 'pages.mcpManagement.why_credentials'
+      return s.cwd_roots === true ? 'pages.mcpManagement.why_roots' : 'pages.mcpManagement.why_no_stdio'
     case 'needs_reapproval':
       if (refusal && !launchIsApprovable(refusal)) return 'pages.mcpManagement.approval_not_approvable_here'
       if (refusal?.reason === 'added_outside_dashboard') {
@@ -475,11 +477,19 @@ export function needsCwdAnswer(s: McpManagedServer): boolean {
  * owner's answer that it does not use the folder. That answer (`not_used`)
  * disagrees with roots, so once it is saved the gateway reports the row as
  * shareable again and the offer goes. A server that also opts into the session
- * label is never offered it: the label keeps it per chat whatever the folder
- * answer says, so the offer would promise a share that cannot happen.
+ * label, that the edition keeps per chat, or that hands out credentials
+ * (`denylisted`) is never offered it: each keeps it
+ * per chat whatever the folder answer says, so the offer would promise a share
+ * that cannot happen.
  */
 export function offersRootsAnswer(s: McpManagedServer): boolean {
-  return s.cwd_roots === true && s.cwd_use !== 'not_used' && s.session_label !== true
+  return (
+    s.cwd_roots === true &&
+    s.cwd_use !== 'not_used' &&
+    s.session_label !== true &&
+    s.edition_per_chat !== true &&
+    !s.denylisted
+  )
 }
 
 /** Marked servers whose launch waits for the operator's OK, and can get it here. */
@@ -545,9 +555,15 @@ export function launchDiff(refusal: LaunchRefusal): {
   }
 }
 
-/** Bytes as GiB with one decimal, the number only: the unit is in the catalog. */
-export function gibNumber(bytes: number): number {
-  return Math.round((bytes / 1024 ** 3) * 10) / 10
+/**
+ * Bytes as whole MiB below 1 GiB, else GiB with one decimal, stepping by 1024 as
+ * the Services page does. A reading above zero never rounds down to 0. The
+ * number and unit only: the unit's text is in the catalog.
+ */
+export function memorySize(bytes: number): { value: number; unit: 'mb' | 'gb' } {
+  const mib = Math.round(bytes / 1024 ** 2)
+  if (mib < 1024) return { value: bytes > 0 ? Math.max(1, mib) : 0, unit: 'mb' }
+  return { value: Math.round((bytes / 1024 ** 3) * 10) / 10, unit: 'gb' }
 }
 
 /** One argv as a person would type it: an arg with a space or quote is quoted. */

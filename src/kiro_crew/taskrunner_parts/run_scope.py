@@ -127,8 +127,8 @@ async def _cleanup_run_sessions(self: TaskRunner, run: Project) -> None:
                 len(failed_keys),
                 run.task_id,
             )
-        # Kill the run's shared AcpRuntime after its per-step sessions are torn
-        # down (one kiro-cli process for the whole run).
+        # Kill the run's shared AcpRuntime (the one process its steps run on,
+        # when they share one) after its per-step sessions are torn down.
         await self._release_run_runtime(run)
     finally:
         if _CLEANUPS_IN_FLIGHT.get(in_flight) is cleanup:
@@ -143,13 +143,13 @@ async def _grant_run_trust(self: TaskRunner, run: Project, enabled: bool) -> Non
 
     Async, and both halves are offloaded: each writes a SEL event, and arming
     additionally consults the ``approval_modes`` policy. Both callers are async
-    methods, so running either inline put that filesystem work on the gateway's
-    event loop.
+    methods, so running either inline would put that filesystem work on the
+    gateway's event loop.
 
     The flag is set FROM the activation result, never ahead of it. Arming can
-    now be refused -- an ``approval_modes`` deny of ``yolo`` disables scoped
-    grants too -- and assigning the flag first meant a refused arm still
-    persisted and reported ``auto_approve: True`` with no authoritative grant
+    be refused -- an ``approval_modes`` deny of ``yolo`` disables scoped grants
+    too -- and a flag assigned first would persist and report
+    ``auto_approve: True`` for a refused arm, with no authoritative grant
     behind it. That is the exact divergence this function exists to prevent,
     so the refusal has to reach the flag.
     """

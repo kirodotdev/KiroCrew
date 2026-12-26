@@ -32,6 +32,9 @@ from kiro_crew.safety_override import reset_singleton, safety_override
 from kiro_crew.task_models import Project
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner, _auto_approve_scope
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 
 @pytest.fixture(autouse=True)
 def _reset_safety_override():

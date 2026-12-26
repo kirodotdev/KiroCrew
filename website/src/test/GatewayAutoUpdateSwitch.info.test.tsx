@@ -74,6 +74,28 @@ describe('GatewayAutoUpdateSwitch', () => {
     }
   })
 
+  it('reads a config with no overnight_update key as off, the default', async () => {
+    const answer = (body: unknown) => ({
+      ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body),
+      headers: new Headers({ 'content-type': 'application/json' }),
+    })
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
+      const url = String(input)
+      if (url.includes('/api/config/kirocrew')) return answer({})
+      return answer({ overlay_override: false, overnight_update_applies: true })
+    }))
+    try {
+      const store = createTestStore()
+      store.dispatch(sseStatus({ ...BLANK_STATUS, update_auto_effect: 'install' } as never))
+      renderWithProviders(<GatewayAutoUpdateSwitch />, { store })
+      const sw = screen.getByRole('switch')
+      await waitFor(() => expect(sw).not.toHaveAttribute('aria-disabled', 'true'))
+      expect(sw).toHaveAttribute('aria-checked', 'false')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('keeps the switch usable and on where the overnight update applies despite a notify effect', async () => {
     // A policy provider (an edition's own updater) makes the staging effect
     // notify, but its restart path brings the update in overnight.

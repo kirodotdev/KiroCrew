@@ -26,7 +26,8 @@ reply from its verdict. Every condition must pass, in this order:
 5. no row of the recorded span, the ones the turn cap leaves out included, and no
    shown context row has a recorded sender who is a person other than the owner
    (:data:`NOTICE_UNAVAILABLE`). These rows are
-   the ones ``get_chat_session`` reads: recall roles, never a warm task brief;
+   the ones ``get_chat_session`` reads: ``REPLAY_ROLES``, never a steered wake or a
+   warm task brief;
 6. the span's first and last rows are still in the transcript, found by ``ts``
    (and ``meta.mid`` where recorded). A regenerate, rewind or fork archives the
    rows it drops as discarded content, which the reader never serves, so a
@@ -62,7 +63,7 @@ from typing import Any, Final
 
 from kiro_crew import memory_record_position as record_position
 from kiro_crew import memory_schema, memory_v2
-from kiro_crew.context_assembly.replay import RECALL_ROLES
+from kiro_crew.context_assembly.replay import REPLAY_ROLES, is_steered_wake
 from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
 
 NOTICE_UNAVAILABLE: Final = "The original conversation is no longer available"
@@ -132,6 +133,7 @@ def find_record(store: Any, record_id: str, *, project_dir: str | None) -> dict 
                     return None
             text = f"{row[0]}: {memory_v2.visible_json(row[1])}"
             written_at = row[2]
+            shown = {"value_json": row[1]}
         else:
             # Only the Crew episode table records edits; the legacy table has no timestamp for them.
             stamp = "updated_at" if store._lineage == memory_schema.LINEAGE_CREW else "NULL"
@@ -143,16 +145,22 @@ def find_record(store: Any, record_id: str, *, project_dir: str | None) -> dict 
             if row is None:
                 return None
             kind, text, written_at = "episode", str(row[0]), row[1]
+            shown = {"text": row[0]}
         meta = db.execute(
             "SELECT source_ref FROM memory_record_meta WHERE record_id=?", (record_id,)
         ).fetchone()
         position = record_position.read(db, record_id)
+        from kiro_crew import memory_verdicts
+
+        shown_version = memory_verdicts.version(shown, memory_verdicts.key(store, db))
     # Outside the hold: the eligibility read takes the store lock itself.
     if record_id in store._ineligible_ids([record_id]):
         return None
     changed = position is not None and written_at is not None and position.predates(written_at)
     return {
         "id": record_id,
+        # The version of the value read here, which the reference shows and memory_rate checks.
+        "version": shown_version,
         "kind": kind,
         "text": text,
         "quote": _quote(meta[0] if meta else None),
@@ -220,11 +228,13 @@ def excerpt(
         return None
 
     def shown(part: list[dict]) -> list[dict]:
-        # The rows get_chat_session reads: recall roles, never a warm task brief.
+        # The rows get_chat_session reads: never a steered wake or a warm task brief.
         return [
             row
             for row in part
-            if row.get("role") in RECALL_ROLES and not is_warm_task_brief_message(row)
+            if row.get("role") in REPLAY_ROLES
+            and not is_steered_wake(row)
+            and not is_warm_task_brief_message(row)
         ]
 
     before = shown(rows[:first])[-CONTEXT_TURNS:]
@@ -279,13 +289,44 @@ def _slack_owner_id() -> str:
     return live or os.environ.get(CRED_OWNER_ID, "").strip()
 
 
+def _sender_damaged(row: dict, meta: object) -> bool:
+    """Whether the fields naming *row*'s sender read with U+FFFD.
+
+    The row's and its ``meta``'s key names (a damaged ``source_user`` key hides
+    the value), the ``source_user`` value and the stamped author. Other ``meta``
+    values (a file snapshot read with U+FFFD) say nothing about the sender.
+    """
+    from kiro_crew.shared_crew.attribution import MESSAGE_AUTHOR_META_KEY
+
+    keys: list[object] = list(row)
+    author: object = None
+    if isinstance(meta, dict):
+        keys += list(meta)
+        author = meta.get(MESSAGE_AUTHOR_META_KEY)
+    return _holds_replacement((keys, row.get("source_user"), author))
+
+
+def _holds_replacement(value: object) -> bool:
+    """Whether any string inside *value* holds U+FFFD."""
+    if isinstance(value, str):
+        return "\ufffd" in value
+    if isinstance(value, dict):
+        return any(_holds_replacement(k) or _holds_replacement(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_holds_replacement(v) for v in value)
+    return False
+
+
 def _by_another_person(row: object, slack_owner: str) -> bool | None:
     """Whether *row*'s recorded sender is a person other than the owner.
 
     ``None`` when the row has no recorded sender: no person as its stamped author
     and no Slack member id in ``source_user``. A Slack member id counts as another
     person's unless it is the owner's *slack_owner* id, so while that id is not
-    known every Slack member id does.
+    known every Slack member id does. A sender field that reads with U+FFFD (a
+    byte on disk that was not UTF-8, as every transcript reader reads it) cannot
+    be told apart from another person's, so it counts as one
+    (:func:`_sender_damaged`).
     """
     from kiro_crew.config.sections_slack import is_slack_user_id
     from kiro_crew.shared_crew.attribution import is_person, message_author
@@ -295,6 +336,8 @@ def _by_another_person(row: object, slack_owner: str) -> bool | None:
     if not isinstance(row, dict):
         return None
     meta = row.get("meta")
+    if _sender_damaged(row, meta):
+        return True
     author = message_author(meta if isinstance(meta, dict) else None)
     if is_person(author):
         return not is_owner_principal(author)

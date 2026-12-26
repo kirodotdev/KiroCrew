@@ -505,6 +505,13 @@ class CopilotLaunch(ProcessAdapter):
             spawn_label,
             stderr_label,
         ) = await launch_mod.resolve_self_served_launch(self.backend)
+        # On Windows the session runs the file the npm ``.cmd`` shim launches, so the
+        # shim's ``cmd.exe`` does not run between Crew and the harness. OFF-LOOP: it
+        # stats the npm layout.
+        command = await asyncio.to_thread(
+            launch_mod.self_served_command, self.backend, _bin, session._extra_env
+        )
+        argv = [*command, *argv[1:]]
         # The agent spec is translated into this session's MCP array HERE, for the
         # reason every array-backed adapter does it in its own launch: the
         # translation reads disk, and doing it at the shared session/new call site
@@ -554,6 +561,10 @@ class CopilotLaunch(ProcessAdapter):
         return session._copilot_session_mcp_servers()
 
     def apply_spawn_env(self, env: dict[str, str], *, spawned_binary: str | None = None) -> None:
-        """Drop the permission sources Copilot CLI would otherwise read above the session."""
-        for name in COPILOT_DROPPED_ENV:
-            env.pop(name, None)
+        """Drop the permission sources Copilot CLI would otherwise read above the session.
+
+        Matches by the platform env-key convention (exact on POSIX, case-folded on
+        Windows), so a differently-cased Windows spelling cannot reach the child.
+        """
+        for key in [k for k in env if platform_compat.env_key_allowed(k, COPILOT_DROPPED_ENV)]:
+            del env[key]

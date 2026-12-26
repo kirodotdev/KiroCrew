@@ -337,9 +337,10 @@ def test_every_handshake_driving_spawner_closes_the_bracket():
         if "require_fresh_derived_spec" not in body:
             continue
         # Drives its own handshake: sends the `initialize` method, however the method
-        # name is spelled at that site (a constant in the client, a literal in the
-        # runtime).
-        if not _re.search(r'METHOD_INITIALIZE|"initialize"', body):
+        # name is spelled at that site (a constant in the client, a literal argument in
+        # the runtime, a JSON-RPC ``"method"`` value). A literal that is none of those,
+        # such as claude's ``settingsDelivery`` value, sends nothing.
+        if not _re.search(r'METHOD_INITIALIZE|\(\s*"initialize"|"method"\s*:\s*"initialize"', body):
             continue
         spawners.append(path.name)
         if "require_unchanged_derived_spec" in body:

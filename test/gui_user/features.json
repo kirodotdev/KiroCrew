@@ -3,17 +3,17 @@
   "raw_record_count": 387,
   "counts": {
     "smoke": 42,
-    "nightly": 157,
+    "nightly": 156,
     "native-only": 11,
-    "needs-secret": 22,
+    "needs-secret": 21,
     "excluded": 23,
-    "total": 255
+    "total": 253
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
-    "P2": 152,
-    "P3": 56
+    "P2": 151,
+    "P3": 55
   },
   "per_feature": {
     "chat": {
@@ -125,19 +125,12 @@
       "smoke": 3,
       "nightly": 4,
       "native-only": 0,
-      "needs-secret": 2,
+      "needs-secret": 1,
       "excluded": 1
     },
     "task-runner": {
       "smoke": 1,
       "nightly": 0,
-      "native-only": 0,
-      "needs-secret": 0,
-      "excluded": 0
-    },
-    "dev-fleet": {
-      "smoke": 0,
-      "nightly": 1,
       "native-only": 0,
       "needs-secret": 0,
       "excluded": 0
@@ -3490,33 +3483,6 @@
       "component": "website/src/pages/apps/useAppsData.ts"
     },
     {
-      "id": "app-auto-improvement-run",
-      "feature": "apps",
-      "title": "Auto-Improvement: connect a GitHub repo, calibrate ruler, view findings",
-      "user_story": "As a maintainer, I want to connect a GitHub repository, calibrate a performance ruler, and review findings drafted as PRs, so that only measured wins reach review.",
-      "start_url": "/auto-improvement",
-      "entry_path": "Enable Auto-Improvement > Rail > Auto-Improve > Setup panel > connect repo and base branch > calibrate ruler",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Requires git and an authenticated `gh` CLI on the gateway host plus a real GitHub repository; drafts pull requests via /api/source/pull-request."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 7,
-      "rationale": "Primary flow depends on an authenticated gh CLI and a real GitHub repo to clone, measure, and draft PRs against; the empty setup panel alone could be checked nightly but is not the primary flow.",
-      "source": [
-        "src/kiro_crew/apps/builtins/auto_improvement/app.json",
-        "website/src/apps/auto-improvement/AutoImprovementPage.tsx",
-        "website/src/apps/auto-improvement/SetupPanel.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-auto-improvement-run"
-      ],
-      "component": "website/src/apps/auto-improvement/AutoImprovementPage.tsx"
-    },
-    {
       "id": "app-aws-control-drive",
       "feature": "apps",
       "title": "AWS Control: view account health and browse the S3 cloud drive",
@@ -3609,36 +3575,6 @@
         "app-task-runner-compose-plan"
       ],
       "component": "website/src/pages/ProjectsPage.tsx"
-    },
-    {
-      "id": "dev-fleet-page",
-      "feature": "dev-fleet",
-      "title": "Manage worktrees and pods on the Dev Fleet page",
-      "user_story": "As a developer, I want to see worktrees and agent pods, so that I can coordinate parallel work.",
-      "start_url": "/dev-fleet",
-      "entry_path": "Builtin app route /dev-fleet (BuiltinAppRoute) → worktree list → pod system",
-      "preconditions": {
-        "seed": "multi-workspace",
-        "members": [],
-        "feature_flags": [],
-        "notes": "DevFleetPage.tsx with devFleetApi.ts; creates/removes git worktrees. Read-only listing only."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 4,
-      "rationale": "The page itself renders from fixture state and is the observable flow; starting a pod needs a container runtime the target lacks, so pod lifecycle stays out of the scenario. Read-only listing is safe on fixture repos; worktree deletion should not be exercised. Local git only, no network.",
-      "source": [
-        "src/kiro_crew/apps/builtins/dev_fleet/app.json",
-        "src/kiro_crew/apps/builtins/dev_fleet/server.py",
-        "website/src/App.tsx",
-        "website/src/apps/dev-fleet/DevFleetPage.tsx",
-        "website/src/apps/dev-fleet/devFleetApi.ts"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-dev-fleet-pods",
-        "dev-fleet-page"
-      ],
-      "component": "website/src/apps/dev-fleet/DevFleetPage.tsx"
     },
     {
       "id": "schedule-cron-jobs",
@@ -3930,32 +3866,28 @@
       "id": "settings-webhooks",
       "feature": "webhooks",
       "title": "Settings › Webhooks",
-      "user_story": "As an integrator, I want inbound webhook tokens and contexts, so that external systems can wake an agent.",
+      "user_story": "As an integrator, I want to connect another program to a chat, a Bot or a new chat, so that its messages reach my agent.",
       "start_url": "/settings/webhooks",
-      "entry_path": "Settings → Webhooks (preview flag + hiddenFromNav)",
+      "entry_path": "Settings → Webhooks (hiddenFromNav)",
       "preconditions": {
         "seed": "minimal",
         "members": [],
-        "feature_flags": [
-          "mc-preview-webhooks"
-        ],
-        "notes": "Surface has previewFlag PREVIEW_WEBHOOKS and hiddenFromNav; SettingsPage filters the tab; WebhooksPanel.tsx is the tab body. | Tab hidden unless PREVIEW_WEBHOOKS flag is on; badges on/no-tokens/switched-off/unknown."
+        "feature_flags": [],
+        "notes": "WebhooksPanel.tsx is the tab body: one switch, the connections with New connection, Rotate, Pause and Delete, and recent calls. Tokens without a target show only on /webhooks (Advanced)."
       },
       "runnable": "nightly",
       "estimated_steps": 4,
-      "rationale": "Token create and test POST are local; preview flag must be set in localStorage first.",
+      "rationale": "Connection create and test POST are local.",
       "source": [
         "docs/feature-map/README.md",
         "website/src/surfaces/builtins.tsx",
-        "website/src/utils/previewFlags.ts",
         "website/src/pages/SettingsPage.tsx",
         "website/src/pages/settings/WebhooksPanel.tsx",
-        "website/src/pages/settings/FeaturePreviewsSection.tsx"
+        "website/src/pages/webhooks/ConnectionDialogs.tsx"
       ],
       "priority": "P2",
       "merged_from": [
         "settings-webhooks",
-        "settings-webhooks-tab-preview-gated",
         "settings-webhooks-panel-summary"
       ],
       "component": "website/src/pages/settings/WebhooksPanel.tsx"
@@ -3966,21 +3898,18 @@
       "title": "Webhooks (full page)",
       "user_story": "As an integrator, I want inbound webhook tokens, contexts and run history on one page, so that I can debug callbacks.",
       "start_url": "/webhooks",
-      "entry_path": "Type /webhooks (preview-gated)",
+      "entry_path": "Settings > Webhooks > Advanced, or type /webhooks",
       "preconditions": {
         "seed": "minimal",
         "members": [],
-        "feature_flags": [
-          "mc-preview-webhooks"
-        ],
+        "feature_flags": [],
         "notes": "Route always registered; full-height shell (needsFixedHeight); tab keys 'sources' and 'activity'."
       },
       "runnable": "nightly",
       "estimated_steps": 4,
-      "rationale": "Local token lifecycle and a test POST; preview flag set via localStorage.",
+      "rationale": "Local token lifecycle and a test POST.",
       "source": [
         "docs/feature-map/README.md",
-        "website/src/utils/previewFlags.ts",
         "website/src/App.tsx",
         "website/src/pages/WebhooksPage.tsx",
         "website/src/pages/webhooks/requestExamples.ts"
@@ -4653,7 +4582,7 @@
           "nova-sky"
         ],
         "feature_flags": [],
-        "notes": "Invoke path needs Electron and OS accessibility permissions. | Off by default; ComputerUsePanel.tsx; live view component mounted in App.tsx. | Permission probe spawns 'python -m kiro_crew.computer_use.permission_probe'; on Linux reports unsupported/unknown. | Linux backend is a typed UnsupportedBackend; the spec says when `supported` is false the panel renders the reason and no toggle."
+        "notes": "Invoke path needs Electron and OS accessibility permissions. | Off by default; ComputerUsePanel.tsx; the live view card is drawn in the chat transcript. | Permission probe spawns 'python -m kiro_crew.computer_use.permission_probe'; on Linux reports unsupported/unknown. | Linux backend is a typed UnsupportedBackend; the spec says when `supported` is false the panel renders the reason and no toggle."
       },
       "runnable": "nightly",
       "estimated_steps": 2,
@@ -4661,7 +4590,7 @@
       "source": [
         "docs/feature-map/README.md",
         "website/src/pages/settings/ComputerUsePanel.tsx",
-        "website/src/components/ComputerUseLiveView.tsx",
+        "website/src/pages/chat/ComputerUseLiveCard.tsx",
         "website/src/App.tsx",
         "website/src/components/commandPalette/settingsRegistry.gen.ts",
         "docs/system-specs/modules/computer-use.md"
@@ -4678,10 +4607,10 @@
     {
       "id": "computer-use-live-view-pip",
       "feature": "computer-use",
-      "title": "Live view PiP mirrors screenshots the agent already read",
-      "user_story": "As a user driving a remote Mac, I want a floating picture-in-picture panel to show what the agent sees, so that I can follow its desktop actions.",
+      "title": "Live view card in the chat mirrors screenshots the agent already read",
+      "user_story": "As a user driving a remote Mac, I want a card in the chat to show what the agent sees, so that I can follow its desktop actions.",
       "start_url": "/chat",
-      "entry_path": "Chat page > Computer Use live view panel",
+      "entry_path": "Chat page > Computer Use live card",
       "preconditions": {
         "seed": "minimal",
         "members": [
@@ -5612,7 +5541,7 @@
         "seed": "minimal",
         "members": [],
         "feature_flags": [],
-        "notes": "Webhooks tab only with mc-preview-webhooks=1; Remote Crew tab hidden in embedded pane; About gets a dot when an update is available."
+        "notes": "Remote Crew tab hidden in embedded pane; About gets a dot when an update is available."
       },
       "runnable": "smoke",
       "estimated_steps": 3,
@@ -5905,15 +5834,15 @@
     {
       "id": "settings-developer-feature-previews",
       "feature": "settings",
-      "title": "Toggle feature previews (Crew Members, Chat on a crew, Webhooks)",
+      "title": "Toggle feature previews (Chat on a crew, Session environments)",
       "user_story": "As an early adopter, I want to turn on a feature preview in Settings > Developer, so that unfinished surfaces appear in the dashboard.",
       "start_url": "/settings/developer",
-      "entry_path": "Settings > Developer > Feature Previews > toggle Crew Members / Chat on a crew / Webhooks",
+      "entry_path": "Settings > Developer > Feature Previews > toggle Chat on a crew / Session environments",
       "preconditions": {
         "seed": "minimal",
         "members": [],
         "feature_flags": [],
-        "notes": "Per-device flags; Webhooks flag reveals the Settings > Webhooks tab without reload."
+        "notes": "Per-device flags; the Session environments flag reveals its Settings tab without reload."
       },
       "runnable": "nightly",
       "estimated_steps": 4,

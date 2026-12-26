@@ -75,7 +75,7 @@ function inputs(rows: Slot[], over: InputOverrides = {}): SidebarRowInputs {
 const NO_BOOST = { idlePct: [], activePct: [], hoverPct: [], mutedColors: [] }
 /** One shell object, as the facade builds one per change of any of its members. */
 const SHELL: RowShell = {
-  connected: true, mode: undefined, isMobile: false, colorMode: 'tint', defaultAgent: 'kirocrew',
+  connected: true, gatewayConnecting: false, mode: undefined, isMobile: false, colorMode: 'tint', defaultAgent: 'kirocrew',
   installedAgents: [], memoryRows: [], tagById: {}, paletteColors: [], boost: NO_BOOST, boostFor: () => NO_BOOST, recentTintCount: 3,
   dragInFlight: false, activeDraggedKey: null, activeDraggedPinnedIndex: -1, activeDraggedDrawnIndex: -1, manualSort: false,
   guideOnRowControl: undefined,
@@ -83,7 +83,7 @@ const SHELL: RowShell = {
 
 /** The row-status store's values (./rowStatus), for the answers rows read from it. */
 function status(over: Partial<RowStatus> = {}): RowStatus {
-  return { activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, unread: new Set(), ...over }
+  return { activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, reclickOff: false, unread: new Set(), forking: new Set(), ...over }
 }
 
 function scene(over: Partial<Omit<RowScene, 'local'>> & { local?: Partial<RowScene['local']> } = {}): RowScene {
@@ -135,8 +135,9 @@ describe('a peer row never carries local state', () => {
       isRunning: true,
     })
     expect(full.windowOf(thePeer).keepMounted).toBe(false)
-    expect(rowStatusOf(status({ activeSlot: 'k', unread: new Set(['k']), crewParent: 'k' }), thePeer)).toEqual({
-      isActive: false, isSidebarActiveSlot: false, reclickPanel: false, isCrewParent: false, isUnread: false, nextIsActive: false,
+    expect(rowStatusOf(status({ activeSlot: 'k', unread: new Set(['k']), crewParent: 'k', forking: new Set(['k']) }), thePeer)).toEqual({
+      isActive: false, isSidebarActiveSlot: false, reclickPanel: false, reclickHeld: false, isCrewParent: false, isUnread: false, nextIsActive: false,
+      isForking: false,
     })
   })
 
@@ -150,8 +151,9 @@ describe('a peer row never carries local state', () => {
       renameValue: 'draft', revealFlash: 'flash', pinnedOrderIndex: 0, pinnedReorderEnabled: true,
     })
     expect(views.windowOf(theLocal).keepMounted).toBe(true)
-    expect(rowStatusOf(status({ activeSlot: 'k', unread: new Set(['k']) }), theLocal)).toEqual({
-      isActive: true, isSidebarActiveSlot: true, reclickPanel: true, isCrewParent: false, isUnread: true, nextIsActive: false,
+    expect(rowStatusOf(status({ activeSlot: 'k', unread: new Set(['k']), forking: new Set(['k']) }), theLocal)).toEqual({
+      isActive: true, isSidebarActiveSlot: true, reclickPanel: true, reclickHeld: false, isCrewParent: false, isUnread: true, nextIsActive: false,
+      isForking: true,
     })
   })
 
@@ -455,12 +457,31 @@ describe('the lane order', () => {
   const c = local('c', { last_turn_ts: iso(3 * MINUTE) })
   const p = peer('c', { last_turn_ts: iso(30 * MINUTE) })
 
-  it('puts the local pinned section first in its manual order, then the sort', () => {
+  it('puts the local pinned section first, sorted by the chosen sort, then the rest', () => {
     const rows = buildSidebarRows(inputs([a, b, c, p], {
       local: { pinned: new Set(['b', 'c']), pinnedRank: new Map([['c', 0], ['b', 1]]) },
     }))
-    // The peer row's key collides with pinned `c`, but it sorts with the unpinned rows.
-    expect(keys(rows.filteredSlots)).toEqual(['c', 'b', 'a', 'inst-a:c'])
+    // Newest first inside the pinned section too: the stored pinned order says
+    // c, b, but b is the fresher pin. The peer row's key collides with pinned
+    // `c`, but it sorts with the unpinned rows.
+    expect(keys(rows.filteredSlots)).toEqual(['b', 'c', 'a', 'inst-a:c'])
+  })
+
+  it('draws the pinned section in its stored order only under Manual', () => {
+    const rows = buildSidebarRows(inputs([a, b, c], {
+      sortKey: 'manual',
+      local: { pinned: new Set(['b', 'c']), pinnedRank: new Map([['c', 0], ['b', 1]]) },
+    }))
+    expect(keys(rows.filteredSlots).slice(0, 2)).toEqual(['c', 'b'])
+  })
+
+  it('lifts a running pin to the top of the pinned section under "In progress, then newest"', () => {
+    const rows = buildSidebarRows(inputs([a, b, c], {
+      sortKey: 'active-then-date',
+      local: { pinned: new Set(['a', 'c']), pinnedRank: new Map([['a', 0], ['c', 1]]), running: new Set(['c']) },
+    }))
+    // `c` is neither the fresher pin nor first in the stored order: it is running.
+    expect(keys(rows.filteredSlots)).toEqual(['c', 'a', 'b'])
   })
 
   it('orders by search relevance while ranked, a peer row and an unranked one last', () => {
@@ -501,6 +522,74 @@ describe('the lane order', () => {
     // Only the running set changes, so the next build re-sorts on it alone.
     const after = { ...during, sortKey: 'active-then-date' as const, local: { ...during.local, running: new Set<string>() } }
     expect(keys(buildSidebarRows(after, lifted).filteredSlots)).toEqual(['inst-a:w', 'idle', 'long'])
+  })
+
+  it('lifts the unread rows under "Unread, then newest", each part newest first, pins on top', () => {
+    const pin = local('pin', { last_turn_ts: iso(9 * DAY) })
+    const newRead = local('newRead', { last_turn_ts: iso(MINUTE) })
+    const oldUnread = local('oldUnread', { last_turn_ts: iso(3 * DAY) })
+    const newUnread = local('newUnread', { last_turn_ts: iso(10 * MINUTE) })
+    const oldRead = local('oldRead', { last_turn_ts: iso(2 * DAY) })
+    // No activity time at all: last in its part, as under "Newest".
+    const noTs = local('noTs', { last_turn_ts: undefined, last_ts: undefined, created: undefined })
+    const noTsUnread = local('noTsUnread', { last_turn_ts: undefined, last_ts: undefined, created: undefined })
+    // A peer row with a colliding key is never unread here.
+    const peerTwin = peer('oldUnread', { last_turn_ts: iso(5 * MINUTE) })
+    const build = (over: InputOverrides = {}) => buildSidebarRows(inputs([noTs, oldRead, newRead, pin, noTsUnread, oldUnread, peerTwin, newUnread], {
+      sortKey: 'unread-then-date',
+      ...over,
+      local: { pinned: new Set(['pin']), unread: new Set(['oldUnread', 'newUnread', 'noTsUnread', 'pin']), ...over.local },
+    }))
+    expect(keys(build().filteredSlots)).toEqual(['pin', 'newUnread', 'oldUnread', 'noTsUnread', 'newRead', 'inst-a:oldUnread', 'oldRead', 'noTs'])
+    expect(build().isLifted(newUnread)).toBe(true)
+    expect(build().isLifted(peerTwin)).toBe(false)
+    // `unreadFirst` (the held set) is what orders, not `unread`, which the chips read.
+    const held = build({ local: { unreadFirst: new Set(['newRead']) } })
+    expect(keys(held.filteredSlots)).toEqual(['pin', 'newRead', 'inst-a:oldUnread', 'newUnread', 'oldRead', 'oldUnread', 'noTs', 'noTsUnread'])
+    // Every other sort ignores unread.
+    expect(keys(build({ sortKey: 'date-desc' }).filteredSlots)).toEqual(['pin', 'newRead', 'inst-a:oldUnread', 'newUnread', 'oldRead', 'oldUnread', 'noTs', 'noTsUnread'])
+    expect(build({ sortKey: 'date-desc' }).isLifted(newUnread)).toBe(false)
+  })
+
+  it('keeps two unread rows with the same activity time in a stable order', () => {
+    const t = iso(5 * MINUTE)
+    const rows = buildSidebarRows(inputs([local('x', { last_turn_ts: t }), local('y', { last_turn_ts: t }), local('z', { last_turn_ts: iso(MINUTE) })], {
+      sortKey: 'unread-then-date', local: { unread: new Set(['x', 'y']) },
+    }))
+    expect(keys(rows.filteredSlots)).toEqual(['x', 'y', 'z'])
+  })
+
+  it('re-sorts on a row turning unread only under "Unread, then newest"', () => {
+    const a = local('a', { last_turn_ts: iso(MINUTE) })
+    const b = local('b', { last_turn_ts: iso(DAY) })
+    const before = inputs([a, b], { sortKey: 'unread-then-date' })
+    const first = buildSidebarRows(before)
+    expect(keys(first.filteredSlots)).toEqual(['a', 'b'])
+    const next = buildSidebarRows({ ...before, local: { ...before.local, unread: new Set(['b']) } }, first)
+    expect(keys(next.filteredSlots)).toEqual(['b', 'a'])
+    // Under "Newest" an unread change reuses the lane order.
+    const newest = inputs([a, b])
+    const n1 = buildSidebarRows(newest)
+    const n2 = buildSidebarRows({ ...newest, local: { ...newest.local, unread: new Set(['b']) } }, n1)
+    expect(n2.laneOrder).toBe(n1.laneOrder)
+  })
+
+  it('marks only the read open chat held in the unread part, and only under "Unread, then newest"', () => {
+    const justRead = local('justRead', { last_turn_ts: iso(MINUTE) })
+    const stillUnread = local('stillUnread', { last_turn_ts: iso(DAY) })
+    const read = local('read', { last_turn_ts: iso(2 * DAY) })
+    const twin = peer('justRead', { last_turn_ts: iso(5 * MINUTE) })
+    const at = (over: InputOverrides) => {
+      const views = buildSidebarRows(inputs([justRead, stillUnread, read, twin], over)).views(scene())
+      return [justRead, stillUnread, read, twin].map(s => views.view(s, AT).heldUnread)
+    }
+    const held = { unread: new Set(['stillUnread']), unreadFirst: new Set(['justRead', 'stillUnread']), unreadOpenKey: 'justRead' }
+    expect(at({ sortKey: 'unread-then-date', local: held })).toEqual([true, false, false, false])
+    // Kept only because the list is held still (another chat is open): no mark.
+    expect(at({ sortKey: 'unread-then-date', local: { ...held, unreadOpenKey: 'read' } })).toEqual([false, false, false, false])
+    // Once the hold lets go (unreadFirst is unread again) no row is marked.
+    expect(at({ sortKey: 'unread-then-date', local: { unread: held.unread, unreadOpenKey: 'justRead' } })).toEqual([false, false, false, false])
+    expect(at({ sortKey: 'date-desc', local: held })).toEqual([false, false, false, false])
   })
 })
 
@@ -789,6 +878,52 @@ describe('the status hides', () => {
   })
 })
 
+describe('the Scheduled jobs chip', () => {
+  const tab = local('cron-30b9206c', { origin: 'cron', title: 'Cron: nightly' })
+  const runTab = local('cron-30b9206c-20261212', { title: 'Cron: nightly run' })
+  const opened = local('chat-9-1797000000', { origin: 'cron', title: 'worker' })
+  const mine = local('chat-1-1797000000', { origin: 'user', title: 'mine' })
+  const lookalike = local('cron-notes', { title: 'my cron notes' })
+  const all = [tab, runTab, opened, mine, lookalike]
+
+  it('matches a job tab by origin or key shape and a chat a job opened, nothing else', () => {
+    const rows = buildSidebarRows(inputs(all, { filters: { status: { active: new Set<SessionFilterKey>(['cron']) } } }))
+    expect(keys(rows.filteredSlots).sort()).toEqual(['chat-9-1797000000', 'cron-30b9206c', 'cron-30b9206c-20261212'])
+    expect(rows.statusCounts.cron).toBe(3)
+  })
+
+  it('the hide drops every job chat, a pinned one included, and keeps counting them', () => {
+    const pinnedTab = local('cron-1fb8bbfa', { origin: 'cron', pinned: true })
+    const rows = buildSidebarRows(inputs([...all, pinnedTab], {
+      local: { pinned: new Set(['cron-1fb8bbfa']) },
+      filters: { status: { hidden: new Set<SessionFilterKey>(['cron']) } },
+    }))
+    expect(keys(rows.filteredSlots).sort()).toEqual(['chat-1-1797000000', 'cron-notes'])
+    expect(rows.statusCounts.cron).toBe(4)
+  })
+
+  it('a list of job chats only goes empty under the hide, and says it is narrowed', () => {
+    const rows = buildSidebarRows(inputs([tab, runTab], { filters: { status: { hidden: new Set<SessionFilterKey>(['cron']) } } }))
+    expect(rows.filteredSlots).toEqual([])
+    expect(rows.listNarrowed).toBe(true)
+  })
+
+  it('with no job chat listed the hide drops nothing', () => {
+    const rows = buildSidebarRows(inputs([mine, lookalike], { filters: { status: { hidden: new Set<SessionFilterKey>(['cron']) } } }))
+    expect(keys(rows.filteredSlots).sort()).toEqual(['chat-1-1797000000', 'cron-notes'])
+    expect(rows.statusCounts.cron).toBe(0)
+  })
+})
+
+describe('the Conductor mode hide', () => {
+  it('drops the conductor mode chats and keeps the rest', () => {
+    const rows = buildSidebarRows(inputs([local('root', { crew_mode_root: true }), local('plain')], {
+      filters: { status: { hidden: new Set<SessionFilterKey>(['crew']) } },
+    }))
+    expect(keys(rows.filteredSlots)).toEqual(['plain'])
+  })
+})
+
 describe('the per-machine crew groups', () => {
   const a = local('a', { last_turn_ts: iso(MINUTE) })
   const runsThere = local('b', { executor: 'remote', instance_id: 'inst-a', last_turn_ts: iso(2 * MINUTE) } as Partial<Slot>)
@@ -888,7 +1023,7 @@ describe('the lanes and the folder tree', () => {
     const rows = buildSidebarRows(inputs([
       local('u', { pinned: true }), local('r'), peer('u', { running: true, pinned: true }), peer('old', { last_turn_ts: iso(2 * DAY) }),
     ], { local: { unread: new Set(['u']), running: new Set(['r']), recent: new Set(['u', 'r']) } }))
-    expect(rows.statusCounts).toEqual({ unread: 1, running: 2, pinned: 1, recent: 3, crew: 0 })
+    expect(rows.statusCounts).toEqual({ unread: 1, running: 2, pinned: 1, recent: 3, cron: 0, crew: 0 })
   })
 
   it('narrows to Crew Mode roots alone when the Crew Mode chip is on', () => {
@@ -1013,6 +1148,8 @@ describe('each output keeps its identity while its own inputs hold still', () =>
   /** `ACTIVE` with the search box empty: the search pauses the tag filter and the
    *  status chips, so a change only they read is observable only here. */
   const UNSEARCHED: SidebarRowInputs = { ...ACTIVE, filters: { ...ACTIVE.filters, search: { text: '', folderMatches: null } } }
+  /** `ACTIVE` under Manual, the one sort that reads the pinned order. */
+  const MANUAL: SidebarRowInputs = { ...ACTIVE, sortKey: 'manual' }
   /** The same leaf values in fresh outer objects, the way the facade builds them per render. */
   const rebuilt = (from: SidebarRowInputs = ACTIVE): SidebarRowInputs => ({
     ...from,
@@ -1078,7 +1215,7 @@ describe('each output keeps its identity while its own inputs hold still', () =>
     ['rows', i => ({ ...i, rows: [...i.rows, peer('z', { tags: ['t1'], title: 'zeta alpha', running: true })] })],
     ['local.folderOf', withLocal('folderOf', { a: 'F2', b: 'F2', d: 'F1', f: 'F1' })],
     ['local.pinned', withLocal('pinned', new Set(['a', 'b']))],
-    ['local.pinnedRank', withLocal('pinnedRank', new Map([['d', 0], ['a', 1]]))],
+    ['local.pinnedRank', withLocal('pinnedRank', new Map([['d', 0], ['a', 1]])), MANUAL],
     ['local.unread', withLocal('unread', new Set(['d', 'f', 'c']))],
     ['local.running', withLocal('running', new Set(['b', 'c']))],
     ['local.recent', withLocal('recent', new Set(['a']))],

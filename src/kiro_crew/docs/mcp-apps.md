@@ -35,7 +35,7 @@ administrator to list it.
 
 Routing is the required gate: the gateway daemon intercepts a routed server's tool result and resolves its `ui://` resource. Backend sharing is a separate optional pool-wide setting; neither requires hand-editing config.
 
-> **Platform:** the shared gateway is supported on macOS, Linux, and Windows. It uses a Unix-domain socket on POSIX and a named pipe on Windows.
+> **Platform:** the shared gateway is supported on macOS, Linux, and Windows. It uses a Unix-domain socket on POSIX and, on Windows, a named pipe that accepts local connections only.
 
 ### From the dashboard
 
@@ -78,7 +78,7 @@ an app may call (`_meta.ui.visibility`), and your organization's MCP policy stil
 applies. If the chat's agent is not running when an app calls its server, the app
 is told to send a message in the chat to resume it.
 
-When a sub-agent the engine runs (the **KAS sub-agents** feature preview) calls a
+When a sub-agent the engine runs (the **Kiro Agent sub-agents** feature preview) calls a
 tool that has an app, the app appears in the chat among the turn's steps, above
 the reply. Its header names the sub-agent before the server and tool, and the
 app's own calls work as they do for the agent's.
@@ -178,6 +178,10 @@ its apps render.
 
 The flag picks the destination **at render time**, so flipping it does not move
 diagrams already in your scrollback — render a new one.
+
+A Bot's own chat follows the same setting. It hides tool calls, so there the app
+appears by itself, or as the side panel control when the setting is on. An inline
+app there keeps its state while you scroll away and back.
 
 ## The `app` panel tab — a docking type with its own rules
 

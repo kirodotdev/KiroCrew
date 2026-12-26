@@ -144,6 +144,55 @@ def test_rule_with_a_clamp_function_keeps_its_current_write(tmp_path: Path) -> N
     assert _stored(config_dir, key) == below
 
 
+@pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize(
+    ("key", "bad", "floor"),
+    [
+        ("memory.history_max_days", "-5", "0"),
+        ("memory.history_max_days", "-1", "0"),
+        ("memory.history_idle_hours", "-5", "0.5"),
+        ("memory.history_idle_hours", "0.1", "0.5"),
+    ],
+)
+def test_history_number_the_loader_replaces_is_refused(
+    tmp_path: Path, capsys, key: str, bad: str, floor: str, local: bool
+) -> None:
+    """The Memory page writes these by its own route, so no PATCH rule covers them."""
+    config_dir = _config(tmp_path)
+    section, leaf = key.split(".")
+
+    for target, value in ((key, bad), (section, json.dumps({leaf: json.loads(bad)}))):
+        with pytest.raises(SystemExit) as exc:
+            _run(config_dir, target, value, local=local)
+
+        assert exc.value.code == 1
+        assert f"{key}: must be {floor} or more" in capsys.readouterr().err
+    assert _stored(config_dir, section) is None
+    assert not (config_dir / "config.local.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("key", "good"),
+    [
+        ("memory.history_max_days", 0),
+        ("memory.history_max_days", 30),
+        ("memory.history_idle_hours", 0.5),
+        ("memory.history_idle_hours", 48),
+    ],
+)
+def test_history_number_the_loader_keeps_is_stored(tmp_path: Path, key: str, good: float) -> None:
+    from kiro_crew.config import KiroCrewConfig
+
+    config_dir = _config(tmp_path)
+
+    _run(config_dir, key, json.dumps(good))
+
+    assert _stored(config_dir, key) == good
+    with patch("kiro_crew.config.loader.config_dir", return_value=config_dir):
+        loaded = KiroCrewConfig.load()
+    assert getattr(loaded.memory, key.split(".")[1]) == good
+
+
 def test_number_settings_has_no_rule_for_is_stored(tmp_path: Path) -> None:
     key = "memory.history_max_days"
     assert _editable_config_spec(key) is None

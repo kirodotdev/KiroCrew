@@ -1,6 +1,7 @@
 import { QueryClient } from '@tanstack/react-query'
 import { isEdgeChallengeError, isPermissionRefusal } from './apiError'
 import { edgeThrottleDelayMs } from './edgeThrottleRetry'
+import { sharedRetryDelayMs } from './transportHealth'
 import { isInstancesDisabledError } from '../utils/instancesDisabled'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
@@ -123,14 +124,17 @@ export const refetchWhileFailed = (query: { state: { status: string; error?: unk
   query.state.status === 'error' && !isPermissionRefusal(query.state.error) ? 30_000 : false
 
 /**
- * Jittered exponential backoff for throttles (1s → 2s → 4s → 8s, ±500ms so
- * parallel queries don't re-burst in lockstep and re-trip the edge limit);
- * react-query's default curve for everything else.
+ * While the gateway is unreachable (api/transportHealth), a failure of that
+ * outage waits for its one shared retry time, which honours `Retry-After`.
+ * Otherwise: jittered exponential backoff for throttles (1s → 2s → 4s → 8s,
+ * ±500ms so parallel queries don't re-burst in lockstep and re-trip the edge
+ * limit); react-query's default curve for everything else.
  */
 export const retryDelayPolicy = (attempt: number, error: unknown): number =>
-  isThrottleError(error)
-    ? edgeThrottleDelayMs(attempt)
-    : Math.min(1_000 * 2 ** attempt, 30_000)
+  sharedRetryDelayMs(error)
+    ?? (isThrottleError(error)
+      ? edgeThrottleDelayMs(attempt)
+      : Math.min(1_000 * 2 ** attempt, 30_000))
 
 /**
  * A client carrying the dashboard's caching policy.

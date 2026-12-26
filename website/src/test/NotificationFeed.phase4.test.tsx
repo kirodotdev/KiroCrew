@@ -74,6 +74,16 @@ describe('NotificationFeed Phase 4: inline approval actions', () => {
     expect(mockResolveApproval).toHaveBeenCalledWith(target, 'approve')
   })
 
+  it.each(['panel', 'mac'] as const)('names what a yes covers for the rest of the session (%s)', async (variant) => {
+    renderFeed([mkN({ ...approval, session_allow: 'aws ec2' })], variant)
+    expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
+    await act(async () => {
+      expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Allow for this session: all aws ec2 commands' }))
+    })
+    expect(mockResolveApproval).toHaveBeenCalledWith({ ...target, scope: 'session' }, 'approve')
+  })
+
   it('one-click reject resolves via the approvals endpoint', async () => {
     renderFeed([approval])
     await act(async () => {
@@ -85,6 +95,13 @@ describe('NotificationFeed Phase 4: inline approval actions', () => {
   it("a crew member's approval row offers no Approve or Reject: only its conductor's card decides it", () => {
     renderFeed([mkN({ ...approval, slot: 'root', crew_member: 'w1', title: 'Flag A needs approval' })])
     expect(screen.getByText('Flag A needs approval')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Reject/ })).toBeNull()
+  })
+
+  it("a sub-agent's override card note offers no Approve or Reject: only its session's override choices answer it", () => {
+    renderFeed([mkN({ ...approval, slot: 'root', deny_override: true, title: 'chmod needs approval' })])
+    expect(screen.getByText('chmod needs approval')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /Reject/ })).toBeNull()
   })

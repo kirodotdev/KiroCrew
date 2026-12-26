@@ -10,12 +10,42 @@ When the scan finds nothing to import, the first-run chapter ends by itself and
 the flow moves on. A replay of the importer from Settings stays open on the
 "No supported setup found" result, so the click is answered. `/onboarding`
 replays all of first run, and its empty import step still ends by itself. The
+`/onboarding` address does the same as the slash command and lands on `/chat`
+(`OnboardingRoute` in `website/src/shell/routes.tsx`, through
+`requestOnboardingReplay`). The route waits for the owner check: a teammate, or
+anyone on a gateway that does not say who owns it, lands on `/chat` with no
+replay. The request is held until the host's completion flags and the owner check
+have answered, so late flags cannot close the replay. When the check fails, the
+shell shows the on-hold notice with **Try again**, also to an owner who finished
+first run, and a check that then confirms the owner starts the held replay. When
+the completion flags cannot be read and this browser holds none, a held replay
+shows the same notice, and **Try again** reads them again. Leaving the chat drops
+a held replay, so it never opens over another page. The
 host chooses in `website/src/shell/boot/firstRun.tsx` (`keepEmptyImport`) and
 passes it to `AgentImportFlow` as `keepOpenWhenEmpty`. First run has two
 chapters, Import setup and then the Customize tour. While a replayed importer is
 open, the host does not derive the Customize tour from the completion flags, so
 only one first-run chapter is on screen; the importer's own exits open the next
 chapter.
+
+A reload during the Customize tour resumes it from two browser keys
+`website/src/components/OnboardingFlow.tsx` owns: `mc-onboarding-step` in
+`sessionStorage` (this tab's step, which wins) and `localStorage` (the step a tab
+without its own starts from), and `mc-onboarding-profile` in `sessionStorage`
+(the About you fields changed but not yet saved: `role`, `other`, `tech`). A field
+in that draft is shown over the saved `dashboard.user_*` value and counts as
+unsaved, so Continue or Skip writes it when it differs from the last config read
+(an `other` text the user emptied is always written); other fields come from config. When config was never read, About you names only the
+missing answers (an `other` text never typed included), and shows no line when none is; when a later read
+fails, it says it could not check for newer answers. An
+unusable draft value is ignored. A failed save leaves only the fields
+that failed in the draft (a saved one follows config again), and it is removed when Continue saves the answers. When
+Skip or Escape fails to save on another step, the tour moves to About you, where
+the error shows, before a second press discards the answers. Each tab reloads to its own step and draft,
+whatever another tab does. Both keys
+are removed when the tour ends or the user is onboarded by any path, and neither
+is read or written once `mc-onboarded` is set, so an `/onboarding` replay after
+first run starts at step 1 with the saved answers.
 
 The module is a **projection**, not a mirror: it reads a foreign layout and
 writes only into Kiro Crew's own containers through Kiro Crew's own APIs. It never
@@ -52,7 +82,7 @@ the first one a process imports.
 
 | Module | Owns |
 |--------|------|
-| `onboarding_scan.py` | The scan accumulator (`_Scan`), the candidate item (`_Item`, whose `fingerprint` is the identity the ledger and outcomes key on) and `CATEGORY_IDS`. Also: the never-raising probes (`_exists_safe`, `_is_link_like`, `_stat_kind`); bounded, symlink-safe reads (`_safe_regular_file`, `_walk_files`, `_read_bytes`); the parsers (JSON, JSON5, TOML through the `_toml` tomllib/tomli ladder, and YAML through `_load_no_alias_yaml`); the SQLite snapshot helpers, including the hardlink refusal in `_sqlite_database_is_safe`; and the shared content screens: `_sanitize_text`, `_count_secret_fields`, `_decoded_value_is_unsafe`, and the skill activation screen (`_frontmatter`, `_column0_activation_declared`, `_skill_package`, which refuses `triggers`). It is the only module that calls the credential redactor, so it is the "Onboarding import" row of `security_posture._REDACTION_SINKS`. Category-specific refusals (the MCP field allowlist and URL/argument secret checks, the persona identity guard, schedule semantics) sit with their projection in `onboarding_plan.py`. |
+| `onboarding_scan.py` | The scan accumulator (`_Scan`), the candidate item (`_Item`, whose `fingerprint` is the identity the ledger and outcomes key on) and `CATEGORY_IDS`. Also: the never-raising probes (`_exists_safe`, `_is_link_like`, `_stat_kind`); bounded, symlink-safe reads (`_safe_regular_file`, `_walk_files`, `_read_bytes`); the parsers (JSON, JSON5, TOML through the `_toml` tomllib/tomli ladder, and YAML through `_load_no_alias_yaml`); the SQLite snapshot helpers, including the hardlink refusal in `_sqlite_database_is_safe`; and the shared content screens: `_sanitize_text`, `_count_secret_fields`, `_decoded_value_is_unsafe`, and the skill activation screen (`_frontmatter`, `_column0_activation_declared`, `_skill_package`, which refuses `triggers`; it reads `SKILL.md` lines as the loader does, CR and CRLF folded to LF and split at LF only, so it ends front matter where the loader does). It is the only module that calls the credential redactor, so it is the "Onboarding import" row of `security_posture._REDACTION_SINKS`. Category-specific refusals (the MCP field allowlist and URL/argument secret checks, the persona identity guard, schedule semantics) sit with their projection in `onboarding_plan.py`. |
 | `onboarding_plan.py` | The normalized plan. It holds the category projections that turn parsed foreign data into `_Item` payloads through those screens (instructions and the identity guard, memories, database directives, MCP specs, skills, schedules, workspaces, settings). It also holds in-scan dedup (`_deduplicate_items`), the per-source summary, the plan document (`_plan_from_scans`), and the readers `apply_import` uses (`_selected_pairs`, `_plan_roots`, …). |
 | `onboarding_sources/` | The package's `__init__.py` is the registry: the builtin descriptors, `_normalize_source`, the per-context cache behind `_sources()`, root and context resolution (`_source_roots`, `_source_context`), failure-isolated dispatch (`_scan_source`), and the managed / superseded MCP name sets. Each adapter module (`codex`, `claude_code`, `gemini`, `openclaw`, `hermes`, `amazon_quick`, `lineage`) knows one layout. It reads file and database content only through the bounded readers in `onboarding_scan.py` and projects it through `onboarding_plan.py`; path probes (`exists`, `is_file`, `is_dir`, `iterdir`, `glob`) and the `is_sensitive_path` / `contains_injection` screens are called directly. OpenClaw's bespoke root and context rules and the Hermes `%LOCALAPPDATA%` root live in their adapters. |
 | `onboarding_apply.py` | The file-backed half of apply: the ledger (`_load_ledger`, `_record_ledger`, `_write_json`), the conflict strategies and restore copies, and the writers whose destination is a Kiro Crew file (`_write_workspace`, `_write_settings`, `_write_mcp`, `_write_skill`). |
@@ -283,6 +313,14 @@ Durable tiers only:
    Instruction content passes the same two gates as memory: a *redaction* (not a
    size truncation) drops the file as `credential_bearing_instruction`, and
    `contains_injection` drops it as `injection_instruction_excluded`.
+   Memory and instruction files are read with `_read_text(..., wide=True)`: a
+   file whose UTF-8 read holds a NUL is also read with its NULs removed and,
+   when `user_json.wide_text_codec` names one (a mark, or UTF-16 with none),
+   decoded as UTF-16/UTF-32; a reading that redaction changes or
+   `_refuses_text` refuses is what both gates read, so the file is dropped.
+   Otherwise the file imports as the UTF-8 read, as before, so a UTF-8 part
+   appended to a wide file keeps its text. The JSON, YAML and hermes manifest
+   readers keep the plain UTF-8 read.
 2. **Narrative knowledge → episodic memory.** Prose and notes that are not
    directives: `MEMORY.md`, `USER.md`, `memories/*.md`, project-local memory
    dirs. Chunked by `_memory_chunks` (paragraph-packed, ≤2000 chars),
@@ -499,9 +537,9 @@ ledger but already present at the destination is `existing`, not a re-import.
 | `memories` | episodic: `has_episodic_text()` exact match. semantic: `set_semantic_if_absent()`; same key + different value → `conflict` |
 | `skills` | Per-file byte comparison. All files present and identical → `existing`; a subset present → `conflict` |
 | `mcp_servers` | Same name → deep-equal spec? `existing` : `conflict`. Plus `configured_mcp_aliases()` alias-collision check across every effective MCP source |
-| `workspaces` | Resolved path already registered → `existing` |
+| `workspaces` | Resolved path (a relative `dir` under the data home, as the load places it) already registered in the table that loads (`config.local.json`'s entries deep-merged over `config.json`'s, so a base entry whose `dir` the overlay replaces does not count) → `existing`; a derived name either file holds is taken |
 | `schedules` | `_same_schedule()` (name + message + timezone + trigger) |
-| `settings` | `_merge_missing()` — never overwrites an existing value |
+| `settings` | `_merge_missing()` — never overwrites an existing value; a key `config.local.json` sets (or a section it replaces with a non-object, `null` included) is left out, since the overlay's value is what loads, so a fully shadowed item is `existing` |
 
 **Known limitation.** Exact-match dedupe for episodic memory means an upstream
 edit of one character produces a new chunk and therefore a second, near-identical
@@ -512,8 +550,10 @@ evil — a false "already have it" silently drops user knowledge, which is worse
 than a near-duplicate — and the layers that actually protect the user are
 unaffected:
 
-- **Exact-text dedupe still applies** (the text-prefix check runs before any
-  embed), so a byte-identical re-import is still a no-op.
+- **Exact-text dedupe still applies** (the write passes `exact_text=True`, so
+  even the Global V1 store compares the whole text, not its first 80
+  characters, before any embed), so a byte-identical re-import is still a no-op
+  and an edited chunk is never refused as its older version.
 - **The fingerprint ledger still applies**, so re-running an import does not
   duplicate anything.
 - **The native memory is still never destroyed.** `preserve_existing=True` means
@@ -543,10 +583,10 @@ MUST be covered by a fixture-based regression test.
 
 | Source | Root (env override → default) | Layout assumptions |
 |--------|------------------------------|--------------------|
-| `codex` | `CODEX_HOME` → `~/.codex` | `config.toml`; `AGENTS.md` (instructions); `memories/*.md`; `skills/` (excl. `.system`); `memories*.sqlite*` reported unsupported |
+| `codex` | `CODEX_HOME` → `~/.codex` | `config.toml`; `AGENTS.md` (instructions); `memories/MEMORY.md` and `memories/memory_summary.md`, the files Codex consolidates its memories into (the rest of `memories/`, such as `raw_memories.md`, `phase2_workspace_diff.md` and `rollout_summaries/`, is Codex's own working state and is not read); `skills/` (excl. `.system`); `memories*.sqlite*` reported unsupported |
 | `claude_code` | `CLAUDE_CONFIG_DIR`/`CLAUDE_HOME` → `~/.claude`; also `~/.claude.json` | `CLAUDE.md`; `rules/*.md`; `settings.json`/`settings.local.json`; `memory/`; `skills/`; per-workspace `.claude/` (its `settings*.json`, `skills/`, `CLAUDE.md` and `rules/*.md`). MCP: `claude mcp add` writes `"type": "stdio"` beside `command` and `"type": "http"` beside `url`; the adapter drops `type` only when it restates that shape (`_without_matching_type`), so any other value (`sse`, unknown) or a mismatch reaches `_sanitize_mcp_spec` and is refused as `unsupported_mcp_schema`. A local-scope server under `projects.<path>.mcpServers` is not imported (`_mcp_maps` reads top-level maps only) |
 | `gemini` | `GEMINI_HOME`/`ANTIGRAVITY_HOME` → `~/.gemini` | Four probed config layouts, because Antigravity is closed-source and its subpath has moved between releases: `config/mcp_config.json` (**the live Antigravity path**, confirmed against a real install), `settings.json` (legacy Gemini CLI), `antigravity/mcp_config.json` and `antigravity-cli/settings.json` (older/absent layouts — kept as cheap hedges; `antigravity/` is runtime state, not config). `GEMINI.md` (instructions, hierarchical: root + per workspace); `skills/` only if it is a `SKILL.md` package; per-workspace `.gemini/settings.json` and `.agents/mcp_config.json`. Workspaces come from `config/projects/*.json` — one file per project, folder held as a percent-encoded `file://` URI under `projectResources.resources[].folderUri` — NOT from a `projects` map. That URI is decoded with `urllib.request.url2pathname`, not a bare `unquote`: on Windows the URI is `file:///C:/Users/...` and stripping the scheme alone leaves `/C:/Users/...`, which carries no drive and so is not absolute, which would refuse every workspace as `workspace_not_absolute`; `url2pathname` is the platform-correct inverse (plain unquoting on POSIX, drive reconstruction on Windows). **MCP shape normalization (all three verified against a real install, and required: without them a real Antigravity install imports ZERO of its servers):** `httpUrl`/`serverUrl` → canonical `url`; drop the inert `$typeName` protobuf discriminator (`exa.cascade_plugins_pb.CascadePluginCommandTemplate`) that Antigravity stamps on every stdio entry; drop `env` **only when empty** (an empty map is not carried into the written spec; the shared screen counts it as no secret field either way). A populated `env` is deliberately left untouched and still refused — stripping it would both change how the server runs and hide that secrets were present. `userSettings.themeMode` is not mapped |
-| `openclaw` | `OPENCLAW_STATE_DIR` → `OPENCLAW_HOME`/`<state>` → `~/.openclaw-<profile>` → `~/.openclaw` → `~/.clawdbot` | `openclaw.json` (+ legacy `clawdbot.json`); `SOUL.md`, `MEMORY.md`, `USER.md`, `memory/*.md` under `workspace/` \| `workspace-main/` \| `workspace-<agentId>/`; `skills/`, `.agents/skills/` |
+| `openclaw` | `OPENCLAW_STATE_DIR` → `OPENCLAW_HOME`/`<state>` → `~/.openclaw-<profile>` → `~/.openclaw` → `~/.clawdbot` | `openclaw.json` (+ legacy `clawdbot.json`); `SOUL.md`, `MEMORY.md`, `USER.md`, `memory/*.md` under `workspace/` \| `workspace-main/` \| `workspace-<agentId>/` (for `main`, each folder under `agents/`, each key of `agents.entries` and each `agents.list` entry that names no `workspace` of its own; an `agents.list` entry that names one is read there and adds no `workspace-<id>/` probe of its own; the `workspace-<id>/` of an agent named only in `agents.list` is read only when its real path stays inside the state root, and one that links outside is skipped like an absent default); `skills/`, `.agents/skills/`. With a profile, its default workspace is `.openclaw/workspace-<profile>/` under `$OPENCLAW_HOME`, else `~` (the home `OPENCLAW_HOME`/`<state>` names), and is skipped only when nothing is there (anything else, a link to a missing folder or a link loop included, is resolved, so a broken one is a failed `workspace_unavailable` row); `workspace/` and `workspace-main/` are read only when they are folders, and one whose stat fails for a reason other than absence or a link loop is a failed `workspace_unavailable` row; a workspace the person named (`OPENCLAW_WORKSPACE_DIR`, `agents.defaults.workspace`, an agent's own `workspace`) that is missing is a failed `workspace_unavailable` row |
 | `hermes` | `HERMES_HOME`/`HERMES_AGENT_HOME`/`HERMES_CONFIG_DIR` → `%LOCALAPPDATA%/hermes` (Windows) → `~/.hermes` | `config.yaml`/`.yml`; `memories/MEMORY.md`, `memories/USER.md`; `SOUL.md`; `skills/` (excl. managed + re-import dirs); `cron/jobs.json`; `memory_store.db` reported unsupported |
 | `amazon_quick` | no override → `~/.quickwork` (`%USERPROFILE%\.quickwork` on Windows) | Profile directories, read in order: the one `profiles.json` names in `last_active` (its `data_path`, relative to the root and refused if it could leave it), the 50 other safe directories under `profiles/` sorting first by casefolded name (ties by name), then the root itself for the older single-profile layout; a directory reached through a link is skipped, and the remaining safe directories, excluding the active profile already read, are counted into one `profiles` / `profile_count_limit` diagnostic. Only `last_active`, `id` and `data_path` are read from `profiles.json`, which also holds sign-in metadata. Per profile: `mcp_config.json` — the `mcpServers` map, or the older `servers` list keyed by each entry's `id`, whose optional `transport` must normalize (casefold, ignoring `_`, spaces and `-`) to `stdio` without a URL or `http` / `streamable-http` with a URL, else the entry is refused as `unsupported_mcp_schema`. Only the app's bookkeeping is dropped (`_quick` and `description` in the map; in the list, `id`, `name`, `description`, `transport` and the fields the map keeps under `_quick`, inline; on/off is read only from `disabled` / `enabled`) and every other field reaches `_sanitize_mcp_spec`, so a constraint field is `unsupported_mcp_constraints` and an unknown field `unsupported_mcp_schema`, as for any source. An entry with a `url` (`serverUrl` accepted) drops `command`/`args`, one without drops an empty `url`, and an empty `env`/`headers` map is dropped, so only a populated one refuses the server. It is the only source whose servers keep their on/off state (`_add_mcp_configs(..., keep_enabled_state=True)`), so a server that ran in Quick runs in Kiro Crew: it is written with no `disabled` key only when `disabled` is absent or `false` and `enabled` (the older list's switch) is absent or `true`, and with `disabled: true` for any other value. The preview's MCP servers row says how many servers will run (the plan's `enabled_count`). An entry carrying `managed_by` is `managed_server_excluded`; each server imports under its own Quick id. `skills/<name>/SKILL.md`. `user_preferences.json` — `custom_prompt` → instructions (lesson tier, same screens as an instruction file; preferences repeated in another profile are offered once and take no second place under `_MAX_IMPORTED_LESSONS`), `user_timezone` → `settings.timezone`. `agents.json` → `agents[]` scheduled tasks: the first `_MAX_SCHEDULES` (500) records per profile are read, and the records past it are counted (unread, so hidden tasks and cross-profile copies count too) into one `schedules` / `item_count_limit` diagnostic for the whole scan; `visible: false` tasks are the app's own and skipped silently; a task is imported only when its `type` is `monitor`, its prompt is inline (`prompt_override`), and `triggers`, `conversation_id`, `chat_agent_id`, `connector_preferences` and `pre_resolved_skills` are all empty, else `unsupported_schedule_semantics`; any other field has no destination and is ignored, since the job lands disabled. `schedule.type` `interval` (`minutes`) → interval; `time_of_day` / `cron_like` (`time` `HH:MM`, `days` `mon`…`sun`) → cron; `run_once` (`at`, naive) → at. A wall-clock schedule's zone is `schedule.timezone`, else the profile's `user_timezone`, else `timezone_required`. A non-empty `acp_agents.json` `agents` list is reported as `agents` / `unsupported_category`. Conversations, memory and the knowledge graph are kept in the user's Quick account, so nothing local is read for them; `sessions/` is never read |
 | a registered lineage source | whatever the descriptor declares | Kiro Crew's OWN layout, read by `_scan_lineage_install`: `config.json`, `mcp.json`, `recent_projects.json`, `workspace_dir`/`project_dir` pointers, `workspace/skills`, `workspace/memory`, `crons.json`, and `memory.db` (`semantic_memory` + `episodic_memories`; `workspace_id` holds the sentinel `default`, and `kind='directive'` marks a rule — see the two sections above). Only the canonical `workspace/AGENTS.md` + `workspace/CLAUDE.md` filenames are read, and the same two per configured workspace — that tree holds arbitrary user documents, so a blind `*.md` sweep there is wrong |
@@ -715,7 +755,11 @@ Concurrency: apply holds a module-level import lock. Config-writing categories
 run under the config lock; `mcp_servers` runs in a separate phase **outside**
 the config lock (the MCP handlers take the MCP file lock before the config lock,
 so holding both in the other order would invert). MCP writes reuse the
-dashboard's MCP sidecar lock.
+dashboard's MCP sidecar lock. Before either phase writes, the handler builds one
+fresh plan for the request and checks every pick against it, so a pick that went
+stale while the review was open (servers removed from the other tool's config)
+refuses the apply with nothing imported; each phase then applies its own share
+of that plan, and the engine re-scans the source as in any apply.
 
 Response: `{imported: {<category>: <count>}, imported_count, already_imported,
 embedding_backfill_pending, item_outcomes: [...], conflicts: [...],

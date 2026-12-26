@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import getpass
 import json
@@ -10,22 +11,33 @@ import ntpath
 import os
 import shutil
 import stat
+import string
 import subprocess
 import sys
 import sysconfig
 import threading
-from collections.abc import Iterable, Mapping, MutableMapping, Sequence
+from collections.abc import Iterable, Iterator, MutableMapping, Sequence
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
 
-from kiro_crew import env_node_pins, env_node_windows, env_own_kirocrew, platform_compat
+from kiro_crew import env_node_pins, env_node_windows, env_own_kirocrew, env_wsl, platform_compat
 from kiro_crew.config.paths import data_home
 from kiro_crew.env_krb5_keyring import (  # noqa: F401  (re-exported from env)
     KRB5_KEYRING_REMEDY,
     _warn_keyring_ccache_once,
     krb5_keyring_ccache,
 )
-from kiro_crew.env_mise import _mise_bin
+from kiro_crew.env_mise import _mise_bin, _pin_mise_dirs
+from kiro_crew.env_spec import (  # noqa: F401  (re-exported from env)
+    _SPEC_ENV_DENIED_PREFIXES,
+    _SPEC_ENV_RESERVED_PREFIXES,
+    denied_spec_env_keys,
+    emit_env,
+    expand_spec_args,
+    sanitize_spec_env,
+    spec_path_key,
+    windows_twin_fills,
+)
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 # ``uv`` is a declared dependency shipped as a wheel (``setup.cfg``), so this
@@ -42,8 +54,8 @@ except ImportError:  # pragma: no cover - only on a repackaged install
 logger = logging.getLogger(__name__)
 
 # Common directories where MCP server binaries may be installed.
-# Order matters — earlier entries take precedence. ``{mise_data}`` resolves via
-# :func:`mise_data_dir`, so a relocated mise data dir (``MISE_DATA_DIR`` /
+# Order matters — earlier entries take precedence. ``{mise_data}`` resolves to each
+# of :func:`mise_data_dirs`, so a relocated mise data dir (``MISE_DATA_DIR`` /
 # ``XDG_DATA_HOME``) keeps its shims ahead of the per-version install bins that
 # :func:`node_all_bin_dirs` appends after this list — the shim honours the
 # project's version pin, the raw install bin does not.
@@ -315,12 +327,17 @@ _NODE_MANAGER_GLOBS = (
     "{mise_data}/installs/node/*/bin",
     "{home}/.asdf/installs/nodejs/*/bin",
     *_NVM_VERSION_GLOBS,
-    # fnm: XDG default, legacy ``~/.fnm``, and the Apple data dir it uses on macOS.
+    # fnm: the XDG data dir (:func:`_xdg_data_dir`), then its default, which an fnm set
+    # up without ``XDG_DATA_HOME`` keeps; legacy ``~/.fnm``; the Apple data dir on macOS.
+    "{xdg_data}/fnm/node-versions/*/installation/bin",
     "{home}/.local/share/fnm/node-versions/*/installation/bin",
     "{home}/.fnm/node-versions/*/installation/bin",
     "{home}/Library/Application Support/fnm/node-versions/*/installation/bin",
     "{home}/.fnm/node-versions/*/bin",
 )
+# mise's Windows Node keeps ``node.exe`` in the version folder itself, no ``bin``;
+# scanned on Windows only, beside mise's glob above (:func:`_per_mise_root`).
+_MISE_WINDOWS_GLOBS = ("{mise_data}/installs/node/*",)
 # Shim / single-dir managers. Each is also in ``_EXTRA_PATH_DIRS`` on purpose;
 # if a manager moves its shim dir, edit BOTH lists.
 _NODE_MANAGER_DIRS = (
@@ -350,14 +367,57 @@ _NODE_BIN_DIR_MARKER = "node-bin-dir"
 _NODE_BIN_DIR_ENV = "KIROCREW_NODE_BIN_DIR"
 
 
-def mise_data_dir(home: str) -> str:
-    """mise's data dir, honouring ``MISE_DATA_DIR`` then ``XDG_DATA_HOME``."""
+def mise_data_dirs(home: str, pinned_home: str | None = None) -> tuple[str, ...]:
+    """mise's data dirs, in search order, honouring ``MISE_DATA_DIR`` then ``XDG_DATA_HOME``.
+
+    Either one names the only dir. Without both it is ``~/.local/share/mise``; on
+    Windows ``%LOCALAPPDATA%\\mise``, then ``~/.local/share/mise``, which mise used
+    there until 2024. ``%LOCALAPPDATA%`` comes from :func:`env_node_windows.roots`:
+    any *pinned_home* uses that home's ``AppData\\Local``, as does a value holding
+    ``os.pathsep`` or NUL, which would split a PATH entry.
+    """
     explicit = os.environ.get("MISE_DATA_DIR")
     if explicit:
-        return explicit
+        return (explicit,)
     xdg = os.environ.get("XDG_DATA_HOME")
     base = xdg if xdg else os.path.join(home, ".local", "share")
-    return os.path.join(base, "mise")
+    if xdg or not platform_compat.IS_WINDOWS:
+        return (os.path.join(base, "mise"),)
+    local = env_node_windows.roots(home, pinned_home)["localappdata"]
+    if os.pathsep in local or "\0" in local:
+        local = os.path.join(home, "AppData", "Local")
+    return (os.path.join(local, "mise"), os.path.join(base, "mise"))
+
+
+def mise_data_dir(home: str, pinned_home: str | None = None) -> str:
+    """mise's data dir: the first of :func:`mise_data_dirs`."""
+    return mise_data_dirs(home, pinned_home)[0]
+
+
+def _per_mise_root(templates: Sequence[str], mise_roots: Sequence[str]) -> list[tuple[str, str]]:
+    """Each of *templates* with the mise root to format it with (``""`` for none).
+
+    A ``{mise_data}`` template comes once per root. Those templates move together
+    to the first one's place, each root taking all of them before the next, so an
+    earlier root wins for every layout.
+    """
+    mise = [
+        t for t in templates if "mise_data" in {f for _, f, _, _ in string.Formatter().parse(t)}
+    ]
+    out: list[tuple[str, str]] = []
+    for t in templates:
+        if t not in mise:
+            out.append((t, ""))
+        elif t == mise[0]:
+            out.extend((m, root) for root in mise_roots for m in mise)
+    return out
+
+
+def _windows_globs(home: str, pinned_home: str | None = None) -> tuple[str, ...]:
+    """The Windows-only version globs, mise's then :mod:`env_node_windows`'s; none elsewhere."""
+    if not platform_compat.IS_WINDOWS:
+        return ()
+    return (*_MISE_WINDOWS_GLOBS, *env_node_windows.manager_globs(home, pinned_home))
 
 
 def _xdg_config_dir(home: str) -> str:
@@ -369,6 +429,15 @@ def _xdg_config_dir(home: str) -> str:
     """
     xdg = os.environ.get("XDG_CONFIG_HOME", "")
     return xdg if os.path.isabs(xdg) else os.path.join(home, ".config")
+
+
+def _xdg_data_dir(home: str) -> str:
+    """The XDG data dir: ``XDG_DATA_HOME`` when one absolute dir, else ``~/.local/share``.
+
+    A relative or PATH-splitting value is ignored (:func:`_validated_bin_dir`).
+    """
+    xdg = _validated_bin_dir(os.environ.get("XDG_DATA_HOME", ""))
+    return xdg or os.path.join(home, ".local", "share")
 
 
 def nvm_dirs() -> tuple[str, ...]:
@@ -396,8 +465,9 @@ def nvm_version_bin_dirs() -> tuple[str, ...]:
     return tuple(
         _manager_version_bin_dirs(
             home,
-            "",  # nvm's globs never reference {mise_data}
+            (),  # nvm's globs never reference {mise_data}
             _xdg_config_dir(home),
+            "",  # nor {xdg_data}
             all_versions=True,
             patterns=_NVM_VERSION_GLOBS,
         )
@@ -433,8 +503,9 @@ def _node_version_key(name: str) -> tuple[int, tuple[int, ...], str]:
 
 def _manager_version_bin_dirs(
     home: str,
-    mise_data: str,
+    mise_data: tuple[str, ...],
     xdg_config: str,
+    xdg_data: str,
     *,
     all_versions: bool,
     patterns: tuple[str, ...] = _NODE_MANAGER_GLOBS,
@@ -448,12 +519,17 @@ def _manager_version_bin_dirs(
       existing version bin dir, ``node`` or not, because an ``npm i -g`` binary
       lives under whichever version was active at install time.
 
-    Within each root, best version first (:func:`_node_version_key`).
+    Within each root, best version first (:func:`_node_version_key`). *mise_data*
+    is :func:`mise_data_dirs`; :func:`_per_mise_root` fills it into the patterns.
     """
     out: list[str] = []
-    for pattern in patterns:
+    for pattern, mise_root in _per_mise_root(patterns, mise_data):
+        # mise's Windows version folders are read only under one absolute data dir:
+        # a relative or PATH-splitting MISE_DATA_DIR / XDG_DATA_HOME gets no such entry.
+        if pattern in _MISE_WINDOWS_GLOBS and _validated_bin_dir(mise_root) is None:
+            continue
         root, _, leaf = pattern.format(
-            home=home, mise_data=mise_data, xdg_config=xdg_config
+            home=home, mise_data=mise_root, xdg_config=xdg_config, xdg_data=xdg_data
         ).partition("/*")
         keep = Path.is_dir if all_versions else _has_node
         try:
@@ -480,6 +556,9 @@ def _validated_bin_dir(val: str) -> str | None:
     separator would smuggle extra entries into every PATH built from it, so it is
     rejected rather than split. (``os.path.isabs("/a:/b")`` is True on POSIX, so
     the absolute check alone does not catch that.)
+
+    :func:`_manager_version_bin_dirs` applies the same test to a mise data dir
+    before it scans mise's Windows version folders.
     """
     val = val.strip()
     if not val or os.pathsep in val or "\0" in val or not os.path.isabs(val):
@@ -507,8 +586,11 @@ def node_bin_dirs() -> tuple[str, ...]:
        after installing/locating node. Preferred over a bare filesystem scan
        because it names the version that script decided on.
     3. The highest version found under each per-version manager root
-       (mise / asdf / nvm / fnm; nvm under both ``~/.nvm`` and the XDG config
-       dir; on Windows also fnm and nvm-windows under ``%APPDATA%``).
+       (mise / asdf / nvm / fnm; mise in each :func:`mise_data_dirs` dir; nvm
+       under both ``~/.nvm`` and the XDG config dir; fnm under the XDG data dir
+       first, :data:`_NODE_MANAGER_GLOBS`; on Windows also mise's
+       version folders, which hold ``node.exe`` themselves, and fnm and
+       nvm-windows under ``%APPDATA%``).
     4. Shim and single-dir roots (mise shims, volta, n; on Windows also Volta's
        two roots and the nodejs.org installer's ``%ProgramFiles%\\nodejs``).
     5. Standalone Node trees -- the glibc-2.17 build ``ensure-node.sh`` unpacks
@@ -531,7 +613,7 @@ def node_bin_dirs() -> tuple[str, ...]:
     needs a restart or ``cache_clear()``.
     """
     home = os.path.expanduser("~")
-    mise_data = mise_data_dir(home)
+    mise_data = mise_data_dirs(home)
     ordered: list[str] = []
 
     override = _validated_bin_dir(os.environ.get(_NODE_BIN_DIR_ENV, ""))
@@ -541,14 +623,20 @@ def node_bin_dirs() -> tuple[str, ...]:
     if marker:
         ordered.append(marker)
 
-    globs = (*_NODE_MANAGER_GLOBS, *env_node_windows.manager_globs(home))
+    globs = (*_NODE_MANAGER_GLOBS, *_windows_globs(home))
     ordered.extend(
         _manager_version_bin_dirs(
-            home, mise_data, _xdg_config_dir(home), all_versions=False, patterns=globs
+            home,
+            mise_data,
+            _xdg_config_dir(home),
+            _xdg_data_dir(home),
+            all_versions=False,
+            patterns=globs,
         )
     )
 
-    ordered.extend(d.format(home=home, mise_data=mise_data) for d in _NODE_MANAGER_DIRS)
+    dirs = _per_mise_root(_NODE_MANAGER_DIRS, mise_data)
+    ordered.extend(d.format(home=home, mise_data=root) for d, root in dirs)
     ordered.extend(env_node_windows.manager_dirs(home))
     ordered.extend(env_node_windows.manager_dirs(home, templates=env_node_windows.INSTALLER_DIRS))
     # Under a KIROCREW_HOME override data_home() mkdirs, so it can raise on an
@@ -606,12 +694,16 @@ def _homebrew_keg_node_bin_dirs() -> list[str]:
 
 @functools.lru_cache(maxsize=1)
 def _node_all_bin_dirs(
-    home: str, mise_data: str, xdg_config: str, windows_globs: tuple[str, ...] = ()
+    home: str,
+    mise_data: tuple[str, ...],
+    xdg_config: str,
+    xdg_data: str,
+    windows_globs: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
     """Cached body of :func:`node_all_bin_dirs`, keyed on its inputs.
 
-    Keyed on every root the globs format, so a caller under a different HOME or
-    config dir gets a fresh scan while the steady-state gateway globs once.
+    Keyed on every root the globs format, so a caller under a different HOME,
+    config or data dir gets a fresh scan while the steady-state gateway globs once.
     """
     out: list[str] = []
     seen: set[str] = set()
@@ -620,6 +712,7 @@ def _node_all_bin_dirs(
             home,
             mise_data,
             xdg_config,
+            xdg_data,
             all_versions=True,
             patterns=(*_NODE_MANAGER_GLOBS, *windows_globs),
         ),
@@ -650,8 +743,55 @@ def node_all_bin_dirs() -> tuple[str, ...]:
     restart or ``_node_all_bin_dirs.cache_clear()``.
     """
     home = os.path.expanduser("~")
-    windows_globs = env_node_windows.manager_globs(home)
-    return _node_all_bin_dirs(home, mise_data_dir(home), _xdg_config_dir(home), windows_globs)
+    windows_globs = _windows_globs(home)
+    return _node_all_bin_dirs(
+        home, mise_data_dirs(home), _xdg_config_dir(home), _xdg_data_dir(home), windows_globs
+    )
+
+
+#: What the last :func:`rescan_node_all_bin_dirs` found, in a restart's order; empty when
+#: the remembered list names all of it. Only the install check searches it.
+_RESCANNED_NODE_DIRS: tuple[str, ...] = ()
+_rescan_lock = threading.Lock()
+_install_check_dirs: ContextVar[tuple[str, ...]] = ContextVar("_install_check_dirs", default=())
+
+
+def rescan_node_all_bin_dirs() -> None:
+    """Note the Node versions installed since :func:`node_all_bin_dirs` first scanned.
+
+    For one explicit user action ("Check again"), never a poll. Blocking filesystem
+    work: run it in a worker thread. Does nothing on Windows.
+    """
+    global _RESCANNED_NODE_DIRS
+    if platform_compat.IS_WINDOWS:
+        return
+    home = os.path.expanduser("~")
+    roots = (home, mise_data_dirs(home), _xdg_config_dir(home), _xdg_data_dir(home))
+    with _rescan_lock:  # an older scan must not publish over a newer one
+        known = _node_all_bin_dirs(*roots, _windows_globs(home))
+        # A dir holding ``os.pathsep`` would split into two PATH entries, the second relative.
+        found = tuple(d for d in _node_all_bin_dirs.__wrapped__(*roots) if os.pathsep not in d)
+        _RESCANNED_NODE_DIRS = () if set(found) <= set(known) else found
+
+
+@contextlib.contextmanager
+def searching_rescanned_node_dirs() -> Iterator[bool]:
+    """For the install check: :func:`augmented_path` reads the rescan, as after a restart.
+
+    In this context only, so no launch searches a new dir before a restart. Yields
+    whether there is one.
+    """
+    dirs = _RESCANNED_NODE_DIRS
+    token = _install_check_dirs.set(dirs)
+    try:
+        yield bool(dirs)
+    finally:
+        _install_check_dirs.reset(token)
+
+
+def checking_rescanned_node_dirs() -> bool:
+    """Whether the caller runs inside :func:`searching_rescanned_node_dirs` with new dirs."""
+    return bool(_install_check_dirs.get())
 
 
 def node_augmented_path(base_path: str = "") -> str:
@@ -677,10 +817,18 @@ def find_node_tool(name: str, base_path: str | None = None) -> str | None:
     must surface an actionable message rather than spawning a bare name and
     letting the OS raise ``FileNotFoundError``.
 
+    On WSL the inherited ``PATH`` loses its Windows drive folders
+    (:mod:`kiro_crew.env_wsl`), so the default never returns a Windows ``npx``
+    or ``npm`` wrapper; an explicit *base_path* is searched as given.
+
     Absolute by design: on Windows npm is ``npm.CMD``, which PATHEXT-aware
     ``shutil.which`` finds but ``CreateProcess`` cannot spawn by bare name.
     """
-    base = os.environ.get("PATH", "") if base_path is None else base_path
+    if base_path is None:
+        inherited = os.environ.get("PATH", "").split(os.pathsep)
+        base = os.pathsep.join(env_wsl.without_windows_drives(inherited))
+    else:
+        base = base_path
     return shutil.which(name, path=node_augmented_path(base))
 
 
@@ -756,7 +904,10 @@ def ensure_node(timeout: float = 180.0) -> str | None:
     if script is None or platform_compat.IS_WINDOWS:
         return None
     try:
-        subprocess.run(["bash", str(script)], timeout=timeout, capture_output=True)
+        # A timeout also ends what the script started, as in ``cli._ensure_node``.
+        platform_compat.run_stopping_own_tree_on_timeout(
+            ["bash", str(script)], timeout=timeout, capture_output=True
+        )
     except (subprocess.SubprocessError, OSError) as exc:
         logger.warning("ensure-node.sh failed: %s", type(exc).__name__)
         return None
@@ -855,7 +1006,7 @@ def _windows_toolbox_bin_dir(resolved_home: str, pinned_home: str | None) -> str
     return os.path.join(root, "bin") if root else None
 
 
-def user_tool_bin_dirs(home: str) -> list[str]:
+def user_tool_bin_dirs(home: str, pinned_home: str | None = None) -> list[str]:
     """:data:`_EXTRA_PATH_DIRS` formatted for *home*, invalid entries dropped.
 
     The fixed tool-manager bin dirs, and nothing else: no managed browser CLI,
@@ -867,18 +1018,19 @@ def user_tool_bin_dirs(home: str) -> list[str]:
     ``MISE_DATA_DIR`` cannot introduce a cwd-relative entry. Each entry is
     ``os.path.normpath``-ed first: the templates join with ``/``, so on Windows
     the raw entry mixes separators with *home*'s ``\\`` and would not match the
-    native spelling of the same directory.
+    native spelling of the same directory. *pinned_home* is passed on to
+    :func:`mise_data_dirs`, for its Windows default.
     """
-    mise_data = mise_data_dir(home)
+    mise_data = mise_data_dirs(home, pinned_home)
     return [
         e
-        for d in _extra_path_templates()
-        if (e := _validated_bin_dir(os.path.normpath(d.format(home=home, mise_data=mise_data))))
+        for d, root in _per_mise_root(_extra_path_templates(), mise_data)
+        if (e := _validated_bin_dir(os.path.normpath(d.format(home=home, mise_data=root))))
     ]
 
 
 def _extra_path_templates() -> tuple[str, ...]:
-    """:data:`_EXTRA_PATH_DIRS`, minus the ones that name nothing on Windows.
+    """:data:`_EXTRA_PATH_DIRS`, minus the ones that do not belong on this OS.
 
     ``/opt/homebrew/bin``, ``/usr/local/bin`` and Linuxbrew's
     ``/home/linuxbrew/.linuxbrew/bin`` name nothing on Windows, where
@@ -887,11 +1039,16 @@ def _extra_path_templates() -> tuple[str, ...]:
     create. ``{home}/.toolbox/bin`` is not Toolbox's folder there either
     (:func:`_windows_toolbox_bin_dir` is), so it would only rank a folder
     nothing installs into ahead of the real one.
+
+    On macOS ``/home`` is the automount point, so each command lookup that
+    misses in Linuxbrew's system prefix is a directory-service query.
     """
     if platform_compat.IS_WINDOWS:
         return tuple(
             d for d in _EXTRA_PATH_DIRS if not d.startswith("/") and d != "{home}/.toolbox/bin"
         )
+    if platform_compat.IS_MACOS:
+        return tuple(d for d in _EXTRA_PATH_DIRS if not d.startswith("/home/"))
     return _EXTRA_PATH_DIRS
 
 
@@ -900,6 +1057,11 @@ def _extra_path_templates() -> tuple[str, ...]:
 # only: augmented_path does no anchoring on Windows.
 _SYSTEM_BIN_DIRS = frozenset(
     os.path.normcase(os.path.normpath(d)) for d in ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
+)
+# Used when a PATH has none of those: adds NixOS's system profile. Not used
+# otherwise, because nix-darwin lists that profile ahead of /usr/local/bin.
+_NIXOS_SYSTEM_BIN_DIRS = frozenset(
+    os.path.normcase(os.path.normpath(d)) for d in platform_compat._TRUSTED_SYSTEM_BIN_DIRS
 )
 
 
@@ -937,8 +1099,9 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     :func:`mcp_search_path` and the section comment near ``_registered_path_dirs``.
 
     POSIX only: a well-known dir that ``base_path`` already lists ahead of its
-    system dirs (``/usr/bin``, ``/bin``, ``/usr/sbin``, ``/sbin``) is an ANCHOR
-    and keeps the user's position (a Nix devshell's tool dirs stay first). Other
+    system dirs (``/usr/bin``, ``/bin``, ``/usr/sbin``, ``/sbin``; on a PATH with
+    none of them, NixOS's ``/run/current-system/sw/bin``) is an ANCHOR and
+    keeps the user's position (a Nix devshell's tool dirs stay first). Other
     extras keep their rank: those before the first anchor are prepended, later
     ones go right after the right-most higher-ranked anchor. A dir behind a
     system dir is not an anchor, so a
@@ -947,7 +1110,7 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     Matching uses ``normcase(normpath(...))`` as :func:`_dedup_dirs` does.
     """
     resolved_home = home or os.path.expanduser("~")
-    mise_data = mise_data_dir(resolved_home)
+    mise_data = mise_data_dirs(resolved_home, home)
     own = home is None
     # Absolute-only (_validated_bin_dir): a relative MISE_DATA_DIR would put a
     # relative shims entry on PATH, re-resolved against the CHILD's cwd, so a
@@ -963,7 +1126,7 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     # prepended in this order, so the override's own ``kirocrew`` never shadows it.
     lead = extra + pinned if pinned else []
     extra += pinned
-    extra += user_tool_bin_dirs(resolved_home)
+    extra += user_tool_bin_dirs(resolved_home, home)
     if platform_compat.IS_WINDOWS and (
         toolbox_bin := _windows_toolbox_bin_dir(resolved_home, home)
     ):
@@ -973,18 +1136,26 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
         extra += env_node_pins.data_home_tree_dirs(
             _NODE_TREE_DATA_HOME_DIRS, _validated_bin_dir, _has_node
         )
-    windows_globs = env_node_windows.manager_globs(resolved_home, home)
-    extra += _node_all_bin_dirs(
-        resolved_home, mise_data, _xdg_config_dir(resolved_home), windows_globs
+    windows_globs = _windows_globs(resolved_home, home)
+    # The first is empty outside the install check.
+    extra += (own and _install_check_dirs.get()) or _node_all_bin_dirs(
+        resolved_home,
+        mise_data,
+        _xdg_config_dir(resolved_home),
+        _xdg_data_dir(resolved_home),
+        windows_globs,
     )
     extra += env_node_windows.manager_dirs(resolved_home, home, env_node_windows.INSTALLER_DIRS)
     # No anchors on Windows: System32 comes first there and _SYSTEM_BIN_DIRS never
     # matches, so anchoring would push every extra behind System32.
     entries = env_node_pins.without_dirs(base_path.split(os.pathsep) if base_path else [], lead)
+    normed = [os.path.normcase(os.path.normpath(p)) if p else "" for p in entries]
+    system_dirs = (
+        _NIXOS_SYSTEM_BIN_DIRS if _SYSTEM_BIN_DIRS.isdisjoint(normed) else _SYSTEM_BIN_DIRS
+    )
     anchors: dict[str, int] = {}
-    for i, p in enumerate(entries if not platform_compat.IS_WINDOWS else ()):
-        n = os.path.normcase(os.path.normpath(p)) if p else ""
-        if n in _SYSTEM_BIN_DIRS:
+    for i, n in enumerate(normed if not platform_compat.IS_WINDOWS else ()):
+        if n in system_dirs:
             break
         if n:
             anchors.setdefault(n, i)
@@ -1358,359 +1529,39 @@ def _appended_dirs(path: str, dirs: Sequence[str]) -> str:
     return os.pathsep.join([p for p in (path, *added) if p]) if added else path
 
 
-# Env keys a spec's declared ``env`` must never set on a process WE spawn.
-#
-# Both families execute attacker-controlled code in the LAUNCHER — the process
-# that goes on to establish confinement — so they run before any sandbox exists:
-#
-# * ``LD_*`` / ``DYLD_*`` are dynamic-loader channels honoured by every
-#   ELF/Mach-O binary in the spawn chain, the sandbox wrapper included.
-# * The ``PYTHON`` namespace matters because Kiro Crew's Linux sandbox launcher
-#   IS a Python process: ``sandbox.namespace_argv`` returns
-#   ``[sys.executable, "-I", "-S", <generated script>, *argv]`` (sandbox_argv.py), and
-#   that interpreter starts with the env we hand ``Popen``. A declared
-#   ``PYTHONPATH`` carrying ``sitecustomize.py`` — or a shadowing ``os.py`` —
-#   would be imported at interpreter startup, i.e. before ``unshare`` and before
-#   the target is exec'd. ``PYTHONSTARTUP``/``PYTHONHOME`` are the same channel.
-#   ``PYTHONUSERBASE`` is too: it relocates user-site, whose ``.pth`` files are
-#   EXECUTED during startup.
-#
-# NOTE the ``PYTHON`` entry covers that whole namespace by prefix, but this is
-# still a PREFIX set rather than a general glob: it does not cover ``HOME``,
-# which also derives the user-site path when ``PYTHONUSERBASE`` is unset, and
-# stripping ``HOME`` from a spec overlay would break servers that legitimately
-# need it. The launcher's ``-I -S`` is what
-# actually closes that class (site processing never happens, so no ``.pth`` runs
-# whatever the paths point at); these prefixes are defense in depth for it and the
-# primary control for any future launcher that forgets those flags.
-#
-# ``PYTHON`` is denied as a NAMESPACE, not as a list of the dangerous names in
-# it, for the same reason ``KIROCREW_`` is below: an enumeration cannot cover the
-# variable nobody has added yet. ``python3 --help-env`` documents 29 ``PYTHON*``
-# variables on 3.12 alone, plus platform-only spellings like
-# ``PYTHONEXECUTABLE``, and several are execution channels rather than
-# preferences -- ``PYTHONPATH`` places a ``sitecustomize`` module,
-# ``PYTHONSTARTUP`` names a file, ``PYTHONBREAKPOINT`` takes a dotted callable
-# and imports it, ``PYTHONWARNINGS`` resolves a dotted filter category through
-# ``warnings._getcategory``'s ``__import__``, ``PYTHONHOME`` and
-# ``PYTHONPLATLIBDIR`` move where the standard library is found. Naming them
-# one at a time was tried and did not converge: this set reached six entries by
-# accretion while 23 documented siblings stayed open.
-#
-# The cost is a benign ``PYTHON*`` variable in a spec being refused --
-# ``PYTHONUNBUFFERED=1`` on a user's own Python MCP server is the realistic
-# example. That is a logged refusal rather than a broken server (see the
-# asymmetry note below), and ``denied_spec_env_keys`` names the key so the probe
-# explains itself instead of reading as a bug. Every first-party ``PYTHON*`` use
-# in this tree sets the variable directly on a child process rather than
-# declaring it in a spec ``env``, so none of them route through here.
-#
-# Prefix-matched, case-insensitively (Windows env is case-insensitive).
-#
-# KNOWN ASYMMETRY, accepted deliberately: ``emit_env`` does NOT strip these, so
-# a kiro-cli session still receives a declared ``PYTHONPATH`` — kiro-cli spawns
-# the server itself and no Python launcher of ours is in that chain. A Python
-# MCP server configured through ``env.PYTHONPATH`` therefore works in a session
-# while its PROBE reports an error, which is a visible, logged inconsistency
-# rather than a silent one (each dropped key warns). Closing it properly means
-# teaching the launcher to apply child env AFTER confinement, which belongs to
-# the sandbox module; letting the variable into the launcher instead would trade
-# a reporting inconsistency for arbitrary unsandboxed execution.
-_SPEC_ENV_DENIED_PREFIXES: tuple[str, ...] = (
-    "LD_",
-    "DYLD_",
-    "PYTHON",
-)
-
-# The env namespace Kiro Crew reserves for ITSELF. A spec-declared ``env`` may
-# not set any key in it.
-#
-# This is an AUTHORIZATION boundary, and it is a different class from the loader
-# prefixes above — not a variant of them. Several ``KIROCREW_*`` variables are
-# how the gateway tells a process it spawns WHO IS CALLING, and the consumers
-# treat them as vouched-for:
-#
-# * ``KIROCREW_CLI`` — no consumer reads it. It is covered because the deny is on
-#   the NAMESPACE rather than on a list of keys, which is the same property that
-#   covers the next identity variable somebody adds.
-# * ``KIROCREW_SESSION_KEY`` / ``KIROCREW_HOST_PID`` — two of the three sources
-#   ``mcp_core._resolve_session_key_strict()`` accepts, chosen precisely because
-#   they are, in its own words, sources "the gateway authors and an agent cannot
-#   write". A spec overlay authoring one makes that claim false, which is worse
-#   than the loader class: it corrupts the resolver the ownership checks are
-#   built on rather than the process that hosts them. These two are the live
-#   reason this boundary exists.
-# * ``KIROCREW_OWNER_ID`` / ``KIROCREW_INTERNAL_SECRET`` — the Slack owner
-#   identity and the loopback shared secret. ``cron_script`` already denies these
-#   two on its own path; putting them here extends the same control to the probe,
-#   which had no such deny.
-#
-# Denying the NAMESPACE rather than those five keys is deliberate. Dozens of
-# ``KIROCREW_*`` variables are read across the tree today, several of them
-# security-relevant beyond identity (sandbox level, approval mode, admission
-# policy), and a key-by-key list fails open for the next one somebody adds —
-# the reviewable property we want is "a config cannot author our namespace",
-# which a prefix states and a list only approximates.
-#
-# Nothing legitimately needs the namespace in a spec overlay. Every caller of
-# this sanitizer builds its child env from ``os.environ`` FIRST and overlays the
-# spec on top (``cron_script._clean_cron_env()``, ``mcp_discovery``'s
-# ``dict(os.environ)``), so a gateway-authored ``KIROCREW_*`` value is INHERITED
-# either way. Denying it here removes only a config file's ability to OVERRIDE
-# one — exactly the capability being abused, and nothing else. Kiro Crew's own
-# spawn paths set these variables directly on the child env (``apps.backend``'s
-# ``KIROCREW_APP_NAME``, the gateway's ``KIROCREW_MCP_TARGET_*``). App MCP
-# registration also puts some in an app entry's ``env`` (the host CLI pin's home,
-# the app's name and data folder); a server this sanitizes starts without them.
-#
-# Prefix-matched case-insensitively, like the loader set above.
-_SPEC_ENV_RESERVED_PREFIXES: tuple[str, ...] = ("KIROCREW_",)
+#: The longest PATH a Windows child can be given: one environment variable holds
+#: 32,767 UTF-16 units with its terminating NUL inside a 65,535-byte string. A child
+#: given a longer PATH dies at start with ``0xC0000017`` and no output.
+_WINDOWS_ENV_VALUE_MAX = 32_766
 
 
-def sanitize_spec_env(
-    pairs: Iterable[tuple[str, str]], *, pinned: Mapping[str, str] | None = None
-) -> dict[str, str]:
-    """Drop loader-injection and reserved-namespace keys from a spec env.
-
-    For paths that let a config-declared ``env`` reach a child process. Two
-    shapes qualify and both are covered: a spawn path that launches the child
-    ITSELF (the probe), and a path that EMITS the env into an agent spec for
-    ``kiro-cli`` to launch from (``agent._enforce_managed_mcp_ownership``, for
-    a managed server's entry merged out of the agent-writable
-    ``agent.json``). The launcher's identity does not change the argument --
-    what matters is that config-file text becomes a child's environment.
-
-    That second caller does NOT disturb the ``emit_env`` asymmetry noted above.
-    The asymmetry protects a USER'S OWN Python MCP server, which may
-    legitimately be configured through ``env.PYTHONPATH``; the managed
-    population is ours, its ``command``/``args`` are ours, and it runs as the
-    entry point holding the internal API secret, so no declared loader or
-    namespace variable on it is legitimate in the first place.
-
-    The declared env is config-file
-    text -- the same trust level as the command itself, which those paths
-    already refuse to run unsandboxed -- so a key that executes code in the
-    launcher before confinement is established must not pass through.
-
-    Two independent classes are dropped, for two different reasons:
-
-    * ``_SPEC_ENV_DENIED_PREFIXES`` — loader/interpreter channels that execute
-      code in the launcher before confinement exists.
-    * ``_SPEC_ENV_RESERVED_PREFIXES`` — Kiro Crew's own namespace, which carries
-      the caller identity our authorization checks read. Sandboxing does not
-      mitigate this one at all: confinement bounds what the child may touch, not
-      whose jobs Kiro Crew believes the child is entitled to. That is why "the
-      command is equally config-authored, and it runs sandboxed" does not settle
-      this class the way it settles the command itself. This prefix set is depth,
-      not the authorization control, and it cannot be: it stops the ``env`` block
-      from spelling an identity key, while the same config's ``command`` field
-      reaches the identical consumer (``sh -c 'KIROCREW_SESSION_KEY=... exec
-      ...'``). The control belongs at the CONSUMER, which must not grant
-      authority from ambient environment at all. Keep this set regardless:
-      ``KIROCREW_SESSION_KEY`` / ``KIROCREW_HOST_PID`` have legitimate producers,
-      so for them the consumer-side answer is a strict resolver, and this prefix
-      keeps a config out of the overlay it reads.
-
-    Matching is case-INSENSITIVE on purpose: Windows environment variables
-    are case-insensitive, so ``pythonpath`` reaches Python exactly like
-    ``PYTHONPATH`` there. On POSIX a lowercase spelling is inert, and
-    dropping it anyway costs a benign oddly-named variable at most — the
-    asymmetry (fail closed everywhere vs. bypass on one OS) decides it.
-    Dropped keys are logged at WARNING: a spec relying on one is broken by
-    policy, not by accident, and silence would read as the credential-drop
-    bug this sanitizer's caller exists to fix.
-
-    An entry whose key or value is not a string is dropped for a different
-    reason -- not policy but type. The signature promises ``str -> str`` and
-    every caller builds ``pairs`` from parsed JSON, so without this the
-    ill-typed value reaches an emitted spec whose schema is a string map.
-
-    *pinned* is the env Crew writes on its own managed entries
-    (``agent._managed_mcp_env``). A reserved entry equal to one of those pairs,
-    in key spelling and value, is still dropped, but without the WARNING: it is
-    Crew's own value read back (the ``KIROCREW_HOME`` pin the last rebuild
-    wrote), not a config declaring the namespace. Only the log differs; the
-    returned mapping is the same with or without *pinned*.
-    """
-    pinned = pinned or {}
-    out: dict[str, str] = {}
-    for key, value in pairs:
-        # Honor this function's own str -> str signature. Every caller builds
-        # `pairs` from parsed JSON, where a value may be any JSON type, so an
-        # `env` of {"PORT": 3000} would otherwise be copied through into an
-        # emitted spec whose schema is a string map -- and a spec kiro-cli
-        # rejects costs the user every Crew MCP tool, from one mistyped config
-        # value. Dropped rather than coerced with str(), matching how a
-        # malformed non-dict `env` is dropped by the managed-entry caller: a
-        # value we invent is not the one the user wrote. A non-string KEY is
-        # unreachable from JSON (object keys are always strings) but would
-        # crash `key.upper()` below, so it is guarded in the same place.
-        if not isinstance(key, str) or not isinstance(value, str):
-            logger.warning(
-                "dropping spec env entry %r: keys and values must be strings, got "
-                "key %s and value %s",
-                key,
-                type(key).__name__,
-                type(value).__name__,
-            )
-            continue
-        folded = key.upper()
-        if any(folded.startswith(p) for p in _SPEC_ENV_DENIED_PREFIXES):
-            logger.warning("dropping spec env key %r: loader/interpreter injection channel", key)
-            continue
-        if any(folded.startswith(p) for p in _SPEC_ENV_RESERVED_PREFIXES):
-            if pinned.get(key) == value:
-                continue
-            # Distinct message on purpose: reporting a forged KIROCREW_CLI as a
-            # "loader injection channel" would send the next reader looking for a
-            # sandbox-escape that is not there, and hide the one that is.
-            logger.warning(
-                "dropping spec env key %r: the KIROCREW_ namespace is reserved for "
-                "the gateway's own caller-identity channel and cannot be declared "
-                "by a config",
-                key,
-            )
-            continue
-        out[key] = value
-    return out
-
-
-def denied_spec_env_keys(env: "Mapping[str, object]") -> list[str]:
-    """The keys :func:`sanitize_spec_env` would drop from *env*, in spec order.
-
-    Exists so a caller can EXPLAIN itself. The sanitizer's WARNING lands in the
-    gateway log, which is not where someone staring at a red status badge is
-    looking: a Python server configured through ``env.PYTHONPATH`` probes as an
-    error while working fine in a session, and without naming the dropped key
-    that reads as a probe bug rather than a policy decision.
-
-    Deliberately covers the LOADER prefixes only, not
-    ``_SPEC_ENV_RESERVED_PREFIXES``. The consumer
-    (``mcp_discovery._note_denied_env``) tells the reader the drop happens
-    because the key "execute[s] in the sandbox launcher before confinement, so
-    the probe cannot honour them — a session still does", and every clause of
-    that is false for a reserved key: it is not a launcher-execution channel, and
-    a session must not honour a forged caller identity either. Reserved-namespace
-    drops are therefore log-only. A spec declaring one is a policy violation to
-    be recorded, not a working server to be apologised to — so this stays the
-    "here is why your legitimate config was refused" surface, and does not become
-    a hint sheet for the identity boundary.
-    """
-    return [
-        k
-        for k in env
-        if isinstance(k, str) and any(k.upper().startswith(p) for p in _SPEC_ENV_DENIED_PREFIXES)
-    ]
-
-
-def spec_path_key(env: "Mapping[str, object]") -> str | None:
-    """The key under which *env* declares a PATH, or ``None``.
-
-    A spec written on Windows legitimately says ``"Path"``; an exact lookup
-    would miss it and the fragment would REPLACE the child's inherited PATH.
-    Matched case-insensitively on every platform, since a config authored on
-    Windows may be copied to a POSIX host. The caller's key is returned to read
-    the value; :func:`emit_env` writes the result under canonical ``PATH``.
-    With BOTH spellings present, exact ``PATH`` wins, as a POSIX child would.
-    """
-    if "PATH" in env:
-        return "PATH"
-    for key in env:
-        if isinstance(key, str) and key.upper() == "PATH":
-            return key
-    return None
-
-
-def emit_env(env: dict) -> dict:
-    """Normalize an MCP spec's ``env`` for emission into a consumed config file.
-
-    The one normalization point for every surface another process launches MCP
-    servers from: the agent config (kiro-cli), the kiro-global ``mcp.json``
-    (ACP runtime) and the Claude Code ``~/.mcp.json`` sidecar. Each applies a
-    declared ``env`` per key (see :func:`spec_env_path`), so a writer that skips
-    expansion starts a server that works under the probe and dies in a session.
-
-    Returns a NEW dict; the caller's env is never mutated. A STRING ``PATH``,
-    empty included, is expanded via :func:`spec_env_path` as the probe does (raw
-    ``""`` would give the child NO path). A NON-string passes through verbatim
-    so the consumer's own rejection surfaces the config error. Other keys pass
-    through untouched.
-
-    The key is found case-insensitively (:func:`spec_path_key`) and emitted as
-    canonical ``PATH``, alternate spellings dropped: the probe applies it as
-    ``PATH``, the only spelling a POSIX child honours. Nothing is lost on POSIX,
-    since the expansion appends the inherited PATH.
-    """
-    key = spec_path_key(env)
-    if key is None:
-        return dict(env)
-    path = env[key]
-    if not isinstance(path, str):
-        # Malformed value: pass the whole env through untouched, author's
-        # spelling included, so the config error stays visible.
-        return dict(env)
-    out = {k: v for k, v in env.items() if not (isinstance(k, str) and k.upper() == "PATH")}
-    out["PATH"] = spec_env_path(path)
-    return out
-
-
-#: The variables a stdio MCP ``args`` element may reference. Only home and
-#: login-name spellings: kiro-cli expands ``${VAR}`` in a declared ``env`` map
-#: but never in ``args``, so a launch path written as ``${HOME}/...`` reaches
-#: the child literally. Any wider set would put an arbitrary variable's VALUE on
-#: argv (world-readable through ``/proc/<pid>/cmdline``) and into the emitted
-#: agent spec, which agents can write -- a spec naming
-#: ``${AWS_SECRET_ACCESS_KEY}`` must stay a literal.
-_SPEC_ARG_VARS = frozenset({"HOME", "USER", "LOGNAME", "USERPROFILE", "USERNAME"})
-
-
-def expand_spec_args(args: Any, *, server: str | None = None) -> Any:
-    """Resolve home and login-name references in a stdio MCP spec's ``args``.
-
-    Uses the gateway's declared-env expander with a source holding only
-    :data:`_SPEC_ARG_VARS`, so any other name stays literal. A set-but-empty
-    variable is left out too, so ``${HOME}/x`` never collapses to ``/x``. Plain
-    text substitution, never a shell. The import is function-local because the
-    rewriter imports this module.
-
-    On Windows a missing ``HOME``/``USER`` is filled from ``USERPROFILE``/
-    ``USERNAME``, so a POSIX-written ``${HOME}`` resolves to the same home
-    ``Path.home()`` uses there instead of reaching the child literally.
-
-    Returns a NEW list, leaving the caller's config untouched. Non-string
-    elements and a non-list ``args`` pass through, so a malformed spec keeps
-    its own error.
-    """
-    if not isinstance(args, list):
-        return args
-    from kiro_crew.mcp_gateway.rewriter import _expand_env_placeholders
-
-    source = {name: value for name in _SPEC_ARG_VARS if (value := os.environ.get(name))}
-    # The twins are read from this filtered source, so no name outside
-    # _SPEC_ARG_VARS is read and no other value reaches argv.
-    source.update(windows_twin_fills(source))
-    return [
-        _expand_env_placeholders(a, source=source, server=server) if isinstance(a, str) else a
-        for a in args
-    ]
-
-
-def windows_twin_fills(source: Mapping[str, str]) -> dict[str, str]:
-    """The ``HOME``/``USER`` values *source* lacks, read from their Windows twins.
-
-    Windows keeps the home and login name in ``USERPROFILE``/``USERNAME`` and the
-    process may have no ``HOME``/``USER``, so a POSIX-written ``${HOME}`` would
-    stay literal. A name missing or empty in *source* is filled from its twin,
-    the one home ``Path.home()`` resolves there (see managed_mcp.py's
-    ``_HOME_DERIVING_ENV_KEYS``); a set one still wins. ``{}`` off Windows.
-    """
+def fit_child_path(path: str, inherited: str) -> str:
+    """*path* for a child's ``PATH``, or the *inherited* one it was built from when, on
+    Windows, *path* is longer than an environment variable may be: the added folders
+    are left out, logged, so the child starts. Only for a value given to a child, not
+    for a binary lookup, which may search the longer one."""
     if not platform_compat.IS_WINDOWS:
-        return {}
-    return {
-        name: value
-        for name, twin in (("HOME", "USERPROFILE"), ("USER", "USERNAME"))
-        if not source.get(name) and (value := source.get(twin))
-    }
+        return path
+    # surrogatepass: a Windows PATH may hold a lone surrogate, which CreateProcessW takes.
+    units = len(path.encode("utf-16-le", "surrogatepass")) // 2
+    kept = len(inherited.encode("utf-16-le", "surrogatepass")) // 2
+    if units <= _WINDOWS_ENV_VALUE_MAX or kept >= units:
+        return path
+    if kept > _WINDOWS_ENV_VALUE_MAX:
+        logger.warning(
+            "The inherited PATH is %d characters, over Windows's %d; a child given it "
+            "may not start",
+            kept,
+            _WINDOWS_ENV_VALUE_MAX,
+        )
+    else:
+        logger.warning(
+            "A child PATH would be %d characters, over Windows's %d; starting it with "
+            "the inherited PATH, without the folders Kiro Crew adds",
+            units,
+            _WINDOWS_ENV_VALUE_MAX,
+        )
+    return inherited
 
 
 def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
@@ -1727,6 +1578,8 @@ def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
     names of vars added or changed, for logging. ``mise env --json`` emits only
     mise-managed vars, so the merge is bounded; it runs from ``$HOME`` so the
     user's GLOBAL config applies, not a ``.mise.toml`` in the daemon's cwd.
+    First :func:`_pin_mise_dirs` sets mise's own dirs, so a child that changes
+    ``HOME`` keeps a working shim instead of one that execs itself forever.
     """
     target = os.environ if env is None else env
     if target.get("KIROCREW_NO_MISE"):
@@ -1735,6 +1588,7 @@ def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
     mise = _mise_bin()
     if not mise:
         return []
+    pinned = _pin_mise_dirs(target, str(Path.home()))
     try:
         proc = subprocess.run(
             [mise, "env", "--json"],
@@ -1746,7 +1600,7 @@ def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("mise activation skipped: %s", type(exc).__name__)
-        return []
+        return pinned
     if proc.returncode != 0:
         # Imported here rather than at module scope: the platform package is
         # heavy and ``env`` is imported during interpreter bootstrap. Redact
@@ -1758,15 +1612,15 @@ def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
             proc.returncode,
             redact_log_via_context(proc.stderr.strip())[-200:],
         )
-        return []
+        return pinned
     try:
         resolved = json.loads(proc.stdout)
     except ValueError as exc:
         logger.debug("mise env --json unparsable: %s", type(exc).__name__)
-        return []
+        return pinned
     if not isinstance(resolved, dict):
-        return []
-    changed: list[str] = []
+        return pinned
+    changed = list(pinned)
     for key, value in resolved.items():
         if not isinstance(key, str) or not isinstance(value, str):
             continue

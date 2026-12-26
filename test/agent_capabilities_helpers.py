@@ -30,9 +30,21 @@ def _pin_spec_permissions_cli(monkeypatch, which):
     The gate reads ``installed_kiro_cli_version`` function-locally from
     ``kiro_crew.kiro_cli``, so the patch lands there; otherwise the developer's own
     kiro-cli decides. ``which`` is ``"accepts"``, ``"refuses"`` or ``"unknown"``.
+    The installed engine bundle accepts the block and kiro-cli counts as installed,
+    so the kiro-cli half of the gate is the one that decides.
     """
+    from kiro_crew.agent_materialization import auto_approve
+
     version = {"accepts": _ACCEPTS, "refuses": _REFUSES, "unknown": None}[which]
     monkeypatch.setattr("kiro_crew.kiro_cli.installed_kiro_cli_version", lambda: version)
+    # The gate's reader is Kiro Crew's own engine (``auto_approve._spec_permissions_accepted``),
+    # so the engine's verdict follows *which*.
+    monkeypatch.setattr(
+        "kiro_crew.agent_materialization.auto_approve._bundled_engine_accepts_permissions",
+        lambda: which == "accepts",
+    )
+    monkeypatch.setattr("kiro_crew.kiro_cli.kiro_cli_installed", lambda: True)
+    monkeypatch.setattr(auto_approve, "_bundled_engine_accepts_permissions", lambda: True)
 
 
 @pytest.fixture(autouse=True)

@@ -755,6 +755,19 @@ describe('streaming errors reach the user', () => {
     expect(shown.length).toBeGreaterThan(0)
   })
 
+  it('a registered provider that did not start says its reason and what to sign in to', async () => {
+    const { onError } = await startWithHandlers()
+    const ws = lastSocket()
+    await act(async () => {
+      ws.onmessage?.({
+        data: JSON.stringify({ type: 'error', code: 'stt_provider_unavailable', message: 'Not signed in to Acme.', account: 'Acme account' }),
+      })
+    })
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      'Not signed in to Acme. Sign in with your Acme account to use it.', 'stt_provider_unavailable',
+    )
+  })
+
   it('keeps the error visible when the backend closes right after it', async () => {
     const { onError, onFinal } = await startWithHandlers()
     const ws = lastSocket()
@@ -866,6 +879,24 @@ describe('a dictation that stops on its own is announced', () => {
     await act(async () => { ws.close() })
     expect(hook.result.current.recording).toBe(false)
     expect(kinds).toEqual(['dictation'])
+  })
+
+  it('through the caller instead of the sound when the caller announces it', async () => {
+    const { useStreamingStt } = await import('../hooks/useStreamingStt')
+    const onStopped = vi.fn()
+    const onError = vi.fn()
+    const hook = renderHook(() => useStreamingStt({ onPartial: vi.fn(), onFinal: vi.fn(), onError, onStopped }))
+    await act(async () => { hook.result.current.start() })
+    await waitFor(() => expect(lastNode()).toBeTruthy())
+    const ws = lastSocket()
+    await act(async () => {
+      ws.becomeReady()
+      ws.onmessage?.({ data: JSON.stringify({ type: 'error', code: 'stt_model_missing' }) })
+    })
+    expect(kinds).toEqual([])
+    expect(onStopped).toHaveBeenCalledTimes(1)
+    // With the server's code, for a caller that acts on the cause.
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'stt_model_missing')
   })
 
   it('on a connection that drops while capturing', async () => {

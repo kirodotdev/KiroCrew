@@ -4,16 +4,19 @@
 ``POST /api/computer-use/setup``  browser-called, cookie-authed, owner only, CSRF
 
 Both return the same setup document (state, platform, driver, session,
-capabilities, limitations, steps, user_action, progress). The work
+capabilities, limitations, steps, user_action, problem, and on a Linux gateway
+with no desktop session the ``private_desktop`` block). The work
 behind them lives in ``kiro_crew.computer_use.setup``: ``get_setup_status()`` and
 ``run_setup_action(action)``. This module only gates the caller, bounds the time a
 request may take, and shapes what goes back to the browser.
 
 Nothing here turns the feature on. The primary enable stays the keystone written by
 ``PUT /api/computer-use/config``, and the setup module decides ``ready``. On the
-upstream driver and on the built-in Linux driver it needs both that enable and a
-passed desktop check. On the built-in macOS and Windows drivers it needs that
-enable and a supported desktop session, and no desktop check runs there yet.
+built-in Linux and macOS drivers it needs both that enable and a passed desktop
+check. On the built-in Windows driver it needs that enable and a supported desktop
+session, and no desktop check runs there yet. The
+macOS check bounds itself below the ``verify`` deadline, so a capture that waits on
+a question macOS shows ends as a recorded timeout, not as this deadline.
 
 Three properties the handler owns, because the setup module cannot:
 
@@ -24,9 +27,12 @@ Three properties the handler owns, because the setup module cannot:
   has begun to stop starts none: the answer is :data:`STOPPING_TEXT` and nothing is
   checked or recorded. Every other call runs on the bounded subprocess pool. When
   the deadline passes the response is the current status instead, so the panel
-  moves to the state the slow action left behind (``installing``) and polls from
+  moves to the state the slow action left behind (``validating``) and polls from
   there. A thread cannot be cancelled, so a timed-out action keeps running; a
-  second POST while it runs does not start another one.
+  second POST while it runs does not start another one. Start and Stop of the
+  private desktop only save the keystone and post to its owner, so they hold no
+  slot: a running action never holds Stop back, and a Start during a running check
+  says so.
 * **Never raises.** Any failure, including a missing or broken setup module,
   becomes a well-formed document in the ``error`` (or ``temporarily_unavailable``)
   state.
@@ -60,8 +66,6 @@ OP_SETUP_ACTION = "computer_use.setup_action"
 SETUP_STATES: tuple[str, ...] = (
     "disabled",
     "not_configured",
-    "installing",
-    "install_failed",
     "validating",
     "ready",
     "temporarily_unavailable",
@@ -70,12 +74,12 @@ SETUP_STATES: tuple[str, ...] = (
 )
 _STATE_SET = frozenset(SETUP_STATES)
 
+#: Any other action, such as one an older release's page posts, is ``400 unknown_action``.
 SETUP_ACTIONS: tuple[str, ...] = (
-    "install",
     "verify",
-    "restart_driver",
     "reset",
-    "use_builtin_driver",
+    "start_private_desktop",
+    "stop_private_desktop",
 )
 
 #: Seconds a status read may take. A status read re-detects the desktop session
@@ -83,11 +87,11 @@ SETUP_ACTIONS: tuple[str, ...] = (
 #: panel must still render.
 STATUS_TIMEOUT_SECS = 8.0
 
-#: Seconds each action may hold the request. ``install`` downloads and verifies
-#: the release archive, which can take longer than this on a slow link: the
-#: response is then the current status (``installing``), and the panel polls.
 #: Actions that rewrite the keystone and so run under the shared config lock.
-_KEYSTONE_ACTIONS = frozenset({"use_builtin_driver"})
+_KEYSTONE_ACTIONS = frozenset({"start_private_desktop", "stop_private_desktop"})
+#: Actions that only save the keystone and post to the private desktop's owner: they
+#: never wait for another action's slot.
+_SLOTLESS_ACTIONS = frozenset({"start_private_desktop", "stop_private_desktop"})
 #: Actions that read the desktop through a driver, on computer use's dispatch pool.
 _DESKTOP_ACTIONS = frozenset({"verify"})
 
@@ -97,23 +101,24 @@ STOPPING_TEXT = (
     "Kiro Crew is running."
 )
 
+#: Seconds each slotted action may hold the request. Past it the response is the
+#: current status (``validating``), and the panel polls.
 ACTION_TIMEOUT_SECS: dict[str, float] = {
-    "install": 30.0,
     "verify": 25.0,
-    "restart_driver": 20.0,
     "reset": 10.0,
-    "use_builtin_driver": 10.0,
 }
 
 _PLATFORMS = frozenset({"macos", "windows", "linux", "unknown"})
-_DRIVER_KINDS = frozenset({"upstream", "native", "none"})
+_DRIVER_KINDS = frozenset({"native", "none"})
 _SESSION_KINDS = frozenset({"x11", "wayland", "windows_interactive", "session0", "aqua", "none"})
-_STEP_IDS = frozenset({"install", "session", "verify", "ready"})
+#: Why a session was refused: the keys of ``session_macos.CAUSE_TEXT``, pinned by a parity test.
+#: Anything else leaves as "".
+_SESSION_CAUSES = frozenset({"nobody_signed_in", "other_user_at_console", "outside_window_server"})
+_STEP_IDS = frozenset({"verify", "ready"})
 _STEP_STATUSES = frozenset({"done", "current", "pending", "failed", "not_applicable"})
 #: ``setup.FAILURE_STATES``: the states that always carry a ``problem``.
 _FAILURE_STATES = frozenset(
     {
-        "install_failed",
         "temporarily_unavailable",
         "unsupported",
         "error",
@@ -123,20 +128,28 @@ _FAILURE_STATES = frozenset(
 _PROBLEM_CODES = frozenset(
     {
         "no_native_driver",
-        "unsupported_platform",
         "no_desktop_session",
         "unsupported_session",
-        "install_failed",
-        "install_blocked",
-        "launch_blocked",
-        "crash_loop",
         "driver_check_failed",
         "verify_failed",
+        "verify_waiting",
         "unnamed_desktop",
         "status_unreadable",
         "keystone_unreadable",
         "action_failed",
+        "private_desktop_missing",
+        "private_desktop_unavailable",
+        "private_desktop_failed",
+        "private_desktop_crash_loop",
+        "private_desktop_stuck",
+        "private_desktop_no_apps",
     }
+)
+#: ``private_desktop_setup.RESTART_*``: the restart a refusal waits on, or none.
+_PRIVATE_RESTARTS = frozenset({"", "gateway"})
+#: ``private_desktop.STATE_*``: what the private desktop is doing.
+_PRIVATE_STATES = frozenset(
+    {"off", "unavailable", "idle", "starting", "running", "failed", "latched", "stuck"}
 )
 _CAPABILITY_KEYS = (
     "observe_tree",
@@ -150,10 +163,15 @@ MAX_TEXT = 400
 MAX_SHORT = 64
 MAX_LIMITATIONS = 12
 MAX_STEPS = 8
+MAX_MISSING = 6
+MAX_PROGRAM = 32
+MAX_HINT = 300
+#: ``private_desktop.MAX_APPS``: the most apps the private desktop runs.
+MAX_APPS = 12
 
 # One action at a time. A thread cannot be cancelled, so an action that outlived
 # its deadline is still in this slot until it finishes; a POST that arrives in
-# the meantime reads status instead of starting a second install.
+# the meantime reads status instead of starting a second check.
 _inflight_lock = threading.Lock()
 _inflight: "asyncio.Future[Any] | None" = None
 
@@ -196,6 +214,56 @@ def _problem(value: object, state: str, user_action: str) -> "dict[str, Any] | N
     return None
 
 
+def _digits(value: str) -> bool:
+    return value.isascii() and value.isdigit()
+
+
+def _display(value: object) -> str:
+    """``:<number>``, or ``""`` for anything else."""
+    if isinstance(value, str) and value.startswith(":") and _digits(value[1:]):
+        return value[:MAX_SHORT]
+    return ""
+
+
+def _size(value: object) -> str:
+    """``<width>x<height>``, or ``""`` for anything else."""
+    if not isinstance(value, str):
+        return ""
+    width, sep, height = value.partition("x")
+    return value[:MAX_SHORT] if sep and _digits(width) and _digits(height) else ""
+
+
+def _private_desktop(value: object) -> "dict[str, Any] | None":
+    """The private desktop's block, shaped; ``None`` when the document has none."""
+    if not isinstance(value, dict):
+        return None
+    raw_missing = value.get("missing")
+    missing = [
+        name
+        for name in (
+            _text(item, MAX_PROGRAM)
+            for item in (raw_missing if isinstance(raw_missing, list) else [])
+        )
+        if name
+    ][:MAX_MISSING]
+    apps = value.get("apps")
+    return {
+        "offered": _bool(value.get("offered")),
+        "state": _token(value.get("state"), _PRIVATE_STATES, "unavailable"),
+        "display": _display(value.get("display")),
+        "size": _size(value.get("size")),
+        "missing": missing,
+        "install_hint": _text(value.get("install_hint"), MAX_HINT),
+        "apps": (
+            apps
+            if isinstance(apps, int) and not isinstance(apps, bool) and 0 <= apps <= MAX_APPS
+            else 0
+        ),
+        "reason": _text(value.get("reason")),
+        "restart": _token(value.get("restart"), _PRIVATE_RESTARTS, ""),
+    }
+
+
 def _sub(doc: dict[str, Any], key: str) -> dict[str, Any]:
     value = doc.get(key)
     return value if isinstance(value, dict) else {}
@@ -213,7 +281,6 @@ def shape_document(raw: object) -> dict[str, Any]:
     driver = _sub(doc, "driver")
     session = _sub(doc, "session")
     caps = _sub(doc, "capabilities")
-    progress = _sub(doc, "progress")
 
     steps: list[dict[str, Any]] = []
     raw_steps = doc.get("steps")
@@ -236,18 +303,17 @@ def shape_document(raw: object) -> dict[str, Any]:
         if text
     ][:MAX_LIMITATIONS]
 
-    return {
+    shaped = {
         "state": _token(doc.get("state"), _STATE_SET, "error"),
         "platform": _token(doc.get("platform"), _PLATFORMS, "unknown"),
         "driver": {
             "kind": _token(driver.get("kind"), _DRIVER_KINDS, "none"),
-            "version": _text(driver.get("version"), MAX_SHORT),
             "installed": _bool(driver.get("installed")),
-            "healthy": _bool(driver.get("healthy")),
         },
         "session": {
             "kind": _token(session.get("kind"), _SESSION_KINDS, "none"),
             "detail": _text(session.get("detail")),
+            "cause": _token(session.get("cause"), _SESSION_CAUSES, ""),
         },
         "capabilities": {key: _bool(caps.get(key)) for key in _CAPABILITY_KEYS},
         "limitations": limitations,
@@ -258,10 +324,12 @@ def shape_document(raw: object) -> dict[str, Any]:
             _token(doc.get("state"), _STATE_SET, "error"),
             _text(doc.get("user_action")),
         ),
-        "progress": {"last_step": _token(progress.get("last_step"), _STEP_IDS, "")},
-        # How the system stopped the upstream driver at launch ("" when it did not).
-        "blocked": _text(doc.get("blocked"), MAX_SHORT),
     }
+    # Only a document about a Linux gateway with no desktop session carries the block.
+    private = _private_desktop(doc.get("private_desktop"))
+    if private is not None:
+        shaped["private_desktop"] = private
+    return shaped
 
 
 def _setup_module() -> Any:
@@ -319,9 +387,12 @@ def _start_action(action: str) -> "asyncio.Future[Any] | None":
     """Start ``action`` unless another one is still running; ``None`` when busy.
 
     Called on the event loop. A desktop action goes to the dispatch pool, every
-    other one to the subprocess pool.
+    other one to the subprocess pool. A slotless action starts whatever else runs
+    and never takes the slot.
     """
     global _inflight
+    if action in _SLOTLESS_ACTIONS:
+        return asyncio.wrap_future(subprocess_executor().submit(_action_sync, action))
     with _inflight_lock:
         if _inflight is not None and not _inflight.done():
             return None

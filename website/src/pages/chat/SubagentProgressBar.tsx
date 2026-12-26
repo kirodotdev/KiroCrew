@@ -14,6 +14,7 @@ import type { SubagentActivity } from '../../types'
 import { i18nT } from '../../i18n/t'
 import { fmtElapsed } from '../../i18n/format'
 import { queuedWaitText } from './subagentQueuedReason'
+import { subagentName } from './turnLiveCards'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useSecondClock } from '../../hooks/useSecondClock'
 import { sameSubagentsApartFrom } from '../../lib/subagentListEquality'
@@ -141,7 +142,7 @@ function RowElapsed({ startedAt, assumed, toolCount }: { startedAt: number; assu
 }
 
 /** Active subagent summary above the chat input. */
-const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: string | null }) {
+const SubagentProgressBar = memo(function SubagentProgressBar({ slot, embedded = false, onShown }: { slot: string | null; embedded?: boolean; onShown?: (shown: boolean) => void }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // chatSlice.subagents, populated by the subagent_spawn/tool/done WS events.
   const dispatch = useAppDispatch()
@@ -342,26 +343,15 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
     }, 30_000)
     return () => { cancelled = true; stopPolling() }
   }, [hasActive, slot, dispatch])
+  // The merged pane hides itself while the chip and its own sections are empty.
+  useEffect(() => { onShown?.(hasActive) }, [hasActive, onShown])
   if (!hasActive) return null
-  return (
-    // `relative z-[46]` lifts the wave chip above every theme-experience
-    // overlay. Overlays portal into the shell's decor slot, which is pinned at
-    // OVERLAY_Z_MAX (lib/themeDecorLayer.ts — do not restate the number here);
-    // the chip renders in the same shell stacking context, so 46 is a real
-    // in-context comparison against that ceiling (the test pins 46 >
-    // OVERLAY_Z_MAX). The mute button (z=50) and consent modal (z=120) live at
-    // the document root and outrank the whole shell regardless; the chip also
-    // stays under modal backdrops (z-[46], later in DOM).
-    // Without this the chip sits at auto z-index and a fullscreen overlay (e.g.
-    // an activate-time transition wipe) covers it for the overlay's lifetime.
-    <div className="px-4 mx-auto w-full relative z-[46]" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
-      {/* The same glass as every other pane in the composer dock
-          (components/Glass.tsx), on the accent tint step: the old
-          `bg-accent/10` wash had no blur and no body, so the transcript
-          scrolling under it showed through as if the bar were a hole. `thick`:
-          the progress panes above the composer carry dense rows that must stay
-          readable while the transcript passes under them (maintainer, #16299). */}
-      <Glass variant="chip" thickness="thick" radius={8} className="mb-1 glass-accent animate-slide-up">
+  // In the merged pane a second Stop all (the tasks') sits below: name what this one stops.
+  const stopAllLabel = i18nT(embedded ? 'pages.chat.backgroundTasks.stop_all_subagents' : 'pages.chat.subagentProgressBar.stop_all')
+  // Inside the merged background panel (`ActivityDock`) the chip draws no pane
+  // of its own: it is the panel's first section, ruled off from the next.
+  const body = (
+    <>
         {/* The clip lives one level in, not on the pane: the pane's hairlines sit
             half a pixel OUTSIDE its top and bottom edges, and `overflow: hidden`
             on the pane itself would cut them (see QuestionCard). The inner box
@@ -373,7 +363,11 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
             user's choice and put JetBrains Mono (no CJK coverage) under a
             translated UI. Mono is re-applied below on the parts that earn it:
             the tree glyphs, the elapsed/tool counter and the tool command. */}
-        <div className="flex items-center gap-2 px-3 py-1.5 text-[13px]">
+        {/* On a narrow screen (a phone, a folding phone's outer screen) the
+            row wraps: the counts keep at least 10rem and the buttons drop to
+            their own line (and wrap one under the other when a long translation
+            needs it), instead of the counts being squeezed under them. */}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-[13px]">
           <button
             type="button"
             onClick={toggleCollapsed}
@@ -386,7 +380,7 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
           </button>
           <Bot size={14} className="text-accent shrink-0" />
           {/* Histogram header: whole-wave counts so mid-wave failures stay visible */}
-          <span className="text-text-strong font-medium flex items-center gap-2 min-w-0" data-testid="subagent-histogram">
+          <span className="text-text-strong font-medium flex flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 min-w-[10rem]" data-testid="subagent-histogram">
             {/* Icons are aria-hidden (lucide's default): each count hides its
                 bare digit and carries sr-only words instead. */}
             <span className="inline-flex items-center gap-1" data-testid="subagent-running-count"><Loader2 size={12} className="animate-spin text-accent" /> <HistogramCount n={running} label={i18nT('pages.chat.subagentProgressBar.chip_running', { count: running })} /></span>
@@ -394,15 +388,15 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
             {unresolved > 0 && <span className="inline-flex items-center gap-1 text-muted" data-testid="subagent-unresolved-count" title={i18nT('pages.chat.subagentProgressBar.checking_whether_it_started')}><CircleDashed size={12} /> <HistogramCount n={unresolved} label={i18nT('pages.chat.subagentProgressBar.chip_unresolved', { count: unresolved })} /></span>}
             {queued > 0 && <span className="inline-flex items-center gap-1 text-muted" data-testid="subagent-queued-count" title={waitText ?? i18nT('pages.chat.subagentProgressBar.waiting_to_start_queued_behind_the_concurrency_l')}><Clock size={12} /> <HistogramCount n={queued} label={i18nT('pages.chat.subagentProgressBar.chip_queued', { count: queued })} /></span>}
             {counts.done > 0 && <span className="inline-flex items-center gap-1 text-ok" data-testid="subagent-done-count"><CheckCircle size={12} /> <HistogramCount n={counts.done} label={i18nT('pages.chat.subagentProgressBar.chip_done', { count: counts.done })} /></span>}
-            {replayCut?.atLeast
-              ? <span className="text-muted font-normal" data-testid="subagent-replay-cut">{i18nT('pages.chat.subagentProgressBar.some_finished_runs_not_shown')}</span>
-              : replayCut && replayCut.n > 0 && <span className="text-muted font-normal" data-testid="subagent-replay-cut">{i18nT('pages.chat.subagentProgressBar.older_runs_not_shown', { count: replayCut.n })}</span>}
             {counts.failed > 0 && <span className="inline-flex items-center gap-1 text-danger" data-testid="subagent-failed-count"><AlertCircle size={12} /> <HistogramCount n={counts.failed} label={i18nT('pages.chat.subagentProgressBar.chip_failed', { count: counts.failed })} /></span>}
             {counts.stopped > 0 && <span className="inline-flex items-center gap-1 text-muted" data-testid="subagent-stopped-count"><Square size={12} /> <HistogramCount n={counts.stopped} label={i18nT('pages.chat.subagentProgressBar.chip_stopped', { count: counts.stopped })} /></span>}
             {counts.stalled > 0 && <span className="inline-flex items-center gap-1 text-warn" data-testid="subagent-stalled-count" title={i18nT('pages.chat.subagentProgressBar.no_activity_possibly_stalled')}><AlertTriangle size={12} /> <HistogramCount n={counts.stalled} label={i18nT('pages.chat.subagentProgressBar.chip_stalled', { count: counts.stalled })} /></span>}
             {counts.orphaned > 0 && <span className="inline-flex items-center gap-1 text-muted" data-testid="subagent-parent-stopped-count" title={i18nT('pages.chat.subagentProgressBar.parent_turn_stopped')}><CircleSlash size={12} /> <HistogramCount n={counts.orphaned} label={i18nT('pages.chat.subagentProgressBar.chip_parent_stopped', { count: counts.orphaned })} /></span>}
+            {replayCut?.atLeast
+              ? <span className="text-muted font-normal" data-testid="subagent-replay-cut">{i18nT('pages.chat.subagentProgressBar.some_finished_runs_not_shown')}</span>
+              : replayCut && replayCut.n > 0 && <span className="text-muted font-normal" data-testid="subagent-replay-cut">{i18nT('pages.chat.subagentProgressBar.older_runs_not_shown', { count: replayCut.n })}</span>}
           </span>
-          <span className="ml-auto shrink-0 flex items-center gap-1.5">
+          <span className="ml-auto min-w-0 flex flex-wrap justify-end items-center gap-1.5">
             {failedIds.length > 0 && (
               <button
                 className="shrink-0 flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded border border-accent/40 text-accent/80 hover:bg-accent/10 hover:text-accent cursor-pointer transition-all bg-transparent disabled:opacity-50"
@@ -418,10 +412,10 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
               <button
                 className="shrink-0 flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded border border-danger/40 text-danger/70 hover:bg-danger-subtle hover:text-danger-text cursor-pointer transition-all bg-transparent"
                 onClick={stopAll}
-                aria-label={engineActive > 0 ? i18nT('pages.chat.subagentProgressBar.stop_all_and_answer') : queued > 0 || stoppableCount > 1 ? i18nT('pages.chat.subagentProgressBar.stop_all') : i18nT('pages.chat.subagentProgressBar.stop_running_subagent')}
+                aria-label={engineActive > 0 ? i18nT('pages.chat.subagentProgressBar.stop_all_and_answer') : queued > 0 || stoppableCount > 1 ? stopAllLabel : i18nT('pages.chat.subagentProgressBar.stop_running_subagent')}
                 data-testid="subagent-stop-all"
               >
-                <X size={11} /> {engineActive > 0 ? i18nT('pages.chat.subagentProgressBar.stop_all_and_answer') : queued > 0 || stoppableCount > 1 ? i18nT('pages.chat.subagentProgressBar.stop_all') : i18nT('pages.chat.subagentProgressBar.stop')}
+                <X size={11} /> {engineActive > 0 ? i18nT('pages.chat.subagentProgressBar.stop_all_and_answer') : queued > 0 || stoppableCount > 1 ? stopAllLabel : i18nT('pages.chat.subagentProgressBar.stop')}
               </button>
             )}
           </span>
@@ -495,9 +489,7 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
             // A caller-given label names the row ahead of the task text: an
             // orchestrator's task is a long prompt whose first 80 characters
             // rarely say which job it is.
-            const agentLabel = sanitizeLlmOutput(a.label || '')
-              || taskPreview
-              || sanitizeLlmOutput(a.agent)
+            const agentLabel = subagentName(a)
               || (a.id ? `agent #${a.id.slice(-6)}` : 'agent')
             const stoppable = !a.engine && (a.status === 'running' || a.status === 'tool')
             return (
@@ -600,6 +592,30 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
         </div>
         )}
         </div>
+    </>
+  )
+  // Ruled off only from a section below it: alone, the pane's own edge does it.
+  if (embedded) return <div className="border-b last:border-b-0 border-border/60" data-testid="subagent-section">{body}</div>
+  return (
+    // `relative z-[46]` lifts the wave chip above every theme-experience
+    // overlay. Overlays portal into the shell's decor slot, which is pinned at
+    // OVERLAY_Z_MAX (lib/themeDecorLayer.ts — do not restate the number here);
+    // the chip renders in the same shell stacking context, so 46 is a real
+    // in-context comparison against that ceiling (the test pins 46 >
+    // OVERLAY_Z_MAX). The mute button (z=50) and consent modal (z=120) live at
+    // the document root and outrank the whole shell regardless; the chip also
+    // stays under modal backdrops (z-[46], later in DOM).
+    // Without this the chip sits at auto z-index and a fullscreen overlay (e.g.
+    // an activate-time transition wipe) covers it for the overlay's lifetime.
+    <div className="px-4 mx-auto w-full relative z-[46]" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+      {/* The same glass as every other pane in the composer dock
+          (components/Glass.tsx), on the accent tint step: the old
+          `bg-accent/10` wash had no blur and no body, so the transcript
+          scrolling under it showed through as if the bar were a hole. `thick`:
+          the progress panes above the composer carry dense rows that must stay
+          readable while the transcript passes under them (maintainer, #16299). */}
+      <Glass variant="chip" thickness="thick" radius={8} className="mb-1 glass-accent animate-slide-up">
+        {body}
       </Glass>
     </div>
   )

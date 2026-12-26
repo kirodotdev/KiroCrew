@@ -5,7 +5,7 @@ import { hasBuiltinComponent, getBuiltinApp, BUILTIN_COMPONENT_REGISTRY } from '
 describe('builtinRegistry', () => {
   describe('hasBuiltinComponent', () => {
     it('returns true for registered routes', () => {
-      expect(hasBuiltinComponent('/dev-fleet')).toBe(true)
+      expect(hasBuiltinComponent('/workflows')).toBe(true)
     })
 
     it('returns false for unregistered routes', () => {
@@ -18,11 +18,11 @@ describe('builtinRegistry', () => {
 
   describe('getBuiltinApp', () => {
     it('returns the component and owning app for registered routes', () => {
-      const entry = getBuiltinApp('/dev-fleet')
+      const entry = getBuiltinApp('/workflows')
       expect(entry).toBeDefined()
       // Lazy components have $$typeof and _payload
       expect(entry!.component).toHaveProperty('$$typeof')
-      expect(entry!.appId).toBe('dev-fleet')
+      expect(entry!.appId).toBe('workflows')
     })
 
     it('returns undefined for unregistered routes', () => {
@@ -33,7 +33,7 @@ describe('builtinRegistry', () => {
 
   describe('BUILTIN_COMPONENT_REGISTRY', () => {
     it('contains all expected builtin app routes', () => {
-      const expectedRoutes = ['/dev-fleet']
+      const expectedRoutes = ['/workflows']
       for (const route of expectedRoutes) {
         expect(BUILTIN_COMPONENT_REGISTRY).toHaveProperty(route)
       }

@@ -36,7 +36,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
+from kiro_crew.hook_output import bounded_hook_output, keep_post_tool_input, spec_hook_output
 from kiro_crew.hooks import (
     HOOK_EVENT_POST_TOOL_USE,
     fire_tool_hooks,
@@ -93,6 +93,8 @@ class ChannelTurnHooks:
         # tool_call_id -> the harness-written tool name and MCP server, which a
         # Hooks-page matcher meets on every backend.
         self._identity: dict[str, tuple[str, str]] = {}
+        # tool_call_id -> the call's PostToolUse ``tool_input`` (``keep_post_tool_input``).
+        self._inputs: dict[str, dict | None] = {}
 
     @classmethod
     async def prepare(
@@ -182,6 +184,7 @@ class ChannelTurnHooks:
         if call_id:
             self._titles[call_id] = _title(event)
             self._name(event, is_shell=bool(getattr(event, "is_shell", False)), keep=False)
+            keep_post_tool_input(self._inputs, event)
         if not self.spec.gated and self.turn.store_hooks:
             await fire_tool_hooks(
                 get_global_hook_store(),
@@ -225,6 +228,7 @@ class ChannelTurnHooks:
         id (``fs_write``) only on the permission request, not on the tool-call frame.
         """
         self._name(event, is_shell=False, keep=True)
+        keep_post_tool_input(self._inputs, event, permission_request=True)
 
     async def pre_tool_refusal(self, event: Any) -> str | None:
         """Why the PreToolUse hooks refuse *event*'s permission request, or ``None``."""
@@ -281,6 +285,7 @@ class ChannelTurnHooks:
         match_names, spec_names = self._match_names(call_id, title)
         named = self._named.pop(call_id, None)
         self._identity.pop(call_id, None)
+        tool_input = self._inputs.pop(call_id, None)
         store = observer_store(self.turn, self.observed)
         if store is None:
             return
@@ -295,6 +300,7 @@ class ChannelTurnHooks:
             await store.fire(
                 HOOK_EVENT_POST_TOOL_USE,
                 tool_name=title,
+                tool_input=tool_input,
                 tool_response=bounded_hook_output(output),
                 extra_hooks_tool_response=spec_hook_output(
                     spec_output or output, bool(getattr(event, "hook_tool_output_cut", False))

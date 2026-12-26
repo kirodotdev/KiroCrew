@@ -672,10 +672,15 @@ def test_slack_human_session_may_still_schedule_cron() -> None:
     assert "not available to channel agents" not in result
 
 
-def test_dashboard_session_may_schedule_for_another_crew() -> None:
+def test_dashboard_session_may_schedule_for_another_crew(monkeypatch) -> None:
     """A dashboard chat session
     scheduling a job that runs as a DIFFERENT crew is allowed -- the confinement
     keys on the channel-agent namespace, not on the ``agent`` argument."""
+    # The agent name here has no spec in the test home; the missing-agent refusal
+    # has its own tests (test_cron_agent_presence.py).
+    monkeypatch.setattr(
+        "kiro_crew.cron_service.agent_presence.cron_agent_missing", lambda *a, **k: False
+    )
     _as_session("dashboard:owner")
 
     result = _call_tool_inner(

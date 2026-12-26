@@ -10,13 +10,22 @@
  * Kept as a pure function over a locally pinned subset of `GET /api/apps` (same
  * reason `overlaySlots.ts` and `appNav.ts` pin their own records): a field this
  * derivation depends on cannot quietly change shape underneath it. The manifest
- * is the source of truth, so an installed app declares a tab — the edition (and
- * the core) register nothing.
+ * is the source of truth for app tabs; the core registers none.
+ *
+ * A downstream edition can also add a tab of its own with `registerPanelTabs`
+ * (an extension seam, see `docs/extension-seams.md`). Its body is an
+ * edition-bundled React component, not an app entry, so it needs no installed
+ * app record and no app enable state can drop it. Its descriptors join the same
+ * list, under the reserved app name {@link EDITION_TAB_APP}, so the strip, chip,
+ * icon, persistence and prune code treat it as any other contributed tab.
  */
-import { useMemo } from 'react'
+import { useMemo, type ComponentType } from 'react'
 import type { InstalledApp } from '../components/appstore/types'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
+import { reportSeamCollision } from '../apps/seamCollision'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 
 /** One `contributes.panelTabs[]` entry as it arrives from the manifest. */
 export interface AppPanelTabDecl {
@@ -55,8 +64,55 @@ export interface PanelTabDescriptor {
   /** Lucide icon NAME (resolved to a glyph by the consumer, not a ReactNode —
    *  the descriptor crosses no React boundary). */
   icon: string
-  /** ESM entry relative to the app root that the AppHost mounts as the body. */
+  /** ESM entry relative to the app root that the AppHost mounts as the body.
+   *  Empty for an edition tab, which has `component` instead. */
   entry: string
+  /** An edition tab's body (`registerPanelTabs`), rendered in place of an
+   *  `AppHost`. Absent on every app tab. */
+  component?: ComponentType<EditionPanelTabProps>
+  /** An edition tab kept in the pinned block of every chat (see `syncPinned`). */
+  pinned?: boolean
+}
+
+/** What an edition tab's component receives. */
+export interface EditionPanelTabProps {
+  /** Whether the tab is the one the person sees, so a hidden body can pause work. */
+  active: boolean
+  /** The chat slot that owns this tab body. */
+  slot: string
+}
+
+/** One `registerPanelTabs` entry. */
+export interface EditionPanelTab {
+  /** Stable id, unique among edition tabs. The persisted kind is
+   *  `app:(edition):<id>`. */
+  id: string
+  /** The labels are read at render time, so they follow the language the person
+   *  picked after registration (a string fixed at module load would not). */
+  title: () => string
+  menuLabel: () => string
+  menuDescription?: () => string
+  /** Lucide icon name, as for an app tab. */
+  icon: string
+  component: ComponentType<EditionPanelTabProps>
+  /** Keep the tab in every chat: pinned after the core's block, never closable,
+   *  not offered in the + menu. */
+  pinned?: boolean
+}
+
+/**
+ * The app name an edition tab is recorded under. An app name starts with a
+ * letter or digit and holds no parenthesis (`APP_NAME_RE` in
+ * `kiro_crew/apps/execution.py`), so no installed app can contribute a tab that
+ * collides with one.
+ */
+export const EDITION_TAB_APP = '(edition)'
+
+/** True for an edition tab's kind (`app:(edition):<id>`). Such a body holds no
+ *  frame a remount would lose, so it is rendered by the active chat only and is
+ *  kept out of the cross-slot app-tab hosting (`useAllAppTabs`). */
+export function isEditionPanelTabKind(kind: string): boolean {
+  return typeof kind === 'string' && kind.startsWith(`${KIND_PREFIX}${EDITION_TAB_APP}:`)
 }
 
 const KIND_PREFIX = 'app:'
@@ -155,6 +211,52 @@ export function resolvePanelTabs(apps: readonly PanelTabAppRecord[]): PanelTabDe
   }
   return out
 }
+
+const EDITION_TABS: EditionPanelTab[] = []
+
+/**
+ * Register one or more edition side-panel tabs (an extension seam). Call at
+ * module load, from the edition's composition root, before the panel renders:
+ * this registry is not reactive. A duplicate or empty `id` is a collision
+ * (`reportSeamCollision`) and is ignored.
+ */
+export function registerPanelTabs(tabs: EditionPanelTab[]): void {
+  for (const t of tabs) {
+    if (!t.id || EDITION_TABS.some(e => e.id === t.id)) {
+      reportSeamCollision('panelTabs', `edition panel tab ${t.id || '(no id)'} already registered or has no id; ignoring`)
+      continue
+    }
+    EDITION_TABS.push(t)
+  }
+}
+
+/** One edition tab as a descriptor, its labels read now. */
+function describe(t: EditionPanelTab): PanelTabDescriptor {
+  return {
+    kind: panelTabKind(EDITION_TAB_APP, t.id),
+    appName: EDITION_TAB_APP,
+    tabId: t.id,
+    title: t.title(),
+    menuLabel: t.menuLabel(),
+    menuDescription: t.menuDescription?.(),
+    icon: t.icon,
+    entry: '',
+    component: t.component,
+    pinned: !!t.pinned,
+  }
+}
+
+/** The registered edition tabs, in registration order, labelled in the current language. */
+export function editionPanelTabDescriptors(): PanelTabDescriptor[] {
+  return EDITION_TABS.map(describe)
+}
+
+/** The edition tabs that stay in every chat's pinned block. */
+export function pinnedEditionPanelTabs(): PanelTabDescriptor[] {
+  return EDITION_TABS.filter(t => t.pinned).map(describe)
+}
+
+registerModuleStateReset(() => { EDITION_TABS.length = 0 })
 
 /** Pure lookup over an already-resolved list. */
 export function panelTabDescriptor(
@@ -261,5 +363,14 @@ export function useInstalledAppsWhen(fetch: boolean): {
 
 export function usePanelTabDescriptors(): PanelTabDescriptor[] {
   const { apps } = useInstalledApps()
-  return useMemo(() => resolvePanelTabs(apps as unknown as PanelTabAppRecord[]), [apps])
+  // Edition tabs do not depend on the app list: they are present while it loads
+  // and when it fails. Their labels are read again after a language switch.
+  const language = useLanguageGeneration()
+  return useMemo(
+    () => {
+      void language
+      return [...resolvePanelTabs(apps as unknown as PanelTabAppRecord[]), ...editionPanelTabDescriptors()]
+    },
+    [apps, language],
+  )
 }

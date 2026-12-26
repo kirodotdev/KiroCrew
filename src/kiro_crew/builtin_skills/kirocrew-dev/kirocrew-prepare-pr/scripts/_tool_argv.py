@@ -48,29 +48,60 @@ GIT_OUTPUT_CONFIG = (
     "diff.renameLimit=1000",
     "diff.suppressBlankEmpty=false",
     "i18n.logOutputEncoding=UTF-8",
+    "log.follow=false",
     "log.showSignature=false",
     "status.renames=true",
     "status.renameLimit=1000",
 )
 _PATCH_COMMANDS = frozenset({"diff", "log", "show", "diff-tree", "diff-index", "diff-files"})
+# The same options as ``scripts/git_names._PATCH_OPTIONS``: no external diff or text
+# converter, every gitlink listed whatever the diffed tree's ``.gitmodules`` ignores,
+# and the hunks git prints with no ``diff.algorithm`` set.
+_PATCH_OPTIONS = [
+    "--no-ext-diff",
+    "--no-textconv",
+    "--ignore-submodules=none",
+    "--diff-algorithm=myers",
+    "--indent-heuristic",
+]
+# Variables that point git at another repository, index or object store, as a hook
+# or launcher exports them for its own checkout.
+_RELOCATION_VARS = frozenset(
+    {
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_NAMESPACE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_WORK_TREE",
+    }
+)
 
 
 def git_output(args):
     """``["git", <-c pins>, *args[1:]]`` for an ``args`` that starts with ``git``, with
-    no external diff or text converter for a patch subcommand."""
+    ``_PATCH_OPTIONS`` for a patch subcommand."""
     words = list(args[1:])
     if words and words[0] in _PATCH_COMMANDS:
-        words[1:1] = ["--no-ext-diff", "--no-textconv"]
+        words[1:1] = _PATCH_OPTIONS
     return ["git"] + [p for setting in GIT_OUTPUT_CONFIG for p in ("-c", setting)] + words
 
 
 def git_output_env(environ):
     """*environ* without the pathspec modes, under which git refuses a literal
-    pathspec or reads a pattern as a name, and without ``GIT_DIFF_OPTS``, which
-    outranks a ``--unified`` on the command line. ``GIT_CONFIG_*`` entries stay: a
-    ``-c`` pin outranks them, and they can carry a ``safe.directory`` git needs."""
+    pathspec or reads a pattern as a name; without ``GIT_DIFF_OPTS``, which outranks
+    a ``--unified`` on the command line; without ``_RELOCATION_VARS``, which would
+    read another repository; and without ``GIT_TRACE*``, which can write into the
+    stdout parsed. ``GIT_CONFIG_*`` entries stay: a ``-c`` pin outranks them, and they
+    can carry a ``safe.directory`` git needs."""
     return {
-        k: v for k, v in environ.items() if not k.endswith("_PATHSPECS") and k != "GIT_DIFF_OPTS"
+        k: v
+        for k, v in environ.items()
+        if not k.endswith("_PATHSPECS")
+        and k != "GIT_DIFF_OPTS"
+        and k not in _RELOCATION_VARS
+        and not k.startswith("GIT_TRACE")
     }
 
 

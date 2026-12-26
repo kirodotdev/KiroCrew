@@ -100,6 +100,7 @@ def _sudo_run(
     input_text: str | None = None,
     cwd: str | None = None,
     env: dict[str, str] | None = None,
+    prompt: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     """Run a command with root privilege, capturing output.
 
@@ -107,7 +108,8 @@ def _sudo_run(
     :func:`_privilege_prefix`). Sudo prompts for a password on first use;
     subsequent calls within the cached ticket window run silently. All call
     sites (``install``, ``uninstall``, ``stop``) are interactive user commands
-    invoked from a TTY, so we always allow the prompt.
+    invoked from a TTY, so the prompt is allowed by default. ``prompt=False``
+    (``sudo -n``) is for an optional step: it fails at once where sudo would ask.
 
     A missing ``sudo`` is turned into a synthetic non-zero result rather than a
     raised ``FileNotFoundError``, so best-effort callers (``restart``, ``stop``)
@@ -115,9 +117,12 @@ def _sudo_run(
     (``install`` / ``uninstall``) call :func:`_require_privilege` first, so they
     surface the precise reason before reaching here.
     """
+    prefix = _privilege_prefix()
+    if prefix and not prompt:
+        prefix = [*prefix, "-n"]
     try:
         return subprocess.run(
-            [*_privilege_prefix(), *args],
+            [*prefix, *args],
             input=input_text,
             cwd=cwd,
             env=env,
@@ -132,7 +137,7 @@ def _sudo_run(
 
 
 def _systemctl(
-    *args: str, sudo: bool = True, user: bool = False
+    *args: str, sudo: bool = True, user: bool = False, prompt: bool = True
 ) -> subprocess.CompletedProcess[str]:
     """Run ``systemctl`` against one scope: the system manager, or with
     ``user=True`` the calling account's own manager (``systemctl --user``).
@@ -147,6 +152,9 @@ def _systemctl(
     no login-session variables (a gateway started from a system unit, and every
     shell it spawns) still finds the account's bus when its socket exists, and a
     "not reachable" reading names a host condition, not a missing variable.
+
+    ``prompt=False`` keeps a system-scope call from asking for a password
+    (see :func:`_sudo_run`).
     """
     if user:
         return subprocess.run(
@@ -157,7 +165,7 @@ def _systemctl(
             **UTF8_TEXT,
         )
     if sudo:
-        return _sudo_run("systemctl", *args)
+        return _sudo_run("systemctl", *args, prompt=prompt)
     return subprocess.run(["systemctl", *args], capture_output=True, check=False, **UTF8_TEXT)
 
 
@@ -312,11 +320,26 @@ class _UnitState:
         """
         return self.ours and (self.running or (self.load == "loaded" and self.enabled))
 
+    @property
+    def runs_without_unit_file(self) -> bool:
+        """Our unit is ``not-found`` (its file was removed and the manager
+        reloaded) and the manager still counts it as running (:attr:`acts_on`),
+        with an ``ActiveState`` reported: any state but ``inactive`` or
+        ``failed``, so a crash loop waiting to restart counts too, with no
+        process at that moment. :func:`status` names that state and says the
+        unit file is gone, never ``not installed``."""
+        return self.load == "not-found" and bool(self.active) and self.acts_on
+
     def headline(self) -> str:
         """One line naming the scope and its state — never a bare ``inactive``
         standing in for "no unit here"."""
         if not self.reachable:
             return f"{self.scope} scope: not reachable from this shell ({self.error})"
+        if self.runs_without_unit_file:
+            return (
+                f"{self.scope} scope: {self.active} ({self.sub}), "
+                f"its unit file is gone (load state {self.load})"
+            )
         if not self.installed:
             return f"{self.scope} scope: not installed"
         alias = f", an alias of {self.unit_id}" if self.is_alias else ""
@@ -394,6 +417,12 @@ def _loaded_property(name: str, *, user: bool) -> str | None:
     ``--all`` so an unset property still prints as ``<name>=`` (empty) rather
     than being omitted, which keeps "not set" apart from "this systemctl did not
     answer".
+
+    ``[unprintable]`` is not a value either, and answers ``None`` like a missing
+    line: it is what ``--all`` prints for a property whose type this
+    ``systemctl`` cannot print. systemd v237 to v241 print it for the
+    ``(aiai)`` exit-status lists such as ``RestartPreventExitStatus``, whatever
+    the unit sets.
     """
     res = _systemctl(
         "show",
@@ -407,7 +436,8 @@ def _loaded_property(name: str, *, user: bool) -> str | None:
     for line in (res.stdout or "").splitlines():
         key, sep, value = line.partition("=")
         if sep and key.strip() == name:
-            return value.strip()
+            value = value.strip()
+            return None if value == "[unprintable]" else value
     return None
 
 
@@ -421,8 +451,8 @@ def _restart_policy_line(state: _UnitState) -> str | None:
     remedy, or ``None`` when there is nothing to say.
 
     A unit written before ``render_unit`` emitted ``Restart=always`` carries
-    ``Restart=on-failure``, which never relaunches a gateway that exits 0: the
-    stale-asset watchdog's exit, and an in-place ``kirocrew restart``, leave the
+    ``Restart=on-failure``, which never relaunches a gateway that exits 0 (a
+    SIGTERM from outside systemd ends it with 0), so such an exit leaves the
     host with no gateway. Advisory, unlike :func:`_stale_unit_lines`: a host can
     run on such a unit for good, so ``kirocrew doctor`` warns without counting it
     as an issue. Same reading as :func:`_stale_unit_line`: the manager's loaded

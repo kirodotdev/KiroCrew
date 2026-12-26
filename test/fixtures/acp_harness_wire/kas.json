@@ -18,6 +18,9 @@
               "memory": {
                 "mode": "disabled",
                 "reflection": false
+              },
+              "universalBackgroundTool": {
+                "enabled": false
               }
             }
           }
@@ -77,6 +80,9 @@
               "memory": {
                 "mode": "disabled",
                 "reflection": false
+              },
+              "universalBackgroundTool": {
+                "enabled": false
               }
             }
           }

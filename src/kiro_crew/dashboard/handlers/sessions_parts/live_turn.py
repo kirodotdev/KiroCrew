@@ -20,6 +20,7 @@ from kiro_crew import session_directive
 from kiro_crew.agent_sdk.mcp_problems import mcp_server_state
 from kiro_crew.dashboard import directive_queue
 from kiro_crew.dashboard.body_numbers import body_int
+from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
 from kiro_crew.dashboard.handlers._shared import (
     guard_owner_surface_routes,
     internal_memory_scope,
@@ -31,7 +32,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
     _audit_app_denial,
     _sel,
 )
-from kiro_crew.dashboard.interaction_coordinator import _slot_decision
+from kiro_crew.dashboard.interaction_coordinator import _slot_decision, is_override_record
 from kiro_crew.dashboard.state import DashboardState, _displaying_slot
 from kiro_crew.validation_parts.core_agent_schemas import SPAWN_BATCH_MEMBERS_MAX
 
@@ -135,14 +136,62 @@ async def _resolve_app_approval(
     return _app_not_found(request_app, "approval_resolve", f"approval={approval_id}", reason)
 
 
+def _refuse_override_answer(
+    request: web.Request, state: DashboardState, approval_id: str, action: str
+) -> web.Response | None:
+    """Refuse an answer a coordinator deny-rule override card may not take, else ``None``.
+
+    The same rule the slot approve route holds for a chat's own override card
+    (``slot_approve``): the card is answered by an override action or a
+    rejection, and its allow comes only from the machine owner's own dashboard
+    session (not a Shared Crew teammate, an app, an internal caller or a relayed
+    pane, whose allow would outlive its one call), named by the card's
+    coordinator target (slot and instance).
+    """
+    from kiro_crew.dashboard.session_approvals import owners_press
+
+    record = (getattr(state, "_pending_approvals", None) or {}).get(approval_id)
+    card = is_override_record(record)
+    wants = action in DENY_OVERRIDE_ACTIONS
+    if not (card or wants):
+        return None
+    code, status = "", 409
+    # A record that is gone (answered, expired) goes on to the route, which
+    # replays its settled decision or answers 404; only a live plain card refuses.
+    if wants and record is not None and not card:
+        code = "deny_override_not_offered"
+    elif card and action == "approve":
+        code = "deny_override_card_answer"
+    elif wants and not owners_press(request):
+        code, status = "deny_override_owner_only", 403
+    elif wants and request.query.get("origin") != "coordinator":
+        code, status = "deny_override_instance_required", 400
+    if not code:
+        return None
+    try:
+        _sel().log_api_access(
+            caller=str(request.get("user") or "dashboard"),
+            operation=f"tool_approval:{action}",
+            outcome="denied",
+            resources=approval_id,
+            error=code,
+        )
+    except Exception:
+        logger.warning("SEL audit failed for refused deny override %s", approval_id, exc_info=True)
+    return web.json_response({"error": code, "code": code}, status=status)
+
+
 async def api_approval_resolve(request: web.Request) -> web.Response:
     """POST /api/approvals/{id}/{action} — approve, reject, or reject_once."""
     state: DashboardState = request.app["state"]
     approval_id = request.match_info["id"]
     action = request.match_info["action"]
-    if action not in ("approve", "reject", "reject_once"):
+    if action not in ("approve", "reject", "reject_once", *DENY_OVERRIDE_ACTIONS):
         return web.json_response({"error": "invalid action"}, status=400)
     request_app = str(request.get("app") or "")
+    refused = _refuse_override_answer(request, state, approval_id, action)
+    if refused is not None:
+        return refused
     if request_app:
         return await _resolve_app_approval(request, state, request_app, approval_id, action)
     # Deciding runs (or refuses) an action on the owner's machine with the owner's
@@ -152,13 +201,18 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
 
-    async def _response_id(request: web.Request, shared_decisions: Any) -> tuple[str, bool]:
-        """The click's ``response_id`` from the decide body, and whether it is valid."""
+    from kiro_crew.dashboard import session_approvals
+
+    async def _click(request: web.Request, shared_decisions: Any) -> tuple[str, bool, bool]:
+        """The click's ``response_id`` from the decide body, whether it is valid, and whether
+        the click says yes for the session (``session_approvals.says_session``)."""
         try:
             raw_body = await request.json() if request.can_read_body is True else {}
         except ValueError:
             raw_body = {}
-        return shared_decisions.read_response_id(raw_body if isinstance(raw_body, dict) else {})
+        body = raw_body if isinstance(raw_body, dict) else {}
+        for_session = action == "approve" and session_approvals.says_session(request, body)
+        return (*shared_decisions.read_response_id(body), for_session)
 
     if "origin" in request.query:
         # Dynamic Dashboard echoes the inventory record's origin, exact slot and
@@ -198,15 +252,20 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.interaction_coordinator import settled_coordinator_target
         from kiro_crew.shared_crew import decisions as shared_decisions
 
-        response_id, response_id_ok = await _response_id(request, shared_decisions)
+        response_id, response_id_ok, for_session = await _click(request, shared_decisions)
         if not response_id_ok:
             return web.json_response(
                 {"error": "invalid response_id", "code": "invalid_response_id"}, status=400
             )
+        allow = action == "approve" or action in DENY_OVERRIDE_ACTIONS
         decision = (
-            "approved"
-            if action == "approve"
-            else "rejected_once" if action == "reject_once" else "rejected"
+            action
+            if action in DENY_OVERRIDE_ACTIONS
+            else (
+                "approved"
+                if action == "approve"
+                else "rejected_once" if action == "reject_once" else "rejected"
+            )
         )
         pending = state._pending_approvals.get(approval_id)
         # No await between checking the record and resolving its state-only future.
@@ -219,8 +278,10 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
         if current == instance and (future is None or future.done()):
             reply = None
         elif current == instance:
+            if for_session:
+                session_approvals.note_session_yes(future)
             reply = shared_decisions.resolve_state_approval(
-                state, request, approval_id, action == "approve", decision, response_id
+                state, request, approval_id, allow, decision, response_id
             )
         elif pending is not None or settled_coordinator_target(state, approval_id) != (
             slot,
@@ -260,7 +321,8 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
         # with the winning decision, a retry of the same click replays it.
         from kiro_crew.shared_crew import decisions as shared_decisions
 
-        response_id, response_id_ok = await _response_id(request, shared_decisions)
+        # An answer by id alone names no card, so its yes covers the one call.
+        response_id, response_id_ok, _ = await _click(request, shared_decisions)
         if not response_id_ok:
             return web.json_response(
                 {"error": "invalid response_id", "code": "invalid_response_id"}, status=400
@@ -395,11 +457,14 @@ async def api_session_directive(request: web.Request) -> web.Response:
             status=400,
         )
     if tool in session_environment.LOCAL_ONLY_CORE_TOOLS:
-        # The replay's remote-workspace guard would read the choices store on this
-        # loop; look it up in a thread and hand the replay the answer.
+        # Both reads run off this loop: placement first, then the replay, which reads
+        # that answer (its thread starts in a copy of this context) and, for
+        # set_project, the mapped-drive table.
         remote = await asyncio.to_thread(session_environment.session_runs_remotely, session_key)
         with session_environment.known_placement(session_key, remote):
-            derived = mcp_core.derive_directive(tool, raw_args, session_key)
+            derived = await asyncio.to_thread(
+                mcp_core.derive_directive, tool, raw_args, session_key
+            )
     else:
         derived = mcp_core.derive_directive(tool, raw_args, session_key)
     if derived is None:
@@ -428,14 +493,13 @@ async def api_session_directive(request: web.Request) -> web.Response:
         )
         return web.json_response({"error": str(exc), "code": "invalid_directive"}, status=400)
     # Whether the caller's running turn has already streamed reply text, so the
-    # tool can tell the model that text was shown. Read from the session's own
-    # dashboard tab; a session with none (a channel or cron session) reports False.
+    # tool can tell the model that text was shown. Read from the dashboard tab
+    # showing the session (``_displaying_slot``, so a Task Runner result chat and
+    # a workflow result tab are found); a session with none (a channel or cron
+    # session) reports False.
     # shortcut: the text chunks normally reach the runner before the tool runs, but
     # nothing orders the two; a chunk still in the pipe reads as no text.
-    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-
-    slot_name = dashboard_slot_key(session_key)
-    slot = request.app["state"].get_slot(slot_name) if slot_name else None
+    slot = _displaying_slot(request.app["state"], session_key)
     wrote_text = getattr(slot, "_turn_wrote_text", False) is True
     return web.json_response({"ok": True, "id": record_id, "turn_wrote_text": wrote_text})
 
@@ -466,18 +530,8 @@ async def api_session_keepalive(request: web.Request) -> web.Response:
         return web.json_response({"error": "X-Session-Key required"}, status=400)
     provider = state.sessions.get_provider(session_key)
     if provider is None:
-        return web.json_response({"error": "session not found"}, status=404)
-    body: dict = {}
-    try:
-        if request.can_read_body:
-            parsed = await request.json()
-            if isinstance(parsed, dict):
-                body = parsed
-    except Exception:
-        # A malformed body must never cost the session its keepalive — that is
-        # the half of this route that keeps the watchdog from killing the ACP
-        # subprocess mid-wait.
-        body = {}
+        return await _run_keepalive(request, state, session_key)
+    body = await _keepalive_body(request)
     try:
         provider.touch_activity()
     except Exception as exc:
@@ -509,6 +563,44 @@ async def api_session_keepalive(request: web.Request) -> web.Response:
     mcp_server = body.get("mcp_server")
     if isinstance(mcp_server, str) and mcp_server.strip():
         reply.update(mcp_server_state(provider, mcp_server.strip()[:128]))
+    return web.json_response(reply)
+
+
+async def _keepalive_body(request: web.Request) -> dict:
+    """The keepalive's JSON object body, ``{}`` for none or for anything else."""
+    try:
+        if request.can_read_body:
+            parsed = await request.json()
+            if isinstance(parsed, dict):
+                return parsed
+    except Exception:
+        # A malformed body must never cost the session its keepalive — that is
+        # the half of this route that keeps the watchdog from killing the ACP
+        # subprocess mid-wait.
+        pass
+    return {}
+
+
+async def _run_keepalive(
+    request: web.Request, state: DashboardState, session_key: str
+) -> web.Response:
+    """The keepalive of a session the pool does not hold: a cron run's or a sub-agent's.
+
+    Its run keeps it alive, so nothing is touched here, but a `wait` it sleeps in still
+    ends when one of its background jobs ends (``agent_sdk.background_settle.run_jobs``
+    finds the run). It reads and writes no tab: a cron run's key folds to its job's tab,
+    whose countdown and queue are the tab's own. Any other key is not found.
+    """
+    from kiro_crew.agent_sdk.background_settle import run_jobs
+
+    provider = run_jobs(session_key)[0]
+    if provider is None:
+        return web.json_response({"error": "session not found"}, status=404)
+    body = await _keepalive_body(request)
+    reply: dict = {"ok": True}
+    wait_id = str(body.get("wait_id") or "").strip()[:64]
+    if wait_id:
+        _end_on_own_job(session_key, wait_id, body, reply, provider)
     return web.json_response(reply)
 
 
@@ -624,10 +716,10 @@ def _subagent_activity_at(
     return latest
 
 
-def _wait_end_reason(slot, wait_id: str, provider: Any) -> str | None:
+def _wait_end_reason(state, slot, wait_id: str, provider: Any) -> str | None:
     """Why this sleep should return early, or None to keep sleeping.
 
-    Exactly two reasons, and the narrowness is the design:
+    Exactly four reasons, and the narrowness is the design:
 
     ``"user"``
         The End-wait button parked an explicit request naming this ``wait_id``,
@@ -640,6 +732,26 @@ def _wait_end_reason(slot, wait_id: str, provider: Any) -> str | None:
         tool call is the absence of one, so without this the user's correction
         sits in the backend's steer queue until the sleep elapses — up to the
         tool's 1800s ceiling — while the agent sleeps through it.
+
+    ``"queued"``
+        The slot's queue holds an entry no earlier sleep in this turn has
+        already ended for. A queued entry (a cron or build notice, a sub-agent
+        completion, a message sent in queue mode) reaches the agent only once
+        its turn ends, and a sleeping turn cannot end, so the agent would sleep
+        through the very result it is waiting for. Only an entry the turn's
+        end may start counts (``turn_end_starts``, the drain's own rule), so a
+        card held for a person or behind running sub-agents does not end a
+        sleep for a message that will not come. Each entry ends one sleep:
+        the ids are remembered in ``slot._wait_queue_seen`` until the turn
+        ends, so a model that calls `wait` again sleeps normally rather than
+        getting a `wait` that returns instantly.
+
+    ``"job_end"``
+        A background job of this session ended, and KAS holds its notice for the
+        running turn, which reads it at its next model call: a sleeping turn makes
+        none, so the agent would sleep past the result it waits for. Each notice ends
+        one sleep (``agent_sdk.held_job_notices.take_for_wait``); a tab-less session
+        and a cron run or a sub-agent end on this reason alone (:func:`_end_on_own_job`).
 
     "After this sleep began" is decided by comparing the provider's steer stamp
     against the reading taken when this sleep was minted, so the handler reads
@@ -668,7 +780,48 @@ def _wait_end_reason(slot, wait_id: str, provider: Any) -> str | None:
         # Not the sleep this slot is tracking (contested identity, stale ping).
         return None
     steered_at = _provider_steer_stamp(provider)
-    return "steer" if steered_at > slot._wait_steer_baseline else None
+    if steered_at > slot._wait_steer_baseline:
+        return "steer"
+    if _queued_ids(state, slot) - slot._wait_queue_seen:
+        return "queued"
+    return "job_end" if _own_job_ended(provider, wait_id) else None
+
+
+def _own_job_ended(provider: Any, wait_id: str) -> bool:
+    """Whether a job of *provider*'s session ended that ends the sleep *wait_id*.
+
+    Consumes what it reads: a notice that ends one sleep ends no other, though the same
+    sleep is told again when it asks again (``held_job_notices.take_for_wait``).
+    """
+    from kiro_crew.agent_sdk import held_job_notices
+    from kiro_crew.agent_sdk.background_tasks import provider_session
+
+    session_id = provider_session(provider)[0] if provider is not None else ""
+    return bool(session_id) and held_job_notices.take_for_wait(session_id, wait_id)
+
+
+def _end_on_own_job(session_key: str, wait_id: str, body: dict, reply: dict, provider: Any) -> None:
+    """End the sleep *wait_id* of a session no tab shows once a job of its own ended.
+
+    No countdown renders and no button is pressed for it, so that is its one reason.
+    """
+    if not body.get("wait_done") and _own_job_ended(provider, wait_id):
+        reply["end_wait"] = wait_id
+        reply["end_wait_reason"] = "job_end"
+        logger.info("wait ending early for %s (reason=job_end)", session_key)
+
+
+def _queued_ids(state, slot) -> frozenset[str]:
+    from kiro_crew.dashboard.chat_runner import turn_end_starts
+
+    return turn_end_starts(state, slot)
+
+
+def _forget_wait(slot) -> None:
+    slot._wait_state = None
+    slot._end_wait_request = None
+    slot._wait_last_ping = 0.0
+    slot._wait_steer_baseline = 0.0
 
 
 def _provider_steer_stamp(provider: Any) -> float:
@@ -699,11 +852,13 @@ def _service_wait_ping(
     Mutates ``reply`` in place, adding ``end_wait`` when the sleep should return
     early (see :func:`_wait_end_reason`). The sleep is tracked on the tab showing
     the calling session, so a result tab, whose name is not its key's fold, is
-    found too. Silent no-op when no tab shows the session (a Slack/cron session
-    can call `wait` too — it just has nothing to render a countdown on).
+    found too. When no tab shows the session (a Slack thread, a cron run, a
+    sub-agent) there is no countdown to render and no button to press, so only a
+    job of its own that ended ends the sleep.
     """
     slot = _displaying_slot(state, session_key)
     if slot is None:
+        _end_on_own_job(session_key, wait_id, body, reply, provider)
         return
     now = time.time()
     # How stale the incumbent's last ping must be before its sleep is presumed
@@ -718,10 +873,7 @@ def _service_wait_ping(
         # Only the wait that owns the state may retire it, so a late final ping
         # from a previous sleep cannot blank the countdown of the current one.
         if slot._wait_state and slot._wait_state.get("wait_id") == wait_id:
-            slot._wait_state = None
-            slot._end_wait_request = None
-            slot._wait_last_ping = 0.0
-            slot._wait_steer_baseline = 0.0
+            _forget_wait(slot)
             state.push_slots_update()
         return
     # ── Ambiguous-identity guard ──
@@ -750,20 +902,14 @@ def _service_wait_ping(
         # the wrong sleep. Re-detection closed it again a ping later, so the
         # attribution flapped open every window instead of staying shut.
         if slot._wait_state is not None or slot._end_wait_request is not None:
-            slot._wait_state = None
-            slot._end_wait_request = None
-            slot._wait_last_ping = 0.0
-            slot._wait_steer_baseline = 0.0
+            _forget_wait(slot)
             state.push_slots_update()
         return
     prev = slot._wait_state
     if prev and prev.get("wait_id") != wait_id:
         if now - slot._wait_last_ping < window:
             slot._wait_contested = True
-            slot._wait_state = None
-            slot._end_wait_request = None
-            slot._wait_last_ping = 0.0
-            slot._wait_steer_baseline = 0.0
+            _forget_wait(slot)
             logger.info("two concurrent waits share session %s; countdown suppressed", session_key)
             state.push_slots_update()
             return
@@ -798,21 +944,22 @@ def _service_wait_ping(
         # Heartbeat only. Held OFF the wire payload so the deadline the browser
         # counts down against stays byte-identical between pushes.
         slot._wait_last_ping = now
-    reason = _wait_end_reason(slot, wait_id, provider)
+    reason = _wait_end_reason(state, slot, wait_id, provider)
     if reason is not None:
         ended_by = getattr(slot, "_end_wait_by", "") if reason == "user" else ""
         # Consume exactly once. Leaving it set would make the NEXT wait in this
         # session return instantly, which is the failure mode a session-scoped
         # boolean flag would have had.
-        slot._end_wait_request = None
-        slot._wait_state = None
-        slot._wait_last_ping = 0.0
-        slot._wait_steer_baseline = 0.0
+        _forget_wait(slot)
+        if reason == "queued":
+            slot._wait_queue_seen = slot._wait_queue_seen | _queued_ids(state, slot)
         reply["end_wait"] = wait_id
         # Advisory, for the tool's result text only: a tool that predates this
         # field honours ``end_wait`` alone exactly as before.
         if ended_by:
             reply["end_wait_by"] = ended_by
+        if reason in ("queued", "job_end"):
+            reply["end_wait_reason"] = reason
         logger.info("wait ending early for %s (reason=%s)", session_key, reason)
         state.push_slots_update()
 

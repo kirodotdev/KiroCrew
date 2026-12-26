@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from kiro_crew.dashboard.chat_delivery import (
     ATTACHMENT_LIST_MAX_ITEMS,
     ATTACHMENT_PATH_MAX_LEN,
+    DELAYED_DELIVERY_META_KEY,
     normalize_send_id,
 )
 from kiro_crew.dashboard.state import (
@@ -104,6 +105,8 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "dirs",
     "injectKind",
     "sendId",
+    DELAYED_DELIVERY_META_KEY,
+    "exclude_from_recap",
     "textInjected",
     "cardOrigin",
     "slackText",
@@ -111,18 +114,23 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "channelOrigin",
     "turnActor",
     "appLabel",
+    "webhookLabel",
+    "outOfMemory",
     "author",
 )
 #: Marks kept only as the literal ``True`` their writers stamp.
 _LOCAL_TURN_PROMPT_TRUE_MARKS = (
+    DELAYED_DELIVERY_META_KEY,
+    "exclude_from_recap",
     "textInjected",
     "cardOrigin",
     "slackText",
     "personAuthorityWithheld",
     "channelOrigin",
+    "outOfMemory",
 )
 #: Marks kept as a non-empty string, bounded like the identity fields.
-_LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel")
+_LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel", "webhookLabel")
 #: Bounds on the opening-row copy the marker retains. The attachment bounds are
 #: the send path's own (``chat_delivery.ATTACHMENT_LIST_MAX_ITEMS`` entries of
 #: ``ATTACHMENT_PATH_MAX_LEN`` chars), so every row the send path accepts fits
@@ -132,7 +140,9 @@ _LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel")
 #: this gateway produced. An out-of-bounds copy is dropped whole, never
 #: truncated: the restore re-appends it as the user's own transcript row, and a
 #: shortened row would misstate what they sent. A dropped copy leaves the
-#: generation alone to flag the turn.
+#: generation alone to flag the turn. The writers of the metadata line also drop
+#: a copy past ``slot_buffers.TURN_PROMPT_LINE_MAX_BYTES``, the room the line's
+#: bounded readers and the pins leave it, so an opener over about 48 KB is not kept on disk.
 _LOCAL_TURN_PROMPT_MAX_ATTACHMENTS = ATTACHMENT_LIST_MAX_ITEMS
 _LOCAL_TURN_PROMPT_MAX_FIELD_CHARS = ATTACHMENT_PATH_MAX_LEN
 _LOCAL_TURN_PROMPT_MAX_BYTES = 128 * 1024 + 2 * ATTACHMENT_LIST_MAX_ITEMS * (

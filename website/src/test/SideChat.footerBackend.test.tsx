@@ -66,7 +66,7 @@ describe('SideChat footer follows the gateway answer for the side turn', () => {
   it('says lookups are off on a backend outside the set', async () => {
     serveSideTools({ read_only_tools: false })
     renderSide()
-    expect(await screen.findByText(/^No lookups · This agent backend can't run lookups here/)).toBeTruthy()
+    expect(await screen.findByText(/^No lookups · This agent backend has no lookups here/)).toBeTruthy()
     expect(screen.queryByText(/Lookups work here, but changes don't/)).toBeNull()
   })
 

@@ -63,6 +63,7 @@ from kiro_crew.apps.dependency_ledger import (
     classify_and_clean_for_uninstall,
     classify_for_uninstall,
     declared_capability_keys,
+    release_dependencies,
 )
 from kiro_crew.apps.dev_mode import dev_mode_granted_root, is_dev_mode_cached
 from kiro_crew.apps.event_bus import build_broadcast_fn
@@ -382,6 +383,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _prune_stale_app_resources,
         _registration_source,
     )
+    from kiro_crew.apps.host_exec_grants import (  # noqa: F401
+        host_exec_granted,
+    )
     from kiro_crew.apps.kiro_calls import (  # noqa: F401
         MAX_REQUEST_BYTES,
         KiroCallError,
@@ -558,9 +562,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.apps.routes_proxy import (  # noqa: F401
         _PROXY_HOP_HEADERS,
         _PROXY_IDLE_TIMEOUT,
+        _PROXY_RESPONSE_DROPPED,
         _PROXY_STRIP_HEADERS,
         _PROXY_STRIP_QUERY_PARAMS,
         _PROXY_TIMEOUT,
+        APP_RESPONSE_HEADERS_DROPPED,
         _app_secret_cache,
         _app_secret_generation,
         _app_secret_lock,

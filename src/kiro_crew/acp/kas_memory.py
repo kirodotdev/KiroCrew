@@ -83,14 +83,33 @@ def _recalls_host_memories(*, session_key: str, session_memory_mode: str, owning
 
 
 def crew_reachable_by_others() -> bool:
-    """Withhold personal memories when sharing is configured or cannot be read."""
+    """Withhold personal memories when sharing is configured or cannot be read.
+
+    Shared when a network sharing path is on, when the tailnet login allowlist
+    could not be read (``access.tailnet_identity_config_unreadable``, which the
+    gateway notes at start with the Shared Crew preview on; without it no direct
+    tailnet listener runs and token auth already refuses forwarded tailnet peers
+    while that allowlist is unknown), when a team on
+    the Kiro relay can or might reach it (``relay_team_may_reach``: a team binding,
+    or the relay on and not bound yet), or when anyone but the local operator has
+    been seen. Reads in-memory state the gateway recorded at start, never the
+    config files, so it is safe on the event loop.
+    """
     try:
-        from kiro_crew.shared_crew.access import setup_paths_dict
+        from kiro_crew.dashboard.kiro_relay.caller import relay_team_may_reach
+        from kiro_crew.shared_crew.access import (
+            setup_paths_dict,
+            tailnet_identity_config_unreadable,
+        )
         from kiro_crew.shared_crew.contracts import PrincipalKind, Provenance
         from kiro_crew.shared_crew.crew_mode import network_configured
         from kiro_crew.shared_crew.people import registry as people_registry
 
         if network_configured(setup_paths_dict()):
+            return True
+        if tailnet_identity_config_unreadable():
+            return True
+        if relay_team_may_reach():
             return True
         return any(
             observation.principal.kind is PrincipalKind.HUMAN

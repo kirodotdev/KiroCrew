@@ -221,6 +221,16 @@ describe('createScopedApi (via AppApiProvider) — SSRF / permission guard', () 
     expect(fetchMock).toHaveBeenCalledOnce()
   })
 
+  it('lets a page that declares only the forget of its hosts forget and nothing else of a launch', async () => {
+    const api = getScopedApi(['/api/cloud/launch/*/forget'])
+    await api.post('/api/cloud/launch/0a1b2c3d4e5f/forget')
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual(['/api/cloud/launch/0a1b2c3d4e5f/forget'])
+    await expect(api.post('/api/cloud/launch', {})).rejects.toThrow(/not permitted to access/)
+    await expect(api.del('/api/cloud/launch/0a1b2c3d4e5f')).rejects.toThrow(/not permitted to access/)
+    await expect(api.post('/api/cloud/launch/0a1b2c3d4e5f/cancel')).rejects.toThrow(/not permitted to access/)
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
   it('permits a declared path and forwards the normalized path to fetch', async () => {
     const api = getScopedApi(['/api/apps/test'])
     await api.get('/api/apps/test')

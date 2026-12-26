@@ -12,7 +12,7 @@ Instance fields read: none.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew.session_lifecycle import SessionLifecycleService
@@ -48,6 +48,7 @@ async def reset(
     ends_conversation: bool = False,
     stop_shared_children: bool = False,
     forget_unused_start: bool = False,
+    refuse_if: Callable[[], bool] | None = None,
     scope: Any | None = None,
 ) -> bool:
     """Reset a live session while preserving its persistence entry.
@@ -73,6 +74,7 @@ async def reset(
             ends_conversation=ends_conversation,
             stop_shared_children=stop_shared_children,
             forget_unused_start=forget_unused_start,
+            refuse_if=refuse_if,
             scope=opened,
         )
 
@@ -146,11 +148,19 @@ async def remove(self: SessionManager, key: str, *, forget_unused_start: bool = 
 
 
 async def retire_kiro_identity_sessions(
-    self: SessionManager, fingerprint: str = "", *, spare_children: bool = False
+    self: SessionManager,
+    fingerprint: str = "",
+    *,
+    spare_children: bool = False,
+    defer_sessions: bool = False,
+    settle_flagged: bool = False,
 ) -> tuple[list[str], bool]:
     """Retire idle processes that loaded a superseded Kiro identity."""
     return await self._lifecycle_boundary().retire_kiro_identity_sessions(
-        fingerprint, spare_children=spare_children
+        fingerprint,
+        spare_children=spare_children,
+        defer_sessions=defer_sessions,
+        settle_flagged=settle_flagged,
     )
 
 
@@ -332,11 +342,12 @@ async def stop_turn(
     owned_by: Callable[[dict], bool] | None = None,
     on_soft: Callable[[], Awaitable[None]] | None = None,
     on_hard: Callable[[], Awaitable[None]] | None = None,
+    ack_budget: float | None = None,
 ) -> StopOutcome:
     """Cooperatively stop a turn, escalating to reset and eager respawn.
 
-    *owned_by* scopes the queue clear to one presser's entries
-    (``SessionLifecycle.stop_turn``).
+    *owned_by* scopes the queue clear to one presser's entries and *ack_budget*
+    replaces the configured cancel wait (``SessionLifecycle.stop_turn``).
     """
     return await self._lifecycle_boundary().stop_turn(
         key,
@@ -345,6 +356,7 @@ async def stop_turn(
         owned_by=owned_by,
         on_soft=on_soft,
         on_hard=on_hard,
+        ack_budget=ack_budget,
     )
 
 
@@ -391,3 +403,8 @@ async def _eager_respawn(self: SessionManager, key: str) -> None:
 async def drain_all_providers(self: SessionManager, *, keep_busy: bool = False) -> list:
     """Pop registered sessions and return their providers (``keep_busy`` skips a held one)."""
     return await self._lifecycle_boundary().drain_all_providers(keep_busy=keep_busy)
+
+
+async def reset_after_turns(self: SessionManager, keys: Collection[str]) -> int:
+    """Reset the sessions under *keys*, a busy one when its turn ends; how many were reset."""
+    return await self._lifecycle_boundary().reset_after_turns(keys)

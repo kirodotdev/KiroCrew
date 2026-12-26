@@ -46,6 +46,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_NODE_ADAPTER_PACKAGES,
     ACP_BACKEND_PROCESS_NAMES,
+    CODEX_ACP_TESTED_INSTALL,
     CODEX_CLI_ADAPTER_MISSING,
     CODEX_CLI_OVERRIDE_UNUSABLE,
     CODEX_CLI_UNRESOLVED,
@@ -55,6 +56,7 @@ from kiro_crew.agent_sdk.mcp_json_reach import mcp_json_server_names
 from kiro_crew.env import augmented_path, describe_search_path, resolve_krb5_ccname
 from kiro_crew.identity_stores import IDENTITY_STORE_ROOTS
 from kiro_crew.kiro_cli import known_kiro_cli_dirs, resolve_kiro_cli
+from kiro_crew.mcp_gateway.agent_socket import agent_socket_refusal
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.owner_only_files import ensure_directory
 from kiro_crew.resource_status import inject_xdist_auto_cap
@@ -255,6 +257,7 @@ def _resolve_codex_acp_bin() -> tuple[list[str] | None, str]:
         vendored_entry=lambda: launch_mod._vendored_adapter_entry(
             _CODEX_ACP_PKG_ENTRY, _CODEX_ACP_DEP_MARKER
         ),
+        package_entry=_CODEX_ACP_PKG_ENTRY,
     )
 
 
@@ -270,7 +273,7 @@ def codex_acp_not_found_message(search_path: str) -> str:
     return (
         f"{CODEX_ACP_BIN} not found "
         f"({describe_search_path(search_path)}). Install it with "
-        f"'npm i -g {CODEX_ACP_NPM_PKG}' (or add it as a project "
+        f"'{CODEX_ACP_TESTED_INSTALL}' (or add it as a project "
         f"dependency), or set {_ENV_CODEX_ACP_BIN} to its entry script. "
         f"The 'codex' CLI alone does not serve ACP."
     )
@@ -498,13 +501,11 @@ def _apply_pod_home_remap(env: dict[str, str], *, pod_home_remap: bool) -> dict[
 
     Three obligations come with moving ``HOME``, each closed here:
 
-    * kiro-cli's own sign-in must keep working. ``pod.runtime._seed_pod_os_home``
-      mirrors the AGENT RUNTIME's identity store (``~/.local/share/kiro-cli`` and
-      its per-platform siblings, derived from ``identity_stores``) into this tree
-      at pod boot, which is where the harness actually resolves its access token.
-      The host's ``.aws/sso/cache`` is NOT copied: that staging existed in an
-      earlier revision and was deleted, so a pod's ``.aws/sso/cache`` starts empty
-      and holds only grants the pod itself mints.
+    * No host sign-in follows the child. Nothing copies kiro-cli's identity store
+      into this tree (``pod.runtime_home._remove_staged_sign_in_copies`` deletes
+      a copy an earlier release left), and the host's ``.aws/sso/cache`` is NOT
+      copied either, so a pod's ``.aws/sso/cache`` starts empty and holds only
+      grants the pod itself mints.
     * ``USERPROFILE`` moves WITH ``HOME`` (Windows spelling of the same
       concept) so a Windows pod does not read one remapped path and the other
       unremapped.
@@ -719,8 +720,7 @@ def apply_pod_bundle_spawn(
     identically -- because the obstacle is toolbox's mount plan, not a file the
     child cannot find. The bundle binary the shim itself falls back to has no
     such dependency: under the same remapped ``HOME`` it starts and reaches its
-    normal "not logged in" state, which is precisely the state
-    ``pod.runtime._seed_pod_os_home``'s staged SSO token answers.
+    normal "not logged in" state.
 
     **So Kiro Crew's own sandbox takes over for that child.** Skipping the
     seatbelt/delegation is only sound while kiro-cli's internal sandbox actually
@@ -740,8 +740,8 @@ def apply_pod_bundle_spawn(
     resolves toward our own layer, the direction
     :func:`sandbox.kiro_internal_sandbox_enabled` states for itself. Failing both,
     the pair degrades to the status quo (shim, internal sandbox) rather than spawning
-    something unlaunchable; a pod whose child cannot bootstrap is meant to be refused
-    loudly at ``pod up``, not papered over here.
+    something unlaunchable; a child that cannot bootstrap fails its own spawn with
+    its reason, rather than being papered over here.
     """
     delegate = (
         backend in ACP_BACKENDS_INTERNAL_SANDBOX if internal_sandbox is None else internal_sandbox
@@ -940,8 +940,11 @@ def _prepare_spawn_workspace(self: AcpClient) -> None:
     cannot fail the spawn (see :meth:`_read_mcp_ref_spec`), and it is skipped
     outright when the mkdir raises -- a session with no work dir has no
     diagnostic to report. It carries the names of the ``mcp.json`` servers the
-    spec's opt-in mounts, a read that never raises either.
+    spec's opt-in mounts, a read that never raises either. On a mirrored host it
+    leaves out the ``kirocrew-mate`` the array withholds from this session.
     """
+    # First, before anything is made or written in a conversation's folders.
+    launch_mod.refuse_moved_workspace(self._session_key)
     ensure_directory(self._work_dir)  # 0700 only when it is in the data home
     # A stored skill-view name is never the agent to launch: it maps back to
     # the agent it was built from, whose current view the spawn prepares.
@@ -957,6 +960,18 @@ def _prepare_spawn_workspace(self: AcpClient) -> None:
     # The servers the spec writer dropped for a command not found: the array never
     # carries them, so the report names them (``_begin_session_report``).
     self._mcp_spec_dropped = spec_dropped_servers(self._agent, self._mcp_ref_spec)
+    from kiro_crew.providers.mirrors import has_mirror
+
+    if has_mirror(self.backend):
+        # A mirrored array leaves kirocrew-mate out of a session no tool of it answers
+        # (``_resolve_session_mcp_servers``), and only the array satisfies a ref on
+        # this host, so the guard judges the spec that array is built for. Taken after
+        # the drop record above, which the spec's own entry still answers.
+        from kiro_crew.member_mate_tools import without_idle_mate_server
+
+        self._mcp_ref_spec = without_idle_mate_server(
+            self._mcp_ref_spec, self._agent, self._session_key
+        )
 
 
 def _agent_env_for_spawn(self: AcpClient) -> dict[str, str]:
@@ -1045,7 +1060,9 @@ def _resolve_ssh_auth_sock(env: dict[str, str]) -> None:
     Re-discovers the current agent socket without spawning a login shell.
 
     - macOS: launchd listener path changes on reboot
-    - Linux: ssh-agent sockets live under /tmp/ssh-*/agent.*
+    - Linux: ssh-agent sockets live under /tmp/ssh-*/agent.*; a socket is taken
+      only when :func:`agent_socket_refusal` accepts it (it and its directory
+      belong to this user, and nobody else can write the directory)
     - Windows: no-op — there is no ``SSH_AUTH_SOCK`` (Win32 OpenSSH agent uses a
       named pipe, which needs no repair). Bare ``os.getuid()`` below would also
       ``AttributeError`` on win32, so return early; this function runs in the
@@ -1059,11 +1076,13 @@ def _resolve_ssh_auth_sock(env: dict[str, str]) -> None:
         return  # already valid
 
     if sys.platform == "darwin":
+        vetted = False
         patterns = [
             "/tmp/com.apple.launchd.*/Listeners",
             "/var/run/com.apple.launchd.*/Listeners",
         ]
     else:
+        vetted = True
         uid = os.getuid()
         patterns = [
             "/tmp/ssh-*/agent.*",
@@ -1071,10 +1090,22 @@ def _resolve_ssh_auth_sock(env: dict[str, str]) -> None:
             f"/run/user/{uid}/keyring/ssh",
         ]
 
+    def _usable_mtime(path: str) -> float | None:
+        # A socket gone since the glob is skipped, not raised.
+        try:
+            st = os.stat(path)
+            if not stat.S_ISSOCK(st.st_mode):
+                return None
+            if vetted and agent_socket_refusal(path) is not None:
+                return None
+        except OSError:
+            return None
+        return st.st_mtime
+
     for pattern in patterns:
-        candidates = [p for p in glob.glob(pattern) if stat.S_ISSOCK(os.stat(p).st_mode)]
+        candidates = {p: m for p in glob.glob(pattern) if (m := _usable_mtime(p)) is not None}
         if candidates:
-            best = max(candidates, key=lambda p: os.path.getmtime(p))
+            best = max(candidates, key=candidates.__getitem__)
             env["SSH_AUTH_SOCK"] = best
             logger.debug("Resolved SSH_AUTH_SOCK → %s", best)
             return

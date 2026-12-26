@@ -22,6 +22,17 @@ const ORIGIN_RE = /^(localhost|127\.0\.0\.1|\[::1\]):([0-9]{1,5})$/
 const NAME_ORIGIN_RE = /^(?!(?:[a-z0-9-]+\.)*localhost:)((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?):([0-9]{1,5})$/
 
 /**
+ * A private-network IPv4 address the owner may list for the agent's browser
+ * (a router at `10.0.0.1:80`), as the gateway's `_BROWSER_LOCAL_PRIVATE_IPV4`
+ * spells it: the three RFC 1918 blocks in canonical dotted-quad, so no
+ * link-local, CGNAT or alternate encoding. The Preview tab never frames one.
+ */
+const OCTET = '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+const PRIVATE_IPV4_ORIGIN_RE = new RegExp(
+  `^((?:10\\.${OCTET}\\.${OCTET}\\.${OCTET}|172\\.(?:1[6-9]|2[0-9]|3[01])\\.${OCTET}\\.${OCTET}|192\\.168\\.${OCTET}\\.${OCTET})):([0-9]{1,5})$`,
+)
+
+/**
  * The `host:port` of a web URL, with the scheme's default port filled in: `URL.host`
  * leaves it out (`http://localhost:80/` has host `localhost`), and the list keeps
  * only entries that name a port. The URL API already brackets an IPv6 hostname
@@ -67,7 +78,8 @@ function normalizeOrigin(raw: string, names: boolean): string | null {
       return null
     }
   }
-  const m = ORIGIN_RE.exec(text) ?? (names && text.length <= 64 ? NAME_ORIGIN_RE.exec(text) : null)
+  const m = ORIGIN_RE.exec(text)
+    ?? (names && text.length <= 64 ? NAME_ORIGIN_RE.exec(text) ?? PRIVATE_IPV4_ORIGIN_RE.exec(text) : null)
   if (!m) return null
   const port = Number(m[2])
   if (!(port > 0 && port < 65536)) return null

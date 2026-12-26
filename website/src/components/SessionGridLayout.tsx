@@ -19,6 +19,7 @@ export default function SessionGridLayout({
   renderLeaf,
   onResize,
   ownsTopLeft = true,
+  ownsTopRight = true,
 }: {
   node: GridNode
   renderLeaf: (leaf: GridLeaf, ownsTopLeft: boolean) => ReactNode
@@ -27,6 +28,8 @@ export default function SessionGridLayout({
    *  leaf inherits it: the pane that hosts the shell's leading control (the
    *  sessions-sidebar toggle) or reserves its space. */
   ownsTopLeft?: boolean
+  /** The opposite top corner, used to keep its header clear of a right rail. */
+  ownsTopRight?: boolean
 }) {
   if (node.type === 'leaf') {
     // The `data-split-*` marks are where the sidebar's session drag finds the
@@ -35,13 +38,15 @@ export default function SessionGridLayout({
       <div
         data-split-leaf={node.id}
         data-split-slot={node.kind === 'session' ? node.slot : undefined}
-        className="relative h-full w-full min-w-0 min-h-0 overflow-hidden"
+        data-split-top-left={ownsTopLeft ? '' : undefined}
+        data-split-top-right={ownsTopRight ? '' : undefined}
+        className="group/split-pane relative h-full w-full min-w-0 min-h-0 overflow-hidden"
       >
         {renderLeaf(node, ownsTopLeft)}
       </div>
     )
   }
-  return <SplitContainer node={node} renderLeaf={renderLeaf} onResize={onResize} ownsTopLeft={ownsTopLeft} />
+  return <SplitContainer node={node} renderLeaf={renderLeaf} onResize={onResize} ownsTopLeft={ownsTopLeft} ownsTopRight={ownsTopRight} />
 }
 
 function SplitContainer({
@@ -49,11 +54,13 @@ function SplitContainer({
   renderLeaf,
   onResize,
   ownsTopLeft,
+  ownsTopRight,
 }: {
   node: GridSplit
   renderLeaf: (leaf: GridLeaf, ownsTopLeft: boolean) => ReactNode
   onResize: (splitId: string, index: number, deltaFrac: number) => void
   ownsTopLeft: boolean
+  ownsTopRight: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
   // Teardown for an in-progress divider drag, invoked on unmount so closing a
@@ -112,6 +119,8 @@ function SplitContainer({
               onResize={onResize}
               // Top-left is the first child along either axis.
               ownsTopLeft={ownsTopLeft && i === 0}
+              // Top-right is the last child horizontally, the first vertically.
+              ownsTopRight={ownsTopRight && i === (horizontal ? node.children.length - 1 : 0)}
             />
           </div>
           {i < node.children.length - 1 && (

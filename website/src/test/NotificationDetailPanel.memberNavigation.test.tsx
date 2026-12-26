@@ -129,7 +129,7 @@ describe('NotificationDetailPanel session-page navigation', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /Resume chat/i }))
 
-    await waitFor(() => expect(api.resumeChatSlot).toHaveBeenCalledWith('dashboard:member-alice-smith', 'Review ready'))
+    await waitFor(() => expect(api.resumeChatSlot).toHaveBeenCalledWith('dashboard:member-alice-smith', '', 'member-alice-smith'))
     expect(screen.getByTestId('location')).not.toHaveTextContent('/members')
   })
 

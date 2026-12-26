@@ -22,9 +22,18 @@ from kiro_crew.slack.gateway import GatewayOrchestrator
 from kiro_crew.testing.wait import finished, until_parked
 
 
+def _cfg(stub: list[str]) -> SimpleNamespace:
+    """A config whose read found both files whole, as ``live.load_last_valid`` checks."""
+    return SimpleNamespace(
+        mcp_gateway=SimpleNamespace(stub_servers=list(stub)),
+        _base_unreadable=False,
+        _overlay_unreadable=False,
+    )
+
+
 def _orch(stub: list[str]) -> GatewayOrchestrator:
     orch = GatewayOrchestrator.__new__(GatewayOrchestrator)
-    orch._cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(stub_servers=list(stub)))
+    orch._cfg = _cfg(stub)
     orch._mcp_gateway_manager = None
     orch._mcp_gateway_pending = None
     orch.dashboard_state = SimpleNamespace(_mcp_gateway_manager=None)
@@ -387,14 +396,35 @@ async def test_a_sharing_toggle_says_a_server_marked_since_the_start_waits_for_a
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("adopted", "targets", "restart"),
+    [
+        (False, [], False),
+        (True, ["ALPHA_MCP"], False),
+        (True, ["BETA_MCP"], True),
+        (True, None, False),
+    ],
+    ids=["spawned", "adopted", "adopted-without-the-target", "adopted-target-ping-times-out"],
+)
 async def test_a_sharing_toggle_needs_no_restart_when_every_marked_server_is_served(
-    monkeypatch,
+    monkeypatch, adopted: bool, targets: list[str] | None, restart: bool
 ) -> None:
     """A server unmarked since the start is still served until the next one, but
-    that leaves no marked server waiting: sharing is live for every one of them."""
+    that leaves no marked server waiting: sharing is live for every one of them.
+    A start that adopted a daemon is as live as one that spawned it, unless that
+    daemon lacks a marked server's target. A target ping that times out is a failed
+    ping, never a missing target."""
+    answers = targets is not None
+    pong = {"type": "pong", "targets": targets} if answers else None
     orch = _orch(["alpha-mcp"])
     orch._mcp_stub_servers_started = frozenset({"alpha-mcp", "beta-mcp"})
-    manager = SimpleNamespace(is_running=True, ping=AsyncMock(return_value=True))
+    manager = SimpleNamespace(
+        is_running=not adopted,
+        _adopted=adopted,
+        ping=AsyncMock(return_value=True),
+        _ping_payload=AsyncMock(return_value=pong),
+        _required_target_stems=lambda: {"ALPHA_MCP", "BETA_MCP"},
+    )
 
     async def _init(stub_servers: frozenset[str] | None = None) -> None:
         orch._mcp_gateway_manager = manager
@@ -410,7 +440,8 @@ async def test_a_sharing_toggle_needs_no_restart_when_every_marked_server_is_ser
 
     out = await orch._apply_mcp_gateway_enabled(True)
 
-    assert out == {"enabled": True, "running": True, "ping_ok": True, "restart_required": False}
+    assert (out["running"], out["ping_ok"]) == (answers, answers)
+    assert out["restart_required"] is restart
 
 
 @pytest.mark.asyncio
@@ -500,7 +531,7 @@ async def test_a_sharing_apply_restarts_the_set_served_once_it_holds_the_lock(
     await until_parked(lock)  # the apply waits on the lock
     # What the watch's stub apply leaves behind while it holds the lock: the
     # edited set in config, a broker it started, and that set served.
-    orch._cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(stub_servers=["alpha-mcp", "beta-mcp"]))
+    orch._cfg = _cfg(["alpha-mcp", "beta-mcp"])
     orch._mcp_gateway_manager = MagicMock(name="watch-broker")
     orch._mcp_stub_servers_started = frozenset({"alpha-mcp", "beta-mcp"})
     lock.release()

@@ -22,8 +22,8 @@ import pytest
 
 from kiro_crew import cli_commands_memory as cm
 from kiro_crew import injection_receipts as ir
-from kiro_crew import memory_fact_origin_gate as mfog
 from kiro_crew import memory_kind_routing as mkr
+from kiro_crew import memory_pref_kind_routing as mpk
 from kiro_crew import memory_shadow_report as msr
 from kiro_crew import memory_shadow_trace as trace
 from kiro_crew.config.loader import update_config_locked
@@ -215,10 +215,10 @@ def test_a_lost_outcome_line_is_one_warning_naming_what_failed_and_its_kind(
 @pytest.mark.parametrize(
     ("flags", "unreadable", "observed"),
     [
-        ({"fact_origin_gate": "shadow"}, "memory section", False),
-        ({"fact_origin_gate": "shadow"}, "config.json", False),
+        ({"pref_kind_routing": "shadow"}, "memory section", False),
+        ({"pref_kind_routing": "shadow"}, "config.json", False),
         ({}, "config.local.json", False),
-        ({"fact_origin_gate": "shadow"}, "config.local.json", True),
+        ({"pref_kind_routing": "shadow"}, "config.local.json", True),
     ],
     ids=["memory-section", "config-json", "overlay", "overlay-over-a-stage-on"],
 )
@@ -326,34 +326,27 @@ def _meta(vs: VectorMemoryStore) -> dict:
     return {
         str(k): mkr._decode(v) if str(v)[:1] in "[{" else v
         for k, v in rows
-        if str(k).startswith("memory_fact_origin_log:")
+        if str(k).startswith("memory_pref_kind_log:")
     }
 
 
-def _answer(prefix: str = "pref.check") -> dict:
-    return {
-        "semantic": [
-            {"key": f"{prefix}_{i}", "value": f"run check number {i} before pushing"}
-            for i in range(40)
-        ]
-    }
-
-
-def _person() -> dict:
-    return {"role": "user", "content": "hi", "meta": {"human": True}}
+def _routing(mode: str, *, drop: bool, prefix: str = "pref.check") -> mpk.PrefRouting:
+    """Forty ``pref.*`` items the label call named ``state`` (*drop*) or ``fact``."""
+    label = "state" if drop else "fact"
+    return mpk.PrefRouting({}, mode, tuple(("pref", f"{prefix}_{i}", label) for i in range(40)))
 
 
 @pytest.mark.parametrize("mode", ["shadow", "enforce", "off"])
 def test_write_stage_ids_carry_tag_and_time_and_shadow_keeps_every_kept_key(store, mode) -> None:
-    holding = mfog.gate_consolidation_facts(_answer(), [], mode)
-    keeping = mfog.gate_consolidation_facts(_answer(), [_person()], mode)
+    holding = _routing(mode, drop=True)
+    keeping = _routing(mode, drop=False)
     session = SESSION
-    mfog.record_fact_origin_gate(store, holding, now=_T0, session_key=session)
+    mpk.record_pref_kind_routing(store, holding, now=_T0, session_key=session)
     assert not any(":control:" in k for k in _meta(store)), "a pass that keeps nothing"
-    mfog.record_fact_origin_gate(store, keeping, now=_T0, session_key=session)
+    mpk.record_pref_kind_routing(store, keeping, now=_T0, session_key=session)
     meta = _meta(store)
-    ids = meta.get(mfog.IDS_PREFIX + "2026-11-01", [])
-    control = meta.get("memory_fact_origin_log:control:2026-11-01", [])
+    ids = meta.get(mpk.IDS_PREFIX + "2026-11-01", [])
+    control = meta.get("memory_pref_kind_log:control:2026-11-01", [])
     if mode != "shadow":
         assert ids == [] and control == []
         return
@@ -363,45 +356,45 @@ def test_write_stage_ids_carry_tag_and_time_and_shadow_keeps_every_kept_key(stor
     assert [c["key"] for c in control] == list(keeping.kept_keys), "every kept key, not a sample"
     assert all(set(c) == {"key", "rules", "trace", "sk", "at"} for c in control)
     assert {c["trace"] for c in control} == {trace.TRACE_VERSION}
-    mfog.record_fact_origin_gate(store, keeping, now=_T0, session_key=session)
-    again = _meta(store)["memory_fact_origin_log:control:2026-11-01"]
+    mpk.record_pref_kind_routing(store, keeping, now=_T0, session_key=session)
+    again = _meta(store)["memory_pref_kind_log:control:2026-11-01"]
     assert again == control, "a key already in today's row is not added again"
     assert session not in json.dumps(meta) and "check number" not in json.dumps(meta)
 
 
 def test_control_rows_stop_with_the_shadow_window_and_keep_the_window_key(store) -> None:
-    keeping = mfog.gate_consolidation_facts(_answer(), [_person()], "shadow")
+    keeping = _routing("shadow", drop=False)
     session = SESSION
     late = _T0 + timedelta(seconds=mkr.SHADOW_SAMPLE_WINDOW_SECS + 1)
     with store._db_lock:
-        mkr._upsert(store.db, mfog.SHADOW_STARTED_KEY, _T0.isoformat(), _T0.isoformat())
-        mkr._upsert(store.db, mfog.RULES_VERSION_KEY, str(mfog.RULES_VERSION), _T0.isoformat())
-        trace.open_window(store.db, "memory_fact_origin_log:", _T0.isoformat())
+        mkr._upsert(store.db, mpk.SHADOW_STARTED_KEY, _T0.isoformat(), _T0.isoformat())
+        mkr._upsert(store.db, mpk.RULES_VERSION_KEY, str(mpk.RULES_VERSION), _T0.isoformat())
+        trace.open_window(store.db, "memory_pref_kind_log:", _T0.isoformat())
         store.db.commit()
-    mfog.record_fact_origin_gate(store, keeping, now=late, session_key=session)
+    mpk.record_pref_kind_routing(store, keeping, now=late, session_key=session)
     meta = _meta(store)
     assert not any(":control:" in k for k in meta)
-    assert meta[mfog.SHADOW_STARTED_KEY] == _T0.isoformat()
+    assert meta[mpk.SHADOW_STARTED_KEY] == _T0.isoformat()
 
 
 def test_a_new_trace_version_reopens_a_closed_window(store) -> None:
     """A window that closed under the older trace records again once: the report
     scores only entries written since this version's first outcome line."""
-    keeping = mfog.gate_consolidation_facts(_answer(), [], "shadow")
+    keeping = _routing("shadow", drop=True)
     late = _T0 + timedelta(seconds=mkr.SHADOW_SAMPLE_WINDOW_SECS + 1)
     with store._db_lock:
-        mkr._upsert(store.db, mfog.SHADOW_STARTED_KEY, _T0.isoformat(), _T0.isoformat())
-        mkr._upsert(store.db, mfog.RULES_VERSION_KEY, str(mfog.RULES_VERSION), _T0.isoformat())
+        mkr._upsert(store.db, mpk.SHADOW_STARTED_KEY, _T0.isoformat(), _T0.isoformat())
+        mkr._upsert(store.db, mpk.RULES_VERSION_KEY, str(mpk.RULES_VERSION), _T0.isoformat())
         store.db.commit()
-    mfog.record_fact_origin_gate(store, keeping, now=late, session_key=SESSION)
+    mpk.record_pref_kind_routing(store, keeping, now=late, session_key=SESSION)
     meta = _meta(store)
-    assert meta[mfog.SHADOW_STARTED_KEY] == late.isoformat()
-    assert meta["memory_fact_origin_log:trace_version"] == str(trace.TRACE_VERSION)
-    assert meta["memory_fact_origin_log:trace_started_at"] == late.isoformat()
-    assert meta[mfog.IDS_PREFIX + late.date().isoformat()], "the held-back keys record again"
+    assert meta[mpk.SHADOW_STARTED_KEY] == late.isoformat()
+    assert meta["memory_pref_kind_log:trace_version"] == str(trace.TRACE_VERSION)
+    assert meta["memory_pref_kind_log:trace_started_at"] == late.isoformat()
+    assert meta[mpk.IDS_PREFIX + late.date().isoformat()], "the held-back keys record again"
     again = late + timedelta(seconds=mkr.SHADOW_SAMPLE_WINDOW_SECS + 1)
-    mfog.record_fact_origin_gate(store, keeping, now=again, session_key=SESSION)
-    assert mfog.IDS_PREFIX + again.date().isoformat() not in _meta(store), "only once"
+    mpk.record_pref_kind_routing(store, keeping, now=again, session_key=SESSION)
+    assert mpk.IDS_PREFIX + again.date().isoformat() not in _meta(store), "only once"
 
 
 def test_a_new_trace_version_reopens_a_receipt_stage_window(home: Path) -> None:
@@ -446,9 +439,9 @@ def test_a_new_trace_version_reopens_a_receipt_stage_window(home: Path) -> None:
 
 def test_control_rows_hold_their_daily_cap(store) -> None:
     for n in range(10):
-        gate = mfog.gate_consolidation_facts(_answer(f"pref.pass{n}"), [_person()], "shadow")
-        mfog.record_fact_origin_gate(store, gate, now=_T0, session_key=f"{SESSION}{n}")
-    control = _meta(store)["memory_fact_origin_log:control:2026-11-01"]
+        gate = _routing("shadow", drop=False, prefix=f"pref.pass{n}")
+        mpk.record_pref_kind_routing(store, gate, now=_T0, session_key=f"{SESSION}{n}")
+    control = _meta(store)["memory_pref_kind_log:control:2026-11-01"]
     assert len(control) == trace.CONTROL_PER_DAY
 
 
@@ -516,7 +509,7 @@ async def test_a_recall_answers_the_same_bytes_and_shadow_adds_only_its_receipt(
     off = await _recall(store, "persistent", monkeypatch)
     assert not (home / "usage" / "injections").exists(), "off writes nothing"
     assert "project.signer_region" in off
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     shadow = await _recall(store, "persistent", monkeypatch)
     assert shadow == off
     (line,) = _shards(home)
@@ -536,7 +529,7 @@ async def test_a_recall_names_the_lessons_it_rendered(home: Path, store, monkeyp
     (lesson,) = [r["key"] for r in store.get_lessons()] or [None]
     _config(home)
     off = await _recall(store, "persistent", monkeypatch)
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     assert await _recall(store, "persistent", monkeypatch) == off
     (line,) = _shards(home)
     assert lesson and line["recall"]["ids"] == [lesson]
@@ -553,7 +546,7 @@ async def test_a_private_session_recall_writes_nothing(
     store.set_semantic(
         "project.signer_region", "the signer deploys to us-west-2", 1.0, "user_explicit"
     )
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     await _recall(store, memory_mode, monkeypatch)
     assert not (home / "usage" / "injections").exists()
 
@@ -630,9 +623,8 @@ def _card(data: dict, stage: str) -> dict:
     return next(c for c in data["stages"] if c["stage"] == stage)
 
 
-#: Each write stage that drops pref.* / user.* facts: its log prefix and one day's counters.
+#: The write stage that drops pref.* / user.* facts: its log prefix and one day's counters.
 _PERSON_FACT_STAGES = {
-    "fact_origin_gate": ("memory_fact_origin_log:", {"pref": {"facts": 20, "gated": 15}}),
     "pref_kind_routing": ("memory_pref_kind_log:", {"pref": {"facts": 20, "state": 15}}),
 }
 
@@ -643,7 +635,7 @@ def _bar_met(
     control_misses: int,
     *,
     control: int = 100,
-    stage: str = "fact_origin_gate",
+    stage: str = "pref_kind_routing",
 ) -> None:
     """14 days, 200 session starts, 200 drops of *stage* and *control* control rows."""
     prefix, counts = _PERSON_FACT_STAGES[stage]
@@ -703,7 +695,7 @@ def test_the_bar_is_compared_without_rounding() -> None:
     """3 of 299 is 1.003%: over the bar, though it rounds to 1.00%."""
     card = {
         "mode": "shadow",
-        "stage": "fact_origin_gate",
+        "stage": "pref_kind_routing",
         "days": 14,
         "sessions": 200,
         "miss": {"items": 299, "missed": 3, "rate": 0.01},
@@ -716,28 +708,27 @@ def test_the_bar_is_compared_without_rounding() -> None:
 
 
 def test_a_dropped_key_leaves_the_control(home: Path, capsys) -> None:
-    _config(home, member_lesson_dedup="shadow")
+    _config(home, pref_kind_routing="shadow")
     _write_receipts(home, [_start(1, "dashboard:a")], {"counts": {}, "stages": {}})
     _write_meta(
         {
-            "memory_dedup_log:counts:2026-10-01": {"shadow": {"lessons": 2}},
-            "memory_dedup_log:ids:2026-10-01": [
+            "memory_pref_kind_log:counts:2026-10-01": {"shadow": {"pref": {"facts": 2}}},
+            "memory_pref_kind_log:ids:2026-10-01": [
                 {
-                    "key": "lesson.n",
-                    "leader": "lesson.o",
-                    "step": "vector",
+                    "key": "pref.n",
+                    "path": "consolidation",
                     "rules": 1,
                     "at": "2026-10-01T09:00:00+00:00",
                 }
             ],
-            "memory_dedup_log:control:2026-10-01": [
-                {"key": "lesson.n", "rules": 1, "trace": 2, "at": "2026-10-01T08:00:00+00:00"},
-                {"key": "lesson.k", "rules": 1, "trace": 2, "at": "2026-10-01T08:00:00+00:00"},
+            "memory_pref_kind_log:control:2026-10-01": [
+                {"key": "pref.n", "rules": 1, "trace": 2, "at": "2026-10-01T08:00:00+00:00"},
+                {"key": "pref.k", "rules": 1, "trace": 2, "at": "2026-10-01T08:00:00+00:00"},
             ],
         }
     )
-    dedup = _card(_report(capsys), "member_lesson_dedup")
-    assert (dedup["miss"]["items"], dedup["control"]["items"]) == (1, 1)
+    card = _card(_report(capsys), "pref_kind_routing")
+    assert (card["miss"]["items"], card["control"]["items"]) == (1, 1)
 
 
 def test_outcome_lines_keep_flowing_after_their_first_window(home: Path) -> None:
@@ -754,19 +745,19 @@ def test_outcome_lines_keep_flowing_after_their_first_window(home: Path) -> None
 
 
 def test_no_control_sample_waits(home: Path, capsys) -> None:
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     _bar_met(home, 0, 0, control=0)
-    card = _card(_report(capsys), "fact_origin_gate")
+    card = _card(_report(capsys), "pref_kind_routing")
     assert (card["verdict"], card["verdict_reason"]) == (msr.VERDICT_WAIT, "no control sample")
 
 
 def test_write_stage_trace_reads_new_and_old_entries_and_never_text(home: Path, capsys) -> None:
-    _config(home, fact_origin_gate="shadow", lesson_tier_policy="shadow")
+    _config(home, pref_kind_routing="shadow", lesson_tier_policy="shadow")
     tag = trace.session_tag("dashboard:a")
     _write_meta(
         {
-            "memory_fact_origin_log:counts:2026-10-01": {"shadow": {"pref": {"facts": 3}}},
-            "memory_fact_origin_log:ids:2026-10-01": [
+            "memory_pref_kind_log:counts:2026-10-01": {"shadow": {"pref": {"facts": 3}}},
+            "memory_pref_kind_log:ids:2026-10-01": [
                 {
                     "key": "lesson.new",
                     "path": "consolidation",
@@ -777,7 +768,7 @@ def test_write_stage_trace_reads_new_and_old_entries_and_never_text(home: Path, 
                 # Written before entries carried a time: placed at the end of its day.
                 {"key": "lesson.old", "path": "consolidation", "rules": 1},
             ],
-            "memory_fact_origin_log:control:2026-10-01": [
+            "memory_pref_kind_log:control:2026-10-01": [
                 {
                     "key": "lesson.kept",
                     "rules": 1,
@@ -805,7 +796,7 @@ def test_write_stage_trace_reads_new_and_old_entries_and_never_text(home: Path, 
     ]
     _write_receipts(home, lines, {"counts": {}, "stages": {}})
     data = _report(capsys)
-    origin = _card(data, "fact_origin_gate")
+    origin = _card(data, "pref_kind_routing")
     assert origin["miss"] == {"items": 2, "missed": 1, "rate": 0.5}
     assert origin["control"] == {"items": 1, "missed": 1, "rate": 1.0}
     tier = _card(data, "lesson_tier_policy")
@@ -815,7 +806,7 @@ def test_write_stage_trace_reads_new_and_old_entries_and_never_text(home: Path, 
 
 
 def test_outcome_totals_count_only_the_reported_store(home: Path, capsys) -> None:
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     other = {**_outcome("recall", 1, "dashboard:a", ["lesson.x"]), "memory_store": "mate"}
     _write_receipts(home, [_start(1, "dashboard:a"), other], {"counts": {}, "stages": {}})
     assert _report(capsys)["outcomes"] == {"recall": 0, "learn_add": 0}
@@ -824,12 +815,12 @@ def test_outcome_totals_count_only_the_reported_store(home: Path, capsys) -> Non
 def test_read_trace_never_selects_a_value_field(home: Path) -> None:
     _write_meta(
         {
-            "memory_fact_origin_log:ids:2026-10-01": [{"key": "project.s", "value": SECRET}],
-            "memory_dedup_log:ids:2026-10-01": "not json [",
+            "memory_pref_kind_log:ids:2026-10-01": [{"key": "project.s", "value": SECRET}],
+            "memory_tier_log:ids:2026-10-01": "not json [",
         }
     )
     rows = msr.read_trace(owned_store_path("default"))
-    assert rows == [("memory_fact_origin_log:ids:2026-10-01", "ids", {"key": "project.s"})]
+    assert rows == [("memory_pref_kind_log:ids:2026-10-01", "ids", {"key": "project.s"})]
 
 
 def _ranked_recall(day: int, ids: list[str], lessons: int, *, policy: int = 2) -> dict:
@@ -841,16 +832,16 @@ def _ranked_recall(day: int, ids: list[str], lessons: int, *, policy: int = 2) -
 def test_a_recall_counts_only_the_top_of_each_block(home: Path, capsys) -> None:
     """Lessons and facts are ranked apart; a key below the first two of its block is
     a keyword tail the answer did not use, for the drops and the control alike."""
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     at = "2026-10-01T08:00:00+00:00"
     _write_meta(
         {
-            "memory_fact_origin_log:counts:2026-10-01": {"shadow": {"pref": {"facts": 8}}},
-            "memory_fact_origin_log:ids:2026-10-01": [
+            "memory_pref_kind_log:counts:2026-10-01": {"shadow": {"pref": {"facts": 8}}},
+            "memory_pref_kind_log:ids:2026-10-01": [
                 {"key": k, "path": "consolidation", "rules": 1, "at": at}
                 for k in ("lesson.b", "lesson.c", "pref.f1", "pref.f2")
             ],
-            "memory_fact_origin_log:control:2026-10-01": [
+            "memory_pref_kind_log:control:2026-10-01": [
                 {"key": k, "rules": 1, "trace": 2, "at": at}
                 for k in ("lesson.a", "pref.f0", "pref.f3", "pref.unseen")
             ],
@@ -863,7 +854,7 @@ def test_a_recall_counts_only_the_top_of_each_block(home: Path, capsys) -> None:
         [_start(1, "dashboard:z"), _ranked_recall(1, lessons + facts, len(lessons))],
         {"counts": {}, "stages": {}},
     )
-    card = _card(_report(capsys), "fact_origin_gate")
+    card = _card(_report(capsys), "pref_kind_routing")
     # lesson.b is lesson rank 1 and pref.f1 fact rank 1; lesson.c and pref.f2 are rank 2.
     assert card["miss"] == {"items": 4, "missed": 2, "rate": 0.5}
     # lesson.a and pref.f0 rank 0; pref.f3 rank 3; pref.unseen was never recalled.
@@ -874,16 +865,16 @@ def test_a_recall_counts_only_the_top_of_each_block(home: Path, capsys) -> None:
 def test_an_older_trace_is_never_scored_beside_this_one(home: Path, capsys) -> None:
     """A policy-1 outcome line and a sampled control entry are not counted, and the
     window opens on the current trace version's first line, not before."""
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     meta: dict[str, object] = {}
     for d in (1, 2, 3):
         day = f"2026-10-{d:02d}"
         at = f"{day}T08:00:00+00:00"
-        meta[f"memory_fact_origin_log:counts:{day}"] = {"shadow": {"pref": {"facts": 2}}}
-        meta[f"memory_fact_origin_log:ids:{day}"] = [
+        meta[f"memory_pref_kind_log:counts:{day}"] = {"shadow": {"pref": {"facts": 2}}}
+        meta[f"memory_pref_kind_log:ids:{day}"] = [
             {"key": f"pref.d{d}", "path": "consolidation", "rules": 1, "at": at}
         ]
-        meta[f"memory_fact_origin_log:control:{day}"] = [
+        meta[f"memory_pref_kind_log:control:{day}"] = [
             {"key": f"pref.k{d}", "rules": 1, "trace": 2, "at": at},
             {"key": f"pref.s{d}", "rules": 1, "at": at},
         ]
@@ -899,7 +890,7 @@ def test_an_older_trace_is_never_scored_beside_this_one(home: Path, capsys) -> N
     ]
     _write_receipts(home, lines, {"counts": {}, "stages": {"recall": traced}})
     data = _report(capsys)
-    card = _card(data, "fact_origin_gate")
+    card = _card(data, "pref_kind_routing")
     assert data["trace_start"] == "2026-10-01T15:00:00+00:00"
     assert card["window_start"] == "2026-10-02T00:00:00+00:00", "rounds up to a whole day"
     assert card["days"] == 2 and card["sessions"] == 1
@@ -911,18 +902,18 @@ def test_an_older_trace_is_never_scored_beside_this_one(home: Path, capsys) -> N
 def test_a_stage_window_opens_at_its_own_trace_start_before_any_outcome(home: Path, capsys) -> None:
     """Samples a stage wrote under this version before the first outcome line still
     count: its collection window may have closed by the time a recall arrives."""
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     meta: dict[str, object] = {
-        "memory_fact_origin_log:trace_started_at": "2026-10-01T06:00:00+00:00",
+        "memory_pref_kind_log:trace_started_at": "2026-10-01T06:00:00+00:00",
     }
     for d in (1, 2):
         day = f"2026-10-{d:02d}"
         at = f"{day}T08:00:00+00:00"
-        meta[f"memory_fact_origin_log:counts:{day}"] = {"shadow": {"pref": {"facts": 2}}}
-        meta[f"memory_fact_origin_log:ids:{day}"] = [
+        meta[f"memory_pref_kind_log:counts:{day}"] = {"shadow": {"pref": {"facts": 2}}}
+        meta[f"memory_pref_kind_log:ids:{day}"] = [
             {"key": f"pref.d{d}", "path": "consolidation", "rules": 1, "at": at}
         ]
-        meta[f"memory_fact_origin_log:control:{day}"] = [
+        meta[f"memory_pref_kind_log:control:{day}"] = [
             {"key": f"pref.k{d}", "rules": 1, "trace": 2, "at": at}
         ]
     _write_meta(meta)
@@ -930,7 +921,7 @@ def test_a_stage_window_opens_at_its_own_trace_start_before_any_outcome(home: Pa
     lines = [_start(2, "dashboard:z"), _ranked_recall(20, ["pref.d1", "pref.k2"], 0)]
     _write_receipts(home, lines, {"counts": {}, "stages": {"recall": first}})
     data = _report(capsys)
-    card = _card(data, "fact_origin_gate")
+    card = _card(data, "pref_kind_routing")
     assert data["trace_start"] == "2026-10-20T09:00:00+00:00"
     assert card["window_start"] == "2026-10-02T00:00:00+00:00", "the stage's own start"
     assert card["miss"] == {"items": 1, "missed": 0, "rate": 0.0}, "pref.d2 only"
@@ -938,14 +929,14 @@ def test_a_stage_window_opens_at_its_own_trace_start_before_any_outcome(home: Pa
 
 
 def test_no_outcome_line_of_this_trace_version_scores_nothing(home: Path, capsys) -> None:
-    _config(home, fact_origin_gate="shadow")
+    _config(home, pref_kind_routing="shadow")
     _bar_met(home, 3, 0)
     folder = home / "usage" / "injections"
     for shard in folder.glob("*.jsonl"):
         shard.write_text(shard.read_text().replace('"policy": 2', '"policy": 1'))
     (folder / "stage-log.json").write_text(json.dumps({"counts": {}, "stages": {}}))
     data = _report(capsys)
-    card = _card(data, "fact_origin_gate")
+    card = _card(data, "pref_kind_routing")
     assert data["trace_start"] is None
     assert card["miss"]["items"] == 0 and card["control"]["items"] == 0
     assert (card["verdict"], card["verdict_reason"]) == (
@@ -955,7 +946,7 @@ def test_no_outcome_line_of_this_trace_version_scores_nothing(home: Path, capsys
 
 
 def _rows(vs: VectorMemoryStore) -> dict:
-    """Every table's rows, except the fact origin gate's own log in ``memory_meta``."""
+    """Every table's rows, except the preference kind routing's own log in ``memory_meta``."""
     tables = [
         name
         for (name,) in vs.db.execute(
@@ -966,7 +957,7 @@ def _rows(vs: VectorMemoryStore) -> dict:
     for name in tables:
         rows = vs.db.execute(f"SELECT * FROM {name}").fetchall()  # nosec B608: own names
         if name == "memory_meta":
-            rows = [r for r in rows if not str(r[0]).startswith("memory_fact_origin_log:")]
+            rows = [r for r in rows if not str(r[0]).startswith("memory_pref_kind_log:")]
         out[name] = sorted(
             repr(tuple(bytes(v) if isinstance(v, memoryview) else v for v in row)) for row in rows
         )
@@ -975,17 +966,14 @@ def _rows(vs: VectorMemoryStore) -> dict:
 
 @pytest.mark.parametrize("mode", ["shadow", "off"])
 def test_shadow_and_off_write_what_they_did_and_only_the_log_differs(store, mode) -> None:
-    """The trace change is confined to the stage's own log rows: what the gate
-    returns for writing, and every other row of the store, are untouched."""
+    """The trace change is confined to the stage's own log rows: every other row of
+    the store is untouched."""
     store.set_semantic("pref.kept", "keep the review short", 1.0, "user_explicit")
     before = _rows(store)
-    answer = _answer()
-    gate = mfog.gate_consolidation_facts(answer, [_person()], mode)
-    assert gate.result is answer if mode == "off" else gate.result == _answer()
-    mfog.record_fact_origin_gate(store, gate, now=_T0, session_key=SESSION)
+    mpk.record_pref_kind_routing(store, _routing(mode, drop=False), now=_T0, session_key=SESSION)
     assert _rows(store) == before
     log = [k for k in _meta(store) if ":control:" in k]
-    assert log == ([] if mode == "off" else ["memory_fact_origin_log:control:2026-11-01"])
+    assert log == ([] if mode == "off" else ["memory_pref_kind_log:control:2026-11-01"])
 
 
 # ── The learn_add route ─────────────────────────────────────────────────────

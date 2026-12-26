@@ -66,6 +66,7 @@ from kiro_crew import (  # noqa: F401
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.atomic_write import (  # noqa: F401
     atomic_write,
+    fsync_dir,
     open_access_control_source,
     pinned_parent_replace_supported,
 )
@@ -83,17 +84,22 @@ from kiro_crew.config.loader import (  # noqa: F401
     update_config_locked,
 )
 from kiro_crew.config.sections import (  # noqa: F401
+    ALL_CHATS_CHOICES,
     DEFAULT_APPROVAL_MODES,
     LINK_PATTERN_PATTERN_MAX_LEN,
     LINK_PATTERN_URL_MAX_LEN,
     LINK_PATTERNS_MAX,
     PREFERRED_LANGUAGES,
+    all_chats_choice,
+    all_chats_stored,
     link_pattern_url_ok,
 )
+from kiro_crew.config.sections_dashboard import dashboard_replacing_non_object  # noqa: F401
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches  # noqa: F401
 from kiro_crew.dashboard import part_stream, upload_destination  # noqa: F401
 from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
+from kiro_crew.dashboard.chat_folders_paths import _drive_spelling  # noqa: F401 - owner: path_probe
 from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     dashboard_slot_key,
@@ -149,8 +155,10 @@ from kiro_crew.dashboard.file_api.desktop import (  # noqa: F401
     api_upload,
 )
 from kiro_crew.dashboard.file_api.editor import (  # noqa: F401
+    _decoded,
     _read_safe_end,
     _resolve_diff_path,
+    _too_large,
     api_file_diff,
     api_file_raw,
     api_file_read,
@@ -192,10 +200,13 @@ from kiro_crew.dashboard.file_api.grep import (  # noqa: F401
     _grep_rg_teardown,
     _grep_sensitive_globs,
     _grep_xlsx_segments,
+    _text_as_ripgrep_reads,
     api_file_grep,
 )
 from kiro_crew.dashboard.file_api.office_preview import (  # noqa: F401
     _cap_slides,
+    _groups,
+    _lay_out,
     _PreviewUnsupported,
     _redact_block,
     _redact_blocks,
@@ -224,6 +235,7 @@ from kiro_crew.dashboard.file_api.path_probe import (  # noqa: F401
     _PathProbeBusy,
     _probe_busy_response,
     _probe_request_path,
+    _refuse_if_unverified,
     _run_path_probe,
     _tracked_path_probe,
     _unc_path_refused,
@@ -234,6 +246,7 @@ from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
     _CheckedFile,
     _classify_request_paths,
     _file_write_blocking,
+    _holds_text,
     _is_live_memory_store_file,
     _open_checked,
     _open_checked_file,
@@ -311,6 +324,7 @@ from kiro_crew.dashboard.file_api.transfer import (  # noqa: F401
     _close_late_media,
     _close_off_loop,
     _download_read_chunk,
+    _media_read_chunk,
     _parse_range_header,
     _stream_unscanned_download,
     api_file_download,
@@ -342,6 +356,14 @@ from kiro_crew.dashboard.file_api.workspaces import (  # noqa: F401
     api_workspaces_create,
     api_workspaces_delete,
     api_workspaces_update,
+)
+from kiro_crew.dashboard.file_diff import (  # noqa: F401 - owner: editor
+    disposition as _diff_disposition,
+)
+from kiro_crew.dashboard.file_diff import pair_budget as _pair_budget
+from kiro_crew.dashboard.file_diff.pair_budget import (  # noqa: F401 - owner: editor
+    bytes_over_budget,
+    within_pair_budget,
 )
 from kiro_crew.dashboard.file_index import _SKIP_DIRS as _WALK_SKIP_DIRS  # noqa: F401
 from kiro_crew.dashboard.file_index import _dot_dir_walk_plan  # noqa: F401
@@ -383,11 +405,12 @@ from kiro_crew.dashboard.upload_limits import (  # noqa: F401
     knowledge_ceiling_bytes,
     upload_max_bytes,
 )
-from kiro_crew.doc_blocks import extract_blocks  # noqa: F401
+from kiro_crew.doc_blocks import extract_blocks, join_laid  # noqa: F401
 from kiro_crew.doc_parser import extract_slides, extract_text, join_slides  # noqa: F401
 from kiro_crew.git_config_hooks import (  # noqa: F401
     ConfigHookScanError,
     config_hook_disable_args_sandboxed,
+    run_sandboxed_git,
 )
 from kiro_crew.git_dubious_ownership import (  # noqa: F401 - owner: git_panel
     GIT_DUBIOUS_OWNERSHIP_CODE,
@@ -398,6 +421,7 @@ from kiro_crew.git_no_index_diff import (  # noqa: F401 - owner: editor
     no_index_diff,
     patch_hunks,
 )
+from kiro_crew.git_output import git_output_args  # noqa: F401 - owner: editor
 from kiro_crew.git_worktree_scope import (  # noqa: F401
     git_path_output,
     worktree_probe_failure_is_empty_scope,
@@ -409,6 +433,7 @@ from kiro_crew.hooks import (  # noqa: F401
     safe_read_file_bytes,
     safe_read_prefix,
     unc_probe_allowed,
+    unc_root_refused,
 )
 from kiro_crew.image_refs import PATH_MARKS  # noqa: F401 - owner: uploads
 from kiro_crew.memory_stores import MEMORY_DB_FILE  # noqa: F401 - owner: pinned_io
@@ -430,9 +455,9 @@ from kiro_crew.platform.context import (  # noqa: F401
     redact_log_via_context,
     redact_owner_view_via_context,
 )
-from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
+from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor, git_panel
     git_command_env,
-    git_output_args,
+    nested_repo_config_keys,
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
@@ -745,67 +770,8 @@ def _walk_monotonic() -> float:
 # SEARCH_RESULT_LIMIT_MAX in FolderPanel.tsx.
 _SEARCH_LIMIT_CEILING = 60
 _ALLOWED_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"}
-_ALLOWED_TEXT_EXT = {
-    ".txt",
-    ".text",
-    ".xwiki",
-    ".md",
-    ".json",
-    ".jsonl",
-    # Excalidraw scene JSON — the composer's sketch pad attaches one per
-    # sketch, and the dashboard has a dedicated read-only renderer for it
-    # (FileRenderers routes on this exact extension). Content-wise it is
-    # ordinary JSON text.
-    ".excalidraw",
-    ".har",
-    ".yaml",
-    ".yml",
-    ".xml",
-    # draw.io / diagrams.net XML source.
-    ".drawio",
-    ".csv",
-    ".tsv",
-    ".log",
-    # CNAB remittance (.rem) and return (.ret) files — the Brazilian banking
-    # (FEBRABAN) interchange format. Fixed-width ASCII/Latin-1 records, so they
-    # read as plain text; the read path and FileRenderers already treat an
-    # unknown extension as text, this just lets them past the upload boundary.
-    ".rem",
-    ".ret",
-    # Saved email messages (RFC 5322 / MIME): ASCII headers plus a body whose
-    # binary parts are base64 or quoted-printable, so they read as plain text.
-    ".eml",
-    ".py",
-    ".js",
-    ".ts",
-    ".tsx",
-    ".jsx",
-    # The viewer renders these only inside a fully sandboxed frame: no script
-    # and no same-origin access.
-    ".html",
-    ".htm",
-    ".css",
-    ".sh",
-    ".bash",
-    ".rb",
-    ".go",
-    ".rs",
-    ".java",
-    ".c",
-    ".cpp",
-    ".h",
-    ".hpp",
-    # More source and config text, stored as uploaded bytes: file-read answers
-    # text/plain, file-download is attachment + nosniff, the viewer renders none
-    # of these as a page, and a server-side language (.php) never executes here.
-    ".php",
-    ".sql",
-    ".kt",
-    ".swift",
-    ".cs",
-    ".vue",
-    ".toml",
-}
+#: Uploads accept any file type; these sets only pick the per-type handling
+#: (signature check, media streaming, diagnostic log) for the types listed.
 _ALLOWED_DOC_EXT = {
     ".pdf",
     ".doc",
@@ -829,43 +795,20 @@ _ALLOWED_DOC_EXT = {
     ".gz",
     ".tgz",
 }
-#: Video containers accepted at the upload boundary. Deliberately narrower than
-#: ``FileRenderers``' VIDEO_EXTS: every entry here must be verifiable by
-#: :func:`_sniff_media_type` AND playable by ``<video>``, so an accepted upload
-#: is always one the chat can actually show. ``.mkv`` is excluded — it shares
-#: WebM's EBML signature but browser playback is unreliable, and accepting a
-#: file that then refuses to play is worse than refusing it at the door.
+#: Video containers the upload streams and signature-checks as video.
+#: Deliberately narrower than ``FileRenderers``' VIDEO_EXTS: every entry here
+#: must be verifiable by :func:`_sniff_media_type` AND playable by ``<video>``.
+#: Any other container (``.mkv``, ``.avi``) is stored as a plain file under
+#: the general size cap, like any other unknown type.
 _ALLOWED_VIDEO_EXT = {".mp4", ".m4v", ".mov", ".webm"}
-#: Media containers a browser will often play but the upload boundary does not
-#: accept. Rejecting them with the bare "Unsupported file type" reads as "video
-#: is not supported at all", when the actual remedy is a re-encode -- so the
-#: refusal for one of these names the containers that do work. VIDEO containers
-#: only: naming the video set to an audio upload (``.m4a``) would tell its
-#: sender to re-encode audio into a video container, which is worse than the
-#: bare refusal.
-_VIDEO_HINT_EXT = frozenset(
-    {".mkv", ".ogv", ".avi", ".mpg", ".mpeg", ".wmv", ".flv", ".3gp"}
-)
-#: HEIC/HEIF photo names. The dashboard converts these to JPEG in the browser
-#: before upload, so one arriving here skipped that step (a page loaded before
-#: the conversion shipped, or a client other than the dashboard). The boundary
-#: still refuses it -- no model reads HEIC -- but says how to get past it.
-_HEIC_HINT_EXT = frozenset({".heic", ".heif"})
-#: Apple iWork names. Keynote, Pages and Numbers save a closed binary format
-#: no parser here reads, so the boundary refuses them, but names the export
-#: that does upload. ``.key`` is also a PEM private key's extension, hence the "if".
-_IWORK_HINT_EXT = frozenset({".key", ".pages", ".numbers"})
-_IWORK_HINT = (
-    "If it is an Apple Keynote, Pages or Numbers document, use File > Export To "
-    "in that app to save a PowerPoint, Word, Excel or PDF copy, and upload that."
-)
 #: Media type :func:`_sniff_media_type` must report for the claimed video
 #: extension. The MP4 family (mp4/m4v/mov) all carry a ``ftyp`` box at offset 4
 #: and sniff as ``video/mp4``; QuickTime's brand differs but the box does not.
 #:
 #: This gate proves the bytes are the claimed FAMILY, not the exact container:
 #: ``.webm`` and ``.mkv`` share the EBML magic, so an ``.mkv`` renamed to
-#: ``.webm`` passes here even though the ``.mkv`` extension is refused.
+#: ``.webm`` passes here and is streamed as video, while a plain ``.mkv`` is
+#: stored as an ordinary file.
 #: Distinguishing them needs the EBML DocType, which is not worth parsing for
 #: this boundary -- the gate's job is to keep NON-media bytes off disk (CWE-434),
 #: and the extension set is what carries the narrower "accepted means playable"
@@ -900,9 +843,8 @@ _MEDIA_EXT_MIME: dict[str, str] = {**_VIDEO_EXT_MIME, **_AUDIO_EXT_MIME}
 # against their file signature BEFORE the bytes are written. Raster types are
 # verified by the shared sniffer (:mod:`kiro_crew.messaging.raster`), so all
 # consumers agree on what counts as each image type (including WebP's form tag
-# at offset 8, which a bare ``RIFF`` prefix would not check). Text formats (and
-# SVG, which is XML) have no reliable magic and remain gated by the extension
-# allowlist only.
+# at offset 8, which a bare ``RIFF`` prefix would not check). Text formats,
+# SVG and unknown types have no reliable magic and are stored as sent.
 _ZIP_CONTAINER_EXTS = {
     ".docx", ".dotx", ".xlsx", ".xltx", ".pptx", ".potx", ".odt", ".ods", ".odp", ".zip"
 }
@@ -1059,6 +1001,53 @@ async def _owner_view_bypasses_credential_pass(request: web.Request) -> bool:
         return False
     switch = await asyncio.to_thread(redaction_switch.read_state)
     return not switch.enabled
+
+
+async def _file_view_redactor(request: web.Request) -> Callable[[str], str] | None:
+    """The credential pass the file viewer runs for THIS request, or None for no pass.
+
+    None exactly when :func:`_owner_view_bypasses_credential_pass` holds: the
+    dashboard owner, with their switch OFF, reads their own files as written, and
+    no redaction pass of any kind runs over them, so a read of any size costs
+    what git and the disk cost. Every other requester gets ``redact``, the
+    unconditional pass, as before. ``api_file_read``, ``api_file_diff`` and the
+    ``/api/file-diff/*`` routes all take their verdict from here.
+    """
+    if await _owner_view_bypasses_credential_pass(request):
+        return _owner_view_redactor()
+    return redact
+
+
+def _owner_view_redactor() -> Callable[[str], str] | None:
+    """The owner-view pass with the switch OFF: ``redact_owner_view_via_context``, or None.
+
+    Inside ``owner_view()`` the core credential pass stands down, so with the
+    public edition's own credential policy the pass returns every text as it was
+    given; None says so without reading the text. A composed companion may add
+    its own patterns and exfiltration carve-outs, which still apply to the
+    owner's view, so its policy keeps the pass. A context that cannot be read
+    gets the full ``redact``.
+    """
+    from kiro_crew.platform.context import current_context  # lazy: import cycle
+    from kiro_crew.platform.defaults import DefaultCredentialPolicy  # lazy: import cycle
+
+    try:
+        policy = current_context().credentials
+    except Exception:  # noqa: BLE001 - no composed context: the unconditional pass
+        return redact
+    if type(policy) is DefaultCredentialPolicy:
+        return None
+    return _owner_view_pass
+
+
+def _owner_view_pass(text: str) -> str:
+    """``redact_owner_view_via_context``, marked so a cached diff keys apart from the full pass."""
+    return redact_owner_view_via_context(text)
+
+
+#: Read by ``file_diff.engine.redaction_mode``: text through this pass skipped the
+#: core credential plan, so it must never answer a request that needs the full pass.
+_owner_view_pass.redaction_mode = "owner_view"  # type: ignore[attr-defined]
 
 
 # Extensions previewable via kiro_crew.doc_parser (OOXML docx/pptx). Legacy
@@ -1228,8 +1217,11 @@ _GREP_PPTX_SLIDE_RE = re.compile(r"^-{3}\s*Slide\s+(\d+)\s*-{3}$")
 _DocSegments = tuple[tuple[tuple[str, str], ...], bool]
 
 
-# Whole-text diff budget, independent of the file preview's smaller read cap.
-_FILE_DIFF_MAX_BYTES = 32 * 1024 * 1024
+#: The most bytes ``/api/file-diff`` reads of a pair: past it the pair is over the
+#: panel's own pair budget whatever it holds (``file_diff.pair_budget``), and the
+#: answer is ``reason: "too_large"`` with no body. The paged ``/api/file-diff/*``
+#: routes serve the diff when the panel asks.
+_FILE_DIFF_PAIR_MAX_BYTES = _pair_budget.bytes_bound()
 
 
 #: A Windows drive root -- ``C:``, ``C:\\`` or ``C:/`` -- with nothing after it.
@@ -1402,8 +1394,9 @@ _BRANCH_DIFF_MAX_BLOB_BYTES = 4 * 1024 * 1024
 # refuses under its own ``"unreadable"`` cause rather than borrowing this one.
 # Refusing both is correct, since neither can be proven safe, but telling the
 # reader a program ran is not, and neither is handing them both causes at once.
+# The name may be empty: git binds an empty ``filter=`` attribute to ``[filter ""]``.
 _GIT_FILTER_KEY_RE = re.compile(
-    r"^filter\..+\.(process|smudge|clean)$", re.IGNORECASE
+    r"^filter\..*\.(process|smudge|clean)$", re.IGNORECASE
 )
 
 
@@ -1460,6 +1453,11 @@ _PROJECT_TREE_SKIP_DIRS = frozenset(
 # The dot-named tool folders of the tree's set, also hidden by the Open/Browse
 # picker and the file browser.
 _HIDDEN_TOOL_DIRS = frozenset(d for d in _PROJECT_TREE_SKIP_DIRS if d.startswith("."))
+
+
+#: The internal mark of an ``api_file_diff`` worker result whose HEAD body is not
+#: UTF-8, popped before the answer is sent.
+_LOSSY = "_lossy"
 
 
 # Every function the owners define runs on this module's globals, so a patch of

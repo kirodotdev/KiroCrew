@@ -36,7 +36,6 @@ from kiro_crew.acp.harness_tool_names import (
 from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.backends import (
-    ACP_BACKEND_KIRO,
     ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_COMPACT,
@@ -355,6 +354,22 @@ def test_a_held_mimo_folder_reseeds_the_repo_agents_md(tmp_path) -> None:
         mimocode_mod._seed_with_held_instructions('{"permission":"ask"}', str(empty))
         == '{"permission":"ask"}'
     )
+
+
+def test_windows_strips_every_spelling_of_a_permission_source(monkeypatch) -> None:
+    """Windows env names are case-insensitive, so the child reads any spelling."""
+    monkeypatch.setattr(mimocode_mod.platform_compat, "IS_WINDOWS", True)
+    env = {"mimocode_permission": "allow", "Mimocode_Dangerously_Skip_Permissions": "1"}
+    mimocode_mod._apply_mimocode_env(env)
+    assert not {k.upper() for k in env} & set(mimocode_mod._MIMOCODE_STRIPPED_ENV)
+
+
+def test_posix_strips_only_the_exact_spelling(monkeypatch) -> None:
+    monkeypatch.setattr(mimocode_mod.platform_compat, "IS_WINDOWS", False)
+    env = {"mimocode_permission": "allow", "MIMOCODE_PERMISSION": "allow"}
+    mimocode_mod._apply_mimocode_env(env)
+    assert env["mimocode_permission"] == "allow"
+    assert "MIMOCODE_PERMISSION" not in env
 
 
 def test_the_codex_toolset_is_pinned_off_over_an_ambient_value() -> None:
@@ -1237,7 +1252,7 @@ class TestCanonicalToolParams:
         assert out == {"notebook_path": "/w/nb.ipynb", "cell_id": "c1", "file_path": "/w/nb.ipynb"}
         assert params == {"notebook_path": "/w/nb.ipynb", "cell_id": "c1"}
 
-    @pytest.mark.parametrize("backend", ["", ACP_BACKEND_OPENCODE, "claude", "goose"])
+    @pytest.mark.parametrize("backend", ["", ACP_BACKEND_OPENCODE, "goose"])
     def test_a_backend_with_no_row_is_handed_back_its_own_params(self, backend: str) -> None:
         params = {"notebook_path": "/w/nb.ipynb", "patch_text": _PATCH}
         assert backend not in HARNESS_PARAM_ALIASES
@@ -1453,10 +1468,13 @@ def test_the_compact_finishes_inside_the_prompt_turn() -> None:
     assert messaging_commands.compact_unsupported_backend(provider) is None
 
 
-def test_the_knowledge_pool_degrades_the_backend_to_kiro() -> None:
+def test_the_knowledge_pool_refuses_the_backend() -> None:
     # Mirrored, enforced, spawnable like opencode; some native tools never ask, so the
-    # zero-tool refusal misses them.
-    assert _get_acp_backend({"agent": {"acp_backend": ACP_BACKEND_MIMOCODE}}) == ACP_BACKEND_KIRO
+    # zero-tool refusal misses them, and no Kiro CLI harness is left to fall back to.
+    from kiro_crew.knowledge.llm_pool import KnowledgeHarnessUnavailable
+
+    with pytest.raises(KnowledgeHarnessUnavailable):
+        _get_acp_backend({"agent": {"acp_backend": ACP_BACKEND_MIMOCODE}})
 
 
 def _independent_setup(tmp_path, monkeypatch, **kwargs):

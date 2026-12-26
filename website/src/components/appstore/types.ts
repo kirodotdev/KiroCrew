@@ -125,7 +125,7 @@ export type RegistryApp = {
     // global shortcuts, tray). A UX gate only — the marker is client-side.
     requiresDesktopApp?: boolean }
   manifest?: {
-    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; pullRequests?: boolean; hostData?: string[] }
+    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; pullRequests?: boolean; hosts?: boolean; webhookConnections?: boolean; hostData?: string[] }
     mcpServers?: Record<string, McpServerView>
     platform?: { requiresDesktopApp?: boolean }
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
@@ -182,6 +182,10 @@ export type StagedGrantRows = {
   podsGrant?: { approved: boolean; staged: boolean }
   /** Whether the owner approved `permissions.pullRequests`; absent when undeclared. */
   pullRequestsGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.hosts`; absent when undeclared. */
+  hostsGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.webhookConnections`; absent when undeclared. */
+  webhookConnectionsGrant?: { approved: boolean; staged: boolean }
   /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
   userSessionReachGrant?: { approved: string[]; staged: string[] }
   /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
@@ -192,6 +196,8 @@ export type StagedGrantRows = {
   browserSitesGrant?: { approved: string[]; staged: string[] }
   /** `permissions.kiroOperations` the owner approved, and the ones waiting; absent when undeclared. */
   kiroOperationsGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.harnessRequirements` guarantees the owner approved, and the ones waiting; absent when none is known. */
+  harnessRequirementsGrant?: { approved: string[]; staged: string[] }
   /** `permissions.githubCli` commands: approved, and held for the owner (apps/github_cli_commands.py). */
   githubCliGrant?: { approved: string[]; staged: string[] }
   /** `permissions.crewApi` scopes: approved, and held for the owner (apps/crew_api_grant.py). */
@@ -347,6 +353,10 @@ export type InstalledApp = StagedGrantRows & {
       pods?: boolean
       /** Reads of a pull request and its checks under the owner's code site sign-in (apps/source_sdk.py). */
       pullRequests?: boolean
+      /** Its own remote hosts through core's cloud launcher, inside the owner's limits (apps/hosts_sdk.py). */
+      hosts?: boolean
+      /** Webhook tokens for its own Bots and chats (apps/webhook_connections_sdk.py). */
+      webhookConnections?: boolean
       /** The gateway's own records it reads or edits (apps/host_data_grants.py). */
       hostData?: string[]
       /** Bot scopes, `"read"` and `"wake"` (apps/bot_grants.py). */

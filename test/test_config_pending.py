@@ -379,6 +379,15 @@ async def test_a_valid_computer_use_edit_applies_as_the_put_stores_it() -> None:
     assert lp.pending_changes() == []
 
 
+async def test_apply_keeps_the_retired_driver_key_unchanged() -> None:
+    """No release reads ``driver`` now; Apply stores it as the edit left it, as the PUT does."""
+    endorsed = _doc(enabled=False, driver="upstream")
+    path = _seal("computer_use.json", endorsed, _doc(driver="upstream", allowed_apps=["Safari"]))
+    status, body = await _apply("computer_use.json", path)
+    assert status == 200, body
+    assert json.loads(path.read_bytes()) == {"driver": "upstream", "allowed_apps": ["safari"]}
+
+
 async def test_apply_refuses_a_version_the_owner_did_not_review() -> None:
     path = _seal("config.json", _doc(a=1), _doc(a=2))
     state = _State()
@@ -462,6 +471,22 @@ async def test_the_writes_sit_behind_the_csrf_barrier() -> None:
     assert lp.endorsed_bytes("config.json") == _doc(a=1)
 
 
+@pytest.mark.parametrize("verb", ["apply", "discard"])
+async def test_a_body_not_declared_json_is_refused_and_resolves_nothing(verb: str) -> None:
+    path = _seal("config.json", _doc(a=1), _doc(a=2))
+    body = json.dumps({"signature": lp.disk_signature(path.read_bytes())})
+    async with TestClient(TestServer(_app(_State()))) as client:
+        resp = await client.post(
+            f"/api/security/config-pending/config.json/{verb}",
+            data=body,
+            headers={"Content-Type": "text/plain"},
+        )
+        assert resp.status == 415
+        assert (await resp.json())["code"] == "unsupported_media_type"
+    assert path.read_bytes() == _doc(a=2)
+    assert lp.endorsed_bytes("config.json") == _doc(a=1)
+
+
 async def test_no_agent_or_mcp_tool_names_these_routes() -> None:
     """The routes and the handler are referenced only by the dashboard's own wiring."""
     src = Path(config_pending.__file__).resolve().parents[2]
@@ -538,6 +563,7 @@ async def test_an_outside_edit_is_announced_once_two_scans_see_it(edit: str) -> 
     await _beat(state, 100.0)
     [note] = _live_notes(state)
     assert note["config_pending_leaf"] == "config.json"
+    assert note["waits_on_person"] is True
 
 
 @pytest.mark.parametrize("read", [False, True], ids=["unread", "read"])
@@ -1169,3 +1195,44 @@ async def test_the_listed_first_keys_are_the_keys_the_settings_card_words() -> N
     assert lp._SECURITY_KEYS["config.local.json"] == lp._SECURITY_KEYS["config.json"]
     # The per-tool "Always allow" grants widen what runs exactly as auto_approve_tools does.
     assert "hooks.auto_approve_tool_identities" in lp._SECURITY_KEYS["config.json"]
+
+
+async def test_a_hand_edit_of_the_private_desktop_switch_is_listed_first_and_refused() -> None:
+    """The switch is a security key, so the review lists it; Apply refuses it, like the PUT."""
+    from kiro_crew.dashboard.handlers.computer_use import ERR_VIRTUAL_DESKTOP_READ_ONLY
+
+    endorsed = _doc(enabled=True, virtual_desktop=False)
+    disk = _doc(
+        enabled=True,
+        virtual_desktop=True,
+        **{f"note_{n:03d}": n for n in range(lp._MAX_CHANGES + 5)},
+    )
+    path = _seal("computer_use.json", endorsed, disk)
+    [entry] = lp.pending_changes()
+    assert entry["changes"][0]["path"] == ["virtual_desktop"]
+    assert entry["changes"][0]["after"] is True
+    assert path.read_bytes() == disk
+    await _assert_refused("computer_use.json", endorsed, disk, ERR_VIRTUAL_DESKTOP_READ_ONLY)
+
+
+async def test_an_applied_deny_edit_whose_sync_was_refused_shows_the_not_saved_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """https://github.com/kirodotdev/KiroCrew/issues/55136, item 2: Apply in Settings
+    tells the owner too, as the Settings deny-rule routes do."""
+    from kiro_crew.dashboard.handlers import security
+    from kiro_crew.dashboard.handlers import ssh_forwarded_ports as fwd
+
+    async def _write(_mutate, *, resolving_pending, unsynced):
+        assert resolving_pending is True
+        unsynced.append("denied_commands.json")
+        return {}
+
+    request = object()
+    shown: list[object] = []
+    monkeypatch.setattr(security, "_write_denied_state", _write)
+    monkeypatch.setattr(security, "_reload_live_hooks", lambda _request, _state: None)
+    monkeypatch.setattr(security, "_notify_not_saved", shown.append)
+    monkeypatch.setattr(fwd, "may_change_ports", lambda _request: True)
+    await config_pending._write_denied(request, True, "sig")
+    assert shown == [request]

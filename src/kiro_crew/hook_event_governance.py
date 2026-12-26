@@ -32,17 +32,22 @@ class PolicyRefusal(str):
     A ``str`` because every caller reads a refusal as text: truthiness is the
     answer, and the text is what is logged and shown. The hook's audit row reads
     the two fields off it, so the row says which rule and layer refused.
+
+    ``bind`` is the type of the binding that selected the refusing profile
+    (``surface``, ``app`` or ``task``), or ``""`` when no bound profile was active.
     """
 
     rule: str
     layer: str
+    bind: str
 
-    # A default, as ``copy`` and ``pickle`` rebuild a ``str`` subclass from its text
+    # Defaults, as ``copy`` and ``pickle`` rebuild a ``str`` subclass from its text
     # alone (the SEL deep-copies an event carrying a refusal to hash it).
-    def __new__(cls, reason: str, decision: object = None) -> "PolicyRefusal":
+    def __new__(cls, reason: str, decision: object = None, bind: str = "") -> "PolicyRefusal":
         self = super().__new__(cls, reason)
         self.rule = str(getattr(decision, "rule", "") or "")
         self.layer = str(getattr(decision, "layer", "") or "")
+        self.bind = bind
         return self
 
 
@@ -109,16 +114,44 @@ def hook_policy_name(hook: object) -> str:
     return str(getattr(hook, "name", "") or getattr(hook, "id", "") or "").strip()
 
 
+#: The key of an object-form hook entry that holds the whole stable name of the hook
+#: document it was written for, ``<agent>/<Event>/<name>`` as that document's agent
+#: knew it (``mate_spec_policy.object_form_hooks``). A reader honours it only for an
+#: entry the Bot-move ledger lists (``mate_restriction_carry.session_hook_names``).
+CARRIED_NAME_KEY = "_crewHookName"
+
+#: The fields of a Bot-move ledger row, in :func:`carried_identity`'s order.
+CARRIED_ROW_FIELDS = ("name", "event", "command", "matcher")
+
+#: :func:`carried_identity`'s answer.
+CarriedIdentity = tuple[str, str, str, str]
+
+
+def carried_identity(event: str, entry: dict) -> "CarriedIdentity | None":
+    """``(name, event, command, matcher)`` that a ledger row records for object-form
+    *entry* on *event* and that its reader compares, ``""`` for no ``matcher``;
+    ``None`` while its name, command or matcher is not a string."""
+    name, command = entry.get(CARRIED_NAME_KEY), entry.get("command")
+    matcher = entry.get("matcher", "")
+    if isinstance(name, str) and isinstance(command, str) and isinstance(matcher, str):
+        return (name, event, command, matcher)
+    return None
+
+
 def hook_stable_name(hook: object) -> str:
     """The other name the ``hooks`` ruleset knows *hook* by, or ``""``.
 
     An agent spec's hook document with a name of its own (``spec_name``, set in
     memory only by ``agent_sdk.spec_hooks`` through :func:`with_stable_names`) is
     also ``<agent>/<Event>/<name>``, which a reorder of the spec's hooks does not move.
+    A carried name (:data:`CARRIED_NAME_KEY`) is that whole name already, which
+    holds ``/`` where a document's own name never does.
     """
     place = _spec_place(hook)
     spec_name = str(getattr(hook, "spec_name", "") or "")
-    return f"{place[0]}/{spec_name}" if place is not None and spec_name else ""
+    if place is None or not spec_name:
+        return ""
+    return spec_name if "/" in spec_name else f"{place[0]}/{spec_name}"
 
 
 def with_stable_names(docs: Sequence[dict]) -> "list[tuple[dict, str]]":

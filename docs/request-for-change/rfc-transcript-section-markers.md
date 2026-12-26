@@ -361,9 +361,10 @@ section_marker(label?: string) -> string
 - Returns a human-readable confirmation. Per the directive contract it must not
   over-claim: the effect is applied by the consumer *after* the model has already
   received this string, and may be refused
-  (`session_directive_apply.py`). Until a renderer draws the row, it must also
-  say the row is not shown yet. So: "Section end queued; it is recorded when this
-  turn ends. It is not shown in the transcript yet."
+  (`session_directive_apply.py`). The row draws only behind the off-by-default
+  setting (§5.7), so it must say that. So: "Section end queued; it is recorded
+  when this turn ends. It is shown only when the user turns on Show section
+  markers."
 
 ### 5.7 Rendering
 
@@ -746,6 +747,10 @@ candidate for it, and the panel stays the place that shows summaries.
 6. **Fork and transfer.** `chat_fork` and `session_transfer` re-append historical
    rows with `broadcast=False` (`dashboard/state_parts/slot_transcript.py`). Should a fork
    inherit markers, and should the fork point itself become one?
+   *Settled* ([#36111](https://github.com/kirodotdev/KiroCrew/pull/36111#pullrequestreview-6375338445)):
+   a fork copies the markers between the turns it copies, and the fork point
+   does not become a marker. A transfer bundle carries markers in an optional
+   top-level `section_markers` list, which older peers ignore.
 7. **Interaction with `collapseAllSteps`.** *Settled:* a sibling setting,
    `showSectionMarkers`, off by default, turns the whole feature on (§5.7). The
    collapse default is still derived from the transcript once it is on.

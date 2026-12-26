@@ -4,6 +4,7 @@ made through local authorization, and an app cannot answer its own."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -250,6 +251,22 @@ async def test_a_denial_and_a_second_answer(client, clock):
         pytest.param(
             {"decision": "approve", "chat_titles": "no"}, 400, "invalid_request", id="text-titles"
         ),
+        # The Global memory switch: a boolean, and on only with what it needs.
+        pytest.param(
+            {"decision": "approve", "memory_global": None}, 400, "invalid_request", id="null-switch"
+        ),
+        pytest.param(
+            {"decision": "approve", "memory_global": "yes"},
+            400,
+            "invalid_request",
+            id="text-switch",
+        ),
+        pytest.param(
+            {"decision": "approve", "memory_global": True},
+            400,
+            "invalid_request",
+            id="switch-without-memory-read",
+        ),
     ],
 )
 async def test_a_bad_answer_is_refused_and_the_request_keeps_waiting(client, body, status, code):
@@ -258,6 +275,45 @@ async def test_a_bad_answer_is_refused_and_the_request_keeps_waiting(client, bod
     error = (await answered.json())["error"]
     assert (answered.status, error["code"]) == (status, code)
     assert [r["status"] for r in client.store.pending()] == ["pending"]
+
+
+MEMORY_ASK = {**ASK, "scope": "memory:read", "entitlements": "memory.read memory.global"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch", [True, False, None], ids=["on", "off", "left-out"])
+async def test_the_owner_turns_the_global_memory_switch_on_only_by_saying_so(client, clock, switch):
+    asked = await client.get(
+        "/oauth/authorize", params=MEMORY_ASK, headers={"Accept": "application/json"}
+    )
+    assert asked.status == 202
+    request_id = str((await asked.json())["request_id"])
+    decision = {"decision": "approve", "entitlements": ["memory.read", "memory.global"]}
+    if switch is not None:
+        decision["memory_global"] = switch
+    answered = await client.post(_decision(request_id), json=decision, headers=AS_OWNER)
+    body = await answered.json()
+    assert answered.status == 200, body
+    _valid("GrantRequest", body)
+    assert body["granted_memory_global"] is (switch is True)
+    clock.now += la.POLL_INTERVAL_SECS
+    sent = await client.get(
+        "/oauth/authorize", params={**MEMORY_ASK, "request_id": request_id}, allow_redirects=False
+    )
+    code = parse_qs(urlsplit(sent.headers["Location"]).query)["code"][0]
+    form = {
+        "grant_type": "authorization_code",
+        "client_id": ASK["client_id"],
+        "code": code,
+        "redirect_uri": REDIRECT,
+        "code_verifier": VERIFIER,
+    }
+    tokens = await (await client.post("/oauth/token", data=form)).json()
+    listed = await (await client.get(GRANTS, headers=AS_OWNER)).json()
+    (row,) = [g for g in listed["data"] if g["id"] == tokens["grant_id"]]
+    _valid("Grant", row)
+    assert row["memory_global"] is (switch is True)
+    assert client.store.memory_global(tokens["grant_id"]) is (switch is True)
 
 
 @pytest.mark.asyncio
@@ -560,8 +616,11 @@ async def test_the_owner_lists_the_grants_that_work_now(client, clock):
         "bots": {"mode": "selected", "ids": []},
         "memory": None,
         "chat_titles": None,
+        "memory_global": False,
+        "workspace_roots": [],
         "status": "active",
         "pause": None,
+        "rate_limit_per_minute": 600,
         "created_at": row["created_at"],
         "expires_at": row["created_at"] + la.REFRESH_MAX_SECS,
     }
@@ -1105,3 +1164,31 @@ async def test_a_memory_setting_nobody_knows_answers_nothing(client, memory):
     _valid("Error", body)
     assert body["error"]["code"] == "invalid_request"
     assert [r["status"] for r in client.store.pending()] == ["pending"]
+
+
+@pytest.mark.asyncio
+async def test_the_owner_gives_a_work_folder_the_app_asked_for(client, tmp_path_factory):
+    folder = os.path.realpath(tmp_path_factory.mktemp("work-folder"))
+    asked = await client.get(
+        "/oauth/authorize",
+        params=[*ASK.items(), ("workspace_roots", folder)],
+        headers={"Accept": "application/json"},
+    )
+    request_id = str((await asked.json())["request_id"])
+    shown = await (await client.get(f"{LIST}/{request_id}", headers=AS_OWNER)).json()
+    assert shown["requested_workspace_roots"] == [folder]
+    other = await client.post(
+        _decision(request_id),
+        json={"decision": "approve", "workspace_roots": [folder + "-other"]},
+        headers=AS_OWNER,
+    )
+    assert (other.status, (await other.json())["error"]["code"]) == (400, "invalid_request")
+    given = await client.post(
+        _decision(request_id),
+        json={"decision": "approve", "workspace_roots": [folder]},
+        headers=AS_OWNER,
+    )
+    body = await given.json()
+    assert given.status == 200, body
+    _valid("GrantRequest", body)
+    assert body["granted_workspace_roots"] == [folder]

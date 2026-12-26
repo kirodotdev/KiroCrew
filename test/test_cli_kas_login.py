@@ -88,7 +88,14 @@ class TestRoute:
 
     @pytest.mark.parametrize(
         "backend, bundle, expected",
-        [("kas", True, "kas-bundle"), ("kas", False, "kiro-cli"), ("kiro", True, "kiro-cli")],
+        [
+            ("kas", True, "kas-bundle"),
+            # A saved agent.kas_bundle is ignored: KAS always runs Crew's own engine.
+            ("kas", False, "kas-bundle"),
+            # No harness runs kiro-cli, so Crew owns the Kiro sign-in on any default.
+            ("kiro", True, "kas-bundle"),
+            ("claude", True, "kas-bundle"),
+        ],
     )
     def test_route_prints_the_owner(self, monkeypatch, capsys, backend, bundle, expected):
         from kiro_crew.config.loader import KiroCrewConfig

@@ -17,7 +17,8 @@ fenced-code scan, the sandbox tier, a publish verdict, the exceptions its contex
 raises (its Slack seam's included), the dashboard's UI language, the model picker's id
 shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
 server, the app's own sealed record, the venv checks and edition answer a pull-and-build
-asks, the write-side sensitive-path gate, the ``aws`` CLI's location, the classes its
+asks, the build checks ``pod up`` makes on a checkout it names, the write-side
+sensitive-path gate, the ``aws`` CLI's location, the classes its
 AWS CLI and artifact library seams raise, a thread pool of its own whose ``submit``
 never waits on a thread start, the mode that runs a sandboxed child at the
 install's own tier, where the running package is with the argv of a locked
@@ -60,17 +61,18 @@ runs only at the strict tier and refuses where it cannot, the nested-repo probe 
 reads config with sandboxed git and only refuses, the two git names for a git the caller
 runs itself run only read-only git in the caller's own process, which that process could
 run anyway, and only turn hooks off or refuse, a write-tier read only lists what the
-write gate already refuses, the MCP argument check only refuses, and an audit row is
-attributed to the app the gateway named.
+write gate already refuses, the MCP argument check only refuses, the checkout build
+checks only answer about the checkout the caller names, and an audit row is attributed to
+the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
 added after the package carries its own level in ``_EXPORT_LEVELS``, and a keyword
 added to a name after the name in ``_KEYWORD_LEVELS``, but for ``git`` (level 70) on the
-git hook names, ``refresh`` (level 72) on ``node_bin_dirs`` and ``tree`` (level 75) on
-``kill_and_reap``: the adoption pin tool counts a whole word, and every tree that runs git
-names the first and nearly every app tree the others, so an app that passes one checks
-``SDK_LEVEL`` itself. An app reads the package
+git hook names, ``refresh`` (level 72) on ``node_bin_dirs``, and ``tree`` (level 75) and
+``grace`` (level 101) on ``kill_and_reap``: the adoption pin tool counts a whole word, and
+every tree that runs git names the first and nearly every app tree the others, so an app
+that passes one checks ``SDK_LEVEL`` itself. An app reads the package
 through a feature-detected import, and a later name with ``getattr(sdk, name, None)``,
 and keeps its own refusal on an older gateway.
 
@@ -88,6 +90,10 @@ from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.audit import audit_log  # noqa: F401
     from kiro_crew.apps.backend_sdk.aws_errors import AWSError  # noqa: F401
+    from kiro_crew.apps.backend_sdk.checkout_build import (  # noqa: F401
+        checkout_has_dist,
+        checkout_has_venv,
+    )
     from kiro_crew.apps.backend_sdk.children import (  # noqa: F401
         SandboxedChild,
         SandboxedChildRefused,
@@ -276,6 +282,8 @@ BACKEND_SDK_LEVEL = 7
 _LAZY_EXPORTS: dict[str, str] = {
     "audit_log": "audit",
     "AWSError": "aws_errors",
+    "checkout_has_dist": "checkout_build",
+    "checkout_has_venv": "checkout_build",
     "is_model_picker_id": "config_view",
     "normalize_ui_language_tag": "config_view",
     "ui_language": "config_view",
@@ -522,6 +530,8 @@ _EXPORT_LEVELS: dict[str, int] = {
     "redact_log_line": 96,
     "git_hook_disable_args_unsandboxed": 98,
     "nested_repo_driver_reason_unsandboxed": 98,
+    "checkout_has_dist": 100,
+    "checkout_has_venv": 100,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
@@ -542,7 +552,10 @@ _EXPORT_LEVELS: dict[str, int] = {
 #: is not listed either: a file tree, a process tree or a worktree puts the word in nearly
 #: every app tree. An app passes ``tree=True`` only for a ``Process`` from
 #: ``spawn_limited`` or ``spawn_python``, a level-75 or level-87 name the tool does count,
-#: so the pin is at least 75 either way.
+#: so the pin is at least 75 either way. ``grace`` on ``kill_and_reap`` (level 101) is not
+#: listed for the same reason as ``tree`` (a grace period is named in many app trees). An
+#: app that passes ``grace=`` checks ``SDK_LEVEL >= 101`` itself; an older gateway refuses
+#: the keyword with ``TypeError``.
 _KEYWORD_LEVELS: dict[str, int] = {
     "max_output_bytes": 17,
     "extra_hidden_dirs": 18,

@@ -435,6 +435,7 @@ class TestGatewayLockRefusalExit:
 
         (tmp_path / gateway_lock.LOCK_FILENAME).write_text("4242\n", encoding="utf-8")
         monkeypatch.setattr(platform_compat, "try_acquire_lock", lambda *a, **k: False)
+        monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", lambda *a, **k: False)
         monkeypatch.setattr(platform_compat, "flock_owner_pid", lambda _p: None)
         monkeypatch.setattr(platform_compat, "pids_holding_file", lambda _p: None)
         monkeypatch.setattr(platform_compat, "pid_exists", lambda pid: pid == 4242)
@@ -470,6 +471,7 @@ class TestGatewayLockRefusalExit:
 
         (tmp_path / gateway_lock.LOCK_FILENAME).write_text("16968\n", encoding="utf-8")
         monkeypatch.setattr(platform_compat, "try_acquire_lock", lambda *a, **k: False)
+        monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", lambda *a, **k: False)
         monkeypatch.setattr(platform_compat, "flock_owner_pid", lambda _p: 16968)
         monkeypatch.setattr(platform_compat, "pid_exists", lambda _p: True)
         monkeypatch.setattr(platform_compat, "pid_liveness", lambda _p: platform_compat.PID_ALIVE)
@@ -674,6 +676,7 @@ class TestGatewayLockRefusalExit:
             )
         else:
             monkeypatch.setattr(platform_compat, "try_acquire_lock", lambda *a, **k: False)
+            monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", lambda *a, **k: False)
         monkeypatch.setattr(platform_compat, "flock_owner_pid", lambda _p: owner)
         monkeypatch.setattr(platform_compat, "pids_holding_file", lambda _p: None)
         monkeypatch.setattr(platform_compat, "parent_pid", lambda _p: 1)
@@ -810,7 +813,11 @@ class TestInstallPidfdChildWatcher:
 
         code = textwrap.dedent("""
             import asyncio
+            import signal
             from kiro_crew.cli import _install_child_watcher
+
+            # An ignore inherited from pytest's launcher would pick another watcher.
+            signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 
             async def _spawn_true():
                 proc = await asyncio.create_subprocess_exec(
@@ -847,16 +854,27 @@ class TestInstallPidfdChildWatcher:
             f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
         )
 
-    def test_installs_safe_watcher_on_macos(self, monkeypatch) -> None:
+    @pytest.mark.parametrize("kqueue", ["works", "fails", "missing"])
+    def test_installs_kqueue_watcher_on_macos_else_safe(self, monkeypatch, caplog, kqueue) -> None:
         import asyncio
+        import select
 
         from kiro_crew.cli import _install_child_watcher
 
         monkeypatch.setattr("kiro_crew.cli.sys.platform", "darwin")
-        # On macOS (no pidfd) we install the SIGCHLD-based SafeChildWatcher to
-        # eliminate the thread-per-child reaper storm, and must NOT touch the
-        # Linux pidfd path. Spy on set_child_watcher; make the pidfd probe and
-        # the PidfdChildWatcher ctor explode so reaching them fails the test.
+
+        def _kqueue_watcher() -> str:
+            if kqueue == "fails":
+                raise OSError("no kqueue")
+            return "fake-kqueue-watcher"
+
+        monkeypatch.setattr("kiro_crew.kqueue_child_watcher.KqueueChildWatcher", _kqueue_watcher)
+        if kqueue == "missing":
+            monkeypatch.delattr(select, "kqueue", raising=False)
+        else:
+            monkeypatch.setattr(select, "kqueue", object(), raising=False)
+        # macOS has no pidfd: make the pidfd probe and the PidfdChildWatcher
+        # ctor explode so reaching the Linux path fails the test.
         called = []
         monkeypatch.setattr(asyncio, "set_child_watcher", lambda w: called.append(w))
         # raising=False: these watcher classes are Unix-only and do not exist
@@ -869,14 +887,19 @@ class TestInstallPidfdChildWatcher:
         monkeypatch.setattr("kiro_crew.cli.os.pidfd_open", _boom, raising=False)
         monkeypatch.setattr(asyncio, "PidfdChildWatcher", _boom, raising=False)
         _install_child_watcher()
-        assert called == ["fake-safe-watcher"], "macOS must install SafeChildWatcher"
+        expected = "fake-kqueue-watcher" if kqueue == "works" else "fake-safe-watcher"
+        assert called == [expected]
+        warned = "Could not install KqueueChildWatcher" in caplog.text
+        assert warned is (kqueue == "fails")
 
     def test_noop_when_safe_watcher_unavailable(self, monkeypatch) -> None:
         import asyncio
+        import select
 
         from kiro_crew.cli import _install_child_watcher
 
         monkeypatch.setattr("kiro_crew.cli.sys.platform", "darwin")
+        monkeypatch.delattr(select, "kqueue", raising=False)
         # Simulate a runtime where SafeChildWatcher was removed (3.14+) or never
         # existed (Windows): the installer must leave the default watcher in
         # place rather than raise.
@@ -991,18 +1014,22 @@ class TestInstallPidfdChildWatcher:
 
     @pytest.mark.skipif(
         sys.platform == "linux" or not hasattr(__import__("asyncio"), "SafeChildWatcher"),
-        reason="exercises the real macOS SafeChildWatcher install (non-Linux Unix, 3.10-3.13)",
+        reason="exercises the real macOS KqueueChildWatcher install (3.10-3.13)",
     )
-    def test_real_subprocess_works_after_safe_watcher_install_on_macos(
+    def test_real_subprocess_works_after_kqueue_watcher_install_on_macos(
         self, tmp_path: Path
     ) -> None:
-        """On macOS, subprocesses still work after the real SafeChildWatcher install.
+        """On macOS, subprocesses still work after the real KqueueChildWatcher install.
 
-        Pins that the watcher attaches its SIGCHLD handler, which the mocked
-        test_installs_safe_watcher_on_macos cannot prove. That handler is main-thread-only,
-        so this runs in a child process.
+        Pins that the watcher is attached to the loop, which the mocked
+        test_installs_kqueue_watcher_on_macos_else_safe cannot prove. Only the main
+        thread attaches it, so this runs in a child process. A Unix without kqueue
+        falls back to SafeChildWatcher.
         """
-        self._assert_install_then_spawn_in_child(expected_watcher="SafeChildWatcher", cwd=tmp_path)
+        import select
+
+        expected = "KqueueChildWatcher" if hasattr(select, "kqueue") else "SafeChildWatcher"
+        self._assert_install_then_spawn_in_child(expected_watcher=expected, cwd=tmp_path)
 
 
 class TestChildWatcherApiRemoved:

@@ -518,9 +518,11 @@ class TestReviewFindingsOnTheSharedPath:
         assert dict(p.key.agent_env) == {"HTTPS_PROXY": "http://a:1"}
         start_src = inspect.getsource(start_mod)
         assert "agent_env=share.spawn_agent_env()," in start_src
+        assert "codex_external_sandbox=share.spawn_codex_external_sandbox()," in start_src
         launch_src = inspect.getsource(launch_mod)
         assert 'self._spawn_agent_env = getattr(self, "_agent_env_override", None)' in launch_src
         assert 'override = getattr(self, "_agent_env_override", None)' in launch_src
+        assert 'getattr(self, "_codex_external_sandbox_override", None)' in launch_src
 
     def test_the_runtime_keeps_the_frozen_agent_env(self):
         from kiro_crew.acp.runtime import AcpRuntime
@@ -529,6 +531,9 @@ class TestReviewFindingsOnTheSharedPath:
         assert frozen._agent_env_override == {"A": "1"}
         assert AcpRuntime(work_dir="/w", kas_telemetry=False)._kas_telemetry_override is False
         assert AcpRuntime(work_dir="/w")._agent_env_override is None
+        off = AcpRuntime(work_dir="/w", codex_external_sandbox=False)
+        assert off._codex_external_sandbox_override is False
+        assert AcpRuntime(work_dir="/w")._codex_external_sandbox_override is None
 
 
 class TestASharedCodexProcessClosesOnADeparture:
@@ -606,6 +611,27 @@ class TestAnOversizedSharedProcessDrains:
             assert again.runtime is new and again.joined is False
             # The closed process keeps its holders and dies with the last one.
             assert asyncio.run(live.release(first.lease)) is None
+        finally:
+            ro._reset_for_tests()
+
+    def test_closing_a_runtime_object_leaves_another_on_the_same_pid_open(self):
+        from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+        ro._reset_for_tests()
+        try:
+            old, kept = KillableRuntime(pid=UNALLOCATABLE_PID), KillableRuntime(
+                pid=UNALLOCATABLE_PID
+            )
+            new = KillableRuntime(pid=UNALLOCATABLE_PID)
+            live = ro.RUNTIME_OWNERSHIP
+            spawn = spawner(old, kept, new)
+            asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=1))
+            asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawn, cap=1))
+            assert live.close_runtimes_to_joins(lambda rt: rt is old) == 1
+            assert live.close_runtimes_to_joins(lambda rt: rt is old) == 0
+            again = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=10))
+            assert again.runtime is kept and again.joined is True
+            assert old.kills == []
         finally:
             ro._reset_for_tests()
 
@@ -694,7 +720,7 @@ def fresh_table(monkeypatch):
     # The post-acquisition admission re-read (a KAS key carries no spec): no
     # native subagents, as the fake agents here grant none.
     monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": False)
-    monkeypatch.setattr(share_mod, "agent_pins_tool_surface", lambda w, a, t: False)
+    monkeypatch.setattr(share_mod, "agent_pins_tool_surface", lambda w, a, t, **_kw: False)
     return table
 
 
@@ -1046,7 +1072,7 @@ class TestChatSharePlacement:
         moving = iter(["gen-2", "gen-3", "gen-4", "gen-5"])
 
         async def read():
-            return next(moving), "acct-A", "auto", True, True
+            return next(moving), "acct-A", "auto", True, True, False
 
         async def scenario():
             p = make_placement(forward_ssh=True)
@@ -1070,7 +1096,7 @@ class TestChatSharePlacement:
         reads = iter(f"{prefix}{n}" for n in range(2, 6))
 
         async def read():
-            return next(reads), "acct-A", "auto", False, True
+            return next(reads), "acct-A", "auto", False, True, False
 
         async def scenario():
             p = make_placement(spec_generation=f"{prefix}1")
@@ -1303,7 +1329,7 @@ class TestResolveChatShare:
             share_mod, "agent_spawns_native_subagents", lambda w, a, b="": kw.get("native", False)
         )
         monkeypatch.setattr(
-            share_mod, "agent_pins_tool_surface", lambda w, a, t: kw.get("pinned", False)
+            share_mod, "agent_pins_tool_surface", lambda w, a, t, **_kw: kw.get("pinned", False)
         )
         import kiro_crew.sandbox as sandbox_mod
 
@@ -1891,6 +1917,8 @@ class TestTheCodexEraIsCodexsOwnCredential:
         import kiro_crew.sandbox as sandbox_mod
 
         pending = list(codex_eras)
+        # These cases are about the sign-in: the sandbox setting holds still.
+        monkeypatch.setattr(share_mod, "_codex_external_sandbox_for", lambda backend: False)
         monkeypatch.setattr(
             share_mod,
             "codex_spawn_identity",

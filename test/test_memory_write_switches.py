@@ -10,6 +10,7 @@ a config that sets neither behaves exactly as one that predates them.
 from __future__ import annotations
 
 import argparse
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -196,12 +197,17 @@ class TestWritesSwitch:
         cons = _make_consolidator(_seed_log(tmp_path))
         assert await cons._consolidate(KEY) is _CONSOLIDATION_REFUSED
 
-    def test_automatic_consolidation_schedules_nothing(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_automatic_consolidation_starts_nothing(self, tmp_path):
         _write_config({"writes_enabled": False})
         cons = _make_consolidator(_seed_log(tmp_path))
-        with patch.object(HistoryConsolidator, "_consolidate", new=AsyncMock()) as run:
+        with (
+            patch.object(HistoryConsolidator, "_consolidate", new=AsyncMock()) as run,
+            patch.object(HistoryConsolidator, "_count_rows") as count,
+        ):
             cons.maybe_consolidate(KEY)
-            assert not cons._tasks, "a consolidation was scheduled with writes off"
+            await asyncio.gather(*cons._tasks)
+            count.assert_not_called()
             run.assert_not_called()
 
     @pytest.mark.asyncio

@@ -21,7 +21,13 @@ PROMPTS = "/api/chat/slots/{slot}/history/prompts"
 
 
 class _PagedRows:
-    """A stand-in log over fixed rows that counts the rows each page decodes."""
+    """A stand-in log over fixed rows that counts the rows each page decodes.
+
+    None of its rows is archived: it has no chain, and its archive folder does not
+    exist, so the archive count recall asks for is 0.
+    """
+
+    _dir = Path(__file__).with_name("no-such-sessions-dir")
 
     def __init__(self, rows: list[dict]) -> None:
         self.rows = rows
@@ -33,6 +39,15 @@ class _PagedRows:
         start = max(0, end - limit)
         self.decoded += end - start
         return TranscriptPage(self.rows[start:end], total, start, start > 0, ())
+
+    def chained_keys(self, key):
+        return []
+
+    def chain_mid_rotation(self, key):
+        return False
+
+    def _path(self, key):
+        return self._dir / f"{key}.jsonl"
 
 
 def _user(i: int, content: str, **meta) -> dict:

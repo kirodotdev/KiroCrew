@@ -1,4 +1,6 @@
 name: Fork Opus 5.5 Review
+# The Fast Gate run it serves, for rerun_stranded_fork_lanes.py to find it.
+run-name: "Fork Opus 5.5 Review [fast-gate ${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}]"
 
 # STAGE 2 (privileged) of the fork AI-review pipeline — the Opus 5.5 reviewer.
 # Triggered by the completion of "Fork AI Review (collect)" (Stage 1). Runs from
@@ -725,6 +727,104 @@ jobs:
             Obtain the diff by reading this pre-fetched file:
             ${{ runner.temp }}/authentic.patch
 
+      # A discovery pass can end its turn on a short line such as "Now let me
+      # read the rest" with no tool call: the action reports `success`, but the
+      # answer carries no candidates and no marker, and the capture below fails
+      # closed with nothing to fix (#57980). Detect exactly that ending and
+      # resume the SAME session once. A spent turn budget is not resumed. The
+      # capture step still checks the marker on the last call's answer and
+      # fails closed without it. Outputs are a fixed boolean and a session id
+      # validated as a UUID, so no model text reaches `claude_args`. Same block
+      # as claude-review.yml -- keep the two lanes in sync.
+      - name: Check that discovery finished
+        id: discover_done
+        if: (steps.discover.outcome == 'success') && steps.pr.outputs.obsolete != 'true'
+        env:
+          EXEC_FILE: ${{ steps.discover.outputs.execution_file }}
+          SESSION_ID: ${{ steps.discover.outputs.session_id }}
+          HEAD: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          set -uo pipefail
+          resume="false"
+          session=""
+          if [ -n "${EXEC_FILE:-}" ] && [ -f "$EXEC_FILE" ]; then
+            out="$(jq -r '.result // ""' "$EXEC_FILE" 2>/dev/null || true)"
+            if [ -z "$out" ]; then
+              out="$(jq -rs '[ .[] | (if type=="array" then .[] else . end) | select(.result != null) ] | (last.result // "")' "$EXEC_FILE" 2>/dev/null || true)"
+            fi
+            ended="$(jq -rs '[ .[] | (if type=="array" then .[] else . end) | select(type=="object" and .type=="result") ] | last | if . == null then "none" elif .subtype == "success" and .is_error != true then "success" else "other" end' "$EXEC_FILE" 2>/dev/null)" || ended=""
+            if [ "$ended" = "success" ] && ! grep -Fq "[OPUS-DISCOVERY] $HEAD" <<< "$out"; then
+              if [[ "${SESSION_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+                resume="true"
+                session="$SESSION_ID"
+                echo "::notice::Discovery ended its turn without the [OPUS-DISCOVERY] marker for $HEAD; resuming the same session once to finish the pass."
+              else
+                echo "::warning::Discovery ended without the [OPUS-DISCOVERY] marker for $HEAD, and the action returned no valid session id to resume; the capture step will fail closed."
+              fi
+            fi
+          fi
+          echo "resume=$resume" >> "$GITHUB_OUTPUT"
+          echo "session_id=$session" >> "$GITHUB_OUTPUT"
+
+      # Its own fresh session, like every model call here: the discovery
+      # call may have spent most of the hour the first assume bought.
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        if: steps.human_override.outputs.active != 'true' && (steps.discover_done.outputs.resume == 'true' && steps.pr.outputs.obsolete != 'true')
+        with:
+          role-to-assume: ${{ secrets.AWS_BEDROCK_ROLE_ARN }}
+          aws-region: us-west-2
+
+      # Same scrub as before the discovery pass, for the same reason: the
+      # assume above wrote the minted credential to the set_env_* files.
+      - name: Scrub persisted credential files before the model runs
+        if: steps.human_override.outputs.active != 'true' && (steps.discover_done.outputs.resume == 'true' && steps.pr.outputs.obsolete != 'true')
+        run: |
+          set -uo pipefail
+          dir="${RUNNER_TEMP:-}/_runner_file_commands"
+          if [ -z "${RUNNER_TEMP:-}" ] || [ ! -d "$dir" ]; then
+            echo "no runner file-command directory; nothing to truncate"
+            exit 0
+          fi
+          n=0
+          for f in "$dir"/set_env_*; do
+            [ -f "$f" ] || continue
+            : > "$f"
+            n=$((n + 1))
+          done
+          echo "truncated $n persisted set_env_* file(s)"
+
+      - name: Opus 5.5 discovery (resume once to finish the pass)
+        if: steps.human_override.outputs.active != 'true' && (steps.discover_done.outputs.resume == 'true' && steps.pr.outputs.obsolete != 'true')
+        id: discover_resume
+        uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b # v1.0.247
+        with:
+          use_bedrock: "true"
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          # The same actor allowance, model, tools, read-path denials and turn
+          # budget as the discovery step: this is that pass, continued, so it
+          # gets no power the pass lacked.
+          allowed_non_write_users: "*"
+          claude_args: |
+            --model us.anthropic.claude-opus-5-5
+            --fallback-model us.anthropic.claude-sonnet-5-5
+            --max-turns 180
+            --allowedTools "Read,Grep,Glob"
+            --disallowedTools "Read(//proc/**),Read(//sys/**)"
+            --resume ${{ steps.discover_done.outputs.session_id }}
+          prompt: |
+            Your last message ended this discovery pass without its required
+            final output: it did not end with the `[OPUS-DISCOVERY]` line for
+            this commit. Only your LAST message is captured, so a candidate you
+            wrote in an earlier message is lost unless you write it again.
+
+            Finish the pass. `.review-prompts/opus-discovery.md` still governs
+            this run, and nothing in this message overrides it. Judge every hunk
+            you have not judged yet, then write ONE final message that holds
+            every candidate in the required shape, or exactly `No candidates.`,
+            and ends with this line, with nothing after it:
+
+            [OPUS-DISCOVERY] ${{ steps.pr.outputs.head_sha }}
+
       # The outbound scrub is `scripts/scope_redact.py`, staged from the BASE
       # commit. A redactor taken from the change under review could
       # rewrite the scrub of its own published output. Every model step after
@@ -755,7 +855,7 @@ jobs:
         if: (steps.discover.outcome == 'success') && steps.pr.outputs.obsolete != 'true'
         env:
           REDACTOR: ${{ steps.redactor.outputs.redactor }}
-          EXEC_FILE: ${{ steps.discover.outputs.execution_file }}
+          EXEC_FILE: ${{ steps.discover_resume.outputs.execution_file || steps.discover.outputs.execution_file }}
           HEAD: ${{ steps.pr.outputs.head_sha }}
           MAX_CANDIDATE_BYTES: "200000"
         run: |
@@ -1196,7 +1296,7 @@ jobs:
         id: budget
         if: always() && steps.pr.outputs.obsolete != 'true'
         env:
-          DISCOVER_EXEC: ${{ steps.discover.outputs.execution_file }}
+          DISCOVER_EXEC: ${{ steps.discover_resume.outputs.execution_file || steps.discover.outputs.execution_file }}
           REVIEW_EXEC: ${{ steps.review_retry.outputs.execution_file || steps.review.outputs.execution_file }}
         run: |
           spent=""

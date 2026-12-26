@@ -1,0 +1,2 @@
+#51905
+The backend SDK's git_hook_disable_args_unsandboxed and nested_repo_driver_reason_unsandboxed, the hook overrides and the nested-repository check for a git the backend runs outside the sandbox.

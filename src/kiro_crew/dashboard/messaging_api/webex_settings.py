@@ -29,6 +29,8 @@ if TYPE_CHECKING:
         ensure_channel_folder,
         is_direct_local_request,
         live,
+        load_channel_config,
+        logger,
         run_to_completion,
         stored_folder_name,
     )
@@ -132,15 +134,9 @@ async def api_webex_config_get(request: web.Request) -> web.Response:
         return owner_denied
     from kiro_crew.config.loader import (  # noqa: F811
         CRED_WEBEX_BOT_TOKEN,
-        KiroCrewConfig,
     )
 
-    cfg = KiroCrewConfig.load()
-    # Off-loop: a secret:// reference is read and decrypted from the vault.
-    # propagate=False: a post-boot dashboard read must not re-seed os.environ,
-    # or a worker-thread setdefault could restore a credential the live watcher
-    # just popped. Boot owns the one propagation.
-    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
+    cfg, creds = await load_channel_config()
     token = creds.get(CRED_WEBEX_BOT_TOKEN, "") or cfg.webex.bot_token
     state: DashboardState = request.app["state"]
     return web.json_response(
@@ -196,7 +192,7 @@ async def _webex_config_save(request: web.Request) -> web.Response:
 
     caller = request.get("user", "dashboard")
 
-    def _deny(msg: str, status: int = 400) -> web.Response:
+    def _deny(msg: str, status: int = 400, *, code: str = "") -> web.Response:
         _sel().log_api_access(
             caller=caller,
             operation="webex.config.update",
@@ -204,7 +200,18 @@ async def _webex_config_save(request: web.Request) -> web.Response:
             source="dashboard",
             error=msg,
         )
-        return web.json_response({"error": msg}, status=status)
+        # ``code`` is optional so the existing denials keep their exact bodies.
+        payload: dict[str, str] = {"error": msg}
+        if code:
+            payload["code"] = code
+        return web.json_response(payload, status=status)
+
+    # A channel connection's writes are the owner's, from this machine's browser too.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "webex.config.update")
+    if owner_denied is not None:
+        return owner_denied
 
     # Remote sessions are read-only (same gate as the Slack config API): a
     # remote or tunneled session cannot alter channel access or plant tokens.
@@ -435,6 +442,13 @@ async def _webex_config_save(request: web.Request) -> web.Response:
                     await _cfg_write.commit()
                 except ConfigReadError:
                     return _deny("config.json is corrupt", status=500)
+                except OSError:
+                    # Full disk, read-only storage: the atomic write left the file as
+                    # it was, so this is a refusal the caller can report and retry.
+                    logger.warning("webex config save: config.json write failed", exc_info=True)
+                    return _deny(
+                        "failed to write config file", status=500, code="config_write_failed"
+                    )
 
             if env_updates:
                 # A failed .env write undoes the config commit above, so a refused

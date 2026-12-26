@@ -96,6 +96,20 @@ describe('embedding setup state', () => {
     expect(progress).toHaveTextContent(i18nT('pages.overview.vectorMemoryCard.downloading_embedding_model', { done: '305', total: '610', pct: 50 }))
   })
 
+  it('shows a custom model by file name and its full path in the tip on focus, with no native title', async () => {
+    const path = '/very/long/dir/for/models/custom-embedder.gguf'
+    vi.mocked(api.vectorStats).mockResolvedValue({ ...IDLE_STATS, semantic_active: 3 } as never)
+    vi.mocked(api.vectorEmbeddingStatus).mockResolvedValue(
+      { provider: 'local', setup_step: 'done', model_source: 'custom', model_path: path, model_id: 'custom:x:1' } as never,
+    )
+    renderWithProviders(<EmbeddingSetupStatus />)
+    const line = await screen.findByText('custom-embedder.gguf')
+    expect(line).toHaveAttribute('title', '')
+    expect(line).toHaveAttribute('tabindex', '0')
+    fireEvent.focus(line)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(path)
+  })
+
   it('shows nothing once vector memory runs', async () => {
     vi.mocked(api.vectorStats).mockResolvedValue({ ...IDLE_STATS, semantic_active: 3 } as never)
     vi.mocked(api.vectorEmbeddingStatus).mockResolvedValue({ provider: 'ollama', setup_step: 'done' } as never)

@@ -1076,21 +1076,34 @@ async def test_post_activity_fallback_to_auto_records_no_model():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "throttle, chain, continue_streams, coordinated",
-    [(True, (), True, True), (True, (), False, False), (False, ("fb-1",), False, True)],
-    ids=["throttle-without-a-chain", "refused-throttle-in-turn", "plain-5xx-with-a-chain"],
+    "throttle, chain, continue_streams, coordinated, continues",
+    [
+        (True, (), True, True, 1 + TRANSIENT_RETRIES),
+        (True, (), True, False, 1),
+        (True, (), False, False, 1),
+        (False, ("fb-1",), False, True, 1),
+    ],
+    ids=[
+        "throttle-without-a-chain",
+        "streamed-throttle-in-turn",
+        "refused-throttle-in-turn",
+        "plain-5xx-with-a-chain",
+    ],
 )
 async def test_post_activity_failure_after_the_continue_still_raises(
-    throttle, chain, continue_streams, coordinated
+    throttle, chain, continue_streams, coordinated, continues
 ):
-    """No chain, or an error another model would not fix: one continue, then the error.
-    With a coordinator, the throttle's continue streams first; one refused before any
-    event is ``test_subagent_refused_continue_rewait.py``'s. Without one, a refused
-    continue ends the run too."""
+    """No chain, or an error another model would not fix: the continues, then the error.
+    With a coordinator, a throttle's continue that streams first waits on the scope and
+    goes out again, at most TRANSIENT_RETRIES times; one refused before any event is
+    ``test_subagent_refused_continue_rewait.py``'s. Without one, one continue ends it."""
     mgr, provider, calls, (p1, p2) = _post_activity_failure(
         _throttle_error(throttle=throttle), chain, continue_streams=continue_streams
     )
-    if not coordinated:
+    if coordinated:
+        # A millisecond backoff, so the waits between continues take no seconds.
+        (await mgr.dependency_coordinator_async())._backoff = backoff(0.01, 0.02)
+    else:
         mgr.dependency_coordinator_async = AsyncMock(return_value=None)
     with p1, p2:
         info = await _spawn_and_wait(mgr)
@@ -1098,7 +1111,7 @@ async def test_post_activity_failure_after_the_continue_still_raises(
     assert info.done is True
     assert info.error
     provider.set_model.assert_not_awaited()
-    assert [m for _, m in calls] == ["built_message", _TRANSIENT_CONTINUE_MSG]
+    assert [m for _, m in calls] == ["built_message"] + [_TRANSIENT_CONTINUE_MSG] * continues
 
 
 @pytest.mark.asyncio

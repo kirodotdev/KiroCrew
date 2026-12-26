@@ -41,6 +41,7 @@ from kiro_crew.mcp_utils import (
     INTERNAL_SCOPES_KEY,
     KIRO_OAUTH_KEY,
     KIRO_SCOPES_KEY,
+    mcp_server_alias,
 )
 from kiro_crew.sel import sel
 from kiro_crew.user_json import loads_user_json
@@ -532,6 +533,21 @@ def _launch_spec(entry: dict) -> dict:
     return {k: v for k, v in entry.items() if k not in ("disabled", MARKER_KEY)}
 
 
+def _loaded_by_new_sessions(names: list[str]) -> list[str]:
+    """Those of *names* the default agent spec the rebuild just wrote mounts. Blocking.
+
+    A new chat lacks one it left out (``mcp_dropped_servers``); unreadable, all are kept.
+    """
+    from kiro_crew.agent import AGENT_FILENAME, kiro_agents_dir_path
+    from kiro_crew.agent_discovery import _read_agent_spec
+
+    spec = _read_agent_spec(
+        kiro_agents_dir_path() / AGENT_FILENAME, operation="mcp_restart_notice", source="dashboard"
+    )
+    mounted = (spec or {}).get("mcpServers")
+    return [n for n in names if not isinstance(mounted, dict) or mcp_server_alias(n) in mounted]
+
+
 def _tell_running_sessions(request: web.Request, names: list[str]) -> None:
     """Reach each running session with a change to *names*, without restarting any.
 
@@ -674,7 +690,7 @@ async def api_mcp_custom_add(request: web.Request) -> web.Response:
 
     added = sorted(cleaned)
     if spec_rewritten and enable:
-        _tell_running_sessions(request, added)
+        _tell_running_sessions(request, await asyncio.to_thread(_loaded_by_new_sessions, added))
     sel().log_api_access(
         caller="dashboard",
         operation="mcp_custom_add",
@@ -803,7 +819,7 @@ async def api_mcp_custom_update(request: web.Request) -> web.Response:
         and not mcp_entry_is_muted(existing)
         and _launch_spec(spec) != _launch_spec(existing)
     ):
-        _tell_running_sessions(request, [name])
+        _tell_running_sessions(request, await asyncio.to_thread(_loaded_by_new_sessions, [name]))
 
     sel().log_api_access(
         caller="dashboard",

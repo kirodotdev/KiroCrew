@@ -125,6 +125,12 @@ arguments, so trusting the five bundled scripts cannot be told apart from
 trusting arbitrary shell. A conductor session that was not armed therefore stalls
 on its first probe, not on its first intervention.
 
+Its chat's `[AWS ACCESS]` line is the dispatch-only conductor's
+(`aws_access.conductor_note`): AWS work is a work item for a worker, whose own
+chat gets a chat's note, and where its charter lets it run `aws` itself it runs
+it plainly and, when `aws` finds no credentials or no profile, does not retry it
+and calls `aws_access` once.
+
 After the initial seed, every direct Pipeline Conductor message to an existing
 worker passes `steer: true`. Rulings, corrections, nudges, resume requests and
 follow-ups therefore reach a busy worker's current turn instead of queueing
@@ -192,6 +198,11 @@ the exit code: `CLAIM` 0, `UNKNOWN` 3, `SKIP` 10, `CLOSE` 11, `REVIEW` 13. Two
 rules are load-bearing. `UNKNOWN` is never permission. And `REVIEW` is a closure
 request read out of the item's prose, which the conductor confirms itself,
 because prose never closes an item.
+
+`CLOSE` needs a merged pull request that claims to close the item, landed on the
+base, and merged after the item's last `reopened` timeline event. A fix that
+merged before the reopen decides nothing, so the item falls through to the
+remaining checks.
 
 Check 6, `forge_claim`, enforces the cross-operator lock live: it reads the
 item's `claimed` / `in-progress` label and its assignees. Either one is a claim,
@@ -292,7 +303,8 @@ new work on deciding whether a process is a banned run, or whose it is, goes to
 gateway's usage shards and answers `within`, `exhausted`, `truncated` or
 `unmetered`. `exhausted` is monotone (more shards can only add spend, so it
 stands on a partial view), and `unmetered` means at least one watched slot had no
-shard row, which the caller must treat as unknown spend rather than zero.
+shard row, or a row with no credits that holds its turn's spend in dollars or
+tokens, which the caller must treat as unknown spend rather than zero.
 
 **`spec_check.py`** runs once, at startup, over the spec fields whose value set is
 CLOSED, and exit 2 refuses the run. It exists because a closed field is the one
@@ -306,7 +318,11 @@ as pod-verified. The check therefore fails closed rather than defaulting to
 `best_effort`; the accepted set is declared once, in the script's `_ENUMS` table,
 which is also the seam a future closed field registers in. An ABSENT field is not
 an error (omission is how a pipeline asks for its documented default), while an
-explicit `null` is a value and is refused.
+explicit `null` is a value and is refused. The spec is parsed through
+`user_json.loads_user_json`, so one leading UTF-8 byte order mark (Windows
+PowerShell 5.1's `Set-Content -Encoding UTF8`) is dropped, and a UTF-16 spec (its
+`>` redirect) is refused with `wide_bom_reason`'s "it is saved as UTF-16; re-save
+it as UTF-8" instead of the decoder's message.
 
 The spec path itself is operator-supplied, so the read is a GATED read: the file
 goes through `hooks.safe_read_file`, which re-checks the RESOLVED target against
@@ -420,7 +436,8 @@ invisible unless it keeps its own list.
   procedure bounds what recovery it can and says so.
 - **Credit metering covers dashboard-session turns only.** Inspector `spawn_run`
   turns and non-chat sessions burn invisibly, which is why `unmetered` exists as
-  a distinct verdict.
+  a distinct verdict. A turn its harness bills in dollars or tokens is recorded
+  with no credits and is not converted: its slot reads `unmetered` too.
 - **Forge labels and assignees are the cross-operator lock.** The ledger is a
   cache and never the authority on anything another operator can also touch.
   `claim_preflight.py` check 6 (`forge_claim`) enforces the lock before every
@@ -479,7 +496,7 @@ derive `permissions` from the filtered list; all of them mount
 |---|---|
 | `test/test_pipeline_conductor_agent.py` | Identity and charter, the owned filename, that the retired verbosity token is absent, patrol via `monitor_start` rather than `wait`, that the prompt names the tools and scripts it runs on, that no dedicated file-writing tool is mounted, that dashboard grants are create-and-read only, that core grants are named verbs rather than a whole server, that `mcpServers` is narrowed, and that a governed host withholds and audits |
 | `test/test_pipeline_conductor_skill_contract.py` | That the skill cites the script rather than a prose predicate, that every exit code has a documented action, that all five verdicts are named, that `UNKNOWN` is never permission, that a prose closure request needs author authorization, that an absent script has defined behaviour, that the patrol's bounds fit the server's cycle ceiling and a person's turn re-arms past it, and that a `verifier.repro_gate` outside its two declared values refuses the run instead of degrading to the generic contract |
-| `test/test_pipeline_conductor_probe_roundtrip.py` | That the probe classifies what the conversation log actually wrote, that the watchdog patterns match the constants the gateway emits, that the index needle matches the real writer, that a raw slot key finds the transcript the dashboard writes, and that `credit_spend.py` sums what the recorder wrote |
+| `test/test_pipeline_conductor_probe_roundtrip.py` | That the probe classifies what the conversation log actually wrote, that the watchdog patterns match the constants the gateway emits, that the index needle matches the real writer, that a raw slot key finds the transcript the dashboard writes, that `credit_spend.py` sums what the recorder wrote, and that it reads a turn recorded in dollars or tokens as `unmetered` |
 | `test/test_pipeline_conductor_probe_banned_age.py` | That every banned-process line carries a process age or explicit unknown, and PID recycling cannot splice a new process onto stale ownership/age evidence |
 | `test/test_pipeline_conductor_claim_preflight.py` | The claim verdict lattice: merged-PR coverage and its near misses, fork PRs, prose self-claims, the `forge_claim` ownership check (foreign label or assignee skips, own claim exempt), closure requests outranking claims, and absent-symbol risk handling |
 | `test/test_pipeline_conductor_claim_preflight_check_detectors.py` | The detectors on their own: the guard every closure pattern ships with, item-scoped closure forms, the untrusted-fork annotation, closing-reference matching, symbol extraction and recency risk |

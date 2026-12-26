@@ -22,6 +22,7 @@ import {
   type StrandsProvider,
   type StrandsProviderField,
 } from './strandsProviders'
+import { StrandsProvidersCard } from './StrandsProvidersCard'
 import {
   CONFIG_QUERY_KEY,
   failureNotice,
@@ -334,6 +335,7 @@ export function StrandsSetupCard() {
           onDismiss={() => modelMut.reset()}
         />
       )}
+      <StrandsProvidersCard serial={serial} />
     </section>
   )
 }

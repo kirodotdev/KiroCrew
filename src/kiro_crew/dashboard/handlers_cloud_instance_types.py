@@ -49,7 +49,7 @@ async def api_cloud_instance_types(request: web.Request) -> web.Response:
     try:
         rows = await _in_executor(instance_types.list_offered, profile, region)
     except SandboxUnavailableError as exc:
-        return _sandbox_unavailable_response("instance_types", exc, "The instance type list")
+        return await _sandbox_unavailable_response("instance_types", exc, "The instance type list")
     except CloudActionDenied as e:
         # A gateway started from an agent session may not run this read; say so,
         # as every other cloud route does, instead of an unaudited 500.
@@ -85,7 +85,9 @@ async def check_requested_instance_type(
         _audit("launch_create", "denied", error=f"invalid instance type: {e}")
         return "", web.json_response({"error": str(e), "code": "invalid_instance_type"}, status=400)
     except SandboxUnavailableError as exc:
-        return "", _sandbox_unavailable_response("launch_create", exc, "The instance type check")
+        return "", await _sandbox_unavailable_response(
+            "launch_create", exc, "The instance type check"
+        )
     except CloudActionDenied as e:
         _audit("launch_create", "denied", error=str(e))
         return "", web.json_response({"error": str(e), "code": "cloud_action_denied"}, status=403)

@@ -319,13 +319,16 @@ def request_check_refresh_now(
 
 
 # Internal marker `_fetch_check_status` sets when the core chip read succeeded
-# but the isolated rollup read alone failed (or described a different head).
-# `_refresh_check_status` — the sole consumer — POPS it before the status is
-# cached or compared, so only the documented chip keys
-# ({state, ci, mergeable, mergeStateStatus}) ever reach slot serialization.
-# It exists because "rollup unavailable" and "rollup empty" are otherwise the
-# same absent `ci` key, and only the former may keep a glyph an earlier read knew.
-_CHIP_CI_UNAVAILABLE = "ciUnavailable"
+# but the CI read alone failed: GitHub's isolated rollup read (or one that
+# described a different head), or a core seam provider's own CI read.
+# `_refresh_check_status` POPS it before the status is cached or compared, so
+# only the documented chip keys ({state, ci, ciPending, mergeable,
+# mergeStateStatus}) ever reach slot serialization. The Slack code-channel
+# board, which reads GitHub chips straight from `_fetch_check_status`, reads it
+# as CI not yet settled. It exists because "rollup unavailable" and "rollup
+# empty" are otherwise the same absent `ci` key, and only the former may keep a
+# glyph an earlier read knew.
+_CHIP_CI_UNAVAILABLE = projection.CI_UNAVAILABLE_KEY
 # Internal marker too, stripped by the same consumer: ``"<passed>/<total>/<running>"``
 # for the rollup the ``ci`` glyph came from (skipped checks not counted). Only
 # the Slack code-channel board reads it, straight from ``_fetch_check_status``.
@@ -550,6 +553,11 @@ async def _fetch_check_status(url: str) -> dict[str, str] | None:
             or projected.get(projection.CI_PENDING_KEY) != "1"
         ):
             projected.pop(projection.CI_PENDING_KEY, None)
+        # A core seam provider flags a CI read that failed on its own, as the
+        # GitHub read below does, so the cache keeps the glyph it knew. A
+        # registered plugin's chip status keeps only the fields above.
+        if plugin.id in plugins._CORE_SEAM_PROVIDER_IDS and status.get(_CHIP_CI_UNAVAILABLE) == "1":
+            projected[_CHIP_CI_UNAVAILABLE] = "1"
         return projected or None
     if ref.provider == "github":
         # The rollup is read separately from the core fields: `gh` resolves a

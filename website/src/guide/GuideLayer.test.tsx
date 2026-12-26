@@ -16,7 +16,7 @@
  * file, and the flake ratchet allows freezeClock's fake timers only in a
  * file whose afterEach restores real timers.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -33,6 +33,7 @@ import { applyGuideUpdate, GUIDE_PENDING_QUERY_KEY, type Guide } from '../api/gu
 import { _resetViewedThreadForTests, setViewedThreadSlot } from '../lib/viewedThread'
 import { i18nT } from '../i18n/t'
 import { GUIDE_CLOSE_ATTEMPTS, GUIDE_CLOSE_DEADLINE_MS, GuideProvider, useGuide } from './GuideContext'
+import { loadGuideEngine } from './guideEngineLoader'
 import GuideLayer, { arrowPlacement, GUIDE_RELAYOUT_MS, isFinalGuideStep, nearbyControlBoxes, pageChromeBoxes, popoverPlacement, clampToViewport, keepClearBoxes, KEEP_CLEAR_REPLY_PX, NEXT_FIELD_PX, openModalDialog } from './GuideLayer'
 import GuideOfferCard from './GuideOfferCard'
 import { GUIDE_ANCHORS, isSensitiveSetting, resolveGuideAction, resolveGuideActions } from './guideActions'
@@ -80,6 +81,11 @@ function renderGuide(path: string, extra?: ReactNode, chatSlot: string | null = 
     </Provider>,
   )
 }
+
+// No guide is drawn until the lazily imported guide engine lands, and only
+// the first test to render one pays that import. Load it once up front, so an
+// offer's findBy waits on the pending read alone however slow the import is.
+beforeAll(async () => { await loadGuideEngine() })
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })

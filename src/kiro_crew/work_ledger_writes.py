@@ -57,6 +57,7 @@ from kiro_crew.work_ledger_rules import (
     _require_artifacts,
     _require_choice,
     _require_count,
+    _require_deliverables,
     _require_discussion,
     _require_pr,
     _require_text,
@@ -97,6 +98,7 @@ from kiro_crew.work_vocab import (
     WORK_ASK_WHAT_CHARS,
     WORK_ASK_WHY_CHARS,
     WORK_REASON_STATUSES,
+    merge_deliverables,
     verdict_after_report,
     worker_statuses,
 )
@@ -200,7 +202,8 @@ def ensure_conductor(
 ) -> ConductorRecord:
     """Create *slot_key*'s ledger if absent, and return the record either way.
 
-    Idempotent; never overwrites an existing goal, round or depth. Use
+    Idempotent; never overwrites an existing goal, round or depth. A header that is
+    present but unreadable is refused ``no_ledger``, not replaced. Use
     ``apply_conductor_action(slot_key, "goal", ...)`` to change the goal.
 
     *depth* and *parent_item* are server-owned (from :func:`child_depth`, never a
@@ -222,6 +225,9 @@ def ensure_conductor(
         existing = read_conductor(slot_key, strict=True)
         if existing is not None:
             return existing
+        # A strict read answers None for torn, empty or oversized content too.
+        if (directory / _CONDUCTOR_FILE).exists():
+            return _header_under_lock(slot_key, "it was not recreated")
         record = ConductorRecord(
             slot_key=slot_key,
             goal=checked_goal,
@@ -239,19 +245,6 @@ def ensure_conductor(
         except OSError:
             logger.debug("work ledger: slot_key breadcrumb write failed", exc_info=True)
         return record
-
-
-def set_worker_guidance(slot_key: str, settings: dict[str, Any]) -> ConductorRecord:
-    """Replace the header's :attr:`ConductorRecord.worker_guidance` under the lock.
-
-    The dashboard owner's write, never the conductor's: *settings* is the validated
-    ``{"allowed": [...], "default": ...}`` choice. The header must exist.
-    """
-    with _existing_conductor_lock(slot_key):
-        current = _header_under_lock(slot_key, "its worker guidance cannot be set")
-        current.worker_guidance = dict(settings)
-        _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, current.to_dict())
-        return current
 
 
 def apply_conductor_action(
@@ -844,10 +837,15 @@ def apply_worker_report(
     reason: Any = None,
     wake_at: Any = None,
     discussion: Any = None,
+    deliverables: Any = None,
+    worker_session_key: str | None = None,
 ) -> dict[str, Any]:
     """Write the fields the WORKER owns: ``status``, ``reason``, ``wake_at``,
-    ``summary``, ``artifacts``, ``pr``, ``discussion`` and ``last_report_at``.
-    Nothing else is reachable from here.
+    ``summary``, ``artifacts``, ``pr``, ``discussion``, ``deliverables`` and
+    ``last_report_at``. Nothing else is reachable from here.
+
+    ``deliverables`` ADDS rows to the item's list (:func:`merge_deliverables`), stamped
+    with this report's ``last_report_at``; a report without it keeps the list.
 
     ``reason`` rides only on ``blocked`` / ``question``, and ``wake_at`` (when the
     worker will resume) only on ``progress``. Every report replaces those two and
@@ -860,7 +858,8 @@ def apply_worker_report(
 
     *slot_key* and *item_id* are the conductor's key and the bound item, resolved
     by the caller from the worker's own binding (:func:`read_binding`), never taken
-    from the worker.
+    from the worker. With *worker_session_key* (the caller's key), an item that names
+    another worker, a peer crew's session or nobody is refused, nothing written.
 
     ``status: progress`` twice in a row collapses in the event log — see
     :func:`_coalesce_progress` — but the item's own fields always hold the newest
@@ -885,6 +884,7 @@ def apply_worker_report(
             )
     checked_wake_at = _require_wake_at(wake_at, checked_status)
     checked_discussion = _require_discussion(discussion)
+    checked_deliverables = _require_deliverables(deliverables)
     checked_id = _require_item_id(item_id)
 
     with item_lock(slot_key, checked_id, create=False):
@@ -892,6 +892,14 @@ def apply_worker_report(
         if item is None:
             raise WorkLedgerError(
                 f"unknown item {checked_id!r}", code=CODE_UNKNOWN_ITEM, field="item_id"
+            )
+        if worker_session_key is not None and (
+            item.worker_instance_id or item.worker_session_key != worker_session_key
+        ):
+            raise WorkLedgerError(
+                f"item {checked_id!r} is not bound to that worker",
+                code=CODE_INVALID_VALUE,
+                field="worker_session_key",
             )
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
@@ -905,6 +913,9 @@ def apply_worker_report(
         if checked_pr is not None:
             item.pr = checked_pr
         item.last_report_at = _now_iso()
+        item.deliverables = merge_deliverables(
+            item.deliverables, checked_deliverables, item.last_report_at
+        )
         # Set only by a remote filing; a local report replaces it, as the fold does.
         item.received_at = None
         event = _commit_item_locked(
@@ -934,9 +945,10 @@ def apply_guard_report(slot_key: str, item_id: str, *, summary: Any) -> dict[str
             )
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
-        if item.status == "done" or item.reason is not None:
-            # A ``done`` waits on the conductor's acceptance, and a reason names who
-            # must act; a question here would replace either. None: nothing written.
+        if (item.status == "done" and item.verdict != "fail") or item.reason is not None:
+            # A ``done`` waits on the conductor's acceptance (one it ruled ``fail`` is
+            # back with the worker), and a reason names who must act; a question here
+            # would replace either. None: nothing written.
             return None
         item.status = "question"
         item.reason = None
@@ -976,15 +988,26 @@ def apply_person_steer(
         return {"item": item, "event": event}
 
 
-def read_work_brief(slot_key: str, item_id: str) -> dict[str, Any] | None:
+def read_work_brief(
+    slot_key: str, item_id: str, *, worker_session_key: str | None = None
+) -> dict[str, Any] | None:
     """What ONE worker may see about its own item, and nothing more.
 
     Not the conductor's goal, its other items or a sibling's state. The
-    ``work_brief`` tool is this function behind the binding resolver.
+    ``work_brief`` tool is this function behind the binding resolver. An item that
+    does not name *worker_session_key* is refused as :func:`apply_worker_report` does.
     """
     item = read_work_item(slot_key, item_id)
     if item is None:
         return None
+    if worker_session_key is not None and (
+        item.worker_instance_id or item.worker_session_key != worker_session_key
+    ):
+        raise WorkLedgerError(
+            f"item {item_id!r} is not bound to that worker",
+            code=CODE_INVALID_VALUE,
+            field="worker_session_key",
+        )
     return {
         "item_id": item.item_id,
         "title": item.title,

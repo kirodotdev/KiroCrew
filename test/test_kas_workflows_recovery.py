@@ -115,8 +115,8 @@ def test_the_copy_keeps_dashboard_chats_with_their_earlier_sessions_and_folder(
 
     monkeypatch.setattr("kiro_crew.session_map.config_dir", lambda: tmp_path)
     session_map = SessionMap()
-    session_map.set("dashboard:chat-1", "s-before", cwd="/proj")
-    session_map.set("dashboard:chat-1", "s-after", cwd="/proj")
+    session_map.set("dashboard:chat-1", "s-before", provider="kas", cwd="/proj")
+    session_map.set("dashboard:chat-1", "s-after", provider="kas", cwd="/proj")
     session_map.set("telegram:kirocrew:direct:42", "s-channel")
     session_map.flush()
     chats = read_chat_sessions()

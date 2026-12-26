@@ -240,14 +240,12 @@ async def test_a_prompt_the_held_steers_push_past_the_byte_budget_is_reported(
 ):
     """Large held steers spend the saved queue's byte budget ahead of the queue: a user
     prompt that does not fit is warned about and marked, as one the queue pushes is."""
-    from kiro_crew.dashboard.session_control_parts.session_messaging import (
-        MAX_SEND_MESSAGE_CHARS,
-    )
+    from kiro_crew.dashboard.slot_queue_repository import MAX_DURABLE_QUEUE_BYTES
 
     state = _make_state(tmp_path)
     caller = _slot(state, "chat-1")
     target = _saveable(_running(_peer_target(state, "chat-2", caller)))
-    steers = [f"large steer {i} " + "s" * (MAX_SEND_MESSAGE_CHARS - 1_000) for i in range(5)]
+    steers = [f"large steer {i} " + "s" * (MAX_DURABLE_QUEUE_BYTES // 2 - 1_000) for i in range(2)]
     prompt = "my queued prompt " + "p" * 20_000
     try:
         await _hold_steers(state, caller, steers)

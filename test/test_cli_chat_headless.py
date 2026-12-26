@@ -283,7 +283,12 @@ class FakeGateway:
         if path == "/api/agents/catalog":
             return self.catalog
         if path == "/api/chat/slots" and method == "POST":
-            return {"key": ROOT, "agent": (body or {}).get("agent", "kirocrew"), **self.slot_extra}
+            return {
+                "key": ROOT,
+                "agent": (body or {}).get("agent", "kirocrew"),
+                "trust": (body or {}).get("start_mode") == "trust",
+                **self.slot_extra,
+            }
         if path.startswith("/api/chat/slots?") and method == "GET":
             self.i = min(self.i + 1, len(self.states) - 1)
             state = self.states[self.i]
@@ -370,13 +375,30 @@ def test_single_turn_done(monkeypatch, capsys):
     assert "headless: poll=2 busy=0" in capsys.readouterr().err
 
 
-def test_approval_mode_trust_sets_trust_on_own_slot_only(monkeypatch):
+def test_approval_mode_trust_opens_its_chat_on_trust_at_create(monkeypatch):
     gw = FakeGateway([REPLY])
     r = _run(_opts(approval_mode="trust"), gw, monkeypatch)
-    modes = [c for c in gw.calls if c[1] == "/api/chat/mode"]
-    assert modes == [("POST", "/api/chat/mode", {"slot": ROOT, "mode": "trust"})]
-    # Never `normal` at the end: on the owner route that also ends a process-wide YOLO.
-    assert r.approval_mode == "trust"
+    (create,) = [c[2] for c in gw.calls if c[:2] == ("POST", "/api/chat/slots")]
+    assert create["start_mode"] == "trust"
+    # No `/api/chat/mode` at all: on the owner route a pick ends a declared YOLO grant.
+    assert not any(c[1] == "/api/chat/mode" for c in gw.calls)
+    assert (r.status, r.approval_mode) == ("done", "trust")
+
+
+@pytest.mark.parametrize(
+    "refusal, why",
+    [
+        ({"default_mode_refused": "policy"}, "the approval_modes policy does not allow it"),
+        ({}, "the gateway did not apply it"),
+    ],
+)
+def test_a_chat_that_did_not_open_on_trust_ends_the_run(monkeypatch, refusal, why):
+    gw = FakeGateway([REPLY], slot_extra={"trust": False, **refusal})
+    r = _run(_opts(approval_mode="trust"), gw, monkeypatch)
+    assert r.status == "error" and r.error == f"slot {ROOT} did not open in Trust: {why}"
+    assert r.to_json()["exit_code"] == h.EXIT_ERROR
+    assert not any(c[1] == "/api/chat?ws=1" for c in gw.calls)
+    assert ("DELETE", f"/api/chat/slots/{ROOT}", None) in gw.calls
 
 
 def test_a_clean_done_disarms_automation_too(monkeypatch):
@@ -412,6 +434,109 @@ def test_cwd_sets_the_chat_project_without_a_folder(monkeypatch, tmp_path):
     assert not any(c[1] == "/api/chat/folders" for c in gw.calls)
     create = next(c for c in gw.calls if c[:2] == ("POST", "/api/chat/slots"))
     assert "folder_id" not in create[2] and create[2]["no_session_folder"] is True
+    assert create[2]["title"].startswith("headless ")
+
+
+# ---------- --folder and --title ----------
+FOLDERS = [
+    {"id": "aaaaaaaaaaaa", "name": "Bots", "parent_id": ""},
+    {"id": "bbbbbbbbbbbb", "name": "Slack", "parent_id": "aaaaaaaaaaaa"},
+]
+
+
+class FolderGateway(FakeGateway):
+    def call(self, method, path, body=None, timeout=60):
+        if path == "/api/chat/folders" and method == "GET":
+            self.calls.append((method, path, body))
+            return [dict(f) for f in FOLDERS]
+        return super().call(method, path, body, timeout)
+
+
+def _create_body(gw):
+    (create,) = [c[2] for c in gw.calls if c[:2] == ("POST", "/api/chat/slots")]
+    return create
+
+
+def test_folder_and_title_parse_and_are_stripped():
+    o = h.options_from_args(
+        _parse(["--headless", "-m", "x", "--folder", " Bots/Slack ", "--title", " thread 42 "])
+    )
+    assert (o.folder, o.title) == ("Bots/Slack", "thread 42")
+    o = h.options_from_args(_parse(["--headless", "-m", "x"]))
+    assert (o.folder, o.title) == ("", "")
+
+
+@pytest.mark.parametrize(
+    "extra, why",
+    [
+        (["--title", "  "], "--title must not be empty"),
+        (["--folder", ""], "--folder must not be empty"),
+        (["--title", "x" * 201], "--title must be at most 200"),
+        (["--title", "a\nb"], "--title must not contain control"),
+        (["--folder", "Bots\tSlack"], "--folder must not contain control"),
+        (["--continue-slot", ROOT, "--folder", "Bots"], "--continue-slot takes no --folder"),
+        (["--continue-slot", ROOT, "--title", "t"], "--continue-slot takes no --folder"),
+    ],
+)
+def test_bad_folder_or_title_is_a_usage_error(extra, why):
+    with pytest.raises(h.UsageError, match=why):
+        h.options_from_args(_parse(["--headless", "-m", "x", *extra]))
+
+
+def test_folder_and_title_need_headless():
+    assert h.refuse_headless_flags_without_headless(_parse(["-m", "x", "--folder", "B"])) == (
+        "--folder"
+    )
+    assert h.refuse_headless_flags_without_headless(_parse(["-m", "x", "--title", "t"])) == (
+        "--title"
+    )
+
+
+def test_title_replaces_the_fixed_headless_title(monkeypatch):
+    gw = FakeGateway([REPLY])
+    r = _run(_opts(title="slack thread 42"), gw, monkeypatch)
+    assert r.status == "done"
+    assert _create_body(gw)["title"] == "slack thread 42"
+    assert not any(c[1] == "/api/chat/folders" for c in gw.calls)
+
+
+@pytest.mark.parametrize("ref", ["Bots/Slack", "bbbbbbbbbbbb", "bots/slack"])
+def test_folder_files_the_new_chat_at_create(monkeypatch, ref):
+    gw = FolderGateway([REPLY])
+    r = _run(_opts(folder=ref), gw, monkeypatch)
+    assert r.status == "done"
+    assert _create_body(gw)["folder_id"] == "bbbbbbbbbbbb"
+    # Read before the create, so an unknown folder can refuse the run first.
+    folders_at = gw.calls.index(("GET", "/api/chat/folders", None))
+    assert folders_at < next(i for i, c in enumerate(gw.calls) if c[1] == "/api/chat/slots")
+
+
+def test_folder_still_applies_with_cwd(monkeypatch, tmp_path):
+    gw = FolderGateway([REPLY])
+    _run(_opts(folder="Bots", cwd=str(tmp_path)), gw, monkeypatch)
+    create = _create_body(gw)
+    assert (create["folder_id"], create["no_session_folder"]) == ("aaaaaaaaaaaa", True)
+    assert ("POST", f"/api/chat/slots/{ROOT}/project", {"project": str(tmp_path)}) in gw.calls
+
+
+@pytest.mark.parametrize(
+    "ref, why",
+    [
+        ("Bots/Nope", "--folder: folder not found"),
+        ("cccccccccccc", "--folder: folder not found"),
+        ("root", "--folder names the top level"),
+        # The resolver's own length cap applies; the CLI keeps no second one.
+        ("Bots/" + "x" * 2100, "--folder: folder path too long"),
+    ],
+)
+def test_an_unknown_folder_ends_the_run_before_a_chat_opens(monkeypatch, ref, why):
+    gw = FolderGateway([REPLY])
+    r = _run(_opts(folder=ref), gw, monkeypatch)
+    assert r.status == "error" and r.error.startswith(why)
+    assert r.to_json()["exit_code"] == h.EXIT_ERROR and r.slot == ""
+    assert not any(c[:2] == ("POST", "/api/chat/slots") for c in gw.calls)
+    # Resolved read-only: a missing folder is never created.
+    assert not any(c[:2] == ("POST", "/api/chat/folders") for c in gw.calls)
 
 
 def test_a_conductor_quiet_with_open_items_is_incomplete(monkeypatch):
@@ -1519,7 +1644,8 @@ def test_detach_returns_once_the_turn_runs_and_stops_nothing(monkeypatch):
     r = _run(_opts(mode="conductor", approval_mode="trust", detach=True), gw, monkeypatch)
     assert (r.status, r.started, r.completed, r.slot) == ("detached", True, False, ROOT)
     assert r.to_json()["exit_code"] == h.EXIT_DONE
-    assert ("POST", "/api/chat/mode", {"slot": ROOT, "mode": "trust"}) in gw.calls
+    create = next(c[2] for c in gw.calls if c[:2] == ("POST", "/api/chat/slots"))
+    assert create["start_mode"] == "trust"
     seed = next(c for c in gw.calls if c[1] == "/api/chat?ws=1")
     assert seed[2]["unattended"] is True and seed[2]["run_id"] == r.run_id
     assert _owned_run_calls(gw) == []

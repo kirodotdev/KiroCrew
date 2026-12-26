@@ -1,4 +1,4 @@
-"""Serve Strands Decider 2B on this machine's CPU for Kiro Crew's decision seam.
+"""Serve Strands Decider 2B for Kiro Crew's decision seam.
 
 Runs inside the model's own environment, never the gateway's: it imports torch,
 transformers, peft and strands_decider, which Kiro Crew does not depend on. The
@@ -9,10 +9,13 @@ nothing here reaches the network.
 
 import argparse
 import asyncio
+import contextlib
+import gc
 import json
 import os
 import sys
 import threading
+import time
 from typing import Any
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -101,7 +104,42 @@ def _from_json_local_base(path: str) -> "modeling.StrandsDeciderConfig":
 
 modeling.StrandsDeciderConfig.from_json = staticmethod(_from_json_local_base)  # type: ignore[method-assign]
 
-app = create_app(args.weights, device="cpu", model_name="strands-decider-2b")
+
+def _model_device() -> str:
+    try:
+        if torch.backends.mps.is_available():
+            return "mps"
+    except Exception:
+        return "cpu"
+    return "cpu"
+
+
+def _release_mps() -> None:
+    gc.collect()
+    try:
+        torch.mps.empty_cache()
+    except Exception:
+        pass
+
+
+def _load_app(weights: str) -> Any:
+    device = _model_device()
+    try:
+        app = create_app(weights, device=device, model_name="strands-decider-2b")
+    except Exception as exc:
+        if device == "cpu":
+            raise
+        print(f"strands-decider: loading on {device} failed ({exc!r})", file=sys.stderr, flush=True)
+        app = None
+    if app is None:
+        _release_mps()
+        device = "cpu"
+        app = create_app(weights, device=device, model_name="strands-decider-2b")
+    print(f"strands-decider device={device}", file=sys.stderr, flush=True)
+    return app
+
+
+app = _load_app(args.weights)
 
 
 @app.get("/kirocrew-attest", include_in_schema=False)
@@ -157,6 +195,47 @@ class _NullCriteriaToEmpty:
             return {"type": "http.request", "body": body, "more_body": False}
 
         await self.inner(dict(scope, headers=headers), replay, send)
+
+
+def _disk_waits() -> tuple[int, int | None]:
+    """This process's major page faults and bytes read from disk so far.
+
+    Windows reports neither (0 faults), and only Linux has the bytes (else None).
+    """
+    try:
+        import resource
+
+        faults = resource.getrusage(resource.RUSAGE_SELF).ru_majflt
+    except ImportError:
+        faults = 0
+    try:
+        with open("/proc/self/io", encoding="utf-8") as f:
+            return faults, next(int(line[12:]) for line in f if line.startswith("read_bytes: "))
+    except (OSError, StopIteration, ValueError):
+        return faults, None
+
+
+@contextlib.contextmanager
+def _log_disk_waits(name: str):  # type: ignore[no-untyped-def]
+    """Log one decision's time and disk reads when it waited for pages from disk.
+
+    Weights served from their mapped file are read back when memory cannot hold
+    them, which makes every decision slow while the machine still shows memory
+    free. A decision that found its pages in memory logs nothing. The first one
+    after a start may log a line for weights nothing has read yet.
+    """
+    faults, read = _disk_waits()
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        took = time.monotonic() - started
+        faults_after, read_after = _disk_waits()
+        if faults_after > faults:
+            line = f"{name}: decision took {took:.1f} s, {faults_after - faults} major page faults"
+            if read is not None and read_after is not None:
+                line += f", {(read_after - read) / (1 << 20):.0f} MiB read from disk"
+            print(line, file=sys.stderr, flush=True)
 
 
 class _OneAtATime:
@@ -220,7 +299,8 @@ class _OneAtATime:
             return message
 
         try:
-            await self.inner(scope, receive_then_watch, send)
+            with _log_disk_waits("strands-decider-2b"):
+                await self.inner(scope, receive_then_watch, send)
         except ConnectionAbortedError:
             # Its client has gone: there is no one to answer and no error to log.
             pass

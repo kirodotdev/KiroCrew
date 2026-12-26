@@ -12,9 +12,10 @@
 7. Streaming redaction: a credential split across streaming chunk boundaries is
    never emitted on the wire, and the stored/final text is redacted.
 
-The file also pins that a stale readiness value never refuses a side turn and that a
-signed-out CLI reaches the panel as its own message, plus the slot project as the session
-cwd, the fallback when binding resolution fails, the app-agent refusal and self-heal, and
+The file also pins that a question with no UTF-8 form gets a coded 400, that a stale
+readiness value never refuses a side turn and that a signed-out CLI reaches the panel as
+its own message, plus the slot project as the session cwd, the fallback when binding
+resolution fails, the app-agent refusal and self-heal, and
 ``/side/stop`` (cancel, settle exactly once, and the races around a stop). The read-only
 confinement of a side turn, from its approval policy and session binding to each backend's
 tools, is pinned in ``test_side_turn_confinement.py``; the shared question and answer
@@ -210,6 +211,29 @@ async def test_side_turn_returns_before_run_finishes(tmp_path, monkeypatch):
         assert started.is_set(), "_run_side_turn did not start before HTTP return"
         release.set()
         await async_wait_until(lambda: not state._background_tasks)
+
+
+@pytest.mark.asyncio
+async def test_a_question_with_half_a_surrogate_pair_is_refused(tmp_path, monkeypatch):
+    """JSON can escape a lone surrogate, which has no UTF-8 form: a coded 400, no turn."""
+    ran: list[str] = []
+
+    async def _record(state, slot, run_id, question, *, is_first_turn, start_priority=None):
+        ran.append(question)
+
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.side._run_side_turn", _record)
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("parent")
+    app = _make_side_app(state)
+
+    async with TestClient(TestServer(app)) as client:
+        await client.post("/api/chat/slots/parent/side/open", json={})
+        resp = await client.post("/api/chat/slots/parent/side/turn", json={"question": "hi \ud83d"})
+        assert resp.status == 400
+        body = await resp.json()
+
+    assert body == {"error": "question is not valid UTF-8 text", "code": "content_not_encodable"}
+    assert ran == []
 
 
 @pytest.mark.asyncio
@@ -435,6 +459,8 @@ async def test_empty_llm_output_produces_visible_fallback(tmp_path, monkeypatch)
     assert "read-only" in last_content
     assert "lookups work here, but changes don't" in last_content
     assert "Use the main chat to take action." in last_content
+    # The reason, so the refusal does not read as a setting left off.
+    assert "because Side Chat has no approval prompt" in last_content
     assert "enable" not in last_content.lower()
     assert "rephrase" not in last_content.lower()
     stored = [m for m in parent._side.messages if m["role"] == "assistant"]

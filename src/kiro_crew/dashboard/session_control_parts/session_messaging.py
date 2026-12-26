@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import deferred_steer, session_managers
+from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound, start_queue_persist
 from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.relay_archive import (
@@ -119,12 +120,21 @@ def _neutralize_send_provenance(body: str) -> str:
 #: cannot judge whether a sibling is about to make the same change.
 BROADCAST_VIA = "session_broadcast"
 
+#: The verbs whose text the calling session's own turn wrote, so that turn says whose
+#: words they are (``outside_text``); a workflow script's send answers for its run.
+_TURN_WRITTEN_VIAS = frozenset({"session_send", "session_create", BROADCAST_VIA})
+
 
 @dataclass
 class _DeliveryProgress:
-    """Delivery-call-owned facts that survive cancellation into the caller."""
+    """Delivery-call-owned facts that survive cancellation into the caller.
 
-    steer_await_entered: bool = False
+    *handover_await_entered* is set right before the await that hands the text to
+    the target (the steer, or the plain peer delivery that may drain its queue).
+    Past it, a cancellation cannot tell whether the text already ran.
+    """
+
+    handover_await_entered: bool = False
 
 
 # Shielded steer deliveries whose awaiting frame was cancelled before they
@@ -244,6 +254,8 @@ async def send_to_target(
     steer: bool = False,
     caller_fenced: bool | None = None,
     via: str = "session_send",
+    outside_text: bool | None = None,
+    sender_clean: bool = False,
     _delivery_progress: "_DeliveryProgress | None" = None,
 ) -> dict[str, Any]:
     """Deliver *message* to *target* as its next agent turn.
@@ -253,6 +265,18 @@ async def send_to_target(
     worker told something every sibling was also told must be able to see that:
     the same sentence means one thing addressed to one session and another
     addressed to eight. It never affects authorization or delivery.
+
+    ``outside_text`` says the owner's crew did not write *message*, so the turn it starts
+    or steers takes no Trust or YOLO of the target's. Left ``None``, the turn sending it
+    answers: text from a turn that takes no chat mode takes none here either
+    (``dashboard/outside_text.py``). A workflow script's send belongs to its run, not to
+    the turn its chat is in now, so it is read only when a turn wrote the text.
+
+    ``sender_clean`` says the calling chat's own wake mark was clean when the gateway
+    received the call (``background_tasks.wake_mark_is_clean``). Only then may the target's
+    verified creator leave its mark clean (``creator_vouches``, asked here and again when
+    the text runs): Trust picked on the caller meanwhile does not speak for this text.
+    A script's send never says so.
 
     The delivery path is the same queue-vs-run decision the dashboard composer
     uses (``enqueue_or_run_prompt``): an idle target starts a turn immediately,
@@ -307,6 +331,11 @@ async def send_to_target(
     the app opened to the owner's chats, and that turn is the owner's chat's
     work — see the comment at the delivery call.
     """
+    if outside_text is None:
+        from kiro_crew.dashboard.outside_text import sender_is_outside
+
+        # Before the first await, so no later turn of the sender's can answer for this one.
+        outside_text = via in _TURN_WRITTEN_VIAS and sender_is_outside(state, caller_session_key)
     # A broadcast passes its own instance so the timeout handler can read facts
     # this delivery recorded before cancellation erased its stack. A plain send
     # needs the same local state even though no outer timeout reads it.
@@ -377,6 +406,14 @@ async def send_to_target(
     from kiro_crew.dashboard import session_deliver
 
     caller_key = caller_slot_key(state, caller_session_key)
+    # The key the delivery may vouch with, a held steer's and a queued entry's included.
+    vouched = sender_clean and creator_vouches(state, slot, caller_key)
+    live_caller = caller_key if vouched else ""
+
+    def _peer(**arm: Any) -> session_deliver.Origin:
+        # Every arm says whose words these are, a fallback and a held steer included.
+        return session_deliver.peer(outside_text=outside_text is True, **arm)
+
     if caller_key and getattr(slot, "_created_by", "") == caller_key:
         # The live witness that this child's creator still drives it, so its
         # turn ends may report back (``dashboard.mate_thread_wakes``).
@@ -526,13 +563,13 @@ async def send_to_target(
                 state,
                 slot,
                 prompt,
-                session_deliver.peer(steer=True),
+                _peer(steer=True, caller_key=live_caller),
                 admission=admission,
                 relay_meta=relay_meta,
                 author=relay_author,
             )
 
-        delivery_progress.steer_await_entered = True
+        delivery_progress.handover_await_entered = True
 
         # Shielded, because THIS await is what `broadcast_to_targets` cancels when a
         # target overruns `BROADCAST_TARGET_ALLOWANCE_SECS`, and
@@ -606,7 +643,13 @@ async def send_to_target(
                 state,
                 slot,
                 prompt,
-                session_deliver.peer(steer=False, sender=caller_session_key, at_head=at_head),
+                # The same send, so the same caller: only the arm changed.
+                _peer(
+                    steer=False,
+                    sender=caller_session_key,
+                    at_head=at_head,
+                    caller_key=live_caller,
+                ),
                 queue_meta={**send_origin_meta(state, caller_key), SESSION_SEND_QUEUED_META: True},
                 relay_meta=relay_meta,
                 author=relay_author,
@@ -677,8 +720,12 @@ async def send_to_target(
                     # A fresh delivery id per attempt: `steer_id` is a fixed hash, and
                     # an earlier row of the same text would match it as "already
                     # persisted" and report a requeue for a steer the client took.
-                    session_deliver.peer(
-                        steer=True, held=uuid.uuid4().hex, mark=steer_id, entry=held
+                    _peer(
+                        steer=True,
+                        held=uuid.uuid4().hex,
+                        mark=steer_id,
+                        entry=held,
+                        caller_key=live_caller,
                     ),
                     admission=boundary_admission,
                     relay_meta=relay_meta,
@@ -958,22 +1005,32 @@ async def send_to_target(
         # below does not have: a turn that gave up waiting for a permit would leave
         # the slot's queue stranded behind it. The composer's own queued path does
         # the same (`server.py` passes `_run_chat` directly).
-        # No suspension inside: the non-steer peer arm is the synchronous
-        # queue-or-run call, so no cancellation can enter this await.
+        # The peer arm can suspend: queued behind waiting entries, it drains the
+        # target's queue under the slot lock, so a cancellation can enter here.
+        # The drain may start this very text, and then no queued copy is left to
+        # show it, so a cancellation past this point is UNKNOWN, never "safe to
+        # re-send".
+        delivery_progress.handover_await_entered = True
         started = (
-            await session_deliver.deliver(
-                state,
-                slot,
-                prompt,
-                session_deliver.peer(steer=False, sender=caller_session_key),
-                # Only the QUEUE arm keeps it (the run arm has no entry): a
-                # delivery that waits is the one a later drain can drop, and this
-                # stamp is what lets that drop be reported back to us instead of
-                # ending at the target's own transcript. The marker is what
-                # `session_queue` reads as "yours"; no steer requeue writes it.
-                queue_meta={**send_origin_meta(state, caller_key), SESSION_SEND_QUEUED_META: True},
-                relay_meta=relay_meta,
-                author=relay_author,
+            await _await_authorized_delivery(
+                session_deliver.deliver(
+                    state,
+                    slot,
+                    prompt,
+                    _peer(steer=False, sender=caller_session_key, caller_key=live_caller),
+                    # Only the QUEUE arm keeps it (the run arm has no entry): a
+                    # delivery that waits is the one a later drain can drop, and
+                    # this stamp is what lets that drop be reported back to us
+                    # instead of ending at the target's own transcript. The marker
+                    # is what `session_queue` reads as "yours"; no steer requeue
+                    # writes it.
+                    queue_meta={
+                        **send_origin_meta(state, caller_key),
+                        SESSION_SEND_QUEUED_META: True,
+                    },
+                    relay_meta=relay_meta,
+                    author=relay_author,
+                )
             )
             == session_deliver.DELIVERED_TURN
         )
@@ -1068,7 +1125,7 @@ def _timeout_delivery_observation(
         isinstance(entry, dict) and entry.get("content") == prompt for entry in slot._queue
     ):
         return _TIMEOUT_RETAINED
-    if delivery_progress.steer_await_entered:
+    if delivery_progress.handover_await_entered:
         return _TIMEOUT_UNKNOWN
     return _TIMEOUT_NOT_HANDED_OVER
 
@@ -1140,6 +1197,7 @@ async def broadcast_to_targets(
     targets: "list[str] | None" = None,
     all_created: bool = False,
     caller_fenced: bool | None = None,
+    sender_clean: bool = False,
     before_delivery: "Callable[[str], Awaitable[Any]] | None" = None,
     after_delivery: "Callable[[Any, dict[str, Any]], Awaitable[object]] | None" = None,
 ) -> dict[str, Any]:
@@ -1192,8 +1250,9 @@ async def broadcast_to_targets(
     that never answers is one target that starves every target behind it, and the
     urgent mode is the one that suspends on an RPC with no ceiling under it. On
     expiry that delivery is cancelled, reported as a ``delivery_timeout`` row, and
-    the loop continues. The delivery records ONE marker: that it entered the steer
-    await. Cancellation before that marker is provably before hand-over, so
+    the loop continues. The delivery records ONE marker: that it entered the
+    hand-over await (the steer, or the plain send that may drain the target's
+    queue). Cancellation before that marker is provably before hand-over, so
     re-sending is safe. Cancellation once it is set is ambiguous -- inside the
     await or after it returned are indistinguishable here, and a second marker for
     the return would not separate them, because it could only be set once this one
@@ -1213,6 +1272,10 @@ async def broadcast_to_targets(
     ``broadcast_out_of_time`` row. Nothing was handed to them, so those rows say
     sending to them again is safe.
     """
+    from kiro_crew.dashboard.outside_text import sender_is_outside
+
+    # One answer for the whole audience, read before the first delivery awaits.
+    outside_text = sender_is_outside(state, caller_session_key)
     started_at = time.monotonic()
     if mode not in BROADCAST_MODES:
         raise SessionControlError(
@@ -1395,7 +1458,7 @@ async def broadcast_to_targets(
             # the call. After cancellation, retained text still proves it may run,
             # but empty target containers prove nothing: consumption and a send that
             # never started both empty them. The progress marker distinguishes a
-            # pre-authorization cancellation from the ambiguous steer await and every
+            # pre-authorization cancellation from the ambiguous hand-over await and every
             # post-return await. If the object disappeared or was replaced, the
             # outcome is unknown regardless.
             #
@@ -1412,6 +1475,8 @@ async def broadcast_to_targets(
                     steer=(mode == "steer"),
                     caller_fenced=caller_fenced,
                     via=BROADCAST_VIA,
+                    outside_text=outside_text,
+                    sender_clean=sender_clean,
                     _delivery_progress=delivery_progress,
                 ),
                 timeout=BROADCAST_TARGET_ALLOWANCE_SECS,
@@ -1444,7 +1509,7 @@ async def broadcast_to_targets(
                     error = (
                         f"this target did not finish its delivery within "
                         f"{BROADCAST_TARGET_ALLOWANCE_SECS:.3g}s, so the broadcast "
-                        "stopped waiting and moved on; cancellation reached the steer "
+                        "stopped waiting and moved on; cancellation reached the hand-over "
                         "await or a later await, so whether the message has run is "
                         "UNKNOWN. Re-sending could execute it twice"
                     )

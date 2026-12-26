@@ -63,7 +63,34 @@ export interface DeniedCommandRule {
    *  and are grouped by their own `category`, so the panel needs no special
    *  case. Optional so an older gateway's response still type-checks. */
   source?: 'builtin' | 'edition'
+  /** The rule's scope stop: it applies from Normal up to this mode; 'off' when it
+   *  is off. Optional so an older gateway's response still type-checks. */
+  scope?: DenyScopeStop
+  /** True when the rule has no override card (a floor, a pin, a self-guard or
+   *  overlay rule): it refuses in every mode and has no stop to move. */
+  scope_fixed?: boolean
+  /** The lowest stop the organization's policy lets the rule sit at while it is
+   *  on ('normal' when the policy sets none); Off stays open. */
+  scope_min?: DenyScopeStop
+  /** The highest stop the rule can sit at. Optional: an older gateway omits it,
+   *  and every stop is then open. */
+  scope_max?: DenyScopeStop
+  /** True for a rule held for a person (a disk or home wipe, a protected push, a
+   *  reverse shell): it asks on every call in every mode, so it is only on or off. */
+  scope_held?: boolean
+  /** For each stop, the `scope` this row shows once "Set all rules" moved every
+   *  rule there: a rule sharing a pattern shows the strictest of them. Optional:
+   *  an older gateway omits it. */
+  scope_after?: Partial<Record<DenyScopeStop, DenyScopeStop>>
+  /** For each stop, whether a policy minimum sets the stop `scope_after` names
+   *  for it, read the way the gate reads every rule the pattern names. Optional:
+   *  an older gateway omits it. */
+  scope_after_held?: Partial<Record<DenyScopeStop, boolean>>
 }
+
+/** A rule's scope stop, lowest first: the order of the Settings slider. */
+export const DENY_SCOPE_STOPS = ['off', 'normal', 'approve_for_me', 'trust', 'yolo'] as const
+export type DenyScopeStop = typeof DENY_SCOPE_STOPS[number]
 
 /** A user-authored denied-command pattern. */
 export interface DeniedUserRule {
@@ -73,6 +100,17 @@ export interface DeniedUserRule {
   /** Operator prose shown in the refusal when this rule fires. Optional: rules
    *  added before the field existed, and rules added without one, omit it. */
   note?: string
+  /** True when the gate checks this pattern only within the first 2,000
+   *  characters of a command. Optional: an older gateway omits it. */
+  capped?: boolean
+  /** As on DeniedCommandRule. */
+  scope?: DenyScopeStop
+  scope_fixed?: boolean
+  scope_min?: DenyScopeStop
+  scope_max?: DenyScopeStop
+  scope_held?: boolean
+  scope_after?: Partial<Record<DenyScopeStop, DenyScopeStop>>
+  scope_after_held?: Partial<Record<DenyScopeStop, boolean>>
 }
 
 /** What a paid AWS service would bill, and whether the operator confirmed it. */
@@ -329,6 +367,9 @@ export interface PostureControl {
   items: PostureItem[]
   /** True when this control's detail could not be resolved; the rest still render. */
   unavailable: boolean
+  /** Why the security log is dropping events right now. Sent on `audit_surfaces`
+   *  only, and only while it is; a gateway that predates the field never sends it. */
+  recording_problem?: string
 }
 
 /** What the process sandbox does to a new session's process, as the gateway's
@@ -614,6 +655,9 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       patch('/api/security/soft-confirm-allows', { remove }).then(j) as Promise<SoftConfirmData>,
     toggleBuiltinDeniedCommand: (id: string, enabled: boolean) =>
       patch('/api/security/denied-commands/builtins/' + encodeURIComponent(id), { enabled }).then(j) as Promise<DeniedCommandsData>,
+    /** Move the named rules to *scope*; with no ids, every rule with a stop. */
+    setDeniedCommandScope: (scope: DenyScopeStop, ids?: string[]) =>
+      patch('/api/security/denied-commands/scope', ids ? { scope, ids } : { scope }).then(j) as Promise<DeniedCommandsData>,
     setDeniedCommandsDisableAll: (value: boolean) =>
       patch('/api/security/denied-commands/disable-all', { value }).then(j) as Promise<DeniedCommandsData>,
     addUserDeniedCommand: (pattern: string, note = '') =>
@@ -753,14 +797,16 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       fetch('/api/security/safety-switches').then(j) as Promise<SafetySwitchesState>,
     setSafetySwitch: (key: SafetySwitchKey, enabled: boolean) =>
       put('/api/security/safety-switches', { key, enabled }).then(j) as Promise<SafetySwitchesState>,
-    /** The owner's per-folder choice to run a folder agent's own hooks on KAS.
+    /** The owner's per-folder choice for one tier: a folder agent's own hooks on
+     *  KAS, or the folder's own Claude settings files. A yes covers only that tier.
      *  Owner only; the handler is the record's only dashboard writer. */
     setProjectHooksConsent: (
       folder: string,
       enabled: boolean,
-      tier: 'kas' | 'harness' = 'kas',
+      tier: 'kas' | 'claude' | 'harness' = 'kas',
       /** `prints`: the digests the card's row showed, so the yes covers only those bytes
-       *  (the gateway refuses a mismatch, 409). A harness Turn on names its one
+       *  (the gateway refuses a mismatch, 409). A Claude Turn on names its
+       *  ``{settings file: digest}`` entries, a harness Turn on its one
        *  ``{backend: configDigest}`` entry; `backend` says which backend the card is for
        *  (shape shared with the sibling Claude settings card). `chat`: the row's own
        *  chat, so that chat does not repeat the result as a row. `fingerprint`: the KAS
@@ -779,11 +825,19 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       }).then(j) as Promise<{ ok: boolean; enabled: boolean }>,
     /** One folder's current project-hooks state, read-only and owner only: the
      *  owner's Crew choice (`unset` when none) and whether the hooks run now. */
-    getProjectHooksConsent: (folder: string, tier?: 'kas' | 'harness', backend?: string) =>
+    /** `backend`: the harness card's backend. `files`: on the Claude card, the settings
+     *  file names its row listed; the read-back then answers for those files only. */
+    getProjectHooksConsent: (
+      folder: string,
+      tier?: 'kas' | 'claude' | 'harness',
+      backend?: string,
+      files?: string[],
+    ) =>
       get(
         `/api/project-hooks/consent?folder=${encodeURIComponent(folder)}` +
           (tier ? `&tier=${tier}` : '') +
-          (backend ? `&backend=${encodeURIComponent(backend)}` : ''),
+          (backend ? `&backend=${encodeURIComponent(backend)}` : '') +
+          (tier === 'claude' && files && files.length ? `&files=${encodeURIComponent(files.join(','))}` : ''),
       ).then(j) as Promise<{
         state: 'on' | 'off' | 'unset'
         enabled: boolean

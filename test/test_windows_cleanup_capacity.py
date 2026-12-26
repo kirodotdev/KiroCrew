@@ -58,6 +58,9 @@ def kernel(monkeypatch):
             monotonic=lambda: clock[0], sleep=lambda _: clock.__setitem__(0, clock[0] + 0.01)
         ),
     )
+    # The faked Windows has no ctypes for QueryUnbiasedInterruptTime, so the awake
+    # clock an AcpClient stamps its idle windows on reads the same fake clock.
+    monkeypatch.setattr(pc, "awake_now", lambda: clock[0])
 
     def add(pid, parent=1, created=10):
         identities[pid * 10] = (pid, created, None)

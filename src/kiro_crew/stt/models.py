@@ -59,15 +59,16 @@ import errno
 import hashlib
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
-from typing import Callable
+from typing import Callable, Iterable
 
-from kiro_crew import asset_downloader
+from kiro_crew import asset_downloader, platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import config_dir
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
@@ -776,6 +777,24 @@ def stream_pinned_payload(
         )
 
 
+def remove_stale_staging(folder: Path, names: Iterable[str], suffix: str) -> None:
+    """:func:`asset_downloader.sweep_stale_staging` for transfers of *names* into *folder*.
+
+    Matches only the names ``mkstemp(dir=folder, prefix=f"{name}.", suffix=suffix)`` gives --
+    one of *names*, a dot, mkstemp's eight random characters, *suffix* -- so no target can
+    match.
+    """
+    pattern = re.compile(
+        "(?:" + "|".join(map(re.escape, names)) + r")\.[a-z0-9_]{8}" + re.escape(suffix)
+    )
+    asset_downloader.sweep_stale_staging(folder, pattern.fullmatch)
+
+
+def _remove_stale_model_staging() -> None:
+    """:func:`remove_stale_staging` for every catalog model, which share one folder."""
+    remove_stale_staging(models_dir(), _CATALOG_FILENAMES, _STAGING_SUFFIX)
+
+
 def _download_blocking(
     model: WhisperModel,
     on_progress: ProgressFn | None = None,
@@ -798,6 +817,8 @@ def _download_blocking(
     target = model_path(model)
     target.parent.mkdir(parents=True, exist_ok=True)
     url = _model_url(model)
+    # A process that ends mid-transfer never runs the `finally` below.
+    _remove_stale_model_staging()
 
     # `mkstemp`, not a name this function composes. Two properties matter and neither
     # is available from `open(path, "wb")`:
@@ -834,6 +855,8 @@ def _download_blocking(
         # name: reopening would reintroduce the very race the exclusive create
         # closed, since the path is public the moment it exists.
         with os.fdopen(staging_fd, "wb") as fh:
+            # The lock `remove_stale_staging` probes for; see its docstring.
+            platform_compat.try_acquire_lock(fh.fileno(), exclusive=True)
             stream_pinned_payload(
                 url,
                 label=model.name,
@@ -1150,7 +1173,7 @@ class ModelStore:
     async def _accept_custom(self, model: WhisperModel) -> Path | None:
         """The vetted path of the custom model file, or ``None`` with the reason in status.
 
-        Never downloads and never deletes. The path check and the hash both run on
+        Never downloads and never deletes this file. The path check and the hash both run on
         every call, for the reason ``_verified_on_disk`` gives for catalog weights: a
         file that passed once proves nothing about the next load. A refusal leaves the
         file alone, because it is the user's own file and not one this store fetched.
@@ -1199,6 +1222,8 @@ class ModelStore:
                 error="The model file does not match its SHA-256, so it was not loaded.",
             )
             return None
+        # A catalog download cut off before the switch to this file left its own.
+        await asyncio.to_thread(_remove_stale_model_staging)
         size = await asyncio.to_thread(lambda: path.stat().st_size)
         self._set(step="ready", model=model.name, total=size)
         return path
@@ -1231,6 +1256,9 @@ class ModelStore:
         if not await self._verified_on_disk(model):
             logger.warning("Re-downloading whisper model %s after a failed check", model.name)
             return None
+        # Here as well as before a download: a retry soon after a transfer was cut
+        # off keeps its young staging file, and no download follows a file accepted.
+        await asyncio.to_thread(_remove_stale_model_staging)
         self._set(step="ready", model=model.name, total=model.size_bytes)
         return model_path(model)
 

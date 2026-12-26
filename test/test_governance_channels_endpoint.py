@@ -117,39 +117,52 @@ class TestPolicyDenies:
         # surface as null ("unavailable"), NOT False ("Off by admin") — mislabeling
         # a transient failure as an explicit admin denial is misleading. The
         # fail-closed degrade Decision carries rule="default" + a
-        # GOVERNANCE_ERROR_REASON reason, which the collector maps to null. Build the
-        # reason from the shared constant so this test can't drift from the prose the
-        # evaluator actually emits (the whole point of exporting the constant).
-        from kiro_crew.platform.governance import Decision
-        from kiro_crew.platform.governance_profiles import GOVERNANCE_ERROR_REASON
+        # GOVERNANCE_ERROR_REASON reason, which the collector maps to null.
+        def _broken(*args, **kwargs):
+            raise OSError("profiles folder unreadable")
 
-        def _degraded(scope, item, *, session_key="", fail_closed=False, **kw):
-            # Mirrors governance_permits' fail-closed degrade Decision.
-            return Decision(
-                False, f"{GOVERNANCE_ERROR_REASON}; denied (fail-closed)", rule="default"
-            )
-
-        monkeypatch.setattr("kiro_crew.platform.governance_profiles.governance_permits", _degraded)
+        monkeypatch.setattr(gp, "resolve_active_scope", _broken)
         result = handlers_system._collect_channel_governance()
         # Every member reports null (unavailable), never False (a real policy deny).
         assert all(v is None for v in result.values()), result
         assert not any(v is False for v in result.values())
 
 
-class TestSessionKey:
-    def test_uses_host_session_key(self, monkeypatch):
-        # Every member must be evaluated with session_key=HOST_SESSION_KEY (the
-        # host surface, matching the messaging chokepoint + app-activation gate).
-        from kiro_crew.platform.governance import Decision
-
+class TestOneProfileRead:
+    def test_the_host_profile_is_resolved_once_for_every_channel(self, monkeypatch):
+        # HOST_SESSION_KEY matches the messaging chokepoint and the app-activation
+        # gate. Once: each resolution lists the profiles folder and stats its files.
+        _install(None)
         seen: list[str] = []
+        resolve_active_scope = gp.resolve_active_scope
 
-        def _spy(scope, item, *, session_key="", **kw):
+        def _spy(session_key, **kw):
             seen.append(session_key)
-            return Decision(True, "spy", rule="default")
+            return resolve_active_scope(session_key, **kw)
 
-        monkeypatch.setattr("kiro_crew.platform.governance_profiles.governance_permits", _spy)
-        handlers_system._collect_channel_governance()
-        assert seen  # called at least once
-        assert all(sk == gp.HOST_SESSION_KEY for sk in seen)
-        assert len(seen) == len(EXPECTED_MEMBERS)
+        monkeypatch.setattr(gp, "resolve_active_scope", _spy)
+        assert set(handlers_system._collect_channel_governance()) == EXPECTED_MEMBERS
+        assert seen == [gp.HOST_SESSION_KEY]
+
+    def test_an_error_on_one_channel_leaves_the_others_decided(self, monkeypatch):
+        from kiro_crew.platform import governance
+
+        _install(
+            {
+                "version": 1,
+                "boot": {"fail_closed": True},
+                "channels": {"members": {"mode": "deny", "deny": ["discord"]}},
+            }
+        )
+        resolve = governance.resolve
+
+        def _resolve(ceiling, profile, scope, item):
+            if item == "telegram":
+                raise ValueError("bad rule")
+            return resolve(ceiling, profile, scope, item)
+
+        monkeypatch.setattr(governance, "resolve", _resolve)
+        result = handlers_system._collect_channel_governance()
+        assert result["telegram"] is None
+        assert result["discord"] is False
+        assert result["slack"] is True

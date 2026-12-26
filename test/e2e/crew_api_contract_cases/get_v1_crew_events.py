@@ -35,6 +35,10 @@ def _is_the_instance_stream(body: Any) -> None:
             "conversation.created",
             "conversation.deleted",
             "grant.revoked",
+            "chat.created",
+            "chat.updated",
+            "chat.closed",
+            "chat.turn.started",
             "chat.turn.completed",
         )
         assert event["response"] is None, body
@@ -42,6 +46,12 @@ def _is_the_instance_stream(body: Any) -> None:
 
 def _is_an_empty_stream(body: Any) -> None:
     assert (body["events"], body["latest_seq"], body["has_more"]) == ([], 0, False), body
+
+
+def _holds_only_background_turn_ends(body: Any) -> None:
+    assert body["has_more"] is False, body
+    for event in body["events"]:
+        assert event["type"].startswith("response."), body
 
 
 def _of_a_turn(**query: str) -> Any:
@@ -103,11 +113,12 @@ CASES = [
         query=_of_a_turn(since="0", wait="30"),
     ),
     Case(
-        "an app without chats:list is refused its instance stream",
+        # conversations:read names the ends of the grant's own background turns.
+        "an app with conversations:read reads its instance stream",
         APP,
-        403,
-        "insufficient_scope",
-        query={"since": "0", "wait": "30"},
+        200,
+        query={"since": "0"},
+        check=_holds_only_background_turn_ends,
     ),
     Case(
         "an app without conversations:read is refused",

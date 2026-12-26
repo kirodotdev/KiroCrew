@@ -42,6 +42,7 @@ from kiro_crew import resource_status
 from kiro_crew.acp.runtime import _get_rss_tree_mb, _iter_descendant_pids
 from kiro_crew.dashboard import creator_titles, memory_breakdown
 from kiro_crew.dashboard.handlers_system import _get_static_system_info
+from kiro_crew.dashboard.nest_parent import NEST_VIA
 from kiro_crew.dashboard.state import NEW_SESSION_TITLE
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway import STUB_MODULE
@@ -337,8 +338,19 @@ def lineage_parents(
     fallback is not reached there either, and that is the right
     answer rather than a gap: with no folded node anywhere, a creator row would have
     nothing for the child to nest UNDER.
+
+    One rule comes after the creator edges: a row with NO creator edge -- no node with
+    a ``parent_slot`` and no witnessed ``created_by`` -- that carries ``nest_parent``
+    (the open tab the host owner named as its parent when this process minted it, the
+    only value a row carries) nests there, through the same :func:`parent_payload`,
+    and its payload adds ``via: "nest"`` so a surface can tell a display nesting from a
+    creator one. ``via`` is omitted otherwise, so every other payload is unchanged. A
+    creator edge always wins. The rule is checked before the empty-*nodes* return, so a
+    nested tab with no crew-log record yet still nests; *nodes* is still what lets a
+    closed nest parent's own creator chain place the row (``ancestor: true``). The edge
+    grants nothing: no reader of ``_created_by`` sees it.
     """
-    if not nodes:
+    if not nodes and not any(_nest_node(row, row.get("key")) is not None for row in rows):
         return {}
     from kiro_crew.crew_log.session_tree import parent_payload
 
@@ -370,11 +382,39 @@ def lineage_parents(
         node = next((nodes[s] for s in slot_spellings(key) if s in nodes), None)
         if node is None:
             node = _minted_node(row, key)
+        nested = False
+        if node is None or node.parent_slot is None:
+            nest = _nest_node(row, key)
+            if nest is not None:
+                node, nested = nest, True
         payload = parent_payload(node, live_key_of, key, nodes)
         if payload is not None:
             _name_closed_creator(payload, live_key_of)
+            if nested:
+                payload["via"] = NEST_VIA
         out[key] = payload
     return out
+
+
+def _nest_node(row: Mapping[str, object], key: object) -> "TreeNode | None":
+    """A stand-in node from the row's ``nest_parent``, or ``None``.
+
+    A slot row carries ``nest_parent`` only when this process set it at mint
+    (``nest_parent.witnessed_nest_parent``), so a value read back from an
+    agent-editable metadata line after a restart is never here. A row naming itself
+    is not an edge.
+    """
+    if not isinstance(key, str) or not key:
+        return None
+    parent = row.get("nest_parent")
+    if not isinstance(parent, str) or not parent or parent == key:
+        return None
+    from kiro_crew.crew_log.session_tree import TreeNode as _TreeNode
+
+    # ``cycle`` is false for the reason ``_minted_node`` gives. A loop through live
+    # rows (a parent's key reused after it closed) is refused by the sidebar's
+    # ``nestsUnder``, which detaches every row that sees its own key come back.
+    return _TreeNode(slot=key, parent_slot=parent, cycle=False)
 
 
 def _name_closed_creator(payload: dict[str, Any], live_key_of: Mapping[str, str]) -> None:

@@ -944,4 +944,5 @@ def test_the_spec_names_every_type_the_instance_stream_writes() -> None:
 
     named = OPERATION["responses"]["200"]["content"]["text/event-stream"]["x-crew-sse-events"]
     assert set(instance_events.TYPES) <= set(named)
+    assert not set(OPERATION["x-crew-not-served-yet"]["events"]) & set(instance_events.TYPES)
     assert "422" in OPERATION["responses"]  # still answered for the other parts

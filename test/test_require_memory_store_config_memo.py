@@ -20,6 +20,7 @@ import pytest
 from member_memory_helpers import forget_declared_stores, write_member_home
 
 from kiro_crew import memory_stores
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config import load_memo, paths
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.memory_stores import MEMORY_DB_FILE, UnknownMemoryStore, require_memory_store
@@ -59,7 +60,7 @@ def _rewrite(home: Path, document: dict[str, Any]) -> None:
     """Replace the config as an editor does: stage a sibling, then rename it over."""
     staged = home / "config.json.tmp"
     staged.write_text(json.dumps(document), encoding="utf-8")
-    staged.replace(home / "config.json")
+    replace_with_retry(staged, home / "config.json")
 
 
 def _document(home: Path) -> dict[str, Any]:

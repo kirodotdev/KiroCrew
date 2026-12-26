@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import time
 from dataclasses import replace
@@ -23,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Literal
 
+from kiro_crew.skill_runtime import audit as _audit
 from kiro_crew.skill_runtime import authoring as _authoring
 
 if TYPE_CHECKING:
@@ -69,7 +69,7 @@ def find_similar(
     """
     if not description:
         return None
-    query_words = set(re.findall(r"\w+", description.lower()))
+    query_words = _audit._words(description)
     if not query_words:
         return None
     best_name: str | None = None
@@ -85,7 +85,7 @@ def find_similar(
         existing = meta.get("description", "")
         if not existing:
             continue
-        existing_words = set(re.findall(r"\w+", existing.lower()))
+        existing_words = _audit._words(existing)
         if not existing_words:
             continue
         intersection = query_words & existing_words
@@ -256,7 +256,8 @@ def update_auto_skill(
     # dropping ``pinned`` would silently remove the skill's archival exemption;
     # dropping ``inject_on_trigger`` would turn full-body injection back on for
     # a skill the user had made pointer-only — a setting undoing itself behind
-    # an unrelated refine.
+    # an unrelated refine. Dropping ``disable-model-invocation`` would offer the
+    # model a skill only the user may start.
     _carry: list[str] = []
     _ver = existing_meta.get("version", "")
     try:
@@ -269,6 +270,8 @@ def update_auto_skill(
         _carry.append("pinned: true")
     if str(existing_meta.get("inject_on_trigger", "")).strip().lower() == "false":
         _carry.append("inject_on_trigger: false")
+    if sk.invocation_disabled(existing_meta):
+        _carry.append("disable-model-invocation: true")
     if _carry:
         content = content.replace("\n---\n", "\n" + "\n".join(_carry) + "\n---\n", 1)
     # Atomic replace through update_skill's pinned-directory write, which keeps
@@ -324,19 +327,24 @@ def _auto_created_ts(loader: SkillsLoader, meta: dict) -> float:
 def _auto_activity(loader: SkillsLoader, key: str, path_str: str, meta: dict) -> tuple[int, float]:
     """Return ``(hits, anchor_ts)`` for an auto-skill.
 
-    ``anchor_ts`` is the most recent evidence of relevance: last recorded
-    use, else the created_at frontmatter, else the file mtime — so a
-    never-used-but-freshly-created skill is not treated as ancient.
+    ``anchor_ts`` is the most recent evidence of relevance: the newer of the
+    last recorded use and the created_at frontmatter, else the file mtime — so a
+    never-used-but-freshly-created skill is not treated as ancient. The last
+    use comes from ``last_use``, which outlives the ledger's 30-day ranking
+    TTL, so a restart cannot shorten ``archive_after_days``.
     """
     hits = 0
     last_seen = 0.0
     if loader._usage is not None:
         try:
-            hits_f, last_seen = loader._usage.score(key)
+            hits_f, _ = loader._usage.score(key)
             hits = int(hits_f)
+            last_seen = loader._usage.last_use(key)
         except Exception:
             hits, last_seen = 0, 0.0
-    anchor = last_seen or loader._auto_created_ts(meta)
+    # The newer of the two: a use recorded before a same-slug skill was recreated
+    # must not age the new one.
+    anchor = max(last_seen, loader._auto_created_ts(meta))
     if not anchor:
         try:
             anchor = Path(path_str).stat().st_mtime
@@ -478,7 +486,11 @@ def run_skill_lifecycle(
        archive the lowest-ranked (by hits, then recency) down to the cap,
        again skipping pinned / cron-referenced skills.
 
-    Returns a counts dict: ``{checked, marked_stale, archived, capped}``.
+    Returns a counts dict: ``{checked, marked_stale, archived, capped,
+    catalog_incomplete}``. While a catalog walk outlasts the 2-second wait the
+    listing is partial, so the pass archives nothing; the hourly caller retries no sooner
+    than 5 minutes later (no hot loop). A build that never completes serves no
+    rows, so a pass over it would check nothing anyway.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
 
@@ -490,10 +502,23 @@ def run_skill_lifecycle(
     stale_cutoff = now - stale_after_days * 86400
     archive_cutoff = now - archive_after_days * 86400
     counts = {"checked": 0, "marked_stale": 0, "archived": 0, "capped": 0}
+    live = loader.list_auto_skills()
+    # Read after the listing: the listing is what marks a cold scope incomplete.
+    incomplete = loader.catalog_status() != "complete"
+    if not live and not incomplete:
+        # A build that published between the two calls cleared the mark after an
+        # empty partial listing; the cached rows now answer in full.
+        live = loader.list_auto_skills()
+    counts["catalog_incomplete"] = incomplete
+    if incomplete:
+        return counts
+    if loader._usage is not None:
+        # A use another process (`kirocrew run`) wrote to the shared ledger counts too.
+        loader._usage.refresh()
 
     # Snapshot live auto-skills with their activity + exemption status.
     rows: list[dict] = []
-    for s in loader.list_auto_skills():
+    for s in live:
         key = s["key"]
         # A listed row can be a project skill, so reuse the root the listing
         # recorded rather than reading it unconfined for a ranking signal.
@@ -501,10 +526,11 @@ def run_skill_lifecycle(
         hits, anchor = loader._auto_activity(key, s["path"], meta)
         pinned = sk.frontmatter_pinned(meta)
         slug = key.split("/")[-1]
+        # ``$name`` starts a skill by its own name too, in any case.
+        spellings = {key, slug, slug.casefold(), str(meta.get("name", "")).strip().casefold()}
         exempt_row = (
             pinned
-            or key in cron_referenced
-            or slug in cron_referenced
+            or not spellings.isdisjoint(cron_referenced)
             or key in extra_exempt
             or slug in extra_exempt
         )

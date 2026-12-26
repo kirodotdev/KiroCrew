@@ -571,6 +571,24 @@ def test_the_apps_bots_are_counted_from_the_roster(granted, monkeypatch) -> None
     assert _create(name="Second").name == "Second"
 
 
+def test_a_retry_at_the_limit_is_told_the_name_is_taken(granted, monkeypatch) -> None:
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    monkeypatch.setattr(members_sdk, "MAX_OWNED_MEMBERS", 2)
+    _create(name="First")
+    last = _create(name="Last")
+    made = _made()
+    # The create that took the last place went through and its answer was lost.
+    assert _refused(_sdk().create("Last")) == members_sdk.NAME_TAKEN
+    kiro_agents_dir().mkdir(parents=True, exist_ok=True)
+    (kiro_agents_dir() / "helper.json").write_text(
+        json.dumps({"name": "helper", "description": "an operator agent"}), encoding="utf-8"
+    )
+    assert _refused(_sdk().create("helper")) == members_sdk.NAME_IS_AN_AGENT
+    assert _refused(_sdk().create("New")) == members_sdk.TOO_MANY_MEMBERS
+    assert _made() == made and last.name in _roster()
+
+
 def test_a_persons_bot_is_never_taken_over_by_name(granted, rows) -> None:
     _person_bot("alice")
     before = _roster()["alice"]
@@ -939,8 +957,19 @@ def test_a_turn_runs_on_the_bots_worker_on_a_session_of_the_apps_own(
         usable_workspace_dir_from_entry(cfg.workspaces.get(workspace), workspace, must_exist=False)
     )
     assert cwd != str(workspace_dir_from_entry(None))
+    # A Bot with no pins starts on the default model and effort.
     assert sessions.opened == [
-        (key, MATE_WORKER_AGENT, {"crew_agent": "", "owning_app": APP, "cwd": cwd})
+        (
+            key,
+            MATE_WORKER_AGENT,
+            {
+                "crew_agent": "",
+                "owning_app": APP,
+                "cwd": cwd,
+                "model": None,
+                "reasoning_effort_override": None,
+            },
+        )
     ]
     record = read_session_execution(key)
     assert (record.selection_kind, record.template_id, record.member_id, record.app) == (
@@ -968,6 +997,123 @@ def test_a_turn_runs_on_the_bots_worker_on_a_session_of_the_apps_own(
     assert [r["outcome"] for r in rows if r["operation"] == "app_member_turn"] == ["allowed"]
 
 
+def _pin_bot(name: str, **fields: str) -> None:
+    def mutate(doc: dict) -> dict:
+        doc["agents"][name].update(fields)
+        return doc
+
+    update_config_locked(mutate=mutate)
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"model": "model-a", "reasoning_effort": "high"}, ("model-a", "high")),
+        (
+            {
+                "model": "model-a",
+                "reasoning_effort": "high",
+                "worker_model": "model-b",
+                "worker_reasoning_effort": "low",
+            },
+            ("model-b", "low"),
+        ),
+        ({"reasoning_effort": "high"}, (None, "high")),
+    ],
+)
+def test_a_turn_starts_on_the_pair_a_hand_off_to_the_bots_worker_takes(
+    granted, turning, fields, expected
+) -> None:
+    member = _create()
+    _pin_bot(member.name, **fields)
+    sessions = _Manager()
+    assert _run(_sdk(manager_=sessions).run(member.member_id, "find work")) == "done"
+    ((_key, _agent, opened),) = sessions.opened
+    assert (opened["model"], opened["reasoning_effort_override"]) == expected
+
+
+def test_a_turn_whose_model_the_harness_refuses_still_answers(granted, rows, turning) -> None:
+    """A pin the harness does not serve is left out at session start, never a failed turn."""
+
+    class _Refusing(_Manager):
+        async def get_or_create(self, key: str, agent: str | None = None, **kwargs: Any):
+            provider, is_new, resumed = await super().get_or_create(key, agent, **kwargs)
+            # The session-start refusal: the pin is recorded as refused, the default runs.
+            provider.client = SimpleNamespace(model_pin_refused=kwargs["model"], _model="")
+            return provider, is_new, resumed
+
+    member = _create()
+    _pin_bot(member.name, model="model-unserved")
+    sessions = _Refusing()
+    assert _run(_sdk(manager_=sessions).run(member.member_id, "find work")) == "done"
+    ((_key, _agent, opened),) = sessions.opened
+    assert opened["model"] == "model-unserved"
+    assert [r["outcome"] for r in rows if r["operation"] == "app_member_turn"] == ["allowed"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"model": "model-stale", "reasoning_effort": "max"}, (None, None)),
+        (
+            {"worker_model": "model-stale", "worker_reasoning_effort": "low"},
+            (None, "low"),
+        ),
+    ],
+)
+def test_a_pin_the_workers_harness_refuses_is_dropped_before_the_turn_opens(
+    granted, turning, monkeypatch, fields, expected
+) -> None:
+    """As a hand-off drops it: the Bot's own effort goes with its model, a worker effort stays."""
+    from kiro_crew.dashboard import session_control
+
+    def refuse_stale(model: str, backend: str) -> tuple[str, str | None]:
+        return model, ("not served" if model == "model-stale" else None)
+
+    monkeypatch.setattr(session_control, "_child_model_pin", refuse_stale)
+    member = _create()
+    _pin_bot(member.name, **fields)
+    sessions = _Manager()
+    assert _run(_sdk(manager_=sessions).run(member.member_id, "find work")) == "done"
+    ((_key, _agent, opened),) = sessions.opened
+    assert (opened["model"], opened["reasoning_effort_override"]) == expected
+
+
+class _KasProvider(_Provider):
+    def __init__(self, judged_ids: list[str]) -> None:
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+        from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+        self.capabilities = capabilities_for(ACP_BACKEND_KAS)
+        self.client = SimpleNamespace(_model="model-a", kas_auto_judged_ids=judged_ids)
+        self.switched: list[str] = []
+
+    async def set_model(self, model: str) -> None:
+        self.switched.append(model)
+
+
+@pytest.mark.parametrize(
+    ("judged_ids", "switched"),
+    [(["auto", "model-a"], ["auto"]), (["model-a"], [])],
+)
+def test_a_turn_pinned_to_auto_moves_a_kas_start_onto_auto(
+    granted, turning, judged_ids, switched
+) -> None:
+    """A KAS start inherits the workspace default; an Auto pin the session serves wins."""
+    provider = _KasProvider(judged_ids)
+
+    class _Kas(_Manager):
+        async def get_or_create(self, key: str, agent: str | None = None, **kwargs: Any):
+            _p, is_new, resumed = await super().get_or_create(key, agent, **kwargs)
+            return provider, is_new, resumed
+
+    member = _create()
+    _pin_bot(member.name, worker_model="auto")
+    sessions = _Kas()
+    assert _run(_sdk(manager_=sessions).run(member.member_id, "find work")) == "done"
+    assert provider.switched == switched
+
+
 def test_each_turn_starts_a_fresh_session_on_the_same_key(granted, turning) -> None:
     member = _create()
     sessions = _Manager()
@@ -979,6 +1125,80 @@ def test_each_turn_starts_a_fresh_session_on_the_same_key(granted, turning) -> N
     assert _run(_sdk(manager_=sessions).run(listed.member_id, "two")) == "done"
     assert sessions.destroyed == [_turn_key(member)] * 4
     assert [m["message"] for m in turning["streams"]] == ["one", "two"]
+
+
+def test_a_turns_reply_is_text_that_names_the_turn_in_its_audit_row(granted, rows, turning) -> None:
+    member = _create()
+    got = _run(_sdk(manager_=_Manager()).run(member.member_id, "go"))
+    # Still the reply text for a caller that treats it as one.
+    assert isinstance(got, str) and got == "done" and got.upper() == "DONE"
+    assert isinstance(got, members_sdk.MemberTurnReply)
+    prefix, _, digits = got.response_id.partition("_")
+    assert prefix == "resp" and len(digits) == 32 and int(digits, 16) >= 0
+    # The engine reported nothing for this turn, so there is no usage.
+    assert got.usage is None
+    (allowed,) = [r for r in rows if r["operation"] == "app_member_turn"]
+    assert f"response={got.response_id}" in allowed["resources"]
+    again = _run(_sdk(manager_=_Manager()).run(member.member_id, "go"))
+    assert again.response_id != got.response_id
+
+
+def test_a_turns_reply_copies_with_its_id_and_usage() -> None:
+    import copy
+
+    reply = members_sdk.MemberTurnReply(
+        "done", response_id="resp_" + "a" * 32, usage={"credits": 2.0}
+    )
+    for again in (copy.copy(reply), copy.deepcopy(reply)):
+        assert isinstance(again, members_sdk.MemberTurnReply) and again == "done"
+        assert (again.response_id, again.usage) == (reply.response_id, reply.usage)
+
+
+@pytest.mark.parametrize(
+    ("billed", "usage"),
+    [
+        ({"credits": 1.5}, {"credits": 1.5}),
+        (
+            {"input_tokens": 10, "output_tokens": 5},
+            {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+        ),
+        (
+            {
+                "input_tokens": 3,
+                "cache_read_tokens": 40,
+                "cache_creation_tokens": 7,
+                "output_tokens": 5,
+            },
+            {"input_tokens": 50, "output_tokens": 5, "total_tokens": 55},
+        ),
+        ({"cost_usd": 0.25}, {"cost_usd": 0.25}),
+        # A bad dollar cost is left out on its own.
+        ({"cost_usd": float("nan"), "credits": 1.5}, {"credits": 1.5}),
+        (
+            {"cost_usd": True, "output_tokens": 5},
+            {"input_tokens": 0, "output_tokens": 5, "total_tokens": 5},
+        ),
+        ({"cost_usd": -0.25}, None),
+        ({}, None),
+    ],
+)
+def test_a_turns_reply_carries_what_the_engine_billed_for_it(
+    granted, turning, monkeypatch, billed: dict[str, Any], usage: Any
+) -> None:
+    from kiro_crew import llm_helpers
+    from kiro_crew.acp.types import TurnUsage
+
+    read: list[Any] = []
+
+    def _billed(provider: Any, **_kw: Any) -> TurnUsage:
+        read.append(provider)
+        return TurnUsage(**billed)
+
+    monkeypatch.setattr(llm_helpers, "provider_last_turn_usage", _billed)
+    member = _create()
+    got = _run(_sdk(manager_=_Manager()).run(member.member_id, "go"))
+    assert got == "done" and got.usage == usage
+    assert len(read) == 1, "the turn's billing is read once, from its own session"
 
 
 def test_a_turn_a_crash_cut_off_is_never_resumed(granted, turning) -> None:

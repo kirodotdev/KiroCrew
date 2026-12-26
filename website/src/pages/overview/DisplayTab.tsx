@@ -27,6 +27,7 @@ const FONT_FAMILY_LABEL_KEY: Record<FontFamily, string> = {
   mono: 'pages.overview.displayTab.mono',
   system: 'pages.overview.displayTab.system',
   opendyslexic: 'pages.settings.displayPanel.font_family_option_opendyslexic',
+  atkinson: 'pages.settings.displayPanel.font_family_option_atkinson',
   // Labelled for the compile-time proof, but not offered as a quick-toggle here:
   // 'custom' needs the installed-font picker, which lives in Settings → Display.
   custom: 'pages.settings.displayPanel.font_family_option_custom',

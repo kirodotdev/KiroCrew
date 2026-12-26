@@ -28,9 +28,16 @@ from kiro_crew.messaging.steer_ack import strip_steering_acks
 # One alternation, so whichever fence opens first wins and a ``` inside a ~~~
 # block (or the reverse) stays part of that block.
 _FENCE_RE = re.compile(
-    r"```([^\n`]*)\n?[\s\S]*?(?:```|\Z)"
+    # A ``` fence opened at a line start after at most three spaces, with no
+    # backtick after its info string, closes only on a whole run at least as
+    # long as its opener, so a ```` fence holding a ``` block is one block, as
+    # the chat draws it. A run is compared only where it starts, which keeps
+    # the scan linear.
+    r"^ {0,3}(?P<ticks>`{3,})(?P<lang>[^\n`]*)(?:\n|\Z)[\s\S]*?(?:(?<!`)(?P=ticks)`*|\Z)"
+    # Any other ``` run opens a block that closes on the next ```.
+    r"|```(?P<ilang>[^\n`]*)\n?[\s\S]*?(?:```|\Z)"
     # A ~~~ fence closes only on a run at least as long as its opener.
-    r"|^[^\S\n]{0,3}(?P<tildes>~{3,})([^\n]*)\n?[\s\S]*?"
+    r"|^[^\S\n]{0,3}(?P<tildes>~{3,})(?P<tlang>[^\n]*)\n?[\s\S]*?"
     r"(?:^[^\S\n]{0,3}(?P=tildes)~*[^\S\n]*$|\Z)",
     re.MULTILINE,
 )
@@ -83,8 +90,17 @@ _STRIKE_RE = re.compile(r"~~(?!\s)(.(?:(?!~~).)*?)(?<!\s)~~", re.DOTALL)
 
 
 def _fence_placeholder(m: re.Match) -> str:
-    lang = (m.group(1) or m.group(3) or "").strip().lower()
+    lang = (m.group("lang") or m.group("ilang") or m.group("tlang") or "").strip().lower()
     return " (diff) " if lang == "diff" else " (code) "
+
+
+def collapse_fences(text: str) -> str:
+    """*text* with each fenced block replaced by its ``(code)`` or ``(diff)`` placeholder.
+
+    For a caller that splits *text* into lines before :func:`strip_markdown_preview`,
+    which sees a fence only when the whole block reaches it at once.
+    """
+    return _FENCE_RE.sub(_fence_placeholder, text)
 
 
 def _protect_inline_code(text: str, spans: list[str]) -> str:

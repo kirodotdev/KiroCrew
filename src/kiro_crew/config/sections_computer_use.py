@@ -1,7 +1,10 @@
 """The ``computer_use`` section: how much one accessibility walk and one screenshot hold.
 
 The switch that turns computer use on is not a field here; the class docstring says
-why. An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the
+why. ``computer_use.live`` is the owner's live view of the driven window, a display
+preference read like ``browser.live``. ``computer_use.desktop_agent`` holds the desktop
+agent panel's preferences; the desktop agent's screenshot switch is a keystone leaf, not
+a field here. An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the
 facade. ``config.integration_sections`` re-exports ``ComputerUseConfig``, so code that
 imports it from there keeps the same class.
 """
@@ -18,7 +21,100 @@ from kiro_crew.computer_use.types import (
 )
 from kiro_crew.computer_use.types import DEFAULT_SCREENSHOT_MAX_PX as _CU_DEFAULT_SCREENSHOT_MAX_PX
 from kiro_crew.computer_use.types import DEFAULT_TEXT_LIMIT as _CU_DEFAULT_TEXT_LIMIT
-from kiro_crew.config.fields import _meta
+from kiro_crew.config.fields import _meta, _safe_bool
+
+#: Frame-rate ceilings ``computer_use.live.max_fps`` accepts. The stream's duty cap
+#: keeps the achieved rate lower on a large window; this is only the ceiling.
+COMPUTER_USE_LIVE_MAX_FPS_CHOICES = (1, 2, 5)
+COMPUTER_USE_LIVE_MAX_FPS_DEFAULT = 5
+
+
+def computer_use_live_max_fps_resolution(value: object) -> int:
+    """The ceiling ``computer_use.live.max_fps`` of *value* selects. Pure; never raises.
+
+    A bool is not a frame rate even though Python counts it as an int; a JSON ``2.0``
+    and a typed ``"2"`` name the same choice as ``2``. Anything else reads as the
+    default.
+    """
+    if isinstance(value, bool):
+        return COMPUTER_USE_LIVE_MAX_FPS_DEFAULT
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, str) and value.strip().isdecimal() and len(value.strip()) <= 2:
+        value = int(value.strip())
+    if isinstance(value, int) and value in COMPUTER_USE_LIVE_MAX_FPS_CHOICES:
+        return value
+    return COMPUTER_USE_LIVE_MAX_FPS_DEFAULT
+
+
+@dataclass
+class ComputerUseLiveConfig:
+    """``computer_use.live``: the owner's live view of the window the agent drives.
+
+    A display preference, not an enable. It grants no capability: frames reach only
+    the owner's dashboard, and each frame is a window ``computer_get_state`` could
+    already capture, under the same floors. Off by default.
+    """
+
+    enabled: bool = field(
+        default=False,
+        metadata=_meta(
+            "Stream the driven window",
+            "While a session drives a window and you watch its Computer Use panel, "
+            "the panel shows that window live instead of only the agent's "
+            "screenshots. Each frame passes the same checks as the agent's own "
+            "screenshot. Off shows only the agent's screenshots.",
+        ),
+    )
+    max_fps: int = field(
+        default=COMPUTER_USE_LIVE_MAX_FPS_DEFAULT,
+        metadata=_meta(
+            "Max frame rate",
+            "Frames per second the live view never exceeds: 1, 2 or 5. A large "
+            "window streams slower, because each frame reads the window first.",
+            enum=list(COMPUTER_USE_LIVE_MAX_FPS_CHOICES),
+        ),
+    )
+
+    @classmethod
+    def from_raw(cls, section: object) -> "ComputerUseLiveConfig":
+        """Build from a raw ``computer_use.live`` dict; a non-dict builds the defaults.
+
+        A value that is not a real ``true`` reads as off, so a hand-written
+        ``"true"`` or a number never turns the stream on.
+        """
+        if not isinstance(section, dict):
+            return cls()
+        return cls(
+            enabled=_safe_bool(section.get("enabled"), False),
+            max_fps=computer_use_live_max_fps_resolution(section.get("max_fps")),
+        )
+
+
+@dataclass
+class ComputerUseDesktopAgentConfig:
+    """``computer_use.desktop_agent``: the desktop agent panel's preferences.
+
+    A preference, not an enable or a scope: it grants no capability. Whether the
+    desktop agent's results carry screenshots is the keystone
+    ``desktop_agent_screenshots`` leaf, never a field here, for the same reason
+    :class:`ComputerUseConfig` holds no ``enabled``. It applies live.
+    """
+
+    speak_replies: bool = field(
+        default=False,
+        metadata=_meta("Speak replies", "Read the desktop agent's replies aloud."),
+    )
+
+    @classmethod
+    def from_raw(cls, section: object) -> "ComputerUseDesktopAgentConfig":
+        """Build from a raw ``computer_use.desktop_agent`` dict; a non-dict builds the defaults.
+
+        A value that is not a real ``true`` reads as off.
+        """
+        if not isinstance(section, dict):
+            return cls()
+        return cls(speak_replies=_safe_bool(section.get("speak_replies"), False))
 
 
 @dataclass
@@ -39,7 +135,9 @@ class ComputerUseConfig:
     deep it goes, how much text per node, and the screenshot's size/quality. The
     ceilings (``*_LIMIT`` in ``computer_use.types``) are enforced independently by
     the MCP tool schemas, so a hand-edited config cannot ask for an unbounded
-    walk.
+    walk. ``live.enabled`` is a display preference, not an enable: it grants no
+    capability, frames reach only the owner's dashboard, and each frame is a window
+    ``computer_get_state`` can already capture.
     """
 
     max_tree_nodes: int = field(
@@ -93,5 +191,19 @@ class ComputerUseConfig:
             "Let an action's refreshed tree list only the rows that changed since the "
             "window's last state, when every index stayed put; otherwise the whole tree "
             "is sent. macOS and Windows only. Off sends the whole tree every time.",
+        ),
+    )
+    live: ComputerUseLiveConfig = field(
+        default_factory=ComputerUseLiveConfig,
+        metadata=_meta(
+            "Live view",
+            "The owner's live view of the window the agent drives.",
+        ),
+    )
+    desktop_agent: ComputerUseDesktopAgentConfig = field(
+        default_factory=ComputerUseDesktopAgentConfig,
+        metadata=_meta(
+            "Desktop agent",
+            "The desktop agent panel's preferences.",
         ),
     )

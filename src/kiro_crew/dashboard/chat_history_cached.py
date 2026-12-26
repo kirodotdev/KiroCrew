@@ -453,7 +453,8 @@ async def cached_search(log: Any, key: str, **search: Any) -> dict[str, Any] | N
             # A count read (``history/counts``) lists no hit, so no layout to hold.
             return reply
         layout = await asyncio.to_thread(_unmoved_layout, log, key, snap)
-        return None if layout is None else {**reply, "row_layout": layout}
+        reply |= {"row_layout": layout, "revision": snap.revision}
+        return None if layout is None else reply
     except (
         OSError,
         ValueError,

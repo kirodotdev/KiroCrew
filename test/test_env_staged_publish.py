@@ -60,6 +60,8 @@ def env_temps(monkeypatch, crew_home):
         return fd, name
 
     monkeypatch.setattr(aw.tempfile, "mkstemp", _recording)
+    # Windows stages through this instead of mkstemp.
+    monkeypatch.setattr(aw, "_mkstemp_by_name", lambda d: _recording(dir=d, suffix=".tmp"))
     return seen
 
 

@@ -1,7 +1,9 @@
 """Every text a ``.pptx`` package can draw, for the slide screen.
 
 The browser-render gate (``dashboard/handlers/office_deck.py``) hands the
-package to the owner's own browser, which draws it; a drawn slide is a picture
+package to the owner's own browser, which draws it (a ``.xlsx``, ``.xlsm`` or
+``.docx`` takes this same screen, since nothing below depends on the package
+being a deck); a drawn slide is a picture
 of the deck's text and cannot be redacted afterwards. So, like the LibreOffice
 path's screen of its rendered text, this screen covers what the renderer can
 draw, and it finds that by what each member's BYTES are, never by its name:

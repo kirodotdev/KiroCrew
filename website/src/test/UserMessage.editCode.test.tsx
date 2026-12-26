@@ -138,16 +138,24 @@ describe('keys in a code part', () => {
 })
 
 describe('the Code view | Plain text switch', () => {
-  it('turns the draft into one text box and back, losing nothing', () => {
-    const { onEditResend } = mount()
+  it('switches a mixed-direction draft between views without changing the text', () => {
+    const content = 'שלום AWS (123).\n```py\nx = 1\ny = 2\n```\nEnglish.'
+    const { onEditResend } = mount({ content })
     edit()
+    for (const field of screen.getAllByRole('textbox', { name: 'Edit message' })) {
+      expect(field).toHaveAttribute('dir', 'auto')
+      expect(field).toHaveStyle({ unicodeBidi: 'plaintext', textAlign: 'start' })
+    }
+    expect(screen.getByTestId('edit-code-part')).toHaveAttribute('dir', 'ltr')
     const views = screen.getByRole('radiogroup', { name: 'Editor view' })
     fireEvent.click(within(views).getByRole('radio', { name: 'Plain text' }))
-    expect(screen.getByRole('textbox', { name: 'Edit message' })).toHaveValue(DRAFT)
+    const field = screen.getByRole('textbox', { name: 'Edit message' })
+    expect(field).toHaveValue(content)
+    expect(field).toHaveAttribute('dir', 'auto')
     fireEvent.click(within(views).getByRole('radio', { name: 'Code view' }))
     expect(codeEditors()[0]).toHaveValue('x = 1\ny = 2')
     send()
-    expect(onEditResend).toHaveBeenCalledWith(0, 't1', DRAFT)
+    expect(onEditResend).toHaveBeenCalledWith(0, 't1', content)
   })
 
   it('a message without code keeps the single text box and no switch', () => {

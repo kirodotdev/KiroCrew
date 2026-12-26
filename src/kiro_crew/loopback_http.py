@@ -25,7 +25,7 @@ would replay the secret to whatever host ``Location`` names.
 
 This module is a **stdlib-only leaf** and must stay one: it imports only
 standard-library modules (``urllib.request``, ``http.client``, ``json``,
-``os``, ``socket``, ``ipaddress``, ``time``) and nothing from ``kiro_crew``.
+``os``, ``socket``, ``stat``, ``ipaddress``, ``time``) and nothing from ``kiro_crew``.
 That is what lets the cheapest callers use it -- ``cron_trigger`` imports
 nothing from ``kiro_crew`` at all,
 and the MCP stdio proxies deliberately avoid importing the gateway, since
@@ -39,6 +39,7 @@ import ipaddress
 import json
 import os
 import socket
+import stat
 import time
 import urllib.error
 import urllib.parse
@@ -128,8 +129,39 @@ def build_loopback_opener() -> urllib.request.OpenerDirector:
     ``_LoopbackOnly`` displaces the default ``HTTPSHandler`` the same way.
     """
     return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _NoRedirect(), _LoopbackOnly()
+        urllib.request.ProxyHandler({}), _NoRedirect(), _LoopbackOnly(), _AsciiHostHTTPHandler()
     )
+
+
+def ascii_host_connection(address: tuple[str, int], *args: Any, **kwargs: Any) -> socket.socket:
+    """``socket.create_connection`` with an ASCII host passed as bytes.
+
+    ``getaddrinfo`` encodes a str host with the ``idna`` codec, and importing it
+    (``encodings.idna`` and ``stringprep``) costs each helper server about 0.2 MB.
+    A loopback host is ASCII, so bytes resolve the same address without it.
+    """
+    host, port = address
+    if isinstance(host, str) and host.isascii():
+        # typeshed types the host as str; ``getaddrinfo`` takes bytes too.
+        return socket.create_connection(
+            (host.encode("ascii"), port), *args, **kwargs  # type: ignore[arg-type]
+        )
+    return socket.create_connection(address, *args, **kwargs)
+
+
+class _AsciiHostHTTPConnection(http.client.HTTPConnection):
+    """An ``HTTPConnection`` that dials through :func:`ascii_host_connection`."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: D107 -- contract inherited
+        super().__init__(*args, **kwargs)
+        self._create_connection = ascii_host_connection
+
+
+class _AsciiHostHTTPHandler(urllib.request.HTTPHandler):
+    """Displaces the default ``HTTPHandler``: the same request on that connection."""
+
+    def http_open(self, req):  # noqa: D102 -- contract inherited
+        return self.do_open(_AsciiHostHTTPConnection, req)
 
 
 class _DeadlineSocket(socket.socket):
@@ -193,8 +225,10 @@ def _deadline_tcp_connection(
     """``socket.create_connection`` for a send that must end by *deadline*."""
     host, port = address
     error: OSError | None = None
+    # An ASCII host as bytes, as in ascii_host_connection: no ``idna`` codec import.
+    asked = host.encode("ascii") if isinstance(host, str) and host.isascii() else host
     for family, kind, proto, _name, sockaddr in socket.getaddrinfo(
-        host, port, 0, socket.SOCK_STREAM
+        asked, port, 0, socket.SOCK_STREAM
     ):
         sock = _DeadlineSocket(family, kind, proto, deadline=deadline)
         try:
@@ -469,8 +503,8 @@ def loopback_urlopen(
     it explicit costs nothing -- every existing loopback site already passes
     one.
 
-    When *unix_socket_path* is given and the file exists, the request is sent
-    over that ``AF_UNIX`` socket instead of TCP (the URL -- and therefore the
+    When *unix_socket_path* is given and names a socket (:func:`is_socket_file`),
+    the request is sent over that ``AF_UNIX`` socket instead of TCP (the URL -- and therefore the
     ``Host`` header -- is unchanged). This lets the gateway kernel-verify the
     caller's identity via ``SO_PEERCRED``; see ``dashboard/token_auth_callers``. The
     TCP fallback triggers ONLY when nobody answers on the socket at connect
@@ -501,7 +535,7 @@ def loopback_urlopen(
     """
     if unix_socket_path is not None and hasattr(socket, "AF_UNIX"):
         sock_path = os.fspath(unix_socket_path)
-        if os.path.exists(sock_path):
+        if is_socket_file(sock_path):
             try:
                 return unix_socket_urlopen(req, timeout, socket_path=sock_path)
             except urllib.error.HTTPError:
@@ -515,6 +549,30 @@ def loopback_urlopen(
                 # Stale socket file (gateway died / restarted TCP-only):
                 # connect never delivered anything, so TCP retry is safe.
     return build_loopback_opener().open(req, timeout=timeout)
+
+
+def is_socket_file(path: "str | os.PathLike[str]") -> bool:
+    """Whether *path*, or what it links to, is a unix socket this process can see.
+
+    Any other kind of file, a broken link and a path that may not be read are all
+    "no socket here", never an error.
+    """
+    try:
+        return stat.S_ISSOCK(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def gateway_socket_kwargs(port: int) -> dict[str, "os.PathLike[str]"]:
+    """:func:`loopback_urlopen`'s ``unix_socket_path`` for the gateway on *port*, if it has one.
+
+    For a call that carries the internal secret and names no session: on the socket the
+    kernel names the caller, while a TCP caller the gateway cannot read is refused.
+    """
+    from kiro_crew.dashboard.urls import dashboard_socket_path
+
+    path = dashboard_socket_path(port)
+    return {"unix_socket_path": path} if is_socket_file(path) else {}
 
 
 def stale_socket_refused(exc: BaseException) -> bool:

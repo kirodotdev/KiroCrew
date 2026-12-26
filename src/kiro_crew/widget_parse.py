@@ -16,6 +16,13 @@ than using a simpler regex:
   code, not markup).
 - A fence *inside* a widget body keeps the body opaque: a ``</mcwidget>`` inside
   that fence does not close the widget until the fence closes.
+- A closing fence glued to prose (```**Summary**, ```</mcwidget>) closes the
+  fence, and the glued text is read again as its own line, as ``parseBlocks``
+  does with ``GLUED_CLOSE`` / ``isGluedProse``. Text that starts with an ASCII
+  letter or ``_`` (```Summary) has an info string's shape and closes nothing, on
+  both sides.
+- A CRLF, a lone CR and an LF each end a line, and a body is joined with LF, as
+  ``parseBlocks`` splits its input. Spans still index ``raw`` as written.
 - An unterminated widget at end of input **is** emitted. This mirrors
   ``parseBlocks``'s ``flushWidget(!streaming)``: on final text the frontend marks
   such a widget ``complete: true`` and renders a real ``WidgetFrame`` for it (only
@@ -94,10 +101,34 @@ def _js_trim(s: str) -> str:
 _WIDGET_OPEN_RE = re.compile(rf'<mcwidget((?:{_JS_SPACE}+{_ASCII_WORD}+="[^"]*")*){_JS_SPACE}*>')
 _WIDGET_ATTR_RE = re.compile(rf'({_ASCII_WORD}+)="([^"]*)"')
 _WIDGET_CLOSE_RE = re.compile(r"</mcwidget>")
+#: The line endings ``parseBlocks`` splits on: a CRLF once, a lone CR, an LF.
+_LINE_END_RE = re.compile(r"\r\n|\r|\n")
 #: Mirrors ``FENCE_OPEN`` in ``useBlockAssembler.ts``: leading info-string
 #: whitespace is skipped, group 2 is the tag (first non-space, non-backtick
 #: run), and the rest of the info string may be anything but a backtick.
 _FENCE_OPEN_RE = re.compile(rf"^(`{{3,}}){_JS_SPACE}*({_FENCE_TAG_CHAR}*)[^`]*$")
+#: ECMAScript ``.`` without the ``s`` flag: any character but a line terminator.
+_JS_DOT = "[^\\n\\r\\u2028\\u2029]"
+#: Mirrors ``GLUED_CLOSE`` in ``useBlockAssembler.ts``: a backtick run glued to
+#: the text after it (```**Summary**). Group 2 is the glued text.
+_GLUED_CLOSE_RE = re.compile(rf"(`{{3,}})([^`]{_JS_DOT}*)\Z")
+#: Mirrors ``INFO_STRING_SHAPE``: a tag, optionally followed by whitespace or
+#: ``{`` and anything, or an attribute block on its own (```{r}).
+_INFO_STRING_SHAPE_RE = re.compile(
+    rf"(?:[A-Za-z_][^`{{{_JS_SPACE[1:-1]}]*(?:{_JS_SPACE}{_JS_DOT}*|\{{{_JS_DOT}*)?"
+    rf"|\{{{_JS_DOT}*)\Z"
+)
+
+
+def _is_glued_prose(rest: str) -> bool:
+    """Port of ``isGluedProse``: prose glued to a closing fence, not an info string."""
+    # PROSE_START is /^[\d*_#<>!~\p{L}]/u: an ASCII digit, a marker or a letter.
+    # isalpha() reads Python's Unicode tables and \p{L} the browser's: a letter
+    # newer than Python's tables (U+1C89 on 3.12) closes a fence only on the page.
+    if "`" in rest or not rest or not (rest[0] in "0123456789*_#<>!~" or rest[0].isalpha()):
+        return False
+    return not _INFO_STRING_SHAPE_RE.match(rest)
+
 
 #: Fence languages where a nested fence example is expected. Mirrors
 #: ``NESTABLE_LANGS`` in ``useBlockAssembler.ts``.
@@ -208,7 +239,9 @@ def parse_widgets(raw: str) -> List[ParsedWidget]:
     if not raw or "<mcwidget" not in raw:
         return []
 
-    lines = raw.split("\n")
+    lines = _LINE_END_RE.split(raw)
+    # Offset in ``raw`` of each line, so spans index the text as written.
+    starts = [0] + [m.end() for m in _LINE_END_RE.finditer(raw)]
     widgets: List[ParsedWidget] = []
     state = "outside"
     widget_buf: List[str] = []
@@ -219,8 +252,7 @@ def parse_widgets(raw: str) -> List[ParsedWidget]:
     fence_len = 0
     fence_nestable = False
     inner_fence_depth = 0
-    # Offset in ``raw`` of the line being read, and of the open widget's tag.
-    line_at = 0
+    # Offset in ``raw`` of the open widget's tag.
     widget_at = 0
 
     def flush_widget(end: int, truncated: bool = False) -> None:
@@ -243,9 +275,17 @@ def parse_widgets(raw: str) -> List[ParsedWidget]:
         widget_slug = ""
         widget_fence_tick = ""
 
-    for line in lines:
-        here = line_at
-        line_at += len(line) + 1
+    i = 0
+    reread: tuple[str, int] | None = None
+    while i < len(lines) or reread is not None:
+        if reread is not None:
+            # A glued closing run's remainder, read again as its own line
+            # (parseBlocks's ``lines[i] = glued[2]; i--``).
+            line, here = reread
+            reread = None
+        else:
+            line, here = lines[i], starts[i]
+            i += 1
         if state == "outside":
             masked = mask_inline_code(line)
             w_open = _WIDGET_OPEN_RE.search(masked)
@@ -278,10 +318,21 @@ def parse_widgets(raw: str) -> List[ParsedWidget]:
                     inner_fence_depth -= 1
                 else:
                     state = "outside"
-            elif fence_nestable:
+                continue
+            if fence_nestable:
                 inner = _FENCE_OPEN_RE.match(line)
                 if inner and len(inner.group(1)) == fence_len and inner.group(2):
                     inner_fence_depth += 1
+                    continue
+            glued = _GLUED_CLOSE_RE.match(line)
+            if (
+                glued
+                and inner_fence_depth == 0
+                and len(glued.group(1)) >= fence_len
+                and _is_glued_prose(glued.group(2))
+            ):
+                state = "outside"
+                reread = (glued.group(2), here + len(glued.group(1)))
             continue
 
         if state == "widget":
@@ -304,9 +355,23 @@ def parse_widgets(raw: str) -> List[ParsedWidget]:
             continue
 
         if state == "widget-fence":
-            widget_buf.append(line)
             if re.match(rf"^{re.escape(widget_fence_tick)}{_JS_SPACE}*$", line):
+                widget_buf.append(line)
                 state = "widget"
+                continue
+            glued = _GLUED_CLOSE_RE.match(line)
+            if (
+                glued
+                and len(glued.group(1)) >= len(widget_fence_tick)
+                and _is_glued_prose(glued.group(2))
+            ):
+                # Close the inner fence and read the glued text as a widget
+                # line, so a </mcwidget> glued after it still ends the widget.
+                widget_buf.append(glued.group(1))
+                state = "widget"
+                reread = (glued.group(2), here + len(glued.group(1)))
+                continue
+            widget_buf.append(line)
             continue
 
     # End of input: an open widget still flushes, matching parseBlocks's

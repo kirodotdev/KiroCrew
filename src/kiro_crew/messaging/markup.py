@@ -19,43 +19,93 @@ This lives in ``messaging`` rather than in one channel package because none of
 the three hazards is channel-specific: Discord, Telegram, iMessage, Weixin and
 WhatsApp all deliver a ``<thinking>`` block and a pipe table as written.
 
-Near-leaf: regex and string work whose one import from this package is
-:mod:`kiro_crew.messaging.tables`, itself stdlib-only, so it stays importable
-from any channel and adds nothing to a boot path.
+Near-leaf: regex and string work whose imports from this package are
+:mod:`kiro_crew.messaging.tables`, itself stdlib-only, and the fence machine of
+:mod:`kiro_crew.messaging.split`, which every channel that imports this module
+already loads, so it stays importable from any channel and adds nothing to a boot
+path.
 """
 
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 
+from kiro_crew.messaging.split import _advance, _Fence
 from kiro_crew.messaging.tables import _cells
 
 __all__ = [
+    "INLINE_CODE_RE",
     "MERMAID_INFO",
     "flatten_mermaid_body",
     "flatten_pipe_tables",
     "open_table_start",
     "open_thinking_start",
+    "strip_thinking_after",
     "strip_thinking_tags",
 ]
 
 # ── <thinking> blocks ──
 
-_THINKING_TAG_RE = re.compile(
-    r"<(?:thinking|antml:thinking)>.*?</(?:thinking|antml:thinking)>",
-    re.DOTALL,
-)
-#: An opener with no closer after it, so it owns the rest of the text. Applied
-#: only after the paired-block substitution above, which is what makes "no closer
-#: after it" true of whatever this matches.
-_THINKING_OPEN_RE = re.compile(r"<(?:thinking|antml:thinking)>.*\Z", re.DOTALL)
+_THINKING_OPENER_RE = re.compile(r"<(?:thinking|antml:thinking)>")
+_THINKING_CLOSER_RE = re.compile(r"</(?:thinking|antml:thinking)>")
 _THINKING_EDGE_TAG_RE = re.compile(r"^<[^>]+>|<[^>]+>$")
+#: Inline code: one backtick each side, on one line, the form every chat dialect
+#: shares. A channel converter that leaves it alone reads it from here, so a tag
+#: this module keeps as code is one that converter shows as code.
+INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+
+
+def _in_inline_code(spans: list[tuple[int, int]], at: int) -> bool:
+    """Whether offset *at* is inside one of *spans*, which are in order and disjoint."""
+    index = bisect_left(spans, (at,)) - 1
+    return index >= 0 and at < spans[index][1]
+
+
+def _thinking_blocks(text: str) -> tuple[list[tuple[int, int]], int | None]:
+    """The closed ``<thinking>`` blocks of *text*, and where one left open starts.
+
+    Read line by line, as the reply shows once its blocks are gone: an opener in
+    code (a fenced block, read by the shared fence machine, or inline code) is
+    text the reply shows, and inside a block only its closer counts. Removing a
+    block joins what sat either side of it into one line, which is read again.
+    An opener with no closer after it is the open one.
+    """
+    closed: list[tuple[int, int]] = []
+    fence: _Fence | None = None  # the fence open before the current line
+    head = ""  # the current line before ``pos``, its blocks removed
+    pos = 0
+    while pos <= len(text):
+        end = text.find("\n", pos)
+        end = len(text) if end < 0 else end
+        line = head + text[pos:end]
+        after = _advance(fence, line)
+        if fence is not None or after is not None:
+            fence, head, pos = after, "", end + 1
+            continue
+        spans = [match.span() for match in INLINE_CODE_RE.finditer(line)]
+        for opener in _THINKING_OPENER_RE.finditer(text, pos, end):
+            if _in_inline_code(spans, len(head) + opener.start() - pos):
+                continue
+            closer = _THINKING_CLOSER_RE.search(text, opener.end())
+            if closer is None:
+                return closed, opener.start()
+            closed.append((opener.start(), closer.end()))
+            head += text[pos : opener.start()]
+            pos = closer.end()
+            break
+        else:
+            head, pos = "", end + 1
+    return closed, None
 
 
 def strip_thinking_tags(
     text: str, *, strip_whitespace: bool = True, hide_partial: bool = False
 ) -> tuple[str, str]:
     """Split *text* into ``(visible answer, extracted reasoning)``.
+
+    A tag the reply shows as code (in a fenced block or inline code) is part of
+    the answer, so a reply about the tag, or a parser for it, arrives whole.
 
     ``hide_partial`` additionally drops an opener with no closer after it. It is
     for a channel that shows the answer WHILE it streams: without it a
@@ -66,36 +116,55 @@ def strip_thinking_tags(
     because a buffer read while the reply is still arriving legitimately ends
     mid-construct.
     """
+    closed, open_at = _thinking_blocks(text)
+    if hide_partial and open_at is not None:
+        closed.append((open_at, len(text)))
     thinking_parts: list[str] = []
-    for match in _THINKING_TAG_RE.finditer(text):
-        inner = _THINKING_EDGE_TAG_RE.sub("", match.group(0)).strip()
+    pieces: list[str] = []
+    at = 0
+    for start, end in closed:
+        inner = _THINKING_EDGE_TAG_RE.sub("", text[start:end]).strip()
         if inner:
             thinking_parts.append(inner)
-    cleaned = _THINKING_TAG_RE.sub("", text)
-    if hide_partial:
-        partial = _THINKING_OPEN_RE.search(cleaned)
-        if partial:
-            inner = _THINKING_EDGE_TAG_RE.sub("", partial.group(0)).strip()
-            if inner:
-                thinking_parts.append(inner)
-            cleaned = cleaned[: partial.start()]
+        pieces.append(text[at:start])
+        at = end
+    cleaned = "".join(pieces) + text[at:]
     if strip_whitespace:
         cleaned = cleaned.strip()
     return cleaned, "\n\n".join(thinking_parts)
 
 
+def strip_thinking_after(sent: str, text: str) -> str:
+    """*text*, the part of a reply that follows *sent*, less its ``<thinking>`` blocks.
+
+    For a channel that sends a reply in parts it cannot take back. The blocks are
+    those of the whole reply so far, read as :func:`strip_thinking_tags` reads it, so
+    a fence or inline code *sent* opened still makes a tag in *text* code. A block
+    *sent* opened is on screen up to there: of the rest of it, only a pair *text*
+    holds whole goes, as when each part was read alone. The text after such a block
+    is read as if the block were gone.
+    """
+    whole = sent + text
+    pieces: list[str] = []
+    at = len(sent)
+    for start, end in _thinking_blocks(whole)[0]:
+        if end <= at:
+            continue
+        if start < at:
+            inner = _THINKING_OPENER_RE.search(whole, at, end)
+            start = inner.start() if inner else end
+        pieces.append(whole[at:start])
+        at = end
+    return "".join(pieces) + whole[at:]
+
+
 def open_thinking_start(text: str) -> int | None:
     """Where an opener with no closer after it begins in *text*, else ``None``.
 
-    The patterns ``strip_thinking_tags(..., hide_partial=True)`` cuts with, read
-    on the unremoved *text*: paired blocks are blanked to the same length rather
-    than removed, so the offset needs no mapping back. shortcut: an opener that
-    only forms once a paired block is removed from inside it is not found; a
-    model would have to write that on purpose.
+    The offset in *text* itself where ``strip_thinking_tags(..., hide_partial=True)``
+    cuts: the same reading of the same text.
     """
-    blanked = _THINKING_TAG_RE.sub(lambda match: " " * len(match.group(0)), text)
-    partial = _THINKING_OPEN_RE.search(blanked)
-    return partial.start() if partial else None
+    return _thinking_blocks(text)[1]
 
 
 # ── pipe tables ──

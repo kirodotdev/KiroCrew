@@ -204,6 +204,14 @@ ERR_LAUNCH_AMBIGUOUS = (
 ERR_LAUNCH_ALREADY_RUNNING = (
     "'{app}' already has a window on screen ('{title}'), so it was NOT launched again."
 )
+#: The same refusal for an app whose only window the operator cannot see: minimized, or
+#: on another virtual desktop. The window is not named or read, since nothing may read a
+#: window that is not on screen, so the reply says how it can become one.
+ERR_LAUNCH_RUNNING_PARKED = (
+    "'{app}' is already running, but its window is minimized or on another virtual "
+    "desktop, so it was NOT launched again. Ask the user to bring that window to the "
+    "front, then call {tool}"
+)
 ERR_LAUNCH_FAILED = "could not launch '{app}': {detail}"
 # A denied launch TARGET deliberately has no string of its own: it reuses
 # ``REFUSAL_DENIED_APP`` via ``policy.check_app``, which is the same function and the
@@ -220,19 +228,22 @@ ERR_LAUNCH_FAILED = "could not launch '{app}': {detail}"
 POST_ACTION_SETTLE_SECS = 0.15
 
 # ── Observation channels ──
-# Was the ``computer_use.observations`` scope's item vocabulary; that scope is gone
-# and ``gate.permitted_observation_channels`` now returns all of these
-# unconditionally. Retained as the shared names the renderers and the screenshot
-# relay agree on, and as the seam an edition would narrow.
-# ``gate.apply_observation_ceiling`` is a pass-through today.
+# Was the ``computer_use.observations`` scope's item vocabulary; that scope is gone.
+# ``gate.permitted_observation_channels`` returns all of these, less
+# ``OBS_SCREENSHOT`` for a desktop agent session while the keystone
+# ``desktop_agent_screenshots`` leaf is not literally ``true``, and
+# ``gate.apply_observation_ceiling`` drops a screenshot only in that case. Nothing
+# else is narrowed. Retained as the shared names the renderers and the screenshot
+# relay agree on.
 OBS_A11Y_TREE = "a11y_tree"
 OBS_SCREENSHOT = "screenshot"
 OBS_OCR = "ocr"
 OBS_WINDOW_TITLES = "window_titles"
 OBS_FILE_PATHS = "file_paths"
 OBS_ELEMENT_VALUES = "element_values"
-# Every channel name; what ``permitted_observation_channels`` returns and what
-# the Settings snapshot enumerates.
+# Every channel name; what ``permitted_observation_channels`` returns for every
+# session but a desktop agent one with its screenshots off, and what the Settings
+# snapshot enumerates.
 ALL_OBSERVATION_CHANNELS: tuple[str, ...] = (
     OBS_A11Y_TREE,
     OBS_SCREENSHOT,
@@ -242,15 +253,21 @@ ALL_OBSERVATION_CHANNELS: tuple[str, ...] = (
     OBS_ELEMENT_VALUES,
 )
 
-# Seam text, unreachable today: ``permitted_observation_channels`` returns every
-# channel, so no screenshot is suppressed and this note is never emitted. Kept so
-# an edition that narrows observations again announces the omission (a model
-# that asked for pixels and got none retries in a loop unless told why).
+# The note a ``computer_get_state`` that asked for pixels carries when the
+# ``screenshot`` channel is withheld, so the model stops asking (a model that asked
+# for pixels and got none retries in a loop unless told why). ``permitted_observation_
+# channels`` withholds it for one reason today, the desktop agent's screenshot switch
+# being off, which has its own note below; this one is the seam for an edition that
+# narrows observations again.
 OBS_SUPPRESSED_KEY = "screenshot_suppressed_by"
 OBS_SUPPRESSED_BY_POLICY = "policy"
 OBS_SUPPRESSED_NOTE = (
     "Screenshot suppressed: your organization's security policy does not permit "
     "screen capture. The accessibility tree above is the full available detail."
+)
+OBS_SUPPRESSED_DESKTOP_NOTE = (
+    "Screenshot not taken: screenshots are off for the desktop agent. The "
+    "accessibility tree above is the full available detail."
 )
 GOVERNED_VALUE_PLACEHOLDER = "<redacted:policy>"
 
@@ -261,20 +278,19 @@ GOVERNED_VALUE_PLACEHOLDER = "<redacted:policy>"
 # this reason). See ``enable_state`` for the full rationale.
 STATE_FILE_NAME = "computer_use.json"
 STATE_KEY_ENABLED = "enabled"
-#: Which desktop driver runs: ``auto`` (the per-platform default), ``native``
-#: (Kiro Crew's own macOS/Windows driver) or ``upstream`` (the pinned open-source
-#: driver). Owner-only, like the enable.
-STATE_KEY_DRIVER = "driver"
-DRIVER_AUTO = "auto"
-DRIVER_NATIVE = "native"
-DRIVER_UPSTREAM = "upstream"
-DRIVER_CHOICES: tuple[str, ...] = (DRIVER_AUTO, DRIVER_NATIVE, DRIVER_UPSTREAM)
 STATE_KEY_ALLOWED_APPS = "allowed_apps"
 STATE_KEY_EXTRA_DENIED_APPS = "extra_denied_apps"
 #: Keep the screen awake while Computer Use acts. Owner-only and default off,
 #: because on macOS and Windows the hold also keeps the screen saver and the
 #: screen lock that follows it from starting.
 STATE_KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
+#: Run a private desktop on a Linux gateway with no desktop session. Owner-only and
+#: default off: only the Start and Stop setup actions write it, because the apps
+#: Computer Use opens there run outside the agent's sandbox.
+STATE_KEY_VIRTUAL_DESKTOP = "virtual_desktop"
+#: Let the desktop agent's ``computer_*`` results carry screenshots. Owner-only and
+#: default off: only a literal JSON ``true`` turns it on (``enable_state``).
+STATE_KEY_DESKTOP_AGENT_SCREENSHOTS = "desktop_agent_screenshots"
 
 # ── Snapshot index lifecycle ──
 # Element indices address a LIVE UI, so a cached snapshot is only usable for a
@@ -283,6 +299,8 @@ STATE_KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
 # handful of apps are ever in play in one turn; the cap bounds sidecar RSS.
 SNAPSHOT_TTL_SECS = 90
 MAX_INDEXED_APPS = 8
+#: Sessions a :class:`TurnFence` remembers, the one whose turn is the oldest dropped first.
+MAX_FENCED_SESSIONS = 4096
 
 # ── Screenshot ──
 # Computer use does NOT inherit browse's 1920/q70: the tree is the primary
@@ -578,8 +596,7 @@ REFUSAL_DISABLED = (
 REFUSAL_DENIED_APP = "'{app}' is a blocked target for computer use ({reason})."
 
 # ── App identity anchors: the two kinds this module builds; the rest are in ``app_identity`` ──
-#: The platform did not anchor this ref: macOS and Linux refs, and refs a downloaded
-#: driver builds from its own name fields.
+#: The platform did not anchor this ref: macOS and Linux refs.
 ANCHOR_UNSET = ""
 #: A launch target before its process exists, named by the catalog.
 ANCHOR_LAUNCH_TARGET = "launch_target"
@@ -921,6 +938,34 @@ class AmbiguousLaunchTarget(ComputerUseError):
         self.count = count
 
 
+class TurnFence:
+    """The latest turn each session used or released one thing in: an earlier one is late.
+
+    A turn's number only rises (``live_source.DrivingRegistry``). Not thread-safe: its owner
+    asks under the lock that guards the thing itself.
+    """
+
+    def __init__(self) -> None:
+        self._latest: dict[str, int] = {}
+
+    def late(self, session_key: str, turn: int | None) -> bool:
+        """Whether a later turn than *turn* was here; else *turn* is the latest now.
+
+        A call with no number (``kirocrew computer call``) is never late.
+        """
+        latest = self._latest.get(session_key, 0)
+        if turn is None or turn == latest:
+            return False
+        if turn < latest:
+            return True
+        # Last in the dict, so the first one is the session whose turn is the oldest.
+        self._latest.pop(session_key, None)
+        self._latest[session_key] = turn
+        if len(self._latest) > MAX_FENCED_SESSIONS:
+            del self._latest[next(iter(self._latest))]
+        return False
+
+
 # ── Frozen data containers ──
 
 
@@ -939,6 +984,12 @@ class AppRef:
     as the kernel reports it. An ``allowed_apps`` entry matches an anchored ref only
     when the driver vouches for that anchor (see ``app_identity``); ``key``,
     ``window_key`` and ``label`` do not read either field.
+
+    ``program_bundle_id`` is the id of a macOS ``.bundle`` that is not an application,
+    for a program with no ``.app`` above it. Only the deny paths of ``policy`` read it.
+    It is no part of ``bundle_id``, ``key`` or ``label``, so name resolution and the
+    allow-list answer as they do for a program with no id. A listing shows such a
+    program by its name, and leaves it out when a deny refuses it by that id.
     """
 
     name: str
@@ -948,6 +999,7 @@ class AppRef:
     window_title: str = ""
     anchor: str = ANCHOR_UNSET
     image_path: str = ""
+    program_bundle_id: str = ""
 
     @property
     def key(self) -> str:
@@ -985,6 +1037,19 @@ class AppRef:
 
 
 @dataclass(frozen=True)
+class LaunchScript:
+    """The script a Linux launch runs, as ``/proc`` reports only its interpreter's name."""
+
+    #: The absolute paths its command line may name it by; empty when none identifies it.
+    words: frozenset[str]
+    #: The names ``/proc/<pid>/exe`` may give the interpreter.
+    interpreters: frozenset[str]
+    #: The entry itself starts the interpreter (``Exec=python3 app.py``), so
+    #: ``LaunchIdentity.key`` is the interpreter's name and identifies no app.
+    interpreter_led: bool = False
+
+
+@dataclass(frozen=True)
 class LaunchIdentity:
     """What a launch target is called, BEFORE any process exists.
 
@@ -1001,11 +1066,13 @@ class LaunchIdentity:
     it matched), so it is carried here rather than rediscovered.
 
     ``key`` is that OS identity, empty when the platform has no second spelling.
-    :meth:`as_app_ref` is how it reaches the policy.
+    :meth:`as_app_ref` is how it reaches the policy. ``script`` only finds the
+    launched app's window; the policy never reads it.
     """
 
     display: str
     key: str = ""
+    script: "LaunchScript | None" = None
 
     def as_app_ref(self) -> "AppRef":
         """The :class:`AppRef` ``policy.check_app`` should be asked about.
@@ -1237,15 +1304,15 @@ class BackendStatus:
 class PermissionProbe:
     """ADVISORY macOS permission hints for the Settings UI.
 
-    Never a gate. ``responsible_hint`` names the process a user should actually
-    grant, because macOS attributes a TCC grant to the responsible parent of
-    the process tree (the packaged app, or the terminal that launched a dev
-    gateway) rather than to the sidecar that asks.
+    Never a gate. The app a user should actually grant is not part of a driver's
+    answer: macOS attributes a TCC grant to the process it holds responsible for the
+    tree (the packaged app, or the terminal that launched a dev gateway) rather than
+    to the sidecar that asks, and
+    :func:`~kiro_crew.computer_use.permissions.responsible_app` reads that.
     """
 
     accessibility: str = PERMISSION_UNKNOWN
     screen_recording: str = PERMISSION_UNKNOWN
-    responsible_hint: str = ""
 
 
 @dataclass(frozen=True)

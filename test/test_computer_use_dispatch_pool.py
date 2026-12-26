@@ -79,6 +79,7 @@ class _InvokeRequest(dict):
     def __init__(self, body: dict) -> None:
         super().__init__(internal_auth=True)
         self._body = body
+        self.headers = {"X-Session-Key": body.get("session_key", "")}
 
     async def json(self) -> dict:
         return self._body

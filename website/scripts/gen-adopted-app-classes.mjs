@@ -43,6 +43,7 @@ import { dirname, extname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { emittedClasses } from './check-phantom-classes.mjs'
+import { isMain } from './lib/isMain.mjs'
 
 const WEBSITE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const { Scanner } = createRequire(import.meta.url)('@tailwindcss/oxide')
@@ -220,6 +221,6 @@ async function main() {
   console.log(`${relative(WEBSITE, SAFELIST_PATH)}: ${classes.length} classes (${classes.length - kept.length} new)`)
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMain(import.meta.url)) {
   await main()
 }

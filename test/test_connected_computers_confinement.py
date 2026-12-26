@@ -21,6 +21,7 @@ import asyncio
 import json
 import os
 import secrets
+import signal
 import struct
 import sys
 from typing import Any
@@ -181,7 +182,7 @@ def test_r7_the_linux_plan_hands_bwrap_the_program_on_an_inherited_fd(tmp_path):
         argv = confined.argv
         at = argv.index("--seccomp")
         fd = int(argv[at + 1])
-        env_fd = int(argv[argv.index("--args") + 1])
+        env_fd = int(argv[argv.index(confinement._SAME_ROOT) + 4])
         assert confined.pass_fds == (fd, env_fd)
         assert at < argv.index("--"), "the filter is a bwrap option, not the child's"
         assert os.read(fd, 4096) == seccomp.program("x86_64")
@@ -211,6 +212,65 @@ def test_r7_read_only_binds_are_mounted_after_the_writable_root(tmp_path):
         assert argv[argv.index("--chdir") + 1] == str(root)
     finally:
         confined.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires Linux confinement")
+@pytest.mark.xdist_group(name="subprocess_spawn")
+def test_b05_the_child_runs_only_on_the_folder_that_was_checked(tmp_path, monkeypatch):
+    import subprocess
+
+    # The plan copies these from this process: unset, an LC_ line below is the step's own.
+    for name in confinement._ENV_KEPT:
+        monkeypatch.delenv(name, raising=False)
+    gate = tmp_path.resolve() / "gate"
+    root, other, scratch = gate / "root", gate / "other", gate / "scratch"
+    for folder in (root, other, scratch):
+        folder.mkdir(parents=True)
+    report = ["sh", "-c", "grep SigIgn /proc/self/status > ran; env >> ran"]
+    plain = {"PATH": "/usr/bin:/bin"}
+    first, second = tmp_path / "first", tmp_path / "second"
+    on_path = f"{first}:{second}:/usr/bin:/bin"
+
+    def child(argv: list[str], **env: str) -> confinement.Confined:
+        return LinuxPlan("/usr/bin/bwrap", machine="x86_64").wrap(
+            argv, root=str(root), scratch=str(scratch), env=env
+        )
+
+    def run(confined: confinement.Confined) -> int:
+        # The step reads its settings from the plan's descriptor, so it is passed.
+        try:
+            step = confined.argv[confined.argv.index("--") + 1 :]
+            done = subprocess.run(
+                step, cwd=root, env=plain, pass_fds=confined.pass_fds, check=False
+            )
+        finally:
+            confined.close()
+        return done.returncode
+
+    gate.chmod(0o311)  # an ancestor the user may search but not list
+    try:
+        unchanged = child(report, KC_MARK="1")
+        swapped, lookup = child(report), child(["tool"], PATH=on_path)
+        assert run(unchanged) == 0
+    finally:
+        gate.chmod(0o755)
+    seen = (root / "ran").read_text(encoding="utf-8").splitlines()
+    ignored = int(seen[0].split()[1], 16)
+    assert not ignored & (1 << (signal.SIGPIPE - 1) | 1 << (signal.SIGXFSZ - 1))
+    assert not any(line.startswith("LC_") for line in seen[1:])
+    assert "KC_MARK=1" in seen[1:]
+    # The first ``tool`` on PATH has no ``#!`` line: the shell runs that one.
+    for folder, body in ((first, "echo launcher"), (second, "#!/bin/sh\necho binary")):
+        folder.mkdir()
+        (folder / "tool").write_text(f"{body} > picked\n", encoding="utf-8")
+        (folder / "tool").chmod(0o755)
+    assert run(lookup) == 0
+    assert (root / "picked").read_text(encoding="utf-8") == "launcher\n"
+    # Between the check and the mount, the root's name comes to lead elsewhere.
+    root.rename(gate / "moved")
+    root.symlink_to(other)
+    assert run(swapped) != 0
+    assert not (other / "ran").exists()
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires Linux confinement")
@@ -884,6 +944,35 @@ async def test_a_self_test_cancelled_during_its_probe_kills_and_reaps_it(monkeyp
     with pytest.raises(asyncio.CancelledError):
         await task
     assert events == ["kill_and_reap", "cleanup"], "the probe is reaped before the witnesses go"
+
+
+class _SessionReportPlan:
+    """Runs a child that reports the session and process group it was started in."""
+
+    name = "session-report"
+
+    def wrap(self, argv, *, root, scratch, reads=(), env=None):
+        report = "import json, os; print(json.dumps({'sid': os.getsid(0), 'pgrp': os.getpgrp()}))"
+        return confinement.Confined(
+            [sys.executable, "-I", "-c", report], confinement.child_env(scratch), root
+        )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions and process groups")
+@pytest.mark.xdist_group(name="subprocess_spawn")
+async def test_the_probe_runs_outside_the_gateways_session_and_group(tmp_path):
+    # A terminal Ctrl+C signals the gateway's whole foreground group: a probe in it
+    # dies, and its empty answer reads as "did not confine".
+    class _Witness:
+        spec: dict = {}
+        scratch = str(tmp_path)
+
+    child = await confinement._run_probe(
+        _SessionReportPlan(), _Witness(), str(tmp_path), _LIVE_PROBE_SECS
+    )
+    assert child, "the reporting child answered"
+    assert child["sid"] != os.getsid(0)
+    assert child["pgrp"] != os.getpgrp()
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires Linux confinement")

@@ -14,6 +14,7 @@ import { renderWithProviders, createTestStore } from './helpers'
 import { CrewLogTab, CREW_LOG_FOLDS } from '../pages/chat/CrewLogPanel'
 import { api } from '../api/client'
 import { setActiveSlot, setSlotState, sseSubagentPending, syncSlotRunningFromServer } from '../store/chatSlice'
+import { i18nT } from '../i18n/t'
 
 const SLOT = 'chat-1'
 
@@ -244,8 +245,11 @@ describe('CrewLogTab', () => {
     expect(screen.getByText('Messages in this chat are not being saved.')).toBeInTheDocument()
     // A value the gateway does not recognise is said to be one BEFORE it is quoted, so it
     // is not read as the app misspelling a setting.
-    expect(screen.getByText(/^KIROCREW_CREW_LOG has a value that is not recognised, “fasle”/))
+    expect(screen.getByText(/^The gateway does not know the KIROCREW_CREW_LOG value “fasle”/))
       .toBeInTheDocument()
+    // The restart step links to the page that holds the restart button.
+    expect(screen.getByRole('link', { name: i18nT('pages.chat.crewLog.off_restart_link') }))
+      .toHaveAttribute('href', '/settings/about')
     expect(screen.queryByText(/0, false, no, off/)).not.toBeInTheDocument()
     // A warning, not the neutral empty state.
     const notice = screen.getByTestId('crew-log-off')
@@ -870,7 +874,7 @@ describe('CrewLogTab', () => {
     // and nothing naming it, and the SINGULAR form is the one this state produces most
     // often -- one lost `subagent/spawned` append is one child.
     expect(screen.getByText(
-      '1 subagent finished with no start in the record, so it has no row here. '
+      '1 subagent with no recorded start is left out of this list. '
       + 'Its credits are in this session\u2019s total.',
     )).toBeInTheDocument()
   })
@@ -892,7 +896,7 @@ describe('CrewLogTab', () => {
     await waitFor(() => expect(screen.getByText('Subagents')).toBeInTheDocument())
     fireEvent.click(screen.getByText('Subagents'))
     expect(screen.getByText(
-      '2 subagents finished with no start in the record, so they have no rows here. '
+      '2 subagents with no recorded start are left out of this list. '
       + 'Their credits are in this session\u2019s total.',
     )).toBeInTheDocument()
   })

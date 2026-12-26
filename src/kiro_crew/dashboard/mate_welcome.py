@@ -54,7 +54,7 @@ from typing import Any
 
 from kiro_crew import crewmate_prompts
 from kiro_crew import members as members_mod
-from kiro_crew.agent_files import ASSISTANT_DEFAULT_DISPLAY_NAME, ASSISTANT_MEMBER_NAME
+from kiro_crew.agent_files import ASSISTANT_DEFAULT_DISPLAY_NAME
 from kiro_crew.member_folder import open_member_folder
 
 logger = logging.getLogger(__name__)
@@ -82,8 +82,7 @@ _WELCOME_OFFER = _WELCOME_ASK_NAME + crewmate_prompts.text("welcome.offer_tools"
 #: (``member_mate_tools``): the user saves the name on its crewmate page.
 _WELCOME_OFFER_NO_TOOLS = _WELCOME_ASK_NAME + crewmate_prompts.text("welcome.offer_no_tools")
 
-#: Mate's welcome for a user with no other crewmate. ``{name}`` is its label,
-#: ``{key}`` its short name.
+#: Mate's welcome for a user with no other crewmate. ``{name}`` is its label.
 FIRST_WELCOME = _KICKOFF_PREAMBLE + _WELCOME_INTRO + _FIRST_OF_CREW + _WELCOME_OFFER
 
 #: Mate's welcome for a user who already has other crewmates.
@@ -239,7 +238,7 @@ def welcome_kickoff(
         template = (
             FIRST_WELCOME_WITH_CREW_NO_TOOLS if has_other_crewmates else FIRST_WELCOME_NO_TOOLS
         )
-    return template.format(name=label or ASSISTANT_DEFAULT_DISPLAY_NAME, key=ASSISTANT_MEMBER_NAME)
+    return template.format(name=label or ASSISTANT_DEFAULT_DISPLAY_NAME)
 
 
 #: One-time claim under the member's directory (``members/<slug>/``).
@@ -388,6 +387,7 @@ def dispatch_hidden_turn(
     actor: str = "gateway",
     mirror_reply_only: bool = False,
     sound_automation: bool | None = None,
+    goal_checkin: bool = False,
 ) -> bool:
     """Run *prompt* as one gateway-authored turn in *slot*, with no user row for it.
 
@@ -402,6 +402,11 @@ def dispatch_hidden_turn(
 
     With *mirror_reply_only* a linked thread or channel gets only the turn's
     final reply (the goal check-ins' Heartbeat passes it).
+
+    *goal_checkin* marks the turn as one of the crewmate's own check-ins
+    (``goal_reminder.fire`` alone passes it): the turn sets
+    ``slot._turn_goal_checkin``, the one turn a self-apply list may skip a card in
+    (``handlers.guide.REQ_CHECKIN_TURN``).
 
     *sound_automation* is a server-only sound hint for runtime-authored turns such
     as worker reports and an app's Bot wake. ``None`` lets the turn actor decide,
@@ -451,6 +456,7 @@ def dispatch_hidden_turn(
                 _turn_actor=actor,
                 _mirror_reply_only=mirror_reply_only,
                 _sound_automation=sound_automation,
+                _goal_checkin=goal_checkin,
             ),
         ),
     )

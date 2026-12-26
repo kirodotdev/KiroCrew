@@ -21,6 +21,7 @@ import argparse
 import asyncio
 import importlib
 import json
+import shutil
 import sys
 import urllib.parse
 from collections.abc import Callable
@@ -132,21 +133,26 @@ def _print_git_update_hint(fetched: FetchedApp | None) -> None:
         return
     # Call-time import, as in ``_resolve_install_source``: the ``cli_commands``
     # facade serves this module's names and does not own this one.
+    import socket
+
     from kiro_crew.shell_quoting import shell_quoted
 
     # Quoted, so a data home with a space in its path still pastes as one argument.
     checkout = shell_quoted(str(fetched.checkout))
+    # The same test as the `app update` refusal, so the hint never names a
+    # command that refuses on this platform.
+    if hasattr(socket, "AF_UNIX"):
+        then = f"then kirocrew app update {fetched.name}"
+    else:
+        then = "then press Update (or Sync) on the app's page in the dashboard"
     if fetched.branch:
-        print(
-            f"   To update it later: git -C {checkout} pull, "
-            f"then kirocrew app update {fetched.name}"
-        )
+        print(f"   To update it later: git -C {checkout} pull, {then}")
         return
     # A tag clone fetches only that tag, so a pull would never move it.
     print(
         f"   It is pinned to a tag. To move it to another one: "
         f"git -C {checkout} fetch --depth 1 origin tag <tag>, "
-        f"git -C {checkout} checkout <tag>, then kirocrew app update {fetched.name}"
+        f"git -C {checkout} checkout <tag>, {then}"
     )
 
 
@@ -402,6 +408,18 @@ def _app_declares_backend(app_name: str) -> bool:
     if manifest is None:
         return True
     return bool(getattr(getattr(manifest, "backend", None), "entryPoint", ""))
+
+
+def _release_app_dependencies(app_name: str) -> None:
+    """Only the gateway uninstalls dependencies, so an app removed out here keeps them all."""
+    from kiro_crew.apps.dependency_ledger import release_dependencies
+
+    warning = release_dependencies(app_name)
+    if warning:
+        print(
+            f"⚠️  {warning} To retry, run this command again with no gateway running.",
+            file=sys.stderr,
+        )
 
 
 def _warn_backend_not_stopped(app_name: str) -> None:
@@ -931,6 +949,8 @@ def _handle_app(args: argparse.Namespace) -> None:
             try:
                 reg = register_app(args.name)
                 _print_file_only_app_result(args.name, enabled=True)
+                for warning in result.warnings:
+                    print(f"⚠️  {safe_terminal_line(warning)}", file=sys.stderr)
                 if reg.agents:
                     print(f"   Agents registered: {len(reg.agents)}")
                 if reg.skills:
@@ -1098,6 +1118,7 @@ def _handle_app(args: argparse.Namespace) -> None:
             cleanup = discard_app_session_pointers(args.name)
             print(f"✅ {result.message}")
             _print_pointer_cleanup(args.name, cleanup)
+            _release_app_dependencies(args.name)
             if declares_backend or recorded_port is not None:
                 _warn_backend_not_stopped(args.name)
             if not deregistered:
@@ -1118,6 +1139,7 @@ def _handle_app(args: argparse.Namespace) -> None:
             # it runs here rather than only on the success path.
             if _app_already_gone(result):
                 _print_pointer_cleanup(args.name, discard_app_session_pointers(args.name))
+                _release_app_dependencies(args.name)
             print(f"❌ {result.error}", file=sys.stderr)
             sys.exit(1)
 
@@ -1231,6 +1253,11 @@ def _handle_app(args: argparse.Namespace) -> None:
 
         # Quoted, so a folder with a space in its path still pastes as one argument.
         if include_ui:
+            if shutil.which("npm") is None:
+                print(
+                    "   ⚠️  npm is not on PATH. The UI build needs Node.js and npm: "
+                    "install Node.js (npm comes with it) from https://nodejs.org"
+                )
             # One command per line: Windows PowerShell 5.1 rejects `&&`.
             print(f"   cd {shell_quoted(f'{app_dir}/ui')}")
             print("   npm install")

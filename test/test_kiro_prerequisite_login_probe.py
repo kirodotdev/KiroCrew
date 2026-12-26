@@ -28,6 +28,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 
 import kiro_crew.sandbox as sandbox_mod
 from kiro_crew import lts_boot

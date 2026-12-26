@@ -9,6 +9,8 @@ scan returned, so no retired slot was ever closed. Pinned here:
 * a retire written after a scan is found by the next scan, and its destroy clears it;
 * a directory that changed too recently to trust its stamp is walked again;
 * a walk that could not read every file keeps no "no pending close";
+* an answer naming more crews than the memo keeps is used whole and walked again,
+  while one at the cap is kept;
 * with remote dispatch off, the sweep reads nothing;
 * a board with no pending close among many closed items answers no board.
 """
@@ -109,7 +111,7 @@ def test_a_second_scan_of_an_unchanged_store_reads_no_item_file(home, reads):
     _settle(4)
 
     assert work_ledger.boards_with_pending_close() == [_key(2)]
-    assert len(reads) == 3 * 6 + 1  # board 2 stops at its first item, the rest read whole
+    assert len(reads) == 4 * 6  # every board read whole, board 2 too: each crew is named
     reads.clear()
 
     assert work_ledger.boards_with_pending_close() == [_key(2)]
@@ -125,7 +127,7 @@ def test_a_retire_after_a_scan_is_found_and_its_destroy_clears_it(home, reads):
     reads.clear()
     assert work_ledger.boards_with_pending_close() == [_key(1)]
     # Only the board that changed was walked.
-    assert len(reads) == 4 and all(name.startswith("it_0001") for name in reads)
+    assert len(reads) == 5 and all(name.startswith("it_0001") for name in reads)
 
     _write_item(1, 3, binding={**_RETIRED, "state": "destroyed"})
     assert work_ledger.boards_with_pending_close() == []
@@ -142,7 +144,7 @@ def test_a_directory_changed_inside_the_settle_margin_is_walked_again(home, read
     assert work_ledger.boards_with_pending_close() == [_key(0)]
     reads.clear()
     assert work_ledger.boards_with_pending_close() == [_key(0)]
-    assert len(reads) == 1 + 3
+    assert len(reads) == 3 + 3
 
 
 def test_a_walk_started_inside_the_settle_margin_is_not_cached(home, reads, monkeypatch):
@@ -185,6 +187,27 @@ def test_a_walk_that_missed_a_file_is_not_kept_as_no_pending_close(home, monkeyp
     assert work_ledger.boards_with_pending_close() == [_key(0)]
 
 
+def test_an_answer_over_the_crew_cap_is_used_whole_and_not_kept(home, reads, monkeypatch):
+    # Through the facade, which writes every owner. raising=False: on a tree without
+    # the cap this test fails at the memo check below, not here.
+    monkeypatch.setattr(work_ledger, "_PENDING_CLOSE_CREWS_MAX", 2, raising=False)
+    _store(2, 3)
+    for board, crews in ((0, 3), (1, 2)):  # board 0 over the cap, board 1 at it
+        for index in range(crews):
+            pair = {"worker_instance_id": f"crew-{index}", "worker_session_key": f"slot-{index}"}
+            _write_item(board, index, binding={**_RETIRED, **pair})
+    _settle(2)
+
+    assert work_ledger.boards_with_pending_close() == [_key(0), _key(1)]
+    kept = [crews for _stamp, crews in work_ledger_remote._PENDING_CLOSE_MEMO.values()]
+    assert kept == [frozenset({"crew-0", "crew-1"})]
+    reads.clear()
+
+    # Only the board over the cap is read again, and its third crew is still named.
+    assert work_ledger.boards_with_pending_close(lambda crew: crew == "crew-2") == [_key(0)]
+    assert sorted(reads) == [f"it_0000{index:04x}.json" for index in range(3)]
+
+
 def test_a_listing_failure_is_not_kept_as_no_pending_close(home):
     _store(1, 3, pending=(0,))
     _settle(1)
@@ -210,7 +233,7 @@ def test_with_remote_dispatch_off_the_sweep_reads_no_item_file(home, reads, monk
 
     _store(2, 3, pending=(1,))
     monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: False)
-    assert remote_puller._boards_to_close() == []
+    assert remote_puller._boards_to_close(None) == []
     assert reads == []
 
 

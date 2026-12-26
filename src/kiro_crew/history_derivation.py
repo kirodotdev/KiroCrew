@@ -19,8 +19,9 @@ import contextlib
 import json
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
+from kiro_crew import history_archive_tail
 from kiro_crew.execution_context import MEMORY_MODES
 from kiro_crew.history_files import transcript_lock_stems
 from kiro_crew.history_locks import HistoryLockTimeout
@@ -28,6 +29,8 @@ from kiro_crew.history_projection import drop_persisted_tail_prefix
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
+
+_T = TypeVar("_T")
 
 
 # Canonical set of memory_mode values that mark a session private — never
@@ -255,7 +258,9 @@ def _withhold_if_restricted(self: ConversationLog, key: str) -> None:
     """Raise :class:`TranscriptWithheld` unless *key*'s line permits derivation.
 
     Called INSIDE ``_locked(key)`` so the verdict describes the same file
-    state the caller's row read sees. An absent file (no line yet) is not a
+    state the caller's row read sees. A caller that reads without the lock
+    (``chunk_session``) instead confirms afterwards, under it, that the files
+    did not move, which covers a privacy edit too. An absent file (no line yet) is not a
     refusal. A line that cannot be READ is refused too, but as
     :class:`TranscriptBusy`: nothing about the session's privacy was measured,
     so a handler that maps the two must not tell the user the chat is
@@ -282,6 +287,29 @@ def derive_messages(self: ConversationLog, key: str) -> list[dict]:
         return self.read_messages(key)
 
 
+def _governed_rows_with_rotated_head(log: ConversationLog, key: str) -> list[dict]:
+    """*key*'s archived and live rows, or none when it has no live transcript.
+
+    The live file's line governs the archived rows too, so without that file
+    nothing says whether they may be derived from. Called inside the hold that
+    validated the line.
+    """
+    return log._read_messages_with_rotated_head(key) if log.has_log(key) else []
+
+
+def derive_messages_full(self: ConversationLog, key: str) -> list[dict]:
+    """Guarded twin of :meth:`derive_messages` led by *key*'s own rotated archive head.
+
+    The rows size rotation moved out of *key*'s transcript come first, read in the
+    hold that validates the line, so a rotation cannot land between the two reads.
+    A *key* with no live transcript has no rows here, archived ones included.
+    Raises ``OSError`` when the archive cannot be listed: its rows are unknown.
+    """
+    with self.derivation_hold(transcript_lock_stems(key)):
+        self._withhold_if_restricted(key)
+        return _governed_rows_with_rotated_head(self, key)
+
+
 def derive_messages_chained(self: ConversationLog, key: str) -> list[dict]:
     """Guarded twin of :meth:`read_messages_chained` (see :meth:`derive_messages`)."""
     rows, _keys = self.derive_messages_chained_with_keys(key)
@@ -299,7 +327,9 @@ def derive_messages_chained_full_with_keys(
     read. Returning the settled keys lets a publication revalidate the same
     chain after work derived from these rows is ready to commit.
     """
-    return self._derive_settled_chain_rows(key, self._read_messages_with_rotated_head)
+    return self._derive_settled_chain_rows(
+        key, lambda member: _governed_rows_with_rotated_head(self, member)
+    )
 
 
 def _read_messages_with_rotated_head(self: ConversationLog, key: str) -> list[dict]:
@@ -314,15 +344,13 @@ def _read_messages_with_rotated_head(self: ConversationLog, key: str) -> list[di
     return rotated + drop_persisted_tail_prefix(rotated, live)
 
 
-def _derive_settled_chain_rows(
-    self: ConversationLog, key: str, read_member_rows: Callable[[str], list[dict]]
-) -> tuple[list[dict], tuple[str, ...]]:
-    """Resolve, lock, revalidate and withhold *key*'s chain, then read it.
+@contextlib.contextmanager
+def _settled_chain_hold(self: ConversationLog, key: str) -> Iterator[list[str] | None]:
+    """Resolve, lock, revalidate and withhold *key*'s chain; yield it inside the hold.
 
-    The one fence behind :meth:`derive_messages_chained_with_keys` and
-    :meth:`derive_messages_chained_full_with_keys`: the two differ only in
-    *read_member_rows*, called once per settled member, in chain order, after
-    every member's line has been validated inside the hold.
+    Yields the chain the index settled on, or ``None`` when it knows no chain for
+    *key*. Every member's line has been validated before the body runs, and the
+    body runs while every member is still locked.
     """
     keys = self.chained_keys(key) or [key]
     stems = {stem for chained in keys for stem in transcript_lock_stems(chained)}
@@ -337,15 +365,43 @@ def _derive_settled_chain_rows(
             raise TranscriptBusy(f"transcript chain for {key!r} changed while it was being locked")
         for chained in settled:
             self._withhold_if_restricted(chained)
-        validated_keys = tuple(settled)
+        yield settled_chain or None
+
+
+def _derive_settled_chain_rows(
+    self: ConversationLog, key: str, read_member_rows: Callable[[str], list[dict]]
+) -> tuple[list[dict], tuple[str, ...]]:
+    """Resolve, lock, revalidate and withhold *key*'s chain, then read it.
+
+    The one fence behind :meth:`derive_messages_chained_with_keys` and
+    :meth:`derive_messages_chained_full_with_keys`: the two differ only in
+    *read_member_rows*, called once per settled member, in chain order, after
+    every member's line has been validated inside the hold.
+    """
+    with self._settled_chain_hold(key) as settled_chain:
         if not settled_chain:
             # Preserve read_messages_chained's shared-cache identity when the
             # index knows no chain for this key.
-            return read_member_rows(key), validated_keys
+            return read_member_rows(key), (key,)
         rows: list[dict] = []
-        for chained in settled:
+        for chained in settled_chain:
             rows.extend(read_member_rows(chained))
-        return rows or read_member_rows(key), validated_keys
+        return rows or read_member_rows(key), tuple(settled_chain)
+
+
+def derive_within_chain(
+    self: ConversationLog, key: str, read: Callable[[tuple[str, ...]], _T]
+) -> _T:
+    """``read(validated)``, run under the same fence as :meth:`derive_messages_chained_full_with_keys`.
+
+    For a reader that needs only part of the chain (a page of its newest rows): the
+    chain is resolved, locked and every member's line validated first, so a
+    restricted or unreadable line is refused before *read* runs, and *read* runs
+    while the chain is still locked. *validated* is the chain those checks covered,
+    so a reader that resolves the chain again can refuse one that grew.
+    """
+    with self._settled_chain_hold(key) as settled_chain:
+        return read(tuple(settled_chain or [key]))
 
 
 def derive_messages_chained_with_keys(
@@ -378,7 +434,19 @@ def derive_recent(
     max_messages: int = 20,
     roles: AbstractSet[str] | None = None,
 ) -> list[dict]:
-    """Guarded twin of :meth:`recent` (see :meth:`derive_messages`)."""
+    """Guarded twin of :meth:`recent` (see :meth:`derive_messages`).
+
+    Rows size rotation archived complete a live file that holds fewer than
+    *max_messages*, read in the same hold. Raises
+    :class:`~kiro_crew.history_archive_tail.ArchivedRowsUnreadable`, which carries
+    the rows it did read, when the archive cannot complete them: a segment it needs
+    does not read, is gone, or holds fewer rows than were written to it.
+    """
     with self.derivation_hold(transcript_lock_stems(key)):
         self._withhold_if_restricted(key)
-        return self.recent(key, max_messages, roles)
+        rows, whole = history_archive_tail.recent(
+            self, key, max_messages, roles, 0, all_recorded=True
+        )
+    if not whole:
+        raise history_archive_tail.ArchivedRowsUnreadable(key, rows)
+    return rows

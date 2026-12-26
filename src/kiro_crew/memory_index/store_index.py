@@ -42,7 +42,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
-from kiro_crew import memory_v2
+from kiro_crew import _sqlite_compat, memory_v2
 from kiro_crew.memory_index import changelog
 from kiro_crew.memory_index.build_child import CHILD_TIMEOUT_SECS
 from kiro_crew.memory_index.contract import (
@@ -61,9 +61,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 INDEX_MODES: Final = ("off", "shadow", "on")
-#: Names the text a doc's words are cut from (:func:`fact_search_text`). A build
-#: records it, so one whose words were cut from another text rebuilds.
-DOC_WORDS: Final = "w2"
+#: Names the text a doc's words are cut from (:func:`fact_search_text`) and how
+#: ``memory_v2.terms`` cuts it. A build records it, so one whose words were cut
+#: another way rebuilds. ``w3``: an Indic word is kept whole across its vowel signs
+#: and counts from three code points.
+DOC_WORDS: Final = "w3"
 #: Changes applied in line before a search; more than this rebuilds instead.
 CATCH_UP_MAX: Final = 2000
 #: Applied log rows a catch-up lets pile up before it trims them, so one write
@@ -286,7 +288,7 @@ class StoreIndex:
                 changelog.install(store.db, store._lineage)
                 store.db.execute("COMMIT")
             except Exception:
-                store.db.execute("ROLLBACK")
+                _sqlite_compat.rollback_if_open(store.db)
                 logger.warning("memory index: could not install the change log", exc_info=True)
                 return False
             # Writes made while no log existed reached no index: whatever build is

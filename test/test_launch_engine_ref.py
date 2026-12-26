@@ -109,7 +109,11 @@ class _Response:
 
 
 class TestReleaseTagExists:
-    def test_asks_trusted_git_for_exactly_that_tag(self, monkeypatch, trusted_git) -> None:
+    @pytest.mark.parametrize("windows", [False, True])
+    def test_asks_trusted_git_for_exactly_that_tag(self, monkeypatch, trusted_git, windows) -> None:
+        """On Windows the argv pins Schannel at command scope: the masked system
+        gitconfig is where Git for Windows' installer selects it."""
+        monkeypatch.setattr(ec2.platform_compat, "IS_WINDOWS", windows)
         seen: dict = {}
 
         def fake_run(argv, **kw):
@@ -119,8 +123,10 @@ class TestReleaseTagExists:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
         assert ec2.release_tag_exists("v0.7.0") is True
+        tls = ["-c", "http.sslBackend=schannel"] if windows else []
         assert seen["argv"] == [
             _TRUSTED_GIT,
+            *tls,
             "ls-remote",
             "--exit-code",
             "--tags",
@@ -131,6 +137,9 @@ class TestReleaseTagExists:
         assert seen["kw"]["stdin"] is subprocess.DEVNULL
         assert seen["kw"]["timeout"] == ec2._REF_PROBE_TIMEOUT_SECONDS
         assert seen["kw"]["encoding"] == "utf-8"
+        # The pin restores one key; the system and global files stay masked.
+        assert seen["kw"]["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
+        assert seen["kw"]["env"]["GIT_CONFIG_GLOBAL"] == os.devnull
 
     def test_git_reads_nothing_anyone_planted(self, monkeypatch, trusted_git) -> None:
         """No inherited GIT_*, no global / system config, no prompt for a credential,

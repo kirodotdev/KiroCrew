@@ -76,14 +76,28 @@ class TestYolo:
         assert "already ON" in d.client.sent[-1][1]
 
     @pytest.mark.asyncio
-    async def test_a_refused_activation_is_reported_as_denied(self) -> None:
+    @pytest.mark.parametrize(
+        ("policy_permits_yolo", "expected"),
+        [
+            (True, "❌ YOLO mode was not turned on. Nothing changed; try again."),
+            (False, "🔒 YOLO mode is disabled by your organization's policy."),
+        ],
+    )
+    async def test_a_refused_activation_is_reported_as_denied(
+        self, monkeypatch: pytest.MonkeyPatch, policy_permits_yolo: bool, expected: str
+    ) -> None:
+        # A policy denial is named, so the owner is not told to retry it.
+        from kiro_crew import safety_override_grant
+
+        monkeypatch.setattr(safety_override_grant, "_yolo_policy_resolved", True)
+        monkeypatch.setattr(safety_override_grant, "_yolo_policy_permitted", policy_permits_yolo)
         so = self._grant()
         so.activate.return_value = SimpleNamespace(active=False)
         d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
         with mock.patch.object(webex_dispatch, "safety_override", return_value=so):
             with mock.patch.object(webex_dispatch, "sel") as sel_mock:
                 await d.handle_message(_inbound("/yolo on"))
-        assert "Couldn't turn YOLO on" in d.client.sent[-1][1]
+        assert d.client.sent[-1][1] == expected
         assert sel_mock.return_value.log_api_access.call_args.kwargs["outcome"] == "denied"
 
     @pytest.mark.asyncio
@@ -167,6 +181,28 @@ class TestDashboardLink:
         op = sel_mock.return_value.log_api_access.call_args.kwargs
         assert op["operation"] == "webex.dashboard_token"
         assert op["outcome"] == "ok"
+
+    @pytest.mark.asyncio
+    async def test_the_local_fallback_names_the_held_loopback_literal(self, monkeypatch) -> None:
+        """No ``dashboard.url``: the link falls back to the local port, and while
+        another process holds the loopback family the gateway could not bind, it
+        names the literal the gateway holds. The whole token arrives: the literal
+        origin is the one the redactor treats differently from ``localhost``."""
+        from kiro_crew.dashboard.urls import parse_dashboard_url
+        from kiro_crew.instances import run_marker
+
+        monkeypatch.delenv("KIROCREW_PORT", raising=False)
+        _, port = parse_dashboard_url("")
+        # ``getattr``: prove.py runs this against the base, which has no writer.
+        getattr(run_marker, "write_login_host", lambda *_a: None)(port, "127.0.0.1")
+        d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
+        d.cfg.dashboard = SimpleNamespace(url="")
+
+        with mock.patch("kiro_crew.dashboard.token_auth.generate_token", return_value=self.TOKEN):
+            with mock.patch.object(webex_dispatch, "sel"):
+                await d.handle_message(_inbound("/kirocrew dashboard"))
+
+        assert f"http://127.0.0.1:{port}/?token={self.TOKEN}" in d.client.sent[-1][1]
 
     @pytest.mark.asyncio
     async def test_a_non_direct_room_is_refused(self) -> None:

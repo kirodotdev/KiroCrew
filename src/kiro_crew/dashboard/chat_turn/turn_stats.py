@@ -11,6 +11,8 @@ import math
 import time
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
+from kiro_crew import model_registry
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS
 from kiro_crew.dashboard.cache_rewrite import (
     CACHE_LIKELY,
     CACHE_REWRITE,
@@ -23,6 +25,7 @@ from kiro_crew.dashboard.state import row_mid
 from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.llm_helpers import (
     _NO_PRIOR_STATS,
+    _sum_usage,
     engine_attributed_model,
     provider_active_model,
     usage_has_billing,
@@ -62,6 +65,9 @@ if TYPE_CHECKING:
         read_turn_model,
         record_interaction_event,
         telemetry_channel_of,
+    )
+    from kiro_crew.dashboard.chat_turn.background_compaction import (
+        _start_background_summary,
     )
     from kiro_crew.dashboard.chat_turn.file_changes import _turn_rows
     from kiro_crew.dashboard.chat_turn.mcp_session import _redact_acp_string
@@ -249,6 +255,9 @@ def _attach_turn_stats(
     cache_rewrite: bool = False,
     cache_likely: bool = False,
     first_event_ms: int = 0,
+    first_visible_ms: int = 0,
+    reasoning_effort: str | None = None,
+    model_source: object = None,
 ) -> bool:
     """Attach per-turn stats to the turn's last reply row.
 
@@ -272,6 +281,9 @@ def _attach_turn_stats(
     ``first_event_ms`` is the prompt stream's open to its first event of any
     kind (a tool call counts), so a slow ``ttft_ms`` can be split into the
     wait before the prompt went out and the wait for the model.
+    ``first_visible_ms`` has ``ttft_ms``'s start but stops at the first text or
+    tool call the runner receives, so a thought does not stop it
+    (``_FirstVisibleClock.mark_visible``).
     Zero/empty fields are omitted so the frontend renders only what the
     provider actually reported.
 
@@ -292,7 +304,15 @@ def _attach_turn_stats(
     that probably did (see ``dashboard/cache_rewrite.py``).
     """
     stats = turn_stats_meta(
-        elapsed_ms, credits, cost_usd, model, cache_rewrite=cache_rewrite, cache_likely=cache_likely
+        elapsed_ms,
+        credits,
+        cost_usd,
+        model,
+        cache_rewrite=cache_rewrite,
+        cache_likely=cache_likely,
+        # The turn's provider (never slot._acp_client, whose harness reads unknown).
+        model_source=model_source,
+        reasoning_effort=reasoning_effort,
     )
     if stats is None:
         return False
@@ -300,6 +320,8 @@ def _attach_turn_stats(
         stats["ttft_ms"] = int(ttft_ms)
     if first_event_ms > 0:
         stats["first_event_ms"] = int(first_event_ms)
+    if first_visible_ms > 0:
+        stats["first_visible_ms"] = int(first_visible_ms)
     if retries > 0:
         stats["retries"] = int(retries)
     row = _completed_reply_row(slot, turn_boundary, turn_start_mid)
@@ -329,18 +351,29 @@ class _FirstVisibleClock:
     (a synthetic or nested prompt) never measures, leaving ``ms`` at 0.
     The runner starts a second one at the prompt stream's open and stops it at
     the stream's first event, for ``first_event_ms``.
+    ``visible_ms`` is a second reading from the same start, stopped by
+    :meth:`mark_visible` at the first text or tool call the runner receives,
+    so a thought does not stop it (``first_visible_ms``). A model that thinks
+    for minutes before it writes reads fast on ``ms`` and slow here.
     ``clock`` must be the same clock ``t0`` was read from.
     """
 
     def __init__(self, t0: float | None, clock: Callable[[], float] = time.monotonic) -> None:
         self._t0 = t0
+        self._visible_t0 = t0
         self._clock = clock
         self.ms = 0
+        self.visible_ms = 0
 
     def mark(self, wire: str) -> None:
         if wire and self._t0 is not None:
             self.ms = int((self._clock() - self._t0) * 1000.0)
             self._t0 = None
+
+    def mark_visible(self) -> None:
+        if self._visible_t0 is not None:
+            self.visible_ms = int((self._clock() - self._visible_t0) * 1000.0)
+            self._visible_t0 = None
 
 
 def _turn_clock(
@@ -390,12 +423,16 @@ def _session_selected_auto(slot: Any) -> str:
 def _turn_effort(turn: Any) -> str:
     """The reasoning effort this turn asked its session for, for the usage row.
 
-    Read off the allocation the turn built at admission (``_allocation_kwargs``),
-    never off the slot when the turn ends: a level picked while the reply
-    streams is written to the slot at once and the session takes it at the next
-    turn, so the slot then names the NEXT turn's. ``""`` when the turn named
-    none: no level picked, or a turn that ended before its admission.
+    Read the successfully applied turn-kind level first, otherwise the allocation
+    the turn built at admission (``_allocation_kwargs``). Never read the slot when
+    the turn ends: a level picked while the reply streams is written to the slot
+    at once and the session takes it at the next turn, so the slot then names the
+    NEXT turn's. ``""`` when the turn named none: no level picked, or a turn that
+    ended before its admission.
     """
+    applied = getattr(turn, "_applied_turn_effort", "")
+    if isinstance(applied, str) and applied:
+        return applied
     asked = getattr(turn, "_allocation_kwargs", None) or {}
     return asked.get("reasoning_effort_override") or ""
 
@@ -648,6 +685,15 @@ def _cache_estimate_on() -> bool:
     return cfg is not None and cfg.dashboard.turn_cache_estimate is True
 
 
+def _read_reported_effort(source: object) -> str:
+    """Read the harness report; an unavailable reading stays unknown."""
+    try:
+        value = getattr(source, "reported_effort", None)
+    except Exception:
+        return ""
+    return value if isinstance(value, str) else ""
+
+
 def turn_stats_meta(
     elapsed_ms: int,
     credits: float,
@@ -656,6 +702,8 @@ def turn_stats_meta(
     *,
     cache_rewrite: bool = False,
     cache_likely: bool = False,
+    model_source: object = None,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any] | None:
     """The ``meta.turn_stats`` value the footer renders, or None for nothing to show.
 
@@ -676,10 +724,23 @@ def turn_stats_meta(
         stats["credits"] = round(credits, 4)
     if math.isfinite(cost_usd) and cost_usd > 0:
         stats["cost_usd"] = round(cost_usd, 6)
+    from kiro_crew.dashboard.chat_persistence import cap_effort_capability_levels
+
+    effort = _read_reported_effort(model_source) if reasoning_effort is None else reasoning_effort
+    accepted = cap_effort_capability_levels([effort], source="turn footer")
+    effort = accepted[0] if accepted else ""
     if model:
         safe_model = _redact_acp_string(model)
         if len(safe_model) <= _MAX_MODEL_ID_LEN:
-            stats["model"] = safe_model
+            if (
+                harness_of(model_source) in ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS
+                and safe_model.strip().lower() != "auto"
+            ):
+                base, suffix = model_registry.split_effort_suffix(safe_model)
+                if suffix or not safe_model.endswith("]"):
+                    safe_model = f"{base}[{effort}]" if effort else base
+            if len(safe_model) <= _MAX_MODEL_ID_LEN:
+                stats["model"] = safe_model
     if cache_rewrite:
         stats["cache"] = CACHE_REWRITE
     elif cache_likely:
@@ -729,6 +790,10 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     session_key = turn.session_key
     slot = turn.slot
     state = turn.state
+    # Snapshot the harness-reported effort before the first await below:
+    # once the turn is done, a picker change can land during those awaits
+    # and must not relabel this completed reply.
+    turn._turn_reasoning_effort = _read_reported_effort(client)
     # Latch the terminal reason the INSTANT the completion arrives,
     # before any cancellable await in this arm runs. The full
     # assignment (with the slot mirror and the tool-stall/timeout
@@ -1115,6 +1180,7 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         # bill the turn a second time. Claimed here, the seam sees it
         # recorded and writes nothing.
         turn._turn_usage_persisted = True
+        _note_turn_billed(turn, _u)
         # Late backfill: CC reports model only via the `init`
         # system event which arrives after the run starts, so
         # slot.model may still be empty here even though the
@@ -1285,13 +1351,18 @@ async def _turn_context_usage(turn: _ChatTurn) -> None:
         and _responsive_turn.interrupted
         and responsive_chat.first_priority_id(slot) is not None
     )
+    # A KAS chat background compaction covers starts its summary here, past its
+    # start line, while the chat keeps working (background_compaction). Before the
+    # threshold check, so a chat this hands back to today's compaction (a private
+    # chat) is compacted by that check at this same turn end.
+    _start_background_summary(state, slot, session_key, client)
     if _defer_compaction:
         state.sessions.check_context_usage(session_key, client, defer_compaction=True)
     else:
         state.sessions.check_context_usage(session_key, client)
     pct = client.context_usage_pct()
     state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
-    if turn._turn_lands:
+    if turn._turn_lands and not getattr(turn, "_recovering_provider_artifact", False):
         # An unacted turn (promise-only, or a tool call leaked as text) is
         # deliberately NOT recorded as a landed success: it announced or
         # serialized work it never did, so counting it would tell the
@@ -1370,6 +1441,19 @@ def _emit_ttft_metric(t0: float, session_key: str, *, is_new: bool, resumed: boo
         )
     except Exception:
         logger.debug("TTFT metric emission failed", exc_info=True)
+
+
+def _note_turn_billed(turn: _ChatTurn, usage: TurnUsage) -> None:
+    """Add what the engine billed *turn* to its slot's total (``slot._billed_usage``), once.
+
+    Called where the turn's usage row is written, with the figures the row gets, so a
+    recovery turn on the same slot adds its own and no turn is counted twice.
+    """
+    if turn._turn_usage_noted or not usage_has_billing(usage):
+        return
+    turn._turn_usage_noted = True
+    billed = turn.slot._billed_usage
+    turn.slot._billed_usage = usage if billed is None else _sum_usage(billed, usage)
 
 
 class _AbnormalTurnEvent:

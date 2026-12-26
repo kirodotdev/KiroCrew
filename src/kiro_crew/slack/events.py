@@ -42,7 +42,6 @@ from typing import (
 import aiohttp
 from slack_sdk.socket_mode.request import SocketModeRequest
 from slack_sdk.socket_mode.response import SocketModeResponse
-from slack_sdk.web.async_client import AsyncWebClient
 
 import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import __version__, slack_manifest
@@ -179,6 +178,7 @@ from kiro_crew.slack.socket_mode_proxy import ProxySelectingSocketModeClient as 
 from kiro_crew.slack.stream_window import note_thread_message
 from kiro_crew.slack.thread_opener import leave_unanswered
 from kiro_crew.slack.transport_dispatch import flat_dm_session_key, handle_message_transport
+from kiro_crew.slack.web_api import async_web_client, system_proxy_off_loop
 from kiro_crew.start_priority import person_priority
 from kiro_crew.stats import Stats
 from kiro_crew.transcribe import audio_exceeds_secs, batch_duration_cap_secs
@@ -200,9 +200,7 @@ logger = logging.getLogger(__name__)
 async def init_socket_mode(
     orch: GatewayOrchestrator, seen: SeenCache, *, declared_yolo: bool = True
 ) -> None:
-    """Wire up the Socket Mode client and attach the event listener.
-
-    Does nothing when Slack is disabled. Mutates ``orch._socket_client`` in place.
+    """Wire up the Socket Mode client (``orch._socket_client``) and its listener.
 
     ``declared_yolo=False`` skips the start-up YOLO grant: an in-place Slack
     reconnect rebuilds the socket and must keep the approval state the owner
@@ -219,7 +217,7 @@ async def init_socket_mode(
     if not await prepare_slack(orch, declared_yolo=declared_yolo):
         return
 
-    web_client = AsyncWebClient(token=orch._bot_token)
+    web_client = async_web_client(orch._bot_token, proxy=await system_proxy_off_loop())
     # slack.shared_access checks each listed id with this client (users.info).
     install_shared_access(web_client)
     orch._socket_client = WSSocketModeClient(
@@ -256,10 +254,12 @@ async def init_socket_mode(
     register_drain(_CHANNEL, lambda session_key: _drain_slack_queue(orch, session_key))
 
 
-async def prepare_slack(orch: GatewayOrchestrator, *, declared_yolo: bool = True) -> bool:
-    """The start-up both transports share: owner check, module state, enterprise gate.
+async def prepare_slack(
+    orch: GatewayOrchestrator, *, declared_yolo: bool = True, check_workspace: bool = True
+) -> bool:
+    """Shared start-up (owner, module state, enterprise gate); ``False``: Slack stays off.
 
-    ``False`` when Slack must stay off; ``orch._slack_connect_error`` says why."""
+    Relay mode skips the gate here (``check_workspace``): its door runs it later."""
     if not orch._owner_id:
         logger.error("KIROCREW_OWNER_ID is not set — Slack disabled for security")
         # The status surfaces show this reason instead of a bare "Not connected".
@@ -280,9 +280,10 @@ async def prepare_slack(orch: GatewayOrchestrator, *, declared_yolo: bool = True
         # grant_declared_yolo walks the profiles dir — blocking, so off-loop.
         await asyncio.to_thread(set_yolo_mode, True)
     set_orch_cfg(orch._cfg)
-    from kiro_crew.slack.shared_channel_agent import retire_stale_marks_on_reload
+    from kiro_crew.slack import reconnect, shared_channel_agent
 
-    await retire_stale_marks_on_reload()
+    if not reconnect.reconnect_in_progress(orch):  # the reconnect runs it outside its config lock
+        await shared_channel_agent.retire_stale_marks_on_reload()
     if orch.dashboard_state:
         set_dashboard_state(orch.dashboard_state)
     # Slack Code channels: registers the channel-status turn hooks and loads the
@@ -299,12 +300,12 @@ async def prepare_slack(orch: GatewayOrchestrator, *, declared_yolo: bool = True
             logger.warning("slot list re-push after code-channel load failed", exc_info=True)
 
     # ── Enterprise Grid workspace validation ──
-    # Blocks data exfiltration via personal/external Slack workspaces.
+    # Blocks data exfiltration via personal/external Slack workspaces, through the
+    # PlatformContext's gate (default opt-in allowlist; an edition's may fail closed).
+    # validate_enterprise does a synchronous auth.test network call, so off-loop.
+    if not check_workspace:
+        return True
     extra_ids = orch._cfg.slack_enterprise_ids
-    # Route through the active PlatformContext's Slack enterprise gate.  The
-    # Default gate is open (opt-in allowlist), identical to today; the Amazon
-    # companion supplies a fail-closed workspace allowlist.  validate_enterprise
-    # does a synchronous auth.test network call — blocking, so off-loop.
     _validate = current_context().slack_gate.validate_enterprise
     if not await asyncio.to_thread(_validate, orch._bot_token, extra_ids=extra_ids):
         logger.error("Slack workspace failed enterprise validation — Slack disabled")
@@ -1184,10 +1185,6 @@ async def _route_message(
         _linked_owner: str | None = None
         if _flat_stop_key and thread_ts:
             _owner = orch.sessions.get_session_for_thread(thread_ts)
-            # A SELF-DERIVED owner (``slack:<thread_ts>``, the per-thread session
-            # the flat feature merges away) is not a real binding and is ignored,
-            # matching handle_message_transport's _resolve_thread_owner. Any OTHER
-            # owner is a real dashboard binding that must keep the stop.
             if _owner is not None and _owner != canonical_key(thread_ts):
                 _linked_owner = _owner
         if _linked_owner is not None:
@@ -1450,7 +1447,7 @@ async def _route_message(
 
     # ── !restart (either mention copy): bang alias for /kirocrew restart — intercept here so it
     #    never reaches the LLM session. Delegates to the slash handler
-    #    (_handle_restart) which owns owner-check + supervisor guard, keeping
+    #    (_handle_restart) which owns the owner check and how it restarts, keeping
     #    a single source of truth for the restart logic. ──
     if _past_own_mention(clean_text, is_mention).strip().lower() == "!restart":
 
@@ -1546,6 +1543,9 @@ async def _route_message(
     if await steer_if_busy(
         orch, session_key, clean_text, channel=channel, msg_ts=msg_ts, task_busy=_task_busy
     ):
+        return
+    if await answer_jobs_now(orch, session_key, clean_text, channel, thread_ts, msg_ts, sender_id):
+        _cleanup_attachment_temps()
         return
     _task_busy = _key_busy(orch, session_key)
     if _task_busy:
@@ -1698,6 +1698,7 @@ async def _route_message(
                 thread_ts,
                 msg_ts,
                 sender_id,
+                team_id=team_id,
                 context_builder=orch.ctx_builder,
                 conversation_log=orch.conv_log,
                 # Same approval gating as the native path: respects the
@@ -1901,6 +1902,7 @@ from kiro_crew.slack.events_queue import _stops_in_flight  # noqa: E402
 from kiro_crew.slack.events_queue import _track_drained_task  # noqa: E402
 from kiro_crew.slack.events_queue import _track_router_task  # noqa: E402
 from kiro_crew.slack.events_queue import _unmark_dropped  # noqa: E402
+from kiro_crew.slack.events_queue import answer_jobs_now  # noqa: E402
 from kiro_crew.slack.events_queue import hold_if_slack_down  # noqa: E402
 from kiro_crew.slack.events_queue import notify_slack_undelivered  # noqa: E402
 from kiro_crew.slack.events_slash import _handle_restart  # noqa: E402

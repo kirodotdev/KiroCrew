@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import weakref
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -282,8 +283,28 @@ def active_providers(self: SessionManager) -> list[LLMProvider]:
 
 
 def any_active_turn(self: SessionManager) -> bool:
-    """Return whether any provider reports an active turn."""
-    return self._allocation_boundary().any_active_turn()
+    """Return whether any provider reports an active turn.
+
+    That is each registered session's provider and each running sub-agent that
+    shares its parent's runtime: such a run keeps its provider on its run record,
+    outside the registry, and its turn goes on after its parent's has ended. The
+    allocation service's own ``any_active_turn`` asks the registry only. The
+    prevent-sleep poll is the reader.
+    """
+    if self._allocation_boundary().any_active_turn():
+        return True
+    runs = self._lifecycle_boundary()._child_teardown
+    if runs is None:
+        return False
+    from kiro_crew.session_parts.provider_probes import _provider_has_active_turn
+
+    try:
+        shared = runs.running_shared_providers()
+    except Exception:
+        # Debug, as the poll's other failures are: it asks every 15 s.
+        logger.debug("listing the shared sub-agent providers failed", exc_info=True)
+        return False
+    return any(_provider_has_active_turn(provider) for provider in shared)
 
 
 def get_pid(self: SessionManager, key: str) -> int | None:
@@ -427,10 +448,16 @@ async def get_or_create(
             # extraction) gets the shared session, never a session created as
             # that agent. A live ``_bg`` already ignores the requested agent.
             agent = BACKGROUND_AGENT
-            if key not in self._sessions:
-                # Created on first use on a shared-runtime backend, and after a
-                # failed boot start on any other: through the same path the boot
-                # uses, so it keeps its start stamping.
+            live = self._sessions.get(key)
+            if live is not None:
+                # Marked used before anything here suspends, so an idle sweep about
+                # to end it declines instead (``SessionCleanup._expire_idle``), and
+                # this claim never cold-starts outside the single-flight start below.
+                live.last_used = time.monotonic()
+            else:
+                # Created on first use on a shared-runtime backend (again after an
+                # idle end), and after a failed boot start on any other: through the
+                # same path the boot uses, so it keeps its start stamping.
                 await self._ensure_background(start_priority=start_priority)
         provider, is_new, resumed = await self._allocation_boundary().get_or_create(
             key,
@@ -924,9 +951,13 @@ async def is_provider_alive(self: SessionManager, key: str) -> bool | None:
     return await self._allocation_boundary().is_provider_alive(key)
 
 
-def get_approval_policy(self: SessionManager, key: str) -> str:
-    """Return a folded session approval policy."""
-    return self._allocation_boundary().get_approval_policy(key)
+def get_approval_policy(self: SessionManager, key: str, *, yolo_session: str = "") -> str:
+    """Return a folded session approval policy.
+
+    *yolo_session*: the chat whose own YOLO also keeps a stored ``"auto"``
+    (``turn_session.yolo_session_of``, for a sub-agent key).
+    """
+    return self._allocation_boundary().get_approval_policy(key, yolo_session=yolo_session)
 
 
 def approval_revocation(self: SessionManager, key: str) -> int:

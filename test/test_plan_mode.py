@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kiro_crew.context_assembly.inclusion import CHILD_GROUPS_WITHOUT_MEMORY
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.task_planner import decompose_yaml
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
@@ -106,6 +107,20 @@ class TestPlan:
         assert run.spec_content == ""
         assert run.source == "text"
         assert all(s.status == StepStatus.PENDING for s in run.tasks)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("include_memory", [True, False])
+    async def test_a_plan_keeps_the_memory_choice(
+        self, tmp_path: Path, include_memory: bool
+    ) -> None:
+        """The planning turn and the planned run both follow ``include_memory``."""
+        runner = _make_runner(tmp_path, [{"title": "S1", "description": "D1"}])
+        steps = runner._parse_tasks(json.dumps([{"title": "S1", "description": "D1"}]))
+        runner._decompose = AsyncMock(return_value=steps)  # type: ignore[method-assign]
+        run = await runner.plan("x", source="text", include_memory=include_memory)
+        assert run.include_memory is include_memory
+        groups = runner._decompose.await_args.kwargs.get("context_groups")
+        assert groups == (None if include_memory else CHILD_GROUPS_WITHOUT_MEMORY)
 
     @pytest.mark.asyncio
     async def test_plan_from_spec(self, tmp_path: Path) -> None:

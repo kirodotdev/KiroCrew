@@ -41,6 +41,8 @@ import {
 } from '../utils/errorReport'
 import { store } from '../store'
 import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
+import { createTestStore } from './helpers'
+import { i18nT } from '../i18n/t'
 
 /** A plain stand-in for the Radix menu-item primitive. */
 function StubItem({ title, disabled, onSelect, children, ...rest }: {
@@ -200,6 +202,22 @@ describe('ExportSessionItem', () => {
     )
     expect(row().disabled).toBe(false)
     expect(row().getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('while the first socket opens, keeps its name, says what the top bar says, and refuses (#53269)', () => {
+    // A store of its own: the shared one has seen a socket open, which ends that phase.
+    render(
+      <QueryClientProvider client={queryClient()}>
+        <Provider store={createTestStore()}>
+          <ExportSessionItem slotKey="slot-1" Item={StubItem} memoryMode="persistent" />
+        </Provider>
+      </QueryClientProvider>,
+    )
+    expect(row().getAttribute('aria-disabled')).toBe('true')
+    expect(row().title).toBe(i18nT('app.gateway_connecting'))
+    expect(row()).toHaveAccessibleName(i18nT('components.exportSessionItem.export_json'))
+    fireEvent.click(row())
+    expect(mocks.exportSession).not.toHaveBeenCalled()
   })
 
   it('keeps the menu open on select, so the row can report at all', async () => {

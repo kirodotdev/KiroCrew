@@ -33,6 +33,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from default_data_home_helpers import default_data_home  # noqa: F401
 
 from kiro_crew.acp.client import AcpError, AcpPromptBusy
 from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -584,6 +585,7 @@ class TestTransientMarkerCoupling:
         assert "does not have access" in formatted
         assert not is_transient_backend_error(formatted)
 
+    @pytest.mark.usefixtures("default_data_home")
     def test_rejected_auto_sentinel_does_not_recommend_auto(self):
         """A partition that does not serve ``auto`` must not be told to set it.
 
@@ -731,6 +733,7 @@ class TestTransientMarkerCoupling:
         assert "set agent.model to 'auto'" not in _format_acp_error(unnamed, no_auto)
         assert "set agent.model to 'auto'" in _format_acp_error(unnamed, with_auto)
 
+    @pytest.mark.usefixtures("default_data_home")
     def test_auto_served_checks_agree_with_model_is_unusable(self):
         """Both 'is ``auto`` served?' call sites route through the canonical
         helper: feed mixed-case, whitespace-padded advertised lists and assert

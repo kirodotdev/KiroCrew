@@ -422,7 +422,7 @@ export default function EmbeddingModelCard({ onDirtyChange }: { onDirtyChange?: 
                 </span>
               )}
             </div>
-            {/* role/aria per the in-repo convention (DevFleetPage, TaskProgressBar):
+            {/* role/aria per the in-repo convention (TaskProgressBar):
               * without it a screen reader gets no re-embed progress at all. */}
             {reembed.step !== 'deferred' && <div
               className="w-full bg-bg-elevated rounded-full h-2 border border-border overflow-hidden"

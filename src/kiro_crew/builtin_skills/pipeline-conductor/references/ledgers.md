@@ -16,9 +16,10 @@ which is mounted only on a Bot's own chat session (with `agent.crew_panel`
 on). The `kirocrew-pipeline-conductor` agent spec mounts `@kirocrew-core`,
 `@kirocrew-dashboard` and `@kirocrew-work` and not that server, so in an ordinary
 dashboard chat neither tool exists. Check your tool list once at startup: if
-`panel_publish` is absent, skip the rest of this section, say in your first report
-that the board carries counts but no `you` lines, and put each "a person must act
-on this" item in the digest and in `decisions.md` instead.
+`panel_publish` is absent even after you load it as the `[TOOL NAMES]` block says,
+skip the rest of this section, say in your first report that the board carries
+counts but no `you` lines, and put each "a person must act on this" item in the
+digest and in `decisions.md` instead.
 
 `panel_publish` with template `kirocrew-pipeline-conductor` takes exactly four keys,
 and nothing else — an unknown key is refused and the refusal names it:

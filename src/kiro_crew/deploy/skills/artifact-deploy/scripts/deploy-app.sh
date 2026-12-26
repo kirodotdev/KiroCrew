@@ -2,7 +2,8 @@
 # KiroCrew One-Click Deploy - deploy a whole app (frontend + optional backend)
 # in ONE command. Vercel-like convention:
 #   <app_dir>/public/   -> static frontend (index.html at its root)  [fallback: <app_dir> itself]
-#   <app_dir>/api/      -> backend handler (index.py: def handler(event, context))
+#   <app_dir>/api/      -> backend handler (index.py: def handler(event, context)),
+#                          never static content: the fallback's upload leaves it out
 #
 # Usage:
 #   deploy-app.sh <app_dir> --slug NAME [--table] [--runtime R] [--handler H] \
@@ -42,7 +43,9 @@ echo "== deploy-app '$SLUG' =="
 echo "   static:  $STATIC"
 [[ -d "$API" ]] && echo "   backend: $API $([[ -n "$TABLE" ]] && echo '(stateful)')"
 
-"$DIR/deploy.sh" "$STATIC" --slug "$SLUG" ${common[@]+"${common[@]}"}
+sflags=(--slug "$SLUG")
+[[ "$STATIC" == "$APP" && -d "$API" ]] && sflags+=(--without-api)
+"$DIR/deploy.sh" "$STATIC" "${sflags[@]}" ${common[@]+"${common[@]}"}
 
 if [[ -d "$API" ]]; then
   bflags=(--slug "$SLUG")

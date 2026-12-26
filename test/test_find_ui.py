@@ -108,7 +108,7 @@ def test_a_legacy_page_title_finds_its_explicit_canonical_location() -> None:
 def test_the_tasks_alias_keeps_the_task_runner_gate() -> None:
     d = ui_index.find_ui("tasks", "en")
     projects = next(r for r in d["results"] if r["id"] == "page.projects")
-    assert projects["placements"][0]["requires"][0]["id"] == "page_switched_on"
+    assert projects["placements"][0]["requires"][0]["id"] == "page_turned_on"
 
 
 def test_no_result_hands_out_a_redirecting_route() -> None:
@@ -1297,16 +1297,16 @@ def test_find_setting_rows_carry_the_dashboard_label() -> None:
     from kiro_crew.dashboard.change_cards import localize_setting_rows
 
     rows = [
-        {"setting_id": "developer.webhooks", "label": "Webhooks"},
+        {"setting_id": "webhooks.accept-webhooks", "label": "Accept webhooks"},
         {"setting_id": "not.a-setting", "label": "Kept"},
     ]
-    shown = ui_index.setting_labels(["developer.webhooks"], "zh-CN")
+    shown = ui_index.setting_labels(["webhooks.accept-webhooks"], "zh-CN")
     out = localize_setting_rows(rows, "zh-CN")
-    assert out[0]["label"] == shown["developer.webhooks"]["label"] != "Webhooks"
-    assert out[0]["path"] == shown["developer.webhooks"]["path"]
+    assert out[0]["label"] == shown["webhooks.accept-webhooks"]["label"] != "Accept webhooks"
+    assert out[0]["path"] == shown["webhooks.accept-webhooks"]["path"]
     assert out[0]["label_locale"] == "zh-CN"
     assert out[1] == rows[1]
-    assert localize_setting_rows(rows, "")[0]["label"] == "Webhooks"
+    assert localize_setting_rows(rows, "")[0]["label"] == "Accept webhooks"
 
 
 # ── where-is questions whose first answer must carry a guide ──

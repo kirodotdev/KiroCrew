@@ -33,7 +33,10 @@ _ACTION_ITEM_SCHEMA: dict[str, Any] = {
                 "ui.find",
                 "app.show",
             ],
-            "description": "A registered action id from guide_list_actions.",
+            "description": (
+                "A registered action id from guide_list_actions; for a find_ui "
+                "guide_ref or find_ref, its action_id."
+            ),
         },
         "params": {
             "type": "object",
@@ -309,7 +312,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "parent first), the route, prerequisites (requires: viewport, "
                 "shown_by another control, preview_flag with the setting that turns "
                 "it on, condition) and setting_id/guide_ref when there is one; "
-                "a guide_ref is an action you can pass to guide_start as-is. "
+                "a guide_ref is {action_id, params}: pass it to guide_start as the "
+                "action {id: its action_id, params: its params} (no params when it has "
+                "none), never unchanged. "
                 "A top-bar control has on_every_page: true and no route. "
                 "Quote labels and routes exactly as returned; when ambiguous is "
                 "true, name the results as alternatives instead of picking one. "
@@ -327,8 +332,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "An auto result WITH a guide_ref (a control drawn by a reviewed "
                 "shared control) may be shown with ui.show like any other. A "
                 "result without a guide_ref may carry find_ref: a ui.find action "
-                "(route, label, role) to pass to guide_start as-is; the user's tab "
-                "then looks for that name on the page, inside menus and collapsed "
+                "for the control's route, label and role: pass it to guide_start "
+                "as {id: its action_id, params: its params} too; the user's tab "
+                "then looks for that label on the page, inside menus and collapsed "
                 "sections too. Prefer guide_ref, then find_ref; never say you "
                 "cannot point at something while either is there. "
                 "A result with caution: true (or a find_ref with caution) is a destructive control (delete, "
@@ -379,7 +385,18 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "minLength": 1, "maxLength": 200},
-                    "lang": {"type": "string", "maxLength": 16},
+                    "lang": {
+                        "type": "string",
+                        "maxLength": 16,
+                        # The shape the server's lang refusal names
+                        # (MCP_GUIDE_SCHEMAS['find_ui']).
+                        "description": (
+                            "Optional: a language code of 2-3 letters with at most one "
+                            "more part of 2-8 letters or digits after '-' or '_', such as "
+                            "'en', 'zh-CN' or 'zh-Hant'. A tag with both a script and a "
+                            "region (zh-Hant-TW) or a language name is refused."
+                        ),
+                    },
                     "surface": {
                         "type": "string",
                         "maxLength": 64,

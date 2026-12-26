@@ -53,7 +53,8 @@ jobs:
   sweep:
     name: Python 3.14 install, compile and import sweep
     if: github.event.pull_request.draft != true
-    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    # The CodeBuild fleet on ci.yml's actor, event and fork policy, else the group.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     timeout-minutes: 20
     outputs:
       tests: ${{ steps.decide.outputs.tests }}
@@ -87,6 +88,9 @@ jobs:
           echo "tests=false" >> "$GITHUB_OUTPUT"
           echo "tests skipped: no ci:py314 label and the diff does not change this lane"
 
+      - uses: ./.github/actions/seed-python-tool-cache
+        with:
+          python-version: ${{ env.PYTHON_NEXT }}
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ env.PYTHON_NEXT }}
@@ -115,9 +119,12 @@ jobs:
     name: Python 3.14 Backend Tests (shard ${{ matrix.group }}/8)
     needs: [sweep]
     if: ${{ !cancelled() && needs.sweep.outputs.tests == 'true' }}
-    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    # The fleet's large compute, as ci.yml's backend shards use: the worker count
+    # below follows the memory. Every other run takes the group.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     # One eighth of the suite on a 4-core runner takes about an hour (ci.yml's
-    # backend-test budget for the same runner is 70 minutes).
+    # backend-test budget for the same runner is 70 minutes). On the fleet the
+    # CodeBuild project ends a build at 60 minutes, whatever is set here.
     timeout-minutes: 90
     strategy:
       # Advisory: keep this lane's share of the shared pool small.
@@ -135,6 +142,9 @@ jobs:
           # test_flake_pattern_ratchet.py compares a change with its parent.
           fetch-depth: 2
 
+      - uses: ./.github/actions/seed-python-tool-cache
+        with:
+          python-version: ${{ env.PYTHON_NEXT }}
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ env.PYTHON_NEXT }}
@@ -157,15 +167,26 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         # Same selection and worker sizing as ci.yml's Backend Tests, without
-        # coverage: one worker per 2 GiB after 2 GiB for the host, capped at the
-        # core count.
+        # coverage: one worker per 2.5 GiB after 2 GiB for the host, capped at
+        # the core count.
+        #
+        # The ignored warning is the one pytest-asyncio 0.21.2 itself raises
+        # while it collects; the same warning from any other module stays
+        # visible. pytest keeps every copy, about a million in each worker:
+        # 2.3 GiB after collection against 0.9 GiB without them, and workers
+        # died part-way through every shard.
         run: |
           mem_mib=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
-          by_mem=$(( (mem_mib - 2048) / 2048 ))
+          by_mem=$(( (mem_mib - 2048) / 2560 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
           echo "::remove-matcher owner=python::"
+          # From 3.14 the C stack, not a level count, decides how deep a JSON document
+          # may nest. The fleet's container allows far more than the 8 MiB an ordinary
+          # Linux process gets: json.loads took 2**18 levels there. Run on 8 MiB.
+          ulimit -s 8192
           python -m pytest -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 --no-cov \
             -m "not ipv6_required and not real_venv" \
+            -W "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:pytest_asyncio.plugin" \
             --file-shards 8 --file-shard ${{ matrix.group }}

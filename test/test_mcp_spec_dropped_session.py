@@ -16,6 +16,8 @@ showed the server as an error. These tests pin that the rebuild's drop record
 4. ``kirocrew doctor`` prints a line for it and counts an issue.
 5. A session on the shared ``AcpRuntime`` (kiro, KAS and codex chats) records each
    drop the same way, new or resumed: the pooled and mirrored hops read the record.
+6. None of them names a recorded server some MCP scope switches off now: the toggle
+   runs no rebuild, so the record can predate the switch.
 """
 
 from __future__ import annotations
@@ -99,15 +101,23 @@ def test_a_slashed_key_is_read_under_the_alias_the_spec_uses(tmp_path, monkeypat
 
 
 def test_no_record_reads_nothing(tmp_path, monkeypatch):
+    from kiro_crew import mcp_cleanup
+
     monkeypatch.setattr(mcp_dropped_servers, "store_path", lambda: tmp_path / "absent.json")
+    # Nor the MCP scope files: every session start on these agents runs this read.
+    monkeypatch.setattr(
+        mcp_cleanup, "mcp_scope_muted_aliases", lambda: pytest.fail("read the MCP scopes")
+    )
     assert spec_dropped_servers("kirocrew", None) == ()
 
 
 # ── The session report ───────────────────────────────────────────────────────
 
 
-def _client(tmp_path, monkeypatch, backend: str) -> tuple[AcpClient, list[dict]]:
-    client = AcpClient(work_dir=tmp_path, agent="kirocrew", acp_backend=backend)
+def _client(
+    tmp_path, monkeypatch, backend: str, *, agent: str = "kirocrew", tools: tuple = ("@p-dead",)
+) -> tuple[AcpClient, list[dict]]:
+    client = AcpClient(work_dir=tmp_path, agent=agent, acp_backend=backend)
     sent: list[dict] = []
 
     async def _work_dir():
@@ -123,7 +133,7 @@ def _client(tmp_path, monkeypatch, backend: str) -> tuple[AcpClient, list[dict]]
     monkeypatch.setattr(client, "_session_work_dir", _work_dir)
     monkeypatch.setattr(client, "_send_request", _send)
     monkeypatch.setattr(client, "_wait_for_response", _wait)
-    monkeypatch.setattr(client, "_read_mcp_ref_spec", lambda: {"tools": ["@p-dead"]})
+    monkeypatch.setattr(client, "_read_mcp_ref_spec", lambda: {"tools": list(tools)})
     good = {"name": "good", "command": sys.executable, "args": [], "env": [], "type": "stdio"}
     monkeypatch.setattr(client, "_session_mcp_servers", lambda: [good])
     monkeypatch.setattr(client, "_pooled_mcp_servers", lambda: [])
@@ -410,6 +420,141 @@ def test_doctor_is_clean_once_every_dropped_server_is_switched_off(dropped_store
         "  mcp servers: ✅ every server the latest default-agent rebuild dropped is switched off\n"
     )
     assert issues == []
+
+
+# ── The session, for a server switched off since the rebuild ─────────────────
+
+_NOT_FOUND = "command not found (install it, or fix the command on the MCP Servers page): "
+
+
+@pytest.mark.parametrize("agent", ["kirocrew", "kirocrew-worker"])
+def test_the_session_read_leaves_out_a_server_switched_off_since_the_rebuild(
+    dropped_store, scopes, agent
+):
+    """The worker starts without a rebuild, so only this read can leave the server out.
+
+    The same four records as doctor's test above, matched by alias the same way: a
+    switch-off in the Kiro global, a ``disabled: false``, the toggle's bare stub under
+    the alias, and a raw ``npm:`` key switched off in the Kiro Crew store.
+    """
+    store, kiro_global = scopes
+    mcp_dropped_servers.record_rebuild_drops(
+        {
+            "p-dead": _MISSING,
+            "p-kept": _MISSING,
+            "npm:@acme/notes": _MISSING,
+            "npm:@acme/tasks": _MISSING,
+        }
+    )
+    _write_servers(
+        kiro_global,
+        {
+            "p-dead": {"command": _MISSING, "disabled": True},
+            "p-kept": {"command": _MISSING, "disabled": False},
+            "acme-notes": {"disabled": True},
+        },
+    )
+    _write_servers(store, {"npm:@acme/tasks": {"command": _MISSING, "disabled": True}})
+
+    # Still on, so named exactly as it was.
+    servers = spec_dropped_servers(agent, {"mcpServers": {}})
+    assert [(s.name, s.reason) for s in servers] == [("p-kept", _NOT_FOUND + _MISSING)]
+
+
+def test_the_session_read_follows_the_switch_not_the_record(dropped_store, scopes):
+    """Each read asks the scopes again: off leaves the server out, on names it again."""
+    _store, kiro_global = scopes
+    spec = {"mcpServers": {}}
+
+    _write_servers(kiro_global, {"p-dead": {"command": _MISSING, "disabled": True}})
+    assert spec_dropped_servers("kirocrew-worker", spec) == ()
+    # Switched back on with no rebuild in between: the record is right again.
+    _write_servers(kiro_global, {"p-dead": {"command": _MISSING, "disabled": False}})
+    assert [s.name for s in spec_dropped_servers("kirocrew-worker", spec)] == ["p-dead"]
+    # Removed from every file: no scope switches it off, so it is named as before.
+    _write_servers(kiro_global, {})
+    assert [s.name for s in spec_dropped_servers("kirocrew-worker", spec)] == ["p-dead"]
+
+
+def test_a_scope_that_cannot_be_read_switches_nothing_off(dropped_store, scopes):
+    """An unparsable MCP config must not hide a server that is still on."""
+    store, kiro_global = scopes
+    kiro_global.write_text('{"mcpServers": {"p-dead": {"disabled": true}', encoding="utf-8")
+    assert [s.name for s in spec_dropped_servers("kirocrew-worker", {})] == ["p-dead"]
+    # The other scope is still read.
+    _write_servers(store, {"p-dead": {"disabled": True}})
+    assert spec_dropped_servers("kirocrew-worker", {}) == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", ["kirocrew", "kirocrew-worker"])
+@pytest.mark.parametrize("backend", [ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO])
+async def test_a_session_does_not_name_a_switched_off_server_as_failed(
+    tmp_path, monkeypatch, dropped_store, scopes, backend, agent
+):
+    """What a sub-agent run's first turn is told comes from this report."""
+    _store, kiro_global = scopes
+    _write_servers(kiro_global, {"p-dead": {"command": _MISSING, "disabled": True}})
+    client, _sent = _client(tmp_path, monkeypatch, backend, agent=agent, tools=())
+    client._prepare_spawn_workspace()
+    client._begin_session_report([])
+    client._guard_unresolved_mcp_refs([])
+
+    report = client.mcp_session_report()
+    assert (report.payload() or {})["failed"] == []
+    assert report.crew_left_out == ()
+    assert report.problem_summary() == ""
+
+
+@pytest.mark.asyncio
+async def test_a_session_still_names_the_server_left_on_beside_a_switched_off_one(
+    tmp_path, monkeypatch, dropped_store, scopes
+):
+    _store, kiro_global = scopes
+    mcp_dropped_servers.record_rebuild_drops({"p-dead": _MISSING, "p-kept": _MISSING})
+    _write_servers(kiro_global, {"p-dead": {"command": _MISSING, "disabled": True}})
+    client, _sent = _client(
+        tmp_path, monkeypatch, ACP_BACKEND_CLAUDE, agent="kirocrew-worker", tools=("@p-kept",)
+    )
+    client._prepare_spawn_workspace()
+    client._begin_session_report([])
+    client._guard_unresolved_mcp_refs([])
+
+    report = client.mcp_session_report()
+    payload = report.payload() or {}
+    assert payload["failed"] == ["p-kept"]
+    assert payload["failures"]["p-kept"] == _NOT_FOUND + _MISSING
+    assert report.crew_left_out == ("p-kept",)
+    assert payload["unresolved_refs"] == []
+    summary = report.problem_summary()
+    assert "failed to start: p-kept (command not found" in summary
+    assert "p-dead" not in summary
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["create", "load"])
+@pytest.mark.parametrize("backend", [ACP_BACKEND_KIRO, ACP_BACKEND_CODEX])
+async def test_a_shared_runtime_session_does_not_name_a_switched_off_server(
+    tmp_path, monkeypatch, dropped_store, scopes, agents_dir, notices, backend, path
+):
+    _store, kiro_global = scopes
+    _write_servers(kiro_global, {"p-dead": {"command": _MISSING, "disabled": True}})
+    _write_spec(agents_dir, servers={}, tools=[])
+    rt = _shared_runtime(tmp_path, monkeypatch, backend)
+    chat = tmp_path / "chat"
+    chat.mkdir()
+
+    if path == "create":
+        handle = await rt.create_session(cwd=str(chat), agent="kirocrew")
+    else:
+        handle = await rt.load_session("", "s-1", cwd=str(chat), agent="kirocrew")
+
+    report = handle.mcp_session_report()
+    assert (report.payload() or {})["failed"] == []
+    assert report.crew_left_out == ()
+    assert report.problem_summary() == ""
+    chat_runner._notice_crew_left_out_mcp(SimpleNamespace(), SimpleNamespace(), _Provider(report))
+    assert notices == []
 
 
 def test_a_server_the_user_turned_off_is_not_reported_as_left_out(
