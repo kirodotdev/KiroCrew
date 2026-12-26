@@ -976,6 +976,10 @@ async def _end_turn_tail(
     # gateway abort cannot leave a record behind to silence the next turn.
     slot._steer_audience_fences.clear()
     slot._steer_audience_fence_holders.clear()
+    # Before the marks go: a Continue of this turn rests on everyone it ran by its end.
+    from kiro_crew.shared_crew.turn_sender import row_noted_at_end
+
+    row_noted_at_end(slot)
     if turn_exit.depth == 0:
         # A channel steer's narrowing of this turn's directive provenance ends
         # with the turn; the next turn's provenance is its own opener's.
@@ -994,6 +998,11 @@ async def _end_turn_tail(
     # authority left lying on the slot. Clearing at a nested exit that was not
     # the turn's end costs only a refusal, the direction that cannot be wrong.
     slot._turn_owner_sent = False
+    slot._turn_teammate_sent = False
+    slot._turn_teammate_who = ()
+    slot._turn_contributors = ()
+    slot._turn_steer_holds = {}
+    slot._turn_pre_steer = None
     slot._running_turn = None
     # The check-in mark lets a self-apply list skip a card, so it goes the same way.
     slot._turn_goal_checkin = False

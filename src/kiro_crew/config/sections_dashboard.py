@@ -179,6 +179,8 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_oauth",
     "crew_reply_status",
     "explore",
+    # Has server behavior: kiro_crew.suggestions answers GET /api/suggestions with an
+    # empty list, and asks no model, while it is on and no message was sent yet.
     "first_run_cards",
     "folder_conductor",
     # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an

@@ -20,13 +20,16 @@ owner check refuses it unless that check asks :func:`admitted`.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Collection, Mapping
 from types import MappingProxyType
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from aiohttp import web
 
 from kiro_crew.dashboard.crew_api_scopes import Refusal, route_key
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.deferred_approvals import YesHolds
 
 #: What ``request["user"]``, ``request["app"]`` and the ``source`` of a Bot this
 #: credential makes hold, followed by the grant id. The ``:`` keeps it from being an
@@ -118,14 +121,16 @@ def stopped(credential: Any, grants: Any) -> bool:
     return ended or grants.stopped_in_memory(credential.grant_id, credential.renewals)
 
 
-def yes_holds(credential: Any, grants: Any) -> Callable[[], bool]:
+def yes_holds(credential: Any, grants: Any) -> YesHolds:
     """What a yes *credential* gave holds on, asked when it is used later: the grant still
-    works, unrenewed. Reads the record, which another process may have changed."""
+    works, unrenewed. By the record, which another process may have changed, then from
+    memory (:func:`stopped`)."""
+    from kiro_crew.dashboard.deferred_approvals import YesHolds
 
-    def holds() -> bool:
-        return grants.works_now(credential.grant_id) and not stopped(credential, grants)
+    def now() -> bool:
+        return not stopped(credential, grants)
 
-    return holds
+    return YesHolds(lambda: grants.works_now(credential.grant_id) and now(), now)
 
 
 async def stopped_meanwhile(request: web.Request) -> bool:

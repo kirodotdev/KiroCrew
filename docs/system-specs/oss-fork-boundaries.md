@@ -71,8 +71,10 @@ STT extras.
 - **The built-in app set is closed, and it is being emptied.** Kiro Crew accepts no
   new built-in app: every app, first-party included, lives in a dedicated GitHub
   repository listed in the official registry (`kirodotdev/KiroCrewApps`). The
-  built-ins that still ship move out one at a time without changing anything for the
-  people who already use them
+  20 former built-ins moved out one at a time without changing anything for the
+  people who already used them; the `workflows` folder and the desktop windows of Crew
+  Companion and Mochi (`website/src/apps/`, `website/electron/`) are what core still
+  holds
   ([decision](../decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md)).
   The `no-new-builtin-apps` rule in `AUTOSDE.yaml` blocks re-adding an app that has
   moved out and blocks any NEW built-in app, per-app core table row, per-app frontend

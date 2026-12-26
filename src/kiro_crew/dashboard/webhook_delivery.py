@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -43,6 +44,8 @@ QUEUE_FULL = "queue_full"
 CHAT_LIMIT = "chat_limit_reached"
 APP_NOT_ALLOWED = "app_not_allowed"
 NOT_NOW = "try_again"
+#: A message over what the webhook inbox can keep (``webhook_inbox``).
+TOO_LARGE_TO_KEEP = "too_large_to_keep"
 
 REASONS = {
     CHAT_UNAVAILABLE: "the chat this connection sends to is closed, read-only or gone; connect to another chat",
@@ -53,6 +56,7 @@ REASONS = {
     CHAT_LIMIT: "Kiro Crew already has the most chats it can hold open; close some and try again",
     APP_NOT_ALLOWED: "the app that made this connection may not use webhooks now",
     NOT_NOW: "the chat or Bot could not take it just now; try again",
+    TOO_LARGE_TO_KEEP: "the message is too large to keep until the chat can take it; send a shorter one",
 }
 
 
@@ -210,24 +214,31 @@ def _app_refusal(app: str, target: dict[str, str]) -> str:
     return ""
 
 
-async def deliver_message(
+@dataclass(frozen=True)
+class Admitted:
+    """A message ready for its chat: framed and cleaned, with the admission it holds."""
+
+    slot: _ChatSlot
+    label: str
+    framed: str
+    untrusted: bool
+    admission: dict
+
+
+async def admit_message(
     state: DashboardState,
     target: dict[str, str],
     *,
     label: str,
     text: str,
     instruction: str = "",
-    connection: str = "",
-    admitted_at: float = 0.0,
     created_by: str = "",
-) -> Delivery:
-    """Put *text* into *target* as a webhook message from the connection called *label*.
+) -> Admitted | Delivery:
+    """*text* framed for *target*'s chat, or the :class:`Delivery` that refuses it.
 
-    *connection* is its id and *created_by* who made it, both from the stored entry.
-    *admitted_at* is when the call came in, before its token was checked.
+    *created_by* is who made the connection, from the stored entry.
     """
-    from kiro_crew.dashboard import session_control, session_deliver
-    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.dashboard import session_control
 
     app = app_of(created_by)
     if app and (refusal := await asyncio.to_thread(_app_refusal, app, target)):
@@ -246,14 +257,43 @@ async def deliver_message(
         slot, refusal = None, CHAT_UNAVAILABLE
     if slot is None:
         return Delivery(refused=refusal)
+    admission = session_control.containment_meta(state, slot)
+    return Admitted(slot, label, framed, bool(app), admission)
+
+
+async def deliver_admitted(
+    state: DashboardState,
+    message: Admitted,
+    *,
+    connection: str = "",
+    admitted_at: float = 0.0,
+    delivery_id: str = "",
+    admit: Callable[[], bool] | None = None,
+) -> Delivery:
+    """Put an admitted *message* into its chat: a turn now, or queued behind one.
+
+    *connection* is the connection's id and *admitted_at* when the call came in, before
+    its token was checked. *delivery_id* is the id the webhook inbox keeps the message
+    under (``webhook_inbox``), or ``""``; its queue entry and row carry it. *admit*,
+    when given, is asked right before the message joins the queue; False takes nothing.
+    """
+    from kiro_crew.dashboard import session_deliver
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    slot = message.slot
     outcome = await session_deliver.deliver(
         state,
         slot,
-        framed,
+        message.framed,
         session_deliver.webhook(
-            label, connection=connection, admitted_at=admitted_at, untrusted=bool(app)
+            message.label,
+            connection=connection,
+            admitted_at=admitted_at,
+            untrusted=message.untrusted,
+            delivery_id=delivery_id,
+            admit=admit,
         ),
-        admission=session_control.containment_meta(state, slot),
+        admission=message.admission,
     )
     session_key = effective_session_key(slot)
     if outcome == session_deliver.DELIVERED_TURN:
@@ -264,3 +304,27 @@ async def deliver_message(
         return Delivery(refused=QUEUE_FULL, session_key=session_key)
     gone = slot.is_closing or state.get_slot(slot.key) is not slot
     return Delivery(refused=CHAT_UNAVAILABLE if gone else NOT_NOW, session_key=session_key)
+
+
+async def deliver_message(
+    state: DashboardState,
+    target: dict[str, str],
+    *,
+    label: str,
+    text: str,
+    instruction: str = "",
+    connection: str = "",
+    admitted_at: float = 0.0,
+    created_by: str = "",
+) -> Delivery:
+    """Put *text* into *target* as a webhook message from the connection called *label*.
+
+    *connection* is its id and *created_by* who made it, both from the stored entry.
+    *admitted_at* is when the call came in, before its token was checked.
+    """
+    admitted = await admit_message(
+        state, target, label=label, text=text, instruction=instruction, created_by=created_by
+    )
+    if isinstance(admitted, Delivery):
+        return admitted
+    return await deliver_admitted(state, admitted, connection=connection, admitted_at=admitted_at)

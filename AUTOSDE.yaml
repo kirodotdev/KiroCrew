@@ -1511,12 +1511,14 @@ custom-rules:
       - "scripts/**"
       - ".github/workflows/**"
     rule: |
-      Kiro Crew accepts no new built-in app. The set that still ships is CLOSED
-      and is being EMPTIED: every app, first-party included, lives in a
+      Kiro Crew accepts no new built-in app. The set is CLOSED
+      and almost EMPTY: every app, first-party included, lives in a
       dedicated GitHub repository listed in the official registry
       (kirodotdev/KiroCrewApps, what the App Store's Discover page lists; the
-      catalog repo holds data only, never app code). The existing built-ins
-      move out under #26967
+      catalog repo holds data only, never app code). The 20 former built-ins
+      have moved out under #26967; core still holds the workflows folder and
+      the desktop windows of Crew Companion and Mochi (website/src/apps/ and
+      website/electron/)
       (docs/decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md).
       A built-in rides the wheel: it grows every user's install footprint,
       cannot be uninstalled (only disabled), and couples the app's release and
@@ -2513,12 +2515,17 @@ custom-rules:
         classes in `is_dangerous`.
       - FLAG a change that raises `ROUND_LIMIT`, or that lets an ordinary item
         block after it while the author is changing the item's file.
+      - FLAG a change that lets the adjudicator downgrade a finding anchored to
+        a `blocking: true` rule before review `WEIGH_RULES_FROM`, or that lets
+        a prompt decide when that is.
       - FLAG a change that moves this decision from the script into a prompt.
         A prompt asks; only the script keeps the list from growing.
       - FLAG a change that closes an open item because a comment says `fixed`,
         without the reviewer opening the code.
       - FLAG a change that caps how many items a GPT or Opus review reports. A
         later round does not look for an item that was held back.
+      - FLAG a change that makes GPT or Opus read the whole diff again because
+        the title or the description was edited.
       - FLAG a change that runs a Design or First Principles model again after
         a pass while the goal is the same and the change since the judged head
         is within `stay_limit`, or that measures that change from the last push.

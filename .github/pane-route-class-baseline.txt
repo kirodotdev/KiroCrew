@@ -209,6 +209,7 @@ GET /api/projects
 GET /api/projects/{id}
 GET /api/ready
 GET /api/resource-subscriptions
+GET /api/security/bots-missing
 GET /api/security/config-pending
 GET /api/sel/events
 GET /api/sel/verify
@@ -524,6 +525,9 @@ POST /api/resource-subscriptions/operator
 POST /api/resource-subscriptions/remove
 POST /api/restart/when-idle
 POST /api/search/segment
+POST /api/security/bots-missing/keep
+POST /api/security/bots-missing/put-back
+POST /api/security/bots-missing/undo
 POST /api/security/config-pending/{leaf}/apply
 POST /api/security/config-pending/{leaf}/discard
 POST /api/security/tool-grants/remove

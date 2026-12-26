@@ -545,6 +545,7 @@ class EventLog:
             self._stale.discard(conversation_id)
             self._promised.discard(conversation_id)
             self._ends.pop(conversation_id, None)
+            self._turns.pop(conversation_id, None)
             self._path(conversation_id).unlink(missing_ok=True)
             self._marker_path(conversation_id).unlink(missing_ok=True)
             self._open_path(conversation_id).unlink(missing_ok=True)

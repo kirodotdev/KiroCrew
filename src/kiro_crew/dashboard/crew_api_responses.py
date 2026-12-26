@@ -1403,7 +1403,7 @@ async def _run(
                 if not conversations.claim(new_id):
                     raise ValueError("the conversation is already claimed")
                 started = new_id
-                await asyncio.to_thread(conversations.create, {}, caller, conversation_id=new_id)
+                await conversations.create_whole(new_id, caller)
             except Exception as exc:  # the record must never change the turn's answer
                 if started is not None:
                     conversations.release(started)
@@ -1584,7 +1584,12 @@ async def _run(
                 )
             except (Exception, asyncio.CancelledError):  # the shutdown step marks it lost
                 logger.warning("Crew API response %s: no failed record kept", response_id)
+        cancelled: asyncio.CancelledError | None = None
         if started is not None:
+            if task is None:
+                # No turn began: the conversation this request made holds nothing, and its
+                # caller is never told its id.
+                _gone, cancelled = await conversations.discard_unused(started, caller, store)
             # The caller of this function releases a conversation it named.
             conversations.release(started)
         running = store.live.pop(response_id, None)
@@ -1621,6 +1626,8 @@ async def _run(
             released = asyncio.ensure_future(_release_workspace(state, bound_key, task))
             _RELEASING.add(released)
             released.add_done_callback(_RELEASING.discard)
+        if cancelled is not None:
+            raise cancelled
 
 
 async def _create_response(request: web.Request) -> web.StreamResponse:
