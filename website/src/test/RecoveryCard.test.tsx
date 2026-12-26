@@ -161,8 +161,6 @@ describe('parseRecoveryMessage', () => {
       `${HOOK}\nYour previous turn ended by offering a trivial read-only option. Perform it now.`,
     )
     expect(hook?.kind).toBe('hook')
-    expect(hook?.title).toBe('Continued by a hook')
-    expect(hook?.detail).toBe('requested by a hook · continuing')
     expect(hook?.chip).toBe('')
     expect(hook?.body.startsWith('[')).toBe(false)
     expect(hook?.body).toContain('trivial read-only option')
@@ -172,6 +170,29 @@ describe('parseRecoveryMessage', () => {
       expect(text?.toLowerCase()).not.toContain('recover')
       expect(text?.toLowerCase()).not.toContain('stall')
     }
+  })
+
+  it('names the hook once and never says the finished turn is still running', () => {
+    // The card stays in the transcript after the continued turn is over, so a
+    // present-tense "continuing" reads as live work that is not happening.
+    const hook = parseRecoveryMessage(`${HOOK}\nKeep going.`)
+    const line = `${hook?.title} · ${hook?.detail}`.toLowerCase()
+    expect(line).not.toContain('recoverycard.')
+    expect(line.match(/hook/g)).toHaveLength(1)
+    expect(line).not.toMatch(/continuing|\bin progress\b|running/)
+  })
+
+  it('words the user Continue detail in past tense, true after a clean finish too', () => {
+    // Continue after a clean finish injects the same prefix as after an
+    // interruption, so the detail must not claim either happened.
+    const manual = parseRecoveryMessage('[Continue — requested by the user]\nKeep going.')
+    const detail = manual?.detail.toLowerCase() ?? ''
+    expect(manual?.kind).toBe('manual')
+    expect(detail).not.toBe('')
+    expect(detail).not.toContain('recoverycard.')
+    expect(detail).not.toMatch(/\b\w+ing\b|\bin progress\b/)
+    expect(detail).not.toMatch(/interrupt|cut short|fail/)
+    expect(detail).not.toMatch(/continu|resum|request/)
   })
 
   it('does not attribute a hook continuation to the user', () => {
@@ -211,6 +232,29 @@ describe('parseRecoveryMessage', () => {
     expect(promise?.detail).toBe('announced but not done · continuation sent automatically')
     expect(promise?.chip).toBe('')
     expect(promise?.body.startsWith('[')).toBe(false)
+  })
+
+  it('labels the prompt that passes on a late approval answer', () => {
+    const answered = parseRecoveryMessage('[Approval answered]\nThe person approved the call that was waiting for approval:\nmake deploy')
+    expect(answered?.kind).toBe('approval_answered')
+    expect(answered?.title).toBe('Approved')
+    expect(answered?.chip).toBe('make deploy')
+    expect(answered?.body.startsWith('[')).toBe(false)
+    const refused = parseRecoveryMessage('[Approval answered]\nThe person rejected the call that was waiting for approval:\nmake deploy')
+    expect(refused?.title).toBe('Rejected')
+  })
+
+  it('opens a late approval answer on the call and the note, not on the words for the agent', () => {
+    const refused = parseRecoveryMessage(
+      '[Approval answered]\nThe person rejected the call that was waiting for approval:\nList Directory\n'
+      + 'It is a further question about this call: make deploy\n{"command": "make deploy"}\n\n'
+      + 'It did not run.\nThey wrote: use staging\nnot production\nDo not make it again.',
+    )
+    expect(refused?.body).toBe('List Directory\nmake deploy\nuse staging\nnot production')
+    const approved = parseRecoveryMessage(
+      '[Approval answered]\nThe person approved the call that was waiting for approval:\nmake deploy\n\nIt has not run.',
+    )
+    expect(approved?.body).toBe('make deploy')
   })
 
   it('labels a post-compaction continuation without blaming a backend fault', () => {
@@ -350,6 +394,21 @@ describe('RecoveryCard', () => {
   it('keeps the attention severity for a refusal', () => {
     render(<RecoveryCard parsed={parsed} />)
     expect(screen.getByTestId('recovery-card')).toHaveAttribute('data-severity', 'attention')
+  })
+
+  it('gives a hook continuation its own glyph, not the retry arrow', () => {
+    // Nothing was retried: the turn ended and a hook asked for another, so the
+    // recovery kinds' circular arrow would read as retry or refresh.
+    const { container, unmount } = render(<RecoveryCard parsed={parseRecoveryMessage(`${CONNECTION}\nContinue.`)!} />)
+    const retryGlyph = container.querySelector('[data-testid="recovery-card-toggle"] svg:nth-of-type(2)')?.getAttribute('class')
+    unmount()
+
+    render(<RecoveryCard parsed={parseRecoveryMessage(`${HOOK}\nKeep going.`)!} />)
+    const card = screen.getByTestId('recovery-card')
+    expect(card).toHaveAttribute('data-severity', 'routine')
+    const hookGlyph = card.querySelector('[data-testid="recovery-card-toggle"] svg:nth-of-type(2)')?.getAttribute('class')
+    expect(retryGlyph).toContain('lucide-rotate-ccw')
+    expect(hookGlyph).toContain('lucide-anchor')
   })
 })
 
@@ -543,7 +602,7 @@ describe('injectOpensTurn – which inject rows begin a turn of their own', () =
 
   it('classifies every stamped kind, and the table is the union', () => {
     // A kind missing here fails to compile, so this pins the VALUES only.
-    expect(INJECT_KIND_OPENS_TURN).toEqual({ cron: true, mcp_app: true, resource: true, synthesis: true, recovery: false, user_replay: false, automation_notice: true, workflow: true, heartbeat: true })
+    expect(INJECT_KIND_OPENS_TURN).toEqual({ cron: true, mcp_app: true, resource: true, synthesis: true, recovery: false, user_replay: false, automation_notice: true, workflow: true, heartbeat: true, subagent_health: true, terminal_run: true, approval_answered: true, webhook: true })
     for (const [kind, opens] of Object.entries(INJECT_KIND_OPENS_TURN)) expect(injectOpensTurn(row({ injectKind: kind })), kind).toBe(opens)
   })
 

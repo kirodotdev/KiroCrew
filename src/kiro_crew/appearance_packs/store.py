@@ -59,6 +59,9 @@ MAX_FILE_BYTES = 8 * 1024 * 1024
 #: Animation formats the renderer knows how to draw.
 FORMATS = ("svg", "lottie", "sprite")
 
+#: The manifest maps that name art files, the three ``pack_detail`` reads.
+ART_CATEGORIES = ("states", "moods", "random")
+
 
 @dataclass(frozen=True)
 class PackMeta:
@@ -122,11 +125,11 @@ def _safe_id(raw: Any) -> str | None:
     rule itself lives in :mod:`kiro_crew.appearance_packs` because the config
     loader needs it too: ``agents.*.avatar`` may name a pack, and a value it
     stores must be one this store can look up. Keeping one copy is what makes
-    that true — importing this module from ``config/sections.py`` would invert
-    the dependency and pull the app's tree into every config load. The
-    Windows-reserved-name check stays local: it is specific to a pack id
-    becoming a directory name on disk, which is this module's concern, not the
-    shared validator's.
+    that true — importing this module from ``config/sections.py`` would load a
+    filesystem reader on every config load, for a rule that needs only the
+    standard library. The Windows-reserved-name check stays local: it is
+    specific to a pack id becoming a directory name on disk, which is this
+    module's concern, not the shared validator's.
     """
     ident = safe_pack_id(raw)
     if ident is None:
@@ -283,28 +286,23 @@ class AppearanceStore:
             # ties on coarse-granularity filesystems and loses all order when a
             # ``stat()`` fails.
             group.sort(key=lambda p: p.name)
-            keep: Path | None = group[-1]
             stale = group[:-1]
             try:
                 if target.exists():
                     # The new pack already won; every backup is leftover garbage.
                     stale = group
-                    keep = None
                 else:
-                    os.replace(group[-1], target)
+                    replace_with_retry(group[-1], target)
                     logger.info(
                         "appearance-packs: restored pack %r from backup %s", head, group[-1].name
                     )
             except OSError as exc:
+                # The restore did not land, so ``stale`` still spares the backup
+                # we failed to promote and drops only the older ones.
                 logger.warning(
                     "appearance-packs: backup recovery failed for %s: %s", group[-1].name, exc
                 )
-                # The restore did not land, so do not delete the backup we
-                # failed to promote; only the ones we were going to drop anyway.
-                stale = group[:-1]
             for extra in stale:
-                if extra is keep:
-                    continue
                 shutil.rmtree(extra, ignore_errors=True)
                 logger.info("appearance-packs: removed stale pack backup %s", extra.name)
 
@@ -323,7 +321,7 @@ class AppearanceStore:
             if not entry.is_dir():
                 continue
             # Only directories whose name is a legal pack id are packs. This skips
-            # the `.old.<pid>` directory an overwrite parks the previous version in:
+            # the `.old.<transaction>` directory an overwrite parks the previous version in:
             # if the process dies before the cleanup, the gallery would otherwise
             # list the backup as a second, duplicate pack.
             if _safe_id(entry.name) is None:
@@ -389,12 +387,12 @@ class AppearanceStore:
         # already looks moods and random slots up in this same flat map, so folding
         # them in is all it needs.
         #
-        # `random_names` names which flat-map keys are open-ended random extras. The
+        # `randomNames` names which flat-map keys are open-ended random extras. The
         # editor can't recover this from the flat map alone (states/moods/random are
         # indistinguishable once folded together), so without it the editor treats
         # every random clip as absent and re-saving drops them — the same data loss
         # in a subtler form. Preserve manifest order and only list names whose file
-        # content actually loaded, mirroring the skip-on-missing-content above.
+        # content actually loaded, mirroring the skip-on-missing-content below.
         #
         # `categories` is the AUTHORITATIVE taxonomy: which slot belongs to which
         # of the three category maps. A consumer that re-derives it from the flat
@@ -402,10 +400,9 @@ class AppearanceStore:
         # indistinguishable once folded together — so the bundle export, which
         # rebuilds a categorized manifest from this payload, reads this one
         # source instead of guessing. `randomNames` stays for the editor's
-        # existing contract; it equals categories["random"].
-        random_names: list[str] = []
-        categories: dict[str, list[str]] = {"states": [], "moods": [], "random": []}
-        for category in ("states", "moods", "random"):
+        # existing contract, as a copy of categories["random"].
+        categories: dict[str, list[str]] = {category: [] for category in ART_CATEGORIES}
+        for category in ART_CATEGORIES:
             section = manifest.get(category)
             if not isinstance(section, dict):
                 continue
@@ -434,13 +431,11 @@ class AppearanceStore:
                     # where there is no content to show it is empty.
                     animations[slot] = {"format": slot_fmt}
                 categories[category].append(slot)
-                if category == "random":
-                    random_names.append(slot)
         sprite = manifest.get("sprite") or {}
         detail: dict[str, Any] = {
             "meta": (self._read_meta(pack_dir) or self._builtin_meta()).to_dict(),
             "animations": animations,
-            "randomNames": random_names,
+            "randomNames": list(categories["random"]),
             "categories": categories,
             # PRESENCE only. The client needs to know what exists in order to
             # decide whether to play anything at all; inlining the audio would
@@ -629,15 +624,17 @@ class AppearanceStore:
         # deleted the backup — and the pack then vanished from the gallery:
         # data loss reported as success. Refusing here keeps the existing
         # pack intact.
-        manifest_text = json.dumps(manifest, indent=2)
-        if len(manifest_text.encode("utf-8")) > MAX_FILE_BYTES:
+        # Written as these bytes, so the size checked is the size stored: text mode
+        # on Windows would add a byte per newline and push a file over the cap.
+        manifest_bytes = json.dumps(manifest, indent=2).encode("utf-8")
+        if len(manifest_bytes) > MAX_FILE_BYTES:
             logger.warning("appearance-packs: pack manifest too large: %s", ident)
             return False
         try:
             if staging.exists():
                 shutil.rmtree(staging)
             staging.mkdir(parents=True)
-            (staging / "manifest.json").write_text(manifest_text, "utf-8")
+            (staging / "manifest.json").write_bytes(manifest_bytes)
             seen_keys: set[str] = set()
             for name, content in files.items():
                 safe = _safe_filename(name)
@@ -675,11 +672,12 @@ class AppearanceStore:
                     logger.warning("appearance-packs: reserved pack filename: %r", name)
                     shutil.rmtree(staging, ignore_errors=True)
                     return False
-                if len(content.encode("utf-8")) > MAX_FILE_BYTES:
+                data = content.encode("utf-8")
+                if len(data) > MAX_FILE_BYTES:
                     logger.warning("appearance-packs: pack file too large: %s", safe)
                     shutil.rmtree(staging, ignore_errors=True)
                     return False
-                (staging / safe).write_text(content, "utf-8")
+                (staging / safe).write_bytes(data)
             # Move the old pack ASIDE, don't delete it, until the new one is in
             # place. `rmtree` then `os.replace` leaves a window where the pack does
             # not exist at all: if the rename fails or the gateway exits between the
@@ -691,12 +689,12 @@ class AppearanceStore:
                 backup = target.with_name(f"{target.name}.old.{transaction}")
                 if backup.exists():
                     shutil.rmtree(backup, ignore_errors=True)
-                os.replace(target, backup)
+                replace_with_retry(target, backup)
             try:
-                os.replace(staging, target)
+                replace_with_retry(staging, target)
             except OSError:
                 if backup is not None:  # put the original back, then report
-                    os.replace(backup, target)
+                    replace_with_retry(backup, target)
                 raise
             if backup is not None:
                 shutil.rmtree(backup, ignore_errors=True)
@@ -955,7 +953,14 @@ class AppearanceStore:
                 return None
             if not resolved.is_file() or resolved.stat().st_size > MAX_FILE_BYTES:
                 return None
-            return resolved.read_text("utf-8")
+            # ``utf-8-sig`` drops ONE leading UTF-8 byte-order mark and reads a
+            # file without one exactly as ``utf-8`` does. A pack may be hand-edited,
+            # and a tool that writes the mark (Windows PowerShell 5.1's
+            # ``Out-File -Encoding utf8`` does) must not put U+FEFF on the front
+            # of the text: base64 decoding refuses that character, so a valid
+            # sound cue or sprite sheet would be dropped as unreadable, and
+            # art would carry it to the renderer.
+            return resolved.read_text("utf-8-sig")
         except (OSError, ValueError):
             return None
 

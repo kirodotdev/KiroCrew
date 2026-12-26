@@ -69,9 +69,7 @@ def _by_scope(snapshot):
     return {row["scope"]: row for row in snapshot["scopes"]}
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Byte-identical standalone default
-# ──────────────────────────────────────────────────────────────────────────
 class TestNoPolicyDefault:
     def test_no_policy_no_profile_all_ungoverned(self, profiles_dir):
         _install_ceiling(None)
@@ -110,9 +108,7 @@ class TestNoPolicyDefault:
         assert not any(row["scope"].startswith("folders.") for row in snap["scopes"])
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # A governing policy — per-archetype source + detail
-# ──────────────────────────────────────────────────────────────────────────
 class TestGoverningPolicy:
     @pytest.fixture
     def snapshot(self, profiles_dir):
@@ -220,9 +216,7 @@ class TestGoverningPolicy:
             assert by[scope]["source"] == "ungoverned"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Host-surface profile resolution + intersection
-# ──────────────────────────────────────────────────────────────────────────
 class TestHostProfileIntersection:
     def test_host_bound_profile_intersects_policy(self, profiles_dir):
         _install_ceiling(
@@ -280,9 +274,7 @@ class TestHostProfileIntersection:
         assert "allow" not in apps["detail"]
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Whose ceiling a row describes (host-surface vs install-wide)
-# ──────────────────────────────────────────────────────────────────────────
 class TestScopeAttribution:
     """A host-profile pin is ONE surface's posture, and must say so.
 
@@ -467,14 +459,13 @@ class TestScopeAttribution:
         assert snap["other_bound_surfaces"] == []
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Endpoint behavior (GET-only, fail-safe for display)
-# ──────────────────────────────────────────────────────────────────────────
 class TestEndpoint:
     async def _call(self):
-        # aiohttp request is unused by the handler (no body / match_info), so a
-        # bare sentinel suffices — the handler only offloads the snapshot build.
-        return await api_governance_policy(object())  # type: ignore[arg-type]
+        # The handler reads no body or match_info; it asks the owner gate, which a
+        # caller with no app claim (an internal caller) passes, then offloads the
+        # snapshot build. A mapping is enough for that claim lookup.
+        return await api_governance_policy({})  # type: ignore[arg-type]
 
     @pytest.mark.asyncio
     async def test_get_returns_json_snapshot(self, profiles_dir):

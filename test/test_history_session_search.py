@@ -553,6 +553,21 @@ class TestSearchSessions:
 
         assert "bucket" in snippet
 
+    def test_a_long_phrase_cut_by_the_snippet_cap_still_ends_in_an_ellipsis(self, tmp_path):
+        """A 62-character phrase plus its 40 and 100 characters of context passes the cap.
+
+        The cap cuts text; it must not cut the ``…`` that says the message goes on.
+        """
+        phrase = "deploy the staging cluster then run the smoke tests against it"
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("hit", "user", "release notes. " * 4 + phrase + " before Friday." * 8)
+
+        snippet = log.search_sessions(phrase)[0]["snippet"]
+
+        assert phrase in snippet
+        assert len(snippet) <= log._SNIPPET_MAX
+        assert snippet.endswith("…"), snippet[-30:]
+
     def test_whitespace_only_query_matches_nothing_and_reads_no_file(self, tmp_path):
         """A whitespace-only query returns [] *and* reads no session file.
 

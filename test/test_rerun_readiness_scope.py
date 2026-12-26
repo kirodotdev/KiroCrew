@@ -10,6 +10,8 @@ is refused before the cut.
 
 from __future__ import annotations
 
+import contextlib
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -120,19 +122,21 @@ async def test_a_signed_out_kiro_cli_refuses_only_a_rerun_that_runs_on_it(
 
     assert got == status, payload
     if status == 503:
-        assert payload["code"] == "kiro_prerequisite_required"
+        assert payload["code"] == "kas_turn_refused"  # a stored Kiro CLI choice runs on KAS
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("route", "body"), [_EDIT_RESEND, _REWIND])
 @pytest.mark.parametrize(
-    ("backend", "status"), [(ACP_BACKEND_CLAUDE, 503), (ACP_BACKEND_KIRO, 200)]
+    ("backend", "code"),
+    [(ACP_BACKEND_CLAUDE, "harness_sign_in_required"), (ACP_BACKEND_KIRO, "kas_turn_refused")],
 )
 async def test_a_signed_out_last_turn_refuses_a_foreign_rerun_before_the_cut(
-    state, route, body, backend, status
+    state, route, body, backend, code
 ) -> None:
-    # kiro-cli is verified signed in (the fixture's service), so on a kiro-cli
-    # slot the gate is the authority and the stale flag refuses nothing.
+    # kiro-cli is verified signed in (the fixture's service), but a stored Kiro CLI
+    # choice runs on KAS, which reads no kiro-cli sign-in: with no Crew sign-in the
+    # rerun is refused before the cut too.
     _pin_applied(state, acp_backend=backend)
     slot = _answered_slot(state)
     slot._last_turn_auth_required = True
@@ -140,11 +144,10 @@ async def test_a_signed_out_last_turn_refuses_a_foreign_rerun_before_the_cut(
 
     got, payload = await _post(state, route, body)
 
-    assert got == status, payload
-    if status == 503:
-        assert payload["code"] == "harness_sign_in_required"
-        assert slot.messages == before
-        state.sessions.discard_conversation.assert_not_awaited()
+    assert got == 503, payload
+    assert payload["code"] == code
+    assert slot.messages == before
+    state.sessions.discard_conversation.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -164,7 +167,8 @@ async def test_a_choice_the_watcher_has_not_applied_keeps_the_gate_before_the_cu
     got, payload = await _post(state, route, body)
 
     assert got == 503, payload
-    assert payload["code"] == "kiro_prerequisite_required"
+    # The applied Kiro CLI choice runs on KAS, which Crew's own sign-in serves.
+    assert payload["code"] == "kas_turn_refused"
     assert slot.messages == before
     state.sessions.discard_conversation.assert_not_awaited()
 
@@ -205,3 +209,62 @@ async def test_a_rerun_that_discards_a_live_kiro_cli_provider_is_not_gated_by_it
     got, payload = await _post(state, route, body)
 
     assert got == 200, payload
+
+
+_INSTALLED = "kiro_crew.agent_sdk.kas_bundle.installed_bundle"
+
+
+@contextlib.contextmanager
+def _crew_sign_in():
+    """Crew's own engine installed, and a vault credential that resolves."""
+    with (
+        patch(_INSTALLED, return_value=object()),
+        patch("kiro_crew.auth.bridge.default_token_store"),
+        patch("kiro_crew.auth.provider.KasAuthProvider") as provider,
+    ):
+        provider.return_value.current = AsyncMock(return_value=object())
+        yield provider.return_value.current
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("route", "body"), [_REGENERATE, _EDIT_RESEND, _REWIND])
+async def test_a_signed_out_kiro_cli_never_refuses_a_cold_rerun_on_kas(state, route, body) -> None:
+    # Every KAS spawn runs Crew's own engine on Crew's own sign-in, so kiro-cli's
+    # sign-in is not asked; Crew's credential is.
+    _pin_applied(state, acp_backend=ACP_BACKEND_KAS)
+    state.kiro_prerequisite_service = object.__new__(_SignedOutKiroCli)
+    slot = _answered_slot(state)
+
+    with _crew_sign_in() as current:
+        got, payload = await _post(state, route, body)
+
+    assert got == 200, payload
+    current.assert_awaited_once()
+    if route != _REGENERATE[0]:
+        assert slot.messages[0]["content"] == "edited"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host_auth", "status"), [(True, 200), (False, 503)], ids=["crew-owned", "cli-owned"]
+)
+async def test_a_regenerate_on_a_live_kas_relay_follows_its_spawn_plan(
+    state, host_auth, status
+) -> None:
+    # The live process runs the turn; the configured relay alone would be refused.
+    _pin_applied(state, acp_backend=ACP_BACKEND_KAS)
+    state.kiro_prerequisite_service = object.__new__(_SignedOutKiroCli)
+    slot = _answered_slot(state)
+    before = list(slot.messages)
+    runtime = SimpleNamespace(
+        acp_backend=ACP_BACKEND_KAS, _kas_engine_bundle=False, _kas_host_auth=host_auth
+    )
+    state.sessions.get_provider = MagicMock(return_value=SimpleNamespace(_runtime=runtime))
+
+    with _crew_sign_in():
+        got, payload = await _post(state, *_REGENERATE)
+
+    assert got == status, payload
+    if status == 503:
+        assert payload["code"] == "kiro_prerequisite_required"
+        assert slot.messages == before

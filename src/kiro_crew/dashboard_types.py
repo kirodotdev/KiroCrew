@@ -61,7 +61,6 @@ from kiro_crew.crew_log.projection import (
     _TREE_FOLD_ROW_BYTES,
     FOLD_NAMES,
     INTERNAL_SLOT_PROJECTION_NAMES,
-    OWNER_SERVED_SLOT_PROJECTION,
     SESSION_FOLD_NAMES,
     SLOT_PROJECTION_NAMES,
     TREE_PROJECTION_NAMES,
@@ -265,8 +264,6 @@ _OPAQUE: Final[dict[str, str]] = {
     "approvals.by_decision": "a decision value",
     "subagents.by_id": "a subagent id",
     "ledger.artifacts": "an artifact name",
-    "radar.skips": "an item id",
-    "radar.phase_lines": "an item id",
     "panel.data": "a key the publishing crew chose",
     "panel.owners": "an owning crew key",
     "otel_usage.turns": "an actor value",
@@ -425,20 +422,14 @@ class FoldType:
 
     ``folded_through`` is the crew log seq this type's current value reflects
     (:attr:`~kiro_crew.crew_log.projection.Projection.seq`), and ``None`` means it was
-    not read: either no caller key was resolved, or the fold is
-    :data:`~kiro_crew.crew_log.projection.OWNER_SERVED_SLOT_PROJECTION` and a generic
-    route refuses it. ``None`` is therefore "not answered", never "nothing folded yet",
-    which is ``0``.
+    not read: no caller key was resolved. ``None`` is therefore "not answered", never
+    "nothing folded yet", which is ``0``.
     """
 
     name: str
     shape: Mapping[str, Any]
     source_fold: str
     keyed_by: str
-    #: True for the fold only its OWNER serves. Carried so the catalog can list the
-    #: type -- a dashboard that is the owner's own may bind it -- while telling a
-    #: generic reader that its value will not come back from the generic route.
-    owner_served: bool
     #: What the fold's stored state is versioned at. A reader comparing two gateways'
     #: catalogs uses it to tell "the same fold" from "the same name".
     state_version: int
@@ -457,7 +448,6 @@ class FoldType:
             "shape": dict(self.shape),
             "source_fold": self.source_fold,
             "keyed_by": self.keyed_by,
-            "owner_served": self.owner_served,
             "state_version": self.state_version,
             "row_bytes": self.row_bytes,
             "folded_through": self.folded_through,
@@ -578,7 +568,6 @@ def catalog(folded_through: Mapping[str, int | None] | None = None) -> tuple[Fol
             # to find the subscription a block actually needs.
             source_fold=name,
             keyed_by=_keyed_by(name),
-            owner_served=name == OWNER_SERVED_SLOT_PROJECTION,
             state_version=_FOLDS[name].state_version,
             row_bytes=_SLOT_FOLD_ROW_BYTES.get(name, _TREE_FOLD_ROW_BYTES.get(name)),
             folded_through=reached.get(name),
@@ -598,7 +587,6 @@ def describe(folded_through: Mapping[str, int | None] | None = None) -> dict[str
         "types": [entry.to_dict() for entry in catalog(folded_through)],
         "field_types": sorted(FIELD_TYPES),
         "unknown_type": UNKNOWN_TYPE,
-        "owner_served": OWNER_SERVED_SLOT_PROJECTION,
         "session_keyed": list(SESSION_FOLD_NAMES),
         "slot_keyed": list(SLOT_PROJECTION_NAMES),
         # The third key kind, listed beside the other two so a reader resolving a type's

@@ -1,0 +1,2 @@
++80
+A deny pattern with fixed-width text before each top-level gap is matched over the whole command.

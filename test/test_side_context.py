@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from kiro_crew.dashboard import side_context as sc
+from kiro_crew.dashboard import side_prompts
 from kiro_crew.dashboard.side_state import SideState
 
 
@@ -153,7 +156,7 @@ def test_first_turn_carries_the_dashboard_rendering_contract():
     and becomes buttons). It sits with the instructions, before the parent
     snapshot — framing, not history — and the diff-block rule is left out
     because a side turn cannot change a file."""
-    from kiro_crew.context import _CRITICAL_RULES_HEAD, _CRITICAL_RULES_TAIL
+    from kiro_crew.context import _CRITICAL_RULES_HEAD, _CRITICAL_RULES_TAIL, _DIFF_RULE_DASHBOARD
 
     messages = [_msg("user", "deploy the alpha stack"), _msg("assistant", "Deployed.")]
     out = sc.build_side_message(_slot(messages), "and beta?", is_first_turn=True)
@@ -161,12 +164,12 @@ def test_first_turn_carries_the_dashboard_rendering_contract():
     assert _CRITICAL_RULES_HEAD in out
     assert _CRITICAL_RULES_TAIL.rstrip("\n") in out
     # The rules the side transcript's own renderer acts on.
-    assert "ALWAYS use the absolute path inside inline `code` backticks" in out
-    assert "Write every URL as [text](url) instead" in out
+    assert "Write every file path as its absolute path inside inline `code` backticks" in out
+    assert "Write every URL as [text](url)." in out
     assert "[OPTIONS: Choice A | Choice B | Choice C] as the very last line" in out
     # Nothing to describe: a read-only turn never changes a file.
     assert "```diff" not in out
-    assert "File changes and diff blocks" not in out
+    assert _DIFF_RULE_DASHBOARD not in out
     assert "keep-visible" not in out
     # Placement: after the system prompt, before the parent snapshot.
     assert out.index("Decline to disrupt") < out.index(_CRITICAL_RULES_HEAD)
@@ -215,3 +218,29 @@ def test_side_prompt_names_no_shell_on_a_read_only_session_without_one():
     assert "git status" not in prompt
     assert "Never claim that a tool is unconfigured" in prompt
     assert "use the main chat to take action" in prompt
+
+
+@pytest.mark.parametrize(
+    "posture",
+    [
+        {},
+        {"shell_available": False},
+        {"shell_available": False, "file_reads_available": False},
+        {"shell_available": False, "searches_available": False},
+    ],
+    ids=["shell", "no_shell", "listing", "file_reads"],
+)
+def test_every_read_only_boundary_says_why_changes_go_to_the_main_chat(posture):
+    """A bare "use the main chat" reads to the user as a setting left off."""
+    boundary = side_prompts.side_boundary_prompt(**posture)
+
+    assert "use the main chat to take action" in boundary
+    assert "Side Chat has no approval prompt" in boundary
+    assert "no setting turns that on" in boundary
+
+
+def test_no_tools_boundary_names_the_backend_not_the_approval_prompt():
+    """With no tools at all lookups fail too: the approval prompt is not the cause."""
+    boundary = side_prompts.side_boundary_prompt(tools_available=False)
+
+    assert "no approval prompt" not in boundary

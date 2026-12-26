@@ -303,21 +303,22 @@ def test_same_size_rewrite_with_restored_mtime_misses_the_index_cache(
     assert log.read_messages_chained_page(key, limit=5).total == 39
 
 
-def test_bom_and_surrogate_rows_count_like_the_strict_full_reader(tmp_path: Path) -> None:
-    """The index decodes with the same strict UTF-8 as the text-mode full reader."""
+def test_bom_and_surrogate_rows_count_like_the_full_reader(tmp_path: Path) -> None:
+    """The index decodes with the same replacing UTF-8 as the text-mode full reader."""
     log = ConversationLog(base_dir=tmp_path)
     key = "dashboard:bom"
     _write_transcript(log, key, 5)
     path = log._path(key)
     # An encoded lone surrogate is accepted by json.loads(bytes) (surrogatepass)
-    # but is not valid UTF-8 to a strict decoder.
+    # but is not valid UTF-8: both readers replace it, never pass it through.
     path.write_bytes(path.read_bytes() + b'{"role": "user", "content": "\xed\xa0\x80"}\n')
     log._invalidate_cache(key)
 
-    with pytest.raises(UnicodeDecodeError):
-        log.read_messages_chained_page(key, limit=2)
-    with pytest.raises(UnicodeDecodeError):
-        log.read_messages_chained(key)
+    page = log.read_messages_chained_page(key, limit=2)
+    full = log.read_messages_chained(key)
+    assert page.total == len(full) == 6
+    assert page.messages == full[-2:]
+    assert full[-1]["content"] == "\ufffd\ufffd\ufffd"
 
 
 def test_warm_page_decodes_only_page_plus_one_index_stride(
@@ -473,12 +474,15 @@ def test_invalid_utf8_is_not_a_valid_truncated_page(tmp_path: Path) -> None:
     path.write_bytes(corrupt)
     log._invalidate_cache(key)
 
-    with pytest.raises(UnicodeDecodeError):
-        log.read_messages_chained_page(key, limit=5)
-    assert key not in log._page_index_cache
-    # The full reader fails closed on the same file rather than skipping the row.
-    with pytest.raises(UnicodeDecodeError):
-        log.read_messages_chained(key)
+    # The bad byte reads as U+FFFD in both readers, so the row keeps its place
+    # and the page agrees with the full read.
+    full = log.read_messages_chained(key)
+    assert len(full) == 300
+    assert [m["content"] for m in full if "\ufffd" in m["content"]] == ["message-2\ufffd0"]
+    for before in (None, 252, 251):
+        page = log.read_messages_chained_page(key, limit=5, before=before)
+        end = 300 if before is None else before
+        assert (page.total, page.messages) == (300, full[end - 5 : end])
 
 
 def test_oversized_row_aborts_indexed_page_instead_of_undercounting(

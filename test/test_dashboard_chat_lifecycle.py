@@ -94,7 +94,7 @@ class TestSaveDoesNotResurrectDeletedSession:
         slot.append("user", "keep me?", "msg msg-u")
         slot.append("assistant", "sure", "msg msg-a")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         assert state.conversation_log.delete_session("dashboard:forkclean") is True
         # Model the flush having consumed the delete-won signal already.
@@ -126,7 +126,7 @@ class TestSaveDoesNotResurrectDeletedSession:
         slot = state.get_or_create_slot("bundlegone")
         slot.append("user", "ship me?", "msg msg-u")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         assert state.conversation_log.delete_session("dashboard:bundlegone") is True
         slot._dirty = False
@@ -149,7 +149,7 @@ class TestSaveDoesNotResurrectDeletedSession:
         slot = state.get_or_create_slot("midassembly")
         slot.append("user", "racing", "msg msg-u")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         slot._dirty = False
 
         real_assemble = st._read_and_assemble
@@ -384,7 +384,7 @@ class TestSaveDoesNotResurrectDeletedSession:
         slot.append("user", "keep me?", "msg msg-u")
         slot.append("assistant", "sure", "msg msg-a")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         # New unpersisted activity keeps the slot dirty, so the fork takes its
         # durable-flush arm.
         slot.append("user", "one more", "msg msg-u")
@@ -431,7 +431,7 @@ class TestSaveDoesNotResurrectDeletedSession:
         slot.append("user", "delete me", "msg msg-u")
         slot.append("assistant", "noted", "msg msg-a")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         # Not dirty: the handler's pre-copy flush arms are gated on ``_dirty``,
         # so the ONLY save in this fork is the destination's — which is exactly
         # where the race lives.
@@ -1153,7 +1153,10 @@ class TestSlotLifecycle:
         assert callback == state.push_slots_update
 
     @pytest.mark.asyncio
-    async def test_list_slots_omits_status_and_refresh_for_non_owner(self, tmp_path, monkeypatch):
+    async def test_list_slots_refuses_a_non_owner_before_status_or_refresh(
+        self, tmp_path, monkeypatch
+    ):
+        """A session that is neither the owner nor a teammate gets no list at all."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         from kiro_crew.dashboard import state as state_module
         from kiro_crew.dashboard.handlers import source_providers
@@ -1183,16 +1186,9 @@ class TestSlotLifecycle:
             resp = await client.get("/api/chat/slots")
             payload = await resp.json()
 
-        assert resp.status == 200
-        link = next(item for item in payload if item["key"] == "source")["source_links"][0]
-        assert link == {
-            "provider": "github",
-            "number": 12,
-            "url": url,
-            "kind": "change",
-            "label": "#12",
-            "identity": '["github","github.com","acme","private",12,"","change",""]',
-        }
+        assert resp.status == 403
+        assert payload["code"] == "owner_only"
+        assert url not in json.dumps(payload)
         scheduler.assert_not_called()
 
     def test_slot_status_serialization_requires_owner_opt_in(self, tmp_path, monkeypatch):

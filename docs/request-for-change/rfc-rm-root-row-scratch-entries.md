@@ -3,8 +3,8 @@ title: "The rm root row stops refusing a plain rm of named /tmp entries"
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-13
-last-audited: 2026-11-19
-audited-at: fc89562d69
+last-audited: 2026-11-20
+audited-at: 0c5d8bd5f3
 doc-pr: 36542
 implementation-prs: [36536]
 tracking-issues: [19473, 35629]
@@ -102,3 +102,18 @@ and a backtick glued to the rm.
   handles that.
 - Windows and macOS. The rule reads only the text, with no filesystem call,
   so it behaves the same on every OS.
+
+## 6. Extension: /var/tmp and ~/.cache (2026-11-30)
+
+The maintainer decision on [#19473](https://github.com/kirodotdev/KiroCrew/issues/19473#issuecomment-7268518206)
+(option B) widens rule 4 to three scratch roots: an operand may be one named
+entry directly under `/tmp`, `/var/tmp` or `~/.cache`. The
+`local-destructive-rm-rf-home` row (`rm -rf ~.*`) reads the same view as the
+root row. Rules 1 to 3 are unchanged, except that a tilde counts as literal
+when it is a leading `~/`.
+
+This replaces the `/var/tmp/x` entry in the refused list of section 4 and the
+first two bullets of section 5. Nested paths (`/var/tmp/a/b`,
+`~/.cache/a/b`), the folders themselves, globs and every other home path
+(`~/work/x`, `~/.npm/x`) are still refused. The owning spec is the *Scratch
+view for the two rm rows* paragraph in `docs/system-specs/modules/security.md`.

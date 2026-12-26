@@ -22,8 +22,8 @@ now is not part of it: that is the crewmate's work ledger.
   A reading is free text: a number ("27", "80%") or a short qualitative note.
 * ``schedules`` -- the four check-in switches (Daily Goal Reminder, Weekly
   report, Monthly review, Heartbeat), the one shared time of day, the weekday,
-  the day of the month and the heartbeat's interval in minutes; the gateway
-  schedules they drive are owned by :mod:`kiro_crew.dashboard.goal_reminder`.
+  the day of the month, the heartbeat's interval in minutes and active hours;
+  the gateway schedules they drive are owned by :mod:`kiro_crew.dashboard.goal_reminder`.
 * ``reports`` -- pointers to the newest weekly reports and monthly reviews, each
   saved as an artifact under ``Crewmates/<name>/Reports``.
 
@@ -57,6 +57,7 @@ Blocking file IO throughout: async callers go through ``asyncio.to_thread``.
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import json
 import logging
@@ -69,10 +70,11 @@ import time
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import dashboard_frame, member_records, platform_compat
+from kiro_crew import dashboard_frame, member_goals_hours, member_records, platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import data_home
+from kiro_crew.member_goals_check_ins import kept_check_ins, no_goals_left, restore_check_ins
 
 logger = logging.getLogger(__name__)
 
@@ -103,9 +105,10 @@ REPORT_HTML_MAX_BYTES = dashboard_frame.MAX_PAGE_BYTES
 #: ``members.MEMBER_BRIEFING_MAX_CHARS`` (spelled here because this module
 #: imports no ``members``; a test pins the two equal).
 NOTES_MAX_CHARS = 4000
-#: The record file itself, as read back: a hand-edited file past this is
-#: unreadable rather than loaded whole.
+#: The record file's read cap: a hand-edited file past it is unreadable, not loaded whole.
 _RECORD_MAX_BYTES = 64 * 1024
+#: True for a write no owner watches: it is refused rather than lose a reading.
+NO_PRUNE: contextvars.ContextVar[bool] = contextvars.ContextVar("goal_no_prune", default=False)
 
 
 def _now() -> float:
@@ -129,15 +132,15 @@ CADENCES = (CADENCE_DAILY, CADENCE_WEEKLY, CADENCE_MONTHLY, CADENCE_HEARTBEAT)
 #: The heartbeat's intervals, in minutes, and the one a record without one reads as.
 #: Each wake is a full model turn over the crewmate's whole context, and a
 #: provider's prompt cache lives minutes, not half-hours, so no interval here reuses
-#: the last wake's cache: credits scale with the number of wakes alone. Hence a
-#: 30-minute floor and an hourly default (RFC "Crewmate heartbeat", Cost and cache).
-HEARTBEAT_INTERVALS = (30, 60, 120, 240)
+#: the last wake's cache: credits scale with the number of wakes alone. Hence an
+#: hourly default, and a 10-minute floor only for a user who picks it, for a Bot
+#: that waits on hand-offs nothing else wakes it for (up to 144 wakes a day, three
+#: times the 30-minute bound; RFC "Crewmate heartbeat", Cost and cache).
+HEARTBEAT_INTERVALS = (10, 30, 60, 120, 240)
 DEFAULT_HEARTBEAT_INTERVAL = 60
-#: The user's answer to the Heartbeat checkbox on a ``crewmate.goal`` card, kept
-#: as the record's ``heartbeat_offer``: a decline is remembered, so no later goal
-#: card offers the Heartbeat again, and either answer tells the goal-setup turn
-#: that the card already settled it. A goal card offers the Heartbeat while it is
-#: off and this is not ``declined`` (``change_card_catalog_plans._goal_heartbeat_offer``).
+#: A goal card's Heartbeat checkbox answer (``heartbeat_offer``): either tells the goal-setup
+#: turn the card settled it; a decline is kept, an accept is dropped with the last goal. A card
+#: offers it while off and not declined (``change_card_catalog_plans._goal_heartbeat_offer``).
 HEARTBEAT_OFFER_ACCEPTED = "accepted"
 HEARTBEAT_OFFER_DECLINED = "declined"
 HEARTBEAT_OFFER_ANSWERS = (HEARTBEAT_OFFER_ACCEPTED, HEARTBEAT_OFFER_DECLINED)
@@ -163,7 +166,7 @@ LEGACY_GOAL_ID = "g00000000"
 
 def is_goal_id(value: Any) -> bool:
     """Whether *value* has the shape of a goal id (``g`` and 8 hex digits)."""
-    return isinstance(value, str) and bool(_GOAL_ID_RE.match(value))
+    return isinstance(value, str) and bool(_GOAL_ID_RE.fullmatch(value))
 
 
 _LOCKS: dict[str, threading.Lock] = {}
@@ -300,6 +303,8 @@ def default_schedules() -> dict[str, Any]:
         "month_day": DEFAULT_MONTH_DAY,
         CADENCE_HEARTBEAT: False,
         "interval": DEFAULT_HEARTBEAT_INTERVAL,
+        "active_from": member_goals_hours.ACTIVE_HOURS_ALL_DAY[0],
+        "active_to": member_goals_hours.ACTIVE_HOURS_ALL_DAY[1],
     }
 
 
@@ -332,11 +337,11 @@ def goal_numbers(rec: dict[str, Any]) -> dict[str, int]:
 
 
 def _clean_text(raw: Any, *, max_chars: int, multiline: bool, what: str) -> str:
-    from kiro_crew.members import _strip_controls
+    from kiro_crew.members import _clean_keeping_new_emoji, external_text_requires_redaction
 
     if not isinstance(raw, str):
         raise GoalError("invalid_text", f"{what} must be text")
-    text = _strip_controls(raw, keep_newlines=multiline).strip()
+    text = _clean_keeping_new_emoji(raw, multiline, scrub_text, external_text_requires_redaction)
     if len(text) > max_chars:
         raise GoalError("too_long", f"{what} is longer than {max_chars} characters")
     try:
@@ -478,7 +483,7 @@ def _normalize(data: dict[str, Any]) -> dict[str, Any]:
         out = rec["schedules"]
         for cadence in CADENCES:
             out[cadence] = sched.get(cadence) is True
-        if isinstance(sched.get("time"), str) and _TIME_RE.match(sched["time"]):
+        if isinstance(sched.get("time"), str) and _TIME_RE.fullmatch(sched["time"]):
             out["time"] = sched["time"]
         if isinstance(sched.get("timezone"), str):
             out["timezone"] = sched["timezone"][:64]
@@ -489,6 +494,7 @@ def _normalize(data: dict[str, Any]) -> dict[str, Any]:
             out["month_day"] = day
         if is_heartbeat_interval(sched.get("interval")):
             out["interval"] = sched["interval"]
+        out["active_from"], out["active_to"] = member_goals_hours.active_hours(sched)
     reports = data.get("reports")
     if isinstance(reports, list):
         rec["reports"] = [
@@ -512,6 +518,7 @@ def _normalize(data: dict[str, Any]) -> dict[str, Any]:
             "kr": kr,
             "index": removed["index"],
             "at": float(removed["at"]),
+            "with_goal": removed.get("with_goal") is not False,  # saved before it: refuse as before
         }
     gone = data.get("removed_goal")
     if (
@@ -530,6 +537,7 @@ def _normalize(data: dict[str, Any]) -> dict[str, Any]:
                 "key_result_ids": [
                     k for k in (links if isinstance(links, list) else []) if isinstance(k, str)
                 ],
+                "check_ins": kept_check_ins(gone.get("check_ins"), CADENCES),
             }
     if data.get("heartbeat_offer") in HEARTBEAT_OFFER_ANSWERS:
         rec["heartbeat_offer"] = data["heartbeat_offer"]
@@ -714,26 +722,19 @@ def _mutate(slug: str, member: str, fn: Any) -> Any:
 
 
 def _fit(slug: str, member: str, rec: dict[str, Any]) -> bool:
-    """Prune the oldest readings until *rec* fits :data:`_RECORD_MAX_BYTES`.
+    """Prune the oldest readings until *rec* fits :data:`_RECORD_MAX_BYTES`; ``True`` if any.
 
-    The read cap and this budget are the same number, so every record written
-    is readable. Readings are the only part that grows without a count cap the
-    user sees; when the record is still too big with none left, the write is
-    refused (``record_too_large``). Returns whether anything was pruned.
+    The read cap is this budget, so every record written is readable. A key result's last
+    reading dates its ``current``, so it goes only when no key result has two. With no
+    reading left, or under :data:`NO_PRUNE`, the write is refused (``record_too_large``).
     """
     pruned = False
     while len(_payload(slug, member, rec).encode("utf-8")) > _RECORD_MAX_BYTES:
-        oldest = None
-        for kr in rec["key_results"]:
-            if kr.get("readings") and (
-                oldest is None or kr["readings"][0]["at"] < oldest["readings"][0]["at"]
-            ):
-                oldest = kr
-        removed = rec.get("removed_key_result")
-        if isinstance(removed, dict) and removed["kr"].get("readings"):
-            if oldest is None or removed["kr"]["readings"][0]["at"] < oldest["readings"][0]["at"]:
-                oldest = removed["kr"]
-        if oldest is None:
+        read = [kr for kr in _key_results_with_held(rec) if kr.get("readings")]
+        oldest = min(
+            read, key=lambda kr: (len(kr["readings"]) == 1, kr["readings"][0]["at"]), default=None
+        )
+        if oldest is None or NO_PRUNE.get():
             raise GoalError("record_too_large", "the goal record is too large to save")
         oldest["readings"].pop(0)
         pruned = True
@@ -781,11 +782,10 @@ def _strip_goal(rec: dict[str, Any], gid: str) -> list[str]:
     return served
 
 
-def _no_goals_left(rec: dict[str, Any]) -> None:
-    # A crewmate with no goal has nothing to be reminded of.
-    if not rec["goals"]:
-        for cadence in CADENCES:
-            rec["schedules"][cadence] = False
+def _no_goals_left(rec: dict[str, Any]) -> list[str]:
+    if not rec["goals"] and rec.get("heartbeat_offer") == HEARTBEAT_OFFER_ACCEPTED:
+        rec["heartbeat_offer"] = None  # nothing to be reminded of: a goal card's yes is spent
+    return no_goals_left(rec, CADENCES)
 
 
 def set_goal(
@@ -898,8 +898,8 @@ def remove_goal(slug: str, member: str, goal_id: Any) -> dict[str, Any]:
             "index": index,
             "at": _now(),
             "key_result_ids": served,
+            "check_ins": _no_goals_left(rec),
         }
-        _no_goals_left(rec)
         return {"removed": copy.deepcopy(goal), "record": copy.deepcopy(rec)}
 
     return _mutate(slug, member, fn)
@@ -921,12 +921,13 @@ def restore_goal(slug: str, member: str, goal_id: Any) -> dict[str, Any]:
         ):
             rec["removed_goal"] = None
             return {"stale": True}
+        on = restore_check_ins(rec, removed["check_ins"])
         rec["goals"].insert(min(int(removed["index"]), len(rec["goals"])), copy.deepcopy(goal))
         for kr in _key_results_with_held(rec):
             if kr["id"] in removed["key_result_ids"] and goal["id"] not in kr["goal_ids"]:
                 kr["goal_ids"].append(goal["id"])
         rec["removed_goal"] = None
-        return {"restored": copy.deepcopy(goal), "record": copy.deepcopy(rec)}
+        return {"restored": copy.deepcopy(goal), "record": copy.deepcopy(rec), "check_ins": on}
 
     result = _mutate(slug, member, fn)
     if result.get("stale"):
@@ -981,7 +982,7 @@ def _clean_kr_items(items: Any) -> list[dict[str, Any]]:
         if kid is not None:
             # The owner's editor names the key result it edits, so a reworded
             # one keeps its readings; set_key_results checks it is in the set.
-            if not isinstance(kid, str) or not _KR_ID_RE.match(kid):
+            if not isinstance(kid, str) or not _KR_ID_RE.fullmatch(kid):
                 raise GoalError("invalid_key_results", "a key result id is k and 8 hex digits")
             if any(k.get("id") == kid for k in out):
                 raise GoalError("duplicate_key_result", "two key results have the same id")
@@ -1128,27 +1129,24 @@ def restore_key_results(
     *expected_links* maps each id the card's write left to the goals it served
     then: a newer card that changed only those links is refused, not undone.
 
-    *raw_records* are the same pre-change records unscrubbed, read server-side
-    from the card's private snapshot: a record in *records* that is exactly the
-    scrubbed form of the raw one under its id is put back raw, so an Undo never
-    stores redaction placeholders in place of the real text.
+    *raw_records* are those records unscrubbed, from the card's private snapshot:
+    one whose scrubbed form matches is put back raw, never as redaction placeholders.
 
     A key-results card's Undo: *records* are the records the card read before it
     applied (scrubbed, since they travel in the card's public plan), *expected*
     the ``{text, target}`` set it applied and *expected_ids* the ids its write
     left, so the same compare-and-set as :func:`set_key_results` refuses a newer
     edit, and a set recreated since with the same wording (new ids, new
-    readings) is refused too rather than replaced. A key result the card kept is
-    still in the set under its id: it stays exactly as it is now, readings
-    recorded since the card included. Only the ones the card removed come back
-    from *records*.
+    readings) is refused too rather than replaced. A key result the card kept
+    stays as it is now, readings since included; only the removed ones come back.
+    Under :data:`NO_PRUNE`, dropping one the card added that has readings is refused.
     """
     if not isinstance(records, list):
         raise GoalError("invalid_key_results", "the key results to restore are malformed")
     if not all(_valid_kr(r) for r in records):
         raise GoalError("invalid_key_results", "the key results to restore are malformed")
     if len({r["id"] for r in records}) != len(records) or not all(
-        _KR_ID_RE.match(r["id"]) for r in records
+        _KR_ID_RE.fullmatch(r["id"]) for r in records
     ):
         raise GoalError("invalid_key_results", "the key results to restore are malformed")
     clean = _loose_krs(records)
@@ -1185,6 +1183,9 @@ def restore_key_results(
         now = _now()
         valid = set(goal_ids(rec))
         live = {k["id"]: k for k in rec["key_results"]}
+        kept = {k["id"] for k in clean}
+        if NO_PRUNE.get() and any(live[i].get("readings") for i in live.keys() - kept):
+            raise GoalError("changed_meanwhile", "a milestone it would remove has readings now")
         # A kept key result keeps its readings as they are now and goes back to
         # the goals it served before the card; a goal removed since is not put back.
         rec["key_results"] = [
@@ -1217,7 +1218,8 @@ def remove_key_result(slug: str, member: str, kr_id: Any) -> dict[str, Any]:
         if index is None:
             raise GoalError("key_result_not_found", "no key result has that id")
         kr = rec["key_results"].pop(index)
-        rec["removed_key_result"] = {"kr": copy.deepcopy(kr), "index": index, "at": _now()}
+        with_goal = has_goal(rec)
+        rec["removed_key_result"] = {"kr": kr, "index": index, "at": _now(), "with_goal": with_goal}
         return {"removed": copy.deepcopy(kr), "record": copy.deepcopy(rec)}
 
     return _mutate(slug, member, fn)
@@ -1232,18 +1234,16 @@ def restore_key_result(slug: str, member: str, kr_id: Any) -> dict[str, Any]:
             raise GoalError("undo_unavailable", "that removal can no longer be undone")
         kr = removed["kr"]
         shape = (kr["text"], kr["target"])
+        # Spent either way: a refused Undo never succeeds, and a kept one refuses every click.
+        rec["removed_key_result"] = None
         if (
-            not has_goal(rec)
+            (removed["with_goal"] and not has_goal(rec))  # the last goal went since
             or any((k["text"], k["target"]) == shape for k in rec["key_results"])
             or any(k["id"] == kr["id"] for k in rec["key_results"])
         ):
-            # Refused, but the dead Undo is cleared on disk first: it can never
-            # succeed now, and a kept one would refuse every later click too.
-            rec["removed_key_result"] = None
             return {"stale": True}
         index = min(int(removed["index"]), len(rec["key_results"]))
         rec["key_results"].insert(index, copy.deepcopy(kr))
-        rec["removed_key_result"] = None
         return {"restored": copy.deepcopy(kr), "record": copy.deepcopy(rec)}
 
     result = _mutate(slug, member, fn)
@@ -1261,7 +1261,7 @@ def _new_kr_id(taken: set[str]) -> str:
 
 def record_key_result(slug: str, member: str, kr_id: Any, current: Any) -> dict[str, Any]:
     """Record a new reading for one key result (the crewmate's, no sign-off)."""
-    if not isinstance(kr_id, str) or not _KR_ID_RE.match(kr_id):
+    if not isinstance(kr_id, str) or not _KR_ID_RE.fullmatch(kr_id):
         raise GoalError("invalid_id", "that is not a key result id")
     reading = _clean_text(
         current, max_chars=KR_READING_MAX_CHARS, multiline=False, what="a reading"
@@ -1278,7 +1278,7 @@ def record_key_result(slug: str, member: str, kr_id: Any, current: Any) -> dict[
                 item["readings"] = _prune_readings(
                     [*item.get("readings", []), {"value": reading, "at": now}], now
                 )
-                return {"item": dict(item), "record": copy.deepcopy(rec)}
+                return {"item": dict(item)}  # no record copy: the route sends the item alone
         raise GoalError("key_result_not_found", "no key result has that id")
 
     return _mutate(slug, member, fn)
@@ -1286,7 +1286,7 @@ def record_key_result(slug: str, member: str, kr_id: Any, current: Any) -> dict[
 
 def is_check_in_time(value: str) -> bool:
     """Whether *value* is a check-in time the record accepts (``HH:MM``, 24-hour)."""
-    return bool(_TIME_RE.match(value))
+    return bool(_TIME_RE.fullmatch(value))
 
 
 def interval_label(minutes: Any) -> str:
@@ -1300,21 +1300,23 @@ def interval_label(minutes: Any) -> str:
     return f"{value} min" if value < 60 else f"{value // 60} hr"
 
 
-def wakes_per_day(minutes: Any) -> int:
-    """The most wakes a heartbeat at *minutes* makes in a day: 48, 24, 12 or 6.
+def wakes_per_day(minutes: Any, hours: Any = None) -> int:
+    """The most wakes a heartbeat at *minutes* makes in a day inside *hours*.
 
     The bound the user consents to on the card, matching the Goals tab's
-    ``wakesPerDay``. A value off the list reads as the default.
+    ``wakesPerDay``: 144, 48, 24, 12 or 6 over the whole day (the default, and any
+    *hours* pair that is not a window). A value off the list reads as the default.
     """
     value = minutes if is_heartbeat_interval(minutes) else DEFAULT_HEARTBEAT_INTERVAL
-    return (24 * 60) // value
+    start, end = member_goals_hours.window(hours)
+    return -(-(end - start) * 60 // value)
 
 
 def interval_choices() -> str:
     """Every interval in :func:`interval_label` words, for tool and card text.
 
     Built from :data:`HEARTBEAT_INTERVALS`, so the text a model reads can never
-    offer an interval the validator refuses: ``"30 min, 1 hr (the default), 2 hr or 4 hr"``.
+    offer an interval the validator refuses: ``"10 min, 30 min, 1 hr (the default), 2 hr or 4 hr"``.
     """
     words = [
         interval_label(m) + (" (the default)" if m == DEFAULT_HEARTBEAT_INTERVAL else "")
@@ -1324,7 +1326,7 @@ def interval_choices() -> str:
 
 
 def interval_minutes_text() -> str:
-    """:data:`HEARTBEAT_INTERVALS` as the numbers a tool call sends: ``"30, 60, 120 or 240"``."""
+    """:data:`HEARTBEAT_INTERVALS` as the numbers a tool call sends: ``"10, 30, 60, 120 or 240"``."""
     nums = [str(m) for m in HEARTBEAT_INTERVALS]
     return ", ".join(nums[:-1]) + " or " + nums[-1]
 
@@ -1336,13 +1338,14 @@ def is_heartbeat_interval(value: Any) -> bool:
 
 def _validate_schedules(changes: Any) -> None:
     allowed = {*CADENCES, "time", "timezone", "weekday", "month_day", "interval"}
+    allowed |= {"active_from", "active_to"}
     if not isinstance(changes, dict) or not changes or set(changes) - allowed:
         raise GoalError("invalid_schedule", "give switches or timing to change")
     for cadence in CADENCES:
         if cadence in changes and not isinstance(changes[cadence], bool):
             raise GoalError("invalid_schedule", f"{cadence} must be true or false")
     if "time" in changes and (
-        not isinstance(changes["time"], str) or not _TIME_RE.match(changes["time"])
+        not isinstance(changes["time"], str) or not _TIME_RE.fullmatch(changes["time"])
     ):
         raise GoalError("invalid_time", "time must be HH:MM (24-hour)")
     if "timezone" in changes and (
@@ -1360,6 +1363,8 @@ def _validate_schedules(changes: Any) -> None:
             "invalid_interval",
             "interval must be one of " + ", ".join(str(m) for m in HEARTBEAT_INTERVALS),
         )
+    if (why := member_goals_hours.hours_error(changes)) is not None:
+        raise GoalError("invalid_active_hours", why)
 
 
 def set_schedules(
@@ -1374,10 +1379,11 @@ def set_schedules(
 
     *changes* holds any of ``daily``/``weekly``/``monthly``/``heartbeat``
     (bool), ``time`` (``HH:MM``), ``timezone`` (IANA name), ``weekday`` (0-6,
-    0 = Sunday), ``month_day`` (1-28) and ``interval`` (the heartbeat's minutes,
-    one of :data:`HEARTBEAT_INTERVALS`). Turning any switch on needs a goal
-    (``no_goal``). Only the owner's route and an applied card call this, so the
-    crewmate never turns a switch on by itself.
+    0 = Sunday), ``month_day`` (1-28), ``interval`` (the heartbeat's minutes,
+    one of :data:`HEARTBEAT_INTERVALS`) and ``active_from``/``active_to`` (its
+    active hours, :func:`kiro_crew.member_goals_hours.hours_error`). Turning any
+    switch on needs a goal (``no_goal``). Only the owner's route and an applied
+    card call this, so the crewmate never turns a switch on by itself.
     When supplied, *expected* covers every written field and is compared under
     the write lock; omitted fields stay untouched. With *held_is_done* (a goal
     card's Undo only) a write whose *changes* already hold succeeds without
@@ -1403,6 +1409,8 @@ def set_schedules(
             raise GoalError("changed_meanwhile", "the check-ins were changed since this was shown")
         if not has_goal(rec) and any(changes.get(c) is True for c in CADENCES):
             raise GoalError("no_goal", "set a goal before turning a check-in on")
+        if (why := member_goals_hours.hours_error(changes, rec["schedules"])) is not None:
+            raise GoalError("invalid_active_hours", why)
         rec["schedules"].update(changes)
         return copy.deepcopy(rec)
 
@@ -1415,10 +1423,13 @@ def record_report(slug: str, member: str, *, kind: str, artifact: str, title: st
         raise GoalError("invalid_report_kind", "a report is weekly or monthly")
 
     def fn(rec: dict[str, Any]) -> None:
-        rec["reports"] = [
-            *rec["reports"],
-            {"kind": kind, "slug": artifact, "title": title[:REPORT_TITLE_MAX_CHARS], "at": _now()},
-        ][-MAX_REPORTS:]
+        # Kept after every earlier pointer: the reports list sorts by ``at`` and pages after
+        # a slug, so one stamped at or before a slug a client holds would never be listed.
+        at = max((float(r["at"]) for r in rec["reports"]), default=0.0)
+        pointer: dict[str, Any] = {"kind": kind, "slug": artifact}
+        pointer["title"] = title[:REPORT_TITLE_MAX_CHARS]
+        pointer["at"] = max(_now(), at + 1e-6)
+        rec["reports"] = [*rec["reports"], pointer][-MAX_REPORTS:]
 
     _mutate(slug, member, fn)
 

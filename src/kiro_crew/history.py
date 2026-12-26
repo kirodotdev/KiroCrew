@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 from kiro_crew import platform_compat  # noqa: F401 - facade re-export
 from kiro_crew import _facade_mirror
 from kiro_crew import history_append as _history_append
+from kiro_crew import history_archive_tail
 from kiro_crew import history_derivation as _history_derivation
 from kiro_crew import history_locks as _history_locks
 from kiro_crew import history_marker as _history_marker
@@ -56,6 +57,11 @@ from kiro_crew.chat_attachments import (  # noqa: F401 - facade re-export
     same_text_modulo_images,
 )
 from kiro_crew.config.loader import KiroCrewConfig, config_dir  # noqa: F401 - facade re-export
+from kiro_crew.consolidation_marker_keys import (  # noqa: F401 - facade re-exports
+    _CONSOLIDATION_META_KEYS,
+    _CONSOLIDATION_SUBOFFSET_META_KEYS,
+    AttemptedSpan,
+)
 
 # Every ``memory_mode`` a transcript header may record, least strict first. The one
 # allowlist lives in `execution_context`, whose order `stricter_memory_mode` reads;
@@ -71,6 +77,7 @@ from kiro_crew.history_append import (  # noqa: F401 - facade re-exports
 )
 from kiro_crew.history_cache import (
     _METADATA_CACHE_MAX,
+    _METADATA_CACHE_MAX_BYTES,
     _PARSED_BYTES_PER_FILE_BYTE,
     _TRANSCRIPT_CACHE_IDLE_TTL,
     _TRANSCRIPT_CACHE_MAX,
@@ -81,33 +88,7 @@ from kiro_crew.history_cache import (
     _SearchTextCache,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
-)
-from kiro_crew.history_consolidation import (  # noqa: F401 - facade re-exports
-    _CONSOLIDATION_BACKOFF_BASE_SECS,
-    _CONSOLIDATION_BACKOFF_MAX_SECS,
-    _CONSOLIDATION_MAX_ATTEMPTS,
-    _CONSOLIDATION_META_KEYS,
-    _CONSOLIDATION_PROMPT_BUDGET_CHARS,
-    _CONSOLIDATION_REFUSED,
-    _CONSOLIDATION_SUBOFFSET_META_KEYS,
-    _CONSOLIDATION_THRESHOLD,
-    _PLACEHOLDER_BODIES,
-    _SENSITIVE_TOOL_PATTERNS,
-    _SKILL_DETECTION_WINDOW,
-    _TOOL_ROLES,
-    AttemptedSpan,
-    HistoryConsolidator,
-    _consolidation_chunk,
-    _ConsolidationNotDispatched,
-    _ConsolidationRefusedSentinel,
-    _count_tool_call_messages,
-    _fmt_message,
-    _frontmatter_value,
-    _is_plausible_memory_file,
-    _merge_trigger_lists,
-    _session_touched_sensitive,
-    _strip_code_fence,
-    _strip_skill_frontmatter,
+    metadata_entry_weight,
 )
 from kiro_crew.history_derivation import (  # noqa: F401 - facade re-exports
     INCOGNITO_EXCLUDED_HEADER,
@@ -139,6 +120,8 @@ from kiro_crew.history_files import (  # noqa: F401 - facade re-exports
     _safe_key,
     _safe_mtime,
     _sessions_dir,
+    archive_segments_listed,
+    archive_segments_of,
     can_hold_tab_id_index_entry,
     transcript_lock_stems,
     transcript_stem,
@@ -148,8 +131,10 @@ from kiro_crew.history_listing_index import SessionListingIndex
 from kiro_crew.history_locks import (  # noqa: F401 - facade re-exports
     _FLOCK_ACQUIRE_TIMEOUT_S,
     _FLOCK_POLL_INTERVAL_S,
+    HistoryLockBusy,
     HistoryLockTimeout,
 )
+from kiro_crew.history_marker import ConsolidationRows  # noqa: F401 - facade re-export
 from kiro_crew.history_metadata_line import METADATA_READ_ATTEMPTS, METADATA_READ_RETRY_SECS
 from kiro_crew.history_offload import (  # noqa: F401 - facade re-exports
     _ON_LOOP_FALSY,
@@ -175,7 +160,7 @@ from kiro_crew.history_projection import (  # noqa: F401 - facade re-exports
     TranscriptPage,
     TranscriptReadProjection,
 )
-from kiro_crew.history_rewrite import HistoryRewriteCoordinator
+from kiro_crew.history_rewrite import HistoryRewriteCoordinator, _is_header  # noqa: F401
 from kiro_crew.history_schema import (  # noqa: F401 - facade re-exports
     _COMPACT_OWNED_META_KEYS,
     HUMAN_TURN_META_KEY,
@@ -250,12 +235,6 @@ from kiro_crew.history_threads import (  # noqa: F401 - facade re-exports
     _write_thread_sidecar,
     threads_sidecar_for_stem,
 )
-from kiro_crew.llm_helpers import (  # noqa: F401 - facade re-exports
-    ToolApprovalPolicy,
-    background_turn,
-    stream_and_collect,
-    stream_and_collect_json,
-)
 from kiro_crew.messaging.link import (  # noqa: F401 - facade re-export
     canonical_key,
     is_legacy_slack_key,
@@ -270,22 +249,12 @@ from kiro_crew.preview_text import (  # noqa: F401 - facade re-export
     PREVIEW_MAX_CHARS,
     strip_markdown_preview,
 )
+from kiro_crew.search_folder_scope import FolderScope
 from kiro_crew.security import (  # noqa: F401 - facade re-export
     redact_credentials,
     redact_exfiltration_urls,
 )
 from kiro_crew.sel import sel  # noqa: F401 - facade re-export
-from kiro_crew.skills import (  # noqa: F401 - facade re-export
-    AUTO_SKILL_MAX_PROCEDURE_CHARS,
-    AutoSkillProvenance,
-)
-from kiro_crew.skills_dedupe import (  # noqa: F401 - facade re-exports
-    VERDICT_DUP,
-    VERDICT_NEW,
-    VERDICT_UPDATE,
-    metadata_dedupe_verdict,
-)
-from kiro_crew.skills_script_validator import validate_skill_script  # noqa: F401 - facade re-export
 from kiro_crew.vector_memory_constants import (  # noqa: F401 - facade re-exports
     _MAX_EPISODIC_PER_CONSOLIDATION,
     _MAX_LESSONS_PER_CONSOLIDATION,
@@ -294,16 +263,79 @@ from kiro_crew.vector_memory_constants import (  # noqa: F401 - facade re-export
 
 logger = logging.getLogger(__name__)
 
-HistoryConsolidator.__module__ = __name__
+#: Names only consolidation and the skill pass need -> the module that defines them (or
+#: the facade that serves it). Those modules load the consolidator, the LLM turn helpers
+#: and the skill tree, which a reader of transcripts (``mcp-core``) never needs, so this
+#: facade imports them on first use instead of at import.
+#: ``history.<name>`` and ``from kiro_crew.history import <name>`` still read them (the
+#: module ``__getattr__`` below). No owner binds any of them, so the mirror holds none.
+_ON_FIRST_USE: dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "_CONSOLIDATION_BACKOFF_BASE_SECS",
+            "_CONSOLIDATION_BACKOFF_MAX_SECS",
+            "_CONSOLIDATION_MAX_ATTEMPTS",
+            "_CONSOLIDATION_PROMPT_BUDGET_CHARS",
+            "_CONSOLIDATION_REFUSED",
+            "_CONSOLIDATION_THRESHOLD",
+            "_PLACEHOLDER_BODIES",
+            "_SENSITIVE_TOOL_PATTERNS",
+            "_SKILL_DETECTION_WINDOW",
+            "_TOOL_ROLES",
+            "HistoryConsolidator",
+            "_consolidation_chunk",
+            "_ConsolidationNotDispatched",
+            "_ConsolidationRefusedSentinel",
+            "_count_tool_call_messages",
+            "_fmt_message",
+            "_frontmatter_value",
+            "_is_plausible_memory_file",
+            "_merge_trigger_lists",
+            "_session_touched_sensitive",
+            "_strip_code_fence",
+            "_strip_skill_frontmatter",
+        ),
+        "kiro_crew.history_consolidation",
+    ),
+    **dict.fromkeys(
+        ("ToolApprovalPolicy", "background_turn", "stream_and_collect", "stream_and_collect_json"),
+        "kiro_crew.llm_helpers",
+    ),
+    "AUTO_SKILL_MAX_PROCEDURE_CHARS": "kiro_crew.skills",
+    "AutoSkillProvenance": "kiro_crew.skills",
+    "VERDICT_DUP": "kiro_crew.skills_dedupe",
+    "VERDICT_NEW": "kiro_crew.skills_dedupe",
+    "VERDICT_UPDATE": "kiro_crew.skills_dedupe",
+    "metadata_dedupe_verdict": "kiro_crew.skills_dedupe",
+    "validate_skill_script": "kiro_crew.skills_script_validator",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Read a name of :data:`_ON_FIRST_USE` from its module, importing it on first use.
+
+    The value is then bound here, as the import on main bound it, so ``vars()``,
+    ``delattr`` and later patches see the module main had.
+    """
+    home = _ON_FIRST_USE.get(name)
+    if home is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(_importlib.import_module(home), name)
+    globals()[name] = value
+    return value
+
+
 AttemptedSpan.__module__ = __name__
+ConsolidationRows.__module__ = __name__
 ThreadStoreUnreadable.__module__ = __name__
 HistoryLockTimeout.__module__ = __name__
+HistoryLockBusy.__module__ = __name__
 OnLoopPersistError.__module__ = __name__
 TranscriptWithheld.__module__ = __name__
 TranscriptBusy.__module__ = __name__
 
 
-_SESSION_MAX_BYTES = 10 * 1024 * 1024  # 10MB
+_SESSION_MAX_BYTES = 10 * 1024 * 1024
 _SESSION_KEEP_LINES = 200
 
 
@@ -311,6 +343,22 @@ _SESSION_KEEP_LINES = 200
 # metadata". Defined with the line's reader; these names stay the patch seam.
 _METADATA_READ_ATTEMPTS = METADATA_READ_ATTEMPTS
 _METADATA_READ_RETRY_SECS = METADATA_READ_RETRY_SECS
+
+
+class TabDeletes(set[tuple[str, str]]):
+    """The key and ``created_at`` of each file of one tab this process deleted.
+
+    ``ConversationLog`` holds it weakly: it lives as long as a reader of the tab does.
+    """
+
+
+class TabFiles(dict[tuple[str, str], bool]):
+    """Transcript files of a tab, by key and ``created_at``, and whether each was there.
+
+    *deletes* keeps the tab's deletes noted for as long as the slot that holds this is open.
+    """
+
+    deletes: TabDeletes | None = None
 
 
 class ConversationLog:
@@ -350,6 +398,10 @@ class ConversationLog:
     # backstop for those.
     _deletes_in_flight: dict[str, int] = {}
     _deletes_in_flight_guard = threading.Lock()
+    #: By folder and tab id, for the tabs that are open (:meth:`watch_tab`).
+    _deleted_tab_files: weakref.WeakValueDictionary[tuple[str, str], TabDeletes] = (
+        weakref.WeakValueDictionary()
+    )
 
     # Count of flock RELEASES per lock_key, bumped under ``_flock_guard``. Part of
     # the unlocked-fill publish witness (:meth:`_flock_hold_witness`): "held" at
@@ -406,8 +458,11 @@ class ConversationLog:
         #: Sized by ``_METADATA_CACHE_MAX``, not ``cache_max``: ``list_sessions``
         #: reads it in a whole-directory cyclic scan that a smaller LRU cannot hit.
         #: Tests needing a small bound assign ``_meta_cache`` directly.
+        #: Also bounded by bytes, nested values counted: one line can be any size.
         self._meta_cache: _LRUCache[tuple[CacheIdentity, int, dict]] = _LRUCache(
-            _METADATA_CACHE_MAX
+            _METADATA_CACHE_MAX,
+            max_weight=_METADATA_CACHE_MAX_BYTES,
+            weigh=metadata_entry_weight,
         )
         #: ``((identity, size), gen, (title_or_None, has_messages))`` — the
         #: first-user-message title ``list_sessions`` derives for a session whose
@@ -522,6 +577,15 @@ class ConversationLog:
         self._read_projection = TranscriptReadProjection(self)
         self._metadata_projection = SessionMetadataProjection(self)
         self._rewrite_coordinator = HistoryRewriteCoordinator(self)
+        #: File stems of open tabs an append left over the size cap because no full
+        #: save has stamped them. The dashboard's flush saves such a tab once.
+        self.unstamped_tab_files: set[str] = set()
+        #: By file stem, the archive segment a save's rotation waits for, with its stat
+        #: the row count that ends the wait early, and the chat's ``rotation_generation``
+        #: (``HistoryRewriteCoordinator._waits_for_expiry``).
+        self.rotation_waits: dict[str, tuple[Path, str, int | None, int]] = {}
+        #: File stems whose last rotation could not write; a slot save tries again later.
+        self.rotation_failed: set[str] = set()
 
     @staticmethod
     def _cache_identity(stat: os.stat_result) -> CacheIdentity:  # noqa: F811
@@ -665,7 +729,9 @@ class ConversationLog:
         *,
         exclude_last_n: int = 0,
     ) -> list[dict]:
-        return self._read_projection.recent(key, max_messages, roles, exclude_last_n=exclude_last_n)
+        """The newest messages, the rows size rotation archived included when the live file is short."""
+        rows, _whole = history_archive_tail.recent(self, key, max_messages, roles, exclude_last_n)
+        return rows
 
     def recent_chained(
         self,
@@ -731,7 +797,12 @@ class ConversationLog:
         return self._listing_index.warm(should_stop)
 
     def list_sessions_status(self) -> tuple[list[dict], bool]:
-        return self._catalog_projection.list_sessions_status()
+        """:meth:`list_sessions_indexed` plus whether the listing is complete.
+
+        Both answer as the direct scan answers them (see
+        ``SessionListingIndex.list_sessions_status``), as current as :meth:`list_sessions_indexed`.
+        """
+        return self._listing_index.list_sessions_status()
 
     def newest_session_stems(self, max_entries: int) -> tuple[list[tuple[str, float]], bool]:
         return self._catalog_projection.newest_session_stems(max_entries)
@@ -745,9 +816,24 @@ class ConversationLog:
         limit: int = 50,
         *,
         keys: Container[str] | None = None,
-        snippets: bool = True,
+        snippets: bool | str = True,
+        by_meaning: bool = True,
+        meaning_accept: Callable[[dict], bool] | None = None,
+        folders: FolderScope | None = None,
+        window: int = 0,
+        visible_only: bool = False,
     ) -> list[dict]:
-        return self._catalog_projection.search_sessions(query, limit, keys=keys, snippets=snippets)
+        return self._catalog_projection.search_sessions(
+            query,
+            limit,
+            keys=keys,
+            snippets=snippets,
+            by_meaning=by_meaning,
+            meaning_accept=meaning_accept,
+            folders=folders,
+            window=window,
+            visible_only=visible_only,
+        )
 
     def warm_search(self) -> None:
         self._catalog_projection.warm_search()
@@ -766,8 +852,10 @@ class ConversationLog:
     ) -> tuple[int, str] | None:
         return self._catalog_projection._build_folded(key, identity, gen)
 
-    def _iter_message_texts(self, key: str) -> Iterator[str]:
-        return self._catalog_projection._iter_message_texts(key)
+    def _iter_message_texts(
+        self, key: str, *, roles: AbstractSet[str] | None = None, raw: bool = False
+    ) -> Iterator[str]:
+        return self._catalog_projection._iter_message_texts(key, roles=roles, raw=raw)
 
     _SNIPPET_LEAD = SessionCatalogProjection._SNIPPET_LEAD
     _SNIPPET_TRAIL = SessionCatalogProjection._SNIPPET_TRAIL
@@ -792,6 +880,9 @@ class ConversationLog:
     ) -> list[dict]:
         return self._read_projection.read_file_change_messages(key, identity=identity)
 
+    def archived_file_change_reader(self) -> Callable[[str], list[dict]]:
+        return self._read_projection.archived_file_change_reader()
+
     def read_messages_chained(self, key: str) -> list[dict]:
         return self._read_projection.read_messages_chained(key)
 
@@ -801,6 +892,24 @@ class ConversationLog:
         See ``TranscriptReadProjection.read_messages_chained_tail``.
         """
         return self._read_projection.read_messages_chained_tail(key, limit)
+
+    def read_newest_first(
+        self, key: str, consume: Callable[[Iterator[dict]], Any], *, chained: bool = False
+    ) -> Any:
+        """``consume`` over the rows newest first, decoding a long transcript only as far back as it reads.
+
+        See ``TranscriptReadProjection.read_newest_first``.
+        """
+        return self._read_projection.read_newest_first(key, consume, chained=chained)
+
+    def read_oldest_first(
+        self, key: str, consume: Callable[[Iterator[dict]], Any], *, chained: bool = False
+    ) -> Any:
+        """``consume`` over the rows oldest first, holding a long transcript one line at a time.
+
+        See ``TranscriptReadProjection.read_oldest_first``.
+        """
+        return self._read_projection.read_oldest_first(key, consume, chained=chained)
 
     def read_messages_chained_full(self, key: str) -> list[dict]:
         """Chained transcript INCLUDING each key's size-rotated archive head.
@@ -821,7 +930,7 @@ class ConversationLog:
         return self._read_projection.read_rotated_messages(key)
 
     def chain_mid_rotation(self, key: str) -> bool:
-        """See ``HistoryReadProjection.chain_mid_rotation``."""
+        """See ``TranscriptReadProjection.chain_mid_rotation``."""
         return self._read_projection.chain_mid_rotation(key)
 
     def read_messages_chained_page(
@@ -839,6 +948,37 @@ class ConversationLog:
             expected_revision=expected_revision,
         )
 
+    def deleted_tab_files(self, key: str) -> set[tuple[str, str]]:
+        """The key and ``created_at`` of each deleted file of the tab *key*'s own file names.
+
+        Those deleted by this process while a reader watched the tab, a delete now under
+        way included.
+        """
+        tab = (str(self._dir), str(self.get_metadata(key).get("tab_id") or ""))
+        with type(self)._deletes_in_flight_guard:
+            return set(self._deleted_tab_files.get(tab, ()))
+
+    def watch_tab(self, tab_id: str) -> TabDeletes:
+        """Have the deletes of tab *tab_id*'s files noted while the caller keeps the result."""
+        tab = (str(self._dir), tab_id)
+        with type(self)._deletes_in_flight_guard:
+            deletes = self._deleted_tab_files.get(tab)
+            if deletes is None:
+                deletes = self._deleted_tab_files[tab] = TabDeletes()
+            return deletes
+
+    def _note_tab_delete(self, key: str, *, undo: bool = False) -> None:
+        """Note for an open tab that *key*'s file goes, before any of it does. *undo*: it stayed."""
+        head = self.get_metadata(key)
+        if not head.get("tab_id"):
+            return
+        tab = (str(self._dir), str(head["tab_id"]))
+        file = (_index_key_for_stem(self._path(key).stem), str(head.get("created_at") or ""))
+        with type(self)._deletes_in_flight_guard:
+            files = self._deleted_tab_files.get(tab)
+            if files is not None:
+                (files.discard if undo else files.add)(file)
+
     def _rebuild_tab_id_index(self) -> None:
         self._read_projection._rebuild_tab_id_index()
 
@@ -849,18 +989,28 @@ class ConversationLog:
         self._read_projection.note_tab_id(key, tab_id)
 
     @overload
-    def delete_session(self, key: str, *, skip_pinned: Literal[False] = ...) -> bool: ...
+    def delete_session(
+        self, key: str, *, skip_pinned: Literal[False] = ..., keep_archive: bool = ...
+    ) -> bool: ...
 
     @overload
-    def delete_session(self, key: str, *, skip_pinned: Literal[True]) -> bool | None: ...
+    def delete_session(
+        self, key: str, *, skip_pinned: Literal[True], keep_archive: bool = ...
+    ) -> bool | None: ...
 
-    def delete_session(self, key: str, *, skip_pinned: bool = False) -> bool | None:
+    def delete_session(
+        self, key: str, *, skip_pinned: bool = False, keep_archive: bool = False
+    ) -> bool | None:
         transcript = self._path(key)
         with self.delete_in_flight_window(key):
             if skip_pinned:
-                deleted = self._metadata_projection.delete_session(key, skip_pinned=True)
+                deleted = self._metadata_projection.delete_session(
+                    key, skip_pinned=True, keep_archive=keep_archive
+                )
             else:
-                deleted = self._metadata_projection.delete_session(key, skip_pinned=False)
+                deleted = self._metadata_projection.delete_session(
+                    key, skip_pinned=False, keep_archive=keep_archive
+                )
         if deleted:
             # A deleted session's restart-surviving vouch goes with it, so the
             # vouched-executions/ files track live sessions, not every one ever made.
@@ -870,6 +1020,23 @@ class ConversationLog:
             # And its persisted page index, so the sidecars track live transcripts.
             self._read_projection.forget_page_index(transcript)
         return deleted
+
+    def delete_if_metadata_only(self, key: str, guard: Callable[[dict], bool]) -> bool:
+        """Delete *key*'s transcript only while it is one metadata line *guard* accepts.
+
+        For a create withdrawing the record line it wrote: a plain :meth:`delete_session`
+        could remove a conversation another writer started on the file meanwhile. Under
+        the transcript lock, a file that holds any message row, a line that cannot be
+        read, and a line *guard* refuses are all kept. True when the file was deleted.
+        Blocking; an unreadable file raises ``OSError``.
+        """
+        with self._locked(key):
+            if not self._path(key).exists() or self.has_messages(key):
+                return False
+            metadata, readable = self.get_metadata_status(key)
+            if not readable or not guard(metadata):
+                return False
+            return bool(self.delete_session(key))
 
     def delete_memory_consolidation_session(self, key: str, expected_store: str) -> bool:
         """Delete every artifact of one retired generated consolidation turn."""
@@ -890,9 +1057,10 @@ class ConversationLog:
 
         removed = bool(deleted)
         archive_dir = _archive_dir(self._dir)
-        stem = _safe_key(key) + ARCHIVE_SEGMENT_DELIMITER
-        if archive_dir.exists():
-            for archived in archive_dir.glob(f"{stem}*.jsonl"):
+        # A linked archive is left alone, as ``delete_session`` leaves it: the
+        # unlink would land outside the session store.
+        if not platform_compat.is_link_or_junction(archive_dir):
+            for archived in archive_segments_listed(archive_dir, _safe_key(key)):
                 archived.unlink()
                 removed = True
         lock_path = self._lock_path(key)
@@ -1088,8 +1256,17 @@ class ConversationLog:
     def _rewrite_session_locked(self, key: str, messages: list[dict]) -> None:
         self._rewrite_coordinator._rewrite_session_locked(key, messages)
 
-    def _maybe_rotate(self, path: Path, key: str) -> None:
-        self._rewrite_coordinator._maybe_rotate(path, key)
+    def _maybe_rotate(
+        self,
+        path: Path,
+        key: str,
+        *,
+        drop_at_most: int | None = None,
+        may_drop: Callable[[list[str]], int] | None = None,
+    ) -> int:
+        return self._rewrite_coordinator._maybe_rotate(
+            path, key, drop_at_most=drop_at_most, may_drop=may_drop
+        )
 
     # -- Transcript locks and delete-in-flight marks (``history_locks``).
     _file_lock = _history_locks._file_lock
@@ -1110,6 +1287,7 @@ class ConversationLog:
     publication_hold = _history_derivation.publication_hold
     _withhold_if_restricted = _history_derivation._withhold_if_restricted
     derive_messages = _history_derivation.derive_messages
+    derive_messages_full = _history_derivation.derive_messages_full
     derive_messages_chained = _history_derivation.derive_messages_chained
     derive_messages_chained_with_keys = _history_derivation.derive_messages_chained_with_keys
     derive_messages_chained_full_with_keys = (
@@ -1117,6 +1295,8 @@ class ConversationLog:
     )
     _read_messages_with_rotated_head = _history_derivation._read_messages_with_rotated_head
     _derive_settled_chain_rows = _history_derivation._derive_settled_chain_rows
+    _settled_chain_hold = _history_derivation._settled_chain_hold
+    derive_within_chain = _history_derivation.derive_within_chain
     derive_recent = _history_derivation.derive_recent
 
     # -- Reply-thread sidecar (``history_threads``).
@@ -1148,6 +1328,8 @@ class ConversationLog:
     _sub_offset_for_generation = staticmethod(_history_marker._sub_offset_for_generation)
     mark_consolidated = _history_marker.mark_consolidated
     advance_consolidation_sub_offset = _history_marker.advance_consolidation_sub_offset
+    prefs_position = _history_marker.prefs_position
+    mark_prefs_consolidated = _history_marker.mark_prefs_consolidated
     unconsolidated_count = _history_marker.unconsolidated_count
     consolidation_counts = _history_marker.consolidation_counts
     consolidated_offset = _history_marker.consolidated_offset
@@ -1198,6 +1380,11 @@ for _owner in _OWNERS:
 _SERVED_ONLY = frozenset({"_last_cleanup", "_on_loop_warn_last"})
 #: Name the facade serves but does not bind -> the owner that answers a read of it.
 _EXPORTS: dict[str, str] = {}
+# The names read on first use are this module's own and no owner reads them, so they are
+# bound while the mirror takes its index: it files them as facade-only, and a patch of one
+# through the facade (and its undo) stays here instead of creating it in every owner. They
+# are unbound again at once, so the first read imports them through ``__getattr__``.
+globals().update(dict.fromkeys(_ON_FIRST_USE))
 _EXPORTS.update(
     _facade_mirror.install(
         _sys.modules[__name__],
@@ -1206,9 +1393,54 @@ _EXPORTS.update(
         surface=frozenset(globals()) | _SERVED_ONLY,
     ).served
 )
+for _first_use_name in _ON_FIRST_USE:
+    del globals()[_first_use_name]
+del _first_use_name
 _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
-__all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
+__all__ = sorted(
+    n for n in set(globals()) | set(_EXPORTS) | set(_ON_FIRST_USE) if not n.startswith("_")
+)
+
+if TYPE_CHECKING:  # the names of _ON_FIRST_USE, for type checkers and IDEs
+    from kiro_crew.history_consolidation import (  # noqa: F401
+        _CONSOLIDATION_BACKOFF_BASE_SECS,
+        _CONSOLIDATION_BACKOFF_MAX_SECS,
+        _CONSOLIDATION_MAX_ATTEMPTS,
+        _CONSOLIDATION_PROMPT_BUDGET_CHARS,
+        _CONSOLIDATION_REFUSED,
+        _CONSOLIDATION_THRESHOLD,
+        _PLACEHOLDER_BODIES,
+        _SENSITIVE_TOOL_PATTERNS,
+        _SKILL_DETECTION_WINDOW,
+        _TOOL_ROLES,
+        HistoryConsolidator,
+        _consolidation_chunk,
+        _ConsolidationNotDispatched,
+        _ConsolidationRefusedSentinel,
+        _count_tool_call_messages,
+        _fmt_message,
+        _frontmatter_value,
+        _is_plausible_memory_file,
+        _merge_trigger_lists,
+        _session_touched_sensitive,
+        _strip_code_fence,
+        _strip_skill_frontmatter,
+    )
+    from kiro_crew.llm_helpers import (  # noqa: F401
+        ToolApprovalPolicy,
+        background_turn,
+        stream_and_collect,
+        stream_and_collect_json,
+    )
+    from kiro_crew.skills import AUTO_SKILL_MAX_PROCEDURE_CHARS, AutoSkillProvenance  # noqa: F401
+    from kiro_crew.skills_dedupe import (  # noqa: F401
+        VERDICT_DUP,
+        VERDICT_NEW,
+        VERDICT_UPDATE,
+        metadata_dedupe_verdict,
+    )
+    from kiro_crew.skills_script_validator import validate_skill_script  # noqa: F401
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.history_files import _last_cleanup  # noqa: F401

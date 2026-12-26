@@ -130,7 +130,7 @@
   "validate_member_name",
   "write_eval_artifacts"
  ],
- "note": "cli_commands.py keeps the tailnet, telemetry, secrets and pod handlers and its whole import header; every other command handler lives in a cli_commands_<command>.py owner served through kiro_crew._facade_mirror.",
+ "note": "cli_commands.py keeps its whole import header and no handler; every command handler lives in a cli_commands_<command>.py owner served through kiro_crew._facade_mirror.",
  "rebound": {
   "AssertionType": "kiro_crew.eval.scenario",
   "BUILTIN_DENIED_RULES": "kiro_crew.security",
@@ -234,7 +234,7 @@
   "require_member_memory_creation": "kiro_crew.member_memory_auth",
   "require_memory_store": "kiro_crew.memory_stores",
   "reset_agent_model": "kiro_crew.agent",
-  "resolve_client_port": "kiro_crew.cli_server",
+  "resolve_client_port": "kiro_crew.port_resolution",
   "resolve_client_port_ex": "kiro_crew.port_resolution",
   "resolve_declared_store": "kiro_crew.memory_stores",
   "resolve_script_path": "kiro_crew.cron_script",

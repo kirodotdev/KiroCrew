@@ -310,7 +310,9 @@ class OwnerClaim:
             # differs from its .env line, or a CLI save between the two reads.
             if saved_values != _token_digest(bot, app):
                 raise ClaimRefused("credentials_mismatch", 400)
-            web = self._web_client(bot)
+            from kiro_crew.slack.web_api import system_proxy_off_loop
+
+            web = self._web_client(bot, await system_proxy_off_loop())
             auth = await self._auth_test(web)
             team = auth.get("team_id")
             if not isinstance(team, str) or not team.startswith("T"):
@@ -348,10 +350,10 @@ class OwnerClaim:
         _audit("claim_window_opened")
         return self.snapshot()
 
-    def _web_client(self, bot: str) -> Any:
-        from slack_sdk.web.async_client import AsyncWebClient
+    def _web_client(self, bot: str, proxy: str) -> Any:
+        from kiro_crew.slack.web_api import async_web_client
 
-        return AsyncWebClient(token=bot, timeout=int(_SLACK_TIMEOUT_SECS))
+        return async_web_client(bot, timeout=int(_SLACK_TIMEOUT_SECS), proxy=proxy)
 
     def _socket_client(self, app: str, web: Any) -> Any:
         from kiro_crew.slack.socket_mode_proxy import ProxySelectingSocketModeClient
@@ -486,7 +488,7 @@ class OwnerClaim:
         if not current_context().slack_gate.check_message_origin(self._team):
             return False
         user = event.get("user")
-        if not isinstance(user, str) or not USER_ID_RE.match(user):
+        if not isinstance(user, str) or not USER_ID_RE.fullmatch(user):
             return False
         info = await self._user_info(user)
         if info is None or not self.is_open:

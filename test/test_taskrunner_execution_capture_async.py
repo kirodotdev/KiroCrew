@@ -15,6 +15,9 @@ from kiro_crew.history import ConversationLog
 from kiro_crew.task_models import Project, Task
 from kiro_crew.testing.wait import await_until
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 ORIGIN = "capture-source"
 
 
@@ -52,6 +55,7 @@ async def test_http_capture_reads_off_loop_and_survives_body_await(
         "POST", "/", headers={"X-Session-Key": ORIGIN}, app={"state": state}
     )
     request["internal_auth"] = True
+    request["peer_verified"] = True  # the transport attests the session it names
     captured = []
     real_capture = runner._capture_execution
 

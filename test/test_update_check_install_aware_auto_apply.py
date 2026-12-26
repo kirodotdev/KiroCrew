@@ -28,7 +28,7 @@ from kiro_crew.platform.update_capability import AutoUpdateEffect
 from kiro_crew.platform.update_provider import CommandProvider, UpdateCheckResult
 
 _GATEWAY_LOGGER = "kiro_crew.slack.gateway"
-_BUILDING = "Auto-update enabled for managed install — building beside it"
+_BUILDING = "Update overnight is on, building the update beside the install"
 _SHUTTING_DOWN = "Auto-update not started: the gateway is shutting down"
 
 
@@ -429,6 +429,31 @@ class TestCommandManagedCheck:
         assert info["error_code"] == "unknown"
         assert info["latest_version"] == ""
 
+    @pytest.mark.parametrize(
+        "commands",
+        [
+            {"check_command": "check-cmd", "apply_command": "apply-cmd"},
+            {"apply_command": "apply-cmd"},
+        ],
+        ids=["check_and_apply", "apply_only"],
+    )
+    def test_a_platform_refusal_is_a_deferral_not_a_failure(self, commands):
+        # Windows runs none of the commands, so no retry changes the answer. The
+        # provider's own check runs as it does on Windows (the module reads only
+        # sys.platform): its refusal is what the cache maps.
+        provider = CommandProvider(**commands)
+        with (
+            patch.object(updates, "resolve_provider", return_value=provider),
+            patch.object(update_provider, "sys", SimpleNamespace(platform="win32")),
+        ):
+            asyncio.run(updates._do_update_check())
+        info = updates.get_update_info()
+        assert info["can_apply"] is False
+        assert info["check_status"] == "deferred"
+        assert info["unavailable_reason"] == "commands_unsupported"
+        assert info["error_code"] is None
+        assert info["update_available"] is None
+
 
 # --- auto_update_effect: one derivation, the status field and the loop agree ---
 
@@ -617,6 +642,30 @@ class TestAutoUpdateEffect:
         # Only the source pin refuses every path, the manual ones included.
         assert answer.blocked is bool(shape.get("blocked"))
 
+    def test_the_running_checkout_takes_the_git_route_without_a_project_dir(
+        self, monkeypatch, tmp_path
+    ):
+        from kiro_crew.platform import update_capability, update_governance
+
+        routed: list[str] = []
+
+        def _git_route(root):
+            routed.append(root)
+            return update_capability.AUTO_ROUTE_GIT, ""
+
+        monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
+        monkeypatch.setattr(update_capability, "_source_checkout_root", lambda: tmp_path)
+        monkeypatch.setattr(update_capability, "is_git_worktree", lambda r: r == str(tmp_path))
+        monkeypatch.setattr(update_capability, "_git_route", _git_route)
+        monkeypatch.setattr(update_governance, "update_required", lambda _v: False)
+        monkeypatch.setattr(update_governance, "unattended_apply_allowed", lambda: True)
+
+        answer = update_capability.auto_update_effect(
+            dist="source", provider=None, running_version="1.0.0"
+        )
+        assert answer.route == update_capability.AUTO_ROUTE_GIT
+        assert routed == [str(tmp_path)]
+
     @pytest.mark.parametrize("shape, effect, route", _SHAPES)
     def test_the_update_loop_acts_on_that_effect(self, monkeypatch, shape, effect, route):
         """``install`` stages with the switch on; ``mandatory`` stages with it off (the
@@ -671,6 +720,35 @@ class TestAutoUpdateEffect:
         ]
         assert [r.levelno for r in lines] == [logging.INFO]
         assert "the security policy turns off unattended installs" in lines[0].getMessage()
+        assert lines[0].getMessage().startswith("Update overnight is on, but ")
+
+    @pytest.mark.parametrize(
+        "shape",
+        [
+            pytest.param({"managed_by": "kirocrew", "manual": True}, id="managed-venv"),
+            pytest.param({"managed_by": "kirocrew", "platform": "win32"}, id="windows"),
+            pytest.param(
+                {"managed_by": "kirocrew", "provider": "apply", "manual": True}, id="provider"
+            ),
+        ],
+    )
+    def test_no_notify_line_where_the_overnight_update_brings_it_in(
+        self, monkeypatch, caplog, shape
+    ):
+        """Where the night restarts onto the update (an edition's restart path, a
+        headless Windows desktop install), no line says a person applies it."""
+        from kiro_crew import update_overnight
+
+        caplog.set_level(logging.INFO, logger=_GATEWAY_LOGGER)
+        self._shape(monkeypatch, shape)
+        monkeypatch.setattr(update_overnight, "applies", lambda: True)
+        self._run_one_cycle(shape, auto_update=True)
+
+        assert [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == _GATEWAY_LOGGER and "notifying instead" in r.getMessage()
+        ] == []
 
     @pytest.mark.parametrize(
         "shape, told",

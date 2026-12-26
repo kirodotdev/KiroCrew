@@ -5,6 +5,7 @@ import { Command, Loader2 } from 'lucide-react'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { selectSlotsWithLiveLastTs } from '../../store/slotLastTs'
 import { selectPersonSlots } from '../../store/dashboardSlice'
+import { selectSlotStreamState } from '../../store/chatSlice'
 import { findReport } from '../../utils/errorReport'
 import { errMessage } from '../../utils/thunkError'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -32,7 +33,7 @@ import { usePointerMotion } from '../../hooks/usePointerMotion'
 import { ARTIFACTS_ROW_LIMIT, COPY_KEY, DEBOUNCE_MS, ENTER_KEY, SKELETON_WIDTHS, actionLabel, headerOf, rootRowCopyable, type Scope } from './commandBarOverlayModel'
 import { useCommandBarOverlayEngines } from './useCommandBarOverlayEngines'
 import { useCommandBarOverlayRootRows } from './CommandBarOverlayRootRows'
-import { crewWaitingApprovals } from '../../pages/chat/command-center/model'
+import { crewWaitingApprovals, mateWaitingThreads } from '../../pages/chat/command-center/model'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { useCommandBarOverlaySlots } from './useCommandBarOverlaySlots'
 import { useCommandBarOverlayActivation } from './useCommandBarOverlayActivation'
@@ -124,6 +125,12 @@ export default function CommandBarOverlay({
   const settingsGovernance = useSettingsSearchGovernance({ fetch: false })
   const [actionError, setActionError] = useState<string | null>(null)
   /**
+   * Why Enter in the argument field sent nothing. Held apart from `actionError`:
+   * nothing failed, so it is the field's own text, not an `ErrorNotice`. `invalid`
+   * marks the one case where the typed value itself was rejected.
+   */
+  const [argumentHint, setArgumentHint] = useState<{ text: string; invalid: boolean } | null>(null)
+  /**
    * What the last copy did, held until the reader moves.
    *
    * A copy is the one action on this surface with NO observable result: the bar looks
@@ -182,8 +189,10 @@ export default function CommandBarOverlay({
   // and the alternative surfaces (sidebar, recents) are reading the same three.
   const liveSlots = useAppSelector(selectSlotsWithLiveLastTs)
   // The person's own sessions: a Crew Mode chat's workers are listed in its side
-  // panel, never in the Needs You or Recent sessions rows (the full set stays for
-  // the engines, which key navigation and the mates' running state on it).
+  // panel, never in the Needs You or Recent sessions rows, and the folders view
+  // leaves out a Bot's home that holds none of these on the chat page, as the
+  // Sessions list does (the engines also take the full set, which keys navigation
+  // and the mates' running state).
   const personSlots = useAppSelector(selectPersonSlots)
   // What those hidden workers owe the person, carried by their root: a worker's
   // tool approval is counted on its conductor over the FULL slot set, so Needs
@@ -191,10 +200,18 @@ export default function CommandBarOverlay({
   const crewMode = useCrewMode()
   // eslint-disable-next-line react-hooks/exhaustive-deps -- crewMode stands for the conductor mode read crewWaitingApprovals makes
   const crewWaiting = useMemo(() => crewWaitingApprovals(liveSlots), [liveSlots, crewMode])
+  // A live Bot thread's sessions leave the person's list too; what they owe the
+  // person rides on the Bot thread (All Dashboards reads the same `mateWaitingThreads`).
+  const mateWaiting = useMemo(() => mateWaitingThreads(liveSlots), [liveSlots])
   const unreadSlots = useAppSelector(s => s.dashboard.unreadSlots)
   const slotStatusDetail = useAppSelector(s => s.chat.slotStatusDetail ?? {})
   const subagentQueued = useAppSelector(s => s.chat.subagentQueued)
   const simplifiedToolNames = useSimplifiedToolNames()
+  // A running row says "Compacting…" from the slot's run state: a compaction leaves
+  // the status detail on the phase before it. Joined, so it compares by value.
+  const compactingKeys = useAppSelector(st =>
+    personSlots.filter(s => selectSlotStreamState(st, s.key) === 'compacting').map(s => s.key).join('\n'),
+  )
   // `aria-modal` is a promise that Tab cannot reach the page behind the dialog, so
   // the trap has to be real. Escape is owned by the dialog panel's own keydown
   // handler below, which needs it to pop a scope before it closes the bar (and
@@ -225,9 +242,10 @@ export default function CommandBarOverlay({
     folderSortError,
     artifacts,
     folders,
+    listedFoldersKey,
     runningMates,
     mates,
-  } = useCommandBarOverlayEngines({ scope, liveSlots, subagentQueued, dispatch, navigate })
+  } = useCommandBarOverlayEngines({ scope, liveSlots, personSlots, subagentQueued, dispatch, navigate })
 
   // The query is NOT reset here. It is seeded at mount, and clearing it on the open
   // edge would drop the type-ahead along with anything typed before this effect ran.
@@ -238,6 +256,7 @@ export default function CommandBarOverlay({
     setSelected(0)
     setUsage(loadUsage())
     setActionError(null)
+    setArgumentHint(null)
     setPendingRow(null)
     setAttentionExpanded(false)
   }, [open])
@@ -282,6 +301,7 @@ export default function CommandBarOverlay({
     dialogRunRef.current += 1
     setArgCommand(null)
     setActionError(null)
+    setArgumentHint(null)
     setSelected(0)
     // Revoking is what makes the in-flight run stale, and a stale run no longer clears
     // its own guard, so the guard has to be released here or a revoked activation would
@@ -299,6 +319,7 @@ export default function CommandBarOverlay({
   // typing while work is resolving must not re-arm a second activation of it.
   useEffect(() => {
     setActionError(null)
+    setArgumentHint(null)
   }, [query])
 
   /**
@@ -316,7 +337,7 @@ export default function CommandBarOverlay({
   commandByIdRef.current = commandById
 
   const ranked = useCommandBarOverlayRootRows({
-    liveSlots: personSlots, crewWaiting, unreadSlots, slotStatusDetail, simplifiedToolNames, dispatch, navigate, store, cycleTheme,
+    liveSlots: personSlots, crewWaiting, mateWaiting, unreadSlots, slotStatusDetail, simplifiedToolNames, compactingKeys, dispatch, navigate, store, cycleTheme,
     commandById, apps, settingsGovernance, resolved, scope, query, usage, attentionExpanded,
     setAttentionExpanded,
   })
@@ -329,7 +350,7 @@ export default function CommandBarOverlay({
     rowsAnswerTheQuery, slots, rowCount, scopeLoading, scopeFetching,
   } = useCommandBarOverlaySlots({
     scope, debounced, query, sessions, openSessionsKey, recentSessions, artifacts, folderSortMode, folders,
-    runningMates, mates,
+    listedFoldersKey, runningMates, mates,
     argCommand, ranked, selected, setSelected,
   })
 
@@ -435,6 +456,8 @@ export default function CommandBarOverlay({
 
   const submitArgument = useCallback(() => {
     if (!argCommand || pendingRow) return
+    setActionError(null)
+    setArgumentHint(null)
     // Re-resolved from the CURRENT contributions rather than trusting the snapshot
     // taken when the field opened. The field stays open across an arbitrary pause --
     // the reader is pasting a link -- and `apps` can change underneath it: the app can
@@ -448,11 +471,11 @@ export default function CommandBarOverlay({
       // Revokes too: the app is gone, so anything already in flight from this field
       // must not land either.
       exitArgumentState()
-      setActionError(i18nT('apps.commandBar.argument_withdrawn'))
+      setArgumentHint({ text: i18nT('apps.commandBar.argument_withdrawn'), invalid: false })
       return
     }
     if (!argumentIsValid(live, query)) {
-      setActionError(live.argument?.patternError || i18nT('apps.commandBar.argument_invalid'))
+      setArgumentHint({ text: live.argument?.patternError || i18nT('apps.commandBar.argument_invalid'), invalid: true })
       return
     }
     // The DISPLAYED command's matcher has to accept as well, not just the live one. The
@@ -463,7 +486,7 @@ export default function CommandBarOverlay({
     // comparison below cannot catch it: what changed is whether anything was shown.
     if (!argumentIsValid(argCommand, query)) {
       setArgCommand(live)
-      setActionError(i18nT('apps.commandBar.argument_changed'))
+      setArgumentHint({ text: i18nT('apps.commandBar.argument_changed'), invalid: false })
       return
     }
     // What was SHOWN has to be what is sent. Re-resolving above fixed a stale snapshot
@@ -483,10 +506,9 @@ export default function CommandBarOverlay({
     const now = resolvePrompt(live, query)
     if (now !== shown || live.autoSend !== argCommand.autoSend) {
       setArgCommand(live)
-      setActionError(i18nT('apps.commandBar.argument_changed'))
+      setArgumentHint({ text: i18nT('apps.commandBar.argument_changed'), invalid: false })
       return
     }
-    setActionError(null)
     seedNewSession(live.id, now, live.title, live.autoSend, live.agent, live.appName)
   }, [argCommand, commandById, exitArgumentState, pendingRow, query, seedNewSession])
 
@@ -627,6 +649,7 @@ export default function CommandBarOverlay({
    */
   const artifactOverflow = Math.max(0, (artifactRows?.length ?? 0) - ARTIFACTS_ROW_LIMIT)
   const listId = 'command-bar-list'
+  const argumentHintId = 'command-bar-argument-hint'
   const rowId = (i: number) => `command-bar-row-${i}`
 
   const renderSlot = commandBarOverlaySlotRenderer({
@@ -774,6 +797,8 @@ export default function CommandBarOverlay({
             aria-controls={listId}
             aria-autocomplete="list"
             aria-activedescendant={rowCount > 0 ? rowId(selected) : undefined}
+            aria-describedby={argumentHint ? argumentHintId : undefined}
+            aria-invalid={argumentHint?.invalid || undefined}
             // The cue belongs on the active OPTION -- it says what Enter will do,
             // which a box round the field does not -- and this input is focused for
             // the whole life of the dialog, so an unconditional `focus-visible`
@@ -795,6 +820,12 @@ export default function CommandBarOverlay({
             }`}
           />
         </div>
+
+        {/* A validation hint, not an error: nothing was sent. Plain text tied to
+            the field, no alert role; an always-mounted polite region, so it is spoken. */}
+        <p id={argumentHintId} aria-live="polite" className="m-0 px-3 py-2 border-t border-border text-[12px] text-warn-text [overflow-wrap:anywhere] empty:hidden">
+          {argumentHint?.text}
+        </p>
 
         {/* No hand-off: the query typed into the bar above is unsaved — the
             navigation would close the bar and take it along. */}
@@ -992,7 +1023,13 @@ export default function CommandBarOverlay({
                     role="option"
                     tabIndex={-1}
                     aria-selected={selected === i}
-                    onMouseDown={() => activateIndex(i, 'pointer')}
+                    // The press's own default action would focus this `tabIndex={-1}`
+                    // row after the activation handed focus to the input, so a view
+                    // entered by click would ignore the keys typed next.
+                    onMouseDown={e => {
+                      e.preventDefault()
+                      activateIndex(i, 'pointer')
+                    }}
                     onMouseMove={e => selectOnPointerMove(i, e)}
                     className={`flex items-center gap-2.5 px-3 py-2 cursor-pointer text-[13px] ${
                       selected === i ? 'bg-bg-hover text-text' : 'text-text'

@@ -6,7 +6,7 @@ created: 2026-11-14
 last-audited: 2026-11-20
 audited-at: c157748343
 doc-pr: 36987
-implementation-prs: []
+implementation-prs: [53905]
 tracking-issues: [36985]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,11 @@ superseded-by: []
 
 # RFC: Feature-based acceptance for goal-conductor and team-lead
 
-Status: draft. Nothing is built and this document changes no code. The
+Status: draft. Amendment A (below) was accepted by the repository owner on
+2026-12-15 ([the decision on #53905](https://github.com/kirodotdev/KiroCrew/pull/53905#issuecomment-7754376374)); its rule (§A.1, §A.2, §A.4) is
+built in [#53905](https://github.com/kirodotdev/KiroCrew/pull/53905). Its
+phase 2 (§A.5, the `verdict_line` pin) is not built, and neither is the rest of
+this draft (§3.1, §3.4-§3.7), which still waits for acceptance. The
 repository owner asked for the direction on 2026-11-14 in the conductor chat;
 acceptance is requested from a maintainer, who records it on this Status
 line. Every code reference was read at `ed9d0b0161`.
@@ -185,3 +189,81 @@ implementation PR restores the evaluator-kind rule; ledger items already written
    at most if shared.
 3. Does team-lead (no ledger) adopt only the done-condition wording, or also
    the verifier step?
+
+## Amendment A: a check by someone other than the author
+
+- Status: accepted by the repository owner on 2026-12-15 in the conductor
+  chat, recorded on this amendment's pull request in
+  [the decision comment](https://github.com/kirodotdev/KiroCrew/pull/53905#issuecomment-7754376374). §A.1, §A.2 and §A.4 are built in
+  [#53905](https://github.com/kirodotdev/KiroCrew/pull/53905); §A.5 (phase 2)
+  is not built.
+- What it changes: §3.2 and §3.3 become one shared conductor rule,
+  `check_item` in `_LEDGER_CONDUCTOR_RULES` (`spec_prompts.py`), that every
+  conductor carries (the root conductor, the team lead, a Bot's conductor and
+  a Bot's conducting worker). The evidence file keeps only its first line as a fixed
+  format. A failed check goes back into the conductor's own plan, not to the
+  author.
+
+The owner, verbatim: "一个问题是，conductor不应该需要作者来推动重新规划，它应该主动修正。另外test pod本身也是真操作的一种。我的意思是我们给的guidance不应该太具体，限制了模型本身的发挥。合理少量的guidance就足够了"
+
+In English: the conductor should not need the author to push a re-plan; it
+corrects course itself. A test pod is a real use too. The guidance should not
+be so specific that it limits the model; a small, reasonable amount is enough.
+
+And on the two decisions below: "另两件事，按照你的建议来" (the other two
+things: do as you recommended).
+
+### A.1 The rule (replaces §3.2 and §3.3)
+
+When nothing that already runs (CI that exercises the change) shows the result
+works, the check is its own item, for a session that wrote none of the work.
+It uses the result for real: runs it, plays it, opens it in a pod or a
+browser, on a device or a machine. It writes the commands and their raw output
+to the file the item's acceptance names, first line `verdict: pass` or
+`verdict: fail`. The conductor prefers the cheapest check that really
+exercises the result, and may run one mid-way once there is something to run.
+How to check (which tool, which steps, what else the file holds) is left to
+the model; §3.2's fixed evidence format is dropped.
+
+CI that exercises the change already is that check: a `pr_merged` item whose
+repository checks run the change gets no extra item.
+
+### A.2 A failed check is the conductor's finding
+
+A `verdict: fail`, or a drift finding from a mid-way check, is handled like any
+other finding under the `goal_plan` rule: in that same turn the conductor
+steers the author, replaces the item (`close` `abandoned` plus a new item), or
+rewrites the plan. Nothing waits for the author to report first. This replaces
+§3.3's "back to the author" flow. The existing three-fail `rejected` rule is
+unchanged.
+
+### A.3 Hard bounds
+
+| Bound | Where |
+|---|---|
+| The check runs in a session that wrote none of the work | `check_item`; `own_files` and `reuse_worker` already say it |
+| A fail, or a check that could not run, is never reported as success | `check_item`; §A.5 makes the evaluator enforce it |
+| Real output only: a mock, a skip or the author's pasted output is not a check | `check_item` |
+| AWS only in a dev account the owner confirmed, under a spend cap they approved, on resources that shut themselves down | `check_item`; `aws_access` still asks a person per identity |
+| No evaluator kind that runs a command | unchanged (`goal-conductor/SKILL.md`, `accept_eval.py`) |
+
+### A.4 A one-item goal gets a check (narrows #41681)
+
+[#41681](https://github.com/kirodotdev/KiroCrew/pull/41681) made a goal of one
+item get no reviewer and no separate review or test item. That sentence of
+`plan_reviewer` now reads: a goal of one item gets no reviewer and no separate
+review item unless the person asks for one; it still gets a check item when
+nothing else exercises its result. Without this, the rule in §A.1 would never
+apply to the most common goal, a single fix or build with no CI. The owner
+approved this on 2026-12-15.
+
+### A.5 Open question 1 is closed: the evaluator reads the verdict line
+
+§8 question 1 is answered yes. A later change adds a `"verdict_line": true`
+pin to the `file` kind: `accept_eval` reads only the file's first line,
+passes only `verdict: pass`, and returns one word, never the file's content.
+It adds no kind and runs no command; it does overturn "the `file` kind reads
+only metadata". The owner approved this on 2026-12-15. Until it ships, the
+`check_item` rule tells the conductor to keep the author's item open while its
+check runs and to read that first line itself, and only `verdict: pass` passes;
+that sentence is removed when the pin lands.

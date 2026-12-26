@@ -951,3 +951,107 @@ class TestVectorStoreDeleteScope:
             assert store.get_lessons() == []
         finally:
             store.close()
+
+
+_SAVING_SESSION = "dashboard:chat-1"
+
+
+@pytest.mark.asyncio
+class TestSaveTimeScopeCheck:
+    """A save says when its scope can never match the saving session's project.
+
+    The gate runs only when lessons load, so a scope the saving session's own project
+    cannot satisfy is stored and listed while no session loads it. The save stands in
+    every case: a lesson scoped to another repository is a legitimate one.
+    """
+
+    async def _save(self, tmp_path, repo_scope: str, project: str | None):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from body_stream_helpers import attach_body
+
+        from kiro_crew.dashboard.handlers import cron
+        from kiro_crew.history import ConversationLog
+        from kiro_crew.mcp_tools import learn as mcp_learn
+        from kiro_crew.shared_crew import memory_changes
+        from kiro_crew.vector_memory import VectorMemoryStore
+
+        rule = "bump the manifest version"
+        store = VectorMemoryStore(db_path=tmp_path / "m.db", embedding_dim=4)
+        store.init()
+        state = MagicMock()
+        state.conversation_log = ConversationLog()
+        state._background_tasks = set()
+        state._slots = {
+            _SAVING_SESSION: SimpleNamespace(key=_SAVING_SESSION, project=project, messages=[])
+        }
+        request = MagicMock()
+        request.get.side_effect = lambda key, default=None: default
+        request.app = {"state": state}
+        request.headers = {"X-Session-Key": _SAVING_SESSION}
+        attach_body(request, {"rule": rule, "repo_scope": repo_scope})
+        try:
+            with (
+                patch.object(cron, "_get_memory", return_value=MagicMock(vector_store=store)),
+                patch.object(cron, "_is_restricted_session", return_value=False),
+                patch.object(cron, "_recognize_session", new=AsyncMock(return_value=None)),
+                patch.object(
+                    cron, "resolve_lesson_memory_store", new=AsyncMock(return_value=("", None))
+                ),
+                patch.object(
+                    cron, "_prepare_member_lesson_store", new=AsyncMock(return_value=None)
+                ),
+                patch.object(cron, "_sel"),
+                patch.object(cron, "_resolve_and_supersede", new=AsyncMock()),
+                patch.object(cron, "_surface_lesson_saved", new=AsyncMock()),
+                patch.object(memory_changes, "crew_is_shared", return_value=False),
+            ):
+                resp = await cron.api_lessons_create(request)
+            assert resp.status == 200, resp.text
+            body = json.loads(resp.text)
+            with (
+                patch.object(mcp_learn.mcp_core, "_post", return_value=body),
+                patch.object(
+                    mcp_learn.mcp_core, "_resolve_session_key", return_value=_SAVING_SESSION
+                ),
+                patch.object(
+                    mcp_learn.mcp_core, "_vet_memory_writes_governance", return_value=None
+                ),
+            ):
+                reply = mcp_learn.learn_add("learn_add", {"rule": rule, "repo_scope": repo_scope})
+            rules = [json.loads(r["value_json"])["rule"] for r in store.get_lessons()]
+        finally:
+            store.close()
+        assert rules == [rule], "the lesson is saved whatever the scope check says"
+        assert body["ok"] is True
+        assert reply.startswith(f"Saved lesson (applies only in {repo_scope}): {rule}")
+        return body, reply
+
+    @staticmethod
+    def _repo(tmp_path) -> Path:
+        repo = tmp_path / "work" / "MyRepo"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "src").mkdir()
+        return repo
+
+    async def test_the_repositorys_own_name_is_saved_with_a_warning(self, tmp_path):
+        repo = self._repo(tmp_path)
+        assert project_scope_satisfied("MyRepo", str(repo)) is False
+        body, reply = await self._save(tmp_path, "MyRepo", str(repo))
+        assert body.get("scope_unmatched") is True
+        assert "matches nothing from this session's project" in reply
+        assert "the repository's own folder name is not a path inside it" in reply
+
+    @pytest.mark.parametrize(
+        ("scope", "has_project"),
+        [("src", True), ("MyRepo", False)],
+        ids=["a-path-inside-the-repository", "a-session-with-no-project"],
+    )
+    async def test_no_warning_when_the_scope_matches_or_there_is_no_project(
+        self, tmp_path, scope, has_project
+    ):
+        project = str(self._repo(tmp_path)) if has_project else None
+        body, reply = await self._save(tmp_path, scope, project)
+        assert "scope_unmatched" not in body
+        assert "WARNING" not in reply

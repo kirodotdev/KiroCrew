@@ -107,9 +107,11 @@ const CARDS = [
       role: 'system', cls: '', ts: '2026-10-09T03:00:05Z', content: 'Loaded skills: alpha, beta',
       meta: { kind: 'skill_load', skills: [{ name: 'alpha', body: `Alpha links ${LINK}` }, { name: 'beta', body: 'Beta body' }] },
     },
-    open: () => {
+    // The rows are drawn once React applies the toggle's store change, which
+    // can land after the click returns, so the row is found by waiting for it.
+    open: async () => {
       fireEvent.click(screen.getByTestId('skill-load-card-toggle'))
-      fireEvent.click(screen.getByRole('button', { name: 'alpha' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'alpha' }))
     },
   },
   {
@@ -175,7 +177,7 @@ describe('ChatPane card artifact open', () => {
   it.each(CARDS)('the $card opens the artifact through the host handler', async ({ card, row, open }) => {
     const onArtifactOpen = vi.fn()
     await renderPane(`pane-card-${card}`, row, { onArtifactOpen })
-    open()
+    await open()
     fireEvent.click(await screen.findByTestId('artifact-link'))
     expect(onArtifactOpen).toHaveBeenCalledWith('release-checklist')
   })

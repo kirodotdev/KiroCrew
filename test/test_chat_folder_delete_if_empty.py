@@ -7,13 +7,15 @@ removes the folder, so a session filed after the caller's own read is still seen
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
-from chat_test_helpers import _make_folder_app, _make_state
+from chat_test_helpers import _make_folder_app, _make_state, store_unlistable
 
 from kiro_crew.dashboard import chat_folders
+from kiro_crew.history import ConversationLog
 
 #: The agent session the folders below are created and deleted by.
 AGENT = "conductor"
@@ -102,13 +104,37 @@ class TestIfEmptyDelete:
         async with TestClient(TestServer(_make_folder_app(state))) as client:
             folder = await _create(client, state, "Old")
             monkeypatch.setattr(
-                chat_folders, "_folder_history_counts", lambda _state: {folder["id"]: 1}
+                chat_folders, "archived_folder_counts", lambda _state: ({folder["id"]: 1}, True)
             )
             resp = await _agent_delete(client, state, folder["id"])
             assert resp.status == 409
             body = await resp.json()
         assert body["code"] == "folder_not_empty"
         assert "1" not in body["error"], "the refusal must not carry a count"
+        assert folder["id"] in _ids(state)
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_cannot_be_listed_keeps_the_folder(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A closed chat filed in the folder is unknown while the session store
+        cannot be listed, so the delete keeps the folder and says why."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        sessions = tmp_path / "sessions"
+        async with TestClient(TestServer(_make_folder_app(state))) as client:
+            folder = await _create(client, state, "Scratch")
+            await asyncio.to_thread(
+                ConversationLog(base_dir=sessions).update_metadata,
+                "dashboard:chat-9-900",
+                {"title": "Notes", "folder_id": folder["id"], "closed": True},
+            )
+            state.conversation_log = ConversationLog(base_dir=sessions)
+            with store_unlistable(state.conversation_log) as refused:
+                resp = await _agent_delete(client, state, folder["id"])
+                body = await resp.json()
+        assert refused, "the delete never listed the session store"
+        assert (resp.status, body["code"]) == (503, "history_unreadable")
         assert folder["id"] in _ids(state)
 
     @pytest.mark.asyncio
@@ -126,12 +152,12 @@ class TestIfEmptyDelete:
             folder = await _create(client, state, "Racy")
             slot = state.get_or_create_slot("late")
 
-            def _scan_while_a_session_is_filed(_state: Any) -> dict[str, int]:
+            def _scan_while_a_session_is_filed(_state: Any) -> tuple[dict[str, int], bool]:
                 slot.folder_id = folder["id"]
-                return {}
+                return {}, True
 
             monkeypatch.setattr(
-                chat_folders, "_folder_history_counts", _scan_while_a_session_is_filed
+                chat_folders, "archived_folder_counts", _scan_while_a_session_is_filed
             )
             resp = await _agent_delete(client, state, folder["id"])
             assert resp.status == 409
@@ -145,11 +171,11 @@ class TestIfEmptyDelete:
         async with TestClient(TestServer(_make_folder_app(state))) as client:
             folder = await _create(client, state, "Vanishing")
 
-            def _scan_while_it_is_deleted(_state: Any) -> dict[str, int]:
+            def _scan_while_it_is_deleted(_state: Any) -> tuple[dict[str, int], bool]:
                 state._folders[:] = [f for f in state._folders if f["id"] != folder["id"]]
-                return {}
+                return {}, True
 
-            monkeypatch.setattr(chat_folders, "_folder_history_counts", _scan_while_it_is_deleted)
+            monkeypatch.setattr(chat_folders, "archived_folder_counts", _scan_while_it_is_deleted)
             resp = await _agent_delete(client, state, folder["id"])
             assert resp.status == 404
 

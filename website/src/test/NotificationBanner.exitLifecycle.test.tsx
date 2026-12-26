@@ -168,7 +168,7 @@ describe('NotificationBanner: holds across a real exit animation', () => {
     const dismissals = screen.getAllByTestId('notification-banner-dismiss')
     expect(dismissals).toHaveLength(2)
     act(() => { dismissals[1].focus() })
-    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(dismissals[0])
     await settle(0)
     await settle(BANNER_AUTO_HIDE_MS * 2)
     expect(cards()).toHaveLength(1)

@@ -176,13 +176,14 @@ describe('ChatInput prompt stash', () => {
     seedStash('chat-1', [makeStashEntry('kept', [])])
     renderWithProviders(<Host />)
     const count = await screen.findByTestId('prompt-stash-count')
-    expect(count.tagName).not.toBe('BUTTON')
+    // The count is its own button on the status line (ChatInput.promptStashLine.test.tsx),
+    // not a member of the composer's bottom row.
+    expect(count.tagName).toBe('BUTTON')
     expect(count).toHaveTextContent('1 draft stashed')
     expect(count).toHaveAttribute('title', expect.stringContaining('Ctrl+S'))
-    expect(count.className).not.toMatch(/cursor-pointer|hover:/)
     expect(count.parentElement).toHaveAttribute('data-testid', 'prompt-stash-status-line')
+    expect(screen.getByTestId('composer-bottom-row')).not.toContainElement(count)
     expect(screen.queryByTestId('prompt-stash-badge')).toBeNull()
-    expect(screen.queryByRole('button', { name: /stashed/ })).toBeNull()
   })
 
   it('does not paint a visible status line when the stash and notice are empty', () => {
@@ -197,7 +198,9 @@ describe('ChatInput prompt stash', () => {
     renderWithProviders(<Host />)
     const input = screen.getByRole('textbox')
     expect(await screen.findByTestId('prompt-stash-count')).toHaveTextContent('2 drafts stashed')
+    // Two or more drafts open the list; Enter takes its highlighted entry, the latest.
     pressStash(input)
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Enter' })
     expect(input).toHaveValue('newer')
     expect(screen.getByTestId('prompt-stash-count')).toHaveTextContent('1 draft stashed')
     expect(loadPromptStash('chat-1').map(e => e.text)).toEqual(['older', 'newer'])
@@ -213,7 +216,9 @@ describe('ChatInput prompt stash', () => {
     expect(await screen.findByTestId('prompt-stash-count')).toHaveTextContent('2 drafts stashed')
     await act(async () => { await withPromptStashLock(() => undefined) })
     expect(loadPromptStash('chat-1').map(e => e.text)).toEqual(['older', 'newer'])
+    // Two or more drafts open the list; Enter takes its highlighted entry, the latest.
     pressStash(input)
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Enter' })
     expect(input).toHaveValue('newer')
     expect(screen.getByTestId('prompt-stash-count')).toHaveTextContent('1 draft stashed')
   })
@@ -635,16 +640,17 @@ describe('ChatInput prompt stash', () => {
     expect(request.mock.calls.every(([name]) => name === 'mc-prompt-stash')).toBe(true)
   })
 
-  it('disables the + menu items that would do nothing', async () => {
+  it('disables Stash and hides Restore and Discard on an empty stash', async () => {
     renderWithProviders(<Host withPlusMenu />)
     await openPlusMenu()
     const stash = screen.getByTestId('prompt-stash-menu-stash')
     expect(stash).toBeDisabled()
-    expect(stash).toHaveTextContent('Type something to stash it.')
-    const restore = screen.getByTestId('prompt-stash-menu-restore')
-    expect(restore).toBeDisabled()
-    expect(restore).toHaveTextContent('Nothing is stashed yet.')
-    expect(screen.getByTestId('prompt-stash-menu-discard')).toBeDisabled()
+    // An empty box says why on its own: one line, no note, no tooltip.
+    expect(stash).toHaveTextContent(/^Stash draft$/)
+    expect(stash).not.toHaveAttribute('title')
+    // With nothing stashed, Restore and Discard are not shown at all.
+    expect(screen.queryByTestId('prompt-stash-menu-restore')).toBeNull()
+    expect(screen.queryByTestId('prompt-stash-menu-discard')).toBeNull()
   })
 
   it('disables the stash item at the cap', async () => {
@@ -695,7 +701,9 @@ describe('ChatInput prompt stash', () => {
     seedStash('chat-1', [makeStashEntry('older', [], 1), makeStashEntry('changed my mind', [], 2)])
     renderWithProviders(<Host withPlusMenu />)
     const input = screen.getByRole('textbox')
+    // Two or more drafts open the list; Enter takes its highlighted entry, the latest.
     pressStash(input)
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Enter' })
     await waitFor(() => expect(input).toHaveValue('changed my mind'))
     await openPlusMenu()
     fireEvent.click(screen.getByTestId('prompt-stash-menu-discard'))
@@ -708,7 +716,9 @@ describe('ChatInput prompt stash', () => {
     await waitFor(() => expect(loadPromptStash('chat-1').map(e => e.text)).toEqual(['older', 'changed my mind']))
     expect(screen.getByTestId('prompt-stash-notice')).toHaveTextContent('The discarded draft is back in the stash.')
     expect(screen.queryByTestId('prompt-stash-undo-discard')).toBeNull()
+    // Two or more drafts open the list; Enter takes its highlighted entry, the latest.
     pressStash(input)
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Enter' })
     await waitFor(() => expect(input).toHaveValue('changed my mind'))
   })
 
@@ -747,7 +757,9 @@ describe('ChatInput prompt stash', () => {
     seedStash('chat-1', [makeStashEntry('older', [], 1), makeStashEntry('restored', [], 2)])
     renderWithProviders(<Host withPlusMenu />)
     const input = screen.getByRole('textbox')
+    // Two or more drafts open the list; Enter takes its highlighted entry, the latest.
     pressStash(input)
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Enter' })
     await waitFor(() => expect(input).toHaveValue('restored'))
     fireEvent.change(input, { target: { value: 'restored, then edited' } })
     await openPlusMenu()

@@ -147,11 +147,12 @@ export default function McpCustomServerModal({ open, onClose, editName, askAgent
     staleTime: 0,
     gcTime: 0,
   })
+  const loadedText = specQuery.data ? JSON.stringify(specQuery.data.spec, null, 2) : ''
   useEffect(() => {
     if (open && editing && specQuery.data) {
-      setText(JSON.stringify(specQuery.data.spec, null, 2))
+      setText(loadedText)
     }
-  }, [open, editing, specQuery.data])
+  }, [open, editing, specQuery.data, loadedText])
 
   const parsed = useMemo<ParseOutcome | null>(() => {
     if (!text.trim()) return null
@@ -214,10 +215,16 @@ export default function McpCustomServerModal({ open, onClose, editName, askAgent
     else addMutation.mutate()
   }
 
+  // Typed spec JSON is lost on close, so Escape / a backdrop click must not
+  // dismiss it. An untouched edit form (text still equals the loaded spec) and
+  // an applied save both close freely.
+  const dirty = !notApplied && (editing ? text !== loadedText : text.trim() !== '')
+
   return (
     <Modal
       open={open}
       onClose={onClose}
+      guardAccidentalDismiss={dirty}
       title={editing
         ? i18nT('components.mcpCustomServerModal.edit_json', { name: editName })
         : i18nT('components.mcpCustomServerModal.add_custom_server')}
@@ -259,9 +266,9 @@ export default function McpCustomServerModal({ open, onClose, editName, askAgent
             <Trans
               i18nKey="components.mcpCustomServerModal.stored_header_values_are_hidden"
               // The value the read put in place of every stored header value:
-              // a save that sends it back unchanged keeps the stored value.
-              values={{ marker: Object.values(specQuery.data.spec.headers ?? {})[0] }}
-              components={{ marker: <code className="font-mono" /> }}
+              // a save that sends it back unchanged keeps the stored value. It
+              // is the chip's child, never a value, so <Trans> never parses it.
+              components={{ marker: <code className="font-mono">{Object.values(specQuery.data.spec.headers ?? {})[0]}</code> }}
             />
           </p>
         )}

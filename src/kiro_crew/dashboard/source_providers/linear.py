@@ -32,7 +32,7 @@ from urllib.parse import urlparse
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from kiro_crew.config import loader as config_loader
-from kiro_crew.dashboard.handlers import _shared
+from kiro_crew.dashboard import upstream_read
 from kiro_crew.dashboard.source_providers import (
     LOGGER_NAME,
     cache,
@@ -43,6 +43,7 @@ from kiro_crew.dashboard.source_providers import (
 )
 from kiro_crew.dashboard.source_providers.contract import SourceProviderError, SourceRef
 from kiro_crew.dashboard.source_providers.issue_search import IssueQuery, IssueQueryError
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.secrets import SecretVault
 
 logger = logging.getLogger(LOGGER_NAME)
@@ -167,11 +168,12 @@ async def _post(body: bytes, key: str) -> tuple[int, bytes]:
         "Accept": "application/json",
     }
     timeout = ClientTimeout(total=_FETCH_TIMEOUT)
+    proxy = await asyncio.to_thread(resolve_proxy, _API_URL)
     async with ClientSession(timeout=timeout) as session:
         async with session.post(
-            _API_URL, data=body, headers=headers, allow_redirects=False
+            _API_URL, data=body, headers=headers, allow_redirects=False, proxy=proxy
         ) as resp:
-            return resp.status, await _shared.read_capped_response(
+            return resp.status, await upstream_read.read_capped_response(
                 resp, sanitize._MAX_PAYLOAD_BYTES
             )
 
@@ -186,9 +188,10 @@ def _error_codes(errors: Any) -> set[str]:
 async def _graphql(document: str, variables: dict[str, Any], *, refused: str) -> dict[str, Any]:
     """Run *document* with *variables* and return its ``data``.
 
-    *refused* is the message for a request Linear answered with errors other than
-    auth or rate limit (an unknown issue, a filter it does not accept). Linear's
-    own error text is never shown: it can repeat the submitted values.
+    *refused* is the message for a request Linear answered below HTTP 500 with
+    errors other than auth, rate limit or forbidden (an unknown issue, a filter it
+    does not accept). Linear's own error text is never shown: it can repeat the
+    submitted values.
     """
     key = await _api_key()
     body = json.dumps({"query": document, "variables": variables}).encode()
@@ -211,6 +214,8 @@ async def _graphql(document: str, variables: dict[str, Any], *, refused: str) ->
             f"Linear returned HTTP {status} with no readable answer."
         ) from None
     if not isinstance(payload, dict):
+        if status >= 500:
+            raise SourceProviderError(f"Linear returned HTTP {status} for this request.")
         raise SourceProviderError("Linear returned an invalid answer.")
     if payload.get("errors"):
         codes = _error_codes(payload["errors"])
@@ -220,7 +225,10 @@ async def _graphql(document: str, variables: dict[str, Any], *, refused: str) ->
             raise SourceProviderError(_RATE_LIMIT_MESSAGE)
         if "FORBIDDEN" in codes:
             raise SourceProviderError(_FORBIDDEN_MESSAGE)
-        raise SourceProviderError(refused)
+        # A 5xx is Linear failing, not refusing the request: its errors say
+        # nothing about the issue or the filter, so it reads as its status below.
+        if status < 500:
+            raise SourceProviderError(refused)
     data = payload.get("data")
     if status != 200 or not isinstance(data, dict):
         raise SourceProviderError(f"Linear returned HTTP {status} for this request.")

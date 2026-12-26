@@ -42,6 +42,14 @@ from kiro_crew.agent_sdk.tool_search import (
 )
 from kiro_crew.providers.acp import AcpProvider
 
+#: A custom agent's job tools as the wire lists them, sorted.
+_CUSTOM_JOB_IDS = [
+    "kirocrew-core::mcp_server_wait",
+    "kirocrew-core::spawn_run",
+    "kirocrew-core::spawn_status",
+    "kirocrew-core::spawn_sub_agents",
+]
+
 # ── the grant predicate ──
 
 
@@ -127,6 +135,8 @@ class TestKasClientMetaSettings:
     def test_disabled_sends_false_regardless_of_grant(self):
         out = kas_client_meta_settings(ToolSearchSettings(False), loader_granted=True)
         assert out["toolSearch"]["enabled"] is False
+        # Off means nothing is deferred, so the list goes out even when empty.
+        assert out["toolSearch"]["neverDefer"] == []
 
     def test_from_config_clamps_like_the_overlay(self):
         s = ToolSearchSettings.from_config(True, 250, -3)
@@ -167,6 +177,16 @@ class TestKasNeverDefer:
         assert self._ids({"tools": ["@kirocrew-core/skill_*"]}) == [
             "kirocrew-core::skill_fetch",
             "kirocrew-core::skill_search",
+        ]
+
+    def test_the_wait_tool_stays_direct_with_no_probe_for_its_server(self):
+        """An app agent's ``@kirocrew-core`` with no probed list still keeps the
+        wait its still-starting note tells it to call, and nothing else."""
+        from kiro_crew.agent_sdk.tool_search import loaderless_never_defer_ids
+
+        spec = {"tools": ["@kirocrew-core", "@pet:pet"]}
+        assert loaderless_never_defer_ids(spec, lambda server: None) == [
+            "kirocrew-core::mcp_server_wait"
         ]
 
     def test_a_server_with_no_known_list_contributes_nothing(self):
@@ -212,13 +232,13 @@ class TestKasNeverDefer:
             "kirocrew-core::skill_fetch",
         ]
 
-    def test_a_custom_agent_keeps_the_server_wait_direct(self):
+    def test_a_custom_agent_keeps_its_job_tools_direct(self):
         from kiro_crew.agent_sdk.tool_search import custom_agent_never_defer_ids
 
         tools = {"kirocrew-core": ["mcp_server_wait", "memory_recall"], "srv": ["one", "two"]}
         spec = {"tools": ["fs_read", "@srv", "@kirocrew-core"]}
         assert custom_agent_never_defer_ids(spec, tools.get, ("kirocrew-core",)) == [
-            "kirocrew-core::mcp_server_wait",
+            *_CUSTOM_JOB_IDS,
             "srv::one",
             "srv::two",
         ]
@@ -288,6 +308,7 @@ class TestHandshakeNeverDefer:
         wire = self._caps(monkeypatch, {"tools": ["@kirocrew-core", "@srv/one"]})
         assert wire["enabled"] is False
         assert wire["neverDefer"] == [
+            "kirocrew-core::mcp_server_wait",
             "kirocrew-core::memory_recall",
             "kirocrew-core::skill_search",
             "srv::one",
@@ -307,7 +328,82 @@ class TestHandshakeNeverDefer:
         wire = self._caps(monkeypatch, {"tools": ["@kirocrew-core", "@srv/one"]}, agent="mine")
         assert seen == ["mine"]
         assert wire["enabled"] is False
-        assert wire["neverDefer"] == ["kirocrew-core::mcp_server_wait", "srv::one"]
+        assert wire["neverDefer"] == [*_CUSTOM_JOB_IDS, "srv::one"]
+
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            pytest.param({"tools": ["*"], "mcpServers": {"kirocrew-core": {}}}, id="star"),
+            pytest.param({"tools": "*", "mcpServers": {"kirocrew-core": {}}}, id="bare-star"),
+            pytest.param({"tools": ["@builtin", "@kirocrew-core"]}, id="builtin"),
+            pytest.param({"tools": ["tool_search", "@kirocrew-core"]}, id="named-loader"),
+        ],
+    )
+    @pytest.mark.parametrize("enabled", [True, False], ids=["tool-search-on", "tool-search-off"])
+    def test_a_custom_agent_that_grants_the_loader_keeps_the_spawn_tools_direct(
+        self, monkeypatch, spec, enabled
+    ):
+        """The common hand-written agent, ``"tools": ["*"]``, grants the loader, so it
+        never reached the loaderless branch: on that path a custom agent has no
+        ``JOB_TOOLS`` row and every Crew tool, ``spawn_run`` included, sat behind
+        the loader. Its spawn tools are now its job tools, whatever the toggle says."""
+        from kiro_crew.acp import runtime_spawn_launch
+
+        monkeypatch.setattr(
+            runtime_spawn_launch, "crew_added_servers", lambda agent, spec: ("kirocrew-core",)
+        )
+        wire = self._caps(monkeypatch, spec, agent="mine", enabled=enabled)
+        assert wire["enabled"] is enabled
+        assert wire["neverDefer"] == _CUSTOM_JOB_IDS
+
+    def test_a_custom_agent_that_lists_only_built_ins_gains_the_spawn_tools(self, monkeypatch):
+        """``"tools": ["fs_read", "fs_write", "execute_bash"]`` names no Crew tool, so
+        Crew adds ``@kirocrew-core`` whole (``with_default_crew_servers``): the spec
+        mounts the spawn tools, and the custom row lists them up front. Its own
+        built-ins are not MCP tools and stay off the list."""
+        from kiro_crew.acp import runtime_spawn_launch
+
+        monkeypatch.setattr(
+            runtime_spawn_launch, "crew_added_servers", lambda agent, spec: ("kirocrew-core",)
+        )
+        spec = {
+            "tools": ["fs_read", "fs_write", "execute_bash", "@kirocrew-core"],
+            "mcpServers": {"kirocrew-core": {}},
+        }
+        wire = self._caps(monkeypatch, spec, agent="mine")
+        assert wire["enabled"] is False
+        assert wire["neverDefer"] == _CUSTOM_JOB_IDS
+
+    def test_a_custom_agent_that_names_one_crew_tool_does_not_gain_the_spawn_tools(
+        self, monkeypatch
+    ):
+        """A per-tool grant keeps its narrowing: only what the author named is direct."""
+        from kiro_crew.acp import runtime_spawn_launch
+
+        monkeypatch.setattr(
+            runtime_spawn_launch, "crew_added_servers", lambda agent, spec: ("kirocrew-core",)
+        )
+        for tools in (["@kirocrew-core/memory_recall"], ["*", "@kirocrew-core/memory_recall"]):
+            spec = {"tools": tools}
+            wire = self._caps(monkeypatch, spec, agent="mine")
+            if "*" in tools:
+                # ``"*"`` covers only the servers in ``mcpServers``, and this spec declares none.
+                assert "neverDefer" not in wire
+            else:
+                assert wire["neverDefer"] == ["kirocrew-core::memory_recall"]
+
+    def test_a_custom_agent_without_crew_s_server_gains_nothing(self, monkeypatch):
+        """``excludedTools: ["@kirocrew-core"]`` is an opt-out: Crew adds no server, so
+        ``crew_added_servers`` answers nothing and the wire is the one main sent."""
+        spec = {"tools": ["*"], "excludedTools": ["@kirocrew-core"]}
+        wire = self._caps(monkeypatch, spec, agent="mine")
+        assert wire == {"enabled": True, "minPct": 5, "minTokens": 50_000}
+
+    def test_a_shipped_agent_with_no_row_still_defers(self, monkeypatch):
+        """Not a custom agent, so ``crew_added_servers`` answers nothing for it."""
+        spec = {"tools": ["*"], "mcpServers": {"kirocrew-core": {}}}
+        wire = self._caps(monkeypatch, spec, agent="kirocrew-research")
+        assert wire == {"enabled": True, "minPct": 5, "minTokens": 50_000}
 
     def test_a_host_that_does_not_read_the_channel_is_not_asked(self, monkeypatch):
         from kiro_crew.acp import runtime_spawn_launch
@@ -319,7 +415,11 @@ class TestHandshakeNeverDefer:
         wire = self._caps(
             monkeypatch, {"tools": ["@kirocrew-core"]}, agent="mine", backend=ACP_BACKEND_KIRO
         )
-        assert wire["neverDefer"] == ["kirocrew-core::memory_recall", "kirocrew-core::skill_search"]
+        assert wire["neverDefer"] == [
+            "kirocrew-core::mcp_server_wait",
+            "kirocrew-core::memory_recall",
+            "kirocrew-core::skill_search",
+        ]
 
     def test_a_spec_with_the_loader_and_no_declared_job_tools_still_defers(self, monkeypatch):
         """An operator's own agent, an app's agent, a crew member's template: no
@@ -349,12 +449,27 @@ class TestHandshakeNeverDefer:
         assert wire["enabled"] is True
         assert wire["neverDefer"] == ["kirocrew-core::spawn_run"]
 
-    def test_tool_search_off_still_keeps_the_job_tools_direct(self, monkeypatch):
-        """KAS defers on ``neverDefer`` alone, so the toggle changes what
-        ``enabled`` says and nothing about which tools need a load."""
-        spec = {"tools": ["tool_search", "@kirocrew-core"]}
+    @pytest.mark.parametrize("operator_list", [None, ""], ids=["no-operator-list", "operator-list"])
+    def test_tool_search_off_keeps_every_granted_mcp_tool_direct(self, monkeypatch, operator_list):
+        """KAS defers on ``neverDefer`` alone, so turning Tool Search off with the
+        loader granted must list what the spec can call, as a loaderless spec does:
+        sending only ``enabled: false`` left every MCP tool behind ``tool_load``."""
+        if operator_list is not None:
+            monkeypatch.setenv(MANDATORY_MCPS_ENV, operator_list)
+        spec = {"tools": ["tool_search", "@kirocrew-core", "@srv/one"]}
         wire = self._caps(monkeypatch, spec, agent="kirocrew", enabled=False)
         assert wire["enabled"] is False
+        assert wire["neverDefer"] == [
+            "kirocrew-core::mcp_server_wait",
+            "kirocrew-core::memory_recall",
+            "kirocrew-core::skill_search",
+            "srv::one",
+        ]
+
+    def test_tool_search_on_with_the_loader_still_sends_only_the_job_tools(self, monkeypatch):
+        spec = {"tools": ["tool_search", "@kirocrew-core", "@srv/one"]}
+        wire = self._caps(monkeypatch, spec, agent="kirocrew", enabled=True)
+        assert wire["enabled"] is True
         assert wire["neverDefer"] == sorted(JOB_TOOLS["kirocrew"])
 
     @pytest.mark.parametrize("value", ["", "kirocrew-core", "my-server"])
@@ -435,7 +550,11 @@ class TestHandshakeCodeIntelligence:
         kiro = self._caps(monkeypatch, tool_search=False, telemetry_on=telemetry_on)["_meta"][
             "kiro"
         ]
-        assert kiro["settings"] == {"codeIntelligence": self._ON}
+        # The handshake states background jobs on; each session start states its own.
+        assert kiro["settings"] == {
+            "codeIntelligence": self._ON,
+            "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": True},
+        }
         assert kiro["telemetryEnabled"] is telemetry_on
         assert kiro["openExternalUrl"] is True
         assert kiro["userInput"] is True
@@ -443,7 +562,11 @@ class TestHandshakeCodeIntelligence:
     @pytest.mark.parametrize("telemetry_on", [True, False])
     def test_tool_search_on_keeps_code_intelligence_beside_it(self, monkeypatch, telemetry_on):
         kiro = self._caps(monkeypatch, tool_search=True, telemetry_on=telemetry_on)["_meta"]["kiro"]
-        assert set(kiro["settings"]) == {"codeIntelligence", "toolSearch"}
+        assert set(kiro["settings"]) == {
+            "codeIntelligence",
+            "toolSearch",
+            "universalBackgroundTool",
+        }
         assert kiro["settings"]["codeIntelligence"] == self._ON
         assert kiro["settings"]["toolSearch"]["enabled"] is True
         assert kiro["telemetryEnabled"] is telemetry_on
@@ -764,9 +887,10 @@ class TestProjectedSpawnSpecRead:
         monkeypatch.setattr(
             kas_agents_mod,
             "load_agent_spec",
-            lambda agents_dir, agent: (calls.append(f"load:{agent}"), {"tools": ["tool_search"]})[
-                1
-            ],
+            lambda agents_dir, agent, **_kw: (
+                calls.append(f"load:{agent}"),
+                {"tools": ["tool_search"]},
+            )[1],
         )
         rt = object.__new__(AcpRuntime)
         rt._agent = "kirocrew"
@@ -803,13 +927,62 @@ class TestProjectedSpawnSpecRead:
         monkeypatch.setattr(
             kas_agents_mod,
             "load_agent_spec",
-            lambda *a: (_ for _ in ()).throw(FileNotFoundError("gone")),
+            lambda *a, **_kw: (_ for _ in ()).throw(FileNotFoundError("gone")),
         )
         rt = object.__new__(AcpRuntime)
         rt._agent = "kirocrew"
         rt._derived_spec_snapshot = None
         assert rt._projected_spawn_spec() is None
         assert spec_grants_tool_search(None) is False
+
+    def test_a_bot_workers_process_reads_the_spec_its_session_runs(self, tmp_path, monkeypatch):
+        """The stock worker grants the loader; the Bot's own file excludes it. A
+        process started for the Bot's worker session is decided on the merged
+        spec that session runs, so it does not turn deferral on for a session the
+        loader check then refuses. A process other sessions run on keeps the stock
+        spec."""
+        from types import SimpleNamespace
+
+        from kiro_crew import mate_worker
+        from kiro_crew.acp import kas_agents as kas_agents_mod
+        from kiro_crew.acp import runtime as runtime_mod
+        from kiro_crew.acp.harness.kas import mate_worker_projection
+        from kiro_crew.config import paths
+
+        worker = mate_worker.MATE_WORKER_AGENT
+        stock = {"name": worker, "prompt": "You are the worker.", "tools": ["*"]}
+        bot = {"name": "pixel", "prompt": "", "excludedTools": ["tool_search"]}
+        mates = tmp_path / "mates"
+        mates.mkdir()
+        (mates / "pixel.json").write_text(json.dumps(bot), encoding="utf-8")
+        monkeypatch.setattr(runtime_mod, "ensure_agent_materialized", lambda agent: None)
+        # One loader reads both the stock worker and the Bot's own file.
+        monkeypatch.setattr(
+            kas_agents_mod,
+            "load_agent_spec",
+            lambda _dir, agent_id, *a, **_kw: dict(bot if agent_id == "pixel" else stock),
+        )
+        monkeypatch.setattr(paths, "mate_agents_dir", lambda: mates)
+        monkeypatch.setattr(
+            mate_worker, "mate_file_for_member", lambda member_id, config=None: "pixel"
+        )
+        monkeypatch.setattr(
+            "kiro_crew.execution_context.read_session_execution",
+            lambda key: SimpleNamespace(member_id="pixel"),
+        )
+        assert spec_grants_tool_search(stock) is True
+        assert (
+            spec_grants_tool_search(mate_worker_projection(dict(stock), tmp_path, "w-1")) is False
+        )
+        rt = object.__new__(AcpRuntime)
+        rt._agent = worker
+        rt._derived_spec_snapshot = None
+        rt._work_dir = tmp_path
+        rt._founder_session_key = "w-1"
+        rt._founder_hosts_other_sessions = False
+        assert spec_grants_tool_search(rt._projected_spawn_spec()) is False
+        rt._founder_hosts_other_sessions = True
+        assert spec_grants_tool_search(rt._projected_spawn_spec()) is True
 
 
 # ── the process-wide decision vs a later session's agent ──

@@ -149,7 +149,12 @@ _BOUNDED_CONTROL_FIELDS = (
     "body is a fixed set of control fields (an identifier, a flag, a number, a "
     "short name), so the shared 64 KB ceiling is right and is applied"
 )
+_BOUNDED_SIZED_TO_BODY = (
+    "body is a few short control fields, so a per-route cap sized to the largest "
+    "legitimate body, below the shared default, is applied"
+)
 _CAP_REASONS = {
+    _BOUNDED_SIZED_TO_BODY,
     _UNBOUNDED_USER_CONTENT,
     _CONTROL_FIELDS_CAP_PENDING,
     _BOUNDED_BY_DEFAULT,
@@ -161,8 +166,28 @@ _CAP_REASONS = {
 #: opt-out, ``"<default>"`` for the shared 64 KB ceiling, or the literal
 #: expression passed for a per-route cap.
 _CAP_REGISTER: dict[str, tuple[str, str]] = {
+    # An attach-route body: an app, a destination, a port, a label, a flag and a sentence
+    # id, so 4 KiB is the cap (every attach route reads it through ``_body``).
+    "handlers_hosts_attach.py::_body": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
+    # An owner action's request (a tool name, a kind and its small arguments, a wait),
+    # a grant (an app, a kind, a scope, its terms) and a revoke (an id, or an app and a
+    # kind): 16 KiB is above the 4 KiB envelope cap of the request's arguments.
+    "handlers/owner_actions.py::api_owner_action_request": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    "handlers/owner_actions.py::api_owner_action_grant": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    "handlers/owner_actions.py::api_owner_action_revoke": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
     # Pre-existing capped sites -- the bounded read's live consumers.
     "chat_pins.py::api_chat_pins_create": ("<default>", _BOUNDED_BY_DEFAULT),
+    # One field: a title of at most 200 characters, or a language model's id.
+    "crew_api_chat_edit.py::_edit": ("BODY_MAX", _BOUNDED_SIZED_TO_BODY),
     # Every milestones POST body is an id, an action and a surface name.
     "milestones_api.py::_body": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # A checklist tick is one task id and one boolean, so the shared default
@@ -185,16 +210,35 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "chat_voice.py::api_voice_synthesize": ("<default>", _BOUNDED_BY_DEFAULT),
     "chat_voice.py::api_voice_cancel": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/feedback.py::api_feedback_submit": ("<default>", _BOUNDED_BY_DEFAULT),
-    # One diagram source; 64 KB is four times the largest PlantUML source the
-    # redactor decodes (``_PLANTUML_SOURCE_CAP``).
+    # One sign-in link token, well under a kilobyte, so 8 KiB is far above any
+    # legitimate body.
+    "handlers/auth_mobile.py::api_auth_mobile_link_status": (
+        "_STATUS_BODY_MAX_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    # The live-target cutover takes a path, two flags and an optional staged path;
+    # a removal lease call takes one path or one token. Both read at 32 KiB: two paths
+    # of up to 4096 characters, JSON-escaped, and two flags.
+    "handlers/gateway_cutover.py::api_gateway_cutover": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
+    "handlers/gateway_cutover.py::_lease_field": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
+    # One diagram source, read under the default body cap.
     "handlers/plantuml_render.py::api_plantuml_svg": ("<default>", _BOUNDED_BY_DEFAULT),
     "handlers/redaction.py::api_redaction_allow_host": ("_MAX_BODY", _BOUNDED_BY_DEFAULT),
     # A control click is one short closed name, so 256 bytes is far above any
     # legitimate body.
+    # One app view: a short app name and three closed fields.
+    "handlers/telemetry_app_view.py::api_app_view": ("_MAX_BODY_BYTES", _BOUNDED_BY_DEFAULT),
+    # One first-run step: two short closed names.
+    "handlers/telemetry_onboarding_step.py::api_onboarding_step": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_BY_DEFAULT,
+    ),
     "handlers/telemetry_ui_control.py::api_ui_control_clicked": (
         "_MAX_BODY_BYTES",
         _BOUNDED_BY_DEFAULT,
     ),
+    # The owner's YOLO acknowledgement: one boolean, so 1 KB is far above any body.
+    "handlers/yolo_ack.py::api_yolo_ack_put": ("_MAX_JSON_BYTES", _BOUNDED_BY_DEFAULT),
     "messaging_api/agent_push.py::api_notification_agent_push": (
         "<default>",
         _BOUNDED_BY_DEFAULT,
@@ -228,6 +272,42 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # event, reopen, close): small fixed-shape bodies, so the route keeps a 4 KiB
     # cap of its own, well under the shared default.
     "handlers/browser_live.py::_run": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
+    # The desktop live view's posts (visibility, ack): a session key, a client id
+    # and one flag or frame number, so the route caps the body at 4 KiB.
+    "handlers/computer_use_live.py::_run": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
+    # The desktop agent's ask: one `new` flag, so the route caps the body at 4 KiB.
+    "handlers/computer_use_desktop_agent.py::api_desktop_agent_ask": (
+        "MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    # The voice session's addressee check: one utterance, the agent's last line and a
+    # flag, so the same 4 KiB cap.
+    "handlers/computer_use_desktop_agent.py::api_desktop_agent_addressed": (
+        "ADDRESSED_MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    # The desktop agent's open_in_app: one target of at most 256 characters, so the
+    # route caps the body at 4 KiB.
+    "handlers/desktop_agent_sessions_routes.py::api_desktop_agent_open_in_app": (
+        "MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    # The desktop agent's screen_draw: at most 24 items of 200 points or a text each, so the
+    # route caps the body at 256 KiB.
+    "handlers/desktop_agent_screen_routes.py::api_desktop_agent_screen_draw": (
+        "MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    # The panel's answer to an open: an id and one flag, so the same 4 KiB cap.
+    "handlers/desktop_agent_sessions_routes.py::api_desktop_agent_opened": (
+        "MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
+    # The duplex voice provider picked by name, so the same 4 KiB cap.
+    "handlers/desktop_agent_voice.py::api_voice_provider_put": (
+        "MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
     # An app page's media button: a session key, an action and one number, so the
     # route caps the body at 1 KiB, well under the shared default.
     "handlers/browser_media.py::api_browser_media": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
@@ -269,6 +349,13 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/session_environments.py::api_chat_slot_environment_put": (
         "4096",
         _BOUNDED_EXPLICIT,
+    ),
+    # Moving a tool call to the background takes one tool-call id (at most 256
+    # characters), so 4 KB is ample.
+    "handlers/background_tasks.py::api_background_task_move": ("4096", _BOUNDED_SIZED_TO_BODY),
+    "handlers/background_tasks.py::api_background_task_cancel_all": (
+        "4096",
+        _BOUNDED_SIZED_TO_BODY,
     ),
     # agents.py tranche.
     "agent_admin/agent_config.py::api_agent_config": ("None", _UNBOUNDED_USER_CONTENT),
@@ -338,7 +425,15 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/memory_admin.py::api_memory_restore": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/memory_edit.py::_bulk": ("512 * 1024", _BOUNDED_EXPLICIT),
     "handlers/memory_edit.py::api_memory_records_refresh": ("512 * 1024", _BOUNDED_EXPLICIT),
+    # A graph box select's disc boxes: five numbers per disc, a few thousand discs.
+    "handlers/memory_edit.py::api_memory_records": ("_RECORDS_BODY_BYTES", _BOUNDED_EXPLICIT),
+    "handlers/memory_graph_layout_api.py::api_memory_graph_select": (
+        "SELECT_BODY_BYTES",
+        _BOUNDED_EXPLICIT,
+    ),
     "handlers/memory_member.py::api_memory_seed": ("16384", _BOUNDED_EXPLICIT),
+    "handlers/memory_copy_jobs.py::api_memory_copy_job_start": ("512 * 1024", _BOUNDED_EXPLICIT),
+    "handlers/memory_copy_jobs.py::_job_body": ("4096", _BOUNDED_EXPLICIT),
     # knowledge.py -- the 9 sites that moved off the deleted duplicate helper.
     "handlers/knowledge_library.py::update_item": ("None", _UNBOUNDED_USER_CONTENT),
     "handlers/knowledge_sources.py::add_source": ("None", _UNBOUNDED_USER_CONTENT),
@@ -351,6 +446,10 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/knowledge_agent_context.py::add_agent_document_route": (
         "None",
         _UNBOUNDED_USER_CONTENT,
+    ),
+    "handlers/knowledge_agent_context.py::agent_remove_source": (
+        "<default>",
+        _BOUNDED_CONTROL_FIELDS,
     ),
     # ---- tranche 2 ----
     # taskrunner.py: the control-field endpoints TAKE the cap rather than
@@ -459,6 +558,10 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     ),
     # The ultracode and Fast mode routes share one writer, which reads the body.
     "chat_api/slot_effort.py::_write_session_switch": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    "chat_api/slot_effort.py::api_chat_slot_approve_for_me": (
+        "<default>",
+        _BOUNDED_CONTROL_FIELDS,
+    ),
     "chat_api/session_relaunch.py::api_chat_slot_workspace": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "chat_api/session_relaunch.py::api_chat_slot_project": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "chat_api/slot_settings.py::api_chat_slot_turn_timeout": ("<default>", _BOUNDED_CONTROL_FIELDS),
@@ -466,7 +569,10 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "chat_api/followup_card.py::api_chat_slot_followup": ("None", _UNBOUNDED_USER_CONTENT),
     "chat_api/resume.py::api_chat_slot_resume": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "chat_api/slot_approval.py::api_chat_mode": ("<default>", _BOUNDED_CONTROL_FIELDS),
-    "chat_api/slot_approval.py::api_chat_slot_approve": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # The All chats pill and the YOLO scope: one mode or scope word and a slot key.
+    "mode_scope.py::api_all_chats_mode": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    "mode_scope.py::api_yolo_scope": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    "chat_api/slot_approve.py::api_chat_slot_approve": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # An ask answer is at most MAX_TOOL_RESULT_CHARS (8000) of answer text plus an
     # ask id, checked again by _parse_answer_body, so the shared 64 KB default sits
     # far above any legitimate body.
@@ -484,7 +590,37 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # handlers/mcp.py and its owners: identifier/flag mutations take the cap; a full
     # server config (PUT detail) and per-server toolOverrides maps (apply) do not.
     "handlers/mcp_probe.py::api_mcp_quarantine_clear": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # a profile name and one line of why
+    "handlers/aws_access.py::api_aws_access": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # the reviewed version's signature
+    "handlers/config_pending.py::_resolve": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # an op, one entry of at most 2,000 characters and an id
+    "handlers/pinned_memory.py::api_pinned_memory": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # an id, a verdict and one more id, each at most 600 characters
+    "handlers/memory_rate.py::api_memory_rate": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # one ``submit_result`` call's arguments: a structured result held to
+    # MAX_REPLY_BYTES (1 MiB) of UTF-8, which the tool posts ASCII-escaped
+    "handlers/crew_api_turn_result.py::api_crew_api_turn_result": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_EXPLICIT,
+    ),
+    # one text of a chat message
+    "crew_api_chat_send.py::_send": ("BODY_MAX", _BOUNDED_EXPLICIT),
+    # one ``ref``, a string of at most 64 characters
+    "crew_api_owner_bot_wake.py::_wake": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # an action, a person, a role or one line of at most 200 characters, line numbers
+    "handlers/permissions.py::api_slack_permissions": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # an op, a text of at most 2,000 characters, a time rule, an id and the call's own args
+    "handlers/automation.py::api_automation": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # empty or an empty object: every field is refused
+    "crew_api_chat_create.py::_create": ("BODY_MAX", _BOUNDED_EXPLICIT),
+    # a label, a target, an instruction of at most 2,000 characters and one switch
+    "crew_api_inbound_webhooks.py::_body": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_toggle": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # a folder, one of two file names, a server name and one server entry
+    "handlers/mcp_project_file.py::api_mcp_project_file": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # A server name and one client secret of at most 4096 characters, JSON-escaped.
+    "handlers/mcp_client_secret.py::_request": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
     "handlers/mcp.py::api_mcp_toggle_tool": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_toggle_all": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_remove": ("<default>", _BOUNDED_CONTROL_FIELDS),
@@ -515,6 +651,7 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/cron_lessons.py::api_lessons_create": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/cron_lessons.py::api_lessons_delete": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/cron_lessons.py::api_lessons_update": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    "handlers/cron_lessons.py::api_lessons_trigger": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/agent_spec_pins.py::api_agent_spec_pin_write": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/cron_board.py::api_cron_folders_create": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/cron_board.py::api_cron_folders_update": ("<default>", _BOUNDED_CONTROL_FIELDS),
@@ -530,6 +667,7 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         _UNBOUNDED_USER_CONTENT,
     ),
     "handlers/workflows.py::api_workflow_definition_run": ("None", _UNBOUNDED_USER_CONTENT),
+    "handlers/workflows.py::api_workflow_definition_apps": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/workflows.py::api_workflow_author": ("None", _UNBOUNDED_USER_CONTENT),
     "handlers/workflows.py::api_workflow_run": ("None", _UNBOUNDED_USER_CONTENT),
     "handlers/workflows.py::api_workflow_run_intent": ("None", _UNBOUNDED_USER_CONTENT),
@@ -562,6 +700,10 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers_channel.py::_json_object": ("None", _UNBOUNDED_USER_CONTENT),
     # Hook/webhook control fields, capped at the external webhook's own ceiling.
     "handlers/hooks_webhook_intake.py::_json_object": ("_HOOK_BODY_MAX_BYTES", _BOUNDED_EXPLICIT),
+    "handlers/webhook_connections.py::api_webhook_token_rotate": (
+        "hooks._HOOK_BODY_MAX_BYTES",
+        _BOUNDED_EXPLICIT,
+    ),
     # A trash selection of up to _MAX_SELECTION uids, sized from the uid grammar.
     "handlers/session_storage.py::_json_body": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
     # Artifact content (25 MiB) plus envelope: the module's existing cap, which

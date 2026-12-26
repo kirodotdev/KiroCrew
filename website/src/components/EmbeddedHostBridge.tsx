@@ -23,7 +23,12 @@ import { isEmbeddedPane } from '../lib/embedded'
 import { setFocusModeEnabled } from '../hooks/useFocusMode'
 import { noteChatCompleteChanged, setChatCompleteHostReader } from '../hooks/chatCompleteNotify'
 import { noteClipboardRelayHost, PANE_CLIPBOARD_VERSION } from '../lib/paneClipboardRelay'
-import { noteHostOrigin, setHostElectronReader } from '../lib/hostRelay'
+import { noteHostCrewPopout, noteHostOrigin, setHostElectronReader } from '../lib/hostRelay'
+import { CREW_POPOUT_VERSION } from '../lib/crewPopout'
+import { connectParentPort, isPortEvent } from '../lib/panePort'
+import { parsePaneRelayCrews } from '../lib/paneRelayCrews'
+import { openOffOriginLink } from '../lib/paneLinkOpen'
+import { isCrewIconKey } from './crewIcons'
 
 const MAC_INSET_CLASS = 'embedded-mac-inset'
 const WIN_INSET_CLASS = 'embedded-win-inset'
@@ -83,6 +88,13 @@ export function parseHostModel(data: unknown): HostModel | null {
       // and have nothing to say about it. Absent is legitimate -- an older host,
       // and a healthy chain -- so the label falls back to the bare word.
       brokenAt: typeof t.brokenAt === 'string' ? t.brokenAt : undefined,
+      // One of three words or nothing: an unknown value shows the host alone.
+      transport: t.transport === 'ssh' || t.transport === 'ssm' || t.transport === 'fargate'
+        ? t.transport as 'ssh' | 'ssm' | 'fargate'
+        : undefined,
+      // One of the known icon words or nothing, like `transport`: the bar looks the
+      // word up in its own table, so an unknown one must never reach it.
+      icon: isCrewIconKey(t.icon) ? t.icon : undefined,
     }))
     .filter(t => t.id)
   const rawSelf = d.self && typeof d.self === 'object' ? (d.self as Record<string, unknown>) : null
@@ -118,6 +130,9 @@ export function parseHostModel(data: unknown): HostModel | null {
     pinnedCrews: Array.isArray(d.pinnedCrews)
       ? d.pinnedCrews.filter((id): id is string => typeof id === 'string')
       : [],
+    relayCrews: parsePaneRelayCrews(d.relayCrews),
+    // Absence -> false: an older host sends no failure, and the group shows as before.
+    relayCrewsFailed: d.relayCrewsFailed === true,
     // Tri-state, mirroring `focusMode` above: a non-boolean (typically absent)
     // means the host predates this relay, so it has no `mc-set-stable-order`
     // handler either. `null` records "no opinion" so the bar can order by the
@@ -127,6 +142,8 @@ export function parseHostModel(data: unknown): HostModel | null {
     // Absence -> false, like `winInset`: an older host relays no opt-in, and
     // the pane's own storage then decides, as it always did.
     chatCompleteNotify: d.chatCompleteNotify === true,
+    // Absence -> false: an older host would drop the pane's request.
+    crewActions: d.crewActions === true,
   }
 }
 
@@ -169,8 +186,9 @@ export default function EmbeddedHostBridge() {
 
     const announceReady = () => {
       try {
+        // `lease: 1`: this document answers `mc-embedded-ping` (lib/paneLeaseAnswer.ts).
         // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
-        window.parent?.postMessage({ type: 'mc-embedded-ready', v: 1 }, '*')
+        window.parent?.postMessage({ type: 'mc-embedded-ready', v: 1, lease: 1 }, '*')
       } catch {
         /* no parent / cross-origin restriction — a later retry covers it */
       }
@@ -196,12 +214,17 @@ export default function EmbeddedHostBridge() {
       // Where the tab bar's switch / pin / stable-order relays go: exactly the
       // origin this model came from, never '*'.
       noteHostOrigin(e.origin)
+      // A model that came by window `postMessage` is how a document (re)bootstraps: ask the
+      // host for this document's MessagePort (RFC rfc-remote-crew-pane-relay §6.4).
+      if (!isPortEvent(e)) connectParentPort(e.origin)
       // Whether this host performs image copies for us, and where to ask. Read
       // off the raw payload: it is a pane-side capability, not header state.
       noteClipboardRelayHost(
         e.origin,
         (e.data as { clipboardRelay?: unknown }).clipboardRelay === PANE_CLIPBOARD_VERSION,
       )
+      // Whether this host serves the page that frames our pop-outs in the desktop app.
+      noteHostCrewPopout((e.data as { crewPopout?: unknown }).crewPopout === CREW_POPOUT_VERSION)
       document.documentElement.classList.toggle(MAC_INSET_CLASS, model.macInset)
       document.documentElement.classList.toggle(WIN_INSET_CLASS, model.winInset)
       document.documentElement.classList.toggle(LINUX_INSET_CLASS, model.linuxInset)
@@ -219,6 +242,8 @@ export default function EmbeddedHostBridge() {
       if (model.focusMode !== null) setFocusModeEnabled(model.focusMode, { echo: false })
     }
     window.addEventListener('message', onMessage)
+    // A link to another origin opens like a target=_blank one, never in this pane.
+    document.addEventListener('click', openOffOriginLink)
 
     // Announce readiness now, then re-announce on a bounded backoff until the
     // parent's `mc-embedded-ack` arrives — closes the mount/reload race where the
@@ -235,6 +260,7 @@ export default function EmbeddedHostBridge() {
 
     return () => {
       window.removeEventListener('message', onMessage)
+      document.removeEventListener('click', openOffOriginLink)
       for (const t of retryTimers) window.clearTimeout(t)
       document.documentElement.classList.remove(MAC_INSET_CLASS)
       document.documentElement.classList.remove(WIN_INSET_CLASS)
@@ -242,6 +268,7 @@ export default function EmbeddedHostBridge() {
       document.documentElement.style.removeProperty(WIN_CAPTION_RESERVE_PROP)
       setFocusModeEnabled(false, { echo: false })
       noteClipboardRelayHost(null, false)
+      noteHostCrewPopout(false)
       setHostElectronReader(null)
       setChatCompleteHostReader(null)
       dispatch(setHostModel(null))

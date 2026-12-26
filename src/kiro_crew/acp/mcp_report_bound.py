@@ -21,7 +21,7 @@ cleaners, so the two cannot drift and there is no import cycle.
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from kiro_crew.acp.mcp_reattempt import is_refused_sign_in
@@ -31,6 +31,17 @@ _T = TypeVar("_T", bound=Hashable)
 #: The statuses a report tells apart. Any other status, or none, is a server
 #: that has not settled.
 _SETTLED = ("connected", "failed", "disabled")
+
+#: A failed server that waits for a client secret Crew does not hold: the entry's
+#: ``errorCode`` is ``client_secret_required`` (KAS 0.66.135).
+BLOCKED_CLIENT_SECRET = "client_secret"
+#: A failed server that waits for the organization (identity provider) sign-in of
+#: Enterprise-Managed Authorization: the entry's ``enterpriseAuthorization.reason``
+#: is one of :data:`_ORGANIZATION_REASONS`.
+BLOCKED_ORGANIZATION = "organization"
+_ORGANIZATION_REASONS = frozenset(
+    {"idp-not-configured", "idp-sign-in-required", "idp-session-expired"}
+)
 
 
 def keep(items: Iterable[_T], cap: int) -> tuple[tuple[_T, ...], int]:
@@ -71,6 +82,23 @@ class StatusSnapshot:
     #: How many entries the snapshot lists past the bound, in either list. They
     #: were not read.
     omitted: int
+    #: The failed servers read whose entry says what they wait for, by
+    #: :data:`BLOCKED_CLIENT_SECRET` or :data:`BLOCKED_ORGANIZATION`.
+    blocked: dict[str, str] = field(default_factory=dict)
+    #: The snapshot's ``identityProvider.displayName``, cleaned like a name, or ``""``.
+    identity_provider: str = ""
+
+
+def blocked_on(entry: Any) -> str:
+    """What a failed status *entry* waits for: a ``BLOCKED_*`` kind, or ``""``."""
+    if not isinstance(entry, dict) or entry.get("status") != "failed":
+        return ""
+    if entry.get("errorCode") == "client_secret_required":
+        return BLOCKED_CLIENT_SECRET
+    ema = entry.get("enterpriseAuthorization")
+    if isinstance(ema, dict) and ema.get("reason") in _ORGANIZATION_REASONS:
+        return BLOCKED_ORGANIZATION
+    return ""
 
 
 def read_status_snapshot(
@@ -125,4 +153,24 @@ def read_status_snapshot(
     dropped, more_dropped = keep(dropped_names(), cap)
     disabled = {name for name, status, _, _ in read if status == "disabled"}
     pending = {name for name, status, _, _ in read if not status}
-    return StatusSnapshot(read, disabled, pending, dropped, more + more_dropped)
+    # Each read server's LAST entry decides, as for its status.
+    blocked: dict[str, str] = {}
+    for entry in servers:
+        name = clean_name(str(entry.get("name") or "")) if isinstance(entry, dict) else ""
+        if name in read_names:
+            kind = blocked_on(entry)
+            if kind:
+                blocked[name] = kind
+            else:
+                blocked.pop(name, None)
+    idp = params.get("identityProvider")
+    shown = idp.get("displayName") if isinstance(idp, dict) else None
+    return StatusSnapshot(
+        read,
+        disabled,
+        pending,
+        dropped,
+        more + more_dropped,
+        blocked,
+        clean_name(shown) if isinstance(shown, str) else "",
+    )

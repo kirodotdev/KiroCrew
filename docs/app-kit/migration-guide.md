@@ -6,8 +6,9 @@ supported integration paths step by step:
 
 - **Dashboard UI pages (TypeScript/React)** → the host-provided
   `@kirocrew/app-sdk` hooks (`useAppApi`, `useAppEvents`, …).
-- **Python apps / external CLI tools** → the source-only standalone
-  `kirocrew-client` package under `packages/kirocrew-client-py/`.
+- **Python apps / external CLI tools** → the standalone
+  `kirocrew-client` package under `packages/kirocrew-client-py/`, released to
+  PyPI as a pre-release.
 
 ## Why Migrate
 
@@ -110,7 +111,8 @@ before the reply starts.
 
 For raw request bodies (such as `FormData`), use `api.request(path, init)`.
 JSON helpers also accept request options: `api.post(path, body, { signal })`.
-All responses are still parsed as JSON; use the `status` and unparsed `body`
+Their responses are still parsed as JSON (only `api.raw` returns the unread
+`Response`); use the `status` and unparsed `body`
 fields on an HTTP `AppApiError` to handle an endpoint's conflict response rather
 than parsing its error message. See the [API reference](api-reference.md#app-sdk-hooks-dashboard-ui).
 Do not copy a session header into app code: the host supplies it, and a chat-bound
@@ -147,8 +149,15 @@ custom HTTP client, WS manager, and auth helper files.
 
 ### Step 1: Install
 
-The package is not published to PyPI or included in the main wheel. Install it
-from a Kiro Crew source checkout:
+The package is not included in the main wheel. It is released to PyPI as
+`kirocrew-client`, as a pre-release:
+
+```bash
+python -m pip install kirocrew-client==1.0.0a1
+```
+
+To use changes that are not released, install it from a Kiro Crew source
+checkout:
 
 ```bash
 python -m pip install -e /path/to/KiroCrew/packages/kirocrew-client-py
@@ -168,7 +177,7 @@ from kirocrew_client import KiroCrewClient
 async with KiroCrewClient(app_name="my-tool") as mc:
     task_id = await mc.dispatch_agent_async("my-agent", "Do something")
     result = await mc.get_task_result(task_id)
-    await mc.add_cron("refresh", message="Check updates", every=3600)
+    await mc.add_cron("refresh", message="Check updates", every=3600, agent="my-agent")
 ```
 
 Key differences:
@@ -183,6 +192,7 @@ Key differences:
 | Errors | `{"_error": True}` dicts | `KiroCrewError` exceptions |
 | Retry | None | Built-in (exponential backoff) |
 | Auth | Localhost only | Localhost + remote with app-secret auto-exchange |
+| Cron agent | Optional | Required for a job that runs a model turn: name one of your app's own agents, or the create answers 400 `app_cron_agent_required` |
 
 ### When to use which
 

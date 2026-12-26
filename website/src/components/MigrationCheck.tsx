@@ -10,6 +10,7 @@ import { useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import MigrationBanner from './MigrationBanner'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 interface AppEntry {
   name: string
@@ -29,6 +30,16 @@ const NON_APP_PREFIXES = ['/chat', '/settings', '/orchestrated', '/capabilities'
 // prefixes (e.g. a bundled panel) so the migration banner never probes them —
 // instead of editing (and re-diffing) NON_APP_PREFIXES on every upstream sync.
 const EXTRA_NON_APP_PREFIXES: string[] = []
+
+/** The prefixes an edition registered when its modules loaded: what the first
+ *  reset sees, since a test file imports every module before its first test. */
+let loadedPrefixes: string[] | null = null
+/** Test seam: back to the prefixes registered at load, dropping any a test added. */
+function __resetNonAppPrefixesForTests(): void {
+  loadedPrefixes ??= [...EXTRA_NON_APP_PREFIXES]
+  EXTRA_NON_APP_PREFIXES.splice(0, EXTRA_NON_APP_PREFIXES.length, ...loadedPrefixes)
+}
+registerModuleStateReset(__resetNonAppPrefixesForTests)
 
 export function registerNonAppPrefix(prefix: string): void {
   if (!EXTRA_NON_APP_PREFIXES.includes(prefix)) EXTRA_NON_APP_PREFIXES.push(prefix)

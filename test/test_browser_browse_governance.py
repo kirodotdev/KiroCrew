@@ -332,17 +332,13 @@ async def test_a_caller_deny_while_the_op_waited_for_the_lock_runs_no_helper(
     op holds the lock. Nothing in the browser runs, it stops, and the answer says why."""
     sup = _CallerSup(caller_deny)
 
-    class _LockTakenAfterTheDeny:
-        """The op's wait for the lock, during which the caller's profile denies."""
+    async def _window_taken_after_the_deny(_key: str, _sup: Any, _state: Any = None) -> None:
+        """The op's wait for its window, during which the caller's profile denies."""
+        caller_deny["on"] = True
+        return None
 
-        async def acquire(self) -> bool:
-            caller_deny["on"] = True
-            return True
-
-        def release(self) -> None:
-            return None
-
-    monkeypatch.setattr(browser_ops, "_OP_LOCK", _LockTakenAfterTheDeny())
+    monkeypatch.setattr(browser_ops.browser_windows, "enter", _window_taken_after_the_deny)
+    monkeypatch.setattr(browser_ops.browser_windows, "leave", lambda _key, _relay=None: None)
     resp = await _post_op(monkeypatch, sup)
     assert await _code(resp) == gov.DENIED_CODE
     assert sup.helpers == [], "no helper runs under the caller's deny"
@@ -481,7 +477,7 @@ async def test_a_quick_ask_posted_as_the_deny_lands_is_refused(monkeypatch, ceil
     async def _no_stream(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def _ask_put_on_the_card(hub: Any, key: str, args: Any) -> dict[str, Any]:
+    async def _ask_put_on_the_card(hub: Any, key: str, args: Any, **_kw: Any) -> dict[str, Any]:
         ceiling(_DENY_DOC)
         return {"ok": True, "ask_id": "a1"}
 

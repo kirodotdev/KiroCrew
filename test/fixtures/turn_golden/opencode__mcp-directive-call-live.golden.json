@@ -24,6 +24,7 @@
             "jev_route": false,
             "model_withheld": null,
             "served_model": "",
+            "engine_promoted_model": "",
             "reasoning_effort": "",
             "mode": "",
             "surface": "",
@@ -31,12 +32,16 @@
             "project": "",
             "executor": "local",
             "instance_id": "",
+            "cron_run_read_only": false,
             "row_identity": "chat-golden-1",
             "artifact": "",
             "messages": 0,
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "background_queued": false,
+            "run_started_ts": null,
+            "turn_started_ts": null,
             "wake_starting": false,
             "turn": 0,
             "turn_gen": "<turn_gen:1>",
@@ -57,8 +62,11 @@
             "unread_ts": "",
             "unread_failed": false,
             "waiting_for_input": false,
+            "last_conv_role": "",
             "needs_input": false,
+            "needs_full_chat": false,
             "interrupted": false,
+            "has_conversation": false,
             "interrupted_stale": false,
             "interrupted_by_sign_in": false,
             "stop_state": "idle",
@@ -79,6 +87,8 @@
             "trust": false,
             "trust_scope": "",
             "trust_reads": false,
+            "chat_yolo_remaining_secs": 0,
+            "mode_own_pick": false,
             "trusted_patterns_count": 0,
             "slack_linked": false,
             "slack_channel": "",
@@ -87,6 +97,7 @@
             "pinned": false,
             "mutes_opened": false,
             "muted": false,
+            "source_links_off": false,
             "tags": [],
             "tags_revision": "<tags_revision>",
             "color_index": null,
@@ -96,12 +107,16 @@
             "theme_consent_sha": null,
             "memory_mode": "persistent",
             "forked_from": null,
+            "fork_point_mid": null,
+            "fork_point_ts": null,
+            "fork_direction": null,
             "linked_session_key": "",
             "history_key": "dashboard:chat-golden-1",
             "app": "",
             "origin": "",
             "created_by": "",
             "lineage_minted": false,
+            "nest_parent": "",
             "attribution": {
               "schema_version": 1,
               "availability": "legacy_missing",
@@ -127,6 +142,7 @@
             "read_epoch": null,
             "links": [],
             "subagents_running": false,
+            "subagents_running_routed": false,
             "subagents_queued": 0,
             "parent": null,
             "crew_mode_root": false
@@ -271,6 +287,14 @@
         }
       },
       {
+        "type": "chat.turn.completed",
+        "data": {
+          "slot": "chat-golden-1",
+          "turn": 0,
+          "result": "completed"
+        }
+      },
+      {
         "type": "slots",
         "data": [
           {
@@ -284,6 +308,7 @@
             "jev_route": false,
             "model_withheld": null,
             "served_model": "",
+            "engine_promoted_model": "",
             "reasoning_effort": "",
             "mode": "",
             "surface": "",
@@ -291,12 +316,16 @@
             "project": "",
             "executor": "local",
             "instance_id": "",
+            "cron_run_read_only": false,
             "row_identity": "chat-golden-1",
             "artifact": "",
             "messages": 2,
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "background_queued": false,
+            "run_started_ts": null,
+            "turn_started_ts": null,
             "wake_starting": false,
             "turn": 0,
             "turn_gen": "<turn_gen:1>",
@@ -317,8 +346,11 @@
             "unread_ts": "<stamp>",
             "unread_failed": false,
             "waiting_for_input": true,
+            "last_conv_role": "assistant",
             "needs_input": false,
+            "needs_full_chat": false,
             "interrupted": false,
+            "has_conversation": true,
             "interrupted_stale": false,
             "interrupted_by_sign_in": false,
             "stop_state": "idle",
@@ -339,6 +371,8 @@
             "trust": false,
             "trust_scope": "",
             "trust_reads": false,
+            "chat_yolo_remaining_secs": 0,
+            "mode_own_pick": false,
             "trusted_patterns_count": 0,
             "slack_linked": false,
             "slack_channel": "",
@@ -347,6 +381,7 @@
             "pinned": false,
             "mutes_opened": false,
             "muted": false,
+            "source_links_off": false,
             "tags": [],
             "tags_revision": "<tags_revision>",
             "color_index": null,
@@ -356,12 +391,16 @@
             "theme_consent_sha": null,
             "memory_mode": "persistent",
             "forked_from": null,
+            "fork_point_mid": null,
+            "fork_point_ts": null,
+            "fork_direction": null,
             "linked_session_key": "",
             "history_key": "dashboard:chat-golden-1",
             "app": "",
             "origin": "",
             "created_by": "",
             "lineage_minted": false,
+            "nest_parent": "",
             "attribution": {
               "schema_version": 1,
               "availability": "legacy_missing",
@@ -387,6 +426,7 @@
             "read_epoch": null,
             "links": [],
             "subagents_running": false,
+            "subagents_running_routed": false,
             "subagents_queued": 0,
             "parent": null,
             "crew_mode_root": false
@@ -417,14 +457,22 @@
             "turn_end"
           ]
         }
+      },
+      {
+        "type": "refresh",
+        "data": {
+          "kinds": [
+            "agents"
+          ]
+        }
       }
     ],
     "bystander": "<same frames as viewer>"
   },
   "transcript": {
     "dashboard_chat-golden-1.jsonl": [
-      "{\"_type\": \"metadata\", \"created_at\": \"<created_at>\", \"last_consolidated\": 0, \"memory_mode\": \"persistent\", \"model\": \"\", \"autocompact_pct\": null, \"tab_id\": \"<tab_id:1>\"}",
-      "{\"role\": \"tool\", \"content\": \"Tool: kirocrew-core_monitor_start\", \"ts\": \"<ts>\", \"source_thread\": \"dashboard\", \"source_user\": \"dashboard\", \"meta\": {\"tool_call_id\": \"call_live_1\", \"purpose\": \"\", \"input\": \"{\\n  \\\"message\\\": \\\"Watch CI on this PR; stop when it is green.\\\",\\n  \\\"interval_secs\\\": 300\\n}\", \"kind\": \"other\", \"mid\": \"<mid:1>\", \"done\": true, \"output\": \"Monitor loop requested for this session.\\n[[KIROCREW_SESSION_DIRECTIVE]]{\\\"kind\\\":\\\"monitor_start\\\",\\\"args\\\":{\\\"message\\\":\\\"Watch CI on this PR; stop when it is green.\\\",\\\"interval_secs\\\":300,\\\"gate\\\":true}}\"}}",
+      "{\"_type\": \"metadata\", \"created_at\": \"<created_at>\", \"last_consolidated\": 0, \"memory_mode\": \"persistent\", \"model\": \"\", \"autocompact_pct\": null, \"tab_id\": \"<tab_id:1>\", \"rows_before_window\": 0}",
+      "{\"role\": \"tool\", \"content\": \"Tool: kirocrew-core_monitor_start\", \"ts\": \"<ts>\", \"source_thread\": \"dashboard\", \"source_user\": \"dashboard\", \"meta\": {\"tool_call_id\": \"call_live_1\", \"purpose\": \"\", \"input\": \"{\\n  \\\"message\\\": \\\"Watch CI on this PR; stop when it is green.\\\",\\n  \\\"interval_secs\\\": 300\\n}\", \"kind\": \"other\", \"mid\": \"<mid:1>\", \"crew_tool\": {\"kind\": \"other\", \"status\": \"completed\"}, \"done\": true, \"output\": \"Monitor loop requested for this session.\\n[[KIROCREW_SESSION_DIRECTIVE]]{\\\"kind\\\":\\\"monitor_start\\\",\\\"args\\\":{\\\"message\\\":\\\"Watch CI on this PR; stop when it is green.\\\",\\\"interval_secs\\\":300,\\\"gate\\\":true}}\"}}",
       "{\"role\": \"assistant\", \"content\": \"done\", \"ts\": \"<ts>\", \"source_thread\": \"dashboard\", \"source_user\": \"dashboard\", \"meta\": {\"native_message_id\": \"msg-1\", \"mid\": \"<mid:2>\"}}"
     ]
   }

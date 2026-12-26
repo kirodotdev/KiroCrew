@@ -271,6 +271,8 @@ def _remove_legacy_activity(slug: str) -> bool:
 
     try:
         members.validate_slug(slug)
+        # The name is used only where the platform has no descriptors; ``members`` is
+        # pinned first below, and a link there is refused, so no unlink follows it.
         named_dir = members.members_root() / slug
     except Exception:
         logger.debug("legacy activity path unavailable for %r", slug, exc_info=True)
@@ -601,6 +603,9 @@ class MemberEventLogService:
         self._registry.set_on_change(self._on_change)
         # Names carried by each slug's header, overlaid onto the roster view.
         self._names: dict[str, str] = {}
+        # For a header holding the slug placeholder: the exact name the roster or
+        # config names as the slug's only member, which activity is scoped by.
+        self._owners: dict[str, str] = {}
         # Slugs whose legacy fold has completed under this process. See
         # :meth:`_migrate_legacy` for why the memo is per process and not a file.
         self._legacy_folded: set[str] = set()
@@ -627,7 +632,18 @@ class MemberEventLogService:
         if key == types.PROJ_ROSTER:
             view = self._overlay_roster(slug, view)
         elif key == types.PROJ_ACTIVITY:
-            view = self._scope_activity(slug, view)
+            scoped = self._scope_activity(slug, view)
+            # No owner is known yet for a placeholder header, so records scoped out
+            # here may be the member's own. Withheld rather than pushed: the client
+            # keeps a view per sequence, and an empty one would outrank the full
+            # view a later read serves at the same sequence.
+            if (
+                self._names.get(slug) == slug
+                and slug not in self._owners
+                and len(scoped.get("recent", [])) < len(view.get("recent", []))
+            ):
+                return
+            view = scoped
         fn = self._broadcast
         if fn is None:
             return
@@ -666,7 +682,7 @@ class MemberEventLogService:
         Applied at both the snapshot read and the change broadcast, like the roster
         name overlay, so neither path shows a colliding member's activity.
         """
-        owner = self._names.get(slug)
+        owner = self._owners.get(slug) or self._names.get(slug)
         if owner is None:
             return view
         try:
@@ -838,6 +854,7 @@ class MemberEventLogService:
         from kiro_crew.members import validate_slug
 
         validate_slug(slug)
+        given = name
         lock = self._slug_lock(slug)
         with lock:
             log = self._get_log(slug)
@@ -861,9 +878,43 @@ class MemberEventLogService:
                 name = header_name
 
             self._names[slug] = name
+            if name == slug:
+                self._confirm_owner(slug, given, config)
 
             # Idempotent per item, so an interrupted pass resumes on a later call.
             self._migrate_legacy(slug, name, log)
+
+    def adopt_roster_name(self, slug: str, name: str) -> None:
+        """Scope a placeholder-header log's activity to *name*, the slug's only member.
+
+        The roster and drawer reads call this once they have proved *name* is the
+        only member on *slug*. A header naming anyone else is left alone, and nothing
+        is written to the log.
+        """
+        log = self._get_log(slug)
+        if log is not None and (log.header or {}).get("name") == slug:
+            self._owners[slug] = name
+
+    def _confirm_owner(self, slug: str, name: str, config=None) -> None:
+        """Adopt *name* for a placeholder header when the config holds it as the
+        slug's sole member, so a writer with the exact name, or a rename, moves the
+        activity scope. A nameless writer (``name == slug``) loads no config until an
+        owner is held, and a repeat of the held name loads none.
+        """
+        held = self._owners.get(slug)
+        if name == held or (held is None and name == slug):
+            return
+        try:
+            from kiro_crew.dashboard.handlers.members import _member_names_for_slug
+
+            if config is None:
+                from kiro_crew.config.loader import KiroCrewConfig
+
+                config = KiroCrewConfig.load()
+            if _member_names_for_slug(config, slug) == [name]:
+                self._owners[slug] = name
+        except Exception:
+            logger.debug("placeholder owner check failed for %r", slug, exc_info=True)
 
     def _resolved_name(self, slug: str, name: str, config=None) -> str:
         """*name*, or the roster's exact name for *slug* when *name* is a placeholder.
@@ -1246,7 +1297,7 @@ class MemberEventLogService:
     def remove_unit(self, slug: str, *, still_unclaimed: Callable[[], bool]) -> str:
         """Remove *slug*'s crew log and forget it here. One of the ``REMOVE_*`` statuses.
 
-        The member counterpart of ``sessions._remove_session_crew_log``: it runs the
+        The member counterpart of ``sessions._remove_session_crew_logs``: it runs the
         store's removal AND drops this service's caches, so no cached ``MemberLog``
         answers for history that is gone.
 
@@ -1350,6 +1401,7 @@ class MemberEventLogService:
                 with self._map_lock:
                     self._logs.pop(slug, None)
                     self._names.pop(slug, None)
+                    self._owners.pop(slug, None)
         return status
 
     # Read
@@ -1435,6 +1487,7 @@ class MemberEventLogService:
             logs = list(self._logs.values())
             self._logs.clear()
             self._names.clear()
+            self._owners.clear()
         for log in logs:
             try:
                 log.close()

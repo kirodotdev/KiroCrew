@@ -16,6 +16,7 @@ from service_helpers import (  # noqa: F401 -- fixtures are found by name
     _clear_sudo_user,
     _no_host_env_file,
     _no_host_unit_files,
+    _posix_installer_path,
     _restart_settle_without_waiting,
     durable_dir_fixture,
 )
@@ -191,6 +192,26 @@ class TestLauncherExecPathIsSafeToAttach:
 
         assert resolved is None
         assert "glob syntax" in problem
+
+    @posix_only
+    def test_rejects_a_path_that_is_not_utf8(self, durable_dir):
+        """A raw 0xff byte decodes to a surrogate, which the UTF-8 profile cannot hold."""
+        from kiro_crew.service import apparmor as aa
+
+        folder = os.path.join(os.fsencode(str(durable_dir)), b"bad\xff")
+        try:
+            os.mkdir(folder)
+        except (OSError, UnicodeError):
+            pytest.skip("this filesystem refuses a name that is not UTF-8")
+        app = os.path.join(folder, b"kirocrew.AppImage")
+        with open(app, "wb") as fh:
+            fh.write(b"#!/bin/sh\n")
+        os.chmod(app, 0o755)
+
+        resolved, problem = aa.validate_exec_path(os.fsdecode(app))
+
+        assert resolved is None
+        assert "not valid UTF-8" in problem
 
     @posix_only
     def test_accepts_a_durable_path_with_a_space(self, durable_dir):

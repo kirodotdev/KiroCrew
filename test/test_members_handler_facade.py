@@ -79,6 +79,8 @@ _ROUTES = frozenset(
         "api_member_projections",
         "api_member_rules_get",
         "api_member_rules_put",
+        "api_member_soul_get",
+        "api_member_soul_put",
         "api_member_thread",
         "api_member_wake",
         "api_members",
@@ -151,7 +153,7 @@ def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() 
 
 
 def test_a_shared_seam_is_held_by_every_owner_that_reads_it() -> None:
-    """``_member_names_for_slug`` is defined once and read by four route owners; each
+    """``_member_names_for_slug`` is defined once and read by five route owners; each
     holds it, so a facade patch of it reaches every route that asks the question."""
     holders = sorted(m.__name__ for m in _family() if "_member_names_for_slug" in vars(m))
     assert holders == [
@@ -159,6 +161,7 @@ def test_a_shared_seam_is_held_by_every_owner_that_reads_it() -> None:
         f"{OWNER_PREFIX}app",
         f"{OWNER_PREFIX}drawer",
         f"{OWNER_PREFIX}rules",
+        f"{OWNER_PREFIX}soul",
         f"{OWNER_PREFIX}thread",
     ]
 

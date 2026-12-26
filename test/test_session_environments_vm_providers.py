@@ -413,6 +413,49 @@ async def test_a_list_leaf_write_never_drops_the_default_profile(config_file, ke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("key", ("sprites_profiles", "boxd_profiles"))
+@pytest.mark.parametrize(
+    "stale_default",
+    [["coder-id"], {"id": "coder-id"}, 7, "Not Valid!", "gone"],
+    ids=["list", "object", "number", "bad-shape", "no-such-profile"],
+)
+async def test_a_list_leaf_write_drops_a_default_that_names_no_saved_profile(
+    config_file, key, stale_default
+):
+    """A saved default that names no saved profile (``kirocrew config set`` removed
+    its profile, or a hand edit) cannot be removed by a list write, so the guard above
+    does not hold the write: the list is saved and the default dropped, as every other
+    ``session_environments`` write drops it, rather than a 400 or a 500."""
+    section = {**_provider_section(), "default_profile": stale_default}
+    config_file.write_text(json.dumps({**_BASE_CONFIG, "session_environments": section}))
+    added = [*section[key], {**section[key][0], "id": "added-id", "name": "Added"}]
+    async with _api() as client:
+        resp = await _patch(client, f"session_environments.{key}", added)
+        assert resp.status == 200, await resp.text()
+    saved = _stored(config_file)["session_environments"]
+    assert saved[key] == added
+    assert "default_profile" not in saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ("sprites_profiles", "boxd_profiles"))
+async def test_a_list_leaf_write_that_saves_the_defaults_profile_keeps_the_default(
+    config_file, key
+):
+    """A default naming no saved profile is judged after the write: a list write that
+    saves the profile it names keeps it as the default."""
+    section = {**_provider_section(), "default_profile": "added-id"}
+    config_file.write_text(json.dumps({**_BASE_CONFIG, "session_environments": section}))
+    added = [*section[key], {**section[key][0], "id": "added-id", "name": "Added"}]
+    async with _api() as client:
+        resp = await _patch(client, f"session_environments.{key}", added)
+        assert resp.status == 200, await resp.text()
+    saved = _stored(config_file)["session_environments"]
+    assert saved[key] == added
+    assert saved["default_profile"] == "added-id"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ("sprites_profiles", "boxd_profiles"))
 async def test_a_save_omitting_a_vm_list_may_default_to_a_profile_it_keeps(config_file, key):
     """A whole save that omits the Sprites or boxd list keeps that list, so its
     default may name a profile only the kept list holds: membership is judged on
@@ -462,12 +505,7 @@ def test_every_vm_provider_is_wired_to_launch_and_the_move_guard():
 
     wired = routing._vm_environments()
     assert set(wired) == {provider for provider, _key, _label in se.VM_PROVIDERS}
-    # Kiro Cloud is the one provider with no VM: KAS creates its sandbox.
-    assert set(se.PROVIDER_IDS) == {
-        session_launch.PROVIDER_ID,
-        session_launch.KIRO_CLOUD_PROVIDER_ID,
-        *wired,
-    }
+    assert set(se.PROVIDER_IDS) == {session_launch.PROVIDER_ID, *wired}
     # A choice row may also name a connected computer: an enrolled machine, not a
     # configured profile and not a VM, so it is in no provider table above and is
     # never launched, moved or swept as one.

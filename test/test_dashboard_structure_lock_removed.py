@@ -22,6 +22,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from kiro_crew import agent_panel
 from kiro_crew.dashboard.handlers import member_dashboard as routes
 from kiro_crew.dashboard_templates import catalog, instance
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 SLUG = "fleet-conductor"
 MEMBER = "Fleet Conductor"
@@ -77,7 +78,7 @@ def _home(tmp_path, _floor_monkeypatch):
     )
     _floor_monkeypatch.setattr(routes, "_member_names_for_slug", lambda cfg, slug: [MEMBER])
     _floor_monkeypatch.setattr(routes, "_deny_app_caller", _none)
-    _floor_monkeypatch.setattr(routes, "_owner_only", _none)
+    _floor_monkeypatch.setattr(routes, "require_owner_dashboard_request", _none)
     _floor_monkeypatch.setattr(routes, "_write_session", lambda slug, member: "")
     yield
 
@@ -242,5 +243,6 @@ def test_no_product_source_names_the_lock() -> None:
         cwd=REPO,
         capture_output=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.split()
     assert out == []

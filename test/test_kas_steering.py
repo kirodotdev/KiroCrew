@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -13,6 +15,14 @@ from kiro_crew.testing.links import make_dir_link
 
 GLOB = "file://.kiro/steering/**/*.md"
 STEERING = "file://.kiro/steering"
+_INHERIT_OFF = "chat.disableInheritingDefaultResources"
+#: A ``cli.json`` carrying Crew's overlay for a workspace with no value of its own.
+_FOLLOWS_GLOBAL = {
+    "kirocrew.skillDiscovery.previousInheritance": {"present": False, "value": None},
+    "kirocrew.skillDiscovery.inheritFiles": False,
+    "kirocrew.skillDiscovery.inheritSource": "global",
+    _INHERIT_OFF: True,
+}
 
 
 def _write(root, name, front=None):
@@ -87,6 +97,65 @@ class TestSteeringResources:
         _write(covered, "a.md", f"inclusion: auto\n# {big}")
         _write(covered, "b.md", f"inclusion: auto\n# {big}")
         assert kas_steering_resources([GLOB], str(covered)) == [GLOB]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "---\ninclusion: manual\n---\nThis rule runs automatically.\n",
+            "---\ninclusion: fileMatch\ndescription: automation rules\n---\nbody\n",
+            '---\n{"inclusion":"manual","description":"automation rules"}\n---\nbody\n',
+            "---\ninclusion: manual\ndescription: inclusion rules, applied automatically\n---\n",
+            "---\ninclusion: # on demand, never auto\n  manual\n---\nbody\n",
+            "---\ninclusion: manual\ndescription: |\n  e.g.\n  inclusion: auto\n---\nbody\n",
+            "# Notes\ninclusion: auto is a mode\n",
+            "---\ninclusion: manual\nmetadata: [automation]\n---\nbody\n",
+        ],
+    )
+    def test_an_auto_word_outside_the_inclusion_value_drops_the_entry(self, covered, text):
+        (covered / ".kiro" / "steering" / "words.md").write_text(text)
+        assert kas_steering_resources([GLOB], str(covered)) == []
+
+    @pytest.mark.parametrize(
+        "front",
+        [
+            "inclusion:\n  auto",
+            '{"inclusion":\n"auto"}',
+            '{\n"inclusion"\n:\n"auto"\n}',
+            "x: &m auto\ninclusion: *m",
+            "inclusion: |\n  auto",
+            "inclusion: &mode\n  auto",
+            "inclusion: !!str\n  auto",
+            "&field inclusion: auto",
+            "!!str inclusion: auto",
+            "? inclusion\n: auto",
+            "inclusion: # on every match\n  auto",
+            "inclusion: auto\nfileMatchPattern: *.py",
+            "inclusion: [auto]",
+            # An int too long for `str()`, which raises ValueError on it.
+            pytest.param(f"inclusion: 0x{'f' * 4000} # auto", id="oversized-int"),
+        ],
+    )
+    def test_an_inclusion_value_below_its_key_or_an_alias_counts(self, covered, front):
+        _write(covered, "sub/later.md", front)
+        assert kas_steering_resources([GLOB], str(covered)) == [f"{STEERING}/sub/later.md"]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            '---json\n{"inclusion":"auto","Inclusion":"manual"}\n---\nbody\n',
+            "---\ninclusion: Auto\nmetadata: [x]\n---\nbody\n",
+        ],
+    )
+    def test_an_auto_beside_a_key_in_another_case_or_a_non_skill_field_counts(self, covered, text):
+        (covered / ".kiro" / "steering" / "own.md").write_text(text)
+        assert kas_steering_resources([GLOB], str(covered)) == [f"{STEERING}/own.md"]
+
+    def test_inclusion_quoted_in_another_value_past_the_budget_drops_the_entry(self, covered):
+        for i in range(kas_steering._MAX_RESOURCE_FILES + 1):
+            _write(
+                covered, f"many/{i}.md", 'inclusion: manual\ndescription: "inclusion: automation"'
+            )
+        assert kas_steering_resources([GLOB], str(covered)) == []
 
     def test_a_backslash_in_the_body_only_still_drops_the_entry(self, covered):
         (covered / ".kiro" / "steering" / "code.md").write_text(
@@ -164,17 +233,50 @@ class TestSteeringResources:
 
 
 class TestNotices:
-    def test_inheritance_off_names_what_still_loads(self, monkeypatch):
-        from kiro_crew.agent_sdk.drivers import acp
+    @pytest.mark.parametrize(
+        ("workspace", "global_", "named"),
+        [
+            ({_INHERIT_OFF: True}, None, "~/w/.kiro/settings/cli.json"),
+            (None, {_INHERIT_OFF: True}, "~/kiro/settings/cli.json"),
+            # The global file a home-folder session overlaid, and a workspace that
+            # follows it: Crew's own true, which the user never set.
+            (_FOLLOWS_GLOBAL, _FOLLOWS_GLOBAL, None),
+            (None, {_INHERIT_OFF: False}, None),
+        ],
+    )
+    def test_inheritance_off_names_the_file_the_user_set_it_in(
+        self, monkeypatch, tmp_path, workspace, global_, named
+    ):
+        from kiro_crew.acp import skill_projection
 
-        monkeypatch.setattr(acp, "inherits_default_resources", lambda work_dir: False)
-        notice = kas_steering.inheritance_off_notice("/w")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        monkeypatch.setattr(skill_projection, "kiro_home", lambda: tmp_path / "kiro")
+        for folder, settings in ((tmp_path / "w/.kiro", workspace), (tmp_path / "kiro", global_)):
+            (folder / "settings").mkdir(parents=True)
+            if settings is not None:
+                (folder / "settings" / "cli.json").write_text(json.dumps(settings))
+        notice = kas_steering.inheritance_off_notice(tmp_path / "w")
+        if named is None:
+            assert notice == ""
+            return
+        assert f" is on in {named}, " in notice
         assert "AGENTS.md and .kiro/steering" in notice
         # Whether skills are held back depends on the session's scope; a
         # whole-catalog agent keeps them, so the line must not claim either way.
         assert "skill" not in notice
-        monkeypatch.setattr(acp, "inherits_default_resources", lambda work_dir: True)
-        assert kas_steering.inheritance_off_notice("/w") == ""
+
+    def test_inheritance_off_names_a_file_outside_the_home_folder_in_full(
+        self, monkeypatch, tmp_path
+    ):
+        from kiro_crew.acp import skill_projection
+
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "elsewhere"))
+        monkeypatch.setattr(skill_projection, "kiro_home", lambda: tmp_path / "kiro")
+        (tmp_path / "w").mkdir()
+        (tmp_path / "kiro/settings").mkdir(parents=True)
+        (tmp_path / "kiro/settings/cli.json").write_text(json.dumps({_INHERIT_OFF: True}))
+        notice = kas_steering.inheritance_off_notice(tmp_path / "w")
+        assert f" is on in {tmp_path / 'kiro' / 'settings' / 'cli.json'}, " in notice
 
     @pytest.mark.parametrize("key", ["tools", "allowedTools"])
     @pytest.mark.parametrize("name", ["use_aws", "aws", "@builtin/use_aws"])

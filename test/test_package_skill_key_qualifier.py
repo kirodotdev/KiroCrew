@@ -8,9 +8,11 @@ key for each copy.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -226,7 +228,7 @@ def _wire_detail(monkeypatch, root_a, root_b):
     from kiro_crew.dashboard.handlers import prompts
 
     loader = MagicMock()
-    loader.load_skill = lambda _name: None
+    loader.load_skill = lambda _name, **_kw: None
     monkeypatch.setattr(prompts, "_get_skills", lambda _state: loader)
     mgr = MagicMock()
     mgr.available = lambda: True
@@ -303,7 +305,7 @@ async def test_each_rekeyed_nested_leaf_row_opens_its_own_copy(tmp_path, monkeyp
         if r["source"] == "package"
     ]
     loader = MagicMock()
-    loader.load_skill = lambda _name: None
+    loader.load_skill = lambda _name, **_kw: None
     monkeypatch.setattr(prompts, "_get_skills", lambda _state: loader)
     mgr = MagicMock()
     mgr.available = lambda: True
@@ -345,7 +347,7 @@ async def test_the_detail_view_serves_one_file_listed_through_an_alias(tmp_path,
 
     rows = _alias_rows(tmp_path, monkeypatch)
     loader = MagicMock()
-    loader.load_skill = lambda _name: None
+    loader.load_skill = lambda _name, **_kw: None
     monkeypatch.setattr(prompts, "_get_skills", lambda _state: loader)
     mgr = MagicMock()
     mgr.available = lambda: True
@@ -376,8 +378,6 @@ def test_an_aliased_listing_keeps_the_key_the_catalog_offers(tmp_path, monkeypat
 
 
 def test_hardlinked_copies_list_a_key_the_catalog_offers(tmp_path, monkeypatch):
-    import os
-
     roots = [tmp_path / "p1" / "skills", tmp_path / "p2" / "skills"]
     for root in roots:
         (root / "shared-skill").mkdir(parents=True)
@@ -407,3 +407,52 @@ def test_hardlinked_copies_list_a_key_the_catalog_offers(tmp_path, monkeypatch):
     assert len(package_rows) == 1
     assert package_rows[0]["key"] in catalog
     assert set(package_rows[0]["aliases"]) <= set(catalog)
+
+
+class _WindowsSpelled:
+    r"""A path whose ``resolve()`` keeps the spelling it was given, as Windows keeps ``\\?\``."""
+
+    def __init__(self, text: str):
+        self._text = text
+
+    def resolve(self) -> PureWindowsPath:
+        return PureWindowsPath(self._text)
+
+
+_LONG = "C:\\scratch\\" + "\\".join(["plain folder"] * 22)
+
+
+@pytest.mark.parametrize(
+    ("plain", "extended"),
+    [
+        ("C:\\scratch\\plain folder", "\\\\?\\C:\\scratch\\plain folder"),
+        (_LONG, "\\\\?\\" + _LONG),
+        ("\\\\host\\share\\plain folder", "\\\\?\\UNC\\host\\share\\plain folder"),
+    ],
+)
+def test_a_root_and_its_extended_length_spelling_share_one_qualifier(plain, extended):
+    qualify = _shared.package_root_qualifier
+
+    assert qualify(_WindowsSpelled(extended)) == qualify(_WindowsSpelled(plain))
+    assert qualify(_WindowsSpelled(plain)) != qualify(_WindowsSpelled(plain + "2"))
+
+
+def test_a_plain_root_keeps_the_qualifier_it_had(tmp_path):
+    root = tmp_path / "pkg"
+    root.mkdir()
+    basis = os.fsencode(str(root.resolve()))
+    size = _shared._PACKAGE_QUALIFIER_BYTES
+    expected = hashlib.blake2b(basis, digest_size=size).hexdigest()
+
+    assert _shared.package_root_qualifier(root) == expected
+
+
+def test_one_file_reached_through_both_spellings_keeps_one_key():
+    plain = "C:\\scratch\\plain folder"
+    extended = "\\\\?\\" + plain
+    per_root = [
+        (_WindowsSpelled(root), {"package/x": _WindowsSpelled(root + "\\x\\SKILL.md")})
+        for root in (plain, extended)
+    ]
+
+    assert list(_shared.fold_package_keys(per_root)) == ["package/x"]

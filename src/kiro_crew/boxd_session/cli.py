@@ -1,17 +1,23 @@
 """The ``boxd`` CLI as the gateway uses it: lifecycle, commands and the dial.
 
-Only what a session environment needs, all under the gateway machine's own
-``boxd auth login`` (the CLI's stored credential; Kiro Crew never reads it):
+Only what a session environment and its connection check need, all under the
+gateway machine's own ``boxd auth login`` (the CLI's stored credential; Kiro
+Crew never reads it):
 
 * ``boxd auth --json``, fingerprinted only, to tell which account and org a
   lookup ran under;
+* ``boxd machine list --json`` for the dashboard's connection check, which proves
+  the CLI's login;
 * ``boxd machine new|get|remove --json`` for the machine's lifecycle;
-* ``boxd machine hibernate`` and ``machine config set <m> delete-after`` for an
-  archived session (cold now, deleted by boxd itself when retention ends);
+* ``boxd machine hibernate`` for an archived session and, at gateway shutdown,
+  for every machine this gateway owns; ``machine config set <m> delete-after``
+  arms boxd's own deletion timer for an archived session and clears it for a
+  reopened one;
 * ``boxd machine exec <m> -- sh -c <command>``, which forwards stdin and stdout
   as streams and the remote exit code as its own, so it carries both one-shot
   guest commands and the long-lived dial to the guest worker;
-* ``boxd machine connect <m>`` for the dashboard terminal (it needs a TTY).
+* ``boxd machine exec --tty <m>`` for the dashboard terminal, which changes into
+  the session's folder before it starts a login shell.
 
 Every machine name is validated and passed as its own argv element, never
 through a shell.
@@ -20,13 +26,13 @@ through a shell.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import json
 import re
 import shutil
 from typing import Any, Optional
 
+from kiro_crew import platform_compat
 from kiro_crew.session_environment import SessionEnvironmentUnavailable
 
 #: Names this gateway mints: ``kc-`` plus 16 hex digits.
@@ -36,7 +42,11 @@ _OUTPUT_MAX = 1024 * 1024
 
 
 class BoxdError(SessionEnvironmentUnavailable):
-    """A boxd CLI call failed. The message is the CLI's own last line, bounded."""
+    """A boxd CLI call failed, the CLI could not be found or run, or a machine name
+    this gateway did not mint was refused.
+
+    A call that exits nonzero carries at most the CLI's last output line, bounded.
+    """
 
 
 def resolve_boxd_bin() -> str:
@@ -81,9 +91,7 @@ class BoxdCLI:
         try:
             out, err = await asyncio.wait_for(process.communicate(), timeout)
         except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
+            await platform_compat.kill_and_reap(process)
             if isinstance(exc, asyncio.TimeoutError):
                 raise BoxdError("the boxd CLI did not finish in time") from exc
             raise

@@ -104,13 +104,12 @@ def test_no_trailing_newline_and_empty_file(tmp_path: Path) -> None:
     _check(tmp_path, empty)
 
 
-def test_invalid_utf8_raises_like_full_read(tmp_path: Path) -> None:
+def test_invalid_utf8_counts_like_full_read(tmp_path: Path) -> None:
     path = tmp_path / "bad.jsonl"
-    path.write_bytes(b'{"a": 1}\n{"b": "\xff"}\n')
-    with pytest.raises(UnicodeDecodeError):
-        _expected(tmp_path, path)
-    with pytest.raises(UnicodeDecodeError):
-        transcript_count.count_messages(path)
+    # A bad byte inside a string, one that breaks the JSON, and a cut character.
+    path.write_bytes(b'{"a": 1}\n{"b": "\xff"}\n{"c": 1}\xff\n{"d": "x\xe4')
+    assert len(_expected(tmp_path, path)) == 2
+    assert transcript_count.count_messages(path) == 2
 
 
 def test_huge_integer_raises_like_full_read(tmp_path: Path) -> None:
@@ -187,13 +186,7 @@ _json_values = st.recursive(
 def test_random_rows_match_full_read(tmp_path: Path, rows: list[bytes]) -> None:
     path = tmp_path / "rand.jsonl"
     _write(path, rows)
-    try:
-        expected = _expected(tmp_path, path)
-    except UnicodeDecodeError:
-        with pytest.raises(UnicodeDecodeError):
-            transcript_count.count_messages(path)
-        return
-    assert transcript_count.count_messages(path) == len(expected)
+    assert transcript_count.count_messages(path) == len(_expected(tmp_path, path))
 
 
 @pytest.mark.skipif(

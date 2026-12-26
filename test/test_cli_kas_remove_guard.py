@@ -27,6 +27,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from path_identity import same_path
 
 from kiro_crew import cli_kas
 from kiro_crew.agent_sdk import kas_bundle
@@ -145,9 +146,9 @@ def _hold(monkeypatch, held: Path) -> None:
         return real_rename(src, dst, *a, **k)
 
     def _rmtree(path, *a, **k):
-        if Path(path) in held.parents:
+        if any(same_path(path, parent) for parent in held.parents):
             for f in sorted(p for p in Path(path).rglob("*") if p.is_file()):
-                if f == held:
+                if same_path(f, held):
                     raise _in_use(f)
                 f.unlink()
         return real_rmtree(path, *a, **k)

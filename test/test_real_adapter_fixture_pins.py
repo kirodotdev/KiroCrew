@@ -1,7 +1,8 @@
 """A pinned adapter's live fixtures must have been captured at the pinned release.
 
 ``test/real_adapters/package.json`` pins the adapters the Real Adapter Contract
-lane installs, and Dependabot bumps it weekly. The lane's own contract tests
+lane installs, and an upgrade pull request moves it; goose, a release binary, is pinned
+by ``test/real_adapters/goose.json`` instead. The lane's own contract tests
 re-measure the handshake on a bump, but the live captures under
 ``test/fixtures/acp_frames/<backend>/`` do not re-run: a feature that rests on one
 of them keeps standing on a release nobody runs any more, as ``codex/session-live``
@@ -40,6 +41,8 @@ import pytest
 from acp_frame_replay_harness import CORPUS, read_fixture
 from real_adapter_gate import (
     CODEX_ACP_PACKAGE,
+    DSH_PACKAGE,
+    GOOSE_PIN,
     OPENCODE_PACKAGE,
     PI_ACP_PACKAGE,
     PI_PACKAGE,
@@ -56,19 +59,23 @@ from kiro_crew.kiro_cli import (
 from kiro_crew.mcp_hot_reload import MCP_HOT_RELOAD_MIN_KIRO_CLI_VERSION
 
 COPILOT_PACKAGE = "@github/copilot"
+#: goose is not an npm package; ``_pin`` reads its release from ``goose.json``.
+GOOSE_PACKAGE = "goose"
 
 ROOT = Path(__file__).resolve().parent.parent
 
-#: Fixture directory -> (npm package pinned in the manifest, ``agentInfo.name``
-#: that release answers ``initialize`` with). The name is what ties a fixture to
-#: the pin: a capture of some other agent in the same directory is not measured
-#: against this package's version.
+#: Fixture directory -> (package pinned in the manifest or ``goose.json``,
+#: ``agentInfo.name`` that release answers ``initialize`` with). The name is what
+#: ties a fixture to the pin: a capture of some other agent in the same directory is
+#: not measured against this package's version.
 PINNED_FIXTURE_ADAPTERS: dict[str, tuple[str, str]] = {
     "codex": (CODEX_ACP_PACKAGE, "@agentclientprotocol/codex-acp"),
     "opencode": (OPENCODE_PACKAGE, "OpenCode"),
     "claude": ("@agentclientprotocol/claude-agent-acp", "@agentclientprotocol/claude-agent-acp"),
     "pi": (PI_ACP_PACKAGE, "pi-acp"),
     "copilot": (COPILOT_PACKAGE, "Copilot"),
+    "goose": (GOOSE_PACKAGE, "goose"),
+    "deepseek": (DSH_PACKAGE, "deepseek-harness-acp"),
 }
 
 #: Adapters held to a measured release written here instead of the lane manifest.
@@ -86,9 +93,15 @@ def _pin(package: str) -> str:
 
     pi is two pinned packages, and either can move the wire on its own, so a pi
     capture's header names both, ``<pi-acp> (pi <pi>)``, and a bump of either reds.
+    dsh's ACP bridge answers ``initialize`` as 0.0.1 on every release, so a deepseek
+    header names the dsh release after it the same way, ``0.0.1 (dsh <dsh>)``.
     """
     if package == PI_ACP_PACKAGE:
         return f"{pinned_version(PI_ACP_PACKAGE)} (pi {pinned_version(PI_PACKAGE)})"
+    if package == DSH_PACKAGE:
+        return f"0.0.1 (dsh {pinned_version(DSH_PACKAGE)})"
+    if package == GOOSE_PACKAGE:
+        return GOOSE_PIN["version"]
     return MEASURED_NOT_INSTALLED.get(package) or pinned_version(package)
 
 
@@ -223,7 +236,7 @@ def test_a_pi_bump_of_either_half_reds(monkeypatch, bumped) -> None:
 
 
 def test_the_gate_runs_in_the_real_adapter_lane() -> None:
-    """The lane a Dependabot bump runs is where this must go red."""
+    """The lane a bump runs is where this must go red."""
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     lane = re.split(
         r"\n  [a-z][\w-]*:\n", ci.split("\n  real-adapter-contract:\n", 1)[1], maxsplit=1
@@ -491,8 +504,9 @@ def test_a_measured_only_pin_is_not_also_in_the_lane_manifest() -> None:
 #: release (``unmeasured``), in its note as ``<label> <version>``, must not be older
 #: than the lane pin (or, for kiro-cli and KAS, the floor). One naming none at all
 #: is held too: otherwise writing ``unmeasured`` would dodge the check.
-#: ``<dir>`` -> header key -> the label the note names that release by. pi has
-#: none: its pin is two releases, so a pi one carries ``_pin``'s string as written.
+#: ``<dir>`` -> header key -> the label the note names that release by. pi and
+#: deepseek have none: each pin names two releases, so one of theirs carries
+#: ``_pin``'s string as written.
 _NOTE_LABELS: dict[str, dict[str, str]] = {
     "codex": {"agent_version": "codex-acp"},
     "opencode": {"agent_version": "opencode"},
@@ -505,8 +519,6 @@ _NOTE_LABELS: dict[str, dict[str, str]] = {
 #: ``<dir>/<file>:<header key>`` -> (release it names, or "", bar it is behind).
 #: Shrink-only: rewrite or re-capture the fixture, never add to this.
 _SYNTHESIZED_BEHIND: dict[str, tuple[str, str]] = {
-    "codex/mcp-elicitation.jsonl:agent_version": ("", "2.3.0"),
-    "codex/session.jsonl:agent_version": ("1.11.0", "2.3.0"),
     "kiro/notifications.jsonl:agent_version": ("2.21.1", "2.27.0"),
 }
 
@@ -520,7 +532,7 @@ _SYNTHESIZED_BEHIND_START: dict[str, tuple[str, str]] = {
 
 #: ``_SYNTHESIZED_BEHIND`` holds exactly this many entries. It only moves down, and
 #: with the list: a ceiling above the list's size is room for the next offender.
-SYNTHESIZED_BEHIND_CEILING = 3
+SYNTHESIZED_BEHIND_CEILING = 1
 
 
 def _named_release(meta: dict, header: str, label: str | None, bar: str) -> str:
@@ -665,9 +677,9 @@ def test_a_kas_note_is_held_on_both_headers(tmp_path) -> None:
 
 def test_dropping_an_entry_while_the_fixture_is_still_behind_reds() -> None:
     allowed = dict(_SYNTHESIZED_BEHIND)
-    allowed.pop("codex/session.jsonl:agent_version")
+    allowed.pop("kiro/notifications.jsonl:agent_version")
     problems = synthesized_behind(_synthesized_versions(), allowed)
-    assert [p.split(" ", 1)[0] for p in problems] == ["codex/session.jsonl:agent_version"]
+    assert [p.split(" ", 1)[0] for p in problems] == ["kiro/notifications.jsonl:agent_version"]
 
 
 def test_a_raised_ceiling_or_an_added_entry_reds() -> None:
@@ -678,9 +690,9 @@ def test_a_raised_ceiling_or_an_added_entry_reds() -> None:
 
 def test_a_repinned_or_reused_entry_reds() -> None:
     """Swapping a key or moving an entry's bar keeps the count but widens the list."""
-    key = "codex/session.jsonl:agent_version"
-    repinned = dict(_SYNTHESIZED_BEHIND, **{key: ("1.11.0", "2.4.0")})
+    key = "kiro/notifications.jsonl:agent_version"
+    repinned = dict(_SYNTHESIZED_BEHIND, **{key: ("2.21.1", "2.28.0")})
     assert synthesized_ceiling(repinned, SYNTHESIZED_BEHIND_CEILING)
     reused = {k: v for k, v in _SYNTHESIZED_BEHIND.items() if k != key}
-    reused["codex/other.jsonl:agent_version"] = ("1.11.0", "2.3.0")
+    reused["kiro/other.jsonl:agent_version"] = ("2.21.1", "2.27.0")
     assert synthesized_ceiling(reused, SYNTHESIZED_BEHIND_CEILING)

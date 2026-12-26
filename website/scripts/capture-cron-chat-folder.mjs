@@ -15,7 +15,7 @@
  *  - hidden:      a filed job with "Hide in chat" on — the picker refuses input and
  *                 the hint says why, while the kept folder is still shown.
  *  - stateless:   a job on a fresh session per run — the picker refuses input and
- *                 the hint says filing needs a persistent session.
+ *                 the hint says it opens no chat tab, so there is nothing to file.
  *  - unavailable: the folder list failed to load — the notice and its retry.
  *  - empty:       no folders exist yet — the line saying where one is created.
  *  - deleted:     the job's saved folder is gone — the picker reads "Do not file
@@ -52,7 +52,7 @@ const POPUP_SETTLE_MS = 400
 const PROOF = {
   filed: { trigger: 'Standups' },
   hidden: { text: 'Turn off \u201cHide in chat\u201d to use this', trigger: 'Standups', disabled: true },
-  stateless: { text: 'needs a persistent session', trigger: 'Do not file runs', disabled: true },
+  stateless: { text: 'opens no chat tab, so there is nothing to file', trigger: 'Do not file runs', disabled: true },
   unavailable: { text: 'Could not load your chat folders', button: 'Retry' },
   empty: { text: 'Save this job now' },
   deleted: { text: 'The folder this job filed into was deleted', trigger: 'Do not file runs' },

@@ -22,7 +22,9 @@ from typing import Any
 from kiro_crew import agent as agent_mod
 from kiro_crew import kiro_cli as kiro_cli_mod
 from kiro_crew import sandbox as sandbox_mod
+from kiro_crew.acp import kas_approve_for_me
 from kiro_crew.acp import managed_agent_shadow as managed_shadow_mod
+from kiro_crew.acp import spec_read_remedy as spec_remedy_mod
 from kiro_crew.acp.child_env_defaults import apply_child_env_defaults
 from kiro_crew.acp.harness._common import (
     KIRO_FAMILY_ALIASES,
@@ -85,6 +87,7 @@ class KiroHarness(MembershipHarness):
         from kiro_crew.acp.client import _resolve_kiro_bin_for_spawn, kiro_cli_not_found_message
         from kiro_crew.acp.kiro_cli_missing import AcpKiroCliMissing
         from kiro_crew.acp.session_handle import AcpRuntimeError
+        from kiro_crew.crewmate_harness import note_kiro_cli_session_started
 
         kiro_bin = await _resolve_kiro_bin_for_spawn(environ=dict(ctx.environ), home=ctx.home)
         if not kiro_bin:
@@ -93,11 +96,20 @@ class KiroHarness(MembershipHarness):
                     kiro_cli_not_found_message, environ=dict(ctx.environ), home=ctx.home
                 )
             )
+        # kiro-cli is now part of this installation: its readers describe it again.
+        note_kiro_cli_session_started()
 
         try:
             await asyncio.to_thread(agent_mod.ensure_agent_materialized, ctx.agent)
         except Exception:
             logger.warning("pre-spawn agent materialization failed", exc_info=True)
+        # A kirocrew.json the self-heal could not repair fails kiro-cli's own load
+        # with no reply, so the start is refused with what to do about the file.
+        unusable = await asyncio.to_thread(
+            spec_remedy_mod.managed_spec_refusal, ctx.agent, "Kiro CLI"
+        )
+        if unusable:
+            raise AcpRuntimeError(unusable)
 
         # The derived-spec freshness gate is deliberately NOT here, and this is the
         # only host-level gate that is not: it is the same check for every host, and it
@@ -178,6 +190,9 @@ class KiroHarness(MembershipHarness):
         inject_kiro_cli_api_key(env)
         pin_mandatory_mcps_env(env, spawned_binary=spawned_binary)
         apply_client_application_env(env)
+        # Crew sets no approve-for-me value on a kiro-cli session, so the engine
+        # switch stays off whatever the gateway inherited.
+        kas_approve_for_me.force_off(env)
         apply_child_env_defaults(env)
         apply_node_compile_cache(env)
 

@@ -19,6 +19,19 @@ import { resumeFromHistory, switchSlot } from '../store/chatSlice'
 import { sseDisconnected } from '../store/dashboardSlice'
 import type { RootState } from '../store'
 import type { ChatMessage } from '../types'
+import type { ChatHistorySearchProps } from '../components/chatHistorySearch/ChatHistorySearch'
+import { closeCrewWindow, openCrewWindow } from '../pages/chat/crew-window/crewWindowStore'
+import { ComposerSpotCallerContext, useComposerSpots, type ComposerSpot } from '../app-sdk/composerSpots'
+
+vi.mock('../pages/chat/crew-window/CrewChatWindow', () => ({
+  default: () => <div data-testid="crew-chat-window" />,
+}))
+
+vi.mock('../components/chatHistorySearch/ChatHistorySearch', () => ({
+  default: ({ onQuoteMessage, onForkMessage }: ChatHistorySearchProps) => (
+    <div data-testid="history-search" data-quote={typeof onQuoteMessage} data-fork={typeof onForkMessage} />
+  ),
+}))
 
 let assistantMounted = false
 vi.mock('../pages/chat', async () => {
@@ -39,10 +52,17 @@ vi.mock('../pages/chat', async () => {
 vi.mock('../components/ChatInput', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../components/ChatInput')>()
   const React = await import('react')
-  return { ...actual, default: () => React.createElement('textarea', { 'aria-label': 'Message input' }) }
+  type Props = { appSpots?: (state: { empty: boolean; canSend: boolean }) => ReactNode }
+  return {
+    ...actual,
+    default: ({ appSpots }: Props) => React.createElement(React.Fragment, null,
+      React.createElement('textarea', { 'aria-label': 'Message input' }),
+      appSpots?.({ empty: true, canSend: true })),
+  }
 })
 
 interface GridProps {
+  onClose: () => void
   openSideChat?: (slot: string) => boolean | void | Promise<boolean | void>
   onFolderOpen?: (path: string, opts?: { slot?: string | null }) => void
 }
@@ -190,12 +210,24 @@ const msg = (role: string, content: string, extra: Partial<ChatMessage> = {}): C
 /** Renders one user + one assistant turn over two known slots, then enters
  *  split view through the header toggle. */
 async function renderSplit() {
+  const rendered = await renderChat()
+  await enterSplit()
+  return rendered
+}
+
+async function enterSplit() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Enter split view' }))
+  await waitFor(() => expect(gridProps?.openSideChat).toBeTypeOf('function'))
+}
+
+/** The chat page over two known slots, one user + one assistant turn, with `beside` next to it. */
+async function renderChat(beside?: ReactNode) {
   const slots = [SLOT, OTHER_SLOT]
   const messages = [
     msg('user', 'what changed?', { ts: '2026-08-12T07:00:00Z' }),
     msg('assistant', 'two files changed', { ts: '2026-08-12T07:00:05Z' }),
   ]
-  apiSpy('dashboardConfig').mockResolvedValue({ session_grid: true })
+  apiMocks.dashboardConfig = vi.fn().mockResolvedValue({ session_grid: true })
   apiMocks.chatSlots = vi.fn().mockResolvedValue(slots)
   apiMocks.chatSlotDetail = vi.fn().mockResolvedValue({
     messages, has_more: false, total: messages.length,
@@ -221,6 +253,7 @@ async function renderSplit() {
             <Routes>
               <Route path="/chat/:slug?" element={<ChatPage mode="" />} />
             </Routes>
+            {beside}
           </MemoryRouter>
         </ThemeProvider>
       </Provider>
@@ -228,8 +261,6 @@ async function renderSplit() {
   )
   act(() => { store.dispatch({ type: 'chat/replaceMessages', payload: messages }) })
   await waitFor(() => expect(assistantMounted).toBe(true))
-  fireEvent.click(await screen.findByRole('button', { name: 'Enter split view' }))
-  await waitFor(() => expect(gridProps?.openSideChat).toBeTypeOf('function'))
   return { store }
 }
 
@@ -243,6 +274,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  act(() => { closeCrewWindow() })
   vi.clearAllTimers()
   vi.useRealTimers()
 })
@@ -279,5 +311,56 @@ describe('ChatPage Split View folder opener', () => {
     // Its switch to a pane's chat would be rejected offline and blank that pane.
     act(() => { store.dispatch(sseDisconnected()) })
     await waitFor(() => expect(gridProps!.onFolderOpen).toBeUndefined())
+  })
+})
+
+describe('ChatPage history search in Split View', () => {
+  it('withholds quotes until the page owns the composer, while keeping fork available', async () => {
+    await renderSplit()
+    fireEvent.keyDown(document, { key: 'f', metaKey: true })
+    // Wait for ChatSidePanels' lazy history-search boundary.
+    const search = await screen.findByTestId('history-search', {}, { timeout: 5000 })
+    expect(search).toHaveAttribute('data-quote', 'undefined')
+    expect(search).toHaveAttribute('data-fork', 'function')
+
+    act(() => { gridProps!.onClose() })
+    await waitFor(() => expect(screen.queryByTestId('session-grid')).toBeNull())
+    expect(screen.getByTestId('history-search')).toHaveAttribute('data-quote', 'function')
+
+    act(() => { openCrewWindow({ instanceId: 'peer-1', key: 'peer-chat-1' }) })
+    // Wait for ChatPaneChrome's lazy CrewChatWindow boundary.
+    expect(await screen.findByTestId('crew-chat-window', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.getByTestId('history-search')).toHaveAttribute('data-quote', 'undefined')
+    expect(screen.getByTestId('history-search')).toHaveAttribute('data-fork', 'function')
+
+    act(() => { closeCrewWindow() })
+    await waitFor(() => expect(screen.queryByTestId('crew-chat-window')).toBeNull())
+    expect(screen.getByTestId('history-search')).toHaveAttribute('data-quote', 'function')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Enter split view' }))
+    await waitFor(() => expect(screen.getByTestId('session-grid')).toBeInTheDocument())
+    expect(screen.getByTestId('history-search')).toHaveAttribute('data-quote', 'undefined')
+    expect(screen.getByTestId('history-search')).toHaveAttribute('data-fork', 'function')
+  })
+})
+
+describe('ChatPage and a startup app beside send', () => {
+  it("answers the app with the chat's dock, and with nothing in Split View", async () => {
+    const answers: (readonly ComposerSpot[])[] = []
+    function StartupProbe() {
+      answers.push(useComposerSpots())
+      return null
+    }
+    await renderChat(
+      <ComposerSpotCallerContext.Provider value={{ name: 'prompts', displayName: 'Prompts' }}>
+        <StartupProbe />
+      </ComposerSpotCallerContext.Provider>,
+    )
+    await waitFor(() => expect(answers.at(-1)).toHaveLength(1))
+    expect(answers.at(-1)![0].sessionKey).toBe('chat-1')
+
+    await enterSplit()
+
+    await waitFor(() => expect(answers.at(-1)).toEqual([]))
   })
 })

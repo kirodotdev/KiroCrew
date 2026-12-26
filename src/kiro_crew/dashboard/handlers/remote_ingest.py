@@ -140,9 +140,8 @@ async def settled_item(board: str, item_id: str) -> work_ledger.WorkItem | None:
 def conductor_trusts(state: "DashboardState", board: str) -> bool:
     """Whether *board*'s conductor slot is in Trust or YOLO right now.
 
-    The rule a local child follows: a Trust a person set on the slot carries
-    (``trust_carries``; a Crew Mode card trust does not), and a YOLO grant that
-    reaches the slot does. A scoped grant the slot holds is never passed on.
+    The rule a local child follows: a Trust on the slot carries (``trust_carries``, a
+    Crew Mode card trust included), and a YOLO grant that reaches the slot does. A scoped grant the slot holds is never passed on.
     """
     from kiro_crew.dashboard.approval_posture import trust_carries
 
@@ -214,7 +213,8 @@ async def close_remote_item(
        still name the slot (``holds_retired_slot``), and the row counts it in
        ``close_pending``.
     2. ``PATCH trust: false`` at once, to the pair the item held, whether or not
-       the retire landed.
+       the retire landed. When it did not and the peer did not take the PATCH,
+       :func:`_resend_revoke` sends it again with the close backoff.
     3. Start its close now (:func:`_schedule_closes`). A close in a turn the owner
        sent (*owner_turn*, :data:`CLOSE_BY_OWNER`) DELETEs the slot once its crew
        reads connected. Any other turn (:data:`CLOSE_BY_WAKE`) never DELETEs a live
@@ -249,12 +249,18 @@ async def close_remote_item(
         logger.warning("pending close not recorded for %s", item_id, exc_info=True)
     mgr = getattr(state, "instances_manager", None)
     if mgr is not None:
+        took = False
         try:
             # Bounded like a decide forward, so a stalled peer cannot outlast the
             # caller's request and turn a committed close into a reported failure.
-            await asyncio.wait_for(revoke_peer_trust(mgr, crew, slot), DECIDE_DEADLINE_SECS)
-        except Exception:  # noqa: BLE001 - the sweep's close sends it again
+            took = await asyncio.wait_for(revoke_peer_trust(mgr, crew, slot), DECIDE_DEADLINE_SECS)
+        except Exception:  # noqa: BLE001 - the sweep's close or the resend sends it again
             logger.warning("remote trust revoke failed for %s", item_id, exc_info=True)
+        if retired is None and not took:
+            # No ``retired`` entry, so no sweep sends it again: resend it here.
+            task = asyncio.ensure_future(_resend_revoke(mgr, crew, slot))
+            _CLOSE_TASKS.add(task)
+            task.add_done_callback(_CLOSE_TASKS.discard)
     if retired is not None:
         _schedule_closes(state, board, [retired])
 
@@ -272,10 +278,10 @@ async def create_bound(
 ) -> tuple[str, Any, work_ledger.WorkItem]:
     """Create a peer slot born bound to *board*'s item. ``(slot, payload, item)`` or raise.
 
-    *create* is the peer create body wave 1 built (``memory_mode``, ``agent``,
-    ``model``); this adds ``work_item``. The bind is recorded on this hub only after
-    the peer echoed the item, and a bind that does not record closes the peer slot,
-    so neither side keeps a worker the other does not know.
+    *create* is the peer create body wave 1 built (``memory_mode``, ``agent``, ``model``,
+    ``title``, else the item's title rides it); this adds ``work_item``. The bind is
+    recorded on this hub only after the peer echoed the item, and a bind that does not
+    record closes the peer slot, so neither side keeps a worker the other does not know.
     """
     routes = _routes()
     err = routes.CrewCallError
@@ -286,13 +292,19 @@ async def create_bound(
         code = _response_code(refusal) if refusal is not None else ""
         raise err(409, code or "crew_log_off", "this conductor has no crew log unit to record into")
     item = await open_unbound_item(board, item_id)
-    body = dict(create)
+    # A new binding starts from a fresh record, as after a retire (whose record stays):
+    # with none, its first pull is floored on a released local worker's last report.
+    async with _board_lock(board):
+        if await asyncio.to_thread(work_ledger.read_remote_state, board, item.item_id) is None:
+            await asyncio.to_thread(_store, board, item.item_id, _fresh_record())
+    title = routes._outbound(item.title)
+    body = {"title": title.strip()[:200], **create} if title.strip() else dict(create)
     body["work_item"] = {
         "conductor_key": board,
         "item_id": item.item_id,
         # Prose leaves this machine scrubbed, as a crew create's title does. The
         # acceptance is the bar the worker is judged by and goes as stored.
-        "title": routes._outbound(item.title),
+        "title": title,
         "acceptance": item.acceptance,
         "decision": routes._outbound(item.decision),
     }
@@ -324,7 +336,9 @@ async def create_bound(
 
         raise DuplicateItemError()
     if not 200 <= status < 300:
-        raise routes._peer_error(status, payload, "could not create the crew session")
+        raise routes._peer_error(
+            status, payload, "could not create the crew session", crew=instance_id
+        )
     slot = payload.get("key") if isinstance(payload, dict) else None
     if not routes._slot_ok(slot):
         raise err(
@@ -335,10 +349,11 @@ async def create_bound(
         # A peer that ignored ``work_item`` made a plain session: closed at once, so
         # a worker never runs unbound (RFC §5, version skew).
         await _close_peer_slot(mgr, instance_id, slot)
+        skew = routes.incompatible_error(instance_id, "that crew did not bind the work item")
         raise err(
             409,
             CODE_PEER_LACKS_WORK_ITEMS,
-            "that crew created a session without binding the work item; it was closed",
+            f"{skew.message}; the session it created was closed",
         )
     from kiro_crew.dashboard.handlers.work_ledger import _record_conductor_write
 
@@ -785,7 +800,10 @@ async def _apply_pull(
         # known answer, not a fresh one, so the probe's person-wait hold must not
         # rest on it (``remote_pull_fresh``).
         record.roster_read = listed is not None
-        if status == 404:
+        if _routes().skewed_reply(status, payload):
+            # The crew does not serve the report route: another release than ours.
+            record.error = _routes().CREW_PEER_INCOMPATIBLE
+        elif status == 404:
             # No such slot, or no item on it: nothing to ingest. The slot list
             # above answers whether the session is gone.
             record.error = "crew_work_item_not_found"
@@ -1272,6 +1290,30 @@ async def _close_retired_slot(
             _CLOSE_RETRY[key] = (failures, _monotonic() + delay)
 
 
+#: How long :func:`_resend_revoke` keeps trying: the hard ceiling on any grant's
+#: lifetime, past which no grant it could end is still live.
+REVOKE_RESEND_SECS = 24 * 60 * 60
+
+
+async def _resend_revoke(mgr: Any, crew: str, slot: str) -> None:
+    """Resend ``trust: false`` to *slot* with the close backoff until the peer takes it.
+
+    For a close whose ``retire`` did not record, so no sweep retries it. Never raises.
+    shortcut: in memory only, like :data:`_CLOSE_RETRY`; a hub restart drops it and
+    the grant ends at its TTL. Persist a marker if that gap matters.
+    """
+    deadline, failures = _monotonic() + REVOKE_RESEND_SECS, 0
+    while _monotonic() < deadline:
+        # The same backoff as a failed close (_close_retired_slot).
+        await asyncio.sleep(min(CLOSE_RETRY_SECS * 2 ** min(failures, 16), CLOSE_RETRY_MAX_SECS))
+        failures += 1
+        try:
+            if await asyncio.wait_for(revoke_peer_trust(mgr, crew, slot), PULL_TIMEOUT_SECS):
+                return
+        except Exception:  # noqa: BLE001 - the next try sends it again
+            logger.info("trust revoke for %s on %s failed again", slot, crew, exc_info=True)
+
+
 async def _slot_idle_and_done(state: "DashboardState", mgr: Any, crew: str, slot: str) -> bool:
     """Whether a closed item's peer slot may be closed outside an owner turn. Fail closed.
 
@@ -1454,6 +1496,8 @@ async def _forward_one(state: "DashboardState", item: work_ledger.WorkItem) -> d
         )
     except routes.CrewCallError as exc:
         return {"ok": False, "code": exc.code}
+    if routes.skewed_reply(status, payload):
+        return {"ok": False, "code": routes.CREW_PEER_INCOMPATIBLE}
     if not 200 <= status < 300:
         code = payload.get("code") if isinstance(payload, dict) else ""
         return {

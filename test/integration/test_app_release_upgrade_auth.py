@@ -78,6 +78,10 @@ API = "/api/sessions"
 #: The folder secret the release left: 64 hex characters, like the ones it generated.
 LEFT_IN_FOLDER = "0" * 63 + "1"
 
+#: (status, ``code``, ``Retry-After``) of every refusal of a folder secret, the first and
+#: a repeat that ``kiro_crew.dashboard.app_token_denials`` counts alike.
+REFUSAL = (403, "invalid_secret", "60")
+
 #: When the release installed the apps; any fixed time before this boot.
 RELEASE_TIME = "2026-11-09T21:26:17Z"
 
@@ -495,12 +499,16 @@ async def _check_self_managed_app(
 
 
 async def _check_gateway_managed_apps(gw: IntegrationGateway) -> None:
+    """Every app signs in, and the folder secret the release left gets :data:`REFUSAL`."""
     await _check_hooks_app(gw)
     await _check_spawned_app(gw)
     await _check_mcp_app(gw)
     for name in ALL_APPS:
         refused = await _exchange(gw, name, LEFT_IN_FOLDER)
-        assert refused.status == 403, (name, await refused.text())
+        body = await refused.json()
+        assert body.get("error") == "invalid secret", (name, refused.status, body)
+        answer = (refused.status, body.get("code"), refused.headers.get("Retry-After"))
+        assert answer == REFUSAL, (name, body)
 
 
 async def _toggle(gw: IntegrationGateway, name: str) -> None:
@@ -520,7 +528,6 @@ async def test_apps_a_release_installed_authenticate_on_the_first_start(
         await _check_self_managed_app(gw, server, version="1.0.0")
 
 
-@pytest.mark.xfail(strict=True, reason="GH #39593")
 @pytest.mark.asyncio
 async def test_a_self_managed_app_the_release_registered_authenticates_on_its_next_launch(
     gateway_boot, integration_home, tmp_path

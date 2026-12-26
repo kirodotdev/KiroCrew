@@ -13,34 +13,13 @@ import logging
 from collections.abc import Iterable, Iterator
 from typing import Any
 
+from kiro_crew import verdict_log
 from kiro_crew.acp.kas_hook_mcp import (
     McpToolNames,
     _bare_mcp_resources,
     _hook_mcp_resources,
     _names_mcp_tools,
     auto_approved_mcp_servers,
-)
-from kiro_crew.acp.kas_permissions import (
-    _BUILTIN_GATEABLE_CAPABILITIES,
-    _GLOB_METACHARACTERS,
-    _HOOK_CAPABILITIES_BY_TOOL,
-    _MCP_CAPABILITY,
-    _MCP_PREFIX,
-    CAPABILITY_BY_TOOL,
-    CREW_ANSWERED_HOOK_HELD_KEY,
-    HELD_MCP_PREFIX,
-    HOOK_BUILTIN_MATCHER,
-    HOOK_GATEABLE_CAPABILITIES,
-    HOOK_GATED_MCP_PREFIX,
-    HOOK_MCP_TAG,
-    KAS_TOOL_IDS_BY_KIRO_TOOL,
-    KAS_TOOL_MATCH_VOCABULARY,
-    KIRO_TOOL_ALIASES,
-    SPEC_HOOK_TOOL_TAGS,
-    UNPARSEABLE_SHELL_GUARD,
-    WITHHELD_FROM_AUTO_APPROVE,
-    _AuditDecision,
-    _chunked_rules,
 )
 
 # The projection's permission trail is read under this name.
@@ -171,17 +150,6 @@ def hook_gated_auto_approved(covered: Iterable[str], approved: Iterable[str]) ->
     return out
 
 
-#: Every tool, tag or capability name this module spells: a matcher naming one of
-#: them names a tool Crew knows, whether or not it is ever auto-approved.
-_SPELLED_TOOL_NAMES: frozenset[str] = (
-    frozenset(CAPABILITY_BY_TOOL)
-    | frozenset(HOOK_GATEABLE_CAPABILITIES)
-    | KAS_TOOL_MATCH_VOCABULARY
-    | WITHHELD_FROM_AUTO_APPROVE
-    | frozenset(SPEC_HOOK_TOOL_TAGS)
-)
-
-
 def _capabilities_named(name: str) -> set[str]:
     """The gateable capabilities *name* stands for, in any spelling.
 
@@ -292,14 +260,19 @@ def withhold_hook_gated_auto_approval(
         mcp_servers=auto_approved_mcp_servers(policy),
         mcp_tool_names=mcp_tool_names if mcp_tool_names is not None else _cached_tool_names,
     )
+    # Every start projects the agent again: say the verdict once, again on a change.
+    verdict = ("hook coverage", agent_id)
     if not covered:
+        verdict_log.end(logger, verdict)
         return policy
     capabilities = sorted(c for c in covered if not c.startswith(HOOK_GATED_MCP_PREFIX))
     mcp_resources = sorted(
         c[len(HOOK_GATED_MCP_PREFIX) :] for c in covered if c.startswith(HOOK_GATED_MCP_PREFIX)
     )
     refs = [*capabilities, *(f"{_MCP_PREFIX}{r}" for r in mcp_resources)]
-    logger.info(
+    verdict_log.say(
+        logger,
+        verdict,
         "agent %r: not auto-approving %s on this backend -- a PreToolUse hook covers "
         "it, and an auto-approved call raises no permission request for it to run on",
         agent_id,
@@ -418,3 +391,39 @@ def _hook_mcp_server(matcher: str, servers: Iterable[str] | None) -> str | None:
         return None
     matches = [server for server in servers if server.lower() == part.lower()]
     return matches[0] if len(matches) == 1 else None
+
+
+# Imported last: ``kas_permissions`` imports this module's public names on its own
+# last lines, so whichever of the two is imported first finds the other's names bound.
+from kiro_crew.acp.kas_permissions import (  # noqa: E402
+    _BUILTIN_GATEABLE_CAPABILITIES,
+    _GLOB_METACHARACTERS,
+    _HOOK_CAPABILITIES_BY_TOOL,
+    _MCP_CAPABILITY,
+    _MCP_PREFIX,
+    CAPABILITY_BY_TOOL,
+    CREW_ANSWERED_HOOK_HELD_KEY,
+    HELD_MCP_PREFIX,
+    HOOK_BUILTIN_MATCHER,
+    HOOK_GATEABLE_CAPABILITIES,
+    HOOK_GATED_MCP_PREFIX,
+    HOOK_MCP_TAG,
+    KAS_TOOL_IDS_BY_KIRO_TOOL,
+    KAS_TOOL_MATCH_VOCABULARY,
+    KIRO_TOOL_ALIASES,
+    SPEC_HOOK_TOOL_TAGS,
+    UNPARSEABLE_SHELL_GUARD,
+    WITHHELD_FROM_AUTO_APPROVE,
+    _AuditDecision,
+    _chunked_rules,
+)
+
+#: Every tool, tag or capability name this module spells: a matcher naming one of
+#: them names a tool Crew knows, whether or not it is ever auto-approved.
+_SPELLED_TOOL_NAMES: frozenset[str] = (
+    frozenset(CAPABILITY_BY_TOOL)
+    | frozenset(HOOK_GATEABLE_CAPABILITIES)
+    | KAS_TOOL_MATCH_VOCABULARY
+    | WITHHELD_FROM_AUTO_APPROVE
+    | frozenset(SPEC_HOOK_TOOL_TAGS)
+)

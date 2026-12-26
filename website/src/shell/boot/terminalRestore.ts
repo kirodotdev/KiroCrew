@@ -5,6 +5,7 @@ import { RUN_IN_TERMINAL_OPENING_GRACE_MS } from '../../utils/fenceShell'
 import { confirmRestoredPanelTerminals, reconcileRestoredPanelTerminals } from '../../hooks/usePanelTabs'
 import { withDeadline } from '../../lib/withDeadline'
 import { setTerminalEnabledFlag } from '../../utils/terminalRegistry'
+import { isRelayedPane } from '../../lib/basePath'
 
 /** Deadline on each look at `GET /api/terminal/sessions` during hydrate. The
  *  restored terminal tabs stay gated until both looks have settled, so a probe
@@ -45,7 +46,9 @@ export function useTerminalRestoreProbe(): boolean {
   // Hide only on an explicit opt-out (dashboard.terminal.enabled=false).
   // While the probe is loading (terminalConfig undefined) the terminal shows,
   // so there is no hidden-until-fetch-resolves flash.
-  const terminalEnabled = terminalConfig?.enabled !== false
+  // A relayed remote pane has no terminal: the relay refuses its routes, since
+  // its unsandboxed shell would outlast the pane's capability.
+  const terminalEnabled = !isRelayedPane() && terminalConfig?.enabled !== false
   useEffect(() => { setTerminalEnabledFlag(terminalEnabled) }, [terminalEnabled])
   // The same answer weighs the terminal tabs restored from storage (#10977): a
   // tab whose session the list omits, or reports dead, is a suspect. Absent is

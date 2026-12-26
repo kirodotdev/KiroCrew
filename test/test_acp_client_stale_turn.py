@@ -11,6 +11,7 @@ from acp_client_helpers import _native_projection_for_fake_processes  # noqa: F4
 from acp_client_helpers import _pin_the_installed_kiro_cli_version  # noqa: F401 - fixture
 
 import kiro_crew.acp.client as acp_client
+from kiro_crew import platform_compat
 from kiro_crew.acp.client import AcpClient, AcpProcessDied
 from kiro_crew.acp.liveness import (
     EVIDENCE_SAMPLING,
@@ -52,6 +53,7 @@ class TestAcpClientStaleTurn:
         # read cost exactly 50 ms of it, whatever the host's speed.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         client = self._client_with_silent_stdout(tmp_path)
 
         # Emulate the stderr drain refreshing _last_activity on every poll, so
@@ -87,7 +89,7 @@ class TestAcpClientStaleTurn:
         """Silence on BOTH stdout and stderr still trips the stale-turn guard."""
         client = self._client_with_silent_stdout(tmp_path)
         # _last_activity never refreshes → genuinely silent on both clocks.
-        client._last_activity = time.monotonic()
+        client._last_activity = platform_compat.awake_now()
 
         with patch("kiro_crew.acp.client._STALE_TURN_TIMEOUT", 0.05):
             with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
@@ -97,6 +99,60 @@ class TestAcpClientStaleTurn:
 
         assert actions == []  # returned via stale-turn early return
         assert "Stale turn detected" in caplog.text  # real protection preserved
+
+
+@pytest.mark.asyncio
+async def test_watchdog_completion_carries_idle_time_only_for_its_turn(tmp_path, monkeypatch):
+    from kiro_crew.acp.types import EVENT_COMPLETE, JsonRpcMessage
+
+    clock = ManualClock()
+    clock.install(monkeypatch, acp_client)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
+    client = AcpClient(work_dir=tmp_path)
+    client._is_process_alive = MagicMock(return_value=True)
+    client._consult_liveness_model_wait = AsyncMock(return_value=(VERDICT_DEAD, "no activity"))
+    monkeypatch.setattr(client, "_read_new_tool_results_sync", lambda: [])
+    text = JsonRpcMessage(
+        method="session/update",
+        params={
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Working"},
+            }
+        },
+    )
+    frames = [text]
+
+    async def read(*args, **kwargs):
+        if frames:
+            return frames.pop(0)
+        clock.advance(0.2)
+        return None
+
+    client._read_message = read
+
+    async def collect(req_id):
+        return [
+            event async for event in client._dispatch_events(req_id, timeout=FALLBACK_TIMEOUT_SECS)
+        ]
+
+    with patch("kiro_crew.acp.client._STALE_TURN_TIMEOUT", 0.1):
+        events = await asyncio.wait_for(collect(1), timeout=FALLBACK_TIMEOUT_SECS)
+    complete = events[-1]
+    assert complete.kind == EVENT_COMPLETE
+    assert complete.stop_reason == "end_turn"
+    assert complete.synthetic_completion is True
+    assert complete.stale_idle_secs == pytest.approx(0.2)
+    assert client._turn_done.is_set()
+
+    frames.extend([text, JsonRpcMessage(id=2, result={"stopReason": "end_turn"})])
+    events = await asyncio.wait_for(collect(2), timeout=FALLBACK_TIMEOUT_SECS)
+    complete = events[-1]
+    assert complete.kind == EVENT_COMPLETE
+    assert complete.stop_reason == "end_turn"
+    assert complete.synthetic_completion is False
+    assert complete.stale_idle_secs is None
+    assert client._turn_done.is_set()
 
 
 class TestAcpClientStaleTurnOracleGate:
@@ -111,7 +167,7 @@ class TestAcpClientStaleTurnOracleGate:
         client._read_message = AsyncMock(return_value=None)
         client._is_process_alive = MagicMock(return_value=True)
         client._stale_eligible = True
-        client._last_activity = time.monotonic()
+        client._last_activity = platform_compat.awake_now()
         return client
 
     @pytest.mark.asyncio
@@ -172,6 +228,7 @@ class TestAcpClientStaleTurnOracleGate:
         # oracle compares counters, not times, and keeps its own clock.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
 
         client = AcpClient(work_dir=tmp_path)
         client._is_process_alive = MagicMock(return_value=True)
@@ -229,6 +286,7 @@ class TestAcpClientStaleTurnOracleGate:
         """One gateway log carries every session, so the cutoff names the one it ended."""
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         client = AcpClient(work_dir=tmp_path, session_key="dashboard:slot-a")
         client._is_process_alive = MagicMock(return_value=True)
         client._stale_eligible = True
@@ -706,7 +764,7 @@ class TestStaleTurnOpenToolCall:
         client._is_process_alive = MagicMock(return_value=True)
         client._stale_eligible = True
         client._tool_dispatched = tool_dispatched
-        client._last_activity = time.monotonic()
+        client._last_activity = platform_compat.awake_now()
         # The verdict every /proc-less host returns — the reporter's own log line.
         client._consult_liveness_model_wait = AsyncMock(
             return_value=(VERDICT_UNKNOWN, "no readable counters")
@@ -740,6 +798,7 @@ class TestStaleTurnOpenToolCall:
         # its 20 ms on it, so the 50 ms cutoff is passed on the third read.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         client = self._silent_client(tmp_path, tool_dispatched=True)
         client._last_activity = clock.monotonic()
 
@@ -800,7 +859,7 @@ class TestStaleTurnProbeAccounting:
         client._read_message = AsyncMock(return_value=None)
         client._is_process_alive = MagicMock(return_value=True)
         client._stale_eligible = True
-        client._last_activity = time.monotonic()
+        client._last_activity = platform_compat.awake_now()
         return client
 
     @pytest.mark.asyncio
@@ -841,6 +900,7 @@ class TestStaleTurnProbeAccounting:
         # and no wall-clock wait stands in for it.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         client = self._silent_client(tmp_path)
         client._last_activity = clock.monotonic()
         consults = {"n": 0}
@@ -891,6 +951,7 @@ class TestToolStallWatchdog:
         # manual clock, so the turn's length is counted in reads, not host time.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
 
         client = AcpClient(work_dir=tmp_path)
         client._turn_done.clear()
@@ -978,7 +1039,7 @@ class TestToolStallWatchdog:
         client._turn_done.clear()
         client._tool_dispatched = True  # a tool was dispatched this turn
         client._stale_eligible = False
-        client._last_activity = time.monotonic() - 10.0  # stderr/keepalive silent
+        client._last_activity = platform_compat.awake_now() - 10.0  # stderr/keepalive silent
         client._kill_process = AsyncMock()
 
         # One progress frame, then silence forever.
@@ -1087,6 +1148,7 @@ class TestToolStallKeepalive:
         # whether a ping lands inside the stall window.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
 
         client = AcpClient(work_dir=tmp_path)
         client._turn_done.clear()
@@ -1134,6 +1196,7 @@ class TestToolStallKeepalive:
         # One manual clock for the stall window, the turn deadline and the reads.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
 
         client = AcpClient(work_dir=tmp_path)
         client._turn_done.clear()
@@ -1163,3 +1226,154 @@ class TestToolStallKeepalive:
         assert actions == []
         client._kill_process.assert_awaited_once()
         assert client._turn_done.is_set()
+
+
+@pytest.mark.parametrize("idle_secs", [95.0, None])
+def test_provider_conversion_keeps_the_watchdog_idle_time(idle_secs):
+    from kiro_crew.acp.types import EVENT_COMPLETE, AcpEvent
+    from kiro_crew.providers.acp_turns import _to_llm_event
+
+    event = AcpEvent(kind=EVENT_COMPLETE, synthetic_completion=True, stale_idle_secs=idle_secs)
+
+    assert _to_llm_event(event).stale_idle_secs == idle_secs
+
+
+class TestStaleTurnRetryableProviderLine:
+    """A retryable provider error the backend logged on stderr ends a silent turn as that error.
+
+    Antigravity retries a 503 inside its own process and only logs it, so the
+    stale-turn cutoff would otherwise end the turn as an empty success, or, before
+    any text, leave it waiting for the prompt deadline.
+    """
+
+    _LINE = (
+        "System step error (HTTP 503): Encountered retryable error from model provider: "
+        'Agent execution terminated due to error. ("Error 503, Message: No capacity '
+        'available for model m-test on the server, Status: UNAVAILABLE")'
+    )
+
+    def _client(self, tmp_path, monkeypatch, *, stale_eligible, memory_mode="persistent"):
+        clock = ManualClock()
+        clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
+        client = AcpClient(work_dir=tmp_path, session_key="subagent:run-1")
+        client.memory_mode = memory_mode
+        client._is_process_alive = MagicMock(return_value=True)
+        client._stale_eligible = stale_eligible
+        client._last_activity = clock.monotonic()
+        client._consult_liveness_model_wait = AsyncMock(
+            return_value=(VERDICT_UNKNOWN, "established-but-flat")
+        )
+        client._session_id = "sess-1"
+        proc = MagicMock()
+        proc.stdin = MagicMock()
+        proc.stdin.write = MagicMock()
+        proc.stdin.drain = AsyncMock()
+        client._process = proc
+        return client, clock
+
+    @staticmethod
+    async def _drain(client, line):
+        reader = asyncio.StreamReader()
+        reader.feed_data(line.encode() + b"\n")
+        reader.feed_eof()
+        await client._drain_stderr(reader)
+
+    @staticmethod
+    def _cancels_written(client):
+        import json
+
+        frames = [
+            json.loads(c.args[0].decode()) for c in client._process.stdin.write.call_args_list
+        ]
+        return [f for f in frames if f.get("method") == "session/cancel"]
+
+    def _reads(self, client, clock, script):
+        """Each read costs 20 ms; ``script[n]`` runs on the n-th read (``"stderr"`` or a frame)."""
+        calls = {"n": 0}
+
+        async def read(*_args, **_kwargs):
+            clock.advance(0.02)
+            step = script.get(calls["n"])
+            calls["n"] += 1
+            if step == "stderr":
+                await self._drain(client, self._LINE)
+                return None
+            return step
+
+        client._read_message = AsyncMock(side_effect=read)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stale_eligible", [True, False], ids=["after-text", "before-text"])
+    async def test_a_newer_retryable_line_cancels_and_raises_it(
+        self, tmp_path, caplog, monkeypatch, stale_eligible
+    ):
+        client, clock = self._client(tmp_path, monkeypatch, stale_eligible=stale_eligible)
+        self._reads(client, clock, {0: "stderr"})
+
+        with patch("kiro_crew.acp.client._STALE_TURN_TIMEOUT", 0.05):
+            with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
+                with pytest.raises(acp_client.AcpError) as raised:
+                    async for _action, _msg in client._prompt_loop(
+                        req_id=21, timeout=FALLBACK_TIMEOUT_SECS
+                    ):
+                        pass
+
+        err = raised.value
+        assert err.transient is True
+        assert err.server_error is True
+        assert "No capacity available" not in str(err)
+        assert "No capacity available" in err.raw_detail
+        assert len(self._cancels_written(client)) == 1
+        assert "Treating as complete" not in caplog.text
+        assert "on session subagent:run-1" in caplog.text
+        assert "System step error (HTTP 503)" in caplog.text
+
+    _FRAME = acp_client.JsonRpcMessage(
+        method="session/update",
+        params={"sessionId": "sess-1", "update": {"sessionUpdate": "usage_update"}},
+    )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stale_eligible", [True, False], ids=["after-text", "before-text"])
+    @pytest.mark.parametrize(
+        "case",
+        ["older-than-a-frame", "non-retryable", "incognito", "temporary", "earlier-turn"],
+    )
+    async def test_the_cutoff_is_unchanged_without_a_newer_retryable_line(
+        self, tmp_path, caplog, monkeypatch, case, stale_eligible
+    ):
+        mode = case if case in ("incognito", "temporary") else "persistent"
+        client, clock = self._client(
+            tmp_path, monkeypatch, stale_eligible=stale_eligible, memory_mode=mode
+        )
+        # Read 30 (0.6 s, past the 0.05 s cutoff) answers the prompt itself, so a
+        # turn that reaches it was not cut.
+        done = acp_client.JsonRpcMessage(id=22, result={"stopReason": "end_turn"})
+        script = {0: "stderr", 30: done}
+        if case == "older-than-a-frame":
+            # The line is followed by a stdout frame inside the cutoff.
+            script[1] = self._FRAME
+        elif case == "non-retryable":
+            self._LINE = "Error 503, Message: No capacity available for model m-test"
+        elif case == "earlier-turn":
+            await self._drain(client, self._LINE)
+            clock.advance(0.02)
+            del script[0]
+        self._reads(client, clock, script)
+
+        actions = []
+        with patch("kiro_crew.acp.client._STALE_TURN_TIMEOUT", 0.05):
+            with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
+                async for action, _msg in client._prompt_loop(
+                    req_id=22, timeout=FALLBACK_TIMEOUT_SECS
+                ):
+                    actions.append(action)
+
+        assert self._cancels_written(client) == []
+        if stale_eligible:
+            assert "Treating as complete" in caplog.text
+        else:
+            # Before any text nothing arms the cutoff: the turn runs to its own end.
+            assert "Stale turn" not in caplog.text
+            assert actions[-1] == "complete"

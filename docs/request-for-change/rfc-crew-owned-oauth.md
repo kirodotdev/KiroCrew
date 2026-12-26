@@ -1,10 +1,10 @@
 ---
 title: Crew-owned OAuth for Connections -- the gateway runs OAuth and holds the tokens, harnesses get a stdio bridge
-status: draft
+status: partial
 author: zejiangg, with kirocrew agent session
 created: 2026-11-04
 last-audited: 2026-11-20
-audited-at: fc89562d69
+audited-at: 0c5d8bd5f3
 doc-pr: 29517
 implementation-prs: [29543, 32204, 32216, 32221, 33039, 33077, 33597, 33799, 33882, 34213, 34811, 35692, 36303]
 tracking-issues: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Crew-owned OAuth for Connections
 
-- Status: draft. Proposed for team review; the status has not been moved by a maintainer. Code has since shipped behind the `crew_oauth` feature preview (`src/kiro_crew/connections/crew_oauth.py`, `crew_oauth_proxy.py`, `crew_oauth_dcr.py`; #29543, #33039, #33077, #33597, #33799, #33882, #34213, #34811, #35692 and others in `implementation-prs`), and the amendments below record owner rulings. This document itself changes no code. Checked at `fc89562d69`.
+- Status: partial. Maintainer bolichen97 signed the direction and the MVP shape in a review comment on #29517 on 2026-11-04 ("Maintainer decision (security sign-off)"); the open questions stay open. Phases 1, 1b and 2 and the DCR cards of phase 4 are on main behind the default-off `crew_oauth` Feature Preview (`FEATURE_PREVIEW_FLAGS` in `config/sections_dashboard.py`); the phase 3 default-on flip is not done (checked at `0c5d8bd5f3`). Code shipped behind the `crew_oauth` feature preview (`src/kiro_crew/connections/crew_oauth.py`, `crew_oauth_proxy.py`, `crew_oauth_dcr.py`; #29543, #33039, #33077, #33597, #33799, #33882, #34213, #34811, #35692 and others in `implementation-prs`), and the amendments below record owner rulings. This document itself changes no code. Checked at `fc89562d69`.
 - Would amend [mcp-oauth-ownership.md](../architecture/design-notes/mcp-oauth-ownership.md) (the rule "Kiro Crew never reads or holds the credential") and the invariant in [connections.md](../system-specs/modules/connections.md). It picks up the "OAuth custody under the Agent SDK" option left open in [rfc-crew-agent-sdk-boundary.md](rfc-crew-agent-sdk-boundary.md).
 - Measured at Kiro Crew `origin/main` `4055dcd61e` (first written at `aff16f9886`; every cited Crew file and line was re-checked at `4055dcd61e`) and KAS `kiro-team/kiro-agent` `main` `d05183bc8d`.
 
@@ -599,7 +599,7 @@ The code alone is useless without the in-memory PKCE verifier and, for a confide
 
 **goose and deepseek (rows 3b, 3e).** They join the same set and use the same leaf. goose names the server in `_meta.goose.toolCall`; its `rawInput` is the `arguments` it sends to the MCP server, captured live in ask mode (`acp_frames/goose/crew-oauth-bridge-args-live.jsonl`). dsh has no identity channel: it names an MCP tool by the public name it registers and dispatches by, the `tool_call` title `mcp__<server>__<tool>`, and its `rawInput` is the arguments its MCP client sends (`acp_frames/deepseek/crew-oauth-bridge-args-live.jsonl`). Crew splits that title only for a Crew-owned Connection server, only when exactly one placed server fits, and reads the pair only for the Connection approval, like pi's envelope owner. It never sets the identity other auto-approve gates trust.
 
-**opencode stays out (row 3b).** Its live ask-mode capture (`acp_frames/opencode/crew-oauth-bridge-args-live.jsonl`, opencode 1.19.1) shows the `tool_call` and the `session/request_permission` frames both carry `rawInput` `{}`; the arguments arrive in the in-progress `tool_call_update` sent after the answer. An approval minted at the ask can therefore bind only `{}`, and every call that has arguments is refused. It joins once opencode states the arguments on the ask.
+**opencode stays out (row 3b).** Its live ask-mode capture (`acp_frames/opencode/crew-oauth-bridge-args-live.jsonl`, opencode 1.19.6) shows the `tool_call` and the `session/request_permission` frames both carry `rawInput` `{}`; the arguments arrive in the in-progress `tool_call_update` sent after the answer. An approval minted at the ask can therefore bind only `{}`, and every call that has arguments is refused. It joins once opencode states the arguments on the ask.
 
 ## Amendment 2026-11-10: Slack as a pre-registered client
 

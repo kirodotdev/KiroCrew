@@ -7,7 +7,8 @@ and questions, notifications, the periodic flush, context snapshots and yolo.
 Instance fields of ``DashboardState`` this module reads and writes:
 
 Writes: ``_bg_turn_cap``, ``_bg_turn_sema``, ``_bg_turns_running``,
-``_bg_turns_waiting``.
+``_bg_turns_waiting``, ``_web_push_drain``, ``_web_push_dropped``,
+``_web_push_queue``.
 Reads only: ``MAX_BACKGROUND_TURNS``, ``MAX_BACKGROUND_TURNS_CEIL``,
 ``_APPROVAL_TIMEOUT``, ``_BACKGROUND_APPROVAL_TIMEOUT_SECS``,
 ``_BACKGROUND_QUEUE_WAIT_SECS``, ``_approval_futures``, ``_log``,
@@ -28,7 +29,14 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.config.loader import _raw_config, config_dir
+from kiro_crew.config.loader import (
+    _raw_config,
+    config_dir,
+    config_local_path,
+    read_merged_config_files,
+)
+from kiro_crew.config.resolution import _deep_merge
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.dashboard_persistence import DashboardPersistenceCoordinator
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator, QuestionCoordinator
 from kiro_crew.dashboard.notification_coordinator import (
@@ -47,9 +55,9 @@ from kiro_crew.dashboard.state_parts.notification_log import (
     sweep_expired_notifications,
 )
 from kiro_crew.dashboard.state_parts.transcript_rows import _mark_permission_resolved
-from kiro_crew.dashboard.turn_dispatch import BackgroundTurnAbandoned, mark_turn_unstarted
 from kiro_crew.dashboard.websocket_hub import WebSocketHub
 from kiro_crew.messaging.link import is_channel_session_key
+from kiro_crew.notifications import inbox
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
 from kiro_crew.preview_text import strip_markdown_preview
 from kiro_crew.safety_override import safety_override
@@ -82,6 +90,9 @@ _PUSH_BODY_BYTES = 2000
 _PUSH_CHANNEL_BYTES = 128
 _PUSH_TS_BYTES = 64
 _PUSH_URL_BYTES = 384
+#: How many notes wait for Web Push while the drain sends. A longer burst keeps
+#: the newest: a closed device needs the latest state, not every step to it.
+_WEB_PUSH_QUEUE_MAX = 20
 
 
 def _truncate_bytes(text: str, byte_limit: int) -> str:
@@ -161,6 +172,10 @@ def _web_push_payload(note: dict[str, Any]) -> dict[str, Any]:
         # platform would swap a banner still on screen without alerting. Only a
         # keyed note meant to announce reaches Web Push, so each one asks to.
         notification["renotify"] = True
+    if note.get("no_sound") is True:
+        # The producer asked for no sound: the banner still shows, without the
+        # platform's alert sound or vibration (NotificationOptions.silent).
+        notification["silent"] = True
     return {"web_push": 8030, "notification": notification}
 
 
@@ -276,7 +291,9 @@ def approval_timeout_for(self: DashboardState, slot: "_ChatSlot") -> float:
     could not track either constant. See :attr:`_ChatSlot.unattended` for
     why app-ownership is the detector.
     """
-    if slot.unattended:
+    # A local grant's session waits as an attended one does: its owner answers from
+    # another client (the Owner approval routes), not from a tab on this session.
+    if slot.unattended and not grant_of(slot):
         return float(self._BACKGROUND_APPROVAL_TIMEOUT_SECS)
     return float(self._APPROVAL_TIMEOUT)
 
@@ -284,7 +301,8 @@ def approval_timeout_for(self: DashboardState, slot: "_ChatSlot") -> float:
 def effective_max_background_turns(self: DashboardState) -> int:
     """Configured cap on concurrent unattended turns.
 
-    Reads ``config.json → dashboard.max_background_turns`` (same
+    Reads ``dashboard.max_background_turns`` from ``config.json`` with
+    ``config.local.json`` merged over it (same
     ``_raw_config`` route ``sandbox.py`` and ``mcp_gateway/pool.py`` use for
     their tunables) and clamps to ``[1, MAX_BACKGROUND_TURNS_CEIL]`` so an
     operator can widen the fleet without editing code but can never remove
@@ -292,9 +310,9 @@ def effective_max_background_turns(self: DashboardState) -> int:
     than failing a turn.
     """
     try:
-        raw = (_raw_config().get("dashboard") or {}).get(
-            "max_background_turns", self.MAX_BACKGROUND_TURNS
-        )
+        # config.local.json merged over config.json, as the loader reads them.
+        merged = _deep_merge(_raw_config(), read_merged_config_files(config_local_path()))
+        raw = (merged.get("dashboard") or {}).get("max_background_turns", self.MAX_BACKGROUND_TURNS)
         val = int(raw)
     except Exception:
         self._log.debug("background-turn cap config unavailable; using default", exc_info=True)
@@ -335,6 +353,18 @@ def background_turn_stats(self: DashboardState) -> dict[str, int]:
     }
 
 
+def _push_background_wait(state: DashboardState) -> None:
+    """Push the slot list for a change of a row's ``background_queued``.
+
+    Runs inside the permit accounting of :func:`run_background_turn`, so a failed
+    push only logs: the slots broadcast raises on any slot's unserializable value.
+    """
+    try:
+        state.push_slots_update()
+    except Exception:  # noqa: BLE001 - a broadcast fault must not cost the turn its permit
+        state._log.error("slot list push at a background-turn wait failed", exc_info=True)
+
+
 async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any) -> Any:
     """Await *coro* under the unattended-turn cap.
 
@@ -342,13 +372,28 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
     issue it was mid-way through, while a queued one only starts late. An
     attended slot is passed straight through, so this wrapper is inert for
     every human session and adds no semaphore traffic to the interactive
-    path.
+    path. While a turn waits, its slot's row reads ``background_queued``. The slot
+    list is pushed when the wait begins and when the turn takes its permit; a turn
+    that gives up or is cancelled leaves that push to its teardown, which ends
+    ``running`` in the same frame.
     """
     if not slot.unattended:
         return await coro
+    # Imported here: turn_dispatch loads the ACP client, which test_package_import_ratchet
+    # keeps out of a fresh import of the dashboard state.
+    from kiro_crew.dashboard.turn_dispatch import (
+        BackgroundTurnAbandoned,
+        hold_turn_limit,
+        mark_turn_unstarted,
+    )
+
     sema = self._background_turn_sema()
     queued = sema.locked()
+    start_limit = None
     if queued:
+        # The turn has not started while it waits, so the wait spends none of its
+        # time limit: the limit counts in full from the permit.
+        start_limit = hold_turn_limit()
         self._bg_turns_waiting += 1
         # info, not debug: this is the difference between "the fleet is
         # throttled" and "a worker is hung", and it is the only signal a
@@ -361,6 +406,9 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
             self._bg_turns_waiting,
         )
     try:
+        if queued:
+            slot._background_waits += 1
+            _push_background_wait(self)
         await asyncio.wait_for(sema.acquire(), timeout=self._BACKGROUND_QUEUE_WAIT_SECS)
     except asyncio.TimeoutError:
         coro.close()
@@ -383,8 +431,18 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
     finally:
         if queued:
             self._bg_turns_waiting -= 1
+            slot._background_waits -= 1
     self._bg_turns_running += 1
     try:
+        if start_limit is not None:
+            # Here, in the try whose finally releases the permit, so a push fault cannot keep it.
+            _push_background_wait(self)
+            try:
+                start_limit()
+            except BaseException:
+                coro.close()
+                mark_turn_unstarted(slot)
+                raise
         return await coro
     finally:
         self._bg_turns_running -= 1
@@ -403,27 +461,48 @@ def disable_yolo(self: DashboardState) -> None:
 
 
 def is_yolo_active(self: DashboardState) -> bool:
-    """Return whether safety override is active (delegates to safety_override module)."""
-    return safety_override().is_active()
+    """Whether any YOLO is live: the gateway grant, or one chat's own (``chat_yolo``).
+
+    Callers AND it with :func:`yolo_reaches`, which says whether the live grant
+    reaches a given slot, so a per-chat YOLO answers only its own chat.
+    """
+    from kiro_crew.dashboard import chat_yolo
+
+    return safety_override().is_active() or chat_yolo.any_live()
 
 
-def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = False) -> bool:
+def yolo_reaches(
+    self: DashboardState, slot: Any, *, channel_origin: bool = False, any_turn: bool = False
+) -> bool:
     """Whether a live YOLO grant (``is_yolo_active``) reaches a dashboard turn in *slot*.
 
     ``gateway --approval yolo``'s grant (``is_cli_launch``) is the dashboard's only: a
     turn a channel message started or steered, or a slot linked to a channel, keeps
     asking as it did before the flag armed a grant. Callers AND it with
-    ``is_yolo_active``.
+    ``is_yolo_active``. With no gateway grant, a chat's own YOLO reaches its slot
+    only (``effective_mode.chat_yolo_reaches``). Never a job's wake that takes no
+    grant (``background_tasks.running_wake_takes_no_grant``). *any_turn* asks for work the
+    chat started earlier (``chat_yolo_reaches``), so the turn running now is not read.
     """
+    from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
+
+    if not any_turn and running_wake_takes_no_grant(slot):
+        return False
+    if not safety_override().has_grant():
+        from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
+
+        return chat_yolo_reaches(slot, channel_origin=channel_origin, any_turn=any_turn)
     if safety_override().is_cli_launch is not True:
         return True
     linked_key = getattr(slot, "linked_session_key", "") or ""
     linked = is_channel_session_key(linked_key) or bool(getattr(slot, "_slack_channel", ""))
     # The opener's provenance (``_turn_channel_origin``) holds for the whole turn,
-    # even if the slot is unlinked mid-turn, as does a channel steer's narrowing.
+    # even if the slot is unlinked mid-turn, as does a channel steer's narrowing
+    # and the origin of a workflow run whose end the turn reads.
     from_channel = channel_origin or any(
         getattr(slot, name, False) is True
-        for name in ("_turn_channel_origin", "_turn_channel_narrowed")
+        for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_run_from_channel")
+        if not any_turn
     )
     return not (from_channel or linked)
 
@@ -442,13 +521,22 @@ async def request_approval(
     task_index: int | None = None,
     on_host_decision: Callable[[str], object] | None = None,
     person_only: bool = False,
+    yolo_answers: bool = False,
+    aws_first_use: str = "",
+    soft_confirm: str = "",
+    soft_confirm_why: str = "",
+    session_allow: str = "",
+    deny_override: dict[str, str] | None = None,
+    requester: str = "",
 ) -> bool:
     """Request interactive approval and deny on timeout or cancellation.
 
     A task runner gate passes ``run_task_id`` and ``task_index``; the
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
-    see ``ApprovalCoordinator.request``, which also reads *person_only*.
+    see ``ApprovalCoordinator.request``, which also reads *person_only*, *yolo_answers*,
+    *aws_first_use*, *soft_confirm*, *soft_confirm_why*, *session_allow*, *deny_override*
+    and *requester*.
     """
     return await _approvals_for(self).request(
         self,
@@ -465,6 +553,13 @@ async def request_approval(
         task_index=task_index,
         on_host_decision=on_host_decision,
         person_only=person_only,
+        yolo_answers=yolo_answers,
+        aws_first_use=aws_first_use,
+        soft_confirm=soft_confirm,
+        soft_confirm_why=soft_confirm_why,
+        session_allow=session_allow,
+        deny_override=deny_override,
+        requester=requester,
     )
 
 
@@ -593,11 +688,13 @@ def resolve_slot_approval(
     *,
     rejected_once: bool = False,
     expected_future: asyncio.Future[str] | None = None,
+    by_session: bool = False,
 ) -> bool:
     """Resolve one approval on *slot*'s own future, skipping state-level approvals.
 
     *expected_future* pins the one request the caller judged: the call fails
-    when the slot now holds a different future under the same id.
+    when the slot now holds a different future under the same id. *by_session*: the
+    owner's yes on another card answers this one.
     """
     return _approvals_for(self).resolve_on_slot(
         self,
@@ -607,6 +704,7 @@ def resolve_slot_approval(
         rejected_once=rejected_once,
         permission_marker=_permission_marker(),
         expected_future=expected_future,
+        by_session=by_session,
     )
 
 
@@ -614,6 +712,15 @@ def _redact_questions(self: DashboardState, questions: list[dict]) -> list[dict]
     """Redact questions and reject text collisions introduced by redaction."""
     return _questions_for(self).redact_questions(
         questions,
+        redact_url=redact_exfiltration_urls,
+        redact_secret=redact_credentials,
+    )
+
+
+def _redact_brief(self: DashboardState, brief: dict[str, str] | None) -> dict[str, str]:
+    """Redact a question card's brief as its questions are redacted."""
+    return _questions_for(self).redact_brief(
+        brief,
         redact_url=redact_exfiltration_urls,
         redact_secret=redact_credentials,
     )
@@ -711,6 +818,7 @@ async def request_question(
     slot_key: str,
     questions: list[dict],
     timeout: int | None = None,
+    brief: dict[str, str] | None = None,
 ) -> dict[str, str] | None:
     """Run the legacy blocking owner question round-trip."""
     return await _questions_for(self).request(
@@ -719,6 +827,7 @@ async def request_question(
         slot_key,
         questions,
         timeout,
+        brief,
     )
 
 
@@ -745,10 +854,26 @@ def resolve_question(
 
 
 async def open_agent_ask(
-    self: DashboardState, ask_id: str, slot_key: str, session_key: str, questions: list[dict]
+    self: DashboardState,
+    ask_id: str,
+    slot_key: str,
+    session_key: str,
+    questions: list[dict],
+    brief: dict[str, str] | None = None,
 ) -> int | None:
-    """Open a blocking MCP ask, or return ``None`` when live asks fill the cap."""
-    return await _questions_for(self).open_agent_ask(self, ask_id, slot_key, session_key, questions)
+    """Open a blocking MCP ask, or return ``None`` when live asks fill the cap.
+
+    A Bot's turn that asks nobody (``background_tasks.slot_asks_nobody``) opens no
+    card: ``0``, as when no client is there to answer it.
+    """
+    from kiro_crew.dashboard.background_tasks import slot_asks_nobody, wake_waits
+
+    slot = (getattr(self, "_slots", None) or {}).get(slot_key)
+    if slot is not None and (slot_asks_nobody(slot) or wake_waits(self, slot)):
+        return 0
+    return await _questions_for(self).open_agent_ask(
+        self, ask_id, slot_key, session_key, questions, brief
+    )
 
 
 async def wait_agent_ask(
@@ -778,8 +903,8 @@ async def _flush_loop(self: DashboardState) -> None:
 
 def flush_slot_now(
     self: DashboardState, slot: _ChatSlot, takeover_basis: TakeoverBasis | None = None
-) -> None:
-    _persistence_for(self).flush_slot_now(self, slot, takeover_basis=takeover_basis)
+) -> bool:
+    return _persistence_for(self).flush_slot_now(self, slot, takeover_basis=takeover_basis)
 
 
 def _flush_dirty_slots(self: DashboardState) -> None:
@@ -803,16 +928,21 @@ def notify(
     member: dict[str, str] | None = None,
     publisher_session: str | None = None,
     i18n: dict[str, Any] | None = None,
-) -> None:
-    """Validate and deliver a legacy notification without raising.
+    dnd_exempt: bool = False,
+    waits_on_person: bool = False,
+    kas_ask: str = "",
+) -> dict[str, Any] | None:
+    """Validate and deliver a legacy notification without raising; return the note.
 
     ``channel`` overrides the system channel ``kind`` maps to (see
     :func:`payload_from_legacy`); ``kind`` still reaches the frontend.
     ``member`` attributes the note to the crewmate that published it.
     ``publisher_session`` is the attested session publishing it; its mute applies.
     ``i18n`` names the dashboard copy the bell renders in the reader's language.
+    ``dnd_exempt`` marks a note Do Not Disturb must not hold; a session mute still applies.
+    ``waits_on_person`` marks a note that waits on the person (``notifications.inbox``).
     """
-    _notifications_for(self).notify(
+    return _notifications_for(self).notify(
         self,
         kind,
         title,
@@ -824,36 +954,63 @@ def notify(
         member=member,
         publisher_session=publisher_session,
         i18n=i18n,
+        dnd_exempt=dnd_exempt,
+        waits_on_person=waits_on_person,
+        **inbox.wait_fields(kas_ask=kas_ask),
     )
 
 
 def _fan_out_web_push(self: DashboardState, note: dict[str, Any]) -> None:
-    """Schedule Web Push delivery of a note to every browser subscription.
+    """Queue Web Push delivery of a note to every browser subscription.
 
     Called from the delivery sink (synchronous). Web Push is network I/O, so
-    this only schedules the send and returns. On the event loop it creates a
-    task there. Off the loop (a note raised from a worker thread, such as
-    ``asyncio.to_thread(state.notify, ...)``) it hands the send to the serving
-    loop with ``run_coroutine_threadsafe``. Only a state that has never seen a
-    loop (a synchronous unit test) skips the push. Best-effort by contract: a
-    failed push must never affect the in-app notification that already landed.
+    this only queues the note on the serving loop and returns: directly when
+    called there, through ``call_soon_threadsafe`` from anywhere else (a note
+    raised from a worker thread, such as ``asyncio.to_thread(state.notify,
+    ...)``). The queue is touched only on that loop. Only a state that has never
+    seen a loop (a synchronous unit test) skips the push. Best-effort by
+    contract: a failed push must never affect the in-app notification that
+    already landed.
     """
-    running = self._running_loop()
-    if running is not None:
-        # Held until done: the loop keeps only a weak reference to a task.
-        task = running.create_task(self._send_web_push_all(note))
-        self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
-        return
     loop = self.serving_loop
     if loop is None or loop.is_closed():
         logger.debug("Web push skipped: no event loop to schedule it on")
         return
-    asyncio.run_coroutine_threadsafe(self._send_web_push_all(note), loop)
+    if self._running_loop() is loop:
+        _queue_web_push(self, note)
+    else:
+        loop.call_soon_threadsafe(_queue_web_push, self, note)
 
 
-async def _send_web_push_all(self: DashboardState, note: dict[str, Any]) -> None:
-    """Encrypt-and-POST a note to every stored subscription; prune dead ones."""
+def _queue_web_push(state: DashboardState, note: dict[str, Any]) -> None:
+    """Add a note to the push queue and start the drain when none is running.
+
+    One drain sends every queued note, so a burst keeps one note's sends in
+    flight at a time, however many notes arrive. A full queue drops its oldest.
+    """
+    queue = state._web_push_queue
+    if len(queue) == queue.maxlen:
+        state._web_push_dropped += 1
+    queue.append(note)
+    drain = state._web_push_drain
+    if drain is None or drain.done():
+        # Held in a field until done: the loop keeps only a weak reference to a task.
+        state._web_push_drain = asyncio.get_running_loop().create_task(state._send_web_push_all())
+
+
+async def _send_web_push_all(self: DashboardState) -> None:
+    """Encrypt-and-POST each queued note to every stored subscription; prune dead ones.
+
+    The drain :func:`_queue_web_push` starts; at most one runs at a time. Notes
+    go out one at a time, in arrival order, through one session (a note queued
+    while it closes gets a second one). The session's connector reuses a cached
+    answer for a push host, and a send to a host whose lookup is still running
+    joins that lookup, so within a session each push host holds one thread of
+    the shared default executor, not one per note. The VAPID keys are read once
+    per session. A slow push host delays the notes behind it, up to the
+    session's 15 s timeout per note.
+    """
+    queue = self._web_push_queue
     # Imported here, not at module top: web_push pulls in `cryptography`, and
     # the dashboard state sits on the tool-approval import chain
     # (slack.gateway -> dashboard.server -> … -> state). A top-level import
@@ -861,32 +1018,58 @@ async def _send_web_push_all(self: DashboardState, note: dict[str, Any]) -> None
     # a host whose cryptography wheel does not load
     # (test_approval_chain_no_cryptography). The fan-out is the only user.
     try:
-        from kiro_crew.notifications.web_push import (
-            PushResult,
-            public_push_session,
-            send_web_push,
-        )
+        from kiro_crew.notifications.web_push import load_vapid_keys, public_push_session
 
-        # Offloaded: the first read loads the subscriptions file.
-        subscriptions = await asyncio.to_thread(self.push_subscription_store.all)
-        if not subscriptions:
-            return
+        # Checked again once the session has closed: a note queued while it
+        # closed found this drain still running, so it is this drain's to send.
+        while queue:
+            # Offloaded: the first read loads the subscriptions file.
+            if not await asyncio.to_thread(self.push_subscription_store.all):
+                queue.clear()
+                break
+            vapid = await asyncio.to_thread(load_vapid_keys)
+            async with public_push_session() as session:
+                while queue:
+                    await _push_note(self, session, vapid, queue.popleft())
+    except Exception:
+        # The queued notes cannot be sent, so they go the way of any failed
+        # push rather than out late with the next note. The task is fire and
+        # forget, so the error is logged rather than left unretrieved; the
+        # in-app notes already landed.
+        queue.clear()
+        logger.warning("Web push fan-out failed", exc_info=True)
+    finally:
+        dropped, self._web_push_dropped = self._web_push_dropped, 0
+        if dropped:
+            logger.warning("Web push dropped %d older notes during a burst", dropped)
+
+
+async def _push_note(
+    state: DashboardState, session: Any, vapid: tuple[Any, str], note: dict[str, Any]
+) -> None:
+    """POST one note to every stored subscription and prune the dead ones.
+
+    A failure is logged and ends only this note, so the drain goes on to the
+    next one.
+    """
+    # Imported here for the reason given in _send_web_push_all.
+    from kiro_crew.notifications.web_push import PushResult, send_web_push
+
+    try:
+        subscriptions = await asyncio.to_thread(state.push_subscription_store.all)
         payload = _web_push_payload(note)
-        async with public_push_session() as session:
-            results = await asyncio.gather(
-                *(send_web_push(session, sub, payload) for sub in subscriptions),
-                return_exceptions=True,
-            )
+        results = await asyncio.gather(
+            *(send_web_push(session, sub, payload, vapid) for sub in subscriptions),
+            return_exceptions=True,
+        )
         for sub, result in zip(subscriptions, results):
             # A 404/410 is the push service's authoritative "this subscription
             # is dead" (RFC 8030); drop it so the store does not accumulate
             # tombstones and re-POST to it every notification. remove() does an
             # atomic file write, so offload it rather than blocking the loop.
             if isinstance(result, PushResult) and result.gone:
-                await asyncio.to_thread(self.push_subscription_store.remove, sub["endpoint"])
+                await asyncio.to_thread(state.push_subscription_store.remove, sub["endpoint"])
     except Exception:
-        # The task is fire and forget, so an error here is logged rather than
-        # left as an unretrieved task exception; the in-app note already landed.
         logger.warning("Web push fan-out failed", exc_info=True)
 
 
@@ -1006,9 +1189,10 @@ async def clear_visible_notifications(
 
 
 async def acknowledge_visible_notifications(
-    self: DashboardState, hidden: Callable[[dict[str, Any]], bool]
-) -> bool:
-    """Persist, then acknowledge the unread notes *hidden* does not withhold."""
+    self: DashboardState, hidden: Callable[[dict[str, Any]], bool] | None
+) -> list[Any] | None:
+    """Persist, then acknowledge the unread notes *hidden* does not withhold: their stamps,
+    or ``None`` when they could not be written."""
     return await _notifications_for(self).acknowledge_visible(self, hidden)
 
 

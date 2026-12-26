@@ -9,10 +9,10 @@ import type { CronJob } from '../types'
  * A cron run that did its work but had SOME tool calls refused by the security
  * gate keeps `last_status: "error"` on purpose (it lost work, so it is not
  * `ok`), and names the loss in `last_error` as "N of M tool call(s) blocked by
- * the security gate: ...". The Schedule page reads that reason and shows the
- * run as its own state, "Partial", rather than the "Error" a run that died
- * shows. The label is short so it fits the Status column's default width in
- * every locale; the hover title says what the state means and what was lost.
+ * the security gate: ...". The Schedule page reads that reason and words the
+ * last run as its own state, "Partial", rather than the "Failed" a run
+ * that died shows; the hover title says what the state means. The reason
+ * itself is error text, so it stays in the job panel's `ErrorNotice`.
  */
 
 const PARTIAL = '1 of 54 tool call(s) blocked by the security gate: Write /vault/daily.md (Blocked by security policy: write outside workspace)'
@@ -73,12 +73,12 @@ describe('isPartlyBlocked', () => {
   })
 })
 
-describe('SchedulePage Status column, partly blocked run', () => {
+describe('SchedulePage Next Run cell, partly blocked run', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
-  it('shows "Partial", not "Error", for a run that lost one call', async () => {
+  it('shows "Partial", not "Failed", for a run that lost one call', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({
       jobs: [mkJob({ name: 'Vault digest', last_status: 'error', last_error: PARTIAL })],
@@ -88,14 +88,16 @@ describe('SchedulePage Status column, partly blocked run', () => {
     await waitFor(() => expect(screen.getByText('Vault digest')).toBeInTheDocument())
 
     const row = rowOf('Vault digest')
-    const badge = within(row).getByText('Partial')
-    // On hover the badge says what the state means, then what was lost, so the
-    // reader need not open the job.
-    expect(badge).toHaveAttribute('title', `${HINT}\n${PARTIAL}`)
-    expect(within(row).queryByText('Error')).not.toBeInTheDocument()
+    const note = within(row).getByTestId('cron-partly-blocked-note')
+    // On hover the line says what the state means. The reason (`last_error`)
+    // is error text, which a hover-only title does not surface: it stays in
+    // the job panel.
+    expect(note).toHaveAttribute('title', HINT)
+    expect(note.getAttribute('title')).not.toContain(PARTIAL)
+    expect(within(row).queryByTestId('cron-failed-note')).not.toBeInTheDocument()
   })
 
-  it('keeps "Error" for a run whose every call was blocked, and for other failures', async () => {
+  it('keeps "Failed" for a run whose every call was blocked, and for other failures', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({
       jobs: [
@@ -110,12 +112,12 @@ describe('SchedulePage Status column, partly blocked run', () => {
 
     for (const name of ['Blocked job', 'Crashed job', 'Script job']) {
       const row = rowOf(name)
-      expect(within(row).getByText('Error')).toBeInTheDocument()
-      expect(within(row).queryByText('Partial')).not.toBeInTheDocument()
+      expect(within(row).getByTestId('cron-failed-note')).toHaveTextContent(/^Failed/)
+      expect(within(row).queryByTestId('cron-partly-blocked-note')).not.toBeInTheDocument()
     }
   })
 
-  it('leaves a clean run and a paused job as they were', async () => {
+  it('words a clean run as its last run, and a paused job as paused', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({
       jobs: [
@@ -127,8 +129,9 @@ describe('SchedulePage Status column, partly blocked run', () => {
     renderWithProviders(<SchedulePage />)
     await waitFor(() => expect(screen.getByText('Clean job')).toBeInTheDocument())
 
-    expect(within(rowOf('Clean job')).getByText('OK')).toBeInTheDocument()
+    expect(within(rowOf('Clean job')).getByText(/^Last run /)).toBeInTheDocument()
     expect(within(rowOf('Paused job')).getByText('Paused')).toBeInTheDocument()
-    expect(within(rowOf('Paused job')).queryByText('Partial')).not.toBeInTheDocument()
+    // Line 1 is the pause; line 2 still says how the last run ended.
+    expect(within(rowOf('Paused job')).getByTestId('cron-partly-blocked-note')).toBeInTheDocument()
   })
 })

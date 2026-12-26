@@ -70,6 +70,22 @@ class TestEmbedLogsCarryNoMemoryText:
             assert store._try_embed(self._SENTINEL) is None
         self._assert_not_logged(caplog)
 
+    def test_success_line_names_a_store_embed(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, opened
+    ) -> None:
+        """Every store embed logs one line, so it must not claim to be a migration.
+
+        Recall queries, memory writes and consolidation all go through
+        ``_try_embed``; a line labelled "migration" read as a stuck migration loop.
+        """
+        store = self._store(tmp_path, opened=opened)
+        store.embed_fn = lambda _t: [0.1, 0.2]
+        with caplog.at_level(logging.DEBUG, logger="kiro_crew.vector_memory"):
+            assert store._try_embed("what did we decide", query=True) == [0.1, 0.2]
+        messages = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.vector_memory"]
+        assert "Store embed: dim=2 text_len=18 query=True" in messages
+        assert not any("migration" in m for m in messages)
+
 
 class TestEmbedFnLazyRebind:
     """Tests for lazy embed_fn rebinding via embed_fn_factory.
@@ -1324,7 +1340,7 @@ class TestPromotionSkipIsObservable:
 
         store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db", embedding_dim=8))
         store.init()
-        store._faiss_index = None  # keep the promotion corpus independent of optional dedup
+        store._dedup_threshold = 1.01  # keep the promotion corpus independent of optional dedup
         store.embed_fn = lambda text: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
         for i in range(3):
@@ -1365,7 +1381,7 @@ class TestPromotionSkipIsObservable:
 
         store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db", embedding_dim=8))
         store.init()
-        store._faiss_index = None  # keep the promotion corpus independent of optional dedup
+        store._dedup_threshold = 1.01  # keep the promotion corpus independent of optional dedup
         store.embed_fn = lambda text: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
         for i in range(3):
@@ -1401,7 +1417,7 @@ class TestPromotionSkipIsObservable:
 
         store = opened(VectorMemoryStore(db_path=tmp_path / "mem.db", embedding_dim=8))
         store.init()
-        store._faiss_index = None  # keep the promotion corpus independent of optional dedup
+        store._dedup_threshold = 1.01  # keep the promotion corpus independent of optional dedup
         store.embed_fn = lambda text: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
         for i in range(3):

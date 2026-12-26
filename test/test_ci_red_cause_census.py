@@ -11,6 +11,7 @@ The main-red issue body is built by the watcher's own renderer
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import importlib.util
 import json
 from pathlib import Path
@@ -164,19 +165,37 @@ def test_flaky_wins_over_diff() -> None:
 
 
 @pytest.mark.parametrize(
-    ("opened", "closed", "cause"),
+    ("opened", "closed", "cause", "evidence"),
     [
-        (f"{DAY}T08:00:00Z", None, "broken_main"),
-        (f"{DAY}T08:00:00Z", f"{DAY}T12:00:00Z", "broken_main"),
-        (f"{DAY}T08:00:00Z", f"{DAY}T09:00:00Z", "diff"),
-        (f"{DAY}T10:30:00Z", None, "diff"),
+        (f"{DAY}T08:00:00Z", None, "broken_main", f"#900 {TEST_ID}"),
+        (f"{DAY}T08:00:00Z", f"{DAY}T12:00:00Z", "broken_main", f"#900 {TEST_ID}"),
+        (f"{DAY}T08:00:00Z", f"{DAY}T09:00:00Z", "diff", TEST_ID),
+        (f"{DAY}T10:30:00Z", None, "broken_main", f"#900 filed later: {TEST_ID}"),
+        (f"{DAY}T23:59:59Z", None, "broken_main", f"#900 filed later: {TEST_ID}"),
+        ("2026-11-21T00:00:00Z", None, "diff", TEST_ID),
     ],
+    ids=["open", "closed-later", "closed-before", "filed-later", "filed-at-day-end", "next-day"],
 )
-def test_broken_main_needs_the_issue_open_when_the_job_started(
-    opened: str, closed: str | None, cause: str
+def test_broken_main_needs_the_issue_open_when_the_job_started_or_filed_later_that_day(
+    opened: str, closed: str | None, cause: str, evidence: str
 ) -> None:
     job = job_of(check_run(1, notes=[failing()]))
-    assert CENSUS.classify(job, None, [main_red(opened=opened, closed=closed)], {})[0] == cause
+    got, why = CENSUS.classify(job, None, [main_red(opened=opened, closed=closed)], {})
+    assert (got, why) == (cause, evidence)
+
+
+def test_an_issue_open_when_the_job_started_wins_over_one_filed_later() -> None:
+    other = "test/test_beta.py::test_two"
+    job = job_of(check_run(1, notes=[failing(), failing(nodeid=other)]))
+    later = main_red(opened=f"{DAY}T11:00:00Z", number=901)
+    open_one = main_red(nodeids=(other,), number=902)
+    assert CENSUS.classify(job, None, [later, open_one], {}) == ("broken_main", f"#902 {other}")
+
+
+def test_an_issue_filed_later_that_day_still_needs_the_failing_test() -> None:
+    job = job_of(check_run(1, notes=[failing()]))
+    later = main_red(nodeids=("test/test_beta.py::test_two",), opened=f"{DAY}T11:00:00Z")
+    assert CENSUS.classify(job, None, [later], {})[0] == "diff"
 
 
 def test_broken_main_matches_a_node_id_with_an_xdist_group_suffix() -> None:
@@ -697,19 +716,32 @@ def test_check_suites_are_read_ten_to_a_call_and_only_for_runs_with_a_red_job() 
 # -- the main-red issues ------------------------------------------------------
 
 
-def test_main_red_issues_are_the_watchers_own_and_overlap_the_window() -> None:
+def test_main_red_issues_are_the_watchers_own_and_not_closed_before_the_window() -> None:
     ours = watcher_issue([TEST_ID + "@serial"], f"{DAY}T08:00:00Z", None)
     by_person = {**ours, "number": 901, "author": {"__typename": "User", "login": "someone"}}
     no_record = {**ours, "number": 902, "body": "Main is red, trust me."}
     closed_before = {**ours, "number": 903, "closedAt": "2026-11-19T10:00:00Z"}
-    opened_after = {**ours, "number": 904, "createdAt": "2026-11-21T00:00:01Z"}
-    gh = FakeGh(issues=issues_of(ours, by_person, no_record, closed_before, opened_after))
+    gh = FakeGh(issues=issues_of(ours, by_person, no_record, closed_before))
 
-    found = CENSUS.read_main_red(api_for(gh), REPO, f"{DAY}T00:00:00Z", "2026-11-21T00:00:00Z")
+    found = CENSUS.read_main_red(api_for(gh), REPO, f"{DAY}T00:00:00Z")
 
     assert [(issue.number, issue.nodeids) for issue in found] == [(900, frozenset({TEST_ID}))]
     assert [gh.calls[0][1]["owner"], gh.calls[0][1]["name"]] == REPO.split("/")
     assert 'labels: ["main-red"]' in gh.calls[0][1]["query"]
+
+
+def test_a_job_that_starts_after_the_window_ends_still_meets_its_issue() -> None:
+    """A run created at 23:58 whose job starts at 00:05 and whose issue is filed at 00:30."""
+    gh = FakeGh(issues=issues_of(watcher_issue([TEST_ID], "2026-11-21T00:30:00Z", None)))
+    job = job_of(check_run(1, notes=[failing()]))._replace(started_at="2026-11-21T00:05:00Z")
+
+    found = CENSUS.read_main_red(api_for(gh), REPO, f"{DAY}T00:00:00Z")
+
+    assert CENSUS.classify(job, None, found, {}) == (
+        "broken_main",
+        f"#900 filed later: {TEST_ID}",
+    )
+    assert len(gh.calls) == 1
 
 
 # -- the whole census ---------------------------------------------------------
@@ -952,6 +984,35 @@ def test_a_cell_a_spreadsheet_would_run_is_written_as_text() -> None:
     assert CENSUS._cell("@SUM(1)") == "'@SUM(1)"
     assert CENSUS._cell("step: Run tests") == "step: Run tests"
     assert CENSUS._cell(41) == "41"
+    assert CENSUS._cell("\t=cmd") == "' =cmd"
+    assert CENSUS._cell("a\r\nb\x00c\x1b[0m\x7f") == "a  b c [0m "
+
+
+def test_a_name_reaches_the_csv_only_never_the_summary_or_what_is_printed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job = "build\r\n::error::forged <img src=x onerror=1> | [x](http://e.invalid)"
+    workflow = "CI\n::warning::forged-workflow"
+    red = connection([check_run(41, name=job, notes=[note("::error::forged-note\r\n## h")])])
+    gh = FakeGh(
+        workflows=workflows_page(workflow),
+        runs=runs_pages({None: connection([run_node(400, f"{DAY}T04:00:00Z", red=1)])}),
+        suites=suites_of({"CS_400": (red, connection([]))}),
+        log=lambda fields: None,
+    )
+
+    assert CENSUS.main(census_args(tmp_path), api=api_for(gh), clock=ticks(0.0, 1.0)) == 0
+
+    captured = capsys.readouterr()
+    summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    for text in (summary, captured.out, captured.err):
+        assert "forged" not in text and "onerror" not in text
+    assert "forged" not in (tmp_path / "summary.json").read_text(encoding="utf-8")
+    (row,) = read_csv(tmp_path)
+    assert row["job"] == "build  ::error::forged <img src=x onerror=1> | [x](http://e.invalid)"
+    assert row["workflow"] == "CI ::warning::forged-workflow"
+    raw = (tmp_path / "red-jobs.csv").read_bytes()
+    assert raw.count(b"\n") == 2 and b"\r" not in raw
 
 
 # -- the summary's edges ------------------------------------------------------
@@ -1073,6 +1134,53 @@ def test_the_reserve_can_be_lowered_by_flag(tmp_path: Path) -> None:
     assert CENSUS.main(args, api=api_for(gh), clock=ticks(0.0, 1.0)) == 0
     assert gh.kinds() == ["budget", "issues", "workflows", "runs"]
     assert json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["partial"] is None
+
+
+def bucket_resetting_in(seconds: int, remaining: int = 1999) -> dict[str, Any]:
+    reset = (THE_20TH + dt.timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"rateLimit": {"cost": 1, "remaining": remaining, "resetAt": reset}}
+
+
+def census_waiting_up_to_1800s(tmp_path: Path, gh: FakeGh, waits: list[float]) -> int:
+    api = CENSUS.Api(run=gh, sleep=waits.append, now=lambda: THE_20TH)
+    args = census_args(tmp_path, "--wait-for-reset-seconds", "1800")
+    return int(CENSUS.main(args, api=api, clock=ticks(0.0, 1.0)))
+
+
+def test_under_the_reserve_a_near_reset_is_waited_out_and_the_census_goes_on(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    waits: list[float] = []
+    gh = FakeGh(
+        budget=lambda fields: bucket_resetting_in(60),
+        workflows=workflows_page("CI"),
+        runs=runs_pages({None: connection([])}),
+    )
+    assert census_waiting_up_to_1800s(tmp_path, gh, waits) == 0
+    assert waits == [60 + CENSUS.RESET_MARGIN_SECONDS]
+    assert "Reset wait: 65s\n" in capsys.readouterr().out
+    assert gh.kinds() == ["budget", "issues", "workflows", "runs"]
+    assert json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["partial"] is None
+
+
+def test_a_reset_further_off_than_the_wait_left_stops_as_without_one(tmp_path: Path) -> None:
+    waits: list[float] = []
+    gh = FakeGh(budget=lambda fields: bucket_resetting_in(1800))
+    assert census_waiting_up_to_1800s(tmp_path, gh, waits) == CENSUS.PARTIAL_EXIT
+    assert (waits, gh.kinds()) == ([], ["budget"])
+    summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
+    assert summary["partial"].startswith("1999 GraphQL points left, under the --reserve-points")
+
+
+def test_a_reply_sent_before_the_reset_it_waited_out_leaves_the_new_count_alone() -> None:
+    stale = bucket_resetting_in(60, remaining=1998)
+    replies = iter([bucket_resetting_in(60), stale, bucket_resetting_in(3660, remaining=9000)])
+    waits: list[float] = []
+    gh = FakeGh(budget=lambda fields: next(replies))
+    api = CENSUS.Api(run=gh, sleep=waits.append, now=lambda: THE_20TH, max_wait=1800)
+    for _ in range(3):
+        api.check_budget()
+    assert (waits, api.remaining, api.stopped) == ([60 + CENSUS.RESET_MARGIN_SECONDS], 9000, None)
 
 
 def two_pages_then_a_red_run(first_page: dict[str, Any]) -> FakeGh:
@@ -1310,6 +1418,7 @@ def test_the_defaults_leave_most_of_a_shared_bucket_alone() -> None:
         ["--since", DAY, "--until", DAY, "--repo", REPO, "--out-dir", "out"]
     )
     assert (args.logs, args.reserve_points, args.max_points) == ("never", 2000, 1500)
+    assert args.wait_for_reset_seconds == 0
     text = CENSUS.build_parser().format_help()
     for said in ("--reserve-points", "--max-points", "2,786", "gh-rate-limit"):
         assert said in " ".join(text.split())
@@ -1366,3 +1475,156 @@ def test_the_workflow_list_follows_rest_pages() -> None:
     assert found[-1] == ("W_last", "last")
     assert api.rest_calls == 2
     assert gh.calls[0][1]["path"] == f"repos/{REPO}/actions/workflows?per_page=100&page=1"
+
+
+# -- the window as a count of days, and what a day keeps for the week ---------
+
+THE_20TH = dt.datetime(2026, 11, 20, 7, 17, tzinfo=dt.timezone.utc)
+
+
+def api_on_the_20th(gh: FakeGh) -> Any:
+    return CENSUS.Api(run=gh, sleep=lambda seconds: None, now=lambda: THE_20TH)
+
+
+def test_last_days_is_that_many_whole_utc_days_ending_yesterday(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gh = FakeGh(
+        workflows=workflows_page("CI"),
+        runs=runs_pages(
+            {
+                None: connection(
+                    [
+                        run_node(4, "2026-11-20T00:00:00Z"),
+                        run_node(3, "2026-11-19T23:59:59Z"),
+                        run_node(2, "2026-11-19T00:00:00Z"),
+                        run_node(1, "2026-11-18T23:59:59Z"),
+                    ]
+                )
+            }
+        ),
+    )
+    args = ["--last-days", "1", "--repo", REPO, "--out-dir", str(tmp_path)]
+
+    status = CENSUS.main(args, api=api_on_the_20th(gh), clock=ticks(0.0, 1.0))
+
+    # The clock reads the 20th: the window is the 19th, whole, and nothing else.
+    assert status == 0
+    summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
+    assert (summary["days"], summary["runs"]) == (1, 2)
+    assert (summary["since"], summary["until"]) == ("2026-11-19T00:00:00Z", "2026-11-20T00:00:00Z")
+    assert (summary["runs_read_from"], summary["runs_read_to"]) == (
+        "2026-11-19T00:00:00Z",
+        "2026-11-19T23:59:59Z",
+    )
+    assert "2026-11-19 to 2026-11-19 UTC (1 day(s))" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        [],
+        ["--since", DAY],
+        ["--until", DAY],
+        ["--last-days", "1", "--since", DAY, "--until", DAY],
+        ["--last-days", "0"],
+        ["--last-days", "many"],
+    ],
+)
+def test_the_window_is_two_bounds_or_a_count_of_days(window: list[str]) -> None:
+    gh = FakeGh()
+    with pytest.raises(SystemExit):
+        CENSUS.main([*window, "--repo", REPO, "--out-dir", "out"], api=api_on_the_20th(gh))
+    assert gh.calls == []
+
+
+def test_a_census_keeps_each_push_ci_ran_for_once(tmp_path: Path) -> None:
+    other = "c" * 40
+    gh = FakeGh(
+        workflows=workflows_page("CI", "PR Hygiene"),
+        runs=lambda fields: {
+            "node": {
+                "runs": connection(
+                    [
+                        run_node(1, f"{DAY}T01:00:00Z"),
+                        run_node(2, f"{DAY}T02:00:00Z"),
+                        run_node(3, f"{DAY}T03:00:00Z", event="push", sha=other),
+                        run_node(4, f"{DAY}T04:00:00Z", event="schedule", sha=other),
+                    ]
+                    if fields["workflow"] == "W_CI"
+                    else [run_node(5, f"{DAY}T05:00:00Z", sha="d" * 40)]
+                )
+            }
+        },
+    )
+
+    assert CENSUS.main(census_args(tmp_path), api=api_for(gh), clock=ticks(0.0, 1.0)) == 0
+
+    # Two runs of one pull-request push are one push; a scheduled run and
+    # another workflow's run are none.
+    assert (tmp_path / "ci-pushes.csv").read_bytes() == (
+        b"event,head_sha\npull_request," + SHA.encode() + b"\npush," + other.encode() + b"\n"
+    )
+    summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
+    assert summary["backend_shard_flaky_or_infrastructure_reds"]["pushes"] == 2
+    assert summary["runs"] == 5
+
+
+def test_a_census_added_up_from_days_is_summed_from_its_stats_not_its_runs() -> None:
+    census = CENSUS.Census()
+    census.stats = CENSUS.RunStats(
+        runs=7,
+        read_from="2026-11-13T00:00:01Z",
+        read_to="2026-11-19T23:59:58Z",
+        ci_pushes=frozenset({("push", SHA), ("pull_request", SHA)}),
+    )
+
+    summary = CENSUS.summarize(census, 7)
+
+    assert (summary["runs"], summary["runs_read_from"], summary["runs_read_to"]) == (
+        7,
+        "2026-11-13T00:00:01Z",
+        "2026-11-19T23:59:58Z",
+    )
+    assert summary["backend_shard_flaky_or_infrastructure_reds"]["pushes"] == 2
+
+
+# -- how long one gh call may take --------------------------------------------
+
+
+class _Finished:
+    returncode, stdout, stderr = 0, "{}", ""
+
+
+def test_one_gh_call_may_take_as_long_as_it_was_told(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[list[str], float]] = []
+
+    def fake_run(argv: list[str], **options: Any) -> _Finished:
+        seen.append((argv, options["timeout"]))
+        return _Finished()
+
+    monkeypatch.setattr(CENSUS.subprocess, "run", fake_run)
+
+    assert CENSUS.run_gh(["api", "rate_limit"]) == (0, "{}", "")
+    assert CENSUS.run_gh(["api", "rate_limit"], 900) == (0, "{}", "")
+    assert seen == [(["gh", "api", "rate_limit"], 300), (["gh", "api", "rate_limit"], 900)]
+
+
+def test_the_census_runs_gh_with_the_timeout_it_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[Any] = []
+    real_api = CENSUS.Api
+
+    def api_with_fake_gh(run: Any) -> Any:
+        built.append(run)
+        return real_api(run=FakeGh(budget=lambda fields: bucket(1)), sleep=lambda seconds: None)
+
+    monkeypatch.setattr(CENSUS, "Api", api_with_fake_gh)
+    args = census_args(tmp_path, "--gh-timeout-seconds", "900")
+
+    assert CENSUS.main(args, clock=ticks(0.0, 1.0)) == CENSUS.PARTIAL_EXIT
+    (run,) = built
+    assert (run.func, run.keywords) == (CENSUS.run_gh, {"timeout": 900})
+    default = CENSUS.build_parser().parse_args(census_args(tmp_path))
+    assert default.gh_timeout_seconds == CENSUS.GH_TIMEOUT_SECONDS == 300

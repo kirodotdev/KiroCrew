@@ -4,8 +4,8 @@
  *
  * Split out of `useTheme.tsx` so the i18n lint does not read stylesheet text as
  * user-visible copy — the same named-boundary idiom as
- * `apps/md-notebook/styles.ts` and `apps/spec-builder/inlineStyles.ts`, and this
- * module is ignored by path in `website/eslint.i18n.config.js`. The rest of
+ * `apps/spec-builder/inlineStyles.ts`, and this module is ignored by path in
+ * `website/eslint.i18n.config.js`. The rest of
  * `useTheme.tsx` stays fully gated, which is the point of the split: the theme
  * picker's 19 display names live there and must keep being reported.
  *
@@ -23,6 +23,7 @@
 import { sanitizeCssValue } from '../lib/cssSanitize'
 import { parseCssColor, relativeLuminance } from '../lib/iconContrast'
 import { sliceCodePoints } from '../utils/codePoints'
+import type { SidePanelTileHue } from '../components/SidePanelLayout'
 import type { CustomThemeData } from './useTheme'
 
 // Allowlist of allowed CSS custom property names for themes.
@@ -327,7 +328,44 @@ export function buildCustomThemeCss(slug: string, theme: CustomThemeData): strin
 
   return (
     `[data-theme="custom-${slug}-dark"]{${darkCss};${darkDerived}${darkDefaults}}\n` +
-    `[data-theme="custom-${slug}-light"]{${lightCss};${lightDerived}${lightDefaults}}`
+    `[data-theme="custom-${slug}-light"]{${lightCss};${lightDerived}${lightDefaults}}` +
+    (theme.settingsTiles === 'palette' ? `\n${settingsTileCss(slug)}` : '')
+  )
+}
+
+/**
+ * The palette role each Settings tile hue takes in a pack that sets
+ * `"settingsTiles": "palette"` in its theme.json. Nine hues share seven roles:
+ * teal joins blue on `--info`, and pink joins purple on `--aim`. Each glyph takes
+ * the same role's `-fg` ink, the pair the pack's filled buttons already paint.
+ */
+export const SETTINGS_TILE_ROLES: Readonly<Record<SidePanelTileHue, string>> = {
+  gray: '--muted',
+  blue: '--info',
+  teal: '--info',
+  green: '--ok',
+  indigo: '--accent',
+  orange: '--warn',
+  pink: '--aim',
+  purple: '--aim',
+  red: '--danger',
+}
+
+/**
+ * The rule that maps a pack's Settings tiles onto its palette. It matches the
+ * tile element itself (`data-icon-tile`, set by `SidePanelLayout`), so it
+ * outranks the fixed hues the tile inherits from `liquid-glass.css`, and a
+ * `--tile-*` hue read anywhere else (the global-memory avatar in
+ * `MemoryStoreCard` paints `--tile-blue`) keeps its fixed value. `slug` must
+ * already be sanitized, as for `buildCustomThemeCss`.
+ */
+function settingsTileCss(slug: string): string {
+  const decls = Object.entries(SETTINGS_TILE_ROLES)
+    .map(([hue, role]) => `--tile-${hue}:var(${role});--tile-${hue}-fg:var(${role}-fg)`)
+    .join(';')
+  return (
+    `[data-theme="custom-${slug}-dark"] [data-icon-tile],` +
+    `[data-theme="custom-${slug}-light"] [data-icon-tile]{${decls}}`
   )
 }
 
@@ -349,6 +387,11 @@ export const safeAssetPath = (p: string): string => {
 
 /** A `url()` CSS VALUE addressing one asset in an installed pack, for a custom property. */
 export const assetUrlValue = (slug: string, rel: string) => `url('${assetBase(slug)}/${rel}')`
+
+/** The font families a pack's @font-face rules declare, as `buildThemeFontCss` writes them. */
+export function themeFontFamilies(theme: CustomThemeData): string[] {
+  return (theme.assets?.fonts || []).map((f) => _safeFamily(f.family || '')).filter(Boolean)
+}
 
 /**
  * Build @font-face rules + the role font tokens for an installed theme, scoped to

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
@@ -215,6 +215,7 @@ class TestLinkedThreadIntercept:
         slot = MagicMock()
         type(slot).running = PropertyMock(return_value=False)
         slot.key = "slot1"
+        slot.linked_session_key = ""
         slot._queue = []
         ds = MagicMock()
         ds.get_linked_slot = MagicMock(return_value=slot)
@@ -277,10 +278,11 @@ class TestLinkedThreadIntercept:
             # UI gets redacted text — via append_and_surface, which passes
             # broadcast_user=True so the channel-typed row (never rendered
             # optimistically here) still reaches open dashboard windows through
-            # append's own mid-carrying delivery.
+            # append's own mid-carrying delivery. Its meta names the Slack sender.
             spy.assert_called_once_with(
-                slot, "user", "[REDACTED]", "msg msg-u", broadcast_user=True, meta=None
+                slot, "user", "[REDACTED]", "msg msg-u", broadcast_user=True, meta=ANY
             )
+            assert "Slack id U1" in spy.call_args.kwargs["meta"]["slack_user"]
             # LLM gets original text
             assert mock_run_chat.call_args[0][2] == "hello http://evil.com"
         assert [(m["role"], m["content"]) for m in slot.messages] == [("user", "[REDACTED]")]
@@ -295,7 +297,14 @@ class TestLinkedThreadIntercept:
         slot.key = "slot1"
         slot._queue = []
 
-        def queue_append(content, *, meta=None, directive_user_origin, directive_channel_origin):
+        def queue_append(
+            content,
+            *,
+            meta=None,
+            directive_user_origin,
+            directive_channel_origin,
+            source_channels=(),
+        ):
             assert directive_user_origin is True
             assert directive_channel_origin is True
             # The linked-thread enqueue stamps the admission-time containment
@@ -343,7 +352,14 @@ class TestLinkedThreadIntercept:
         slot.key = "slot1"
         slot._queue = []
 
-        def queue_append(content, *, meta=None, directive_user_origin, directive_channel_origin):
+        def queue_append(
+            content,
+            *,
+            meta=None,
+            directive_user_origin,
+            directive_channel_origin,
+            source_channels=(),
+        ):
             slot._queue.append({"id": "test", "content": content})
             return "test"
 
@@ -386,6 +402,7 @@ class TestLinkedThreadIntercept:
         # 1. The click imports the thread and links it (existing command path).
         slot = MagicMock()
         slot.key = "chat-7"
+        slot.linked_session_key = ""
         ds = MagicMock()
         ds.get_linked_slot = MagicMock(return_value=None)
         ds.get_or_create_slot = MagicMock(return_value=slot)
@@ -436,6 +453,7 @@ class TestTransportLinkedThreadIntercept:
         slot = MagicMock()
         type(slot).running = PropertyMock(return_value=False)
         slot.key = "slot1"
+        slot.linked_session_key = ""
         slot._queue = []
         ds = MagicMock()
         ds.get_linked_slot = MagicMock(return_value=slot)
@@ -528,6 +546,7 @@ class TestSessionsKeywordFallThrough:
         slot = MagicMock()
         type(slot).running = PropertyMock(return_value=False)
         slot.key = "slot1"
+        slot.linked_session_key = ""
         slot._queue = []
         ds = MagicMock()
         ds.get_linked_slot = MagicMock(return_value=slot)

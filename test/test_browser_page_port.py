@@ -28,6 +28,7 @@ from test_browser_ops_route import _no_stream, _request, _Supervisor
 from kiro_crew.apps import browser_page_port as port_mod
 from kiro_crew.apps.browser_page_port import PagePort
 from kiro_crew.browser_harness import live_hub as hub_mod
+from kiro_crew.browser_harness import windows
 from kiro_crew.dashboard.handlers import browser_ops as mod
 from kiro_crew.dashboard.handlers import browser_policy as policy
 from kiro_crew.testing.wait import await_until, until_parked
@@ -114,13 +115,14 @@ async def test_an_sdk_click_waits_for_the_lock_a_bot_op_holds(monkeypatch):
     sup = _Supervisor()
     _sup(monkeypatch, sup)
     _no_stream(monkeypatch)
-    await mod._OP_LOCK.acquire()  # the Bot's op, mid-run
+    lock = windows.window_lock("foo-1")
+    await lock.acquire()  # the Bot's op on the same slot's window, mid-run
     try:
         click = asyncio.ensure_future(_port().click("e1"))
-        await until_parked(mod._OP_LOCK, describe=lambda: "the SDK click awaits the lock")
+        await until_parked(lock, describe=lambda: "the SDK click awaits the window lock")
         assert sup.calls == [], "nothing of the SDK op ran inside the Bot's"
     finally:
-        mod._OP_LOCK.release()
+        lock.release()
     out = await await_until(click, what="the SDK click")
     assert sup.calls, "it ran once the lock was free"
     assert isinstance(out, dict) and "ok" in out
@@ -278,7 +280,7 @@ async def test_outline_is_cut_to_its_budget_and_screenshot_hands_back_bytes(monk
             return {"ok": True, "url": "u", "title": "t", "snapshot": "x" * 50}
         return {"ok": True, "path": shown["path"]}
 
-    monkeypatch.setattr(PagePort, "_op", _op)
+    monkeypatch.setattr(PagePort, "_op_raw", _op)
     port = _port()
     out = await port.outline(budget=10)
     assert out["snapshot"] == "x" * 10 and out["truncated"] is True
@@ -310,7 +312,26 @@ async def test_a_link_planted_where_the_screenshot_was_is_never_followed(monkeyp
     async def _op(self: PagePort, verb: str, op: str, args: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "path": str(png)}
 
-    monkeypatch.setattr(PagePort, "_op", _op)
+    monkeypatch.setattr(PagePort, "_op_raw", _op)
+    assert (await _port().screenshot())["code"] == "screenshot_error"
+
+
+async def test_a_screenshot_folder_replaced_by_a_link_is_never_read_through(monkeypatch, tmp_path):
+    from kiro_crew.browser_snapshots import SNAPSHOT_DIR_NAME
+    from kiro_crew.testing.links import make_dir_link
+
+    home, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    home.mkdir()
+    elsewhere.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    make_dir_link(home / SNAPSHOT_DIR_NAME, elsewhere)
+    (elsewhere / "shot.png").write_bytes(b"\x89PNG-bytes")
+    shown = str(home / SNAPSHOT_DIR_NAME / "shot.png")
+
+    async def _op(self: PagePort, verb: str, op: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True, "path": shown}
+
+    monkeypatch.setattr(PagePort, "_op_raw", _op)
     assert (await _port().screenshot())["code"] == "screenshot_error"
 
 

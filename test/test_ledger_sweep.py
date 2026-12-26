@@ -22,11 +22,12 @@ from __future__ import annotations
 import json
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew import ledger_sweep as sweep
 from kiro_crew import session_ledger as sl
 from kiro_crew import work_ledger as wl
@@ -268,6 +269,57 @@ def test_age_falls_back_to_the_state_file_when_the_stamp_is_empty():
     assert candidates and candidates[0].age_days >= 89
 
 
+@pytest.mark.parametrize("stamp", ["0001-01-01T00:00:00", "9999-12-31T23:59:59"])
+def test_a_stamp_at_the_edge_of_the_calendar_reads_as_no_stamp(stamp):
+    """A naive stamp whose local-time conversion leaves the calendar is not a stamp.
+
+    ``astimezone()`` raised ``ValueError`` for it, which escaped the whole scan
+    and the doctor's workload check; the module's refuse-safe rule is that a
+    stamp that cannot be read falls back to the file's mtime.
+    """
+    assert sweep._parse_iso(stamp) is None
+
+
+def test_an_edge_of_the_calendar_stamp_ages_from_the_file_mtime(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text("{}", encoding="utf-8")
+    _backdate(path, 90)
+    now = datetime.now(timezone.utc)
+
+    age = sweep._age_days("9999-12-31T23:59:59", path, now)
+
+    assert age == pytest.approx(sweep._age_days(None, path, now))
+    assert age >= 89
+
+
+def test_a_finished_ledger_with_an_edge_of_the_calendar_stamp_is_still_scanned():
+    directory = _session_ledger("chat-6-edge", phase="done", age_days=90)
+    state_path = directory / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["finished_at"] = "9999-12-31T23:59:59"
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    _backdate(state_path, 90)
+
+    candidates = [c for c in sweep.scan(older_than_days=30).candidates if c.store == directory.name]
+
+    assert candidates and candidates[0].age_days >= 89
+
+
+def test_an_in_range_stamp_still_reads_as_it_did():
+    naive = sweep._parse_iso("2026-11-20T12:00:00")
+    aware = sweep._parse_iso("2026-11-20T12:00:00+00:00")
+
+    assert naive == datetime(2026, 11, 20, 12).astimezone()
+    assert naive is not None and naive.tzinfo is not None
+    assert aware is not None
+    assert aware.utcoffset() == timedelta(0)
+    assert aware == datetime.fromisoformat("2026-11-20T12:00:00+00:00")
+
+
+def test_a_stamp_that_is_not_text_or_not_a_date_still_reads_as_no_stamp():
+    assert [sweep._parse_iso(v) for v in (None, "", 7, "not a date")] == [None] * 4
+
+
 # ── unreadable ────────────────────────────────────────────────────────────
 
 
@@ -396,7 +448,7 @@ def test_a_conductor_with_no_items_is_kept_at_any_age():
 def test_scan_is_silent_on_a_machine_with_no_ledgers():
     report = sweep.scan(older_than_days=30)
     assert report.candidates == () and report.kept == 0
-    assert "no ledger is older than the threshold" in "\n".join(sweep.render(report))
+    assert "no ledger is finished" in "\n".join(sweep.render(report))
 
 
 def test_the_bindings_directory_is_not_mistaken_for_a_conductor():
@@ -536,7 +588,7 @@ def test_doctor_counts_what_the_dry_run_lists_and_deletes_nothing(capsys):
     assert session.is_dir() and work.is_dir(), "doctor must not remove anything"
 
 
-@pytest.mark.skipif(not IS_POSIX, reason="symlink creation needs no privilege on POSIX")
+@requires_symlinks
 def test_doctor_counts_a_linked_store_without_calling_it_finished(tmp_path, capsys):
     import shutil
 
@@ -990,7 +1042,7 @@ def test_a_header_that_tore_after_the_scan_is_refused_by_a_plain_purge():
 # ── a link is never followed ───────────────────────────────────────────────
 
 
-@pytest.mark.skipif(not IS_POSIX, reason="symlink creation needs no privilege on POSIX")
+@requires_symlinks
 def test_a_linked_items_directory_is_damage_and_the_purge_never_follows_it(tmp_path):
     """An ``items/`` that is a link names another directory's files as this
     store's items. The census reports it as damage, the store refuses the purge
@@ -1023,7 +1075,7 @@ def test_a_linked_items_directory_is_damage_and_the_purge_never_follows_it(tmp_p
     assert (directory / "items").is_symlink() and directory.is_dir()
 
 
-@pytest.mark.skipif(not IS_POSIX, reason="symlink creation needs no privilege on POSIX")
+@requires_symlinks
 def test_a_linked_store_directory_is_reported_and_never_aimed_at(tmp_path):
     """Both halves: a store directory that is itself a link is listed for the
     operator as ``report`` and is never purged -- the scanners never classify

@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 import conductor_agent_checks
-from skill_script_helpers import load_skill_script
+from skill_script_helpers import load_skill_script, skill_text
 
 from kiro_crew import agent
 from kiro_crew.agent_files import CONDUCTOR_AGENT_FILENAME, OWNED_KIRO_AGENT_FILES
@@ -108,6 +108,17 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert "If arming is refused outright" in prompt
         assert "drive that one round with `wait`" in prompt
         assert "autonudge_stop" in prompt
+        assert "Patrol with `monitor_start`, never with `wait`" in prompt
+        assert "a worker's report cannot wake a busy turn" in prompt
+
+    def test_prompt_arms_nothing_over_a_kept_stop(self, tmp_path, monkeypatch):
+        """A kept stop refuses every re-arm, so the patrol rule must not ask for one."""
+        data = self._install(tmp_path, monkeypatch)
+        prompt = " ".join(data["prompt"].split())
+        assert (
+            "When it is `refused (user-stopped)`, your loop was stopped and is kept: "
+            "arm nothing and do not `wait` on the round" in prompt
+        )
 
     def test_prompt_names_the_tools_it_expects_to_be_used(self, tmp_path, monkeypatch):
         """The charter mounts whole servers, so the prompt must name what it wants.
@@ -123,7 +134,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "resource_status",
             "ask_question",
             "skill_search",
-            "tool_search",
+            "[TOOL NAMES]",
         ):
             assert named in prompt, named
         for forbidden in ("spawn_run", "spawn_sub_agents", "workflow_run", "task_run"):
@@ -195,6 +206,9 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             # unattended patrol cycle -- so gating it would put an approval prompt
             # in a loop with nobody at the keyboard.
             "session_status",
+            # A read of the caller's own next worker's server names, the check
+            # made before a dispatch.
+            "worker_capabilities",
         ):
             assert f"@kirocrew-dashboard/{verb}" in granted, verb
 
@@ -212,6 +226,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_create",
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
+            "@kirocrew-dashboard/worker_capabilities",
         }
         # The bare server must never appear: it would grant every verb, including
         # the four the test above withholds.
@@ -337,16 +352,17 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         `web_fetch` serves the skill's worked example (reading an issue list
         during triage). `web_search`, `grep` and `glob` appeared in neither the
         prompt nor the skill and were dropped — `fs_read` covers every read the
-        charter describes. `tool_search` stays and is now NAMED in the prompt:
-        with MCP Tool Search active the session-control specs are deferred, so
-        without it the conductor cannot reach `session_create` at all.
+        charter describes. `tool_search` stays, and the prompt says to load a
+        deferred tool as the `[TOOL NAMES]` block says: with MCP Tool Search
+        active the session-control specs are deferred, so without it the
+        conductor cannot reach `session_create` at all.
         """
         data = self._install(tmp_path, monkeypatch)
         for absent in ("web_search", "grep", "glob"):
             assert absent not in data["tools"], absent
         assert "web_fetch" in data["tools"]
         assert "tool_search" in data["tools"]
-        assert "tool_search" in data["prompt"]
+        assert "[TOOL NAMES]" in data["prompt"]
 
     def test_mounts_no_tool_that_can_write_a_file(self, tmp_path, monkeypatch):
         """The no-write property must hold against the tool list, not the prose.
@@ -454,7 +470,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
         assert "Call the `accept_eval` tool with no arguments" in prompt
         assert "It never evaluates an item that is not `done`" in prompt
-        body = " ".join((SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
         assert "Call the `accept_eval` tool with NO arguments" in body
         assert "It evaluates `done` items only" in body
         assert "Never hand the evaluator an unfiltered `accept_batch`" in body
@@ -476,7 +492,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert one_write in prompt
         assert "A wake naming a `done` item needs no read" in prompt
         assert "Each answer carries `reported`" in prompt
-        body = " ".join((SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
         assert one_write in body
         assert "A wake that names a `done` item is the one exception" in body
         assert "returns the worker's report beside the verdict" in body
@@ -495,7 +511,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert "`work_brief` before you plan" in prompt
         assert "`work_report` `status: progress`" in prompt
         assert "not_bound" in prompt
-        body = " ".join((SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
         assert "When a conductor dispatched you" in body
         assert "`work_brief` before Round 0" in body
         assert "`work_report` at round boundaries" in body
@@ -510,7 +526,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         mandatory and fix the interval at 300 s, the gateway's one patrol interval.
         """
         prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
-        body = " ".join((SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
         assert 'Always pass `watch="work-ledger"`' in prompt
         assert '`watch="work-ledger"` is mandatory' in body
         for text in (prompt, body):
@@ -528,7 +544,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         stops it, and a question parks one item instead of stopping the loop.
         """
         prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
-        body = " ".join((SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
         assert "Rounds run back to back" in prompt
         assert "Do not wait for the user between rounds" in body
         assert "propose the next round. Then wait." not in body
@@ -537,7 +553,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert "Needs-human checklist" in body
         for text in (prompt, body):
             assert "Round-0 go-ahead" in text
-            assert "7-day runaway backstop" in text
+            assert "7 days with no ledger activity" in text
             assert "Is it one of the ask cases (a)-(e)?" in text
             assert "Park just this item" in text
 
@@ -549,7 +565,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         default would be taken unattended, so the risk check must lead.
         """
         prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
-        body = " ".join((SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
         for text in (prompt, body):
             assert text.index("Is it one of the ask cases") < text.index(
                 "Not risky? Pick a default"
@@ -563,14 +579,14 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         item total has no cap and no notice; it stays readable as ``goal_items_used``.
         """
         prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
-        body = " ".join((SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
         for text in (prompt, body):
             assert "they are bounded" in text
             assert "two rounds in a row" in text
             assert "goal_concurrency_cap_reached" in text
             assert "concurrency_cap=<N>" in text
             assert "`resource_status` decides the wave" in text
-            # Whole words, so "at most 600 characters" elsewhere is not the old bound.
+            # Whole words.
             words = [w.strip(".,;:()`*") for w in text.split()]
             triples = {tuple(words[i : i + 3]) for i in range(len(words) - 2)}
             assert ("at", "most", "6") not in triples
@@ -582,6 +598,99 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             assert "cap_exceeded" not in text
             assert "keep going?" not in text.lower()
             assert "goal_item_cap_reached" not in text
+
+    def test_the_conductor_sizes_the_wave_and_backfills_a_finished_line(
+        self, tmp_path, monkeypatch
+    ):
+        """The prompt has no default toward fewer workers. The conductor counts the
+        independent lines left against ``resource_status``, the ledger's cap is the
+        only hard bound, and a line that lands is replaced at once. A prompt that says
+        "Do not split by default" or "Unsure: do not split" fails here.
+        """
+        prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
+        assert "Do not split by default" not in prompt
+        assert "do not split" not in prompt.lower()
+        assert "You decide how many workers run" in prompt
+        assert "start every line it has room for" in prompt
+        assert "open the next line in that same turn" in prompt
+
+    def test_lines_are_counted_by_two_questions_and_dispatched_together(
+        self, tmp_path, monkeypatch
+    ):
+        """One worker per independent line: a line is split by whether one part needs
+        the other's result and whether they change one file, the length check runs per
+        line after the count, and different items' dispatches share a block. The
+        sentences that sent one worker for several lines are gone."""
+        prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
+        assert "neither needs the other's result and they do not change the same file" in prompt
+        assert "**Count the lines first**, with your prompt's split rule's two questions" in body
+        assert "judged per line, after the count" in body
+        assert "dispatch them together, in one block" in prompt
+        assert "several `work_dispatch` calls, sent together in one block" in prompt
+        assert "the `seed` described below, all in one block" in body
+        for text in (prompt, body):
+            assert "a worker cannot dispatch" not in text
+            assert "Fewer than two qualifying" not in text
+
+    def test_read_only_parts_are_separate_lines_and_the_reviewer_goes_first(
+        self, tmp_path, monkeypatch
+    ):
+        """Independent read-only parts are lines of their own, so the "Which agent"
+        table keeps one worker only for parts that land in one pull request. A report
+        the conductor picks to collect them does not join them, and a round's opening
+        block of dispatches still waits for the plan reviewer."""
+        prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
+        assert "a line whose independent parts are read-only" not in prompt
+        assert "| a line whose independent parts all land in one pull request |" in prompt
+        assert "independent parts are read-only" not in body
+        assert "| a line whose independent parts all land in one PR |" in body
+        assert "A report you choose to collect them in is not a shared file" in prompt
+        assert "at a round's start, that block follows the plan reviewer's report" in prompt
+
+    def test_a_landed_line_is_backfilled_after_a_board_read_without_locking_the_plan(
+        self, tmp_path, monkeypatch
+    ):
+        """Backfill reads the whole board and checks the plan first, and is the default
+        move, not the only one. No sentence holds a re-plan to a round boundary: the
+        conductor decides what follows a round and re-plans on new evidence at once."""
+        prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
+        close = " ".join(skill_text((SKILL_DIR / "references" / "round-close.md")).split())
+        assert "read the whole board with `work_ledger_read`" in prompt
+        assert "That is the default move, not the only one" in prompt
+        assert "decide yourself what comes next" in prompt
+        for text in (body, close):
+            assert (
+                "Re-planning is expected at any point, mid-round as well as between rounds" in text
+            )
+        assert "re-plan what it touches at once" in close
+        for text in (prompt, body, close):
+            assert "round boundary" not in text
+            assert "waits for the round" not in text
+            assert "only one item at a time" not in text
+            assert "only the plan text moves now" not in text
+
+    def test_the_worker_splits_independent_parts_and_reports_a_large_line(self):
+        """A worker hands independent parts to sub-agents and hands a line that needs
+        its own PR back as a ``question`` the conductor decides, never as a person's
+        ask. Parts are independent by the result question; readers run freely, and no
+        two writers share a file or a checkout (one checkout is one git index, under
+        either sub-agent tool). The rule names no tool: under the ``kas_subagents``
+        preview the worker's ``spawn_run`` is switched off for the engine's own tool,
+        and each tool's own description carries how to call it."""
+        rule = agent._LEDGER_WORKER_RULES["split_line"]
+        flat = " ".join(rule.split())
+        assert (
+            "neither needs the other's result; readers run freely,"
+            " no two writers share a file or a checkout." in flat
+        )
+        assert "Hand such parts to sub-agents at once" in flat
+        assert "report `question` without `needs_human`" in flat
+        for tool in ("spawn_run", "spawn_sub_agents", "invoke_sub_agent"):
+            assert tool not in rule, tool
+        assert rule in agent._WORKER_SYSTEM_PROMPT
 
     def test_prompt_names_its_own_skill_and_not_the_deprecated_alias(self, tmp_path, monkeypatch):
         """The procedure lives in ``goal-conductor``. ``goal-ledger-conductor`` is a
@@ -598,7 +707,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         Read-first is checked on both sides: a wake carries a pointer to the ledger,
         not the board, so neither may say a turn arrives holding the board.
         """
-        body = " ".join((SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
         prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
         assert "Bind BEFORE you seed" in body
         assert "Never leave `agent` unset" in body
@@ -618,7 +727,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         ``agent_kind: "template"`` for every dispatch and say no setting changes it.
         """
         prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
-        body = " ".join((SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
         for text in (prompt, body):
             assert 'Always dispatch `kirocrew-worker` with `agent_kind: "template"`' in text
             assert "Re-send" not in text
@@ -635,7 +744,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         """
         prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
         assert "`session_close` (close a child once its item is terminal;" in prompt
-        body = " ".join((SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
         assert "Closing the item and closing its session happen together" in body
         assert "`session_close` archives (reopenable); it never deletes" in body
         assert "`session_close` each one whose item is terminal" in body
@@ -651,7 +760,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         the shell, which ``execute_bash`` then runs after one approval. A quoted
         heredoc is the one form the shell copies to stdin without interpreting.
         """
-        skill = " ".join((SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split())
+        skill = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
         assert "a quoted heredoc only, never `printf` or `echo`" in skill
         body = (SKILL_DIR / "references" / "accept-eval-fallback.md").read_text(encoding="utf-8")
         assert "<<'ACCEPT_BATCH'" in body
@@ -733,6 +842,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_create",
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
+            "@kirocrew-dashboard/worker_capabilities",
             "@kirocrew-work/work_ledger_read",
             "@kirocrew-work/work_ledger_record",
             "@kirocrew-work/work_ask_record",
@@ -776,6 +886,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "kirocrew-dashboard/session_create",
             "kirocrew-dashboard/session_read_message",
             "kirocrew-dashboard/session_status",
+            "kirocrew-dashboard/worker_capabilities",
         ]
         work_resources = [
             "kirocrew-work/accept_eval",
@@ -833,7 +944,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert data["permissions"] == {"rules": []}
         assert data["allowedTools"] == []
 
-    def test_the_permissions_field_is_gated_on_the_installed_kiro_cli(self, tmp_path, monkeypatch):
+    def test_the_permissions_field_ignores_the_installed_kiro_cli(self, tmp_path, monkeypatch):
         """Written on an accepting release, withheld on a refusing or unknown one.
 
         The generated conductor spec gates its ``permissions`` write on the
@@ -851,9 +962,11 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         )
         assert accepting["allowedTools"], "the grant list is never withheld"
 
+        # No harness runs kiro-cli, so an old or unknown one left installed is not
+        # a reader: the block is written whatever it reports.
         for refusing in ("refuses", "unknown"):
             data = self._install(tmp_path, monkeypatch, cli_version=refusing)
-            assert "permissions" not in data, f"{refusing} CLI must get no block"
+            assert data["permissions"] == accepting["permissions"]
             assert data["allowedTools"], "the grant list is never withheld"
 
     def test_withholding_a_grant_is_audit_logged(self, tmp_path, monkeypatch):
@@ -929,6 +1042,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_create",
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
+            "@kirocrew-dashboard/worker_capabilities",
             "@kirocrew-work/work_ledger_read",
             "@kirocrew-work/work_ledger_record",
             "@kirocrew-work/work_ask_record",
@@ -947,7 +1061,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         conductor could have assumed and let the user correct. Pinned as a doc
         ratchet because the instruction, not the code, is what would drift.
         """
-        text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        text = skill_text((SKILL_DIR / "SKILL.md"))
         # What the conductor can settle itself is an assumption, not a question.
         assert "Decide, do not ask" in text
         assert "Assumptions" in text
@@ -965,7 +1079,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         prompts" or "nothing prompts" would have the conductor sizing its nudge
         interval around approvals it does not pay — or walking into ones it does.
         """
-        text = " ".join((SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split())
+        text = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
         assert "**What prompts.** Granted by name" in text
         # Own-child sends and closes are auto-approved (tool_approval._conductor_own_child_call).
         assert (
@@ -987,7 +1101,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         the loop for up to 30 minutes; an unassertable item gets a report to check
         instead of an invented ask.
         """
-        skill = " ".join((SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split())
+        skill = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
         assert "references/rare-cases.md` before you act on it" in skill
         text = " ".join(
             (SKILL_DIR / "references" / "rare-cases.md").read_text(encoding="utf-8").split()
@@ -1007,7 +1121,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         Items also encoded into ``session_ledger`` artifacts would be a second record
         that can disagree with the one ``work_ledger_read`` returns.
         """
-        text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        text = skill_text((SKILL_DIR / "SKILL.md"))
         assert "Do not encode items into `session_ledger` artifacts" in text
         assert "ledger_entry" not in text
         # ``session_ledger`` still holds the conductor's OWN goal/phase/next, so
@@ -1034,7 +1148,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         """
         assert SKILL_DIR.is_dir()
         assert not (_BUILTIN_SKILLS_DIR / "conductor").exists()
-        assert "name: goal-conductor" in (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        assert "name: goal-conductor" in skill_text((SKILL_DIR / "SKILL.md"))
 
     def test_skill_gives_no_folder_guidance(self):
         """Dispatchers stop managing folders (rfc-crewmate-workers-under-the-crewmate.md,
@@ -1045,7 +1159,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         call a verb its spec does not auto-approve, on a patrol cycle with nobody
         at the keyboard.
         """
-        text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        text = skill_text((SKILL_DIR / "SKILL.md"))
         assert "chat_folder_" not in text
         assert "<goal folder>" not in text and "<goal>/<agent>" not in text
         dispatch = (SKILL_DIR / "references" / "manual-dispatch.md").read_text(encoding="utf-8")
@@ -1072,13 +1186,13 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
     def test_pr_checks_seed_may_name_the_prepare_pr_skill_by_path(self):
         """A ``pr_checks`` seed can point the worker at kirocrew-prepare-pr's SKILL.md.
 
-        ``kirocrew-worker`` gets no per-message trigger matching (``build_message`` gates
-        it on ``not is_custom``), so however a seed is worded nothing auto-loads
+        ``kirocrew-worker`` matches triggers only over a list its conductor passed
+        (``session_create(skills=...)``), so a seed cannot rely on its wording to load
         ``kirocrew-prepare-pr`` in the worker session. The conductor naming the file is
         what makes the worker follow it. Pinned as an OPTIONAL hint, not a mandate: a user
         who does not want kirocrew-prepare-pr must not have it forced on every worker.
         """
-        text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        text = skill_text((SKILL_DIR / "SKILL.md"))
         dispatch = text.split("### Dispatch a round")[1].split("### Patrol")[0]
         flat = " ".join(dispatch.split())
         assert "`<crew-home>/skills/kirocrew-dev/kirocrew-prepare-pr/SKILL.md`" in flat
@@ -1127,6 +1241,7 @@ class TestAcceptEvaluatorInvariant:
         mod = _load_evaluator()
         seen = []
         mod._pr_is_draft = lambda pr, repo=None: False
+        mod._pr_head = lambda pr, repo=None: None
         mod._run = lambda argv, cwd=None: (seen.append((argv, cwd)), ("pass", "ok"))[1]
         verdict, _ = mod._evaluate(
             {"accept": {"kind": "pr_checks", "pr": 123, "repo": "owner/name"}}
@@ -1170,15 +1285,15 @@ class TestAcceptEvaluatorInvariant:
     def test_run_refuses_a_command_it_did_not_build(self):
         """The internal guard fails closed if a handler ever leaks spec input."""
         mod = _load_evaluator()
-        verdict, evidence = mod._run(["git", "--version"])
+        verdict, evidence = mod._run(["python3", "--version"])
         assert verdict == "refused"
         assert "not a command this script builds" in evidence
-        assert mod._SELF_BUILT_COMMANDS == {"gh", "kirocrew"}
+        assert mod._SELF_BUILT_COMMANDS == {"gh", "kirocrew", "git"}
 
     def test_the_draft_probe_refuses_a_command_it_did_not_build(self):
         """Same guard, reached through the probe's own seam."""
         mod = _load_evaluator()
-        problem, proc = mod._exec(["git", "--version"])
+        problem, proc = mod._exec(["python3", "--version"])
         assert proc is None
         assert problem[0] == "refused"
         assert "not a command this script builds" in problem[1]
@@ -1335,6 +1450,8 @@ class TestDraftPullRequest:
         seen = []
 
         def _fake_run(argv, **kwargs):
+            if "headRefOid" in argv:  # the head probes: test_accept_eval_binding.py
+                return _proc(0, "a" * 40, "")
             seen.append(list(argv))
             return _proc(*script[len(seen) - 1])
 
@@ -1468,7 +1585,7 @@ class TestDraftPullRequest:
         verdict, _ = mod._evaluate({"accept": {"kind": "pr_checks", "pr": 9}})
         assert verdict == "refused", "the ratchet below pins the doc to THIS word"
 
-        body = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8") + (
+        body = skill_text((SKILL_DIR / "SKILL.md")) + (
             SKILL_DIR / "references" / "acceptance-kinds.md"
         ).read_text(encoding="utf-8")
         draft_sentences = [

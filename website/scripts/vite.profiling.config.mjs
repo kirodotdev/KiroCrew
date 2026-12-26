@@ -13,7 +13,11 @@
 // Output goes to node_modules/.cache/kc-perf/dist, never website/dist, so a
 // profiling build cannot be staged or served by a gateway.
 //
-//   node ./node_modules/vite/bin/vite.js build --config scripts/vite.profiling.config.mjs
+//   npm run bench:render:build
+//
+// That script writes the auto stamp manifest first: this config keeps the
+// stamp plugin from vite.config.ts, and the plugin fails a build on any
+// stamped file changed since the manifest was last written.
 import { fileURLToPath } from 'node:url'
 import base from '../vite.config.ts'
 import { PROFILING_DIST } from './lib/profiling-dist.mjs'

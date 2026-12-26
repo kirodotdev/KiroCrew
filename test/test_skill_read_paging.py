@@ -23,6 +23,7 @@ from kiro_crew.skills import (
     SkillReadRefusal,
     SkillsLoader,
 )
+from kiro_crew.skills_body_reads import key_of_row_file
 from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_response
 
 pytestmark = pytest.mark.xdist_group("skill_read_paging")
@@ -100,6 +101,36 @@ def skills_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _read(key: str, **paging: int) -> str:
     return _call_tool("skill_search", {"action": "read", "key": key, **paging})
+
+
+def _post_route(monkeypatch: pytest.MonkeyPatch, loader: SkillsLoader):
+    """The model's own read call: POST to the discover route, answered by *loader*."""
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew.dashboard.handlers import prompts
+
+    monkeypatch.setattr(prompts, "_read_session_key", lambda request: "dashboard:scoped")
+    monkeypatch.setattr(prompts, "_deny_foreign_app_skill_slot", lambda *args, **kwargs: None)
+    monkeypatch.setattr(prompts, "_get_skills", lambda state: loader)
+    monkeypatch.setattr(prompts, "requesting_slot_project", lambda *args: None)
+    monkeypatch.setattr(prompts, "_named_slot", lambda *args: SimpleNamespace(agent="custom"))
+    monkeypatch.setattr(prompts, "session_skill_globs", lambda *args, **kw: None)
+    app = web.Application()
+    app["state"] = SimpleNamespace(sessions=None)
+
+    async def post(**body):
+        payload = json.dumps({"scope": "installed", "action": "read", **body}).encode()
+        request = make_mocked_request(
+            "POST",
+            "/api/skills/-/discover",
+            headers={"Content-Type": "application/json", "Content-Length": str(len(payload))},
+            payload=BodyStreamPayload(payload),
+            app=app,
+        )
+        return json.loads((await prompts.api_skills(request)).body)
+
+    return post
 
 
 class TestPagedRead:
@@ -183,6 +214,60 @@ class TestPagedRead:
         assert "Page: no lines of 6" in out and "last page" in out
         content, next_offset = _rendered_page(out)
         assert content == "" and next_offset is None
+
+
+class TestARowsFileReadsAsItsKey:
+    """An index row shows a key and a file. A model that passes the file gets that skill."""
+
+    def test_the_tool_reads_the_skill_and_names_its_key(self, skills_root: Path):
+        path = _skill(skills_root, "team/notes", "first step\n")
+        assert _read(str(path)) == _read("team/notes")
+        assert _read(str(path), offset=0) == _read("team/notes", offset=0)
+        assert "first step" in _read(str(path))
+
+    def test_a_file_no_row_shows_stays_outside_the_scope(self, skills_root: Path, tmp_path: Path):
+        path = _skill(skills_root, "notes", "body\n")
+        reference = path.parent / "references" / "SKILL.md"
+        reference.parent.mkdir()
+        reference.write_text("a reference\n", encoding="utf-8")
+        beside = path.with_name("NOTES.md")
+        beside.write_text("beside\n", encoding="utf-8")
+        outside = _skill(tmp_path / "elsewhere", "notes", "outside\n")
+        for file in (outside, beside, Path("notes/SKILL.md"), path.parent / ".." / "SKILL.md"):
+            out = _read(str(file))
+            assert out.startswith("Error:") and "outside this agent's scope" in out, file
+        # A nested SKILL.md is a skill of its own, so it reads as itself, not as its parent.
+        assert "(`notes/references`)" in _read(str(reference))
+
+    def test_only_the_scopes_own_rows_are_matched(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened
+    ):
+        root = tmp_path / "skills"
+        inside, outside = _skill(root, "in", "a\n"), _skill(root, "out", "b\n")
+        loader = opened(SkillsLoader(skills_path=root, install_builtins=False))
+        only = [str(inside)]
+        assert key_of_row_file(loader, str(inside), only=only) == "in"
+        assert key_of_row_file(loader, str(outside), only=only) == str(outside)
+        # A project row shows no file, so its file is no way around its trust gate.
+        project = tmp_path / "project"
+        confined = _skill(project / ".kiro" / "skills", "release", "c\n")
+        _admit_project_without_traversal(monkeypatch, loader, "release", confined, project)
+        assert loader.read_scoped_skill("release", project_dir=project)
+        assert key_of_row_file(loader, str(confined), project_dir=project) == str(confined)
+
+    @pytest.mark.asyncio
+    async def test_the_route_answers_with_the_key_and_credits_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened
+    ):
+        root = tmp_path / "skills"
+        path = _skill(root, "team/notes", "first step\n")
+        loader = opened(SkillsLoader(skills_path=root, install_builtins=False))
+        credited: list[list[str]] = []
+        monkeypatch.setattr(loader, "credit_skill_reads", credited.append)
+        match = (await _post_route(monkeypatch, loader)(key=str(path)))["matches"][0]
+        assert (match["key"], match["name"]) == ("team/notes", "team/notes")
+        assert match["content"].endswith("first step\n")
+        assert credited == [["team/notes"]]
 
 
 class TestRefusalMessages:
@@ -517,6 +602,66 @@ class TestGatewayContract:
         assert "capacity" not in narrow["page"]
         wide = await get(key=_KEY, capacity=10**9)
         assert wide["refusal"]["capacity"] == _CAPACITY
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("provider, whole", [("kas", False), ("acp", True)])
+    async def test_a_kas_session_reads_in_pages_under_its_result_cut(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened, provider: str, whole: bool
+    ):
+        """KAS saves a tool result of 30,000 characters or more to a file, so a KAS
+        session's page, framing included, stays under that; other sessions keep
+        the 99,000-byte page and get a 40,000-byte body in one read."""
+        from aiohttp import web
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew.dashboard.handlers import prompts
+        from kiro_crew.mcp_tools import skills as skill_tool
+
+        root = tmp_path / "skills"
+        text = _skill(root, _KEY, _body_over(40_000)).read_text(encoding="utf-8")
+        loader = opened(SkillsLoader(skills_path=root, install_builtins=False))
+        monkeypatch.setattr(prompts, "_read_session_key", lambda request: "dashboard:scoped")
+        monkeypatch.setattr(prompts, "_deny_foreign_app_skill_slot", lambda *a, **kw: None)
+        monkeypatch.setattr(prompts, "_get_skills", lambda state: loader)
+        monkeypatch.setattr(prompts, "requesting_slot_project", lambda *args: None)
+        monkeypatch.setattr(prompts, "_named_slot", lambda *args: SimpleNamespace(agent="custom"))
+        monkeypatch.setattr(prompts, "session_skill_globs", lambda *args, **kw: None)
+        monkeypatch.setattr(prompts, "served_provider_label", lambda served: provider)
+        app = web.Application()
+        app["state"] = SimpleNamespace(
+            sessions=SimpleNamespace(get_agent=lambda key: None, get_provider=lambda key: object())
+        )
+
+        async def post(**body):
+            payload = json.dumps({"scope": "installed", "action": "read", **body}).encode()
+            request = make_mocked_request(
+                "POST",
+                "/api/skills/-/discover",
+                headers={"Content-Type": "application/json", "Content-Length": str(len(payload))},
+                payload=BodyStreamPayload(payload),
+                app=app,
+            )
+            return json.loads((await prompts.api_skills(request)).body)
+
+        capacity = skill_tool._read_capacity(_KEY, 0)
+        first = await post(key=_KEY, capacity=capacity)
+        assert bool(first["matches"]) is whole
+        if whole:
+            assert first["matches"][0]["content"] == text
+            return
+        assert first["refusal"]["reason"] == "over_capacity"
+        pages: list[str] = []
+        offset: int | None = 0
+        while offset is not None:
+            page = (await post(key=_KEY, offset=offset, capacity=capacity))["matches"][0]
+            assert len(skill_tool._render_read(_KEY, page, offset)) < 30_000
+            pages.append(page["content"])
+            offset = page["page"]["next_offset"]
+        assert len(pages) == 2
+        assert "".join(pages) == text
+        # A caller's smaller page stays its ceiling; the KAS bound only lowers it.
+        narrow = (await post(key=_KEY, offset=0, capacity=10_000))["matches"][0]
+        assert 0 < len(narrow["content"].encode("utf-8")) <= 10_000
 
 
 class TestLoaderContract:

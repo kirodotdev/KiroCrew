@@ -14,11 +14,15 @@ import { usePlainDiff } from '../hooks/usePlainDiff'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { pathBasename, decodePathForDisplay } from '../utils/pathBasename'
+import { showInvisible } from '../utils/invisibleText'
 import { ChatProjectDirCtx } from './markdown/contexts'
 import { joinProjectRelative } from './markdown/pathReferences'
-import { useCanOpenFile } from './FilePathMenu'
+import { useCanReveal } from './FilePathMenu'
+import TruncatedText from './TruncatedText'
 import { canPickFolderNatively, hasNativeFolderPicker } from '../lib/electron'
 import { isMac } from '../utils/platform'
+import { WINDOWS_ABS_PATH_RE } from '../utils/urlTransform'
+import { editorFileUrl } from '../utils/remoteEditorUrl'
 
 /** Extract the target file path from unified-diff header lines.
  *
@@ -101,14 +105,9 @@ const ROOTLESS_ABS_RE = /^(home|Users|tmp|var|opt|workplace)\//
 
 const basename = pathBasename
 
-/** `path` as the `vscode://file` link the desktop app opens after asking
- *  (`electron/external-scheme.js`). Each segment is percent-encoded, `!'()*`
- *  included, so a space or `(` stays inside that link's path characters. */
+/** `editorFileUrl` for VS Code, the editor a modifier-click in a diff opens. */
 export function vscodeFileUrl(path: string, line?: number): string {
-  const encoded = path.split('/')
-    .map(segment => encodeURIComponent(segment).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`))
-    .join('/')
-  return `vscode://file${encoded}${line === undefined ? '' : `:${line}`}`
+  return editorFileUrl('vscode', path, line)
 }
 
 /** On a click with the platform's primary modifier (Cmd on macOS, Ctrl
@@ -186,19 +185,19 @@ function modeWords({ from, to }: { from: string; to: string }): string {
 /** The row's note, after the filename: shrinks and truncates like the title,
  *  because at 320px the row holds it beside the label, the controls and the
  *  counts, and a fixed-width item there pushes the row past the card. The
- *  whole wording stays reachable as the tooltip. */
+ *  whole wording stays reachable in the shared bubble. */
 function changeNote(words: string[]) {
-  const text = words.join(' · ')
-  return (
-    <span data-change-note className="min-w-0 truncate text-[11px] font-normal text-muted" title={text}>
-      {text}
-    </span>
-  )
+  return <TruncatedText data-change-note full={words.join(' · ')} className="min-w-0 text-[11px] font-normal text-muted" />
 }
 
 /** `lineLinks={false}`: the gutter is not the file's lines even where the hunks
  *  carry numbers, so no line number opens the editor. */
-export default memo(function DiffBlock({ code, complete, onFileOpen, pathHint, lineLinks = true }: { code: string; complete: boolean; onFileOpen?: (path: string) => void; pathHint?: string; lineLinks?: boolean }) {
+export default memo(function DiffBlock({ code, complete, onFileOpen, pathHint, lineLinks = true, escapeHidden = false }: { code: string; complete: boolean; onFileOpen?: (path: string) => void; pathHint?: string; lineLinks?: boolean; escapeHidden?: boolean }) {
+  // `escapeHidden` (a call that waits for approval): the drawn path and patch
+  // show hidden characters as their code (the patch keeps its line-end
+  // carriage returns); copy, the file probe and Open keep the stored text.
+  const shown = escapeHidden ? showInvisible : (text: string) => text
+  const shownPatch = (text: string) => (escapeHidden ? showInvisible(text, true) : text)
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [copied, setCopied] = useState(false)
   // Shares the app-wide `mc-diff-split` preference with the side panel and
@@ -260,9 +259,11 @@ export default memo(function DiffBlock({ code, complete, onFileOpen, pathHint, l
   )
   const filePath = probeKind === 'file' ? probePath : null
   // Desktop app window only (it has the shell's `folderPickAPI` bridge): the
-  // shell asks before it opens an editor link.
-  const canOpenFile = useCanOpenFile('file')
-  const editorPath = filePath?.startsWith('/') && canOpenFile && hasNativeFolderPicker() ? filePath : null
+  // shell asks before it opens an editor link. A `/`-rooted or drive path; a
+  // `\\` UNC share gets none. The reveal gate, not the default-app row's: that
+  // row's Windows clause is about `/api/reveal`, which this link never calls.
+  const canReveal = useCanReveal()
+  const editorPath = filePath != null && (filePath.startsWith('/') || WINDOWS_ABS_PATH_RE.test(filePath)) && canReveal && hasNativeFolderPicker() ? filePath : null
 
   // Diff layout follows the shared, persisted split preference (toggled from
   // this block's own header); wrap because chat/side-panel columns are
@@ -369,7 +370,7 @@ export default memo(function DiffBlock({ code, complete, onFileOpen, pathHint, l
           disabled={!filePath}
           aria-hidden={!filePath}
           tabIndex={filePath ? undefined : -1}
-          title={filePath ? i18nT('components.diffBlock.open_in_side_panel', { path: filePath }) : undefined}
+          title={filePath ? i18nT('components.diffBlock.open_in_side_panel', { path: shown(filePath) }) : undefined}
           aria-label={filePath ? i18nT('components.diffBlock.open_in_side_panel', { path: filePath }) : undefined}
         >
           {i18nT('components.diffBlock.open')}
@@ -399,7 +400,7 @@ export default memo(function DiffBlock({ code, complete, onFileOpen, pathHint, l
   return (
     /* The header shows the basename, so two changed files sharing a name render
        as identical blocks; the full path lives here as a tooltip. */
-    <div className="diff-block group/diff rounded-xl border border-border overflow-hidden" title={headerPath ?? undefined}>
+    <div dir="ltr" className="diff-block group/diff rounded-xl border border-border overflow-hidden" title={headerPath == null ? undefined : shown(headerPath)}>
       <div className="relative pierre-surface">
         {/* One title row per file, drawn by the block for the block's whole
             life: filename, a note in words where the file's change is more
@@ -433,7 +434,7 @@ export default memo(function DiffBlock({ code, complete, onFileOpen, pathHint, l
           return (
             <div key={`${section.name ?? ''}:${i}`} data-diff-section={i} className="contents">
               <PlainFilePairHeader
-                filename={sectionTitle(section, i === 0 ? headerPath : null)}
+                filename={shown(sectionTitle(section, i === 0 ? headerPath : null))}
                 label={cardRow ? undefined : plainViewLabel}
                 stats={section}
                 renderHeaderFilenameSuffix={words.length > 0 ? () => changeNote(words) : undefined}
@@ -446,8 +447,8 @@ export default memo(function DiffBlock({ code, complete, onFileOpen, pathHint, l
                  the last, rendered `degraded`, reports. */}
               <PlainPatchBodyContext.Provider value={plain ? null : plainBodyOwner}>
                 {standInForStream
-                  ? <PlainCodeFallback text={section.text} />
-                  : <PierrePatch patch={section.text} options={lineLinked ? editorOptions : options} />}
+                  ? <PlainCodeFallback text={shownPatch(section.text)} />
+                  : <PierrePatch patch={shownPatch(section.text)} options={lineLinked ? editorOptions : options} />}
               </PlainPatchBodyContext.Provider>
             </div>
           )

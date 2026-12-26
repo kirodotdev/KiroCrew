@@ -193,6 +193,10 @@ class TestCounting:
             "backfilled",
             "starter_clicked",
             "recommended",
+            # The feature-day record (feature_days): closed ids and local dates.
+            "first_start",
+            "tracking_since",
+            "feature_days",
         }
         # Only ids, numbers, dates and source labels.
         for value in json.dumps(data).split('"')[1::2]:

@@ -226,7 +226,7 @@ async def test_mixed_cancelled_work_cannot_bypass_the_drain_guard(service):
 
 @pytest.mark.asyncio
 async def test_unreadable_config_preserves_limits(service, monkeypatch):
-    def unreadable(path):
+    def unreadable(path, **_how):
         raise PermissionError("unreadable test config")
 
     monkeypatch.setattr(loader, "read_config_text", unreadable)

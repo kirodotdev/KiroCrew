@@ -67,7 +67,7 @@ def _test_tree_files() -> list[Path]:
         rel = path.relative_to(root).as_posix()
         if rel == "conftest.py" or rel.startswith("test/"):
             found.append(path)
-        elif rel.startswith("src/kiro_crew/apps/builtins/") and (
+        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py"
         ):
             found.append(path)
@@ -135,7 +135,13 @@ def test_the_owners_are_the_mcp_dashboard_siblings_in_layer_order() -> None:
     owners listed before it: the order the facade loads them and a read resolves in."""
     owners = list(_index().owners)
     assert owners, "the facade composes no owner"
-    on_disk = {f"kiro_crew.{p.stem}": p for p in SRC_DIR.glob("mcp_dashboard_*.py")}
+    # The tool list is not an owner: the server answers ``tools/list`` from it before the
+    # facade loads (``mcp_entry.EARLY_ANSWERS``), and the rows outside the family read it.
+    on_disk = {
+        f"kiro_crew.{p.stem}": p
+        for p in SRC_DIR.glob("mcp_dashboard_*.py")
+        if p.stem != "mcp_dashboard_tool_list"
+    }
     assert sorted(owners) == sorted(on_disk)
     late: dict[str, list[str]] = {}
     for position, owner in enumerate(owners):

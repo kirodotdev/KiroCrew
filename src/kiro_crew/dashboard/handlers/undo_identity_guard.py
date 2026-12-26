@@ -27,6 +27,24 @@ UNDO_IDENTITY_CHANGED_MESSAGE = "this changed after the card was applied; undo r
 #: name between apply and Undo keeps the replacement crewmate and its crew log.
 REQ_CARD_UNDO_CREWMATE_EXPECT = "card_undo_crewmate_expect"
 
+#: The value an Owner route arms when the Bot it resolved has no ``member_id``
+#: (a legacy Bot): the write goes ahead only while the record still has none, so
+#: a Bot re-made under the name since the read, which gets an id, is refused. It
+#: is not a member id, and unlike ``""`` (a card that recorded none) it does not
+#: refuse every write.
+EXPECT_NO_MEMBER_ID = "\x00no-member-id"
+
+#: ``request[...]`` key for the ``source`` the record must still hold when it is
+#: written. Set beside the key above for an ``owner_remote`` credential alone, which
+#: may write only the Bots it made: ``source`` can change while ``member_id`` stays.
+REQ_CREWMATE_EXPECT_SOURCE = "crewmate_expect_source"
+
+#: ``request[...]`` key for a callable the create, the update and the delete of a Bot run
+#: under the lock on the config file, right before they change it. What it raises refuses
+#: the write and reaches the caller of the route. Set for an ``owner_remote`` credential
+#: alone (``crew_api_owner_bot_config.run_twin``), whose grant may end meanwhile.
+REQ_CREWMATE_BEFORE_WRITE = "crewmate_before_write"
+
 
 def identity_mismatch(expected: Any, current: Any) -> bool:
     """Whether a recorded identity and the live one disagree enough to refuse.
@@ -41,7 +59,12 @@ def identity_mismatch(expected: Any, current: Any) -> bool:
     Lists compare element-wise after coercing each element to its own value, so a
     value carried through JSON (where it arrives as a list) matches a tuple read
     back live without the container type mattering.
+
+    ``EXPECT_NO_MEMBER_ID`` matches only a live record with no id (``None``);
+    the caller refuses a missing record itself.
     """
+    if expected == EXPECT_NO_MEMBER_ID:
+        return current is not None
     if expected is None or current is None:
         return True
     if isinstance(expected, (list, tuple)) and isinstance(current, (list, tuple)):

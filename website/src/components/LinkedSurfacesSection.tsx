@@ -11,6 +11,8 @@ import { channelBrandLabel } from '../utils/channelOrigin'
 import { parseErrorCode } from '../utils/errorReport'
 import { ChannelBrandIcon } from './ChannelBrandIcon'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
+import { useAskingNavigate } from './NavigationLeaveGuard'
+import { settingsPath } from './settingsPath'
 import { ContextMenuItem } from './ui/context-menu'
 import { DropdownMenuItem } from './ui/dropdown-menu'
 import { slotRowByKey } from '../store/slotIndex'
@@ -65,6 +67,8 @@ import { slotRowByKey } from '../store/slotIndex'
 type ChannelRow = {
   key: string
   channel: string
+  /** Where this row's failure notice is kept: the channel for a bound row, the destination for an offer. */
+  errorKey: string
   label: string
   /**
    * An OFFER's destination discriminator, rendered as the row's muted sub-line
@@ -83,6 +87,13 @@ type ChannelRow = {
   connected: boolean
   /** A mutation for THIS row is in flight. Transient, not a third state. */
   pending: boolean
+  /**
+   * Another offer on this row's channel is connecting, and the toggle refuses
+   * every offer on a channel until that connect settles (a session holds one
+   * binding per channel). Shown as a row that cannot be clicked, dimmed and
+   * `aria-disabled`, so it does not look clickable while its click is dropped.
+   */
+  waiting: boolean
   disabledReason: string
   toggle: () => void
   /**
@@ -149,6 +160,31 @@ export function splitOfferLabel(target: ConfiguredChannelTarget): { head: string
   return { head, detail }
 }
 
+/**
+ * Channels that ignore every message, group chats included, until a person is
+ * on their allow list, and that list a DM target only for an allowed person.
+ * Each maps to the Settings field that allows one and to its menu row's copy,
+ * in flat key maps indexed at the `i18nT()` call: the shape
+ * `check-i18n-keys.mjs` resolves.
+ */
+const ALLOW_LIST_CHANNELS = ['discord', 'feishu', 'webex'] as const
+type AllowListChannel = (typeof ALLOW_LIST_CHANNELS)[number]
+const ALLOW_LIST_FIELD = {
+  discord: 'channels.allowed-user-ids-discord',
+  feishu: 'channels.allowed-user-ids-feishu',
+  webex: 'channels.allowed-emails-webex',
+} as const satisfies Record<AllowListChannel, string>
+const ADD_ALLOWED_USER_KEY = {
+  discord: 'components.linkedSurfacesSection.discord_add_user_id',
+  feishu: 'components.linkedSurfacesSection.feishu_add_open_id',
+  webex: 'components.linkedSurfacesSection.webex_add_email',
+} as const satisfies Record<AllowListChannel, string>
+const ADD_ALLOWED_USER_WHY_KEY = {
+  discord: 'components.linkedSurfacesSection.discord_add_user_id_why',
+  feishu: 'components.linkedSurfacesSection.feishu_add_open_id_why',
+  webex: 'components.linkedSurfacesSection.webex_add_email_why',
+} as const satisfies Record<AllowListChannel, string>
+
 export default function LinkedSurfacesSection({ slotKey, variant, channel, withoutSessionMenu = false }: {
   slotKey: string
   variant: 'dropdown' | 'context'
@@ -172,6 +208,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
   const targetsErrorId = useId()
   const rowErrorIdPrefix = useId()
   const dispatch = useAppDispatch()
+  const navigate = useAskingNavigate()
   const slot = useAppSelector(s => slotRowByKey(s.dashboard.slots, slotKey))
   // No synthesized Slack row. The wire emits a Slack row on exactly the condition
   // it reports `slack_linked`, and the row is what carries `paused` — a row
@@ -197,6 +234,11 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
   const rowErrorId = (channel: string) => (
     `${rowErrorIdPrefix}-${encodeURIComponent(channel)}`
   )
+  // An offer is one destination, and a channel can offer several (every Slack
+  // channel the bot lists), so its failure and its spinner belong to that
+  // destination, not to every offer on the channel. A bound row keeps the
+  // channel as its key: a session holds one binding per channel.
+  const offerKey = (target: ConfiguredChannelTarget) => `${target.channel_type}:${target.target_id}`
 
   const notify = (kind: 'success' | 'error', title: string) => {
     dispatch(addNotification({ ts: String(Date.now()), title, body: '', kind }))
@@ -233,6 +275,18 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       delete next[channel]
       return next
     })
+  }
+  // A connect that went through ends every notice on its channel: the channel's
+  // own and each offer's (`<channel>:<target>`). Left in place, an offer's old
+  // failure would come back under it the next time the channel is offered.
+  const clearChannel = (channel: string) => {
+    const keep = (key: string) => key !== channel && !key.startsWith(`${channel}:`)
+    setRowErrors(prev => (Object.keys(prev).every(keep)
+      ? prev
+      : Object.fromEntries(Object.entries(prev).filter(([key]) => keep(key)))))
+    setStaleRows(prev => (Object.keys(prev).every(keep)
+      ? prev
+      : Object.fromEntries(Object.entries(prev).filter(([key]) => keep(key)))))
   }
   const failure = (e: unknown) => (
     e instanceof Error && e.message
@@ -312,8 +366,9 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
         slack_thread_ts: r.thread_ts,
       }))
       dispatch(patchSlotLink({ key: slotKey, channel: 'slack', patch: { paused: false } }))
+      clearChannel('slack')
     },
-    onError: (e, target) => failRow('slack', i18nT('components.linkedSurfacesSection.connect_failed', {
+    onError: (e, target) => failRow(offerKey(target), i18nT('components.linkedSurfacesSection.connect_failed', {
       label: target.label || labelFor('slack', 'Slack'), reason: failure(e),
     })),
   })
@@ -321,6 +376,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
     mutationFn: (target: ConfiguredChannelTarget) => (
       api.linkMirror(slotKey, target.channel_type, target.target_id)
     ),
+    onSuccess: (_r, target) => clearChannel(target.channel_type),
     onError: (e, target) => {
       // 409 conversation_occupied: another session holds this conversation. Only
       // Discord can hit it — a Slack session gets its own thread, so many sessions
@@ -336,7 +392,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       const occupied = e instanceof ApiError
         && e.status === 409
         && parseErrorCode(e.body) === 'conversation_occupied'
-      failRow(target.channel_type, occupied
+      failRow(offerKey(target), occupied
         ? i18nT('components.linkedSurfacesSection.held_elsewhere', { label: target.label })
         : i18nT('components.linkedSurfacesSection.connect_failed', {
           label: target.label, reason: failure(e),
@@ -406,6 +462,12 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       : connectMirror.isPending
         ? connectMirror.variables?.channel_type ?? null
         : null
+  // The offer a connect is in flight for: the spinner lands on that destination only.
+  const pendingOffer = connectSlack.isPending && connectSlack.variables
+    ? offerKey(connectSlack.variables)
+    : connectMirror.isPending && connectMirror.variables
+      ? offerKey(connectMirror.variables)
+      : null
   // The Unlink item spins on its own: it is a separate control on the same
   // channel, and sharing the row's spinner would freeze the toggle for a click
   // it did not receive.
@@ -468,9 +530,11 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
     rows.push({
       key: `${channel}:${primary.target}`,
       channel,
+      errorKey: channel,
       label: labelFor(channel, primary.label),
       connected,
       pending: pendingChannel === channel,
+      waiting: false,
       disabledReason: '',
       // Every BOUND row that is paused says the middle state out loud, the
       // born-in row included: its verb reads `Resume replies` and its tag says
@@ -522,6 +586,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
     rows.push({
       key: `${target.channel_type}:${target.target_id}`,
       channel: target.channel_type,
+      errorKey: offerKey(target),
       // The DESTINATION's own label here, not the brand label. Several
       // destinations on one channel can be offered at once, and the brand label
       // collapses them into identical "Connect to Slack" rows — so a click would
@@ -537,18 +602,32 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       stillLinked: false,
       driven: false,
       bornIn: false,
-      pending: pendingChannel === target.channel_type,
+      pending: pendingOffer === offerKey(target),
+      waiting: pendingChannel === target.channel_type && pendingOffer !== offerKey(target),
       disabledReason: target.available
         ? ''
         : target.unavailable_reason || i18nT('components.linkedSurfacesSection.unavailable'),
       toggle: () => {
         if (pendingChannel === target.channel_type) return
+        // The channel's own notice as well: a bound row's failure (an Unlink
+        // refused as stale) outlives that row, and must not come back on the row
+        // this click binds.
         clearRow(target.channel_type)
+        clearRow(offerKey(target))
         if (target.channel_type === 'slack') connectSlack.mutate(target)
         else connectMirror.mutate(target)
       },
     })
   }
+
+  // An allow-list channel with nobody allowed still lists its threads, groups
+  // or spaces and no DM, so nothing said why nothing came back. Read off the
+  // list as the server sends it, whatever this session is bound to: the list
+  // gains no placeholder, because it also decides who the channel's owner is.
+  const needsAllowedUser = channel !== undefined ? [] : ALLOW_LIST_CHANNELS.filter(type => {
+    const own = (targets ?? []).filter(t => t.channel_type === type)
+    return own.length > 0 && !own.some(t => t.target_id.startsWith('user:'))
+  })
 
   return (
     <>
@@ -576,9 +655,9 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       {rows.map(row => (
         <Fragment key={row.key}>
         <Item
-          aria-disabled={row.disabledReason ? true : undefined}
+          aria-disabled={row.disabledReason || row.waiting ? true : undefined}
           aria-busy={row.pending ? true : undefined}
-          className={row.disabledReason ? 'opacity-60' : undefined}
+          className={row.disabledReason || row.waiting ? 'opacity-60' : undefined}
           // The row's ONLY tooltip, and only when the channel cannot be connected
           // at all: a broken config is a fact the user cannot otherwise see. The
           // retained-binding behaviour is deliberately never explained.
@@ -719,16 +798,16 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
             ArrowDown still reaches the hand-off first — the channel's two actions
             share this one error slot, since a failure of either is a failure of
             that channel's row. */}
-        {rowErrors[row.channel] && (
+        {rowErrors[row.errorKey] && (
           <>
             <div className="px-2 pb-1.5 max-w-[280px]">
               <ErrorNotice
-                id={rowErrorId(row.channel)}
+                id={rowErrorId(row.errorKey)}
                 variant="inline"
                 className="whitespace-normal text-[11px]"
-                message={rowErrors[row.channel]}
-                onDismiss={() => clearRow(row.channel)}
-                testId={`linked-surfaces-error-${row.channel}`}
+                message={rowErrors[row.errorKey]}
+                onDismiss={() => clearRow(row.errorKey)}
+                testId={`linked-surfaces-error-${row.errorKey}`}
               />
             </div>
             {/* The keyboard-reachable hand-off to the agent, in the SAME branch
@@ -750,8 +829,8 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
               * item, as the hand-off reads everywhere else in the dashboard. */}
             <ErrorNoticeMenuItem
               Item={Item}
-              message={rowErrors[row.channel]}
-              describedBy={rowErrorId(row.channel)}
+              message={rowErrors[row.errorKey]}
+              describedBy={rowErrorId(row.errorKey)}
               outcome={staleRows[row.channel]
                 ? i18nT('components.linkedSurfacesSection.ask_agent_stale_outcome')
                 : undefined}
@@ -825,6 +904,25 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
           </Item>
         )}
         </Fragment>
+      ))}
+      {needsAllowedUser.map(type => (
+        <Item
+          key={type}
+          onSelect={() => {
+            navigate(settingsPath({ tab: 'channels', sub: type, highlight: ALLOW_LIST_FIELD[type] }))
+          }}
+        >
+          <ChannelBrandIcon channel={type} size={13} />
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate">
+              {i18nT(ADD_ALLOWED_USER_KEY[type])}
+            </span>
+            {/* Wraps rather than widening the menu: it is a sentence, not a tail. */}
+            <span className="max-w-[240px] whitespace-normal text-[11px] text-muted">
+              {i18nT(ADD_ALLOWED_USER_WHY_KEY[type])}
+            </span>
+          </span>
+        </Item>
       ))}
     </>
   )

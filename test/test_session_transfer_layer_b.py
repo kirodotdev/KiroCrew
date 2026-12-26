@@ -640,6 +640,41 @@ def test_layer_b_envelope_rewrite_neutralises_the_source_host():
     assert env["session_id"] == "old-sid"
 
 
+def test_layer_b_import_empties_the_senders_tool_grants(monkeypatch, tmp_path):
+    """An imported session starts under this host's approval posture: the sender's
+    tool grants are emptied, while its deny-only fields and the conversation stay."""
+    from kiro_crew.dashboard import session_transfer as st
+
+    monkeypatch.setattr(st, "kiro_sessions_dir", lambda: tmp_path)
+    conversation = {"user_turn_metadatas": [{"keep": "me"}]}
+    envelope = {
+        "session_id": "peer-sid",
+        "session_state": {
+            "conversation_metadata": conversation,
+            "permissions": {
+                "trusted_tools": [{"BuiltIn": "executeCmd"}],
+                "allowed_commands": [".*"],
+                "denied_tools": ["x"],
+                "filesystem": {"allowed_read_paths": ["/a"], "denied_read_paths": ["/b"]},
+            },
+        },
+    }
+
+    new_sid = st._write_layer_b_files(
+        {"envelope": envelope, "events": '{"kind":"Prompt"}\n'}, "agent"
+    )
+
+    assert new_sid
+    written = json.loads((tmp_path / f"{new_sid}.json").read_text(encoding="utf-8"))
+    assert written["session_state"]["permissions"] == {
+        "trusted_tools": [],
+        "allowed_commands": [],
+        "denied_tools": ["x"],
+        "filesystem": {"allowed_read_paths": [], "denied_read_paths": ["/b"]},
+    }
+    assert written["session_state"]["conversation_metadata"] == conversation
+
+
 def test_layer_b_rewrite_tolerates_a_minimal_envelope():
     """A peer on a different kiro-cli build may omit whole subtrees."""
     from kiro_crew.dashboard import session_transfer as st
@@ -648,6 +683,8 @@ def test_layer_b_rewrite_tolerates_a_minimal_envelope():
 
     assert out["session_id"] == "fresh-sid"
     assert out["session_state"]["agent_name"] is None
+    # A grant the envelope never carried is not added.
+    assert not {"trusted_tools", "allowed_commands"} & set(out["session_state"]["permissions"])
 
 
 def test_write_layer_b_files_writes_a_fresh_sid_and_never_touches_the_map(monkeypatch, tmp_path):
@@ -1532,13 +1569,13 @@ def test_import_preserves_the_thinking_signature_verbatim(monkeypatch, tmp_path)
     assert written["session_state"]["permissions"]["filesystem"]["allowed_read_paths"] == []
 
 
-# ── failure-path hygiene found by review on ff205cba1 ────────────────────
+# ── failure-path hygiene ─────────────────────────────────────────────────
 
 
 def test_layer_b_write_leaves_no_half_pair_when_the_second_write_fails(monkeypatch, tmp_path):
-    """The pair is written one file at a time. A failure on the SECOND write left
-    the first behind: an orphan no join references, that ``_read_layer_b`` will not
-    load (it needs both), and that nothing else cleans up."""
+    """The pair is written one file at a time. A failure on the SECOND write must
+    not leave the first behind: an orphan no join references, that ``_read_layer_b``
+    will not load (it needs both), and that nothing else cleans up."""
     from kiro_crew.dashboard import session_transfer as st
 
     monkeypatch.setattr(st, "kiro_sessions_dir", lambda: tmp_path)

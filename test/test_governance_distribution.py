@@ -68,9 +68,7 @@ from kiro_crew.platform.context import PlatformCompositionError, current_context
 # visible as an identifier, so it cannot show that a value is redacted.
 _AWS_SECRET = aws_secret(seed=39)
 
-# ──────────────────────────────────────────────────────────────────────────
 # The parsed declaration
-# ──────────────────────────────────────────────────────────────────────────
 
 
 class TestPolicyDistributionParsing:
@@ -201,9 +199,7 @@ class TestPolicyDistributionParsing:
         assert governance._POLICY_CACHE_LEAF == pd.CACHE_DIR_LEAF
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Source resolution — the env channel overlaid on the declaration
-# ──────────────────────────────────────────────────────────────────────────
 
 
 class TestSourceResolution:
@@ -297,9 +293,7 @@ class TestSourceResolution:
             pd.request_headers()
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Transport
-# ──────────────────────────────────────────────────────────────────────────
 
 
 class TestTransport:
@@ -499,9 +493,7 @@ class TestTransport:
             pd.load_distributed_policy(dist)
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # The last-known-good cache
-# ──────────────────────────────────────────────────────────────────────────
 
 
 class TestCache:
@@ -611,9 +603,7 @@ class TestCache:
         assert pd.read_cache_meta() is None
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Boot dispositions
-# ──────────────────────────────────────────────────────────────────────────
 
 
 class TestBootDispositions:
@@ -763,9 +753,7 @@ class TestBootDispositions:
         assert ceiling.signature_state == governance.SIGNATURE_VERIFIED
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # The fetch window — this tier is on the per-app-call reload path
-# ──────────────────────────────────────────────────────────────────────────
 
 
 class TestFetchWindow:
@@ -831,9 +819,7 @@ class TestFetchWindow:
         assert len(seen) == 2
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Precedence inside load_security_policy
-# ──────────────────────────────────────────────────────────────────────────
 
 
 class TestLoadSecurityPolicyPrecedence:
@@ -956,9 +942,7 @@ class TestLoadSecurityPolicyPrecedence:
         assert ceiling.identity_issuer == "bundled"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Live refresh
-# ──────────────────────────────────────────────────────────────────────────
 
 
 class TestLiveRefresh:
@@ -1203,9 +1187,7 @@ class TestLiveRefresh:
         assert pd.refresher_running() is False
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # The ceiling swap and the one cache it has to invalidate
-# ──────────────────────────────────────────────────────────────────────────
 
 
 class TestCeilingSwapInvalidatesProfiles:

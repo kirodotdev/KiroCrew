@@ -16,6 +16,7 @@ import pytest
 import test_slack_code_channel_board as suite
 import test_slack_code_channel_board_live as live
 import test_slack_code_channel_board_review_rounds as rounds
+from code_channel_tree_helpers import channel_tree
 from push_guard_helpers import _fixture_git_env
 
 from kiro_crew.slack.code_channels import board as board_pkg
@@ -31,6 +32,7 @@ from kiro_crew.slack.code_channels.workspace.diff import (
     screen_tracked,
 )
 from kiro_crew.slack.code_channels.workspace.pr import PrLookup, PullRequest
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # The board suites' fixtures (autouse ones included), bound here so they apply.
 _no_sandbox = suite._no_sandbox
@@ -63,7 +65,14 @@ def _repo_template(tmp_path_factory) -> Path:
     env = _fixture_git_env()
 
     def git(*args: str, cwd: Path) -> None:
-        subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
+        subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
 
     remote = base / "remote.git"
     git("init", "-q", "--bare", "-b", "main", str(remote), cwd=base)
@@ -176,7 +185,7 @@ def test_combined_diff_groups_each_workers_commits_under_a_header(tmp_path, repo
     h = _Harness(tmp_path, snapshot=snap, prs={"#12": pr})
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("hello\nchannel edit\n")
+    (channel_tree(rec) / "README.md").write_text("hello\nchannel edit\n")
     asyncio.run(h.svc.refresh(binding))
     content = h.client.last("set_diff_view")["content"]
     channel_at = content.index(f"==== Channel branch {rec.branch} (conductor) ====")
@@ -198,7 +207,7 @@ def test_no_board_keeps_the_plain_single_diff(tmp_path, repo):
     h = _Harness(tmp_path)
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("hello\nchannel edit\n")
+    (channel_tree(rec) / "README.md").write_text("hello\nchannel edit\n")
     asyncio.run(h.svc.refresh(binding))
     content = h.client.last("set_diff_view")["content"]
     assert "+channel edit" in content and "====" not in content
@@ -235,7 +244,7 @@ def test_a_worker_commit_inside_a_private_key_never_reaches_the_combined_diff(
     h = _Harness(tmp_path, snapshot=snap)
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("hello\nchannel edit\n")
+    (channel_tree(rec) / "README.md").write_text("hello\nchannel edit\n")
     asyncio.run(h.svc.refresh(binding))
     content = h.client.last("set_diff_view")["content"]
     assert "+VISIBLE = 1" in content and content.startswith("Diff truncated")
@@ -355,7 +364,7 @@ def test_the_combined_diff_channel_header_passes_the_outbound_redaction(
     h = _Harness(tmp_path, snapshot=snap)
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("edit\n")
+    (channel_tree(rec) / "README.md").write_text("edit\n")
     asyncio.run(h.svc.refresh(binding))
     assert f"==== [R] {rec.branch} (conductor) ====" in h.client.last("set_diff_view")["content"]
 
@@ -461,7 +470,7 @@ def test_a_scope_refused_during_the_diff_build_sends_no_worker_content(tmp_path,
     h = _Harness(tmp_path, snapshot=_secret_worker(tmp_path, repo, monkeypatch))
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
     real_build = h.svc._build_diff
     admitted = {"now": True}
 
@@ -486,7 +495,7 @@ def test_a_tab_refused_at_its_send_goes_again_as_the_channels_own(tmp_path, repo
     h = _Harness(tmp_path, snapshot=_secret_worker(tmp_path, repo, monkeypatch))
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
     admitted = {"now": True}
     real_call = h.svc._call
 
@@ -509,7 +518,7 @@ def test_a_tab_fenced_by_an_off_at_its_send_sends_no_channel_only_tab(tmp_path, 
     h = _Harness(tmp_path, snapshot=_secret_worker(tmp_path, repo, monkeypatch))
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
     on = {"now": True}
     monkeypatch.setattr(service, "_activation_admits", lambda b: on["now"])
     real_call = h.svc._call
@@ -553,7 +562,7 @@ def test_a_refused_board_takes_down_a_worker_tab_it_cannot_replace(tmp_path, rep
     h = _Harness(tmp_path, snapshot=_secret_worker(tmp_path, repo, monkeypatch))
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
     asyncio.run(h.svc.refresh(binding))  # a combined tab goes out
     assert "secret_plan.txt" in h.client.last("set_diff_view")["content"]
     assert h.svc.store.get("T1", "C1").diff_workers
@@ -582,7 +591,7 @@ def test_a_worker_tab_owed_before_a_restart_is_still_taken_down_after_it(
     h = _Harness(tmp_path, snapshot=_secret_worker(tmp_path, repo, monkeypatch))
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
     asyncio.run(h.svc.refresh(binding))  # a combined tab goes out
     view_id = h.svc.store.get("T1", "C1").view_id
     assert view_id and h.svc.store.get("T1", "C1").diff_workers
@@ -602,7 +611,7 @@ def test_a_worker_tab_owed_across_a_rebind_is_still_taken_down(tmp_path, repo, m
     h = _Harness(tmp_path, snapshot=_secret_worker(tmp_path, repo, monkeypatch))
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
     asyncio.run(h.svc.refresh(binding))  # a combined tab goes out
     view_id = h.svc.store.get("T1", "C1").view_id
     assert view_id and h.svc.store.get("T1", "C1").diff_workers
@@ -626,7 +635,7 @@ def test_an_unchanged_channel_diff_still_replaces_a_tab_whose_answer_was_lost(
     h = _Harness(tmp_path)
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
     asyncio.run(h.svc.refresh(binding))  # a channel-only tab lands (digest H0)
     sent = len([m for m, _kw in h.client.calls if m == "set_diff_view"])
     h.snapshot = _secret_worker(tmp_path, repo, monkeypatch)
@@ -659,7 +668,7 @@ def test_a_worker_tab_is_owed_on_disk_before_its_send(tmp_path, repo, monkeypatc
     h = _Harness(tmp_path, snapshot=_secret_worker(tmp_path, repo, monkeypatch))
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
     real = h.client.set_diff_view
 
     async def applied_then_cancelled(channel_id, content, **kwargs):
@@ -680,7 +689,7 @@ def test_a_rebind_landing_while_a_takedown_is_answered_owes_nothing_more(
     h = _Harness(tmp_path)
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    readme = Path(rec.worktree) / "README.md"
+    readme = channel_tree(rec) / "README.md"
     committed = readme.read_bytes()  # the checkout's own bytes (CRLF on Windows)
     readme.write_text("changed\n", newline="\n")
     asyncio.run(h.svc.refresh(binding))  # a tab V1 goes out
@@ -723,7 +732,7 @@ def test_a_refused_send_undoes_its_write_ahead_even_across_a_rebind(tmp_path, re
     h = _Harness(tmp_path, snapshot=_secret_worker(tmp_path, repo, monkeypatch))
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
 
     async def rebound_then_refused(channel_id, content, **kwargs):
         rebound = h.svc.store.get("T1", "C1")
@@ -761,7 +770,7 @@ def _lost_worker_tab(tmp_path, repo, monkeypatch):
     h = _Harness(tmp_path, snapshot=_secret_worker(tmp_path, repo, monkeypatch))
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
     real = h.client.set_diff_view
 
     async def lost(channel_id, content, **kwargs):
@@ -780,7 +789,7 @@ def _lost_worker_tab(tmp_path, repo, monkeypatch):
     # The channel turns shared and has nothing of its own to show.
     h.snapshot = None
     source.set_scope_predicate(lambda state, b: False)
-    _git("checkout", "--", "README.md", cwd=Path(rec.worktree))
+    _git("checkout", "--", "README.md", cwd=channel_tree(rec))
     return h, binding
 
 
@@ -824,8 +833,8 @@ def test_a_withdrawal_slack_refuses_stays_owed_backs_off_and_tells_the_owner_onc
     clock = {"now": 1000.0}  # pinned: real time must not run out the backoff
     h.svc._clock = lambda: clock["now"]
     try:
-        asyncio.run(h.svc.refresh(binding))
-        asyncio.run(h.svc.refresh(binding))  # inside the backoff: no second try
+        suite.run_holding_rearms(h.svc.refresh(binding))
+        suite.run_holding_rearms(h.svc.refresh(binding))  # inside the backoff: no second try
         assert len(tries) == 1 and told == ["Code tab not withdrawn"]
         assert h.svc.store.get("T1", "C1").diff_workers  # still owed
         assert "C1" in board_pkg._timers  # re-armed, under settle's backoff
@@ -842,7 +851,7 @@ def test_an_owed_tab_waits_out_slack_off_then_comes_down_first(tmp_path, repo, m
     h = _Harness(tmp_path, snapshot=_secret_worker(tmp_path, repo, monkeypatch))
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
     asyncio.run(h.svc.refresh(binding))  # a combined tab V1
     stored = h.svc.store.get("T1", "C1")
     stored.slack_off = "not_authorized"  # Slack turned this channel's views off
@@ -875,7 +884,7 @@ def test_switching_a_channel_off_takes_its_worker_tab_down_now(tmp_path, repo, m
     h = _Harness(tmp_path, snapshot=_secret_worker(tmp_path, repo, monkeypatch))
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
     asyncio.run(h.svc.refresh(binding))  # a combined tab V1
     assert h.svc.store.get("T1", "C1").diff_workers
     monkeypatch.setattr(service, "_activation_admits", lambda b: False)  # set to Off
@@ -951,7 +960,7 @@ def test_a_worker_tab_send_slack_refused_owes_nothing(tmp_path, repo, monkeypatc
     h = _Harness(tmp_path, snapshot=_secret_worker(tmp_path, repo, monkeypatch))
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
 
     async def refused(channel_id, content, **kwargs):
         raise CodeChannelApiError("agents.conversations.setView", "ratelimited")
@@ -972,7 +981,7 @@ def test_a_worker_tab_owed_after_a_refused_read_is_retried_until_it_goes(
     h = _Harness(tmp_path, snapshot=_secret_worker(tmp_path, repo, monkeypatch))
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
     asyncio.run(h.svc.refresh(binding))  # a combined tab goes out
     h.snapshot = None  # the board is refused from now on
     source.set_scope_predicate(lambda state, b: False)
@@ -988,7 +997,7 @@ def test_a_worker_tab_owed_after_a_refused_read_is_retried_until_it_goes(
 
     h.client.remove_view = flaky
     try:
-        asyncio.run(h.svc.refresh(binding))
+        suite.run_holding_rearms(h.svc.refresh(binding))
         assert "C1" in board_pkg._timers  # owed: re-armed although no board was read
         assert h.svc.store.get("T1", "C1").diff_workers
         asyncio.run(h.svc.refresh(binding))  # the re-armed pass
@@ -1011,7 +1020,7 @@ def test_a_diff_step_that_raises_with_a_board_leaves_the_pass_unsent(tmp_path, r
 
     monkeypatch.setattr(h.svc, "_build_diff", timeout)
     try:
-        asyncio.run(h.svc.refresh(binding))
+        suite.run_holding_rearms(h.svc.refresh(binding))
         assert len(h.published) == 1  # the board still goes out
         assert "T1:C1" not in h.svc._board_refreshed and "C1" in board_pkg._timers
     finally:
@@ -1024,11 +1033,11 @@ def test_a_transient_build_failure_keeps_an_admitted_worker_tab(tmp_path, repo, 
     h = _Harness(tmp_path, snapshot=_secret_worker(tmp_path, repo, monkeypatch))
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("channel change\n")
+    (channel_tree(rec) / "README.md").write_text("channel change\n")
     asyncio.run(h.svc.refresh(binding))
     monkeypatch.setattr(h.svc, "_build_diff", lambda record, board_arg=None, trees=None: None)
     try:
-        asyncio.run(h.svc.refresh(binding))
+        suite.run_holding_rearms(h.svc.refresh(binding))
         assert not any(m == "remove_view" for m, _kw in h.client.calls)
         # GPT on 145472dbc9: the tab is owed its rebuild, so the pass is re-armed.
         assert "C1" in board_pkg._timers
@@ -1051,7 +1060,7 @@ def test_a_failed_tab_removal_leaves_the_board_unsent_and_re_armed(tmp_path, rep
 
     h.client.remove_view = refused
     try:
-        asyncio.run(h.svc.refresh(binding))
+        suite.run_holding_rearms(h.svc.refresh(binding))
         assert h.svc.store.get("T1", "C1").view_id == "V1"  # the tab is still up
         assert "T1:C1" not in h.svc._board_refreshed  # so the pass is not counted as sent
         assert "C1" in board_pkg._timers and board_pkg._unsent["C1"] == 1  # one re-publish

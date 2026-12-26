@@ -19,6 +19,7 @@ import importlib
 from unittest.mock import AsyncMock
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN
 from kiro_crew.context import ContextBuilder, build_session_replay
@@ -566,7 +567,7 @@ class TestNoticeTextIsNeutralized:
         pic.write_bytes(_PNG)
         log = ConversationLog(base_dir=tmp_path / "conv")
         parent = thread_parent.ThreadParent(
-            text=f"see ![x]({pic}) and ![y](https://example.com/y.png)",
+            text=f"see ![x]({md_image_dest(pic)}) and ![y](https://example.com/y.png)",
             author="Mallory",
             author_id="U9",
         )
@@ -581,7 +582,7 @@ class TestNoticeTextIsNeutralized:
         assert "![" not in row["content"]
         # The person still reads what was written: only the opener is escaped.
         assert row["content"] == (
-            f"Thread started by Mallory on Slack:\nsee !\\[x]({pic}) and "
+            f"Thread started by Mallory on Slack:\nsee !\\[x]({md_image_dest(pic)}) and "
             "!\\[y](https://example.com/y.png)"
         )
 

@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { NotificationsPanel } from '../pages/settings/NotificationsPanel'
 import { __resetForTests, playPreset, presetForKind, loadSoundSettings } from '../hooks/useNotificationSound'
+import { SMART_NOTIFICATION_CACHE_KEY } from '../utils/smartNotification'
 
 // The rail mounts one item at a time. The primary toggle, volume and "Test
 // sound" live on the Sound item (the default here); the per-category grid on
@@ -106,6 +107,41 @@ describe('NotificationsPanel', () => {
     expect(mute().textContent).toBe('Off')
   })
 
+  it('sets weekly sound hours per day, keeps a day\'s end after its start, and keeps the days when switched off', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(new Date(2026, 10, 28, 10, 0)) // a Saturday, outside the default hours
+    render(<NotificationsPanel />)
+    const hoursSwitch = () => screen.getByRole('switch', { name: 'Play sounds only during set hours' })
+    const choose = (combobox: string, option: RegExp) => {
+      fireEvent.click(screen.getByRole('combobox', { name: combobox }))
+      fireEvent.click(screen.getByRole('option', { name: option }))
+    }
+    expect(hoursSwitch().getAttribute('aria-checked')).toBe('false')
+    expect(screen.queryByRole('switch', { name: 'Sound on Monday' })).toBeNull()
+
+    fireEvent.click(hoursSwitch())
+    const workday = { from: 8 * 60, to: 18 * 60 }
+    expect(loadSoundSettings().schedule).toEqual({ on: true, days: [workday, workday, workday, workday, workday, null, null] })
+    expect(screen.getByRole('combobox', { name: 'Monday: sound from' }).textContent).toMatch(/^8:00\sAM$/)
+    expect(screen.getByRole('switch', { name: 'Sound on Saturday' }).getAttribute('aria-checked')).toBe('false')
+    // Outside the hours is not a timed mute, so that select still reads Off.
+    expect(screen.getByRole('combobox', { name: 'Mute sounds' }).textContent).toBe('Off')
+
+    choose('Monday: sound from', /^7:00\sPM$/)
+    expect(loadSoundSettings().schedule?.days[0]).toEqual({ from: 19 * 60, to: 19 * 60 + 30 })
+    fireEvent.click(screen.getByRole('switch', { name: 'Sound on Saturday' }))
+    choose('Saturday: sound until', /^1:00\sPM$/)
+    expect(loadSoundSettings().schedule?.days[5]).toEqual({ from: 8 * 60, to: 13 * 60 })
+    fireEvent.click(screen.getByRole('switch', { name: 'Sound on Tuesday' }))
+    expect(loadSoundSettings().schedule?.days[1]).toBeNull()
+
+    const days = loadSoundSettings().schedule?.days
+    fireEvent.click(hoursSwitch())
+    expect(loadSoundSettings().schedule).toEqual({ on: false, days })
+    expect(screen.queryByRole('switch', { name: 'Sound on Monday' })).toBeNull()
+  })
+
   it('chooses the shortest turn that earns a desktop toast, stays locked until the toast is on, and keeps a saved odd value visible', () => {
     render(<NotificationsPanel />, 'alerts')
     const minTurn = () => screen.getByRole('combobox', { name: 'Only notify for longer turns' })
@@ -122,6 +158,18 @@ describe('NotificationsPanel', () => {
     fireEvent.click(minTurn())
     fireEvent.click(screen.getByRole('option', { name: /^Every turn$/ }))
     expect(localStorage.getItem('mc-notify-min-turn-seconds')).toBe('0')
+  })
+
+  it('Silence chats opened by Bots and scheduled jobs starts off and saves each flip to this browser', () => {
+    render(<NotificationsPanel />, 'alerts')
+    const quiet = () => screen.getByRole('switch', { name: /Silence chats opened by Bots and scheduled jobs/ })
+    expect(quiet().getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(quiet())
+    expect(localStorage.getItem('mc-notify-quiet-worker-chats')).toBe('1')
+    expect(quiet().getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(quiet())
+    expect(localStorage.getItem('mc-notify-quiet-worker-chats')).toBe('0')
+    expect(quiet().getAttribute('aria-checked')).toBe('false')
   })
 
   it('shows a saved length that is not one of the presets', () => {
@@ -165,13 +213,13 @@ describe('NotificationsPanel', () => {
   it('describes the turn sound as a conversation handoff, not an every-turn chime', () => {
     const { container } = render(<NotificationsPanel />, 'percategory')
     // The chime fires when a conversation hands control back to the user, so
-    // the row must not promise audio on every turn. An explicit question plays the approval sound instead, and
-    // the tip says so. The sentence is the row's info tip (its `title` while
-    // closed).
+    // the row must not promise audio on every turn. A turn that stops on a
+    // question or an error plays the approval sound instead, and the tip says
+    // so. The sentence is the row's info tip (its `title` while closed).
     expect(screen.getByText('Conversation handoffs')).toBeTruthy()
     expect(
       screen.getByTitle(
-        'When a conversation finishes and hands control back to you. Agent questions use the “Approvals and questions” sound instead.',
+        'When a conversation finishes and hands control back to you. A turn that stops on a question or an error uses the “Approvals and questions” sound instead.',
       ),
     ).toBeTruthy()
     expect(container.textContent).not.toContain('pauses for your input')
@@ -181,10 +229,11 @@ describe('NotificationsPanel', () => {
 
   it('describes the approval sound as covering questions too', () => {
     const { container } = render(<NotificationsPanel />, 'percategory')
-    // A question card plays the same attention sound as a tool approval, so
-    // the row names both instead of reading as tool-approval-only.
+    // A question card, and a turn that stops on an error, play the same
+    // attention sound as a tool approval, so the row names them instead of
+    // reading as tool-approval-only.
     expect(screen.getByText('Approvals and questions')).toBeTruthy()
-    expect(screen.getByTitle('When the agent needs a tool approval or an answer')).toBeTruthy()
+    expect(screen.getByTitle('When the agent needs a tool approval or an answer, or a turn stops on an error')).toBeTruthy()
     expect(container.textContent).not.toContain('Tool approval requests')
   })
 
@@ -260,6 +309,41 @@ describe('NotificationsPanel', () => {
     expect(btn.disabled).toBe(true)
     fireEvent.click(btn)
     expect(playPreset).not.toHaveBeenCalled()
+  })
+
+  it("names Smart notification's sound on each row that plays it, and only while it is on", () => {
+    const off = render(<NotificationsPanel />, 'percategory')
+    const row = (name: RegExp) => screen.getByRole('combobox', { name })
+    expect(row(/^Cron/).textContent).toBe('Use default')
+    expect(screen.queryByText(/^Smart notification is on/)).toBeNull()
+    off.unmount()
+
+    localStorage.setItem(SMART_NOTIFICATION_CACHE_KEY, '1')
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ enabled: true, volume: 0.35, perCategory: { all: 'chime', cron: 'pop' } }))
+    render(<NotificationsPanel />, 'percategory')
+    expect(row(/^Approvals and questions/).textContent).toBe('Knock (Smart notification)')
+    // A stopped dictation waits on nobody, so it keeps the sound of the Default row, which says so.
+    expect(row(/^Interrupted dictation/).textContent).toBe('Use default')
+    expect(screen.getByText(/^Smart notification is on, so only Interrupted dictation plays this sound/)).toBeTruthy()
+    // Going back to it from a row's own sound plays it.
+    fireEvent.click(row(/^Cron/))
+    fireEvent.click(screen.getByRole('option', { name: 'Knock (Smart notification)' }))
+    expect(loadSoundSettings().perCategory.cron).toBeUndefined()
+    expect(playPreset).toHaveBeenLastCalledWith('knock', 0.35)
+  })
+
+  it('says "Use default" with Smart notification on when the Default row is silent, because the row is too', () => {
+    localStorage.setItem(SMART_NOTIFICATION_CACHE_KEY, '1')
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ enabled: true, volume: 0.35, perCategory: { all: 'none' } }))
+    render(<NotificationsPanel />, 'percategory')
+    expect(screen.getByRole('combobox', { name: /^Cron/ }).textContent).toBe('Use default')
+  })
+
+  it("Test sound plays Smart notification's sound while it is on", () => {
+    localStorage.setItem(SMART_NOTIFICATION_CACHE_KEY, '1')
+    render(<NotificationsPanel />)
+    fireEvent.click(screen.getByRole('button', { name: 'Test sound' }))
+    expect(playPreset).toHaveBeenCalledWith('knock', 0.35)
   })
 
   it('approval-row preview matches runtime (presetForKind): plays pulse with no override', () => {

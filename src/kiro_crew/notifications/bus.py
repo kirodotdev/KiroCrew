@@ -17,9 +17,11 @@ Design (see docs/request-for-change/rfc-local-notification-bus.md):
 
 from __future__ import annotations
 
+import json
 import math
+import threading
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from kiro_crew.constants import MAX_SHORT_STRING
@@ -45,7 +47,8 @@ SYSTEM_CHANNELS: dict[str, str] = {
     "system.taskrunner": _DEFAULT_PRIORITY,
     # A staged skill candidate is invisible until a human approves it, so the
     # note is the ONLY surface that says it exists -- but it blocks no agent
-    # turn, so it is default, not critical.
+    # turn, so it is default, not critical. Its producer marks it ``no_sound``:
+    # it waits for the user without interrupting them.
     "system.skills": _DEFAULT_PRIORITY,
     # Auto-approve lifecycle: notably an expiry that lands while an unattended
     # loop is running, where the note is the only trace that the run stopped being
@@ -66,6 +69,9 @@ SYSTEM_CHANNELS: dict[str, str] = {
     # A dashboard terminal shell that exited with a non-zero code; its tab
     # closed with it, so the note is where the code is left to read.
     "system.terminal": _DEFAULT_PRIORITY,
+    # A note an app sent through POST /v1/crew/notifications. One channel for every
+    # app's notes, so the owner mutes them in one place; each note names its app.
+    "system.crew_api": _DEFAULT_PRIORITY,
     # A crewmate's message in its DM thread (dashboard/member_message_notes.py).
     # Its own channel so the user can mute crewmate chatter without muting
     # system.agent; the note keeps kind "agent", as system.monitor's do.
@@ -76,9 +82,16 @@ SYSTEM_CHANNELS: dict[str, str] = {
     # same reason system.monitor has one: this is the one system note a user
     # may reasonably never want, and without a channel of its own it would
     # fall back to system.agent, where muting it also mutes the notes agents
-    # write for a human decision. Default priority -- nothing is blocked, the
-    # app keeps working on the version it has.
-    "system.apps": _DEFAULT_PRIORITY,
+    # write for a human decision. Passive: no update pops up; the note waits in
+    # the bell, and the app keeps working on the version it has.
+    "system.apps": "passive",
+    # The gateway's own update notices (legacy kind "update"): an update that
+    # needs a step from the user, an agent asking to update the app, and the
+    # overnight update's one note when a restart did not bring its version in.
+    # Its own channel so muting them leaves system.agent alone; its settings
+    # start as a copy of system.agent's (notifications/settings.py). Passive,
+    # as system.apps: they land in the bell without a banner, sound or OS toast.
+    "system.update": "passive",
     # A chat turn that DIED with an error the user must act on -- a provider
     # 5xx / throttle, a content-filter refusal, or a terminal transport death
     # ("start a new chat" / "please retry"). Without it the only trace of a
@@ -99,6 +112,11 @@ SYSTEM_CHANNELS: dict[str, str] = {
     # (relay_viewer/crew_notices.py), once per Crew. Its own channel so muting
     # it leaves system.agent alone. Default priority: it blocks nothing.
     "system.relay": _DEFAULT_PRIORITY,
+    # The opt-in note that the host runs on battery at or below
+    # power.low_battery_pct (dashboard/low_battery_notice.py). Its own channel so
+    # muting memory or agent notes never silences it; the setting is its on
+    # switch. Default priority: it blocks nothing.
+    "system.battery": _DEFAULT_PRIORITY,
 }
 
 # The channel the gateway's monitor-loop stop/finish notices use. Their legacy
@@ -106,9 +124,25 @@ SYSTEM_CHANNELS: dict[str, str] = {
 # unchanged; only the mute/priority channel moves.
 MONITOR_CHANNEL = "system.monitor"
 
+# The channel legacy kind "update" maps to; named for the settings seed.
+UPDATE_CHANNEL = "system.update"
+
 # Fallback channel for legacy kinds that have no dedicated system channel
 # (defensive: nothing emits unknown kinds today, but old JSONL rows might).
 _FALLBACK_CHANNEL = "system.agent"
+
+# The kinds only a note on a system channel may carry: every system channel's
+# last segment. The dashboard draws its own controls from ``kind`` alone
+# (Approve and Reject on "approval", the job links on "cron"), and an app may
+# name a channel of its own after any of them.
+_SYSTEM_KINDS = frozenset(channel.rsplit(".", 1)[-1] for channel in SYSTEM_CHANNELS)
+# What a note on an app's own channel carries instead. No reader keys on it, so
+# the note shows as any other app note does.
+_APP_KIND = "app"
+# Meta keys that name the approval a press of Approve or Reject decides; the
+# first also names the banner of a note with no key. A note on an app's own
+# channel must not name one.
+_SYSTEM_ONLY_META_KEYS = frozenset({"approval_id", "approval_instance"})
 
 _MAX_TITLE_LEN = 500
 _MAX_BODY_LEN = 20000
@@ -154,16 +188,46 @@ _RESERVED_NOTE_KEYS = frozenset(
         # Which session published the note; set only by gateway handlers from an
         # attested key, and read by the delivery sink for that session's mute.
         "publisher_session",
+        # Whether Do Not Disturb holds the note; set only by gateway producers,
+        # read and dropped by the delivery sink.
+        "dnd_exempt",
+        # Whether the note waits on the person (``notifications.inbox``); set only
+        # by gateway producers, read and dropped by the delivery sink.
+        "waits_on_person",
         # The dashboard copy a gateway-written note renders in the reader's
         # language. Only gateway producers set it, so an app or agent cannot
         # make its note read as one of the gateway's own.
         "i18n",
+        # Whether the note plays a sound; written only when set, so meta could
+        # otherwise supply it. Only gateway producers set it.
+        "no_sound",
         # Sink/frontend-owned status fields: a caller must not be able to
         # pre-suppress or pre-acknowledge a note it is pushing.
         "silenced",
         "acked",
         "quiet",
         "replaced",
+        # Set by the delivery sink, or by a gateway producer through the payload
+        # field, on a note from or about an Incognito or Temporary chat, so an
+        # export can leave it out; meta must not forge it.
+        "restricted",
+        # Whether the note waits on the person (``notifications.inbox``), stamped by
+        # the delivery sink; a forged "waiting" would make a note look like one that
+        # needs an answer, and a forged "held" would keep it from a chat app.
+        "inbox",
+        "waits",
+        # The priority a held note had (``notifications.inbox``), which decides its
+        # expiry; a forged one could make a note expire or outlive its ttl.
+        "held_priority",
+        # The reply a note mirrors (``NotificationPayload.reply_ts``); a forged one
+        # would fold a note into a live item and read it when that item is answered.
+        "reply_ts",
+        # Whether the reply offered choices (``NotificationPayload.offers_choices``);
+        # a forged one would let a newer reply read a note that waits on its own.
+        "offers_choices",
+        # The KAS ask a workflow note names (``NotificationPayload.kas_ask``): it folds
+        # the note into the chat's live wait, so only gateway producers set it.
+        "kas_ask",
     }
 )
 
@@ -251,6 +315,41 @@ class NotificationPayload:
     # the dashboard reads a malformed one as no copy and shows the English, and
     # dropping the note over it would lose the alert itself.
     i18n: dict[str, Any] | None = None
+    # True for a note the user need not HEAR, such as a repeat of a failure already
+    # told. It keeps its priority, so its bell row, unread count, in-app banner, OS
+    # toast and Web Push banner are unchanged, but the dashboard plays no sound for
+    # it and the Web Push banner is shown silently. Unlike ``silenced`` (a muted
+    # channel or session) it hides nothing. Set only by gateway producers.
+    no_sound: bool = False
+    # True for a note that must interrupt even under Do Not Disturb: the chat
+    # waits on the user or failed. Set only by gateway producers; read and
+    # dropped by the delivery sink; never caller-supplied. A session mute still
+    # applies to it.
+    dnd_exempt: bool = False
+    # True for a note about an Incognito or Temporary chat that its producer judged
+    # from the tab it holds: by delivery that tab can be gone from the registry, so
+    # the sink could not judge it. Written as the note's ``restricted`` mark, which
+    # an export or a snapshot leaves out; the sink adds the mark for the chats it
+    # can judge itself and never clears it. Set only by gateway producers.
+    restricted: bool = False
+    # True for a note that waits on the person although nothing else on it says so:
+    # something stays stopped until they act (a paused run, loop, job or chat), a
+    # request needs their decision, or a reminder they asked for. Read only by the Smart
+    # notification rule (``notifications.inbox``), never by Do Not Disturb or a
+    # mute. Set only by gateway producers; read and dropped by the delivery sink.
+    waits_on_person: bool = False
+    # The stamp (``ts``) of the chat reply this note was cut from, in the chat its
+    # ``slot`` names: the identity of the wait it mirrors, so the Smart notification
+    # inbox lists one wait once (``notifications.inbox.same_wait``). Set only by
+    # gateway producers, while Smart notification is on.
+    reply_ts: str = ""
+    # True when the reply this note was cut from ended in ``[OPTIONS:]``, read from the
+    # whole reply at publish time: the stored body may be cut to its cap or redacted,
+    # so a later decision never re-parses it. Set only by gateway producers.
+    offers_choices: bool = False
+    # The KAS workflow ask a note stands for (``inbox.mirrors_chat_wait``). Set only by
+    # gateway producers.
+    kas_ask: str = ""
 
     def validate(self) -> None:
         """Raise :class:`NotificationValidationError` on any schema violation."""
@@ -270,6 +369,20 @@ class NotificationPayload:
             raise NotificationValidationError(
                 f"priority must be one of {PRIORITIES}, got {self.priority!r}"
             )
+        if not isinstance(self.no_sound, bool):
+            raise NotificationValidationError("no_sound must be a boolean")
+        if not isinstance(self.dnd_exempt, bool):
+            raise NotificationValidationError("dnd_exempt must be a boolean")
+        if not isinstance(self.restricted, bool):
+            raise NotificationValidationError("restricted must be a boolean")
+        if not isinstance(self.waits_on_person, bool):
+            raise NotificationValidationError("waits_on_person must be a boolean")
+        if not isinstance(self.offers_choices, bool):
+            raise NotificationValidationError("offers_choices must be a boolean")
+        if not isinstance(self.kas_ask, str) or len(self.kas_ask) > 256:
+            raise NotificationValidationError("kas_ask must be a string of at most 256 chars")
+        if not isinstance(self.reply_ts, str) or len(self.reply_ts) > 64:
+            raise NotificationValidationError("reply_ts must be a string of at most 64 chars")
         if self.ttl is not None and (
             not isinstance(self.ttl, int)
             # bool is an int subclass: the sweeper deliberately excludes it,
@@ -398,6 +511,11 @@ def payload_from_legacy(
     member: dict[str, str] | None = None,
     publisher_session: str | None = None,
     i18n: dict[str, Any] | None = None,
+    dnd_exempt: bool = False,
+    waits_on_person: bool = False,
+    reply_ts: str = "",
+    offers_choices: bool = False,
+    kas_ask: str = "",
 ) -> NotificationPayload:
     """Build a v2 payload from the legacy ``notify(kind, ...)`` call shape.
 
@@ -425,7 +543,10 @@ def payload_from_legacy(
     ``member`` attributes the note to a crewmate (see
     :attr:`NotificationPayload.member`); like ``url`` it is a schema field, so
     an invalid value raises rather than being repaired. ``i18n`` names the
-    dashboard copy for the note (see :attr:`NotificationPayload.i18n`).
+    dashboard copy for the note (see :attr:`NotificationPayload.i18n`), and
+    ``dnd_exempt`` keeps Do Not Disturb from holding it (see
+    :attr:`NotificationPayload.dnd_exempt`), and ``waits_on_person`` marks it as
+    waiting on the person (see :attr:`NotificationPayload.waits_on_person`).
     """
     if channel is None:
         channel = _channel_for_kind(kind)
@@ -454,8 +575,32 @@ def payload_from_legacy(
         member=member,
         publisher_session=publisher_session,
         i18n=i18n,
+        dnd_exempt=dnd_exempt,
+        waits_on_person=waits_on_person,
+        reply_ts=reply_ts,
+        offers_choices=offers_choices,
+        kas_ask=kas_ask,
         meta=dict(meta) if meta else {},
     )
+
+
+def without_restricted_notes(data: bytes) -> bytes:
+    """The notifications file *data* without the lines of notes marked ``restricted``.
+
+    The delivery sink marks a note an Incognito or Temporary chat published or that
+    names one. The bell still shows it; an export or a snapshot leaves it out, as it
+    leaves out that chat's transcript. Every other line, one that does not parse
+    included, is kept byte for byte.
+    """
+    kept: list[bytes] = []
+    for line in data.splitlines(keepends=True):
+        try:
+            note = json.loads(line)
+        except (ValueError, RecursionError):
+            note = None
+        if not (isinstance(note, dict) and note.get("restricted") is True):
+            kept.append(line)
+    return b"".join(kept)
 
 
 def normalize_note(note: dict[str, Any]) -> dict[str, Any]:
@@ -471,7 +616,29 @@ def normalize_note(note: dict[str, Any]) -> dict[str, Any]:
         note["source"] = _SYSTEM_SOURCE
     if "priority" not in note:
         note["priority"] = SYSTEM_CHANNELS.get(note["channel"], _DEFAULT_PRIORITY)
+    # A row stored by a build that gave an app's channel a system kind is shown
+    # by the rule a new note is pushed under.
+    _keep_system_marks_on_system_channels(note)
     return note
+
+
+def _keep_system_marks_on_system_channels(note: dict[str, Any]) -> None:
+    """Take the system kind and the approval keys off a note on an app's own channel.
+
+    A system kind stays on a system channel, which only the gateway routes a
+    note to (its own notes and the Crew API's): an app's own channel named
+    "approval" or "cron" does not earn it. Shared by the push and by the JSONL
+    normalizer, so a stored row and a new note read the same. A channel or a
+    kind that is not a string (a malformed stored row) names no system one.
+    """
+    channel = note.get("channel")
+    if isinstance(channel, str) and channel in SYSTEM_CHANNELS:
+        return
+    kind = note.get("kind")
+    if isinstance(kind, str) and kind in _SYSTEM_KINDS:
+        note["kind"] = _APP_KIND
+    for key in _SYSTEM_ONLY_META_KEYS:
+        note.pop(key, None)
 
 
 class NotificationBus:
@@ -485,6 +652,34 @@ class NotificationBus:
     def __init__(self, sink: Callable[[dict[str, Any]], None]) -> None:
         self._sink = sink
         self._channels: dict[str, str] = dict(SYSTEM_CHANNELS)
+        # The last clock reading and the last ``ts`` this bus minted from it. ``ts`` is
+        # the note's store id (the delete, ack and dismiss paths name a note by it),
+        # and a coarse host clock (Windows' ~15.6 ms tick on Python 3.12) reads the
+        # same instant for a burst of pushes.
+        self._last_read: datetime | None = None
+        self._last_ts: datetime | None = None
+        self._ts_lock = threading.Lock()
+
+    def _next_ts(self) -> str:
+        """The clock's ``ts``, or one microsecond past the last ``ts`` minted.
+
+        Two pushes inside one clock tick would otherwise share an id, so deleting or
+        acknowledging one would change the other. A reading that has not moved past
+        the last ``ts`` minted is stamped one microsecond after it, so a burst moved
+        forward cannot collide with a clock that has since advanced by less than the
+        burst. A clock that steps back behind its last reading (a time correction) is
+        still stamped as it reads. Pushes can come from worker threads.
+        """
+        with self._ts_lock:
+            now = datetime.now(tz=timezone.utc)
+            last_read, last_ts = self._last_read, self._last_ts
+            if last_read is not None and last_ts is not None and last_read <= now <= last_ts:
+                stamp = last_ts + timedelta(microseconds=1)
+            else:
+                stamp = now
+            self._last_read = now
+            self._last_ts = stamp
+        return stamp.isoformat()
 
     def register_channel(self, channel: str, default_priority: str = _DEFAULT_PRIORITY) -> None:
         """Register a channel; app manifests use this for app-declared channels."""
@@ -517,6 +712,10 @@ class NotificationBus:
     def is_registered(self, channel: str) -> bool:
         return channel in self._channels
 
+    def default_priority(self, channel: Any) -> str | None:
+        """The priority *channel* was registered with, or ``None`` for an unknown one."""
+        return self._channels.get(channel) if isinstance(channel, str) else None
+
     def channels(self) -> dict[str, str]:
         """Snapshot of registered channels: {channel: default_priority}."""
         return dict(self._channels)
@@ -543,7 +742,7 @@ class NotificationBus:
             "priority": priority,
             "title": payload.title,
             "body": payload.body,
-            "ts": datetime.now(tz=timezone.utc).isoformat(),
+            "ts": self._next_ts(),
         }
         for key, value in (
             ("group_key", payload.group_key),
@@ -558,6 +757,20 @@ class NotificationBus:
         ):
             if value is not None:
                 note[key] = value
+        if payload.no_sound:
+            note["no_sound"] = True
+        if payload.dnd_exempt:
+            note["dnd_exempt"] = True
+        if payload.restricted:
+            note["restricted"] = True
+        if payload.waits_on_person:
+            note["waits_on_person"] = True
+        if payload.reply_ts:
+            note["reply_ts"] = payload.reply_ts
+        if payload.offers_choices:
+            note["offers_choices"] = True
+        if payload.kas_ask:
+            note["kas_ask"] = payload.kas_ask
         if payload.meta:
             # Meta keys merge flat into the note (legacy behavior — the
             # frontend reads note.job_id / note.slot / note.session_key
@@ -580,5 +793,6 @@ class NotificationBus:
                 if key in note or key.startswith("_") or key in _RESERVED_NOTE_KEYS:
                     continue
                 note[key] = _finite_json(value)
+        _keep_system_marks_on_system_channels(note)
         self._sink(note)
         return note

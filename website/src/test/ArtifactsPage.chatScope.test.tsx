@@ -15,6 +15,12 @@ import { sseSlots } from '../store/dashboardSlice'
 import { api } from '../api/client'
 
 vi.mock('../api/client')
+const artifactsDefault = api.artifacts
+beforeEach(() => {
+  vi.mocked(api).artifacts = artifactsDefault
+  vi.mocked(artifactsDefault).mockReset()
+})
+
 vi.mock('@virtuoso.dev/masonry', () => ({ VirtuosoMasonry: () => <div data-testid="masonry" /> }))
 
 const artifact = (slug: string, name: string) => ({
@@ -33,7 +39,7 @@ type ListFilters = { touchedBy?: string; chatFolder?: string }
 
 /** The library holds two artifacts; the chat scopes narrow it to one. */
 function mockLibrary() {
-  vi.mocked(api).artifacts = vi.fn().mockImplementation((filters?: ListFilters) =>
+  vi.mocked(api.artifacts).mockImplementation((filters?: ListFilters) =>
     Promise.resolve({
       artifacts: filters?.touchedBy || filters?.chatFolder
         ? [artifact('scoped', 'Scoped Report')]

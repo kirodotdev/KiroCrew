@@ -60,6 +60,25 @@ With ``--check-body`` it also reads the PR body the skill writes --
   no script to run from the base). A miss prints CI's message and is exit 26. The
   three ``HARVEST_*`` patterns are that step's; a test fails if the workflow's change.
 
+* **Real-machine verification.** When the base's PR template carries a
+  ``## Real-machine verification`` section, the body's section must hold one of the two
+  forms testing-conventions defines: an ``N/A -- <why>`` line, or a ``Machine:``,
+  ``Before (...):``, ``After (...):`` and ``Cleanup:`` line each, every one with a value.
+  A missing or empty section, the template's comment left as it is (or uncommented with
+  its ``<...>`` slots unfilled), or a "Not run" note is exit 27. Whether the
+  output really shows red then green is the reviewers' call; this checks only that the
+  run was recorded. A base whose template has no such section skips it.
+
+* **Adopted app wheel copy (hard).** ``.github/scripts/adopted_wheel_copy_check.py``, read
+  from ``origin/<base>``, runs with the inputs PR Hygiene gives it: the change's
+  name-status, the pin table at the merge base, the base tip and HEAD, the base tip and
+  the body, every file path in them relative to the repository root. Any failure it
+  reports prints CI's message and is exit 28: a pinned app's wheel copy changed with no
+  ``App repo:`` line, a pin row added or changed with no ``Wheel-copy base:`` line or one
+  the wheel copy has moved past, or a file added to a wheel copy core deleted. A base
+  without the script skips it. On Windows, a Git batch launcher also warns and skips the
+  local check; CI still runs it.
+
 A branch title git cannot read is exit 2 from the three checks that need it (sibling
 sweep, proof line, Pattern harvest), never a skip or an exemption.
 
@@ -78,6 +97,8 @@ Exit:   0 printed / body passes | 20 unaccounted area(s) | 21 What changed too l
         24 Proof line missing, malformed or stale (when enforced) |
         25 a Gate proof: line the recorded proof contradicts |
         26 Pattern harvest heading or line missing on a fix/revert |
+        27 Real-machine verification section missing, empty or not filled in |
+        28 PR Hygiene's adopted-app wheel-copy check fails |
         2 environment error
 """
 
@@ -93,18 +114,31 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 
+# Each signal reads one field of every record in the change's name-status listing. A
+# "path" pattern is searched in each path a record names, both paths of a rename, so
+# ``^`` is where a path starts. A "status" pattern must match a record's whole status:
+# its letter and any similarity score.
 SIGNALS = [
     (
+        "path",
         r"(^|/)(package\.json|requirements.*\.txt|Cargo\.toml|go\.mod|pom\.xml|"
         r"build\.gradle|setup\.(py|cfg)|pyproject\.toml)",
         "dependency/manifest changed - call out added/removed deps",
     ),
-    (r"(^|/)(package-lock\.json|yarn\.lock|Cargo\.lock|poetry\.lock|go\.sum)", "lockfile changed"),
-    (r"(migrations?/|/migrate)", "database/migration change"),
-    (r"(^|/)\.github/workflows/", "CI workflow changed"),
-    (r"(?m)^D\t", "files DELETED - call out removals"),
-    (r"(?m)^R[0-9]*\t", "files RENAMED/moved"),
-    (r"(Dockerfile|\.tf$|\.ya?ml$|\.toml$|\.ini$|(^|/)config)", "config/infra file changed"),
+    (
+        "path",
+        r"(^|/)(package-lock\.json|yarn\.lock|Cargo\.lock|poetry\.lock|go\.sum)",
+        "lockfile changed",
+    ),
+    ("path", r"(migrations?/|(^|/)migrate)", "database/migration change"),
+    ("path", r"(^|/)\.github/workflows/", "CI workflow changed"),
+    ("status", r"D", "files DELETED - call out removals"),
+    ("status", r"R[0-9]*", "files RENAMED/moved"),
+    (
+        "path",
+        r"(Dockerfile|\.tf$|\.ya?ml$|\.toml$|\.ini$|(^|/)config)",
+        "config/infra file changed",
+    ),
 ]
 
 # Three short paragraphs at most, with room for a cross-cutting change; what it
@@ -144,11 +178,36 @@ SIBLING_CHECK = ".github/scripts/sibling_list_check.py"
 PROOF_CHECK = ".github/scripts/proof_line_check.py"
 PROVE_RECORD = "prepare-pr-prove.json"
 
+# CI's adopted-app wheel-copy check, read from origin/<base> by --check-body, and the
+# pin table it reads at the merge base, the base tip and the head.
+ADOPTED_CHECK = ".github/scripts/adopted_wheel_copy_check.py"
+ADOPTION_PINS = "src/kiro_crew/apps/adoption-pins.json"
+_WORKFLOW_ERROR = "::error::"
+
 # CI's Pattern harvest rule, copied from PR Hygiene in .github/workflows/pr-hygiene.yml
 # (grep -qiE there, re.IGNORECASE | re.MULTILINE here). A test pins each to the workflow.
 HARVEST_TITLE_RE = r"^(fix|revert)([(!:]|$)"
 HARVEST_HEADING_RE = r"^##+ *Pattern harvest"
 HARVEST_LINE_RE = r"^ *(Rule candidate|Not generalizable) *:"
+
+# The Real-machine verification section, read from the base's PR template; the
+# template's own comment shows the lines. A test pins each label to the template.
+PR_TEMPLATE = ".github/PULL_REQUEST_TEMPLATE.md"
+RMV_HEADING = "## Real-machine verification"
+RMV_LABELS = ("Machine", "Before", "After", "Cleanup")
+# A line that starts with the label, in a list item or in bold if need be:
+# "- **Before (main ab12):** `cmd` -> x". Text between the label and its colon (the sha)
+# is allowed, and the value may sit on the same line or on the lines below it.
+_RMV_FIELD_RE = re.compile(
+    r"^[ \t]*(?:[-*+][ \t]+)?\**({})\b[^:\n]*:(.*)$".format("|".join(RMV_LABELS))
+)
+_RMV_NA_RE = re.compile(r"\AN/A[ \t]*(?:--|\u2014|\u2013|:)", re.IGNORECASE)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+# The template's "<EC2 type or your computer>" slots: a value made only of these, with
+# no word left beside them, was copied out of the comment and never filled in.
+_RMV_PLACEHOLDER_RE = re.compile(r"<[^<>\n]*>")
+# What a closed, non-empty fenced block reads as: a value, never a label or a heading.
+_RMV_FENCE_MARK = "[fenced block]"
 
 # Bare file names that appear in many places at once; naming one of these does
 # not tell the reader WHICH one changed, so it never satisfies the accounting.
@@ -168,20 +227,40 @@ GENERIC_BASENAMES = {
 }
 
 
-def run(args):
+def run(args, env=None):
     """Run a command; return (returncode, stdout, stderr). argv[0] is vetted by ``_tool_argv``."""
     argv, refused = _tool_argv().resolve(args)
     if refused:
         return refused
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if "-z" in args:
+            # Bytes, decoded here: text mode turns a CR inside a name into a newline.
+            raw = subprocess.run(argv, capture_output=True, env=env)
+            stderr = raw.stderr.decode("utf-8", "replace")
+            return raw.returncode, raw.stdout.decode("utf-8", "replace"), stderr
+        p = subprocess.run(
+            argv, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env
+        )
         return p.returncode, p.stdout, p.stderr
     except OSError as exc:
         return 127, "", "{}: {}".format(args[0], exc)
 
 
+def parse_git(args):
+    """``run`` for a git call whose output is parsed: the pinned output config of
+    ``_tool_argv.git_output``, in an environment that cannot undo it."""
+    tool = _tool_argv()
+    return run(tool.git_output(args), env=tool.git_output_env(os.environ))
+
+
 def err(msg):
     sys.stderr.write(msg + "\n")
+
+
+def remote_ref(base):
+    """The ref the remote base lives at.  The short ``origin/<base>`` resolves a
+    local branch, tag or other ref of that name first, and git only warns."""
+    return _base_ref().ORIGIN_REFS + base
 
 
 def area_of(path):
@@ -246,15 +325,87 @@ def pr_created_at():
     return out.strip() if rc == 0 and out.strip() else None
 
 
+def git_unquoted(name):
+    """The name git prints as ``name``: a C-quoted spelling decoded, any other as it is.
+
+    git quotes a name holding a control character (a TAB among them, so name-status
+    columns still split on TAB), a double quote, a backslash or, with core.quotePath
+    on as it is by default, a non-ASCII byte: ``"src/caf\\303\\251.py"``.
+    """
+    raw = _tool_argv().git_unquoted_bytes(name)
+    return name if raw is None else raw.decode("utf-8", "replace")
+
+
+#: Besides the ASCII controls: DEL, and the code points str.splitlines() also ends a
+#: line at. Each is printed as the octal UTF-8 bytes git writes for it.
+_LINE_BREAKING = frozenset("\x7f\x85\u2028\u2029")
+
+
+def shown(name):
+    """*name* for a line of output: ``scripts/git_names.shown``, copied because the
+    skill's scripts load alone (a test keeps the two equal). C-quoted as git quotes
+    it when it holds a control character or a code point that ends a line, or starts
+    with a double quote, else as it is."""
+    if not name.startswith('"') and not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
+        return name
+    letters = {code: letter for letter, code in _tool_argv().C_LETTER_ESCAPES.items()}
+    out = []
+    for c in name:
+        code = ord(c)
+        if code in letters:
+            out.append("\\" + letters[code])
+        elif code < 0x20 or c in _LINE_BREAKING:
+            out.extend("\\{:03o}".format(byte) for byte in c.encode("utf-8"))
+        else:
+            out.append(c)
+    return '"' + "".join(out) + '"'
+
+
 def changed_paths(name_status):
     """Paths touched by a ``git diff --name-status`` listing (renames give both sides)."""
     paths: list[str] = []
-    for line in name_status.splitlines():
+    for line in name_status.split("\n"):  # not splitlines: a name can hold U+2028
         cols = line.split("\t")
         if len(cols) < 2:
             continue
-        paths.extend(c for c in cols[1:] if c)
+        paths.extend(git_unquoted(c) for c in cols[1:] if c)
     return paths
+
+
+def name_status_records(listing):
+    """``(status, [path, ...])`` for each record of a ``git diff --name-status -z`` listing.
+
+    ``-z`` prints every name as it is, never C-quoted, so a name holding a TAB, a
+    newline or a non-ASCII byte arrives whole. A rename or copy record names its old
+    path and then its new one; every other record names one path.
+    """
+    fields = listing.split("\0")
+    records: list[tuple[str, list[str]]] = []
+    at = 0
+    while at < len(fields) and fields[at]:
+        width = 2 if fields[at].startswith(("R", "C")) else 1
+        records.append((fields[at], fields[at + 1 : at + 1 + width]))
+        at += 1 + width
+    return records
+
+
+def raised_signals(records):
+    """The message of each ``SIGNALS`` entry that a name-status record raises, in table order.
+
+    A path is searched on its own, without ``re.MULTILINE``: in a name that holds a
+    newline, ``^`` still means the start of the path.
+    """
+    raised: list[str] = []
+    for field, pattern, message in SIGNALS:
+        if field == "status":
+            hit = any(re.fullmatch(pattern, status) for status, _ in records)
+        else:
+            hit = any(
+                re.search(pattern, path, re.IGNORECASE) for _, paths in records for path in paths
+            )
+        if hit:
+            raised.append(message)
+    return raised
 
 
 def _named(needle, body):
@@ -294,7 +445,8 @@ def unaccounted_areas(paths, body):
             continue
         named = False
         for p in files:
-            if any(_named(tail, body) for tail in _path_tails(p)):
+            # A body may name a control-character file in the spelling git prints.
+            if _named(shown(p), body) or any(_named(tail, body) for tail in _path_tails(p)):
                 named = True
                 break
             b = os.path.basename(p)
@@ -342,6 +494,11 @@ def _review_contract():
 def _tool_argv():
     """The shared argv[0] resolver and batch-launcher guard, loaded once."""
     return _sibling("_tool_argv.py", "_prepare_pr_diff_signals_tool_argv")
+
+
+def _base_ref():
+    """How a base argument is read, the same in every prepare-pr script, loaded once."""
+    return _sibling("_base_ref.py", "_prepare_pr_diff_signals_base_ref")
 
 
 def _what_changed_unfenced(body):
@@ -410,9 +567,9 @@ def check_body(body, name_status, word_limit=WORD_LIMIT):
     print("=== Body check ===")
     missing = unaccounted_areas(changed_paths(name_status), body)
     for area, files in missing:
-        print("UNACCOUNTED {} - body names none of:".format(area))
+        print("UNACCOUNTED {} - body names none of:".format(shown(area)))
         for f in files:
-            print("    " + f)
+            print("    " + shown(f))
     prose = what_changed_prose(body)
     too_long = False
     if prose is None:
@@ -484,9 +641,12 @@ def branch_title(base):
     No ``%`` here, and ``HEAD:`` rather than ``HEAD^{tree}`` for the tree: ``_tool_argv``
     refuses a cmd.exe metacharacter in any argument when git is a batch launcher. A
     failed read is an environment error to each check, never a pass.
+    ``--no-show-signature``: under ``log.showSignature`` a signed commit's
+    verification lines come first, where the subject is read.
     """
-    rng = "origin/{}..HEAD".format(base)
-    rc, out, stderr = run(["git", "log", "--reverse", "--no-decorate", "--pretty=oneline", rng])
+    rng = remote_ref(base) + "..HEAD"
+    argv = ["git", "log", "--no-show-signature", "--reverse", "--no-decorate", "--pretty=oneline"]
+    rc, out, stderr = run([*argv, rng])
     if rc != 0:
         err("ERROR: cannot read the branch's first commit subject: " + stderr.strip())
         return None
@@ -518,38 +678,176 @@ def harvest_check(body, base):
     return 0
 
 
+def real_machine_problem(body):
+    """What is wrong with ``body``'s Real-machine verification section, or None.
+
+    HTML comments and the lines of fenced blocks (an unclosed one to the end of the
+    body) are dropped first, so the template's commented example lines, or a label or
+    heading quoted in a fence, never count as a record. Each field needs a value of its
+    own, on its line or the lines below, where a closed fenced block of output counts;
+    a label with nothing but blanks or template placeholders after it is not filled in.
+    """
+    contract = _review_contract()
+    kept = []
+    fence = None
+    fenced_text = False
+    for line in contract.split_lines(body):
+        if fence is None:
+            fence = contract.fence_opening(line)
+            if fence is None:
+                kept.append(line)
+            fenced_text = False
+        elif contract.is_closing_fence(line, fence[0], fence[1]):
+            # A closed block's lines never count as labels or headings, but its text is
+            # the value of the label above it (pasted terminal output).
+            if fenced_text:
+                kept.append(_RMV_FENCE_MARK)
+            fence = None
+        else:
+            fenced_text = fenced_text or bool(line.strip())
+    text = _HTML_COMMENT_RE.sub("", "\n".join(kept))
+    m = re.search(
+        r"^ {0,3}" + re.escape(RMV_HEADING) + r"[^\n]*\n?(.*?)(?=^ {0,3}#{1,2}[ \t]|\Z)",
+        text,
+        re.IGNORECASE | re.MULTILINE | re.DOTALL,
+    )
+    if not m:
+        return "no '{}' section".format(RMV_HEADING)
+    section = m.group(1).strip()
+    if not section:
+        return "the section is empty"
+
+    def filled(value):
+        return re.search(r"\w", _RMV_PLACEHOLDER_RE.sub("", value)) is not None
+
+    na = _RMV_NA_RE.match(section)
+    if na:
+        return None if filled(section[na.end() :]) else "the N/A line gives no reason"
+    values: dict[str, str] = {}
+    label = None
+    for line in section.splitlines():
+        field = _RMV_FIELD_RE.match(line)
+        if field:
+            label = field.group(1)
+            values[label] = values.get(label, "") + field.group(2)
+        elif label:
+            values[label] += "\n" + line
+    missing = [label for label in RMV_LABELS if label not in values]
+    if missing:
+        return "no {} line".format(", ".join(label + ":" for label in missing))
+    empty = [label for label in RMV_LABELS if not filled(values[label])]
+    if empty:
+        return "nothing after {}".format(", ".join(label + ":" for label in empty))
+    return None
+
+
+def real_machine_check(body, base):
+    """Return 27 when the body's Real-machine verification section is not filled in, else 0.
+
+    Applies only when the base's PR template carries the section; another repo skips it.
+    """
+    rc, template, _ = run(["git", "show", "{}:{}".format(remote_ref(base), PR_TEMPLATE)])
+    if rc != 0 or not re.search(
+        r"^" + re.escape(RMV_HEADING), template, re.IGNORECASE | re.MULTILINE
+    ):
+        return 0
+    problem = real_machine_problem(body)
+    if problem is None:
+        return 0
+    print(
+        "REAL-MACHINE VERIFICATION: {} - run the loop in testing-conventions "
+        "(Real-machine verification) and record Machine, Before, After and Cleanup, or "
+        "write 'N/A -- <what in the diff runs nothing>'. No machine to run it on is a "
+        "question for the user, not a 'Not run' line".format(problem)
+    )
+    return 27
+
+
+def _bash_from_absolute_path():
+    """Resolve bash without searching the current directory or relative PATH entries."""
+    if not IS_WINDOWS:
+        return _tool_argv().which("bash"), False
+    launcher_dirs = {
+        ntpath.normcase(ntpath.normpath(path))
+        for path in (
+            ntpath.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32"),
+            ntpath.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps"),
+        )
+    }
+    exts = [ext for ext in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if ext]
+    launcher_found = False
+    for entry in os.environ.get("PATH", "").split(";"):
+        if not entry or not ntpath.isabs(entry):
+            continue
+        is_launcher_dir = ntpath.normcase(ntpath.normpath(entry)) in launcher_dirs
+        for ext in exts:
+            found = shutil.which(ntpath.join(entry, "bash" + ext))
+            if not found:
+                continue
+            if is_launcher_dir:
+                launcher_found = True
+                break
+            return found, launcher_found
+    return None, launcher_found
+
+
+class _GitBatchLauncherError(OSError):
+    """Git resolved to a batch launcher that a base-ref script must not start."""
+
+
+def _checkout_script_env(top, gitdir, **values):
+    """Environment for a base-ref script whose nested git must never come from the checkout.
+
+    PATH is the resolved git's directory, then the inherited absolute entries (a git
+    shim may start other programs); the Python child writes UTF-8, as it is decoded.
+    """
+    tool = _tool_argv()
+    git_argv, refused = tool.resolve(["git"])
+    if refused:
+        raise OSError(refused[2])
+    git_path = os.path.abspath(git_argv[0])
+    if os.name == "nt" and git_path.lower().endswith((".cmd", ".bat")):
+        raise _GitBatchLauncherError("git resolved to a batch launcher")
+    if os.name == "nt" and not git_path.lower().endswith(".exe"):
+        raise OSError("git did not resolve to an executable .exe file")
+    inherited = os.environ.get("PATH", "").split(os.pathsep)
+    search = [os.path.dirname(git_path)] + [d for d in inherited if d and os.path.isabs(d)]
+    return dict(
+        tool.git_output_env(os.environ),
+        GIT_DIR=os.path.abspath(gitdir),
+        GIT_WORK_TREE=os.path.abspath(top),
+        PATH=os.pathsep.join(search),
+        PYTHONIOENCODING="utf-8",
+        **values,
+    )
+
+
+def _inside_work_tree(path, top):
+    """Whether ``path`` resolves to ``top`` or one of its descendants."""
+    resolved_path = os.path.normcase(os.path.realpath(path))
+    resolved_top = os.path.normcase(os.path.realpath(top))
+    try:
+        return os.path.commonpath([resolved_path, resolved_top]) == resolved_top
+    except ValueError:
+        return False
+
+
 def template_check(body, base):
     """Run the base ref's ``TEMPLATE_CHECK`` on ``body``; return 0 or 22.
 
     Absent on the base (another repo) is a silent skip.
     """
-    rc, script, _ = run(["git", "show", "origin/{}:{}".format(base, TEMPLATE_CHECK)])
+    rc, script, _ = run(["git", "show", "{}:{}".format(remote_ref(base), TEMPLATE_CHECK)])
     if rc != 0:
         return 0
-    bash = shutil.which("bash")
-    if bash and IS_WINDOWS:
-        # System32 and WindowsApps hold the WSL launcher, which is not a shell.
-        launcher_dirs = {
-            ntpath.normcase(ntpath.normpath(d))
-            for d in (
-                ntpath.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32"),
-                ntpath.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps"),
-            )
-        }
-        dirs = os.environ.get("PATH", "").split(";")
-        bash = shutil.which(
-            "bash",
-            path=";".join(
-                d for d in dirs if d and ntpath.normcase(ntpath.normpath(d)) not in launcher_dirs
-            ),
-        )
-        if not bash:
+    bash, wsl_launcher = _bash_from_absolute_path()
+    if not bash:
+        if wsl_launcher:
             print(
                 "WARN: only the WSL bash launcher is on PATH - template check skipped; CI still runs it"
             )
-            return 0
-    if not bash:
-        print("WARN: bash not found - template check skipped; CI still runs it")
+        else:
+            print("WARN: bash not found - template check skipped; CI still runs it")
         return 0
     with tempfile.TemporaryDirectory() as tmp:
         script_path = os.path.join(tmp, "check.sh")
@@ -559,7 +857,7 @@ def template_check(body, base):
         env = dict(os.environ, PR_BODY=body, PR_DRAFT="false", GITHUB_OUTPUT=out_path)
         env.setdefault("GITHUB_REPOSITORY", "")
         try:
-            subprocess.run([bash, script_path], env=env, capture_output=True)
+            subprocess.run([bash, script_path], cwd=tmp, env=env, capture_output=True)
             with open(out_path, encoding="utf-8", errors="replace") as fh:
                 out = fh.read()
         except OSError as exc:
@@ -584,7 +882,7 @@ def sibling_check(body, base):
     warn-mode finding is shown here and never stops the loop. Absent on the base
     (another repo, or before the check landed) is a silent skip.
     """
-    rc, script, _ = run(["git", "show", "origin/{}:{}".format(base, SIBLING_CHECK)])
+    rc, script, _ = run(["git", "show", "{}:{}".format(remote_ref(base), SIBLING_CHECK)])
     if rc != 0:
         return 0
     # The pull request title is the squash message of a one-commit branch; with the
@@ -592,32 +890,55 @@ def sibling_check(body, base):
     title = branch_title(base)
     if title is None:
         return 2
-    merge_base = run(["git", "merge-base", "origin/" + base, "HEAD"])[1].strip()
+    merge_base = run(["git", "merge-base", remote_ref(base), "HEAD"])[1].strip()
     head = run(["git", "rev-parse", "HEAD"])[1].strip()
-    if not (title and merge_base and head):
-        print("WARN: cannot resolve HEAD or the merge-base - sibling sweep check skipped")
+    top = run(["git", "rev-parse", "--show-toplevel"])[1].removesuffix("\n")
+    gitdir = run(["git", "rev-parse", "--absolute-git-dir"])[1].removesuffix("\n")
+    if not (title and merge_base and head and top and gitdir):
+        print(
+            "WARN: cannot resolve HEAD, the merge-base, the work tree root or the git "
+            "directory - sibling sweep check skipped"
+        )
         return 0
-    with tempfile.TemporaryDirectory() as tmp:
-        script_path = os.path.join(tmp, "sibling_list_check.py")
-        with open(script_path, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(script)
-        env = dict(os.environ, PR_TITLE=title, PR_BODY=body, MERGE_BASE=merge_base, HEAD_SHA=head)
-        env.pop("GITHUB_ACTIONS", None)  # plain lines here, not workflow annotations
-        env.pop("PR_CREATED_AT", None)
-        try:
+    try:
+        env = _checkout_script_env(
+            top,
+            gitdir,
+            PR_TITLE=title,
+            PR_BODY=body,
+            MERGE_BASE=merge_base,
+            HEAD_SHA=head,
+        )
+    except OSError as exc:
+        print("WARN: cannot run {} ({}) - sibling sweep check skipped".format(SIBLING_CHECK, exc))
+        return 0
+    env.pop("GITHUB_ACTIONS", None)  # plain lines here, not workflow annotations
+    env.pop("PR_CREATED_AT", None)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = os.path.join(tmp, "sibling_list_check.py")
+            with open(script_path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(script)
+            # The script's git drops GIT_DIR and finds the repository from its cwd. Windows
+            # searches the cwd for a program before PATH, so there it is this folder via a
+            # gitfile; elsewhere the work tree root, where safe.directory trust applies.
+            cwd = top
+            if IS_WINDOWS:
+                with open(os.path.join(tmp, ".git"), "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write("gitdir: {}\n".format(os.path.abspath(gitdir)))
+                cwd = tmp
             p = subprocess.run(
                 [sys.executable, script_path],
+                cwd=cwd,
                 env=env,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
             )
-        except OSError as exc:
-            print(
-                "WARN: cannot run {} ({}) - sibling sweep check skipped".format(SIBLING_CHECK, exc)
-            )
-            return 0
+    except OSError as exc:  # the temp folder, a write, or the child's start
+        print("WARN: cannot run {} ({}) - sibling sweep check skipped".format(SIBLING_CHECK, exc))
+        return 0
     for line in p.stdout.splitlines():
         print(line)
     if p.returncode == 1:
@@ -634,7 +955,7 @@ def proof_check(body, base, gitdir):
     warn-mode finding is shown here and never stops the loop. Absent on the base
     (another repo, or before the check landed) is a silent skip.
     """
-    rc, script, _ = run(["git", "show", "origin/{}:{}".format(base, PROOF_CHECK)])
+    rc, script, _ = run(["git", "show", "{}:{}".format(remote_ref(base), PROOF_CHECK)])
     if rc != 0:
         return 0
     # The pull request title is the squash message of a one-commit branch; with the
@@ -656,6 +977,7 @@ def proof_check(body, base, gitdir):
             PR_BODY=body,
             TREE_ID=tree,
             PROVE_RECORD=os.path.join(gitdir, PROVE_RECORD),
+            PYTHONIOENCODING="utf-8",
         )
         env.pop("GITHUB_ACTIONS", None)  # plain lines here, not workflow annotations
         env.pop("PR_CREATED_AT", None)
@@ -680,6 +1002,132 @@ def proof_check(body, base, gitdir):
     return 0
 
 
+def _pins_bytes(top, revision):
+    """The bytes of ``ADOPTION_PINS`` at ``revision``, as CI copies them undecoded for
+    the check's own UTF-8 read, or b"" when that revision has no such table."""
+    listed = parse_git(["git", "-C", top, "ls-tree", "--name-only", revision, "--", ADOPTION_PINS])
+    if listed[0] != 0:
+        # An unreadable tree is not an absent table: the check would pass unpinned.
+        raise OSError("git ls-tree {}: {}".format(revision, listed[2].strip()))
+    if not listed[1].strip():
+        return b""
+    tool = _tool_argv()
+    spec = "{}:{}".format(revision, ADOPTION_PINS)
+    argv, refused = tool.resolve(["git", "-C", top, "show", spec])
+    if refused:
+        raise OSError(refused[2])
+    blob = subprocess.run(argv, capture_output=True, env=tool.git_output_env(os.environ))
+    if blob.returncode != 0:
+        stderr = blob.stderr.decode("utf-8", "replace").strip()
+        raise OSError("git show {}: {}".format(spec, stderr))
+    return blob.stdout
+
+
+def adopted_wheel_copy_check(body, base):
+    """Run the base ref's ``ADOPTED_CHECK`` as PR Hygiene does; return 0, 28 or 2.
+
+    The same inputs as the workflow step: the merge base to HEAD name-status without
+    renames, the pin table at the merge base, the base tip and HEAD (an empty file for a
+    revision without one), ``BASE_TIP`` and ``PR_BODY``. Absent on the base (another
+    repo, or before the check landed) is a silent skip. A Git batch launcher on Windows
+    warns and skips this local check because the child must not start it; CI still runs
+    the check.
+
+    Every path the step and the script name is relative to the repository root, as on
+    the runner. When the script runs, it starts from its extracted directory with git
+    pinned to the repository, so its nested program lookup never starts in the checkout.
+    """
+    rc, script, stderr = run(["git", "show", "{}:{}".format(remote_ref(base), ADOPTED_CHECK)])
+    if rc != 0:
+        # --full-tree: ls-tree reads a path relative to the current directory.
+        listed = parse_git(
+            ["git", "ls-tree", "--full-tree", "--name-only", remote_ref(base), "--", ADOPTED_CHECK]
+        )
+        if listed[0] == 0 and not listed[1].strip():
+            return 0  # absent on the base
+        err(
+            "ERROR: cannot read {} from {}: {}".format(
+                ADOPTED_CHECK, remote_ref(base), stderr.strip()
+            )
+        )
+        return 2
+    merge_base = run(["git", "merge-base", remote_ref(base), "HEAD"])[1].strip()
+    tip = run(["git", "rev-parse", remote_ref(base)])[1].strip()
+    head = run(["git", "rev-parse", "HEAD"])[1].strip()
+    top = run(["git", "rev-parse", "--show-toplevel"])[1].removesuffix("\n")
+    gitdir = run(["git", "rev-parse", "--absolute-git-dir"])[1].removesuffix("\n")
+    if not (merge_base and tip and head and top and gitdir):
+        err(
+            "ERROR: cannot resolve HEAD, the base tip, the merge-base, the work tree root "
+            "or the git directory for " + ADOPTED_CHECK
+        )
+        return 2
+    try:
+        env = _checkout_script_env(top, gitdir, PR_BODY=body, BASE_TIP=tip)
+    except _GitBatchLauncherError:
+        print(
+            "WARN: git resolved to a batch launcher - adopted-app wheel-copy check "
+            "skipped; CI still runs it"
+        )
+        return 0
+    except OSError as exc:
+        err("ERROR: cannot resolve git for {}: {}".format(ADOPTED_CHECK, exc))
+        return 2
+    rc, changes, stderr = parse_git(
+        ["git", "-C", top, "diff", "--name-status", "--no-renames", merge_base, head]
+    )
+    if rc != 0:
+        err("ERROR: cannot list the change for {}: {}".format(ADOPTED_CHECK, stderr.strip()))
+        return 2
+    try:
+        pin_blobs = [_pins_bytes(top, rev) for rev in (merge_base, tip, head)]
+    except OSError as exc:
+        err("ERROR: cannot read {} for {}: {}".format(ADOPTION_PINS, ADOPTED_CHECK, exc))
+        return 2
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            if _inside_work_tree(tmp, top):
+                err(
+                    "ERROR: cannot run {} from a temporary directory inside the work tree: "
+                    "{}".format(ADOPTED_CHECK, os.path.realpath(tmp))
+                )
+                return 2
+            script_path = os.path.join(tmp, "adopted_wheel_copy_check.py")
+            names = ("changes", "pins-0", "pins-1", "pins-2")
+            files = [os.path.join(tmp, name) for name in names]
+            for path, text in ((script_path, script), (files[0], changes)):
+                with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(text)
+            for path, blob in zip(files[1:], pin_blobs):
+                with open(path, "wb") as fh:
+                    fh.write(blob)
+            p = subprocess.run(
+                [sys.executable, script_path, *files],
+                cwd=tmp,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+    except OSError as exc:  # the temp folder, an input write, or the child's start
+        err("ERROR: cannot run {} ({})".format(ADOPTED_CHECK, exc))
+        return 2
+    for line in p.stdout.splitlines():
+        if line.startswith(_WORKFLOW_ERROR):
+            line = "ADOPTED APP: " + line[len(_WORKFLOW_ERROR) :]
+        print(line)
+    if p.returncode == 0:
+        return 0
+    if p.returncode == 1:
+        # CI fails the step on any exit 1, a traceback included, so this does too.
+        if p.stderr.strip():
+            err(p.stderr.strip())
+        return 28
+    err("ERROR: {} exited {}: {}".format(ADOPTED_CHECK, p.returncode, p.stderr.strip()))
+    return 2
+
+
 def parse_args(argv):
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("base", nargs="?", default="")
@@ -689,6 +1137,9 @@ def parse_args(argv):
 
 
 def main(argv):
+    # A name the output encoding cannot spell is printed escaped, not a crash.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     try:
         args = parse_args(argv)
     except SystemExit:
@@ -698,16 +1149,16 @@ def main(argv):
         err("ERROR: not inside a git repository (or git not found).")
         return 2
 
-    base = args.base
+    base = _base_ref().base_branch(args.base)
     if not base:
-        sym = run(["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])[
-            1
-        ].strip()
-        base = sym[len("origin/") :] if sym.startswith("origin/") else ""
+        # The full target: ``--short`` prints ``remotes/origin/<base>`` once
+        # another ref named ``origin/<base>`` makes the short name ambiguous.
+        sym = run(["git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])[1].strip()
+        base = sym[len(remote_ref("")) :] if sym.startswith(remote_ref("")) else ""
     if not base:
         base = "main"
 
-    if run(["git", "rev-parse", "--verify", "--quiet", "origin/" + base])[0] != 0:
+    if run(["git", "rev-parse", "--verify", "--quiet", remote_ref(base)])[0] != 0:
         remote, _, branch = base.partition("/")
         if (
             branch
@@ -725,7 +1176,7 @@ def main(argv):
 
     body = gitdir = None
     if args.check_body:
-        gitdir = run(["git", "rev-parse", "--absolute-git-dir"])[1].strip()
+        gitdir = run(["git", "rev-parse", "--absolute-git-dir"])[1].removesuffix("\n")
         if not gitdir:
             err("ERROR: git rev-parse --absolute-git-dir returned nothing")
             return 2
@@ -737,21 +1188,24 @@ def main(argv):
             err("ERROR: cannot read body file {}: {}".format(path, exc))
             return 2
 
-    rng = "origin/{}...HEAD".format(base)
+    rng = remote_ref(base) + "...HEAD"
     print("=== Change vs origin/{} ===".format(base))
-    stat = run(["git", "diff", "--stat", rng])[1].rstrip().splitlines()
+    stat = parse_git(["git", "diff", "--stat", rng])[1].rstrip().splitlines()
     print(stat[-1] if stat else "(no changes)")
     print()
     print("=== Files (name-status) ===")
-    ns = run(["git", "diff", "--name-status", rng])[1].rstrip()
+    listing = parse_git(["git", "diff", "--name-status", rng])[1]
+    ns = listing.rstrip("\n")
     print(ns if ns else "(no changes vs base)")
     print()
     print("=== Signals (verify the PR body accounts for each) ===")
     any_flag = False
-    for pat, msg in SIGNALS:
-        if re.search(pat, ns, re.IGNORECASE | re.MULTILINE):
-            print("! " + msg)
-            any_flag = True
+    # The listing above is printed as git prints it, an unusual name quoted for the
+    # screen; the signals read the same change with every name as it is.
+    records = name_status_records(parse_git(["git", "diff", "--name-status", "-z", rng])[1])
+    for message in raised_signals(records):
+        print("! " + message)
+        any_flag = True
     # One name-status row per changed file (a rename is one row), the count GitHub
     # reports as changed_files and PR Size judges.
     size_line = size_signal(len([row for row in ns.splitlines() if row.strip()]))
@@ -773,14 +1227,17 @@ def main(argv):
         print("(no notable structural signals - still describe the behavior changes)")
 
     if body is not None:
-        rc = check_body(body, ns)
+        # Only the line breaks are cut: a last name can itself end in a space.
+        rc = check_body(body, listing.rstrip("\n"))
         tpl = template_check(body, base)
         # Evaluated before the return: every check prints, then the lowest code wins.
         sibling = sibling_check(body, base)
         proof = proof_check(body, base, gitdir)
         gate_proof = gate_proof_check(body, gitdir)
         harvest = harvest_check(body, base)
-        return rc or tpl or sibling or proof or gate_proof or harvest
+        machine = real_machine_check(body, base)
+        adopted = adopted_wheel_copy_check(body, base)
+        return rc or tpl or sibling or proof or gate_proof or harvest or machine or adopted
     return 0
 
 

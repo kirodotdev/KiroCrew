@@ -13,6 +13,7 @@ an echo and ``SessionManager`` is a recording double.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -116,7 +117,7 @@ def _member_on(template: str, kind: str = "member") -> ExecutionContext:
 
 
 async def _run_one_step(carrier: ExecutionContext, *, pooled: bool) -> _RecordingSessions:
-    bind_session_execution(CALLER, carrier)
+    await asyncio.to_thread(bind_session_execution, CALLER, carrier)
     sessions = _RecordingSessions()
     svc = WorkflowService(sessions=sessions, persist=False, pool_agents=pooled)
     started = await svc.start(SCRIPT, session_key=CALLER)

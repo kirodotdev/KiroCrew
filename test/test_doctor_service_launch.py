@@ -17,6 +17,7 @@ import pytest
 
 from kiro_crew.doctor_checks import install
 from kiro_crew.service import controller, live_target
+from kiro_crew.service.common import systemd_quote
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="systemd units and launchd plists are POSIX-only"
@@ -64,13 +65,30 @@ def _point_at(monkeypatch: pytest.MonkeyPatch, unit: Path | None) -> None:
 
 
 def test_a_service_running_the_wheel_install_is_ok(tmp_path, monkeypatch, host, capsys):
-    _point_at(monkeypatch, _unit(tmp_path, f"{host['wheel']} gateway --no-open"))
+    _point_at(
+        monkeypatch, _unit(tmp_path, f"{systemd_quote(str(host['wheel']))} gateway --no-open")
+    )
 
     install._doctor_service_launch()
 
     out = capsys.readouterr().out
     assert f"service runs: ✅ {host['wheel'].resolve()}" in out
     assert _WARN not in out
+
+
+def test_a_toolbox_launcher_is_named_as_written(tmp_path, monkeypatch, host, capsys):
+    """Its realpath is the dispatcher every tool shares, which names no install."""
+    dispatcher = _executable(tmp_path / "toolbox" / "1.0" / install._TOOLBOX_DISPATCHER)
+    launcher = tmp_path / "home" / ".toolbox" / "bin" / "kirocrew"
+    launcher.parent.mkdir(parents=True)
+    launcher.symlink_to(dispatcher)
+    _point_at(monkeypatch, _unit(tmp_path, f"{systemd_quote(str(launcher))} gateway --no-open"))
+
+    install._doctor_service_launch()
+
+    out = capsys.readouterr().out
+    assert f"service runs: ✅ {launcher}\n" in out
+    assert install._TOOLBOX_DISPATCHER not in out
 
 
 def test_a_shared_launcher_repointed_at_a_clone_is_warned_on(tmp_path, monkeypatch, host, capsys):
@@ -80,7 +98,7 @@ def test_a_shared_launcher_repointed_at_a_clone_is_warned_on(tmp_path, monkeypat
     shared = tmp_path / "home" / ".local" / "bin" / "kirocrew"
     shared.parent.mkdir(parents=True)
     shared.symlink_to(clone_bin)
-    _point_at(monkeypatch, _unit(tmp_path, f"{shared} gateway --no-open"))
+    _point_at(monkeypatch, _unit(tmp_path, f"{systemd_quote(str(shared))} gateway --no-open"))
 
     install._doctor_service_launch()
 
@@ -95,7 +113,7 @@ def test_the_stable_link_names_the_wheel_install_when_present(tmp_path, monkeypa
     stable = host["legacy"].with_name("crew-venv-current")
     stable.symlink_to(host["legacy"], target_is_directory=True)
     clone_bin = _checkout(tmp_path / "clone")
-    _point_at(monkeypatch, _unit(tmp_path, f"{clone_bin} gateway --no-open"))
+    _point_at(monkeypatch, _unit(tmp_path, f"{systemd_quote(str(clone_bin))} gateway --no-open"))
 
     install._doctor_service_launch()
 
@@ -104,7 +122,7 @@ def test_the_stable_link_names_the_wheel_install_when_present(tmp_path, monkeypa
 
 def test_a_dev_fleet_live_target_exempts_the_checkout(tmp_path, monkeypatch, host, capsys):
     clone_bin = _checkout(tmp_path / "clone")
-    _point_at(monkeypatch, _unit(tmp_path, f"{clone_bin} gateway --no-open"))
+    _point_at(monkeypatch, _unit(tmp_path, f"{systemd_quote(str(clone_bin))} gateway --no-open"))
     monkeypatch.setattr(live_target, "read_target", lambda: tmp_path / "clone")
 
     install._doctor_service_launch()
@@ -118,7 +136,7 @@ def test_a_checkout_on_a_host_without_the_wheel_install_is_ok(tmp_path, monkeypa
     monkeypatch.setenv("KIROCREW_VENV", str(tmp_path / "no-such-venv"))
     monkeypatch.setattr(live_target, "read_target", lambda: None)
     clone_bin = _checkout(tmp_path / "clone")
-    _point_at(monkeypatch, _unit(tmp_path, f"{clone_bin} gateway --no-open"))
+    _point_at(monkeypatch, _unit(tmp_path, f"{systemd_quote(str(clone_bin))} gateway --no-open"))
 
     install._doctor_service_launch()
 
@@ -147,19 +165,39 @@ def test_a_unit_without_a_program_is_reported_unreadable(tmp_path, monkeypatch, 
 @pytest.mark.parametrize(
     "exec_start",
     [
-        '"{bin}" gateway --no-open',
-        "-{bin} gateway --no-open",
+        "{bin} gateway --no-open",
+        "{prefixed_bin} gateway --no-open",
         "/old/kirocrew gateway\nExecStart=\nExecStart={bin} gateway",
     ],
     ids=["quoted", "systemd-prefix", "reset-then-set"],
 )
 def test_exec_start_is_read_as_systemd_runs_it(tmp_path, monkeypatch, host, capsys, exec_start):
     clone_bin = _checkout(tmp_path / "clone")
-    _point_at(monkeypatch, _unit(tmp_path, exec_start.format(bin=clone_bin)))
+    # systemd.syntax(7) lets a quote open only at the start of a word, so the
+    # prefix goes inside the quotes.
+    value = exec_start.format(
+        bin=systemd_quote(str(clone_bin)), prefixed_bin=systemd_quote(f"-{clone_bin}")
+    )
+    _point_at(monkeypatch, _unit(tmp_path, value))
 
     install._doctor_service_launch()
 
     assert f"service runs:  {clone_bin.resolve()}" in capsys.readouterr().out
+
+
+# Not under tmp_path: a temp folder may hold a space, and these cases need a program that
+# holds none.
+_SPACE_FREE_PROGRAM = "/srv/kirocrew/bin/kirocrew"
+
+
+@pytest.mark.parametrize(
+    "exec_start",
+    [f"{_SPACE_FREE_PROGRAM} gateway --no-open", f"-{_SPACE_FREE_PROGRAM} gateway --no-open"],
+    ids=["unquoted", "unquoted-systemd-prefix"],
+)
+def test_an_unquoted_program_is_read_as_systemd_runs_it(tmp_path, exec_start):
+    """A program that holds no space needs no quotes, so a hand-written unit may leave it bare."""
+    assert install._service_program(_unit(tmp_path, exec_start)) == _SPACE_FREE_PROGRAM
 
 
 def test_a_path_with_a_control_character_is_shown_escaped(tmp_path, monkeypatch, host, capsys):
@@ -234,3 +272,21 @@ def test_an_unreadable_plist_is_reported_unreadable(tmp_path, monkeypatch, host,
     install._doctor_service_launch()
 
     assert "could not read the program the service starts" in capsys.readouterr().out
+
+
+def test_a_launcher_whose_program_is_gone_is_not_ok(tmp_path, monkeypatch, host, capsys):
+    """A Toolbox update removed the version folder the launcher still names."""
+    from kiro_crew.service import macos
+
+    gone = tmp_path / ".toolbox" / "tools" / "kirocrew" / "0.12.2" / "bin" / "kirocrew"
+    launcher = tmp_path / "live-gateway" / "kirocrew"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text(f'#!/bin/sh\nexec "{gone}" "$@"\n', encoding="utf-8")
+    monkeypatch.setattr(macos, "LIVE_PROGRAM", launcher)
+    _point_at(monkeypatch, _plist(tmp_path, launcher))
+
+    install._doctor_service_launch()
+
+    out = capsys.readouterr().out
+    assert f"service runs: ⚠  {gone} (not found)" in out
+    assert "✅" not in out

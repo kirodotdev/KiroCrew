@@ -25,14 +25,16 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
+import git_repo_templates
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
+from git_repo_templates import RepoTemplates, copy_repo
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS, git_command_env
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "ratchet_scope.py"
@@ -46,6 +48,8 @@ SPEC.loader.exec_module(scope)
 #: Config a ``git -c ...`` that ran the suite (a pre-push hook) exports to its children.
 #: git reads it after ``GIT_CONFIG_COUNT``, so it would override any pin set there.
 _GIT_COMMAND_LINE_CONFIG = ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
+
+repo_templates = git_repo_templates.repo_templates  # the fixture, bound for this module
 
 
 def _fixture_git_env() -> dict[str, str]:
@@ -90,6 +94,7 @@ def _git(repo: Path, *args: str) -> str:
         encoding="utf-8",
         check=True,
         env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return proc.stdout.strip()
 
@@ -122,13 +127,14 @@ def _repo_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
     Six git subprocesses (~2-3s) would otherwise be paid on every one of the 23
     tests in this module. Session scope is safe here because the template is
-    never handed to a test, only copied from via ``shutil.copytree`` -- so a
+    never handed to a test, only copied from via ``copy_repo`` -- so a
     test that adds a commit, merges, or moves a branch cannot reach another's
     copy.
     """
     template = tmp_path_factory.mktemp("ratchet-scope-seed") / "repo"
     template.mkdir()
     _build_repo_with_diverged_feature(template)
+    _git(template, "reset", "--hard", "HEAD")  # the ORIG_HEAD and reflog line a copy starts with
     return template
 
 
@@ -152,12 +158,9 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _repo_template: Path) 
     # A CI run's own base branch must not leak into the synthetic repository.
     for var in ("GITHUB_BASE_REF", "GITHUB_REF_NAME"):
         monkeypatch.delenv(var, raising=False)
-    fixture_repo = tmp_path / "repo"
-    shutil.copytree(_repo_template, fixture_repo)
-    # A copied checkout reads as "unstaged changes" on Windows (fresh inode/ctime
-    # invalidate the index stat cache); nothing in the template is uncommitted, so
-    # this changes no content and only re-stats the index.
-    _git(fixture_repo, "reset", "--hard", "HEAD")
+    # ``copy_repo`` gives the copied index the copied files' stat data: a plain
+    # copy reads as "unstaged changes" (fresh inode and ctime).
+    fixture_repo = copy_repo(_repo_template, tmp_path / "repo")
     # The module runs git with cwd=ROOT; retarget it at the synthetic repo.
     monkeypatch.setattr(scope, "ROOT", fixture_repo)
     return fixture_repo
@@ -190,7 +193,7 @@ class TestMergeShapes:
 
         paths, label = scope.changed_paths()
 
-        assert label == "origin/main...HEAD"
+        assert label == "refs/remotes/origin/main...HEAD"
         assert paths == {"feature.py"}
 
     def test_merge_made_on_main_is_still_recognised_without_a_remote(self, repo: Path) -> None:
@@ -220,8 +223,25 @@ class TestMergeShapes:
 
         paths, label = scope.changed_paths()
 
-        assert label == "main...HEAD"
+        assert label == "refs/heads/main...HEAD"
         assert paths == {"feature.py"}
+
+    @pytest.mark.parametrize("merge_ref", [False, True], ids=["three-dot", "merge-ref"])
+    def test_a_non_ascii_path_comes_back_by_its_real_name(
+        self, repo: Path, merge_ref: bool
+    ) -> None:
+        # Line output C-quotes this name as "f\303\251e.py", which names no
+        # file, so a gate scoped by it would check nothing.
+        _set_origin_main(repo)
+        _git(repo, "checkout", "feature")
+        _commit_file(repo, "fée.py", "a change with a non-ASCII name")
+        if merge_ref:
+            _git(repo, "checkout", "--detach", "main")
+            _git(repo, "merge", "--no-ff", "-m", "merge ref", "feature")
+
+        paths, _ = scope.changed_paths()
+
+        assert paths == {"feature.py", "fée.py"}
 
 
 class TestReleaseBase:
@@ -258,7 +278,7 @@ class TestReleaseBase:
 
         paths, label = scope.changed_paths()
 
-        assert label == "origin/main...HEAD"
+        assert label == "refs/remotes/origin/main...HEAD"
         assert paths == {"feature.py", "release_only.txt"}
 
     def test_a_push_names_its_branch_through_ref_name(
@@ -268,13 +288,44 @@ class TestReleaseBase:
         monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
         monkeypatch.setenv("GITHUB_REF_NAME", "release/1.2")
         assert scope._base_branch_refs() == (
-            "origin/release/1.2",
-            "release/1.2",
-            "origin/main",
-            "main",
+            "refs/remotes/origin/release/1.2",
+            "refs/heads/release/1.2",
+            "refs/remotes/origin/main",
+            "refs/heads/main",
         )
         monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
-        assert scope._base_branch_refs() == ("origin/main", "main")
+        assert scope._base_branch_refs() == ("refs/remotes/origin/main", "refs/heads/main")
+
+
+class TestBaseNamesakes:
+    """A ref that shares the base's short name does not stand in for the base.
+
+    git reads a short ``origin/main`` as a local branch or tag of that name before
+    the remote's, and a bare ``main`` as a tag before the branch. Each namesake here
+    sits at the change's own tip, so a probe that read it would diff the change
+    against itself: an empty scope, and every consuming gate passes by judging
+    nothing.
+    """
+
+    def test_a_local_branch_named_origin_main(self, repo: Path) -> None:
+        _set_origin_main(repo)
+        _git(repo, "checkout", "feature")
+        _git(repo, "branch", "origin/main", "HEAD")
+
+        paths, label = scope.changed_paths()
+
+        assert label == "refs/remotes/origin/main...HEAD"
+        assert paths == {"feature.py"}
+
+    def test_a_tag_named_main(self, repo: Path) -> None:
+        # No remote ref, so the local branch is the probe that answers.
+        _git(repo, "checkout", "feature")
+        _git(repo, "tag", "main", "HEAD")
+
+        paths, label = scope.changed_paths()
+
+        assert label == "refs/heads/main...HEAD"
+        assert paths == {"feature.py"}
 
 
 class TestWholeTreeOverride:
@@ -298,7 +349,7 @@ class TestWholeTreeOverride:
 
         paths, label = scope.changed_paths()
 
-        assert label == "origin/main...HEAD"
+        assert label == "refs/remotes/origin/main...HEAD"
         assert paths == set()
 
     def test_the_override_answers_whole_tree(
@@ -337,7 +388,7 @@ class TestWholeTreeOverride:
         paths, label = scope.changed_paths()
 
         assert paths == set()
-        assert label == "origin/main...HEAD"
+        assert label == "refs/remotes/origin/main...HEAD"
 
     def test_the_whole_tree_label_is_not_read_as_a_diff_range(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch
@@ -360,7 +411,7 @@ class TestWholeTreeOverride:
         # copy of the label mapping there is how the two would come to disagree.
         _set_origin_main(repo)
         merge_base = _git(repo, "merge-base", "origin/main", "HEAD")
-        assert scope.base_ref("origin/main...HEAD") == merge_base.strip()
+        assert scope.base_ref("refs/remotes/origin/main...HEAD") == merge_base.strip()
         assert scope.base_ref("merge HEAD^1..HEAD") == "HEAD^1"
         assert scope.base_ref("merge parents") == "HEAD^1"
         assert scope.base_ref("nosuchref...HEAD") is None
@@ -401,7 +452,7 @@ class TestDirtyTree:
         _set_origin_main(repo)
         (repo / "feature.py").write_text("feature.py\nuncommitted\n", encoding="utf-8")
 
-        added = scope.added_lines("origin/main...HEAD")
+        added = scope.added_lines("refs/remotes/origin/main...HEAD")
 
         assert added is not None
         assert 2 in added["feature.py"]
@@ -428,7 +479,7 @@ class TestDirtyTree:
             "wip_a = 0\nwip_b = 0\nrecorded = 1\nadded_a = 2\nadded_b = 3\n", encoding="utf-8"
         )
 
-        added = scope.added_lines("origin/main...HEAD")
+        added = scope.added_lines("refs/remotes/origin/main...HEAD")
 
         assert added is not None
         assert 3 not in added["victim.py"]
@@ -446,7 +497,7 @@ class TestDirtyTree:
         _git(repo, "checkout", "feature")
         (repo / "feature.py").write_text("feature.py\nuncommitted\n", encoding="utf-8")
 
-        added = scope.added_lines("origin/main...HEAD")
+        added = scope.added_lines("refs/remotes/origin/main...HEAD")
 
         assert added is not None
         assert "base.txt" not in added
@@ -458,7 +509,7 @@ class TestDirtyTree:
         _git(repo, "checkout", "feature")
         _set_origin_main(repo)
 
-        added = scope.added_lines("origin/main...HEAD")
+        added = scope.added_lines("refs/remotes/origin/main...HEAD")
 
         assert added == {"feature.py": {1}}
 
@@ -833,7 +884,14 @@ def assert_fixture_ignores_ambient_git(
     env[f"GIT_CONFIG_VALUE_{count}"] = ".git/hooks"
     env["GIT_CONFIG_COUNT"] = str(count + 1)
     for argv in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "control"]):
-        subprocess.run(["git", *argv], cwd=control, env=env, check=True, capture_output=True)
+        subprocess.run(
+            ["git", *argv],
+            cwd=control,
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
     assert marker.exists(), "the inherited hook never runs here, so this proves nothing"
 
 
@@ -851,29 +909,46 @@ class _RepoHelper:
         return self.root / name
 
 
+def _build_change_repo(root: Path) -> None:
+    """``main`` holds ``a.txt``; ``change``, checked out, adds ``b.txt`` in one commit."""
+    repo = _RepoHelper(root)
+    (root / "a.txt").write_text("one\n", encoding="utf-8")
+    repo.git("init", "-q")
+    repo.git("checkout", "-q", "-b", "main")
+    repo.git("add", "-A")
+    repo.git("commit", "-q", "-m", "base")
+    repo.git("checkout", "-q", "-b", "change")
+    (root / "b.txt").write_text("two\n", encoding="utf-8")
+    repo.git("add", "-A")
+    repo.git("commit", "-q", "-m", "add b.txt")
+
+
+def _build_three_file_repo(root: Path) -> None:
+    """``main`` holds three files; ``change`` is checked out at the same commit."""
+    repo = _RepoHelper(root)
+    (root / "a.txt").write_text("one\n", encoding="utf-8")
+    (root / "b.txt").write_text("two\n", encoding="utf-8")
+    (root / "to_delete.txt").write_text("gone\n", encoding="utf-8")
+    repo.git("init", "-q")
+    repo.git("checkout", "-q", "-b", "main")
+    repo.git("add", "-A")
+    repo.git("commit", "-q", "-m", "base")
+    repo.git("checkout", "-q", "-b", "change")
+
+
 class TestChangeMergeBase:
     """The change-shaped base resolver, for a per-file comparison that must handle a
     forked ``origin`` and a shallow CI checkout.
     """
 
     @pytest.fixture
-    def repo(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _RepoHelper:
+    def repo(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo_templates: RepoTemplates
+    ) -> _RepoHelper:
         _drop_ambient_git_location(monkeypatch)
         monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
         monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-        root = tmp_path / "repo"
-        root.mkdir()
-        repo = _RepoHelper(root)
-        (root / "a.txt").write_text("one\n", encoding="utf-8")
-        repo.git("init", "-q")
-        repo.git("checkout", "-q", "-b", "main")
-        repo.git("add", "-A")
-        repo.git("commit", "-q", "-m", "base")
-        repo.git("checkout", "-q", "-b", "change")
-        (root / "b.txt").write_text("two\n", encoding="utf-8")
-        repo.git("add", "-A")
-        repo.git("commit", "-q", "-m", "add b.txt")
-        return repo
+        return _RepoHelper(repo_templates.copy(_build_change_repo, tmp_path / "repo"))
 
     def test_the_fixture_ignores_ambient_git_state(self, request, monkeypatch, tmp_path) -> None:
         assert_fixture_ignores_ambient_git(request, monkeypatch, tmp_path, "repo")
@@ -899,6 +974,22 @@ class TestChangeMergeBase:
         repo.git("update-ref", "refs/remotes/upstream/main", new_main)
         base, how = scope.change_merge_base(cwd=repo.root, env={})
         assert base == new_main and "upstream/main" in how
+
+    def test_branches_named_for_the_remote_bases_are_not_read(self, repo: _RepoHelper) -> None:
+        # Local branches named upstream/main and origin/main at the change's tip: git
+        # reads each short name as that branch, which measures the change against itself.
+        main = repo.git("rev-parse", "main")
+        repo.git("update-ref", "refs/remotes/origin/main", main)
+        repo.git("branch", "upstream/main", "change")
+        repo.git("branch", "origin/main", "change")
+        base, how = scope.change_merge_base(cwd=repo.root, env={})
+        assert base == main and how == "the merge-base with refs/remotes/origin/main"
+
+    def test_the_local_fallback_reads_the_branch_and_not_a_tag(self, repo: _RepoHelper) -> None:
+        repo.git("tag", "main", "change")
+        base, how = scope.change_merge_base(cwd=repo.root, env={})
+        assert base == repo.git("rev-parse", "refs/heads/main")
+        assert how == "the merge-base with refs/heads/main"
 
     def test_the_env_override_wins_and_an_unresolvable_value_is_rejected(
         self, repo: _RepoHelper
@@ -941,22 +1032,13 @@ class TestChangeFilesAndShowAt:
     changes against *base*, and ``show_at`` reads a file's bytes at that base."""
 
     @pytest.fixture
-    def repo(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _RepoHelper:
+    def repo(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo_templates: RepoTemplates
+    ) -> _RepoHelper:
         _drop_ambient_git_location(monkeypatch)
         monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
         monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-        root = tmp_path / "repo"
-        root.mkdir()
-        repo = _RepoHelper(root)
-        (root / "a.txt").write_text("one\n", encoding="utf-8")
-        (root / "b.txt").write_text("two\n", encoding="utf-8")
-        (root / "to_delete.txt").write_text("gone\n", encoding="utf-8")
-        repo.git("init", "-q")
-        repo.git("checkout", "-q", "-b", "main")
-        repo.git("add", "-A")
-        repo.git("commit", "-q", "-m", "base")
-        repo.git("checkout", "-q", "-b", "change")
-        return repo
+        return _RepoHelper(repo_templates.copy(_build_three_file_repo, tmp_path / "repo"))
 
     def test_the_fixture_ignores_ambient_git_state(self, request, monkeypatch, tmp_path) -> None:
         assert_fixture_ignores_ambient_git(request, monkeypatch, tmp_path, "repo")

@@ -6,23 +6,30 @@ or leaves the pick to placement. The route takes the ``crew=`` verbs' gates in t
 order (switch, ``agent.session_control``, :func:`authorize_remote_dispatch`) and
 makes only the peer reads two existing callers already make, per connected crew:
 
-* placement's own probe, under its own bound: the version gate
-  (:func:`remote_dispatch_routes.check_version`), then, only when the version
-  matches, the headroom read placement ranks on (``GET api/chat/headroom``);
+* placement's own probe, under its own bound: the version read
+  (:func:`remote_dispatch_routes.check_version`, whose ``major.minor`` match is
+  shown as ``version_match`` and never excludes the crew), then the headroom
+  read placement ranks on (``GET api/chat/headroom``);
 * the capability read the crew window's header uses
-  (:func:`handlers_instances_peer.read_peer_capabilities`), for the version text and
-  the agent and model names, run alongside so a slow model catalog costs only
-  the names.
+  (:func:`handlers_instances_peer.read_peer_capabilities`), for the version text,
+  the agent and model names and the crew's default model settings, run alongside
+  so a slow model catalog costs only the names.
 
 A row carries ids, names, a state word, numbers, the peer's agent and model
 names, each already clamped and redacted by those helpers, and the crew's
 ``tags`` and ``logins`` as placement's ``requires`` reads them: tags held to the
-tag shape, logins as a known tool name mapped to one state word. No host, port,
-path, profile or token from the registry row is read into it.
+tag shape, logins as a known tool name mapped to one state word. It also names
+the crew's own skills and MCP servers, which the same headroom read asks for
+(``setup=1``, which placement never sends): names only, as the fenced peer
+call's redaction leaves them, each one the clamp would change dropped. A peer
+name or version text that is not printable on one line (``str.isprintable``) is
+dropped too, so none can start a line of its own in the ``crew_list`` text. No
+host, port, path, profile or token from the registry row is read into it.
 
 Logins are opt-in (``?logins=1``): the peer then waits up to its own
 ``LOGINS_WAIT_S`` on its login checks, inside placement's probe bound, so a plain
-roster read never waits on one.
+roster read never waits on one. MCP states are opt-in the same way (``?mcp=1``,
+the peer's ``MCP_WAIT_S``).
 """
 
 from __future__ import annotations
@@ -33,6 +40,8 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+import kiro_crew
+from kiro_crew.apps.version import versions_compatible
 from kiro_crew.dashboard.handlers import remote_dispatch_routes as routes
 from kiro_crew.dashboard.handlers.session_control import _counted, _require_internal
 
@@ -104,6 +113,49 @@ def _logins(payload: object) -> dict[str, str] | None:
     return {tool: raw[tool] for tool in sorted(tools) if tool in raw and raw[tool] in words}
 
 
+def _peer_names(payload: object, key: str) -> tuple[list[str] | None, int]:
+    """``(names, omitted)``: the peer's *key* names, or ``None`` when its reply
+    carries no such list, and how many entries past the cap were not read.
+
+    The fenced peer call has already redacted the reply; a name ``_cap_str``
+    would still change (a control character, or past 128 characters) or that
+    is not printable (a line break, a tab) is dropped, not shown altered, and at
+    most ``_CAP_MAX_ROWS`` entries are read; the rest are counted in *omitted*.
+    """
+    from kiro_crew.dashboard.handlers_instances_peer import _CAP_MAX_ROWS, _cap_str
+
+    raw = payload.get(key) if isinstance(payload, dict) else None
+    if not isinstance(raw, list):
+        return None, 0
+    out: list[str] = []
+    for name in raw[:_CAP_MAX_ROWS]:
+        if (
+            isinstance(name, str)
+            and name
+            and name.isprintable()
+            and _cap_str(name, 128) == name
+            and name not in out
+        ):
+            out.append(name)
+    return out, max(0, len(raw) - _CAP_MAX_ROWS)
+
+
+def _mcp_states(payload: object, servers: list[str]) -> dict[str, str] | None:
+    """Each of *servers* -> ``connected``, ``failed`` or ``unknown``.
+
+    ``None`` when the peer sent no ``mcp`` object; a server it gave no known word
+    reads ``unknown``. Keyed by the names :func:`_peer_names` already kept, so no
+    other text a peer puts there is shown.
+    """
+    from kiro_crew.remote_dispatch import MCP_CONNECTED, MCP_FAILED, MCP_UNKNOWN
+
+    raw = payload.get("mcp") if isinstance(payload, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    words = (MCP_CONNECTED, MCP_FAILED)
+    return {name: raw[name] if raw.get(name) in words else MCP_UNKNOWN for name in servers}
+
+
 def _open_workers(payload: object) -> int | None:
     """The peer's own count of open ``hub:`` workers (its ``crew_busy`` gate's figure)."""
     value = payload.get("open_workers") if isinstance(payload, dict) else None
@@ -112,13 +164,24 @@ def _open_workers(payload: object) -> int | None:
     return value
 
 
+def _one_line(text: str) -> str:
+    """*text*, or "" when it is not printable on one line of the ``crew_list`` text."""
+    return text if text.isprintable() else ""
+
+
 def _names(rows: object, key: str) -> list[str]:
     if not isinstance(rows, list):
         return []
-    return [r[key] for r in rows if isinstance(r, dict) and isinstance(r.get(key), str) and r[key]]
+    return [
+        r[key]
+        for r in rows
+        if isinstance(r, dict) and isinstance(r.get(key), str) and r[key] and r[key].isprintable()
+    ]
 
 
-async def _row(mgr: Any, row: Any, bound: dict[str, int], logins: bool = False) -> dict[str, Any]:
+async def _row(
+    mgr: Any, row: Any, bound: dict[str, int], logins: bool = False, mcp: bool = False
+) -> dict[str, Any]:
     from kiro_crew.dashboard.handlers.remote_ingest import _crew_state
 
     instance_id = str(getattr(row, "id", "") or "")
@@ -133,39 +196,58 @@ async def _row(mgr: Any, row: Any, bound: dict[str, int], logins: bool = False) 
         "tags": [],
         # ``None`` unless asked for and answered.
         "logins": None,
+        # ``None`` until the crew answers with them.
+        "skills": None,
+        "mcp_servers": None,
+        # Names past the cap, counted, not listed.
+        "skills_omitted": 0,
+        "mcp_servers_omitted": 0,
+        # ``None`` unless asked for and answered.
+        "mcp": None,
         # Open bindings this hub holds on the crew: placement's reservations.
         "bound_here": int(bound.get(instance_id, 0)),
         "agents": [],
         "default_agent": "",
         "models": [],
+        # The model a session with no agent and no model starts on there, and the
+        # crew's ``agent.fallback_model``; ``None`` until the crew answers with them.
+        "default_model": None,
+        "fallback_model": None,
         "unavailable": [],
     }
     if out["crew_state"] != "connected":
         return out
     await asyncio.gather(
-        _placement_probe(mgr, instance_id, out, logins), _roster(mgr, instance_id, out)
+        _placement_probe(mgr, instance_id, out, logins, mcp), _roster(mgr, instance_id, out)
     )
     return out
 
 
 async def _placement_probe(
-    mgr: Any, instance_id: str, out: dict[str, Any], logins: bool = False
+    mgr: Any, instance_id: str, out: dict[str, Any], logins: bool = False, mcp: bool = False
 ) -> None:
-    """Placement's own probe (version gate, then headroom), under its own bound."""
-    from kiro_crew.dashboard.handlers.remote_placement import PROBE_TIMEOUT_S
-    from kiro_crew.dashboard.remote_dispatch_headroom import NO_LOGINS_QUERY, WITH_LOGINS_QUERY
+    """Placement's own probe (version read, then headroom), under its own bound.
 
-    query = WITH_LOGINS_QUERY if logins else NO_LOGINS_QUERY
+    The headroom read also asks for the crew's skill and MCP server names.
+    """
+    from kiro_crew.dashboard.handlers.remote_placement import PROBE_TIMEOUT_S
+    from kiro_crew.dashboard.remote_dispatch_headroom import (
+        MCP_QUERY,
+        NO_LOGINS_QUERY,
+        SETUP_QUERY,
+        WITH_LOGINS_QUERY,
+    )
+
+    query = {
+        **(WITH_LOGINS_QUERY if logins else NO_LOGINS_QUERY),
+        **SETUP_QUERY,
+        **(MCP_QUERY if mcp else {}),
+    }
 
     async def _probe() -> None:
-        try:
-            await routes.check_version(mgr, instance_id)
-        except routes.CrewCallError as exc:
-            if exc.code == "crew_version_mismatch":
-                out["version_match"] = False
-                return
-            raise
-        out["version_match"] = True
+        peer = await routes.check_version(mgr, instance_id)
+        # Information only: a skewed crew is still listed, read and dispatchable.
+        out["version_match"] = versions_compatible(kiro_crew.__version__, peer)
         status, payload = await routes.peer_call(
             mgr, instance_id, "GET", "api/chat/headroom", params=dict(query)
         )
@@ -177,6 +259,14 @@ async def _placement_probe(
                 out["logins"] = _logins(payload)
                 if out["logins"] is None:
                     out["unavailable"].append("logins")
+            for key in ("skills", "mcp_servers"):
+                out[key], out[f"{key}_omitted"] = _peer_names(payload, key)
+                if out[key] is None:
+                    out["unavailable"].append(key)
+            if mcp:
+                out["mcp"] = _mcp_states(payload, out["mcp_servers"] or [])
+                if out["mcp"] is None:
+                    out["unavailable"].append("mcp")
         else:
             out["unavailable"].append("headroom")
 
@@ -197,7 +287,7 @@ async def _roster(mgr: Any, instance_id: str, out: dict[str, Any]) -> None:
     """The crew window header's capability read, for the version and the names.
 
     Not under placement's bound: a cold model catalog may take the carrier's own
-    models timeout, and must not cost the version gate or the headroom above.
+    models timeout, and must not cost the version read or the headroom above.
     """
     from kiro_crew.dashboard.handlers_instances_peer import read_peer_capabilities
 
@@ -211,21 +301,25 @@ async def _roster(mgr: Any, instance_id: str, out: dict[str, Any]) -> None:
         logger.warning("crew_list: roster read on %s failed", instance_id, exc_info=True)
         out["unavailable"].extend(["agents", "models"])
         return
-    out["version"] = caps.get("version") or ""
+    out["version"] = _one_line(caps.get("version") or "")
     out["agents"] = _names(caps.get("agents"), "name")
-    out["default_agent"] = caps.get("default_agent") or ""
+    out["default_agent"] = _one_line(caps.get("default_agent") or "")
     out["models"] = _names(caps.get("models"), "model_name")
+    for key in ("default_model", "fallback_model"):
+        value = caps.get(key)
+        out[key] = value if isinstance(value, str) and value.isprintable() else None
     missing = caps.get("unavailable")
     if isinstance(missing, dict):
-        out["unavailable"].extend(k for k in ("agents", "models") if k in missing)
+        read = ("agents", "models", "default_model", "fallback_model")
+        out["unavailable"].extend(k for k in read if k in missing)
 
 
 async def list_crews(
-    state: "DashboardState", logins: bool = False
+    state: "DashboardState", logins: bool = False, mcp: bool = False
 ) -> tuple[list[dict[str, Any]], int]:
     """``(rows, omitted)``: one row per registered crew up to :data:`MAX_CREWS`,
     probed at once, and how many more are registered. *logins* asks each crew for
-    its login states. Raises :class:`CrewCallError`."""
+    its login states, *mcp* for its MCP server states. Raises :class:`CrewCallError`."""
     from kiro_crew.dashboard.handlers.remote_ingest import open_remote_bindings
 
     mgr = routes._manager(state)
@@ -241,13 +335,13 @@ async def list_crews(
         bound = {}
     rows = sorted(rows, key=lambda r: str(getattr(r, "id", "") or ""))
     shown = rows[:MAX_CREWS]
-    listed = list(await asyncio.gather(*(_row(mgr, r, bound, logins) for r in shown)))
+    listed = list(await asyncio.gather(*(_row(mgr, r, bound, logins, mcp) for r in shown)))
     return listed, len(rows) - len(shown)
 
 
 @_counted("other")
 async def api_session_control_crews(request: web.Request) -> web.Response:
-    """GET /api/session-control/crews[?logins=1] — the connected-crew roster, conductor only."""
+    """GET /api/session-control/crews[?logins=1&mcp=1] — the crew roster, conductor only."""
     from kiro_crew.dashboard import session_control as sc
     from kiro_crew.dashboard.handlers._shared import _read_session_key
 
@@ -270,7 +364,8 @@ async def api_session_control_crews(request: web.Request) -> web.Response:
     try:
         await routes.authorize_remote_dispatch(request, VERB)
         logins = request.query.get("logins") == "1"
-        crews, omitted = await list_crews(request.app["state"], logins)
+        mcp = request.query.get("mcp") == "1"
+        crews, omitted = await list_crews(request.app["state"], logins, mcp)
     except routes.CrewCallError as exc:
         routes._audit(declared, VERB, "denied" if exc.status < 500 else "failure", error=exc.code)
         return routes._response(exc)

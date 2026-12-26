@@ -15,10 +15,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import platform_compat
+from kiro_crew.apps import permissions_waiting_note
 from kiro_crew.apps.backend import list_app_processes
 from kiro_crew.apps.builtin_unavailable import mark_unavailable as _mark_unavailable
 from kiro_crew.apps.builtin_unavailable import unavailable_builtins as _unavailable_builtins
@@ -26,18 +29,25 @@ from kiro_crew.apps.hooks_integration import get_all_hook_health
 from kiro_crew.apps.manager import (
     _credential_free_source_metadata,
     apps_dir,
-    get_app,
     get_app_manifest,
     list_apps,
 )
 from kiro_crew.apps.manifest import app_endpoint_allowed
 from kiro_crew.apps.registry import _strip_git_target_userinfo, resolve_installed_trust_repository
-from kiro_crew.apps.routes_lifecycle import _redact_warning
+from kiro_crew.apps.routes_lifecycle import _get_app_or_refuse, _redact_warning
 from kiro_crew.apps.update_status import attach_update, attach_updates
 from kiro_crew.publish_governance import DEPLOY_WEB_PROVIDER_ID, publish_denied_reason
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.apps.routes")
+
+
+def _read_config_bytes(path: Path) -> bytes:
+    """The config file's bytes, ``b""`` when it is missing."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return b""
 
 
 def _stamp_installed_trust_repository(app: dict[str, Any]) -> dict[str, Any]:
@@ -97,6 +107,11 @@ def _listed_apps_with_trust() -> list[dict[str, Any]]:
     installed = list_apps()
     for app in installed:
         _stamp_installed_trust_repository(app)
+        # For a script listing the apps, as `kirocrew app list` prints it; absent
+        # when its read raises. The dashboard's own marks read the grant rows.
+        waiting = permissions_waiting_note.has_permissions_waiting(app["name"])
+        if waiting is not None:
+            app["permissionsWaiting"] = waiting
     # Same ``update`` field the single-app route carries, and for a reason that
     # is not symmetry for its own sake: a side-panel tab reads its row from this
     # endpoint while a routed page reads the other, so an app's own
@@ -121,6 +136,15 @@ async def handle_list_apps(request: web.Request) -> web.Response:
     # this endpoint re-runs it on every dashboard refresh — so the walk goes off
     # the loop (its cost scales with installed app count).
     apps = await asyncio.to_thread(_listed_apps_with_trust)
+    # Each app's `ui.startup` state, recomputed on every read (apps.startup_modules).
+    from kiro_crew.apps.startup_modules import stamp_startup
+    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+
+    try:
+        owner = is_owner_dashboard_request(request)
+    except KeyError:  # an application with no dashboard state has no owner to match
+        owner = False
+    await asyncio.to_thread(stamp_startup, apps, owner=owner)
     # Enrich with backend process status
     procs = {p["app_name"]: p for p in list_app_processes()}
     # ...and with in-process hook wiring health, which has no process to inspect:
@@ -212,7 +236,11 @@ async def handle_list_apps(request: web.Request) -> web.Response:
             if health.get("issues"):
                 health["issues"] = [_redact_warning(i) for i in health["issues"]]
             app["hooks"] = {"health_status": health}
-    return web.json_response(apps)
+    from kiro_crew.dashboard.conditional_get import conditional_json_response
+
+    # The dashboard re-reads this list on every load, tab return and reconnect, and
+    # each row carries its app's whole manifest: an unchanged list answers 304.
+    return await conditional_json_response(request, json.dumps(apps).encode())
 
 
 def _provider_is_configured(app_name: str, pp: dict[str, Any]) -> bool:
@@ -424,7 +452,7 @@ APP_RELEASED_CODE = "app_released"
 async def handle_get_app(request: web.Request) -> web.Response:
     """GET /api/apps/{name} — get single app details."""
     name = request.match_info["name"]
-    info = await asyncio.to_thread(get_app, name)
+    info = await _get_app_or_refuse(name)
     if not info:
         # Compat: migrated deploy-web requests hit this generic handler before
         # the deploy module's /api/apps/deploy-web/{tail} redirect (aiohttp
@@ -467,9 +495,11 @@ async def handle_app_config(request: web.Request) -> web.Response:
     PUT replaces the config with the request body. A dashboard subject must be
     the owner to PUT; an app token reaches this handler only inside the scope
     ``token_auth`` already granted it (its own app, or a manifest grant).
+    A GET carries the file's ``ETag``; a PUT with ``If-Match`` writes only while the
+    file still has that tag, else 412 ``config_changed``.
     """
     name = request.match_info["name"]
-    info = await asyncio.to_thread(get_app, name)
+    info = await _get_app_or_refuse(name)
     if not info:
         # Compat: migrated deploy-web — redirect to canonical deploy config endpoint.
         if name == "deploy-web":
@@ -478,23 +508,35 @@ async def handle_app_config(request: web.Request) -> web.Response:
 
     from kiro_crew.apps.manager import app_data_dir
     from kiro_crew.atomic_write import atomic_write
+    from kiro_crew.dashboard.conditional_get import strong_content_etag
 
     data_dir = app_data_dir(name)
     config_path = data_dir / "config.json"
+    # Every write below holds the app's own lock file, which an app backend holds across
+    # its own config read-modify-write; it runs off the event loop, so the acquire waits.
+    lock_path = data_dir / "config.json.lock"
 
     if request.method == "GET":
         if not await asyncio.to_thread(config_path.is_file):
             # Missing config (e.g. data dir wiped by an app update) — seed an
             # empty config so the app gets a valid response instead of hanging
             # on a perpetual "loading" state. The app repopulates it on first use.
+            # The read below then answers from the bytes on disk, so the body and its
+            # tag stay one snapshot even when a PUT lands before the seed.
+            def _seed() -> None:
+                with platform_compat.open_lock_file(lock_path) as fd:
+                    with platform_compat.file_lock(fd, exclusive=True):
+                        if not config_path.exists():
+                            atomic_write(config_path, "{}\n")
+
             try:
-                await asyncio.to_thread(atomic_write, config_path, "{}\n")
+                await asyncio.to_thread(_seed)
             except OSError:
-                pass
-            return web.json_response({})
+                return web.json_response({}, headers={"ETag": strong_content_etag(b"")})
         try:
-            text = await asyncio.to_thread(config_path.read_text, encoding="utf-8")
-            return web.json_response(json.loads(text))
+            raw = await asyncio.to_thread(config_path.read_bytes)
+            headers = {"ETag": strong_content_etag(raw)}
+            return web.json_response(json.loads(raw.decode("utf-8")), headers=headers)
         except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
             return web.json_response({"error": f"failed to read config: {exc}"}, status=500)
 
@@ -519,11 +561,32 @@ async def handle_app_config(request: web.Request) -> web.Response:
             {"error": "config must be a JSON object", "code": "body_not_object"}, status=400
         )
 
+    if_match = request.headers.get("If-Match")
+    content = json.dumps(body, indent=2) + "\n"
+
+    def _write() -> bool:
+        with platform_compat.open_lock_file(lock_path) as fd:
+            with platform_compat.file_lock(fd, exclusive=True):
+                if (
+                    if_match is not None
+                    and strong_content_etag(_read_config_bytes(config_path)) != if_match
+                ):
+                    return False
+                atomic_write(config_path, content)
+                return True
+
     try:
-        content = json.dumps(body, indent=2) + "\n"
-        await asyncio.to_thread(atomic_write, config_path, content)
+        written = await asyncio.to_thread(_write)
     except OSError as exc:
         return web.json_response({"error": f"failed to write config: {exc}"}, status=500)
+    if not written:
+        return web.json_response(
+            {
+                "error": "the app's config changed since it was read; nothing was written",
+                "code": "config_changed",
+            },
+            status=412,
+        )
 
     sel().log_api_access(
         caller="dashboard",

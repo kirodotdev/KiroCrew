@@ -269,7 +269,7 @@ class TestResolvePath:
         assert folders.resolve_path(long_seg, create_missing=True) == first
         # The truncated stored name also resolves to the same folder.
         assert folders.resolve_path(long_seg[:100], create_missing=True) == first
-        assert len(folders.list()) == 1
+        assert [f["name"] for f in folders.list()] == ["x" * 100]
 
     def test_mkdir_p_idempotent_when_the_cut_lands_on_a_space(
         self, folders: ArtifactFolderStore

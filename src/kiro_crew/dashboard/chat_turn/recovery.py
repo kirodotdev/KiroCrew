@@ -24,14 +24,18 @@ from kiro_crew.dashboard.chat_utils import (
     SESSION_START_FAILED_KIND,
     TRANSIENT_RETRY_KIND,
     USAGE_LIMIT_KIND,
+    RecoveryProvenance,
     ResetCause,
     _remove_queued_by_id,
     build_recovery_requeue,
+    has_recovery_provenance,
     is_synthetic_payload_item,
+    payload_for_replay,
 )
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT
-from kiro_crew.llm_helpers import acp_error_is_throttle
+from kiro_crew.llm_helpers import acp_error_is_throttle, acp_error_needs_sign_in
+from kiro_crew.session_compaction_methods import ROTATION_NOTICE_META_KEY
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -47,6 +51,7 @@ if TYPE_CHECKING:
         logger,
         model_is_unusable,
     )
+    from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_stats import _emit_recovery_outcome
     from kiro_crew.dashboard.recovery_replays import ConsumePhase, LiveSlot, ReplayFamily
 
@@ -91,8 +96,9 @@ def _answer_text_only(segment_text: str, notice_chunks: list[str]) -> str:
     itself guarded on this same accumulator being non-empty, so a notice-only
     turn emitted nothing at all.
 
-    Only the post-compaction gate needs to distinguish a notice from the turn's
-    own ANSWER, so the subtraction happens here, at that single call site, and
+    The post-compaction gate and the record of a cron run a Continue finished
+    (``turn_stats._turn_context_usage``) need to tell a notice from the turn's
+    own ANSWER, so the subtraction happens here, for those two callers, and
     nowhere else. Each recorded chunk is removed ONCE: they are the exact
     strings that were appended, so this reconstructs what the turn contributed
     of its own rather than pattern-matching prose.
@@ -122,12 +128,24 @@ def _model_unentitled_meta(exc: BaseException) -> dict[str, object] | None:
     rejected = getattr(exc, "rejected_model", None)
     if not isinstance(rejected, str) or not rejected.strip():
         return None
-    # ONE shared predicate (see its docstring): an empty/None advertised list is
-    # "unknowable" and answers False, which is the None this path wants — the
-    # formatter treats that case as transient wording too, so no fix affordance.
+    # ``_raise_acp_error`` stamps the verdict its formatter used (``unentitled``):
+    # the backend's own entitlement token decides with no served list at all.
+    # Without the stamp, ONE shared predicate (see its docstring): an empty/None
+    # advertised list is "unknowable" and answers False, which is the None this
+    # path wants — the formatter treats that case as transient wording too.
+    if getattr(exc, "unentitled", False) is True:
+        return {"kind": MODEL_UNENTITLED_KIND}
     if not model_is_unusable(rejected, getattr(exc, "advertised", None)):
         return None
     return {"kind": MODEL_UNENTITLED_KIND}
+
+
+def _is_start_failure(exc: BaseException) -> bool:
+    """A start that failed (timeout, oversize reply) or that a runtime death cut short."""
+    return (
+        getattr(exc, "session_start_failed", False) is True
+        or getattr(exc, "session_start_died", False) is True
+    )
 
 
 def _note_cycle_start_failure(slot_key: str, exc: BaseException, *, self_wake: bool) -> None:
@@ -138,27 +156,28 @@ def _note_cycle_start_failure(slot_key: str, exc: BaseException, *, self_wake: b
     only that may spend its stand-down budget, or a human turn that happened to be
     starved on a slot that also carries a loop would stop one the human never drove.
 
-    Only a start that TIMED OUT or whose reply was dropped as oversize carries the
-    tag: the ``session/new`` and ``session/load`` arms in ``acp/runtime`` and the
-    dedicated client's awaited-request timeout set it, and nothing else does. A
-    shared runtime dying during a session start takes neither arm -- ``_mark_dead``
-    fails the pending request with an untagged ``AcpRuntimeDead``, and the
-    ``AcpProcessDied`` the provider translates it to is untagged too -- so a death
-    is charged to no loop's streak: not the loop whose start it interrupted, and
-    not a sibling loop on the same process. There is nothing to attribute, because
-    the tag that would be attributed is absent.
+    A start that TIMED OUT or whose reply was dropped as oversize carries
+    ``session_start_failed``. A shared-runtime death wakes every pending request
+    with one untagged ``AcpRuntimeDead``; ``session/new`` alone raises a
+    request-local copy tagged ``session_start_died``, which every caller of
+    ``create_session`` re-raises untranslated into the generic terminal arm. So
+    the loop whose own start was interrupted is charged, and a loop behind a
+    non-start sibling request on that process is not. ``session_start_died`` is
+    read only here and in ``_note_cycle_failure``: the row meta and the Continue
+    endpoint do not see it, so a human chat's card and Resume stay as on main. A
+    death during ``session/load`` stays untagged on purpose.
 
-    The tag is read with ``getattr`` because the two ACP exception families carry
-    it independently and share no base -- which is also why this is a helper
-    rather than one inline block: a session start on the shared runtime raises an
-    ``AcpRuntimeError`` subclass and lands in a different terminal branch from an
-    ``AcpError``, and a report present in only one of them misses whichever
-    population the other serves.
+    The tags are read with ``getattr`` because the two ACP exception families
+    carry them independently and share no base -- which is also why this is a
+    helper rather than one inline block: a session start on the shared runtime
+    raises an ``AcpRuntimeError`` subclass and lands in a different terminal
+    branch from an ``AcpError``, and a report present in only one of them misses
+    whichever population the other serves.
 
     Best-effort: a monitoring convenience never changes how this turn's failure is
     reported.
     """
-    if not self_wake or getattr(exc, "session_start_failed", False) is not True:
+    if not self_wake or not _is_start_failure(exc):
         return
     try:
         from kiro_crew.autonudge import (
@@ -202,8 +221,9 @@ async def _note_cycle_failure(
       not spend the loop's stand-down budget. Same marker
       ``_note_cycle_start_failure`` relies on.
     * NOT a session-start failure -- that has its own streak
-      (``notify_cycle_start_failed``); the ``session_start_failed`` tag is read
-      with ``getattr`` because the two ACP families carry it independently.
+      (``notify_cycle_start_failed``); the ``session_start_failed`` and
+      ``session_start_died`` tags are read with ``getattr`` because the two ACP
+      families carry them independently.
     * NOT a structural rejection -- that is one deterministic turn with its own
       terminal stop (``structural_terminal`` tag); counting it here would
       double-charge the same fault.
@@ -216,6 +236,11 @@ async def _note_cycle_failure(
       internal bug is NOT excluded: a self-wake cycle that dispatches and raises
       the same bug every interval is exactly the no-progress waste this bound
       ends.
+
+    A spent usage limit (the ``usage_limit`` tag, read with ``getattr`` like the
+    others) is charged as ``spent_limit``: no cycle can pass it before it resets,
+    so the service charges the whole streak and the loop stands down before its
+    next cycle rather than after five failed ones.
 
     Scoped to the fired loop by BOTH its id (``loop_id``) AND its config
     generation (``expected_generation``), captured at fire time, so neither a
@@ -233,7 +258,7 @@ async def _note_cycle_failure(
     """
     if not self_wake:
         return
-    if getattr(exc, "session_start_failed", False) is True:
+    if _is_start_failure(exc):
         return
     if getattr(exc, "structural_terminal", False):
         return
@@ -254,7 +279,10 @@ async def _note_cycle_failure(
         svc = _autonudge_failed_get()
         if svc is not None:
             await svc.notify_cycle_failed(
-                slot_key, loop_id=loop_id, expected_generation=expected_generation
+                slot_key,
+                loop_id=loop_id,
+                expected_generation=expected_generation,
+                spent_limit=getattr(exc, "usage_limit", False) is True,
             )
     except Exception:
         logger.debug("autonudge.notify_cycle_failed failed", exc_info=True)
@@ -263,37 +291,51 @@ async def _note_cycle_failure(
 def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     """Row-level kind for a terminal ACP error, or None for a plain error row.
 
-    Eleven structural tags, read here without looking at the prose. Four are set
+    Thirteen structural tags, read here without looking at the prose. Five are set
     by ``_raise_acp_error`` from the raw frame: a model-entitlement rejection
     (``rejected_model`` / ``advertised``), a sign-in failure (``auth_required``),
-    a spent plan allowance (``usage_limit``) and a context overflow
+    a spent plan allowance (``usage_limit``), a context overflow
     (``context_overflow``, whose fix is a fresh conversation, not a retry on
-    any model). The entitlement verdict wins
+    any model) and a request the model service could not parse
+    (``malformed_request``, which shares the overflow's row kind for the same
+    fix). The entitlement verdict wins
     when it is set, because its fix (pick a served model) is the one the prose
-    describes; the other two are exclusive at raise time. A fifth,
+    describes; the other two are exclusive at raise time. A sixth,
     ``image_dimension_wedge``, is set from the raw frame when an image already in
     native history exceeds the provider's 2000px many-image cap; it ranks ABOVE
     ``context_overflow`` because its fix is more specific and loses no turns
     (downscale the oversized images in place rather than reset), and the two are
-    mutually exclusive at raise time. The sixth,
+    mutually exclusive at raise time. The seventh,
     ``session_start_failed``, is set at the ACP session-start timeout raise
     sites on BOTH exception families (``AcpError`` on the dedicated client,
     ``AcpRequestTimeout`` on the shared runtime, which share no base -- hence
     ``getattr``) and ranks below them: a start that failed because the process is
-    signed out has a fix, and that fix is what the card should show. The seventh,
+    signed out has a fix, and that fix is what the card should show. The eighth,
     ``agent_unavailable``, is set by the session start that finds no definition
     for its agent (``AcpAgentUnavailable``); its row is the app-agent refusal,
     because a retry finds the same missing definition and the prose names the fix.
-    The eighth, ``kiro_cli_missing``, is set where the kiro-cli binary is not
+    The ninth, ``kiro_cli_missing``, is set where the kiro-cli binary is not
     found at spawn (``AcpKiroCliMissing`` on the runtime path, ``AcpError`` on the
     dedicated client); its row lets a feature-request chat offer the form. The
-    ninth, ``windows_spawn_blocked``, is set where Windows policy refused the
+    tenth, ``windows_spawn_blocked``, is set where Windows policy refused the
     agent binary at spawn (``AcpSpawnBlocked``); its row carries a notice token
-    naming the file. The tenth, ``mcp_readiness_timeout``, is set where Crew's
-    managed MCP servers missed the KAS readiness deadline; its row carries a
-    notice token so the card reads plainly. The eleventh, ``model_unavailable``,
+    naming the file. The eleventh, ``install_removed``, is set where an update removed
+    the folder this gateway runs from (``AcpInstallRemoved``); its row carries a
+    notice token and whether a restart from this gateway can run. The twelfth,
+    ``mcp_readiness_timeout``, is set where Crew's managed MCP servers missed the
+    KAS readiness deadline; its row carries a notice token so the card reads
+    plainly. The thirteenth, ``model_unavailable``,
     ranks last: it is a capacity or rollout refusal of a served model, so every
     more specific verdict wins over it.
+
+    A sign-in failure on a harness that is neither KAS nor kiro-cli
+    (``llm_helpers.acp_error_needs_sign_in``: ``AcpAuthRequired``, a
+    ``sign_in_needed`` frame or an expired-token code) carries
+    ``sign_in_required`` right after the two sign-in kinds above, so every
+    signed-out row says what it is; its prose keeps the harness's own remedy.
+    When the harness sent the provider's refusal as text first
+    (``harness_failure_text``), the row also carries the ``credentials_refused``
+    notice token with that text as its detail.
 
     Ahead of all but the entitlement verdict, a start the declared-name resolver
     refused over contested specs (an ``AmbiguousAgentSpecError`` anywhere in the
@@ -315,9 +357,11 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         from kiro_crew.dashboard.chat_utils_injected_rows import KIRO_CLI_SIGN_IN_KIND
 
         return {"kind": KIRO_CLI_SIGN_IN_KIND}
-    # The route read here is the process's last KAS spawn, not this turn's own
-    # runtime, so another chat's later spawn can pick the row kind.
-    relay_crew = _relay_takes_crew_sign_in() if getattr(exc, "auth_required", False) else None
+    # The route is the one this error's own sign-in sentence names, so another
+    # chat's later spawn cannot pick the row kind.
+    relay_crew = (
+        _relay_takes_crew_sign_in(str(exc)) if getattr(exc, "auth_required", False) else None
+    )
     if relay_crew is not None:
         from kiro_crew.dashboard.chat_utils_injected_rows import KIRO_CLI_SIGN_IN_KIND
 
@@ -330,11 +374,41 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         return {**meta, **_kas_signed_out_notice(str(exc))}
     if getattr(exc, "auth_required", False):
         return {"kind": AUTH_REQUIRED_KIND, **_kas_signed_out_notice(str(exc))}
+    # Any other harness that says it is signed out, read from typed data only:
+    # the row keeps its own remedy, and the kind says what the row is.
+    if acp_error_needs_sign_in(exc):
+        from kiro_crew.dashboard.chat_utils_injected_rows import SIGN_IN_REQUIRED_KIND
+
+        refused = getattr(exc, "harness_failure_text", "")
+        if isinstance(refused, str) and refused:
+            # The provider refused the harness's own credentials, and the harness
+            # said so first (``acp.failure_text_hold``): the token words the card
+            # in the reader's language, with that text as its detail.
+            from kiro_crew.dashboard import gateway_notice as gn
+
+            return {
+                "kind": SIGN_IN_REQUIRED_KIND,
+                **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CREDENTIALS_REFUSED, detail=refused),
+            }
+        return {"kind": SIGN_IN_REQUIRED_KIND}
     if getattr(exc, "usage_limit", False):
-        return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc)}
+        # The turn ends on its limit row; background passes wait for the reset too
+        # (the usage_limit_pause rule, a no-op while the reset is unknown).
+        from kiro_crew.usage_limit_pause import limit_reset_at, note_hold
+
+        reset_at = limit_reset_at(exc)
+        if reset_at is not None:
+            note_hold(reset_at)
+        return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc, reset_at)}
     if getattr(exc, "image_dimension_wedge", False) is True:
         return {"kind": IMAGE_REPAIR_KIND}
-    if getattr(exc, "context_overflow", False) is True:
+    # A request the model service could not parse takes the overflow's card: the
+    # same history is refused on every retry and by ``/compact``, and the card's
+    # fresh session, seeded from the transcript's text, is the way past it.
+    if (
+        getattr(exc, "context_overflow", False) is True
+        or getattr(exc, "malformed_request", False) is True
+    ):
         return {"kind": CONTEXT_OVERFLOW_KIND}
     if getattr(exc, "session_start_failed", False) is True:
         return {"kind": SESSION_START_FAILED_KIND}
@@ -352,6 +426,17 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
             gn.GATEWAY_NOTICE_WINDOWS_SPAWN_BLOCKED,
             binary=binary if isinstance(binary, str) else "",
         )
+    if getattr(exc, "install_removed", False) is True:
+        # An update removed the folder this gateway runs from (``AcpInstallRemoved``):
+        # the token words the card in the reader's language, and ``restart``
+        # says whether a restart from this process can run, so the card offers
+        # its restart button only then.
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        return gn.gateway_notice_meta(
+            gn.GATEWAY_NOTICE_INSTALL_REMOVED,
+            restart=1 if getattr(exc, "restart_available", False) is True else 0,
+        )
     if getattr(exc, "mcp_readiness_timeout", False) is True:
         from kiro_crew.dashboard import gateway_notice as gn
 
@@ -367,13 +452,15 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     return None
 
 
-def _limit_reset_meta(exc: BaseException) -> dict[str, object]:
+def _limit_reset_meta(exc: BaseException, resolved: float | None = None) -> dict[str, object]:
     """``reset_at``, the ISO instant a usage limit opens again, for the card to show.
 
-    Empty unless the error read one (``AcpError.usage_limit_reset_at``), so a
-    limit row with no readable reset clause keeps exactly ``{"kind": ...}``.
+    *resolved* is the pause rule's reset (``usage_limit_pause.limit_reset_at``): for
+    a Kiro 402, which names none, the newest reading's spent window. Else the
+    error's own clause (``AcpError.usage_limit_reset_at``). Empty when neither is
+    known, so such a limit row keeps exactly ``{"kind": ...}``.
     """
-    at = getattr(exc, "usage_limit_reset_at", None)
+    at = resolved if resolved is not None else getattr(exc, "usage_limit_reset_at", None)
     if isinstance(at, bool) or not isinstance(at, (int, float)):
         return {}
     try:
@@ -382,16 +469,27 @@ def _limit_reset_meta(exc: BaseException) -> dict[str, object]:
         return {}
 
 
-def _relay_takes_crew_sign_in() -> bool | None:
-    """Whether the last KAS spawn ran through kiro-cli's relay, and if so whether
-    Crew's sign-in can start it (``agent_sdk.kas_bundle.last_relay_takes_crew_sign_in``).
+def _relay_takes_crew_sign_in(text: str) -> bool | None:
+    """Whether the route *text* was written for is kiro-cli's relay, and if so
+    whether Crew's sign-in can start it (``agent_sdk.kas_bundle.relay_takes_crew_sign_in``).
 
-    ``None`` before any spawn and on the bundle route, where only Crew's sign-in
+    The route is the one a KAS signed-out sentence names
+    (``host_auth.kas_sentence_route``): the failing runtime's own. Text that is no
+    such sentence reads the last KAS spawn in the process, as before.
+
+    ``None`` with no route and on the bundle route, where only Crew's sign-in
     fixes it and the row keeps ``auth_required``.
     """
-    from kiro_crew.agent_sdk.kas_bundle import last_relay_takes_crew_sign_in
+    from kiro_crew.agent_sdk import host_auth
+    from kiro_crew.agent_sdk.kas_bundle import (
+        last_relay_takes_crew_sign_in,
+        relay_takes_crew_sign_in,
+    )
 
-    return last_relay_takes_crew_sign_in()
+    route = host_auth.kas_sentence_route(text)
+    if route is host_auth.NOT_A_KAS_SENTENCE:
+        return last_relay_takes_crew_sign_in()
+    return relay_takes_crew_sign_in(route)
 
 
 def _kas_signed_out_notice(text: str) -> dict[str, object]:
@@ -466,20 +564,29 @@ def _shared_dependency_delay(exc: BaseException, local_delay: float, *, slot_key
     return max(0.0, delay)
 
 
-async def _discard_unanswered_attempt(client: Any, slot_key: str) -> None:
-    """Drop a throttled attempt's prompt from the backend's history before re-sending it.
+async def _discard_unanswered_attempt(turn: _ChatTurn) -> None:
+    """Drop a failed attempt's prompt from the backend's history before re-sending it.
 
     Without it KAS keeps the failed copy and the model reads every attempt as
     another queued request. Fail-soft: when the backend cannot or will not, the
-    retry still goes out and the failed copy stays.
+    retry still goes out and the failed copy stays. A dropped prompt that sent the
+    session's agentSpawn output took the model's copy with it, so the session owes
+    the kept copy to its next prompt, the re-send, while it still runs this turn's
+    provider (a successor under the key owes nothing for it). Any other answer
+    leaves the session's marks as they are: a rewind the backend declines may be of
+    an attempt it never stored.
     """
+    slot_key = turn.slot.key
     try:
-        discarded = await client.discard_unanswered_prompt() is True
+        discarded = await turn.client.discard_unanswered_prompt() is True
     except Exception:
-        logger.info("Could not drop the throttled prompt in slot %s", slot_key, exc_info=True)
+        logger.info("Could not drop the failed prompt in slot %s", slot_key, exc_info=True)
         return
     if discarded:
-        logger.info("Dropped the throttled prompt from slot %s before re-sending it", slot_key)
+        logger.info("Dropped the failed prompt from slot %s before re-sending it", slot_key)
+        key = turn.session_key
+        if turn._agent_spawn_context_sent and turn.state.sessions.get_provider(key) is turn.client:
+            turn.state.sessions.mark_agent_spawn_context_owed(key)
 
 
 def _count_turn_retry(slot: _ChatSlot, exc: BaseException) -> None:
@@ -566,13 +673,14 @@ def _replay_live(state: DashboardState, slot: _ChatSlot) -> LiveSlot:
     # The ledger is its own module, imported where it is used: a composed owner's
     # functions read the runner's globals, never this module's.
     from kiro_crew.dashboard.recovery_replays import LiveSlot
+    from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 
     sessions = getattr(state, "sessions", None)
     return LiveSlot(
         session_key=effective_session_key(slot),
         stop_generation=getattr(slot, "_stop_generation", 0),
         stopping=slot._stopping,
-        user_input=bool(getattr(slot, "_pending_steers", None)) or _has_user_queued_followup(slot),
+        user_input=bool(person_pending_steers(slot)) or _has_user_queued_followup(slot),
         session_stop_generation=lambda key: _session_stop_generation_for(sessions, key),
     )
 
@@ -598,18 +706,19 @@ def _drop_queued_replay(state: DashboardState, slot: _ChatSlot, queue_id: str) -
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": queue_id})
 
 
-def _forget_swept_replays(slot: _ChatSlot) -> None:
+def _forget_swept_replays(slot: _ChatSlot, running: frozenset[ReplayFamily] = frozenset()) -> None:
     """Forget, at the head of the drain, the replays whose entry already left the queue.
 
     The admission sweep, a merge or any other removal can take a replay's entry
     without touching the ledger: a containment change is not a stop, a rebind or
     user input, so no revocation names it, and an empty queue would return before
     the drain's re-checks run. Done before the queue is read, so a later entry
-    cannot inherit the record or its spent allowance.
+    cannot inherit the record or its spent allowance. *running* are the families
+    whose replay the starting turn is: their entry left the queue to run.
     """
     from kiro_crew.dashboard.recovery_replays import ENTRY_FAMILIES, POLICIES, replays_of
 
-    head = tuple(f for f in ENTRY_FAMILIES if POLICIES[f].swept_at == "head")
+    head = tuple(f for f in ENTRY_FAMILIES if POLICIES[f].swept_at == "head" and f not in running)
     for family, entry_id in replays_of(slot).sweep((q.get("id") for q in slot._queue), head):
         _rearm_allowances(slot, POLICIES[family].sweep_refunds)
         logger.info(POLICIES[family].sweep_log, slot.key, entry_id)
@@ -757,10 +866,13 @@ async def _rearm_turn_episode(
     _is_refusal_retry_turn: bool,
     _synthetic_recovery_turn: bool,
     _synthetic_payload: bool,
+    _replay: frozenset[ReplayFamily] = frozenset(),
 ) -> None:
     """Settle the refusal-retry record and the empty-response episode for this dispatch."""
     from kiro_crew.dashboard.recovery_replays import ReplayFamily, replays_of
 
+    # Not every turn starts from the drain: a rewind runs the edited message itself.
+    _forget_swept_replays(slot, _replay)
     if _is_refusal_retry_turn:
         replays_of(slot).disarm(ReplayFamily.CONTENT_FILTER)
     elif message not in _SYNTHETIC_RECOVERY_MSGS and not _synthetic_recovery_turn:
@@ -773,16 +885,17 @@ async def _rearm_turn_episode(
         slot._refusal_fallback_attempted = False
     # The episode ends on a dispatch the drain did not re-queue as recovery.
     # `_synthetic_payload` is true for a CONTINUATION-tagged entry and for an untagged
-    # one (`is_synthetic_payload_item` falls through to the kind), which is why the
-    # auth-required and poisoned-conversation requeues count despite carrying the
-    # user's own text. It is false for an ORIGINAL-tagged verbatim replay, which only
-    # rung 1 queues -- and rung 1 needs the counter below 1 while the flag is only set
-    # with it at 2 or more, so the flag is already clear there.
-    # Keyed here, not on the continuation bodies, because three controls discard a
-    # queued continuation WITHOUT resetting the counter (the hard-kill Stop's queue
-    # clear, a plan Cancel's owner-scoped discard, a rewind commit's rebuild).
+    # one (`is_synthetic_payload_item` falls through to the kind). It is false for an
+    # ORIGINAL-tagged verbatim replay of the person's words (rung 1, the
+    # poisoned-conversation and sign-in requeues among them), and each is queued by a
+    # turn that ran those words: rung 1 needs the counter below 1 while the flag is
+    # only set with it at 2 or more, and the others' own dispatch already cleared it.
+    # Keyed here, not on the continuation bodies: those are fixed strings a person can
+    # paste. A continuation discarded before it ran is the ledger's
+    # (``ReplayFamily.NO_REPLY``), which hands its budget back too.
     if not _synthetic_payload:
         slot._empty_episode_productive = False
+        slot._empty_episode_refused = False
 
 
 async def _purge_superseded_continuations(state: DashboardState, slot: _ChatSlot) -> bool:
@@ -809,19 +922,34 @@ async def _purge_superseded_continuations(state: DashboardState, slot: _ChatSlot
     # rebind signal.
     revocation = replays.revalidate(ReplayFamily.CONTINUATION, live)
     if _should_suppress_requeue(slot) or revocation.revoked:
-        # Both auto-continuations carry the same hazard and the same fix: the
-        # post-compaction resume would re-drive a request the user has since
-        # stopped or replaced. Purge either one, and reset whichever one-shot
-        # budget was spent (both resets are idempotent, so no need to tell them
-        # apart per item).
+        # Every head-inserted auto-continuation carries the same hazard and the
+        # same fix: the resume would re-drive a request the user has since
+        # stopped or replaced. Purge whichever one is queued, and reset whichever
+        # one-shot budget was spent (the resets are idempotent, so no need to
+        # tell them apart per item). The provider-budget banner recovery shares
+        # its text with the post-token transient retry, so it is identified by
+        # its host-minted provenance tag, never by content.
         _purgeable = (_PROMISE_ONLY_CONTINUE_MSG, _COMPACTION_CONTINUE_MSG)
         superseded = [
             q
             for q in slot._queue
             if q.get("kind") == FALSE_TOOL_BLOCKER_REPLAY_KIND
-            or (is_synthetic_payload_item(q) and q.get("content") in _purgeable)
+            or (
+                is_synthetic_payload_item(q)
+                and (
+                    q.get("content") in _purgeable
+                    or has_recovery_provenance(q, RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT)
+                )
+            )
         ]
         if superseded:
+            if any(
+                has_recovery_provenance(q, RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT)
+                for q in superseded
+            ):
+                # The banner recovery spent the post-token one-shot at enqueue; a
+                # later unrelated turn must not inherit the spent allowance.
+                slot._posttoken_retry_used = False
             for q in superseded:
                 _drop_queued_replay(state, slot, q["id"])
             # The one-shot budget was spent at enqueue but never dispatched — the
@@ -866,6 +994,65 @@ async def _purge_superseded_continuations(state: DashboardState, slot: _ChatSlot
     return False
 
 
+def _put_back_person_input(
+    slot: _ChatSlot,
+    entries: "tuple[dict, ...]",
+    *,
+    incoming: str,
+    row: dict | None,
+    typed_send: bool,
+    prompt_depth: int,
+    user_origin: bool,
+    prompt_on_channel: bool,
+    attachment_meta: "dict[str, list[str]] | None",
+    queue_recovery: Callable[..., str],
+) -> None:
+    """Put a signed-out turn's person input back as one group under its row, to drain once."""
+    import uuid
+
+    from kiro_crew.dashboard import responsive_chat
+    from kiro_crew.dashboard import slot_queue_repository as sqr
+    from kiro_crew.dashboard.channel_prompt import PROMPT_ON_CHANNEL_META_KEY
+    from kiro_crew.shared_crew.admission_entry import QUEUED_WORK_META_KEY
+    from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
+
+    people = [item for item in entries if not item.get("kind")]
+    if people:
+        for item in people:
+            meta = item.get("meta")
+            if isinstance(meta, dict) and QUEUED_WORK_META_KEY in meta:
+                item["meta"] = {k: v for k, v in meta.items() if k != QUEUED_WORK_META_KEY}
+            if prompt_on_channel:
+                item["meta"] = {**(item.get("meta") or {}), PROMPT_ON_CHANNEL_META_KEY: True}
+            if item.get(sqr.RESTORED_QUEUE_KEY):
+                item[sqr.RESTORED_SEND_CHOSEN_KEY] = True
+        slot.queue_restore(people)
+    elif entries or not (user_origin and typed_send and incoming and isinstance(row, dict)):
+        return
+    else:
+        meta = {key: list(paths) for key, paths in (attachment_meta or {}).items() if paths}
+        row_meta = row.get("meta")
+        author = row_meta.get(MESSAGE_AUTHOR_META_KEY) if isinstance(row_meta, dict) else None
+        if author:
+            meta[MESSAGE_AUTHOR_META_KEY] = author
+        if prompt_on_channel:
+            meta[PROMPT_ON_CHANNEL_META_KEY] = True
+        typed = row.get("content")
+        text = typed if prompt_depth and isinstance(typed, str) else incoming
+        qid = queue_recovery(0, text, kind="", extra_meta=meta or None)
+        people = [item for item in slot._queue if item.get("id") == qid]
+    own_rows = all(
+        responsive_chat.priority_entry(item) and responsive_chat._present_row(slot, item)
+        for item in people
+    )
+    group = uuid.uuid4().hex
+    for item in people:
+        item[responsive_chat.PUT_BACK_KEY] = group
+        if row is not None and not own_rows:
+            responsive_chat.remember_row(slot, item, row)
+            item[responsive_chat.SHARED_ROW_KEY] = len(people)
+
+
 async def _requeue_auth_retry(
     slot: _ChatSlot,
     message: str,
@@ -875,20 +1062,48 @@ async def _requeue_auth_retry(
     _turn_actor: str,
     _consumed_reported: bool,
     _current_message: dict | None,
+    _provenance: RecoveryProvenance | None,
     _queue_recovery: Callable[..., str],
+    _queued_entries: "tuple[dict, ...]" = (),
+    _put_back_row: dict | None = None,
+    _incoming_message: str = "",
+    _directive_user_origin: bool = False,
+    _prompt_on_channel: bool = False,
+    _attachment_meta: "dict[str, list[str]] | None" = None,
+    _prompt_depth: int = 0,
+    _message_is_typed: bool = True,
 ) -> None:
-    """Put a runner-authored input that hit a signed-out CLI back at the queue head.
+    """Put the input that hit a signed-out CLI back at the queue head.
 
     The queue is held intact for after sign-in. A synthetic-recovery, synthesis or
     sub-agent input this turn already popped is restored once, at the queue head,
-    with its delivery provenance.
+    with its delivery provenance. So is a person's: the queue entries the turn was drained from go
+    back as the same entries, and a send that ran straight from the composer gets one. Nothing goes
+    back once the model reported the input used, since running it again would answer it twice.
     """
+    if not _consumed_reported:
+        _put_back_person_input(
+            slot,
+            _queued_entries,
+            incoming=_incoming_message,
+            row=_put_back_row,
+            typed_send=_message_is_typed,
+            prompt_depth=_prompt_depth,
+            user_origin=_directive_user_origin and not _turn_actor,
+            prompt_on_channel=_prompt_on_channel,
+            attachment_meta=_attachment_meta,
+            queue_recovery=_queue_recovery,
+        )
     _auth_retry_kind = ""
+    _auth_retry_payload = ""
     if _synthetic_recovery_turn or (_synthetic_payload and message == SUBAGENT_SYNTHESIS_PROMPT):
         # A synthesis turn is runner-authored even though its ledger actor is
         # ``subagent``. Preserve inject provenance across login; classifying
         # from the broad actor would drain the internal prompt as user text.
         _auth_retry_kind = SYNTHETIC_RECOVERY_KIND
+        # Verbatim replay, tagged like its siblings: a recovery turn's re-send of
+        # the person's words stays theirs, a continuation or synthesis stays the runner's.
+        _auth_retry_payload = payload_for_replay(_synthetic_payload)
     elif _turn_actor == "subagent":
         _auth_retry_kind = SUBAGENT_COMPLETION_KIND
     if (
@@ -908,7 +1123,9 @@ async def _requeue_auth_retry(
             0,
             message,
             kind=_auth_retry_kind,
+            payload=_auth_retry_payload,
             extra_meta=_current_meta,
+            provenance=_provenance,
         )
 
 
@@ -919,6 +1136,7 @@ async def _requeue_after_prompt_busy(
     _prompt_depth: int,
     _turn_emitted: bool,
     _is_synthetic: bool,
+    _provenance: RecoveryProvenance | None,
     _queue_recovery: Callable[..., str],
     _stop_pressed: Callable[[], bool],
     turn: Any = None,
@@ -961,6 +1179,7 @@ async def _requeue_after_prompt_busy(
             _requeue_text,
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=_requeue_payload,
+            provenance=_provenance if not _turn_emitted else None,
         )
     elif slot._prompt_busy_retries > 3:
         slot.append(
@@ -1050,6 +1269,12 @@ COMPACT_AFTER_TURN_NOTICE = (
 #: ``meta["notice"]`` on that row. A notice marker keeps ``is_turn_interrupted``
 #: from reading the row as a ``/compact`` result: nothing has been compacted yet.
 COMPACT_AFTER_TURN_NOTICE_KIND = "compact_after_turn"
+#: ``meta`` key on that row naming the rotation method (``session.compaction_method``)
+#: the turn read. A rotation keeps recent turns instead of summarizing, so the
+#: CompactionCard words the notice for it from this key. The row also carries
+#: :data:`ROTATION_NOTICE_META_KEY`, which leaves this display status out of
+#: replay. With ``native`` the row carries neither method key.
+COMPACT_AFTER_TURN_METHOD_KEY = "compaction_method"
 
 
 def _tool_rows_settled(slot: Any) -> bool:
@@ -1071,7 +1296,12 @@ def _tool_rows_settled(slot: Any) -> bool:
 
 
 async def _notice_compaction_after_turn(
-    state: DashboardState, slot: Any, client: Any, session_key: str
+    state: DashboardState,
+    slot: Any,
+    client: Any,
+    session_key: str,
+    *,
+    rotation_method: str = "",
 ) -> bool:
     """Tell the person "will compact after this turn", once, while the turn still runs.
 
@@ -1082,6 +1312,11 @@ async def _notice_compaction_after_turn(
     can make it once per turn. A display row only: the model is not told anything
     and the turn runs on unchanged. Never compacts: compaction stays where it was,
     after the turn. Never raises.
+
+    *rotation_method* is the rotation method the turn read from
+    ``session.compaction_method`` (empty with ``native``). The row records it
+    under :data:`COMPACT_AFTER_TURN_METHOD_KEY` for the card and
+    :data:`ROTATION_NOTICE_META_KEY` for replay filtering.
     """
     try:
         # `is not True`: only the manager's own verdict counts, never a truthy stand-in.
@@ -1094,6 +1329,10 @@ async def _notice_compaction_after_turn(
         return False
     if not _tool_rows_settled(slot):
         return False
+    meta = {"kind": "compaction", "notice": COMPACT_AFTER_TURN_NOTICE_KIND}
+    if rotation_method:
+        meta[COMPACT_AFTER_TURN_METHOD_KEY] = rotation_method
+        meta[ROTATION_NOTICE_META_KEY] = rotation_method
     try:
         # Finalize the clients' streaming message first. Pre-tool narration was
         # persisted without a broadcast, so an open client still holds it as the
@@ -1105,7 +1344,7 @@ async def _notice_compaction_after_turn(
             "assistant",
             COMPACT_AFTER_TURN_NOTICE.format(pct=pct, limit=limit),
             "msg msg-a",
-            meta={"kind": "compaction", "notice": COMPACT_AFTER_TURN_NOTICE_KIND},
+            meta=meta,
         )
     except Exception:
         logger.debug("compact-after-turn: notice row failed", exc_info=True)

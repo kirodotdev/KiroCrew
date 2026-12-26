@@ -62,6 +62,11 @@ def _configured_bg_backend_raw(self: SessionManager) -> str | None:
     return self._background_runtime._configured_bg_backend_raw()
 
 
+def _bg_backend_override(self: SessionManager) -> str | None:
+    """Return the ``backend_override`` a factory-built background session carries."""
+    return self._background_runtime._bg_backend_override()
+
+
 def _configured_bg_backend(self: SessionManager) -> str:
     """Return the backend background runtimes should use."""
     return self._background_runtime._configured_bg_backend()
@@ -98,6 +103,11 @@ async def _displace_bg_runtime_locked(
 async def _retire_stale_backend_bg_runtime(self: SessionManager) -> None:
     """Delegate stale-backend runtime retirement."""
     await self._background_runtime._retire_stale_backend_bg_runtime()
+
+
+def peek_background_runtime(self: SessionManager) -> Any:
+    """The live multiplexed background runtime, or ``None``; never starts one."""
+    return self._background_runtime.peek_runtime()
 
 
 async def _reap_idle_stale_bg_runtime(self: SessionManager) -> bool:
@@ -185,10 +195,12 @@ async def open_task_session(
     approval_policy: str = "",
     _won_race_retries: int = 0,
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    runtime: Any = None,
 ) -> tuple[LLMProvider, bool, bool]:
     """Open a task session on its run-scoped shared runtime (``start_priority``:
     rule ``kiro_crew.start_priority``), after the Kiro account check
-    (:meth:`_acquire_after_identity_check`)."""
+    (:meth:`_acquire_after_identity_check`). *runtime*: a live process the
+    caller chose instead (``SessionAllocationService.open_task_session``)."""
     async with self._acquire_after_identity_check(identity_checked=False):
         return await self._allocation_boundary().open_task_session(
             parent_session_key,
@@ -198,6 +210,7 @@ async def open_task_session(
             approval_policy=approval_policy,
             _won_race_retries=_won_race_retries,
             start_priority=start_priority,
+            runtime=runtime,
         )
 
 

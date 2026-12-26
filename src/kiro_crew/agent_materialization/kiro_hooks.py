@@ -19,32 +19,34 @@ isolation pins them.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import shlex
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from kiro_crew import agent as agent_mod
 from kiro_crew import platform_compat
 from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
 
-# Allowlist for hook-command paths (config.json is LLM-writable, so this guards
-# against indirect command injection). The intent is to reject shell
-# metacharacters (; | & $ ` spaces quotes ( ) etc.) — the path is later exec'd as
-# an argv element, never through a shell. On Windows an absolute path is
-# `D:\Users\...`, so backslash and the drive-letter colon MUST be allowed there or
-# EVERY Windows hook path is rejected (autoimport silently loads nothing). `\` and
-# `:` are not shell-injection vectors for an argv path, and the is_sensitive_path
-# + absolute-path + resolve() checks below still apply. A Windows profile folder is
-# often named after its owner (`C:\Users\José`), and autoimport scans under it, so
-# the Windows class also admits Unicode letters and digits: `\w` in a str pattern,
-# which still refuses the space, every shell metacharacter and their fullwidth
-# forms. POSIX keeps the original, tighter allowlist (ASCII, no backslash/colon).
+# Allowlist for hook-command paths (config.json is LLM-writable, so this guards against
+# indirect command injection). kiro-cli and run_script_hook run the command through a shell, so
+# the class refuses every character a shell reads as syntax bar the Windows space, and
+# _merge_kiro_hooks writes the path quoted where a shell would split it (_spec_hook_command).
+# Windows needs the `\` and drive colon of `D:\Users\...`, which cmd and PowerShell read
+# literally, or EVERY Windows hook path is rejected (autoimport loads nothing); the
+# is_sensitive_path + absolute-path + resolve() checks below still apply. A Windows profile
+# folder is often named after its owner, with an accented letter or a space in it; autoimport
+# scans under it, so the Windows class also admits Unicode letters and digits (`\w` in a str
+# pattern) and the ASCII space, which _spec_hook_command quotes; it still refuses every other
+# space, every shell metacharacter and their fullwidth forms. POSIX is ASCII with no space, `\`
+# or `:`. Both admit `+` (`C++`): each shell that runs a hook reads it literally.
 if platform_compat.IS_WINDOWS:
-    _SAFE_PATH_RE = re.compile(r"^[\w/.\-\\:]+$")
+    _SAFE_PATH_RE = re.compile(r"^[\w /.+\-\\:]+$")
 else:
-    _SAFE_PATH_RE = re.compile(r"^[a-zA-Z0-9/_.\-]+$")
+    _SAFE_PATH_RE = re.compile(r"^[a-zA-Z0-9/_.+\-]+$")
 _SAFE_MATCHER_RE = re.compile(r"^[a-zA-Z0-9_.*\-]+$")
 _MAX_MATCHER_LEN = 200
 # kiro-cli's own matcher for MCP tools: ``@server`` (every tool of one server) or
@@ -244,10 +246,11 @@ _HOOK_EVENT_CANONICAL = {
 #
 # Canonical KAS trigger for every spelling a spec may carry, transcribed from
 # kiro-agent's own alias table: ``packages/kiro-agent/src/hooks/trigger-names.ts``
-# at blob ``2d4a3127e32e5e81e68d5c2ea406a6a5728f6d78``, which is the version this
-# table is verified against and the one to re-read when adding a name. It holds
-# twelve canonical triggers with their identity rows, the IDE's legacy camelCase
-# spellings, the CLI aliases, and one Open Plugins legacy alias.
+# at blob ``2d4a3127e32e5e81e68d5c2ea406a6a5728f6d78`` (twelve canonical triggers with
+# their identity rows, the IDE's legacy camelCase spellings, the CLI aliases and one
+# Open Plugins legacy alias), plus ``PreCompact`` and ``PostCompact`` from the same table
+# in engine 0.66.117's bundle and ``SubagentStop`` from engine 0.66.127's: fifteen in all.
+# Re-read them to add a name.
 #
 # One deliberate difference: kiro-agent matches the spelling exactly, while the
 # keys here are lowercased so a spec's casing does not matter — the same leniency
@@ -267,6 +270,9 @@ _KAS_TRIGGER_CANONICAL = {
     "postfilesave": "PostFileSave",
     "postfiledelete": "PostFileDelete",
     "manual": "Manual",
+    "precompact": "PreCompact",
+    "postcompact": "PostCompact",
+    "subagentstop": "SubagentStop",
     # IDE legacy camelCase, as a .kiro.hook ``when.type`` emits it
     "agentstop": "Stop",
     "promptsubmit": "UserPromptSubmit",
@@ -282,11 +288,11 @@ _KAS_TRIGGER_CANONICAL = {
     "afterfileedit": "PostFileSave",
 }
 
-# The KAS triggers a kiro-cli hook event can express. The other seven
+# The KAS triggers a kiro-cli hook event can express. The other ten
 # (``SessionEnd``, ``PreTaskExec``, ``PostTaskExec``, ``PostFileCreate``,
-# ``PostFileSave``, ``PostFileDelete``, ``Manual``) have no kiro-cli event name, so
-# a document carrying one stays in Crew's stored spec and is left out of the
-# kiro-cli emission.
+# ``PostFileSave``, ``PostFileDelete``, ``Manual``, ``PreCompact``,
+# ``PostCompact``, ``SubagentStop``) have no kiro-cli event name, so a document
+# carrying one stays in Crew's stored spec and is left out of the kiro-cli emission.
 #
 # plugin_import.AGENT_HOOK_EVENT_EQUIVALENT is the same map minus ``SessionStart``.
 # This map has it because ``agentSpawn`` is kiro-cli's name for that trigger. Plugin
@@ -355,10 +361,30 @@ def _document_warning(msg: str, *args: object) -> None:
         agent_mod.logger.warning(msg, *args)
 
 
-def _document_rejected(event: str, value: str, reason: str) -> None:
-    """SEL-audit a rejected hook document, unless this is the Hooks-page read."""
-    if not _document_audit_muted.get():
-        agent_mod._sel_hook_rejected(event, value, reason)
+def _document_rejected(field: str, value: str, reason: str, entry: object = None) -> None:
+    """SEL-audit a rejected hook document, unless this is the Hooks-page read.
+
+    *field* is the refused part of the document and *value* what it held. When
+    *entry* is the document, its name and command are written too, so the row
+    says which hook was dropped; a field that is itself refused is not repeated.
+    """
+    if _document_audit_muted.get():
+        return
+    name = command = ""
+    if isinstance(entry, dict):
+        if field != "name" and isinstance(entry.get("name"), str):
+            name = entry["name"]
+        action = entry.get("action")
+        if (
+            field != "action.command"
+            and isinstance(action, dict)
+            and action.get("type") == "command"
+            and isinstance(action.get("command"), str)
+        ):
+            command = action["command"]
+    agent_mod._sel_hook_rejected(
+        _HOOK_SPEC_AUDIT_TAG, command, reason, field=field, value=value, name=name
+    )
 
 
 def _hook_matcher_ok(matcher: object) -> bool:
@@ -400,11 +426,11 @@ def _event_for_hook_trigger(trigger: object) -> str | None:
     return _KAS_TRIGGER_TO_EVENT.get(trigger)
 
 
-def _hook_document_action(action: object, *, index: int) -> dict | None:
+def _hook_document_action(action: object, *, index: int, entry: object = None) -> dict | None:
     """Validate a document's ``action``, returning the normalized copy or None."""
     if not isinstance(action, dict):
         _document_warning("kiro_hooks[%d]: action is not an object, skipping", index)
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, str(action), "action is not an object")
+        _document_rejected("action", str(action), "action is not an object", entry)
         return None
     action_type = action.get("type")
     # The membership test runs against a frozenset, so an unhashable value
@@ -416,7 +442,7 @@ def _hook_document_action(action: object, *, index: int) -> dict | None:
             index,
             agent_mod._hook_diagnostic(action_type),
         )
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, str(action_type), "unknown action type")
+        _document_rejected("action.type", str(action_type), "unknown action type", entry)
         return None
     payload_key = "command" if action_type == "command" else "prompt"
     payload = action.get(payload_key)
@@ -428,7 +454,10 @@ def _hook_document_action(action: object, *, index: int) -> dict | None:
             payload_key,
         )
         _document_rejected(
-            _HOOK_SPEC_AUDIT_TAG, str(payload), f"{action_type} action without {payload_key}"
+            f"action.{payload_key}",
+            str(payload),
+            f"{action_type} action without {payload_key}",
+            entry,
         )
         return None
     if len(payload) > _MAX_HOOK_PAYLOAD_LEN:
@@ -438,22 +467,62 @@ def _hook_document_action(action: object, *, index: int) -> dict | None:
             payload_key,
             _MAX_HOOK_PAYLOAD_LEN,
         )
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, payload, f"{payload_key} too long")
+        _document_rejected(f"action.{payload_key}", payload, f"{payload_key} too long", entry)
         return None
     return {"type": action_type, payload_key: payload}
 
 
+def declares_pre_tool_use_hook(hooks: object) -> bool:
+    """Whether a spec's *hooks* field, as written, declares an enabled ``preToolUse`` hook.
+
+    Read from the declaration, not from what a conversion kept, so no cap, length
+    limit or matcher rule applies. Object form: a ``preToolUse`` list holding an
+    object with a non-empty string ``command``. Document form: a trigger that
+    :func:`_hook_document_from_document`'s normalization reads as ``PreToolUse``,
+    ``enabled`` not ``false`` and a ``command`` action with a non-empty command; a
+    ``confirm: true`` document counts.
+    """
+    if isinstance(hooks, dict):
+        entries = hooks.get("preToolUse")
+        return isinstance(entries, list) and any(
+            isinstance(e, dict) and isinstance(e.get("command"), str) and e["command"].strip()
+            for e in entries
+        )
+    if not isinstance(hooks, list):
+        return False
+    for doc in hooks:
+        if not isinstance(doc, dict) or doc.get("enabled") is False:
+            continue
+        raw = doc.get("trigger")
+        trigger = _KAS_TRIGGER_CANONICAL.get(raw.lower()) if isinstance(raw, str) else None
+        action = doc.get("action")
+        if (
+            _event_for_hook_trigger(trigger) == "preToolUse"
+            and isinstance(action, dict)
+            and action.get("type") == "command"
+            and isinstance(action.get("command"), str)
+            and action["command"].strip()
+        ):
+            return True
+    return False
+
+
 def _hook_document_from_document(
-    entry: object, *, index: int, matcher_ok: Callable[[object], bool] = _hook_matcher_ok
+    entry: object,
+    *,
+    index: int,
+    matcher_ok: Callable[[object], bool] = _hook_matcher_ok,
+    tool_matcher_ok: Callable[[object], bool] | None = None,
 ) -> dict | None:
     """Validate one KAS hook document, returning the normalized copy or None.
 
     *matcher_ok* is the matcher rule: the object form's by default, which is what
-    kiro-cli's materialized spec receives.
+    kiro-cli's materialized spec receives. *tool_matcher_ok*, when given, also admits a
+    matcher on a PreToolUse/PostToolUse document only.
     """
     if not isinstance(entry, dict):
         _document_warning("kiro_hooks[%d]: hook document is not an object, skipping", index)
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, str(entry), "hook document is not an object")
+        _document_rejected("document", str(entry), "hook document is not an object")
         return None
     # ``"matcher": null`` is how JSON spells an optional the author left out, so
     # a null reads as absent. Without this it is a present value of the wrong
@@ -469,17 +538,15 @@ def _hook_document_from_document(
             index,
             agent_mod._hook_diagnostic(trigger_raw),
         )
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, str(trigger_raw), "unknown trigger")
+        _document_rejected("trigger", str(trigger_raw), "unknown trigger", entry)
         return None
-    action = _hook_document_action(entry.get("action"), index=index)
+    action = _hook_document_action(entry.get("action"), index=index, entry=entry)
     if action is None:
         return None
     for field, expected in _KAS_DOCUMENT_FIELD_TYPES:
         if field in entry and not isinstance(entry[field], expected):
             _document_warning("kiro_hooks[%d]: %s has the wrong type, skipping", index, field)
-            _document_rejected(
-                _HOOK_SPEC_AUDIT_TAG, str(entry.get(field)), f"{field} has the wrong type"
-            )
+            _document_rejected(field, str(entry.get(field)), f"{field} has the wrong type", entry)
             return None
     if "timeout" in entry and (
         not isinstance(entry["timeout"], int)
@@ -488,7 +555,7 @@ def _hook_document_from_document(
     ):
         _document_warning("kiro_hooks[%d]: timeout must be a positive integer, skipping", index)
         _document_rejected(
-            _HOOK_SPEC_AUDIT_TAG, str(entry.get("timeout")), "timeout not a positive integer"
+            "timeout", str(entry.get("timeout")), "timeout not a positive integer", entry
         )
         return None
     for field, limit in _KAS_DOCUMENT_FIELD_LIMITS:
@@ -497,18 +564,25 @@ def _hook_document_from_document(
             _document_warning(
                 "kiro_hooks[%d]: %s is longer than %d characters, skipping", index, field, limit
             )
-            _document_rejected(_HOOK_SPEC_AUDIT_TAG, value, f"{field} too long")
+            _document_rejected(field, value, f"{field} too long", entry)
             return None
     name = entry.get("name")
     if name is not None and not name:
         _document_warning("kiro_hooks[%d]: name is empty, skipping", index)
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, "", "name is empty")
+        _document_rejected("name", "", "name is empty", entry)
         return None
-    if "matcher" in entry and not matcher_ok(entry["matcher"]):
+    if "matcher" in entry and not (
+        matcher_ok(entry["matcher"])
+        or (
+            tool_matcher_ok is not None
+            and trigger in ("PreToolUse", "PostToolUse")
+            and tool_matcher_ok(entry["matcher"])
+        )
+    ):
         _document_warning(
             "kiro_hooks[%d]: matcher contains disallowed characters or is too long, skipping", index
         )
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, str(entry.get("matcher")), "invalid matcher")
+        _document_rejected("matcher", str(entry.get("matcher")), "invalid matcher", entry)
         return None
     doc: dict = {
         "name": name if isinstance(name, str) else f"{trigger}-{index}",
@@ -526,7 +600,9 @@ def _hook_document_from_document(
 
 
 def _hook_documents_from_array_form(
-    hooks: list, matcher_ok: Callable[[object], bool] = _hook_matcher_ok
+    hooks: list,
+    matcher_ok: Callable[[object], bool] = _hook_matcher_ok,
+    tool_matcher_ok: Callable[[object], bool] | None = None,
 ) -> list[dict]:
     """Normalize a KAS array of hook documents to the document list."""
     if len(hooks) > _MAX_SPEC_HOOK_DOCUMENTS:
@@ -535,23 +611,30 @@ def _hook_documents_from_array_form(
             len(hooks),
             _MAX_SPEC_HOOK_DOCUMENTS,
         )
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, str(len(hooks)), "document limit exceeded")
+        _document_rejected("hooks", str(len(hooks)), "document limit exceeded")
     docs: list[dict] = []
     for index, entry in enumerate(hooks[:_MAX_SPEC_HOOK_DOCUMENTS]):
-        doc = _hook_document_from_document(entry, index=index, matcher_ok=matcher_ok)
+        doc = _hook_document_from_document(
+            entry, index=index, matcher_ok=matcher_ok, tool_matcher_ok=tool_matcher_ok
+        )
         if doc is not None:
             docs.append(doc)
     return docs
 
 
 def normalize_spec_hooks(
-    value: object, *, matcher_ok: Callable[[object], bool] = _hook_matcher_ok
+    value: object,
+    *,
+    matcher_ok: Callable[[object], bool] = _hook_matcher_ok,
+    tool_matcher_ok: Callable[[object], bool] | None = None,
 ) -> list[dict]:
     """Normalize a KAS array of hook documents to the internal document list.
 
     *matcher_ok* defaults to the object form's matcher rule, which kiro-cli's
     materialized spec keeps. Crew's own spec-hook conversion passes its wider
-    rule (``agent_sdk.spec_hooks._matcher_ok``), since it fires the hooks itself.
+    rule (``agent_sdk.spec_hooks._matcher_ok``), since it fires the hooks itself, and
+    for a standalone hook file *tool_matcher_ok* too
+    (``agent_sdk.hook_file_conversion._regex_matcher_ok``), consulted on a tool trigger only.
 
     A rejected element is warned about and SEL-audited rather than raising, which
     is how a spec's ``hooks`` has always treated bad input.
@@ -565,9 +648,9 @@ def normalize_spec_hooks(
     straight to that merge instead.
     """
     if isinstance(value, list):
-        return _hook_documents_from_array_form(value, matcher_ok)
+        return _hook_documents_from_array_form(value, matcher_ok, tool_matcher_ok)
     _document_warning("kiro_hooks is not an array of hook documents, ignoring")
-    _document_rejected(_HOOK_SPEC_AUDIT_TAG, str(value), "hooks is not an array of hook documents")
+    _document_rejected("hooks", str(value), "hooks is not an array of hook documents")
     return []
 
 
@@ -587,8 +670,9 @@ def _hook_command_reaches_a_share(command: str) -> bool:
     And ``unc_probe_allowed`` is the user's own consent — a roaming profile whose
     data home IS a share must be able to run a hook script that lives on it.
 
-    One caller: :func:`_resolved_hook_command`, where the resolve is the first
-    thing that touches the path. ``_validate_hook_command`` deliberately does NOT
+    Two callers: :func:`_resolved_hook_command`, where the resolve is the first
+    thing that touches the path, and :func:`_spec_hook_script`, before its existence
+    check on a spec hook's command text. ``_validate_hook_command`` deliberately does NOT
     ask — the object form has always resolved its command there, autoimport hands
     it a path already resolved and stat-ed, and refusing on shape at that point
     would silently un-install every hook on a host whose hooks directory lives on
@@ -631,7 +715,7 @@ def _resolved_hook_command(command: object) -> str | None:
         )
         return None
     try:
-        return str(Path(os.path.expanduser(command)).resolve())
+        return str(platform_compat.resolve_refusing_loops(Path(os.path.expanduser(command))))
     except (OSError, ValueError, RuntimeError):
         agent_mod.logger.debug("kiro_hooks: cannot resolve a hook command", exc_info=True)
         return None
@@ -815,7 +899,7 @@ def hook_documents_to_object_form(docs: Sequence[dict]) -> dict[str, list[dict]]
     """Derive the kiro-cli object form from normalized hook documents.
 
     Only a ``command`` action on one of the five triggers kiro-cli names is
-    expressible. An ``agent`` action, one of the seven triggers kiro-cli has no
+    expressible. An ``agent`` action, one of the ten triggers kiro-cli has no
     name for, and the per-document ``name``, ``description`` and ``timeout`` have
     no object-form slot, so they are dropped HERE, on the emission path, and kept
     in Crew's stored spec.
@@ -906,7 +990,10 @@ _FILENAME_EVENT_SUFFIXES: tuple[tuple[str, str], ...] = (
 
 # Header parsing — only inspect the first few lines so the scan stays O(K).
 _HOOK_HEADER_SCAN_LINES = 5
-_HOOK_HEADER_RE = re.compile(r"^\s*#\s*(event|matcher)\s*:\s*(\S.*?)\s*$", re.IGNORECASE)
+# The value ends on a non-space, so the trailing ``\s*`` is the only reader of
+# the whitespace after it: a lazy value beside ``\s*$`` rescanned that run once
+# per character, quadratic on a long header line. The captured value is unchanged.
+_HOOK_HEADER_RE = re.compile(r"^\s*#\s*(event|matcher)\s*:\s*(\S(?:.*\S)?)\s*$", re.IGNORECASE)
 
 
 def _parse_hook_script_headers(path: Path) -> tuple[str | None, str | None]:
@@ -997,7 +1084,9 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
             agent_mod._hook_diagnostic(hooks_dir),
             exc_info=True,
         )
-        agent_mod._sel_hook_rejected("autoimport", str(hooks_dir), "cannot resolve hooks_dir")
+        agent_mod._sel_hook_rejected(
+            "autoimport", "", "cannot resolve hooks_dir", field="hooks_dir", value=str(hooks_dir)
+        )
         return result
     try:
         entries = sorted(resolved_hooks_dir.iterdir())
@@ -1018,7 +1107,9 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
         # than only the merge-summary ``requested_autoimport=0`` (which
         # looks identical to the no-scripts-configured case).  Same
         # symmetry principle as the per-script rejection branches.
-        agent_mod._sel_hook_rejected("autoimport", str(hooks_dir), "cannot read hooks_dir")
+        agent_mod._sel_hook_rejected(
+            "autoimport", "", "cannot read hooks_dir", field="hooks_dir", value=str(hooks_dir)
+        )
         return result
 
     loaded = 0
@@ -1161,6 +1252,84 @@ def _autoimport_kiro_hooks(hooks_dir: Path) -> dict[str, list[dict[str, str]]]:
     return result
 
 
+def _windows_cmd_prefix() -> str:
+    """How :func:`_spec_hook_command` opens a Windows path that holds a space."""
+    return f'{platform_compat.trusted_system_bin_quiet("cmd") or "cmd"} /d /c "'
+
+
+def _windows_bash_prefix() -> str | None:
+    """How :func:`_spec_hook_command` opens a Windows ``.sh`` script, or ``None``.
+
+    System32's ``cmd.exe`` calls Git for Windows' ``bin\\bash.exe`` under one of its fixed
+    install roots, never a ``bash`` found on ``PATH`` or in the working directory (System32's
+    own ``bash.exe`` is the WSL launcher). ``call`` stops cmd.exe from stripping the first
+    and last quote of what follows ``/c``, so both quoted paths reach bash whole.
+    """
+    cmd = platform_compat.trusted_system_bin_quiet("cmd")
+    if cmd is None:
+        return None
+    for directory in platform_compat._WINDOWS_GIT_DIRS:
+        bash = str(PureWindowsPath(directory).parent / "bin" / "bash.exe")
+        if os.path.isfile(bash) and os.access(bash, os.X_OK):
+            return f'{cmd} /d /c call "{bash}" "'
+    return None
+
+
+def _spec_hook_command(path: str) -> str:
+    """The command a validated hook *path* is written into a kiro-cli spec as.
+
+    kiro-cli runs it through ``$SHELL -c`` on POSIX, so there it is shell-quoted. On
+    Windows kiro-cli runs it through ``cmd.exe /d /s /c`` (engine v3) or ``powershell
+    -Command`` (v2), and Kiro Crew through ``%ComSpec% /c``. A ``.sh`` script is handed
+    to Git for Windows' bash (:func:`_windows_bash_prefix`): cmd.exe would open it through
+    the file association, which gives the script neither the event on stdin nor its exit
+    code. Without that bash it is written like any other path, with a warning. A path with
+    a space is handed to System32's ``cmd.exe /d /c`` double-quoted, the one form all three
+    run as the one program it names; any other Windows path is written as it is.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return shlex.quote(path)
+    if path.lower().endswith(".sh"):
+        prefix = _windows_bash_prefix()
+        if prefix is not None:
+            return f'{prefix}{path}"'
+        agent_mod.logger.warning(
+            "kiro_hooks: %s is a shell script but System32's cmd.exe or Git for Windows' bash "
+            "in its install folder is missing, so Windows opens it by file association: it "
+            "gets no hook event and its exit code is not read",
+            agent_mod._hook_diagnostic(path),
+        )
+    if " " not in path:
+        return path
+    return f'{_windows_cmd_prefix()}{path}"'
+
+
+def _spec_hook_script(command: str) -> str:
+    """A spec hook's *command* with each Windows form :func:`_spec_hook_command` writes read back.
+
+    Applied to an agent spec's own hooks only, so a ``~/.kiro/hooks/*.json`` file or a
+    Hooks-page hook that names an autoimported script by exactly its path still matches
+    the spec's copy when that absolute path, an existing file, has a space or is a ``.sh``
+    script. Every other command comes back as it is.
+    """
+    if platform_compat.IS_WINDOWS and command.endswith('"'):
+        bash_prefix = _windows_bash_prefix()
+        for prefix in (_windows_cmd_prefix(), bash_prefix):
+            if prefix is None or not command.startswith(prefix):
+                continue
+            inner = command[len(prefix) : -1]
+            # Each form wraps only the paths the writer gives it.
+            written = inner.lower().endswith(".sh") if prefix == bash_prefix else " " in inner
+            if (
+                written
+                and os.path.isabs(inner)
+                and not _hook_command_reaches_a_share(inner)
+                and os.path.isfile(inner)
+            ):
+                return inner
+    return command
+
+
 def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
     """Append user-defined kiro_hooks to bundled hooks (per event type).
 
@@ -1168,7 +1337,8 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
     ``(command, matcher)`` tuple so the same hook doesn't fire twice.
     Malformed entries (missing ``command``) are silently skipped.
     Commands are validated: must be absolute paths to existing files,
-    with no shell metacharacters and not in sensitive locations.
+    with no shell metacharacters (a Windows space is written quoted, by
+    :func:`_spec_hook_command`) and not in sensitive locations.
     """
     if not isinstance(user_hooks, dict):
         agent_mod.logger.warning("kiro_hooks is not a dict, ignoring")
@@ -1197,7 +1367,9 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
             # entire event-bucket is a permission decision that must be
             # SEL-audited.  Use the (invalid) event name as the tag so
             # auditors can correlate with the config input.
-            agent_mod._sel_hook_rejected(str(event), str(entries), reason)
+            agent_mod._sel_hook_rejected(
+                str(event), "", reason, field="entries", value=str(entries)
+            )
             continue
         if not isinstance(entries, list):
             agent_mod.logger.warning(
@@ -1207,7 +1379,9 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
             # entries-bucket removes all configured hooks for that
             # event.  SEL must record the decision so auditors can
             # distinguish "0 configured" from "N dropped as non-list".
-            agent_mod._sel_hook_rejected(event, str(entries), "entries not a list")
+            agent_mod._sel_hook_rejected(
+                event, "", "entries not a list", field="entries", value=str(entries)
+            )
             continue
         existing = list(merged.get(event, []))
         existing_keys = {
@@ -1230,11 +1404,14 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
                 # this, an auditor cannot distinguish "user configured 15
                 # preToolUse hooks and 5 were cap-dropped" from "user
                 # configured 10 and all loaded".
-                agent_mod._sel_hook_rejected(
-                    event,
-                    (str(entry.get("command", "")) if isinstance(entry, dict) else str(entry)),
-                    "per-event limit exceeded",
-                )
+                if isinstance(entry, dict):
+                    agent_mod._sel_hook_rejected(
+                        event, str(entry.get("command", "")), "per-event limit exceeded"
+                    )
+                else:
+                    agent_mod._sel_hook_rejected(
+                        event, "", "per-event limit exceeded", field="entry", value=str(entry)
+                    )
                 break
             if total_added >= _MAX_TOTAL_USER_HOOKS:
                 agent_mod.logger.warning(
@@ -1246,11 +1423,14 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
                 # events, and auditors need a SEL signal to distinguish
                 # "25 configured, 5 cap-dropped" from "20 configured, all
                 # loaded".
-                agent_mod._sel_hook_rejected(
-                    event,
-                    (str(entry.get("command", "")) if isinstance(entry, dict) else str(entry)),
-                    "global limit exceeded",
-                )
+                if isinstance(entry, dict):
+                    agent_mod._sel_hook_rejected(
+                        event, str(entry.get("command", "")), "global limit exceeded"
+                    )
+                else:
+                    agent_mod._sel_hook_rejected(
+                        event, "", "global limit exceeded", field="entry", value=str(entry)
+                    )
                 break
             if (
                 not isinstance(entry, dict)
@@ -1258,7 +1438,9 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
                 or not entry["command"]
             ):
                 agent_mod.logger.warning("kiro_hooks[%s]: skipping entry without command", event)
-                agent_mod._sel_hook_rejected(event, str(entry), "missing or invalid command")
+                agent_mod._sel_hook_rejected(
+                    event, "", "missing or invalid command", field="entry", value=str(entry)
+                )
                 continue
             resolved = _validate_hook_command(entry["command"], event)
             if resolved is None:
@@ -1278,9 +1460,10 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
                 )
                 agent_mod._sel_hook_rejected(event, entry["command"], "invalid matcher")
                 continue
-            key = (resolved, matcher)
+            command = _spec_hook_command(resolved)
+            key = (command, matcher)
             if key not in existing_keys:
-                sanitized = {"command": resolved}
+                sanitized = {"command": command}
                 if isinstance(matcher, str):
                     sanitized["matcher"] = matcher
                 existing.append(sanitized)
@@ -1353,6 +1536,82 @@ def _drop_refused_kiro_hook_events(hooks: dict) -> dict:
     return kept
 
 
+#: Fixed-size fingerprint of the current rejected setting and reason.
+_WARNED_REJECTED_KIRO_HOOKS_DIR: str | None = None
+
+#: Why a setting with a ``..`` segment is rejected, and the fix, as the warning says it.
+_PARENT_SEGMENT_REJECTION = "it contains a '..' path segment; write the path without '..'"
+
+
+def kiro_hooks_dir_within_path_rules(requested: Path) -> Path | None:
+    """*requested* resolved, when it passes every rule of the setting but the sensitive one.
+
+    The rules :func:`resolve_kiro_hooks_dir` applies that need no sensitive-path check,
+    so the sandbox seal can apply them alone when that check stalls. ``None`` when the
+    path has a ``..`` segment, cannot be resolved, is ``$HOME`` or outside it, is or holds
+    a Kiro state folder, is, holds or sits inside the agent scratch folder, or names
+    something there that is not a folder.
+    """
+    resolved, failure = _kiro_hooks_dir_path_rules(requested)
+    return None if failure else resolved
+
+
+def _kiro_hooks_dir_path_rules(requested: Path) -> tuple[Path | None, str | None]:
+    """*requested* resolved, and why it fails the rules that need no sensitive-path check."""
+    from kiro_crew import agent_scratch  # call time: config loads later
+    from kiro_crew.config.paths import at_or_under as _at_or_under
+    from kiro_crew.config.paths import (
+        kiro_hooks_dir_as_written,
+        kiro_hooks_dir_has_parent_segment,
+        kiro_state_roots,
+    )
+
+    try:
+        if kiro_hooks_dir_has_parent_segment(requested):
+            return None, _PARENT_SEGMENT_REJECTION
+        # Follow links only after the setting's text has passed the path rules.
+        requested = kiro_hooks_dir_as_written(requested)
+        resolved = requested.resolve()
+        home = Path.home().resolve()
+        state_roots = [root.resolve() for root in kiro_state_roots()]
+        scratch_root = agent_scratch.scratch_root().resolve()
+    except (OSError, ValueError, RuntimeError):
+        # OSError: ENAMETOOLONG, ELOOP (symlink loop), EACCES. RuntimeError: a symlink
+        # loop on Pythons whose non-strict resolve() raises it.
+        # ValueError: Path() / resolve() reject strings with null bytes
+        # (``"\x00"``) or similar malformed Unicode. An LLM-writable
+        # ``kiro_hooks_dir: "\x00"`` would otherwise propagate ValueError up
+        # through install_agent() and crash agent bootstrap (denial of service).
+        return None, "it cannot be resolved"
+    # Strict containment: require ``resolved`` to be *under* HOME, not equal to it.
+    # ``~`` alone would otherwise scan the entire home directory, auto-registering
+    # anything a user (or attacker) drops anywhere under ``$HOME``.
+    if resolved == home:
+        return resolved, "it is the home folder itself"
+    if home not in resolved.parents:
+        return resolved, f"it resolves outside {home}"
+    # ``~/.kiro``, the data home or ``KIRO_HOME`` itself, or a folder holding one:
+    # sealing it read-only for the hooks would take the agent's own state with it.
+    if any(_at_or_under(root, resolved) for root in state_roots):
+        return resolved, "it is or holds a Kiro state folder"
+    # A session's scratch folder is remounted writable over every seal at its root when
+    # the session respawns, so a hooks folder there would lose its seal.
+    if _at_or_under(resolved, scratch_root):
+        return resolved, "it is or sits inside the agent scratch folder"
+    # A session's scratch folder is a folder the harness writes, which a seal over it
+    # would refuse to hand out.
+    if _at_or_under(scratch_root, resolved):
+        return resolved, "it holds the agent scratch folder"
+    # The readers list a folder, so a file named here is no hooks folder, and sealing it
+    # would only take that file from the agent. An absent folder is still accepted.
+    try:
+        if resolved.exists() and not resolved.is_dir():
+            return resolved, "it is not a folder"
+    except OSError:
+        return None, "it cannot be resolved"
+    return resolved, None
+
+
 def resolve_kiro_hooks_dir(agent_cfg: dict, *, audit: bool = True) -> Path:
     """The ``~/.kiro/hooks`` directory for *agent_cfg*, HOME-contained.
 
@@ -1370,14 +1629,20 @@ def resolve_kiro_hooks_dir(agent_cfg: dict, *, audit: bool = True) -> Path:
     and audited once, where it happens). The per-turn resolution
     (:func:`kiro_crew.agent.resolved_kiro_hooks_dir`) passes ``False``: it runs on
     every KAS turn, so auditing there would fill the log and the SEL trail with the
-    same rejection on each turn. The fallback itself is unchanged -- only the
-    reporting is suppressed.
+    same rejection on each turn: it writes no SEL event and logs the WARNING once per
+    change of rejected setting and reason. An accepted or unset setting clears that
+    fingerprint, so the same later rejection is reported again. The fallback itself is
+    unchanged.
     """
+    global _WARNED_REJECTED_KIRO_HOOKS_DIR
+
     hooks_dir = agent_mod._DEFAULT_KIRO_HOOKS_DIR
     if not isinstance(agent_cfg, dict):
+        _WARNED_REJECTED_KIRO_HOOKS_DIR = None
         return hooks_dir
     custom_dir = agent_cfg.get("kiro_hooks_dir")
     if not (isinstance(custom_dir, str) and custom_dir):
+        _WARNED_REJECTED_KIRO_HOOKS_DIR = None
         return hooks_dir
     # config.json is LLM-writable; a malicious override could point hooks_dir at
     # /tmp, a world-writable mount, or ~/Downloads. Require the resolved path to
@@ -1385,46 +1650,51 @@ def resolve_kiro_hooks_dir(agent_cfg: dict, *, audit: bool = True) -> Path:
     # failure, log + SEL audit and fall back to the default (~/.kiro/hooks)
     # rather than turning the directory off entirely - the safe default is still
     # available.
-    requested = Path(os.path.expanduser(custom_dir))
+    from kiro_crew.config.paths import kiro_hooks_dir_as_written, kiro_hooks_dir_has_parent_segment
+
     try:
-        resolved = requested.resolve()
-        home = Path.home().resolve()
-    except (OSError, ValueError):
-        # OSError: ENAMETOOLONG, ELOOP (symlink loop), EACCES.
-        # ValueError: Path() / resolve() reject strings with null bytes
-        # (``"\x00"``) or similar malformed Unicode. An LLM-writable
-        # ``kiro_hooks_dir: "\x00"`` would otherwise propagate ValueError up
-        # through install_agent() and crash agent bootstrap (denial of service).
-        resolved = None
-        home = None
-    if (
-        resolved is None
-        or home is None
-        # Strict containment: require ``resolved`` to be *under* HOME, not equal
-        # to it. ``~`` alone would otherwise scan the entire home directory,
-        # auto-registering anything a user (or attacker) drops anywhere under
-        # ``$HOME``. ``Path.parents`` of e.g. ``/srv/op`` is ``(/, /srv)`` and
-        # does NOT include ``/srv/op`` itself, so a bare ``home not in parents``
-        # rejects ``resolved == home``.
-        or home not in resolved.parents
-        or agent_mod.is_sensitive_path(str(resolved))
-    ):
-        if audit:
+        requested = kiro_hooks_dir_as_written(custom_dir)
+    except (OSError, ValueError, RuntimeError):
+        requested = Path(custom_dir)
+    # The ``..`` rule reads the setting as written, as the seal and the fence do, so an
+    # expanded ``~`` cannot change the decision.
+    resolved, failure = (
+        (None, _PARENT_SEGMENT_REJECTION)
+        if kiro_hooks_dir_has_parent_segment(custom_dir)
+        else _kiro_hooks_dir_path_rules(requested)
+    )
+    if failure is None and agent_mod.is_sensitive_path(str(resolved)):
+        failure = "it is a sensitive location (or could not be checked in time)"
+    if failure is not None or resolved is None:
+        failure = failure or "it cannot be resolved"
+        # The person's own hooks in that folder stop running, so say so on every
+        # install and when the per-turn rejection fingerprint changes.
+        fingerprint = hashlib.sha256(
+            f"{custom_dir}\0{failure}".encode("utf-8", "surrogatepass")
+        ).hexdigest()
+        if audit or fingerprint != _WARNED_REJECTED_KIRO_HOOKS_DIR:
             agent_mod.logger.warning(
-                "kiro_hooks_dir %s rejected (must resolve under %s and not be "
-                "sensitive), falling back to %s",
+                "agent.kiro_hooks_dir %s is rejected because %s; Crew reads hooks from "
+                "%s instead, so the hooks in that folder do not run",
                 agent_mod._hook_diagnostic(custom_dir),
-                home,
+                failure,
                 agent_mod._DEFAULT_KIRO_HOOKS_DIR,
             )
+        _WARNED_REJECTED_KIRO_HOOKS_DIR = fingerprint
+        if audit:
             agent_mod._sel_hook_rejected(
-                "autoimport", str(requested), "kiro_hooks_dir outside HOME or sensitive"
+                "autoimport",
+                "",
+                f"kiro_hooks_dir rejected: {failure}",
+                field="hooks_dir",
+                value=str(Path(os.path.expanduser(custom_dir))),
             )
         return agent_mod._DEFAULT_KIRO_HOOKS_DIR
     # Return the already-resolved path, not the unresolved ``requested``. Keeping
     # ``requested`` would leave a symlink-swap window: a path component could be
     # swapped between this resolve() and a later one, bypassing the HOME
     # containment check just performed.
+    _WARNED_REJECTED_KIRO_HOOKS_DIR = None
     return resolved
 
 
@@ -1521,7 +1791,9 @@ def _apply_user_kiro_hooks(config: dict, mc_cfg: dict) -> None:
             agent_mod.logger.warning(
                 "kiro_hooks[%s] is not a list, skipping", agent_mod._hook_diagnostic(event)
             )
-            agent_mod._sel_hook_rejected(str(event), str(entries), "entries not a list")
+            agent_mod._sel_hook_rejected(
+                str(event), "", "entries not a list", field="entries", value=str(entries)
+            )
     requested_autoimport = 0
     discovered: dict[str, list[dict[str, str]]] = {}
     if autoimport_enabled:

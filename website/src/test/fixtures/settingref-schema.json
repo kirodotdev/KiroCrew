@@ -61,5 +61,12 @@
     "label": "Local Preview Origins",
     "help": "Loopback origins the side panel's Preview tab may open.",
     "tags": []
+  },
+  {
+    "path": "instances.pane_relay",
+    "type": "boolean",
+    "label": "Remote Pane Relay",
+    "help": "Open remote crew panes from a dashboard reached over an HTTPS tunnel or Tailscale Serve.",
+    "tags": []
   }
 ]

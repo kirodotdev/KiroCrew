@@ -163,7 +163,7 @@ export const LOCATIONS = {
   // menu.
   'sessions.row-duplicate': {
     kind: 'button',
-    label: { from: 'attr', attr: 'aria-label' },
+    label: { from: 'attr', attr: 'aria-label', key: 'pages.chatSidebar.duplicate' },
     terms: {
       en: ['duplicate a chat', 'copy a chat', 'copy a session', 'clone a session', 'duplicate session', 'copy a conversation', 'duplicate a conversation'],
       'zh-CN': ['复制会话', '复制聊天', '克隆会话'],
@@ -238,9 +238,10 @@ export const LOCATIONS = {
       ],
     }],
   },
+  // The row menu's Title submenu row: Rename is the first item inside it.
   'sessions.row-menu.rename': {
     kind: 'menu-item',
-    label: { from: 'text', key: 'components.sessionActionsMenu.rename' },
+    label: { from: 'text', key: 'components.sessionActionsMenu.title_menu' },
     terms: {
       en: ['rename a chat', 'rename a session', 'change the name of a chat', 'change a session title', 'rename a conversation'],
       'zh-CN': ['重命名会话', '给会话改名', '修改会话标题', '重命名聊天', '改会话名字'],

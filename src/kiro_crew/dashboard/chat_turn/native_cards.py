@@ -13,7 +13,14 @@ cut short while the harness still runs it
 (``_carried_background_native``), is never closed for staleness, and never counts as
 an active native crew. The harness's background-task messages reach a turn only through
 the stream the turn marks as its own (``_expect_background_draw``), so a stream another
-reader opens on the same client (a compaction, a channel) leaves them for the next turn."""
+reader opens on the same client (a compaction, a channel) leaves them for the next turn.
+
+Claude Code's own background Agent outlives a turn the same way. Its card is marked
+``agent_tool`` when it is drawn, from its row's type (``AgentCardRow``), and
+``background`` when a turn's end finds it still running (``running_agent_ids``). Claude can
+give an Agent that ended new work under the same id, which draws its card again. Unlike a
+Workflow it goes on after a Stop of a turn that a person's message started. Its own end
+closes its card, or a lost session does."""
 
 from __future__ import annotations
 
@@ -23,12 +30,27 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    NATIVE_CHILD_RUNNING_STATUSES,
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_TIMEOUT,
+    AgentCardRow,
     BackgroundCardRow,
+    end_running_background_agents,
     expect_dashboard_turn,
     live_background_card_ids,
+    on_background_agent_end,
     on_background_cards_lost,
+    running_agent_ids,
+)
+from kiro_crew.agent_sdk.kas_subagent_runs import liveness_key
+from kiro_crew.dashboard.engine_subagent_cards import (
+    ENGINE_TURN_FIELD,
+    EngineRow,
+    child_tool_frame,
+    engine_rows,
+    engine_turn_key,
+    remember_dispatch_tasks,
+    turn_runs_engine_children,
 )
 from kiro_crew.dashboard.native_child_stop import STOP_REQUESTED
 from kiro_crew.dashboard.state import (
@@ -150,6 +172,28 @@ def _append_native_output(
     return total
 
 
+#: How many finished calls a turn remembers, to put each call's output on its card once.
+NATIVE_RESULT_SEEN_CAP = 256
+
+
+def _first_native_result(seen: "set[str]", call: str) -> bool:
+    """Whether *call* is a call's first result this turn, remembering it in *seen*.
+
+    The key is bounded (``liveness_key``: an id past its bound is held as its
+    digest) and the set by count: past :data:`NATIVE_RESULT_SEEN_CAP` it is cleared,
+    and the overflow logged, so only a repeated final frame of a call finished
+    before the clear can reach its card a second time.
+    """
+    key = liveness_key(call)
+    if not key or key in seen:
+        return False
+    if len(seen) >= NATIVE_RESULT_SEEN_CAP:
+        logger.info("native result set full (%d); cleared", len(seen))
+        seen.clear()
+    seen.add(key)
+    return True
+
+
 #: Bound on a card's label and model as shown.
 _NATIVE_CARD_FIELD_MAX = 200
 
@@ -161,14 +205,24 @@ def _native_card_field(value: object, limit: int = _NATIVE_CARD_FIELD_MAX) -> st
     return text[:limit]
 
 
-def _native_card_extras(info: dict) -> dict[str, str]:
-    """The optional ``label`` and ``model`` a card's frames carry, when it has them."""
-    return {key: info[key] for key in ("label", "model") if info.get(key)}
+def _native_card_extras(info: dict) -> dict[str, Any]:
+    """The optional ``label``, ``model``, ``engine`` mark and engine turn a card's frames carry."""
+    return {
+        key: info[key] for key in ("label", "model", "engine", ENGINE_TURN_FIELD) if info.get(key)
+    }
 
 
 def _native_card_result(card_output, card_id: str, info: dict) -> str:
-    """A closing card's result: its output, else the row's own result, else the marker."""
-    return _native_card_feed(card_output, card_id) or info.get("row_result") or "(output in chat)"
+    """A closing card's result: its output, else the row's own result, else the marker.
+
+    An engine card (``dashboard.engine_subagent_cards``) with neither has no result: its child's output
+    reaches the chat only as the parent's own answer, so the marker would not be true.
+    """
+    return (
+        _native_card_feed(card_output, card_id)
+        or info.get("row_result")
+        or ("" if info.get("engine") else "(output in chat)")
+    )
 
 
 def _native_card_feed(card_output, card_id: str) -> str:
@@ -195,10 +249,13 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
     changes.
 
     ``tracker`` is per-turn state: ``{session_id: {started, done, agent, task}}``.
+
+    An ``EngineRow`` is a KAS engine turn's own sub-agent
+    (``dashboard.engine_subagent_cards.engine_rows``): its card is marked ``engine``.
     """
     if not isinstance(subagents, list):
         return
-    _running = ("working", "running", "pending", "queued", "in_progress", "")
+    _running = NATIVE_CHILD_RUNNING_STATUSES
     now = time.time()
     # Track which sids are still reported by kiro-cli this update
     _seen_sids: set[str] = set()
@@ -214,6 +271,17 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
         status = _status_raw if isinstance(_status_raw, dict) else {}
         stype = str(status.get("type") or "").lower()
         smsg = str(status.get("message") or "")
+        if isinstance(sub, AgentCardRow):
+            if sub.works_now and tracker.get(sid, {}).get("done"):
+                # Claude gave an Agent that had ended new work: its card opens again,
+                # without the text of the work before.
+                del tracker[sid]
+                if card_output is not None:
+                    card_output.pop(card_id, None)
+            elif sid not in tracker and stype not in _running:
+                # It ended in an earlier turn, which closed its card. What it left
+                # running can still report, and that draws no second card.
+                continue
         if sid not in tracker:
             agent, _ = redact_exfiltration_urls(str(sub.get("role") or sub.get("agentName") or ""))
             agent, _ = redact_credentials(agent)
@@ -248,6 +316,12 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
                 "last_activity": now,
                 "last_tool": "",
             }
+            if isinstance(sub, AgentCardRow):
+                tracker[sid]["agent_tool"] = True
+            if isinstance(sub, EngineRow):
+                tracker[sid]["engine"] = True
+                if sub.get(ENGINE_TURN_FIELD):
+                    tracker[sid][ENGINE_TURN_FIELD] = sub[ENGINE_TURN_FIELD]
             if isinstance(sub, BackgroundCardRow):
                 tracker[sid]["background"] = sub.get("background") is True
                 for key in ("label", "model"):
@@ -292,6 +366,10 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
                 err, _ = redact_credentials(err)
                 err = _clip_card_error(err)
             info["done"] = True
+            if info.get("engine"):
+                # The engine's own terminal status, which the turn's record keeps
+                # (``dashboard.engine_subagent_record``).
+                info["engine_end"] = stype
             row_result = sub.get("result") if isinstance(sub, BackgroundCardRow) else None
             if isinstance(row_result, str) and row_result.strip():
                 info["row_result"] = redact_and_truncate(row_result, 2000)
@@ -324,6 +402,8 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
             tool, _ = redact_exfiltration_urls(smsg)
             tool, _ = redact_credentials(tool)
             info["last_tool"] = tool[:80]
+            # This title names no call, so a replay must not pair it with one.
+            info.pop("last_tool_call_id", None)
             state.broadcast_ws(
                 "subagent_tool",
                 {"id": card_id, "slot": slot.key, "tool": tool[:80]},
@@ -363,6 +443,7 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
                     "task": info.get("task", ""),
                     "agent": info.get("agent", ""),
                     "result": _result,
+                    **(_native_card_extras(info) if info.get("engine") else {}),
                 },
             )
             logger.info(
@@ -438,10 +519,11 @@ def _native_subagent_close_all(
         )
 
 
-def _live_background_cards(turn: _ChatTurn) -> "frozenset[str]":
-    """The background cards the slot's harness still runs; none when it cannot say."""
+def _harness_runs(turn: _ChatTurn, running) -> "frozenset[str]":
+    """The cards the slot's harness still runs, asked with *running*
+    (``live_background_card_ids``, ``running_agent_ids``); none when it cannot say."""
     try:
-        return live_background_card_ids(turn.slot._acp_client)
+        return running(turn.slot._acp_client)
     except Exception:  # noqa: BLE001 - an unanswered question keeps no card open
         logger.debug("live background cards could not be read", exc_info=True)
         return frozenset()
@@ -466,10 +548,16 @@ def _keep_background_open(turn: _ChatTurn, stop_reason: str, *, session_lost: bo
     """Mark the open background cards ``_native_subagent_close_all`` leaves open.
 
     The ones the harness still runs, unless Crew cut the turn short
-    (:func:`_crew_cut_short`) or the turn's session goes with it (*session_lost*). The
-    cards kept open close as interrupted if the client loses their runs before they
-    report their end (``_close_lost_background``).
+    (:func:`_crew_cut_short`) or the turn's session goes with it (*session_lost*). A
+    background Agent's stays open whatever cut the turn short. The cards kept open close
+    as interrupted if the client loses their runs before they report their end
+    (``_close_lost_background``), and an Agent's closes as it ended when that is read
+    between turns (``_close_ended_agent``).
     """
+    agents = frozenset() if session_lost else _harness_runs(turn, running_agent_ids)
+    for sid in agents & turn._native_tracker.keys():
+        if not turn._native_tracker[sid].get("done"):
+            turn._native_tracker[sid]["background"] = True
     background = [
         (sid, info)
         for sid, info in turn._native_tracker.items()
@@ -478,7 +566,7 @@ def _keep_background_open(turn: _ChatTurn, stop_reason: str, *, session_lost: bo
     if not background:
         return
     cut_short = session_lost or _crew_cut_short(stop_reason)
-    live = frozenset() if cut_short else _live_background_cards(turn)
+    live = agents if cut_short else agents | _harness_runs(turn, live_background_card_ids)
     kept = False
     for sid, info in background:
         info["kept_open"] = sid in live
@@ -488,9 +576,22 @@ def _keep_background_open(turn: _ChatTurn, stop_reason: str, *, session_lost: bo
     state = turn.state
     slot = turn.slot
     try:
-        on_background_cards_lost(slot._acp_client, lambda: _close_lost_background(state, slot))
+        on_background_cards_lost(
+            slot._acp_client, lambda held: _close_lost_background(state, slot, held)
+        )
+        on_background_agent_end(
+            slot._acp_client, lambda row, text: _close_ended_agent(state, slot, row, text)
+        )
     except Exception:  # noqa: BLE001 - a card left open closes at the next turn's end
         logger.debug("watching the background cards' runs failed", exc_info=True)
+
+
+def _session_lost(turn: _ChatTurn) -> bool:
+    """Whether the turn's release resets its session or discards its conversation."""
+    return bool(
+        getattr(turn, "needs_session_reset", False)
+        or getattr(turn, "needs_conversation_discard", False)
+    )
 
 
 def _keep_background_open_at_release(turn: _ChatTurn) -> None:
@@ -499,9 +600,9 @@ def _keep_background_open_at_release(turn: _ChatTurn) -> None:
 
     A turn that ended on an error (a provider error after the harness's own retries)
     got no landing, so it keeps open the cards the harness still runs. One cancelled
-    (a Stop or the turn ceiling) keeps none, and neither does one whose session the
-    release resets or whose conversation it discards (its process died, or a recovery
-    replaces the session): the runs go with the session.
+    (a Stop or the turn ceiling) keeps only a background Agent's, and none is kept by
+    one whose session the release resets or whose conversation it discards (its
+    process died, or a recovery replaces the session): the runs go with the session.
 
     A turn that landed already chose, by what the harness ran then. The run's end read
     since (the idle reader runs once the turn's read is done) is the next turn's to
@@ -509,15 +610,12 @@ def _keep_background_open_at_release(turn: _ChatTurn) -> None:
     when the session goes or Crew cut the turn short.
     """
     stop_reason = getattr(turn, "_stop_reason", "") or ""
-    session_lost = bool(
-        getattr(turn, "needs_session_reset", False)
-        or getattr(turn, "needs_conversation_discard", False)
-    )
+    session_lost = _session_lost(turn)
     if not getattr(turn, "_saw_terminal_event", False):
         _keep_background_open(turn, stop_reason, session_lost=session_lost)
     elif session_lost or _crew_cut_short(stop_reason):
         for info in turn._native_tracker.values():
-            if info.get("background"):
+            if info.get("background") and (session_lost or not info.get("agent_tool")):
                 info["kept_open"] = False
 
 
@@ -531,9 +629,55 @@ def _expect_background_draw(client: object, expected: bool = True) -> None:
         logger.debug("marking the turn's background draw failed", exc_info=True)
 
 
-def _close_lost_background(state, slot) -> None:
+def _show_held_text(slot, sid: str, text: str) -> None:
+    """Put *text*, what the redactor of *sid* still held, on its card if that is open."""
+    info = slot._native_subagent_tracker.get(sid)
+    if text and info is not None and not info.get("done"):
+        slot._native_subagent_output.setdefault(info["id"], []).append(redact(text))
+
+
+def _close_ended_agent(state, slot, row: dict, text: str) -> None:
+    """Close the card of the background Agent *row*, whose end was read between turns.
+
+    *text* is what its redactor still held. One whose row still works was lost by the
+    adapter: no end will come, so its card closes as interrupted. An Agent whose card is not open is left to the
+    next turn, which reads the same end again.
+    """
+    sid = row["sessionId"]
+    info = slot._native_subagent_tracker.get(sid)
+    if info is None or info.get("done"):
+        return
+    _show_held_text(slot, sid, text)
+    if row["status"]["type"] in NATIVE_CHILD_RUNNING_STATUSES:
+        info["kept_open"] = False
+        _native_subagent_close_all(
+            state,
+            slot,
+            {sid: info},
+            slot._native_subagent_output,
+            error=NATIVE_SUBAGENT_INTERRUPTED_ERROR,
+        )
+        return
+    _native_subagent_sync(
+        state, slot, [row], slot._native_subagent_tracker, slot._native_subagent_output
+    )
+
+
+def _open_native_output(slot) -> "dict[str, list[str]]":
+    """What the cards that outlive the turn have shown, for the slot to keep: a page
+    reload replays it and the card's end puts it in the result."""
+    open_cards = {
+        info.get("id") for info in slot._native_subagent_tracker.values() if not info.get("done")
+    }
+    return {card: out for card, out in slot._native_subagent_output.items() if card in open_cards}
+
+
+def _close_lost_background(state, slot, held) -> None:
     """Close *slot*'s open background cards as interrupted: the client lost their runs
-    (its session was replaced or its process ended), so no end will come for them."""
+    (its session was replaced or its process ended), so no end will come for them. *held*
+    is the text their redactors still held, as activity events, which goes on them first."""
+    for event in held:
+        _show_held_text(slot, event.sub_session_id, event.text)
     background = {
         sid: info for sid, info in slot._native_subagent_tracker.items() if info.get("background")
     }
@@ -613,7 +757,17 @@ async def _on_subagent_list(turn: _ChatTurn, event) -> None:
         len(event.subagents or []),
         slot.key,
     )
-    _native_subagent_sync(state, slot, event.subagents, _native_tracker, _native_card_output)
+    # A co-tenant's roster, fanned out by a shared runtime, is not this turn's.
+    turn._turn_native_activity = turn._turn_native_activity or not event.runtime_global
+    _rows = event.subagents
+    # Every KAS turn: a dispatch's approval card shows the task (approval_card_fields).
+    remember_dispatch_tasks(turn._engine_dispatch_tasks, _rows)
+    if turn_runs_engine_children(turn):
+        _rows = engine_rows(_rows, _native_tracker, engine_turn_key(turn))
+    _native_subagent_sync(state, slot, _rows, _native_tracker, _native_card_output)
+    # A card opened again starts with no text, so its count goes too.
+    for card in turn._native_card_output_len.keys() - _native_card_output.keys():
+        del turn._native_card_output_len[card]
 
 
 async def _on_subagent_activity(turn: _ChatTurn, event) -> None:
@@ -621,6 +775,7 @@ async def _on_subagent_activity(turn: _ChatTurn, event) -> None:
     _native_tc_card = turn._native_tc_card
     _native_tracker = turn._native_tracker
     slot = turn.slot
+    turn._turn_native_activity = True
     # kiro-cli's _kiro.dev/session/update tags a sub-agent's inner
     # tool call with its sessionId. This ALWAYS arrives before the
     # corresponding flat tool_call/tool_call_update, so building the
@@ -642,18 +797,67 @@ async def _on_subagent_activity(turn: _ChatTurn, event) -> None:
     # with no explanation. When the card cannot exist yet, persist
     # the explanation as a slot notice instead.
     if _sid not in _native_tracker and event.text and event.text.startswith(_REJECT_NOTICE_LEADS):
-        # Stays English: the ACP handle composes this permission-rejection line
-        # (its fixed reason fused with the redacted tool title) into
-        # ``event.text`` at its source, and the event carries no structured
-        # reason/title field to localize from. A token here needs a new field
-        # on the ACP event, read by other consumers too, so it is not threaded
-        # through here.
+        from kiro_crew.agent_sdk.drivers.acp_vocab import (
+            AUTO_REJECT_MISSING_SECURITY_CONTEXT,
+            AUTO_REJECT_STRANDED_BETWEEN_TURNS,
+        )
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        # A known reason localizes the row; any other rejection line stays English.
+        _token = {
+            AUTO_REJECT_STRANDED_BETWEEN_TURNS: gn.GATEWAY_NOTICE_PERMISSION_AUTO_REJECTED_STRANDED,
+            AUTO_REJECT_MISSING_SECURITY_CONTEXT: (
+                gn.GATEWAY_NOTICE_PERMISSION_AUTO_REJECTED_NO_SECURITY_CONTEXT
+            ),
+        }.get(getattr(event, "auto_reject_reason", ""))
         _txt = redact(event.text)
-        slot.append("notice", _txt, "msg msg-info")
+        if _token:
+            _meta = gn.gateway_notice_meta(_token, tool=redact(event.title or ""))
+            slot.append("notice", _txt, "msg msg-info", meta=_meta)
+        else:
+            slot.append("notice", _txt, "msg msg-info")
     # Some kiro-cli builds also stream the sub-agent's own text via
     # agent_message_chunk on this channel — surface it on the card.
     if _sid in _native_tracker and event.text:
         _native_card_text(turn, _sid, event.text)
+    # A KAS engine child's tool call reaches the turn only as this event, never as
+    # a flat tool event, so its card lists the call from here.
+    if _sid in _native_tracker and event.tool_call_id and event.title:
+        _info = _native_tracker[_sid]
+        if _info.get("engine") and not _info.get("done"):
+            _frame = child_tool_frame(_info, event.tool_call_id, event.title)
+            if _frame is not None:
+                turn.state.broadcast_ws(
+                    "subagent_tool",
+                    {"id": f"native:{_redact_tool_field(_sid)}", "slot": slot.key, **_frame},
+                )
+            _engine_child_result(turn, _sid, event)
+
+
+def _engine_child_result(turn: _ChatTurn, sid: str, event) -> None:
+    """Put a KAS engine child's finished call output on its card, once per call.
+
+    Only the activity event the session marked finished carries it
+    (``acp.kas_child_finished``): no flat tool result reaches the turn for such a
+    call, so ``tool_results._on_tool_result`` cannot. Redacted whole, for every
+    viewer, before the card's bound cuts it, as that path does.
+    """
+    from kiro_crew.agent_sdk.kas_child_finished import is_finished_child_call
+
+    if not event.tool_output or not is_finished_child_call(event, turn.client):
+        return
+    if not _first_native_result(turn._native_result_seen, f"{sid}\x00{event.tool_call_id}"):
+        return
+    out, _ = redact_exfiltration_urls(_redact_tool_field(event.tool_output))
+    out, _ = redact_credentials(out)
+    card_id = f"native:{_redact_tool_field(sid)}"
+    text = f"{out[:4000]}\n"
+    turn._native_card_output_len[card_id] = _append_native_output(
+        turn._native_card_output.setdefault(card_id, []),
+        text,
+        turn._native_card_output_len.get(card_id, 0),
+    )
+    turn.state.broadcast_ws("subagent_chunk", {"id": card_id, "slot": turn.slot.key, "text": text})
 
 
 def _native_card_text(turn: _ChatTurn, sid: str, text: str) -> None:
@@ -681,11 +885,16 @@ def _native_flush_cut_short(turn: _ChatTurn) -> None:
     would flush a child's tail, and its release closes the cards next. A turn that
     ends normally keeps the text held: a background child keeps running into the
     next turn, where its redactor still needs it. So does a turn that never opened
-    a card. Claude's ``AcpClient`` and the runtime's ``AcpSessionProvider`` (for an
-    announced codex child) hold child text; another client either lacks the method
-    or holds nothing. It never suspends, as the release phase that calls it must not.
+    a card. A turn whose session goes with it keeps none, whatever ended it. Claude's
+    ``AcpClient`` and the runtime's ``AcpSessionProvider`` (for an announced codex child)
+    hold child text; another client either lacks the method or holds nothing. A card the
+    landing closed gets no text after its end: what its child still held is dropped.
+    It never suspends, as the release phase that calls it must not.
     """
-    if getattr(turn, "_stop_reason", "") not in ("", STOP_REASON_CANCELLED):
+    if not _session_lost(turn) and getattr(turn, "_stop_reason", "") not in (
+        "",
+        STOP_REASON_CANCELLED,
+    ):
         return
     if all(info.get("done") for info in turn._native_tracker.values()):
         return
@@ -693,10 +902,14 @@ def _native_flush_cut_short(turn: _ChatTurn) -> None:
     if not callable(flush):
         return
     try:
+        if _session_lost(turn):
+            # Its Agents go with it, so no later end shows what they still hold.
+            end_running_background_agents(turn.slot._acp_client)
         held = list(flush())
     except Exception:
         logger.debug("native child text flush failed", exc_info=True)
         return
     for event in held:
-        if event.sub_session_id in turn._native_tracker and event.text:
+        info = turn._native_tracker.get(event.sub_session_id)
+        if info is not None and not info.get("done") and event.text:
             _native_card_text(turn, event.sub_session_id, event.text)

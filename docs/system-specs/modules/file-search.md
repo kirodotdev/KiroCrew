@@ -31,9 +31,28 @@ head-anchored with an ellipsis
 after the cut and survives the menu's narrowest width; rows whose name is
 unique in the set keep the full path. Each row's tail is unique among the
 group's displayed tails by construction, and the full path stays on the row's
-tooltip. With `pathTail` (`ChatEmbed`) rows show their folder cut from the
+tooltip. With `pathTail` (`ChatEmbed` and a split pane's composer) rows show their folder cut from the
 start instead, and this rule does not apply.
 `website/src/test/FilePickerMenu.sameName.test.tsx` pins the rule.
+
+**An upload is shown by the name it was attached as.** The upload endpoint
+(`dashboard/file_api/uploads.py`) stores a dashboard upload as
+`uploads/<32 hex>_<name>`; the prefix only keeps names unique on disk.
+`uploadDisplayName` (`website/src/utils/pathBasename.ts`) reads `<name>` back
+for a file directly in an `uploads` folder and is null for every other path.
+`buildFileLabels` labels such an upload by that name and never widens it, since
+its parent segments are the host's upload folder; a name another label already
+holds gets a counter (`notes.txt (2)`). The composer tiles and the sent
+message's chips and cards give an upload that label as their tooltip and
+accessible name (`shownPath`), where any other file keeps its full path.
+`displayBasename` (the same file) is `pathBasename` with that one exception; the
+file panel's document tab, the pinned-prompt banner, the prompt stash's file names
+and the spoken text of a sent message use it, and the file panel's tab title,
+file header and image view apply the same check before `pathBasename`. It is
+display only: a click opens the stored path, `meta.files` and the
+`[attached_file N]` markers carry it, a file tab's tooltip keeps the full path,
+and tool and approval titles are shown as the tool reported them.
+`website/src/test/uploadDisplayName.test.tsx` pins the rule.
 
 **A spec pick lists the spec folders, not a fuzzy search.** An `@` query of
 `.kiro/specs/` or `.kiro/specs/<partial>` (`matchSpecQuery` in
@@ -87,7 +106,7 @@ Response:
 - `kind` is `"file"` or `"dir"`. Directory entries always report `size: 0`.
 - The endpoint returns at most the normalized `limit`; `test_max_results_capped` and `test_limit_param_honoured` pin the default and expansion behavior. The folder panel expands through its fixed tiers while callers that omit `limit` retain the default page.
 - `root` echoes the sole scoped safe root. Unscoped fallback searches return an empty `root`, as `api_file_search` constructs the response.
-- Ranking is by fuzzy score, then **files before directories** on an equal score, then shorter name, then recency. The file bias keeps directory entries from crowding out the file a user is most likely searching for; `FileIndex.search` and `api_file_search` apply the same ordering, pinned by `test_index_files_outrank_dirs_on_equal_score`.
+- Ranking is by fuzzy score, then **files before directories** on an equal score, then shorter name, then recency. The file bias keeps directory entries from crowding out the file a user is most likely searching for; `FileIndex.search` and `api_file_search` apply the same ordering, pinned by `test_index_files_outrank_dirs_on_equal_score`. A query holding a path separator, `/` or `\` (a folder and a name, with or without the extension, or a folder with a trailing separator), names a path, so an entry whose root-relative path holds it verbatim ranks above every entry that holds its characters only scattered in order. Root-relative paths use the platform's separator, so a query matches a path only when typed with that one. A query without one gives a path match its plain tier, below the exact, prefix and substring name matches, so a folder fragment such as `cfg` does not lift the files of a `cfg` folder above an abbreviation hit like `config.py`. `test_file_search_path_query_rank.py` pins both, on the index and walk paths.
 
 ### `GET /api/path-complete`
 
@@ -227,7 +246,15 @@ each flag closes a divergence: `--fixed-strings` (both python passes match
 unconditionally), `--no-ignore` (`os.walk` cannot honour ignore files),
 `--max-filesize` and `--max-count 1` to match the fallback's own ceilings, and
 `--no-config`, because `RIPGREP_CONFIG_PATH` can carry `--pre=<binary>` and the
-child inherits this process's environment. Both text engines number lines as
+child inherits this process's environment. Both text engines handle a byte-order
+mark as ripgrep does with no `--encoding`: a UTF-8 or UTF-16 mark is dropped and the
+rest transcoded, so UTF-16 text is searched and a first-line preview carries no mark.
+The rest is the python walk's own (`_text_as_ripgrep_reads`): it decodes every other
+file as UTF-8 with replacement characters, and it skips a file as binary for a NUL
+anywhere in it (after the transcode for a marked file). ripgrep differs on both: a
+hit on a line that is not valid UTF-8 comes back as `lines.bytes`, which
+`_grep_rg_hit_of` does not read, so its preview is empty, and ripgrep can report a
+match that sits before a later NUL. Both text engines number lines as
 ripgrep does, by `\n` alone, and a preview drops its trailing `\r`. Document containers
 are excluded with `--iglob`, not `--glob`: the document pass claims a file by
 `splitext(name)[1].lower()`, so a case-sensitive exclusion leaves `REPORT.DOCX` in
@@ -292,7 +319,14 @@ profile (`RLIMIT_AS` 1 GiB, `RLIMIT_CPU` 60 s; a Job object with the same memory
 number on Windows, failing closed when it cannot attach; the child's own peak-RSS
 watchdog at the same number on macOS, where `RLIMIT_AS` is not enforced; see
 `docs/architecture/resource-protection.md`) with the request deadline as its
-timeout. The child caps characters and pages itself and labels a hit `page N`. A
+timeout. The child caps characters and pages itself and labels a hit `page N`.
+A page reads only what it shows: a glyph wholly outside its CropBox, clipped to
+its MediaBox, is left out, so each page of a scanned spread split into two pages
+over one content stream reads its own half; a rotated page, one whose MediaBox
+does not start at the origin, and one whose CropBox misses its MediaBox are read
+whole. A glyph painted again in the same font, advance and text matrix, within 0.25 pt of a
+copy already read (fake bold, an OCR text layer written twice), is read once; one that
+advances less than 0.5 pt along its text matrix's shorter axis is never taken for a copy. A
 child stopped by a ceiling — memory, CPU, deadline — is a document SKIPPED
 (counted in `skipped_docs`) and the answer is `truncated`; a document the parser
 refused yields no hit and no flag, like a workbook that is not a zip. The same
@@ -300,6 +334,15 @@ extractor serves `knowledge/readers.py:_read_pdf`, so the two call sites cannot
 drift in what they bound. `test_a_flate_bomb_pdf_is_skipped_and_the_search_still_answers`
 pins the bound with a crafted single-page Flate stream that inflates past the
 ceiling, a `.docx` beside it so the assertion cannot pass by finding nothing.
+
+**A preview is the matching line, redacted whole and then cut around the match.**
+`_GREP_PREVIEW_CHARS` characters of it are kept. When the first occurrence of the
+query in the redacted line ends past that cap (a minified script, a log line, a long
+paragraph), the kept window starts a fifth of the cap before it, behind a leading
+`…`, so the rail can still mark the match; otherwise the head of the line is kept.
+The occurrence is found with `str.lower` and `str.find`, not a pattern, and a line
+whose fold changes its length (`İ`) or whose match the redactor removed keeps the
+head cut.
 
 **Every string a row carries is redacted**, asserted as a rule over the row rather
 than field by field: preview, label and path. The path uses the same
@@ -331,7 +374,7 @@ Both file and directory candidates are resolved with `os.path.realpath` **before
 
 ## FileIndex
 
-`FileIndex` keeps an in-memory list of entries per canonical project root and shares instances across slots through `FileIndexRegistry`. The registry is demand-driven: the first scoped search for a root (`FileIndexRegistry.ensure`) starts a background build and returns `None`, so that search — and any search while the build runs — takes the per-request walk; once the index is ready, later searches use it. There is no background timer. A search that finds the index older than `_REFRESH_TTL_SECS` triggers one background rebuild (`FileIndex.maybe_refresh`) while the current entries keep serving, so a root nobody searches is never re-walked. The trade-off is bounded staleness: a file created since the last build surfaces only after the next refresh completes, which is acceptable for a typeahead and is covered by the walk fallback before the first build finishes. The build runs on the dedicated path-transfer pool (`executors.run_in_cron_pool` on `path_transfer_executor()`), not the loop's default executor, with an execution ceiling (`_WALK_EXEC_CEILING_SECS`); the ceiling bounds the await, not the walk thread, so a timed-out or failed build marks the root **walk-only** (`FileIndex.usable` is then false) — the endpoint serves it from the walk and `maybe_refresh` never retries, so a slow or dead mount costs at most one abandoned walk per root rather than one per search. A truncated index (over the entry cap) is likewise never refreshed and not used. The registry holds at most `_MAX_CACHED_ROOTS` indexes and evicts the least-recently-searched root (cancelling its in-flight build) past that bound, so browsing many folders cannot accumulate unbounded indexes. The walk-only verdict outlives eviction: the registry keeps it for up to `_MAX_WALK_ONLY_ROOTS` evicted roots and re-applies it when the root is searched again, so evicting and revisiting a slow root never restarts its walk. Because cancelling a build stops only its await, a walk thread can outlive its `FileIndex`; `_RUNNING_WALKS` lists every root whose walk thread is still running, and `maybe_refresh` starts no walk for such a root, so a root evicted mid-build is not walked twice at once. `test_ensure_builds_in_background_first_call_returns_none`, `test_ensure_same_root_shares_index`, `test_ensure_triggers_ttl_refresh_once_ready`, `test_truncated_index_is_not_refreshed`, `test_ensure_failed_build_marks_walk_only_and_does_not_retry`, `test_ensure_evicts_least_recently_searched_past_cap`, `test_walk_timeout_backoff_survives_eviction_and_revisit`, `test_revisit_while_evicted_walk_still_runs_starts_no_second_walk`, and `test_stop_cancels_inflight_rebuild` pin this lifecycle and ownership.
+`FileIndex` keeps an in-memory list of entries per canonical project root and shares instances across slots through `FileIndexRegistry`. The registry is demand-driven: the first scoped search for a root (`FileIndexRegistry.ensure`) starts a background build and returns `None`, so that search — and any search while the build runs — takes the per-request walk; once the index is ready, later searches use it. There is no background timer. A search that finds the index older than `_REFRESH_TTL_SECS` triggers one background rebuild (`FileIndex.maybe_refresh`) while the current entries keep serving, so a root nobody searches is never re-walked. The trade-off is bounded staleness: a file created since the last build surfaces only after the next refresh completes, which is acceptable for a typeahead and is covered by the walk fallback before the first build finishes. The build runs on the dedicated path-transfer pool (`executors.run_in_cron_pool` on `path_transfer_executor()`), not the loop's default executor, with an execution ceiling (`_WALK_EXEC_CEILING_SECS`). The walk thread checks its own shorter deadline (`_WALK_DEADLINE_SECS`) before each directory it scans and each entry and, past it, stops and returns what it has marked truncated, so a slow mount (a Windows `\\wsl.localhost` share spends about 45 ms in each `realpath`) frees its pool worker instead of walking on for minutes; every kept entry has still passed the sensitive-path check, and a root stopped this way is also marked walk-only, as a timed-out build is. The ceiling bounds the await, not the walk thread, so a build whose single filesystem call stalls past it, or that fails, marks the root **walk-only** (`FileIndex.usable` is then false) — the endpoint serves it from the walk and `maybe_refresh` never retries, so a slow or dead mount costs at most one abandoned walk per root rather than one per search. A truncated index (over the entry cap or past the walk deadline) is likewise never refreshed and not used. The registry holds at most `_MAX_CACHED_ROOTS` indexes and evicts the least-recently-searched root (cancelling its in-flight build) past that bound, so browsing many folders cannot accumulate unbounded indexes. The walk-only verdict outlives eviction: the registry keeps it for up to `_MAX_WALK_ONLY_ROOTS` evicted roots and re-applies it when the root is searched again, so evicting and revisiting a slow root never restarts its walk. Because cancelling a build stops only its await, a walk thread can outlive its `FileIndex`; `_RUNNING_WALKS` lists every root whose walk thread is still running, and `maybe_refresh` starts no walk for such a root, so a root evicted mid-build is not walked twice at once. `test_ensure_builds_in_background_first_call_returns_none`, `test_ensure_same_root_shares_index`, `test_ensure_triggers_ttl_refresh_once_ready`, `test_truncated_index_is_not_refreshed`, `test_slow_walk_stops_at_deadline_with_truncated_index`, `test_empty_directories_stop_at_deadline`, `test_deadline_truncated_index_is_not_refreshed`, `test_deadline_stopped_root_is_not_rewalked_after_eviction`, `test_ensure_failed_build_marks_walk_only_and_does_not_retry`, `test_ensure_evicts_least_recently_searched_past_cap`, `test_walk_timeout_backoff_survives_eviction_and_revisit`, `test_revisit_while_evicted_walk_still_runs_starts_no_second_walk`, and `test_stop_cancels_inflight_rebuild` pin this lifecycle and ownership.
 
 Each entry is a 6-tuple: `(path, name, relpath, size, mtime, kind)` where `kind` is `"file"` or `"dir"` and directory entries carry `size: 0`.
 
@@ -458,7 +501,7 @@ shows literally — the same trade-off inline file mentions make.
 | `website/src/chat-core/composer/pickerSource.ts` | Where the menus read from; a read the host's source does not carry is a menu not mounted |
 | `website/src/components/dashboardPickerSource.ts` | The dashboard's source: its api client, under the query keys the dashboard already uses |
 | `website/src/app-sdk/embedPickerSource.ts` | `ChatEmbed`'s source: the app's scoped client, with a read only for an endpoint the app declared |
-| `website/src/components/chat-input/FilePreviewStrip.tsx` | Pending file/folder preview strip: basename-first folder labels, per-tile remove |
+| `website/src/components/chat-input/FilePreviewStrip.tsx` | The composer's attachment tray: staged files, folder references and uploads in flight in one row of 64px tiles, basename-first labels, per-tile remove |
 | `website/src/utils/fileTokens.ts` | Attachment-marker owner: file AND dir token parse/serialize/resolve |
 | `website/src/utils/chatFileTokenDrafts.ts` | Per-slot persistence of file-chip aliases beside the staged-file drafts |
 | `website/src/chat-core/composer/outgoingTurn.ts` | Send and steer serialization: `[attached_dir N]` + `meta.dirs` on a send, `@rel/` kept on the text-only steer |
@@ -486,9 +529,11 @@ shows literally — the same trade-off inline file mentions make.
 | `website/src/test/fileGrep.test.ts` | The wire call: path, URL-encoded `root`/`q`, body returned as-is, transport errors surface |
 | `test/test_file_index.py` | Index build, refresh, registry sharing, LRU eviction and walk-only verdicts |
 | `test/test_file_search_dirs.py` | Directory results, `kinds` filter, independent scan budgets, dirs-visited ceiling, symlink security |
+| `test/test_file_search_path_query_rank.py` | A query naming a path ranks the file that holds it verbatim first on both result paths; a query without a separator keeps name matches first |
 | `website/src/test/FilePickerMenu.dirs.test.tsx` | Folder rows, selection payloads, trailing slash |
 | `website/src/test/FilePickerMenu.specs.test.tsx` | Spec pick: lists `.kiro/specs/` (folders first, a loose file still pickable), names the project on each row, passes the typed prefix, inserts a folder mention, falls back to fuzzy search inside a spec or without a project |
 | `website/src/test/FilePickerMenu.sameName.test.tsx` | Same-named rows: shortest distinguishing parent, head-anchored cut, separator awareness, unique-named rows unchanged |
+| `website/src/test/uploadDisplayName.test.tsx` | An upload named as attached: the name read back, counted labels, the composer tiles, the sent message's chips and cards, the file tab, the pinned-prompt banner, the stash list, the spoken message, and a shell approval left as it runs |
 | `website/src/test/ChatInput.dirStripHeight.test.tsx` | Preview-strip height compensation for a folders-only strip |
 | `website/src/test/fileTokens.dirs.test.ts` | Token parse/serialize/resolve units, label widening, lossless spaced paths |
 | `website/src/chat-core/composer/outgoingTurn.test.ts` | Send and steer serialization at the turn: `[attached_dir N]` + `meta.dirs[N-1]` resolved against the project on a send, `@rel/` kept on a steer |

@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.apps.builtins.dev_fleet import worktree_ops
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod import runtime_ports
 from kiro_crew.pod.config import PodConfig
@@ -135,15 +134,6 @@ def test_peer_env_reader_drops_the_mark(tmp_path: Path) -> None:
     assert runtime_ports._read_peer_env(path) == {"MYVAR": "hello", "PORT": "7999"}
 
 
-def test_dev_fleet_strict_pin_reader_drops_the_mark(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cfg = _cfg(tmp_path, monkeypatch)
-    cfg.env_file("x").write_bytes(codecs.BOM_UTF8 + b"CHECKOUT='/abs/co'\n")
-
-    assert worktree_ops._read_pin_strict(cfg, "x") == (True, "/abs/co")
-
-
 def _cp1252_locale(monkeypatch: pytest.MonkeyPatch) -> None:
     # The locale a Western-European Windows host has outside UTF-8 mode: both the
     # preferred encoding and the code page name cp1252.
@@ -226,7 +216,7 @@ def test_file_no_decoder_can_read_raises_poderror_naming_the_file(
         rt.read_env_file(cfg, "x")
 
 
-def test_pod_reader_agrees_with_the_peer_and_strict_pin_readers(
+def test_pod_reader_agrees_with_the_peer_reader(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = _cfg(tmp_path, monkeypatch)
@@ -236,4 +226,3 @@ def test_pod_reader_agrees_with_the_peer_and_strict_pin_readers(
 
     assert rt.read_env_file(cfg, "x")["CHECKOUT"] == pinned
     assert runtime_ports._read_peer_env(cfg.env_file("x"))["CHECKOUT"] == pinned
-    assert worktree_ops._read_pin_strict(cfg, "x") == (True, pinned)

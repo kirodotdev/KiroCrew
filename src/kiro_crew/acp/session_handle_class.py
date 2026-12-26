@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from kiro_crew._facade_bindings import own_methods
@@ -45,6 +46,7 @@ from kiro_crew.acp.liveness import (
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.prompt_blocks import SentImageLedger
 from kiro_crew.acp.raw_sdk_tasks import RawSdkState
+from kiro_crew.acp.session_frame_queue import SessionFrameQueue
 from kiro_crew.acp.session_handle_lifecycle import _CANCEL_GRACE_SECS
 from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeProtocol
 from kiro_crew.acp.session_handle_watchdog import (
@@ -111,6 +113,7 @@ class AcpSessionHandle:
 
     # The session's stale/stall watchdog: ``kiro_crew.acp.session_handle_watchdog``.
     parked_for_secs = _sh_watchdog.parked_for_secs
+    first_event_wait_secs = _sh_watchdog.first_event_wait_secs
     _end_human_wait = _sh_watchdog._end_human_wait
     note_keepalive = _sh_watchdog.note_keepalive
     _runtime_idle_secs = _sh_watchdog._runtime_idle_secs
@@ -164,18 +167,23 @@ class AcpSessionHandle:
     _sync_mcp_reattempting = _sh_mcp._sync_mcp_reattempting
     _runtime_reattempts_mcp = _sh_mcp._runtime_reattempts_mcp
     _reattempt_failed_mcp_servers = _sh_mcp._reattempt_failed_mcp_servers
+    _note_mcp_call_disconnected = _sh_mcp._note_mcp_call_disconnected
     _apply_init_notification = _sh_mcp._apply_init_notification
     drain_init = _sh_mcp.drain_init
     # What KAS speaks beyond ACP on a session: ``kiro_crew.acp.session_handle_kas``.
     discard_unanswered_prompt = _sh_kas.discard_unanswered_prompt
     kas_command_call = _sh_kas.kas_command_call
+    kas_job_call = _sh_kas.kas_job_call
     _is_kas_hooks_request = _sh_kas._is_kas_hooks_request
     _answer_kas_hooks_request = _sh_kas._answer_kas_hooks_request
     _answer_kas_hook_execute = _sh_kas._answer_kas_hook_execute
     _cancel_hook_tasks = _sh_kas._cancel_hook_tasks
     _send_hook_error = _sh_kas._send_hook_error
     _handle_kas_update = _sh_kas._handle_kas_update
+    advertised_commands = _sh_kas.advertised_commands
+    _note_kas_advertised_commands = _sh_kas._note_kas_advertised_commands
     _handle_kas_session_info = _sh_kas._handle_kas_session_info
+    _observed_turn_boundary = _sh_kas._observed_turn_boundary
     _apply_kas_context_pct = _sh_kas._apply_kas_context_pct
     _apply_kas_turn_completion = _sh_kas._apply_kas_turn_completion
     # Harness-native child sessions: ``kiro_crew.acp.session_handle_native_children``.
@@ -192,6 +200,7 @@ class AcpSessionHandle:
     _native_child_of = _sh_claude_children._native_child_of
     _reset_claude_child_turn = _sh_claude_children._reset_claude_child_turn
     _claude_child_events = _sh_claude_children._claude_child_events
+    _child_session_call_marks = _sh_claude_children._child_session_call_marks
     _note_native_child_request = _sh_claude_children._note_native_child_request
     native_child_requests = _sh_claude_children.native_child_requests
     cancel_native_child = _sh_claude_children.cancel_native_child
@@ -226,11 +235,13 @@ class AcpSessionHandle:
     _sync_effort_levels = _sh_models._sync_effort_levels
     # Steering a live turn: ``kiro_crew.acp.session_handle_steering``.
     steer = _sh_steering.steer
+    forget_refused_steer = _sh_steering.forget_refused_steer
     clear_pending_steers = _sh_steering.clear_pending_steers
     _steer_via_steering_request = _sh_steering._steer_via_steering_request
     _settle_abandoned_steering = _sh_steering._settle_abandoned_steering
     _take_injected_steers = _sh_steering._take_injected_steers
     _release_proven_steers = _sh_steering._release_proven_steers
+    _close_after_own_cancel = _sh_steering._close_after_own_cancel
     _note_steering_denial = _sh_steering._note_steering_denial
     _steer_via_goose_request = _sh_steering._steer_via_goose_request
     _note_goose_run = _sh_steering._note_goose_run
@@ -269,6 +280,10 @@ class AcpSessionHandle:
         """The batch write guard's reason for refusing *request_id*, taken once."""
         return batch_guard.take_refusal(self, request_id)
 
+    def take_floor_refusal(self, request_id: str | int) -> str | None:
+        """The security floor's reason for refusing *request_id*, taken once."""
+        return batch_guard.take_refusal(self, request_id, store=batch_guard.FLOOR_REFUSALS)
+
     _restore_withdrawn = _sh_permissions._restore_withdrawn
     reject_tool = _sh_permissions.reject_tool
     _deny_zero_tools = _sh_permissions._deny_zero_tools
@@ -278,6 +293,7 @@ class AcpSessionHandle:
     _refuse_unidentifiable_mcp_approval = _sh_permissions._refuse_unidentifiable_mcp_approval
     _refuse_unreadable_mcp_identity = _sh_permissions._refuse_unreadable_mcp_identity
     _refuse_unretained_provenance = _sh_permissions._refuse_unretained_provenance
+    _refuse_reused_call_id = _sh_permissions._refuse_reused_call_id
     _tool_call_unclassified = _sh_permissions._tool_call_unclassified
     _refuse_by_harness = _sh_permissions._refuse_by_harness
     _note_permission_state = _sh_permissions._note_permission_state
@@ -310,8 +326,10 @@ class AcpSessionHandle:
     _forget_sent_images = _sh_turn._forget_sent_images
     stream_command = _sh_turn.stream_command
     command_is_native = _sh_turn.command_is_native
+    observe_turn = _sh_turn.observe_turn
     _run_turn = _sh_turn._run_turn
     _close_abandoned_turn = _sh_turn._close_abandoned_turn
+    close_abandoned_turn = _sh_turn.close_abandoned_turn
     # Turns the agent starts on its own: ``kiro_crew.acp.session_handle_agent_turns``.
     watch_agent_turns = _sh_agent_turns.watch_agent_turns
     _note_queued_frame = _sh_agent_turns._note_queued_frame
@@ -368,12 +386,18 @@ class AcpSessionHandle:
         # terminal; reported consumed only if the turn ends cleanly
         # (``_release_proven_steers``).
         self._steers_proven: list[str] = []
-        # Wrapped text of this turn's codex steers whose ``steer()`` call has
-        # already returned True. Only these are released as consumed: the
+        # Wrapped text of this turn's codex and claude steers whose ``steer()`` call
+        # has already returned True and which are not reported consumed yet
+        # (``read_steers``). Only these are released as consumed: the
         # caller persists the steer's row synchronously on that return, so a
         # consumption report can never clear a pending entry whose row does
         # not exist yet. Matched by identity (``_release_proven_steers``).
         self._steers_accepted: list[str] = []
+        # The text of each codex steer of the running or last turn whose write
+        # may have reached the adapter with no answer read, or was answered
+        # ``injected`` after its turn ended, until the next turn starts. Read
+        # through ``held_steers_possibly_delivered``, as on ``AcpClient``.
+        self._held_steers_unanswered: set[str] = set()
         # goose's ``_goose/unstable/session/steer`` (``_steer_via_goose_request``):
         # the run id goose announced for the running prompt, and each accepted
         # steer's answer with its wrapped text, until goose echoes it.
@@ -389,6 +413,15 @@ class AcpSessionHandle:
         # after that turn timed out or was cancelled, whether the prompt reached
         # the backend.
         self.prompts_written: int = 0
+        # Whether the engine may hold state for this session that Kiro Crew did not
+        # write itself: set before a prompt or a KAS command goes out, before a
+        # launch starts a workflow run under the session, and on a load that
+        # replayed turns. ``kas_record_retirement`` deletes the engine record of a
+        # session that ends with it still False.
+        self.holds_engine_state: bool = False
+        # The id the engine answered this handle's own ``session/new`` with; empty on a
+        # ``session/load`` handle. Read by ``kas_record_retirement.minted_session``.
+        self.minted_session_id: str = ""
         self.native_context_documents: dict[str, str] = {}
         self.native_context_documents_fit: Callable[[], bool] | None = None
         # Whether THIS session's array carries the member session-control entry.
@@ -397,6 +430,10 @@ class AcpSessionHandle:
         # only when the session actually holds the tools that block teaches.
         self.member_dispatch_mounted: bool = False
         self._queue = queue
+        if isinstance(queue, SessionFrameQueue):
+            queue.on_queued = partial(_sh_agent_turns.note_engine_turn, self)
+        elif isinstance(queue, _sh_agent_turns.AgentTurnQueue):
+            _sh_agent_turns.number_agent_turns(self, queue)
         self._runtime = runtime
         # Set by the provider that serves this handle on a SHARED chat runtime
         # (``AcpSessionProvider``); gates the ownerless agent-switch drop in the
@@ -417,6 +454,11 @@ class AcpSessionHandle:
         # or a workflow worker from ``session.kas_delete_delay_secs``; 0 ends the
         # session with the teardown, which on KAS deletes the record at once.
         self.delete_delay_secs = 0.0
+        # Set by ``new_conversation`` on KAS: end with the release and leave the
+        # delete, due at once, to the ``released_sessions`` sweep.
+        self.defer_record_delete = False
+        # Crew's own ``_bg`` one-liner (``create_session(bg_runtime_start=True)``).
+        self.crew_background = False
         # The release ``destroy()`` started, kept so a second ``destroy()`` waits for
         # it instead of releasing again (``_release_ending``).
         self._release_task: asyncio.Future[None] | None = None
@@ -428,6 +470,10 @@ class AcpSessionHandle:
         # session's on the shared runtime. Empty when the gateway injected no
         # stubs. Never logged: it is a bearer name for this session's identity.
         self.stub_session_token: str = ""
+        # The MCP set the start request carried
+        # (``acp.mcp_projection_fingerprint``); "" when unknown, which a live
+        # re-inject treats as changed.
+        self.mcp_projection_fingerprint: str = ""
         # Watchdog windows are snapshotted here (construction time) so the
         # dispatch loop never reads config; the liveness oracle carries the
         # per-session evidence state (tracked child, counter samples).
@@ -456,6 +502,11 @@ class AcpSessionHandle:
         # Each of those servers' declared url: the sign-in probe asks only a
         # discovery row at that url (``_probe_mcp_sign_in``).
         self._mcp_network_urls: dict[str, str] = {}
+        # The servers whose entry names an OAuth client id, recorded beside them
+        # (``mcp_reattempt.mcp_pre_registered``): a chat message never takes one
+        # for a sign-in (``_take_asked_sign_ins``), since its tokens may be keyed
+        # by a client secret that the sign-in's hold cannot keep apart.
+        self._mcp_pre_registered: frozenset[str] = frozenset()
         # The calls this session's native sub-agents have open this turn, of any
         # kind (``_note_child_calls``), keyed by the child-scoped call and naming
         # the call's own id: while one is open, a sub-agent call is not judged by
@@ -615,6 +666,12 @@ class AcpSessionHandle:
         # ``last_compaction_transient``: the dashboard reads it through getattr
         # on whichever client class serves the slot.
         self.last_infra_error: InfraError | None = None
+        # This turn's own refusals whose notice no steer delivered, as
+        # ``(title, reason, cause)``: ``_reject_with_host_notice`` is the writer, the
+        # consumer reads it at the turn's end, and every prompt starts it empty.
+        self.undelivered_host_refusals: list[tuple[str, str, str]] = []
+        #: How many of this turn's refusals the full record could not list.
+        self._host_refusals_dropped = 0
         # Monotonically increasing count of NOTIFICATION frames delivered to this
         # session by the shared queue. Incremented in _wait_for_response whenever
         # it consumes a notification (not a response) from the queue while
@@ -631,22 +688,28 @@ class AcpSessionHandle:
         # during the oracle await voids one verdict without restarting the
         # tool-stall window.
         self._own_ingress_seq: int = 0
-        # Consumer-park accounting, read by the idle clocks in _dispatch_events
-        # and by external observers via parked_for_secs(). `_parked_total` is
-        # cumulative for the turn; `_parked_since` is set only while suspended at
-        # a yield in prompt().
+        # Consumer-park accounting, on platform_compat.awake_now(), read by the
+        # idle clocks in _dispatch_events and by external observers via
+        # parked_for_secs(). `_parked_total` is cumulative for the turn;
+        # `_parked_since` is set only while suspended at a yield in prompt().
         self._parked_total: float = 0.0
         self._parked_since: float | None = None
-        # Last /api/session-keepalive touch addressed to THIS session (monotonic,
-        # 0.0 for none), and `_parked_total` when it landed. Written by
-        # note_keepalive(); folded into both idle clocks in _dispatch_events.
+        # When this turn's prompt went out (on platform_compat.awake_now()), until
+        # its first own event arrives; None otherwise. Read from outside via
+        # first_event_wait_secs().
+        self._first_event_due_since: float | None = None
+        # Last /api/session-keepalive touch addressed to THIS session (on
+        # platform_compat.awake_now(), 0.0 for none), and `_parked_total` when
+        # it landed. Written by note_keepalive(); folded into both idle clocks
+        # in _dispatch_events.
         # Never reset per turn: a touch from an earlier turn is older than this
         # turn's own frames, so the fold can never pick it up.
         self._keepalive_ts: float = 0.0
         self._keepalive_parked: float = 0.0
-        # Monotonic timestamp of a `failed` compaction status seen this turn
-        # (None otherwise). Arms the post-failure budget in _dispatch_events,
-        # which ends an abandoned turn instead of draining to the ceiling.
+        # When a `failed` compaction status was seen this turn, on
+        # platform_compat.awake_now() (None otherwise). Arms the post-failure
+        # budget in _dispatch_events, which ends an abandoned turn instead of
+        # draining to the ceiling.
         self._compaction_failed_at: float | None = None
         # The request id of a prompt whose consumer left before its turn ended
         # (a cancelled or closed stream), or None. The backend may still be
@@ -766,6 +829,13 @@ class AcpSessionHandle:
         # Parent-scoped cache keys populated by tagged native-child tool calls.
         # Cleared per turn beside the sibling per-call caches below.
         self._native_child_tool_call_ids: set[str] = set()
+        # The native-child calls whose finished frame was already marked
+        # (``kas_child_finished``), so each fires PostToolUse once. Cleared with it.
+        self._native_child_finished: set[str] = set()
+        # The title each native-child call's frames last stated, for that mark.
+        self._native_child_titles: dict[str, str] = {}
+        # The same call's hook subject, uncut, kept apart from that display title.
+        self._native_child_subjects: dict[str, str] = {}
         # Server names for which a mid-session MCP OAuth banner was already
         # emitted, so we don't spam duplicates. Discarded on the matching
         # server_initialized / server_init_failure so a later token-expiry
@@ -801,19 +871,41 @@ class AcpSessionHandle:
         self._mcp_sign_in_dropped = 0
         # Servers whose last status entry for this session was ``failed`` with
         # an error that reads as a missing or refused credential (not an OAuth
-        # authorization failure, which the sign-in above handles), and how many
-        # times each was re-attempted. Both bounded by ``BUCKET_CAP`` names.
+        # authorization failure, which the sign-in above handles) or a start
+        # timeout, or that this session never saw start, or whose call found
+        # the connection gone, and how many times each was
+        # re-attempted. Both bounded by ``BUCKET_CAP`` names.
         # See kiro_crew.acp.mcp_reattempt.
         self._mcp_reattempt_waiting: set[str] = set()
         self._mcp_reattempt_counts: dict[str, int] = {}
-        # Failed servers whose error is the SSE fallback's non-200 answer, each
-        # probed once for whether it wants a sign-in (``_probe_mcp_sign_in``), at most
-        # ``BUCKET_CAP`` names; those whose probe said so and that have not
-        # connected since; and those that connected or were disabled this session,
-        # whose probe answer is spent.
+        # Servers this session's own status entries showed ``connecting`` or
+        # ``connected``, at most ``BUCKET_CAP`` names: a first entry already
+        # ``failed`` is a failure the engine kept from another session.
+        self._mcp_seen_starting: set[str] = set()
+        # Waiting servers a call found disconnected, until their reset starts:
+        # KAS still lists them ``connected``, which must not end the wait.
+        self._mcp_reattempt_dropped: set[str] = set()
+        # Where each waiting server's re-attempt stands since it last connected:
+        # ``"connecting"`` (the host's own connect listed), ``"sent"`` (sent after a
+        # ``failed`` entry), ``"acting"`` (its connect listed) or ``"failed"`` (that
+        # connect timed out). ``"saved"`` and ``"saved-acting"`` are the same for the
+        # one try of a sign-in saved elsewhere (``_try_saved_sign_in``). Only names
+        # in ``_mcp_reattempt_waiting``.
+        self._mcp_reattempt_phase: dict[str, str] = {}
+        # Failed servers whose error is the SSE fallback's non-200 answer or a start
+        # timeout, each probed once for whether it wants a sign-in
+        # (``_probe_mcp_sign_in``), at most ``BUCKET_CAP`` names; those whose probe
+        # said so (a start timeout's once ``_take_asked_sign_ins`` took it) and
+        # that have not connected since; and those that connected or were
+        # disabled this session, which are not probed again.
         self._mcp_sign_in_probes: dict[str, asyncio.Task[bool]] = {}
         self._mcp_sign_in_probed: set[str] = set()
         self._mcp_sign_in_spent: set[str] = set()
+        # Probed servers ``_take_asked_sign_ins`` took, or with a saved sign-in this
+        # engine had not read, since they last connected or were disabled: their
+        # sign-in keeps the saved one apart from the vault, until it completes or
+        # its attempt ends (``_run_mcp_sign_in``).
+        self._mcp_sign_in_kept_apart: set[str] = set()
         # What THIS session's MCP servers reported — parity with
         # AcpClient._mcp_report. The runtime creates it together with this
         # session's queue and folds each frame that names the session into it
@@ -878,6 +970,9 @@ class AcpSessionHandle:
         # Whether that shell allowlist lets a read-only command past, as kiro-cli
         # does for `autoAllowReadonly: true` (``kas_agents.projected_shell_readonly``).
         self.kas_spec_shell_readonly: bool = False
+        # For a sub-agent run: the gate-only limits of each agent above it
+        # (``kas_parent_limits.projected_parent_limits``); the gate refuses what any refuses.
+        self.kas_parent_limits: tuple[Any, ...] = ()
         # The agent's write `allowedPaths`, anchored at this session's directory
         # (``kas_write_allowlist.projected_answered_paths``): the gate answers a
         # write every target of which one covers, after its checks.
@@ -894,6 +989,8 @@ class AcpSessionHandle:
         # The agent batch this session registered, so a mode switch can answer
         # what the agent it moves to auto-approves.
         self.kas_registered_agents: list[dict[str, Any]] = []
+        # The agent whose registration mounted the shipped helper (host memory).
+        self.kas_shipped_helper_parent = ""
         # The KAS MCP launch snapshot names every projection of this session wrote
         # (``acp.kas_env_launch``), read before ``session/load`` hoists servers out
         # of the batch and carried across a handle swap, so shutdown removes them.
@@ -905,15 +1002,24 @@ class AcpSessionHandle:
         # (``KasHarness.agent_prompt_applied``); False without that evidence.
         self.kas_agent_prompt_applied: bool = False
         # The engine version when Crew knows it, i.e. its own bundle's
-        # (``KasHarness.bundle_engine_version``); "" on the relay.
+        # (``KasHarness.bundle_engine_version``); "" when unread.
         self.kas_bundle_engine_version: str = ""
         # The notice when the kiro-cli a relay KAS runs under is outside its tested
         # range (``KasHarness.untested_version_notice``); "" otherwise.
         self.kas_untested_version_notice: str = ""
+        # The notice when the kiro-cli a relay KAS runs under ships a KAS that does
+        # not name Kiro Crew as its client (``KasHarness.client_origin_notice``).
+        self.kas_client_origin_notice: str = ""
         # The notice naming the MCP servers this session's projection sent without
         # part of their env or headers, by key name only
         # (``kas_agents.withheld_credentials_notice``); "" otherwise.
         self.kas_withheld_credentials_notice: str = ""
+        # Whether a line of it says a tool or a tool server's setting was refused or
+        # withheld (``SessionExtras.notice_names_refusal``).
+        self.kas_notice_names_refusal: bool = False
+        # The part of it saying the agent's own file refuses every shell command, for
+        # a sub-agent's new session (``SessionExtras.shell_refused_notice``).
+        self.shell_refused_notice: str = ""
         # The telemetry notice for this session (``kas_cli_settings.session_telemetry_notice``);
         # "" otherwise.
         self.kas_telemetry_notice: str = ""
@@ -931,6 +1037,9 @@ class AcpSessionHandle:
         # this set to hand it back promptly (vs. dropping / holding to turn end).
         self._awaited_responses: set[int] = set()
         self.last_prompt_stats = AcpPromptStats()
+        # The tool_call ids ``last_prompt_stats.tool_calls`` already counts this
+        # turn; cleared with that list at the turn's start.
+        self._counted_tool_call_ids: set[str] = set()
         # State tracking (populated from session/new response via store_session_config)
         self._model: str = ""
         self.active_agent: str = ""
@@ -960,6 +1069,9 @@ class AcpSessionHandle:
         # the session stays on the backend default without raising, so this is
         # the only trace of it.
         self.model_pin_refused: str = ""
+        # The pin a sub-agent's start on a shared runtime scoped out as another
+        # harness's model and did not send, or ``""`` (``acp_model_selection``).
+        self.model_pin_scoped_out: str = ""
         # The bare model a pair pin landed as when its effort was refused
         # (mirrors AcpClient.model_pin_partial).
         self.model_pin_partial: str = ""
@@ -984,6 +1096,18 @@ class AcpSessionHandle:
         # matched kiro-cli v2's ``models`` block id for id, and the one catalog model
         # it left out failed the turn with ``InvalidModelError``.
         self._kas_served_ids: list[str] = []
+        # Set the first time a KAS ``model`` select is stored, whichever frame
+        # carried it: a start's early pin waits on it (``kas_start_pin``).
+        self.kas_select_seen = asyncio.Event()
+        # True while a start's early pin (``kas_start_pin``) is out: the served-default
+        # check is the pin task's to make once the write ends.
+        self.served_default_after_pin = False
+        # The start's early pin task, which can outlive the start while it waits
+        # for a late answer; ``destroy`` cancels it.
+        self.start_pin_task: asyncio.Task[Any] | None = None
+        # Config-option writes sent, by option id, so a late answer can tell a
+        # later write replaced it (``kas_start_late_answer``).
+        self.config_writes_sent: dict[str, int] = {}
         # Read-path revalidation bookkeeping (see maybe_refresh_available_models).
         # The session-init snapshot is one unconfirmed answer captured at one
         # instant, and the read path (the dashboard picker filter) has no
@@ -1036,7 +1160,7 @@ class AcpSessionHandle:
 
     @property
     def session_activity_at(self) -> float | None:
-        """Monotonic time the runtime last routed a frame for this session."""
+        """Monotonic time the runtime last routed a frame for this session, re-sent state aside."""
         return self._runtime.session_activity_at(self._session_id)
 
     @property
@@ -1100,13 +1224,21 @@ class AcpSessionHandle:
 
     @property
     def parked_since(self) -> float | None:
-        """Monotonic timestamp the current park began, or None if not parked.
+        """When the current park began (``platform_compat.awake_now()``), or None if not parked.
 
         Exposed so an observer can latch on a park's IDENTITY rather than its
         duration: a park that outlives the observer's tick would otherwise be
         re-reported on every pass.
         """
         return self._parked_since
+
+    @property
+    def first_event_due_since(self) -> float | None:
+        """When this turn's prompt went out (``awake_now()``), until its first own event.
+
+        The identity an observer latches on, like :attr:`parked_since`.
+        """
+        return getattr(self, "_first_event_due_since", None)
 
     @property
     def awaiting_permission(self) -> bool:
@@ -1149,14 +1281,46 @@ class AcpSessionHandle:
     # frame sets once it has put the frame back. Class defaults, so a host whose
     # queue is plain never sets them and every read finds the default.
     _agent_turn_start: JsonRpcMessage | None = None
+    # Numbers the turns the agent starts, for the Computer Use live view; None on a host
+    # that starts none, or that sends a start frame of its own (KAS). A ``WireTurns``.
+    _live_wire: Any = None
     _on_agent_turn: Callable[[], None] | None = None
     _agent_turn_reading: bool = False
     _agent_turn_hold_end: asyncio.Event | None = None
+    #: Whether a KAS job's wake turn is open in this queue (its ``turn_start`` queued,
+    #: its ``turn_end`` not yet), and the permission requests it raised, newest last:
+    #: a channel refuses those asks whoever reads them (``slack.wake_turns``).
+    _job_wake_open: bool = False
+    wake_request_ids: tuple[str | int, ...] = ()
+    #: Job wake turns started in this queue, and the number of the last one whose
+    #: ``turn_end`` was queued: a reader cancels a wake only while it still runs.
+    job_wake_seq: int = 0
+    job_wake_ended_seq: int = 0
+    #: ``(start frame, its number)`` of recent job wakes: a frame put back in the queue
+    #: (``_rearm_agent_turn``) keeps its number instead of taking a new one.
+    job_wake_starts: tuple[tuple[object, int], ...] = ()
+    _job_wake_open_seq: int = 0
+
+    # The command list a KAS session's ``available_commands_update`` last listed,
+    # bounded and scrubbed (``session_handle_kas._handle_kas_update``). Replaced, never
+    # mutated; empty on every other backend.
+    _advertised_commands: tuple[dict[str, str], ...] = ()
 
     @property
     def last_steer_monotonic(self) -> float:
         """Monotonic time of the last steer written to the backend (0.0 if none)."""
         return self._last_steer_monotonic
+
+    @property
+    def held_steers_possibly_delivered(self) -> frozenset[str]:
+        """Steer texts whose delivery remains unresolved (``AcpClient``'s twin).
+
+        A stalled write (``ambiguous_delivery``), no answer before the turn
+        ended or the bound passed, or ``injected`` after the turn ended may run
+        without being reported consumed. The dashboard reads this so it does
+        not run such a steer again. Reset when the next turn starts.
+        """
+        return frozenset(getattr(self, "_held_steers_unanswered", ()))
 
     @property
     def supports_steer(self) -> bool:
@@ -1213,7 +1377,9 @@ class AcpSessionHandle:
         codex (``ACP_BACKENDS_STEERING_REQUEST``) drops injected text when a later
         approval in the turn is denied or the turn is cancelled, so an accepted
         steer is reported consumed only at a clean terminal and the caller must
-        keep and requeue it otherwise. Only the dashboard composer, whose pending
+        keep and requeue it otherwise. A claude steer is held to the same rule,
+        except that a stopped turn reports the ones a model cycle had started on,
+        which claude keeps. Only the dashboard composer, whose pending
         entry the turn's teardown requeues, steers such a session; the
         provider-wrapper surfaces (messaging channels, Side Chat, ``spawn_steer``)
         read this and queue instead.

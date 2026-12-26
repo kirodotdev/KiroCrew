@@ -25,11 +25,11 @@ if TYPE_CHECKING:
         SpawnApprovalUnreachable,
         Stats,
         SubagentInfo,
-        _context_groups_field,
         asyncio,
         create_agent_folder,
         logger,
         parent_spawn_policy,
+        seed_run_folder,
         sel,
         time,
     )
@@ -71,14 +71,15 @@ class _PumpMixin(ManagerComponent):
         @staticmethod
         def entry_is_child(params: "Mapping[str, Any]") -> bool: ...
 
-    def _should_stagger_queue_impl(self, now: float) -> tuple[bool, bool]:
+    def _should_stagger_queue_impl(self, now: float, *, shared: bool = False) -> tuple[bool, bool]:
         """Decide whether a spawn arriving at *now* must be queued.
 
         Returns ``(should_queue, slot_free)``. A spawn is queued when any of
-        three holds: no slot is free (at capacity); a spawn started within the
-        stagger window (``subagent_spawn_stagger_secs``) -- so the initial fill
-        never bursts and no two agents start within the interval
-        (dynamic-subagent-sizing.md §5.3); or as many agents are already in
+        three holds: no slot is free (at capacity); a dedicated start
+        launched within the stagger window (``subagent_spawn_stagger_secs``)
+        and this one launches a process too (*shared* False) -- so the initial
+        fill of dedicated starts never bursts (dynamic-subagent-sizing.md
+        §5.3); or as many agents are already in
         startup as ``_startup_cap`` allows (two session-start gate rounds)
         -- so a slow-start regime cannot pile the whole cap into startup at
         once. The three bound different things: the RUNNING population, the
@@ -91,7 +92,11 @@ class _PumpMixin(ManagerComponent):
         # (``CapacityView``). The reserve's root-only narrowing is applied by
         # the caller, which knows whether the spawn is nested.
         slot_free = self._manager._admission.capacity_view().any_slot
-        too_soon = (now - self._manager._last_spawn_ts) < self._manager._spawn_stagger_secs
+        # The stagger spaces process launches: a start that will share its
+        # parent's runtime (*shared*) launches none, so it is not held by it.
+        too_soon = (
+            not shared and (now - self._manager._last_spawn_ts) < self._manager._spawn_stagger_secs
+        )
         startup_full = self._manager._startup_population() >= self._manager._startup_cap()
         return (not slot_free or too_soon or startup_full, slot_free)
 
@@ -422,6 +427,8 @@ class _PumpMixin(ManagerComponent):
         self._unmark_dispatching(params)
         until = _time.monotonic() + self.taskq_admit_wait_secs()
         params[self.MEMORY_WAIT_UNTIL_KEY] = until
+        # A retry pace, not a gate deferral: its queued reads name no deferral.
+        self._manager._admission.memory_wait_detail_cleared(agent_id)
         self._manager._queue.insert(0, params)
         _glue_logger.warning("Queued spawn %s: dispatch failed, re-queued for a retry", agent_id)
         self._manager._emit_queue_depth(
@@ -462,6 +469,18 @@ class _PumpMixin(ManagerComponent):
                 str(params.get("parent_session_key") or ""),
                 params.get("_parent_project_dirs"),
             )
+            from kiro_crew.subagent_backend_guards import spawn_holds
+
+            # The parent Bot's held sub-agent limits (the live agent, else the row's)
+            # and the guards its backend may run without, read off the loop the same way.
+            parent = str(params.get("parent_session_key") or "")
+            agent = str(params.get("_parent_live_agent") or "")
+            held = await asyncio.to_thread(spawn_holds, self._manager, parent, agent, params)
+            from kiro_crew.session_work_dir import first_run_key
+
+            # A follow-up's first-run key (``conversation_run_dir``), read off the loop too.
+            key = str(params.get("conversation_key") or "")
+            first_key = await asyncio.to_thread(first_run_key, key) if params.get("cwd") else None
             # Neither the queued entry nor the durable row carries a policy
             # (``queue_params`` never stores one, ``taskq_build_record`` drops
             # the key); the filter keeps a params dict that somehow holds one
@@ -475,6 +494,7 @@ class _PumpMixin(ManagerComponent):
                 app=str(params.get("app") or ""),
                 execution_context=params.get("_execution_context"),
                 prevalidated=bool(params.get("_agent_prevalidated")),
+                conversation_key=str(params.get("conversation_key") or ""),
             )
             if undurable and not _still_wanted():
                 # Stopped while the reads ran: the stop already reported it.
@@ -485,7 +505,9 @@ class _PumpMixin(ManagerComponent):
             # same flags (``_spawn_after_memory_read``).
             reentry: dict[str, Any] = dict(
                 _parent_spawn_policy=policy,
+                _parent_held_spawn=held,
                 _agent_check=agent_check,
+                _first_run_key=first_key,
                 _from_queue=True,
                 _stop_before_claim=store is not None,
                 _child_registration=store is None,
@@ -539,7 +561,9 @@ class _PumpMixin(ManagerComponent):
             lambda claimed: self._manager.spawn(
                 **spawn_params,
                 _parent_spawn_policy=policy,
+                _parent_held_spawn=held,
                 _agent_check=agent_check,
+                _first_run_key=first_key,
                 _from_queue=True,
                 _claimed=claimed,
                 _child_registration=False,
@@ -962,6 +986,7 @@ class _PumpMixin(ManagerComponent):
         self._manager._running_count = max(0, int(self._manager._running_count) - 1)
         self._manager._startup_reservations = max(0, int(self._manager._startup_reservations) - 1)
         self._manager._claim_prices.pop(agent_id, None)
+        self._manager._shared_claims.pop(agent_id, None)
         _glue_logger.debug("taskq: reservation for %s released", agent_id)
 
     def _drain_queue_sync_impl(
@@ -1231,7 +1256,9 @@ class _PumpMixin(ManagerComponent):
             except RuntimeError:
                 pass
 
-    async def _spawn_with_approval_impl(self, info: SubagentInfo) -> None:
+    async def _spawn_with_approval_impl(
+        self, info: SubagentInfo, held: tuple[str, ...] = ()
+    ) -> None:
         """Request approval before starting the subagent.
 
         If approval is denied the subagent is marked as done with an
@@ -1246,7 +1273,13 @@ class _PumpMixin(ManagerComponent):
 
         Args:
             info (SubagentInfo): The subagent metadata.
+            held (tuple[str, ...]): What the gate found that holds the start. No rule
+                answers it. A Bot's held ``subagent`` limit takes a person, a live YOLO
+                or an earlier yes to that limit in the chat's session; a backend guard
+                hold takes a person each time, and that approval is recorded on the run.
         """
+        from kiro_crew import subagent_backend_guards as guards
+
         assert self._manager._on_spawn_approval is not None
         request_id: str = f"spawn:{info.id}"
         # Set only on the unreachable path, where it carries the refusal prose.
@@ -1276,14 +1309,11 @@ class _PumpMixin(ManagerComponent):
 
         try:
             try:
-                from kiro_crew.security import (
-                    redact_credentials,
-                    redact_exfiltration_urls,
+                from kiro_crew.subagent_manager.admission.spawn_preview import (
+                    spawn_approval_reason,
                 )
 
-                task_safe, _ = redact_exfiltration_urls(info.task)
-                task_safe, _ = redact_credentials(task_safe)
-                task_preview: str = task_safe[:80]
+                spawn_reason = spawn_approval_reason(info.task)
                 # Mark the pre-execution spawn gate as a human-wait so the reaper
                 # does not misreport it. This is the SAME lifecycle the mid-run TOOL
                 # approvals use in run.py: set before the await, cleared in a
@@ -1310,21 +1340,29 @@ class _PumpMixin(ManagerComponent):
                 # Before the await, so a fold read while the prompt is still open
                 # shows it as pending -- which is the whole point of recording it.
                 _log_origin = self._record_crew_log_spawn_approval_requested(
-                    info, approval_id=request_id, reason=f"spawn_run({task_preview})"
+                    info, approval_id=request_id, reason=spawn_reason
                 )
                 # Its span, under the parent's spawn tool span (tracing/steps.py).
                 _trace_approval = trace_steps.approval_opened(
                     request_id, subagent_id=info.id, spawn=True
                 )
+                # Imported here: this body runs on ``kiro_crew.subagent``'s globals.
+                from contextlib import nullcontext
+
+                from kiro_crew import mate_held_rules
+
+                prompt = guards.with_hold_sentence(spawn_reason, held)
                 try:
-                    answer = await self._manager._on_spawn_approval(
-                        request_id, f"spawn_run({task_preview})", info.parent_session_key
-                    )
+                    # The prompt alone is marked held, never the run it starts.
+                    with mate_held_rules.held_call(list(held)) if held else nullcontext():
+                        answer = await self._manager._on_spawn_approval(
+                            request_id, prompt, info.parent_session_key
+                        )
                 finally:
                     info._awaiting_approval = False
                 if isinstance(answer, HostSpawnDecision):
                     # The callback decided on its own, with nobody asked.
-                    approved, _log_by, _log_cause = answer.approved, "host", answer.cause
+                    approved, _log_by, _log_cause = guards.host_answer(answer, held)
                 else:
                     # A person answered, at a surface this site cannot name, so the
                     # entry asserts neither who decided nor why.
@@ -1434,9 +1472,7 @@ class _PumpMixin(ManagerComponent):
             # rejection — and the reason rides in metadata, so an auditor can
             # tell a declined spawn from an undeliverable one without a new
             # outcome value to teach every reader.
-            _reject_meta: dict[str, str] = {"subagent_id": info.id}
-            if no_surface_error:
-                _reject_meta["reason"] = "no_approval_surface"
+            _reject_meta = guards.rejection_meta(info, held, no_surface_error, _log_by, _log_cause)
             sel().log_tool_invocation(
                 session_key=info.parent_session_key,
                 source="subagent",
@@ -1451,6 +1487,7 @@ class _PumpMixin(ManagerComponent):
                 await self._manager._safe_announce(info)
             return
 
+        await guards.record_consent(self._manager, info, held)
         # The prompt resolved; the START has not been admitted. While parked
         # this agent counted against nothing (it was starting nothing), so its
         # release is where the in-startup bound has to be applied -- and a bulk
@@ -1660,8 +1697,11 @@ class _PumpMixin(ManagerComponent):
                     fut.set_result(False)
                 continue
             break
+        head = info
         elapsed = time.monotonic() - self._manager._last_spawn_ts
-        if elapsed < self._manager._spawn_stagger_secs:
+        # A start admitted to share its parent's runtime launches no process, so
+        # the stagger does not hold its release (``_should_stagger_queue_impl``).
+        if not info._admitted_shared and elapsed < self._manager._spawn_stagger_secs:
             try:
                 asyncio.get_event_loop().call_later(
                     self._manager._spawn_stagger_secs - elapsed, self._manager._drain_queue
@@ -1734,6 +1774,20 @@ class _PumpMixin(ManagerComponent):
             index += 1
         else:
             return "held" if held else ""
+        if (
+            info is not head
+            and not info._admitted_shared
+            and elapsed < self._manager._spawn_stagger_secs
+        ):
+            # The pressure hold passed over a shared head to a dedicated start:
+            # that one is spaced like any process launch.
+            try:
+                asyncio.get_event_loop().call_later(
+                    self._manager._spawn_stagger_secs - elapsed, self._manager._drain_queue
+                )
+            except RuntimeError:
+                pass  # no running loop (sync/test context)
+            return "held"
         queue.pop(index)
         self._manager._forget_pending_start(info.id)
         # This start begins NOW. Stamp the stagger clock as every direct
@@ -1741,15 +1795,16 @@ class _PumpMixin(ManagerComponent):
         # ``_exec_started`` on its first step, one loop iteration from here,
         # and the stamp keeps the pump from admitting into that gap -- the
         # same cover the direct paths rely on. One release per pass; the
-        # re-arm at the stagger boundary takes the next.
-        self._manager._last_spawn_ts = time.monotonic()
+        # re-arm at the stagger boundary takes the next. A shared start
+        # launches no process and leaves the clock alone.
+        released_at = time.monotonic()
+        if not info._admitted_shared:
+            self._manager._last_spawn_ts = released_at
         # A released root member is progress of its lane, where the hold may
         # keep rows waiting behind it. A child entry also ends the scan above
         # and is released here; it is not held, so it is not progress.
         if not self.entry_is_child(params):
-            self._manager._pressure_lane_started(
-                info.parent_session_key, self._manager._last_spawn_ts
-            )
+            self._manager._pressure_lane_started(info.parent_session_key, released_at)
         logger.info(
             "Releasing approved spawn %s into startup (%d left queued, in_startup=%d/%d)",
             info.id,
@@ -1757,6 +1812,9 @@ class _PumpMixin(ManagerComponent):
             self._manager._startup_population(),
             self._manager._startup_cap(),
         )
+        # A released shared start stamps no clock: it counts in startup now, so
+        # the next pass sees it before its run begins.
+        info._startup_before_exec = info._admitted_shared
         fut.set_result(True)
         self._manager._emit_queue_depth(info.parent_session_key, info.batch_id)
         if queue:
@@ -1768,36 +1826,33 @@ class _PumpMixin(ManagerComponent):
                 pass
         return "released"
 
-    def _log_spawned_impl(self, info: SubagentInfo) -> None:
-        """Record spawn metrics and audit log entry.
+    def _log_spawned_impl(
+        self, info: SubagentInfo, _written: "BaseException | bool" = False
+    ) -> None:
+        """Seed the run's folder, then record spawn metrics and the audit entry.
+
+        The folder write ends in an fsync, so on the event loop ``seed_run_folder``
+        hands it to a worker thread and this call returns. The loop calls it again
+        with *_written* (True, or the write's error) once the write has landed, to
+        do everything below in the order it always ran. With no running loop the
+        write and what follows it run here in one pass.
 
         Args:
             info (SubagentInfo): The subagent metadata.
         """
-        # Persist agent folder to disk for orphan recovery
-        try:
-
-            create_agent_folder(
-                info.id,
-                task=info.task,
-                agent=info.agent,
-                parent_session=info.parent_session_key,
-                max_turns=info.max_turns,
-                context_groups=_context_groups_field(info),
-                delegation=info.delegation,
-                backend=info.backend,
-                depth=info.depth,
-                silent=info.silent,
-                memory_store=info.memory_store,
-                execution_context=info.execution_context,
-                memory_mode=info.memory_mode,
-                app=info.app,
+        if _written is False:
+            # Persist agent folder to disk for orphan recovery
+            queued_or_written = seed_run_folder(
+                info, create_agent_folder, lambda outcome: self._log_spawned_impl(info, outcome)
             )
-        except Exception:
+            if queued_or_written is None:
+                return
+            _written = queued_or_written
+        if _written is not True:
             logger.warning(
                 "Failed to create agent folder for %s",
                 info.id,
-                exc_info=info.memory_mode == "persistent",
+                exc_info=_written if info.memory_mode == "persistent" else False,
             )
             # The run task may already be registered. Its normal terminal path
             # settles the failure before allocating a provider, for every store.
@@ -1826,6 +1881,7 @@ class _PumpMixin(ManagerComponent):
         # for patch compatibility, so a module-level import in this file is not
         # visible from inside this function at all.
         try:
+            from kiro_crew.feature_days import record_feature
             from kiro_crew.metrics.events import SUBAGENTS_SPAWNED, emit_counter
 
             emit_counter(
@@ -1835,6 +1891,7 @@ class _PumpMixin(ManagerComponent):
                     "batched": bool(getattr(info, "batch_id", "")),
                 },
             )
+            record_feature("subagent")
         except Exception:
             logger.debug(
                 "subagent spawned counter failed", exc_info=info.memory_mode == "persistent"

@@ -170,7 +170,7 @@ describe('check-bundle-size.mjs as a process (the CI entry point)', () => {
     expect(res.status).toBe(4)
     expect(res.stderr).toContain('measured nothing')
     // Actionable: name the command that produces a real report.
-    expect(res.stderr).toContain('--mode analyze')
+    expect(res.stderr).toContain('npm run analyze')
     // The refusal must come BEFORE the unused-budget warnings, or it arrives
     // under one warning per allowlist entry and reads as noise.
     expect(res.stdout).not.toContain('within budget')

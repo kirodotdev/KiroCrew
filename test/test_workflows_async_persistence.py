@@ -241,6 +241,6 @@ async def test_admission_closed_during_registration_never_launches(entry):
         sessions.admission_closed = True
     finally:
         store.release.set()
-    assert await task == {"error": "gateway admission is closed"}
+    assert await task == {"error": "gateway admission is closed", "admission_closed": True}
     assert {row["run_id"] for row in service.list_runs()} == ({original} if original else set())
     assert set(store.rows) == ({original} if original else set())

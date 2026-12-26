@@ -23,6 +23,34 @@ _END = "<<<END OWNER GUIDANCE>>>"
 _CONVERSATION = "\n\n## Conversation to Process\n"
 _ASK = "never store customer names; keep build commands"
 
+#: Instructions whose words are parted by a separator other than the ASCII space or
+#: newline, and the text the prompt carries for them.
+_SEPARATED = {
+    # Pasted from a web page or a document, or typed with Option+Space on a Mac.
+    "no-break space": (
+        "never store\u00a0customer names; keep\u00a0build commands",
+        "never store customer names; keep build commands",
+    ),
+    # A Japanese IME in Japanese mode types U+3000 for the space bar.
+    "ideographic space": (
+        "顧客名は保存しない\u3000ビルドコマンドは残す",
+        "顧客名は保存しない ビルドコマンドは残す",
+    ),
+    # French typography puts a narrow no-break space before "!".
+    "narrow no-break space": (
+        "ne jamais stocker les noms des clients\u202f!",
+        "ne jamais stocker les noms des clients !",
+    ),
+    "line separator": (
+        "never store customer names\u2028keep build commands",
+        "never store customer names\nkeep build commands",
+    ),
+    "paragraph separator": (
+        "never store customer names\u2029keep build commands",
+        "never store customer names\nkeep build commands",
+    ),
+}
+
 
 def _guidance_start(prompt: str) -> int:
     return prompt.index("\n\n## Owner Guidance on What to Remember\n")
@@ -47,6 +75,12 @@ class TestSetting:
     def test_control_characters_go_and_newlines_stay(self) -> None:
         assert extraction_instructions_from("keep\x00 this\x1b[31m\nand that") == (
             "keep this[31m\nand that"
+        )
+
+    def test_format_characters_go(self) -> None:
+        # A byte-order mark, a soft hyphen, a bidi override and a zero-width joiner.
+        assert extraction_instructions_from("\ufeffkeep co\u00adoperate \u202eabc a\u200db") == (
+            "keep cooperate abc ab"
         )
 
     def test_text_past_the_cap_is_cut(self) -> None:
@@ -91,6 +125,15 @@ async def test_text_adds_one_fenced_block_before_the_conversation(
     # block comes after every fixed rule and every memory section.
     assert steered.replace(block, "", 1) == plain
     assert steered.index("You are a memory consolidation agent") < start
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("raw", "carried"), list(_SEPARATED.values()), ids=list(_SEPARATED))
+async def test_the_prompt_keeps_the_owner_s_words_apart(tmp_path, raw: str, carried: str) -> None:
+    _write_config({"extraction_instructions": raw})
+    prompt, _ = await _prompt_for([], include_history=True)
+    fenced = prompt[prompt.index(f"{_BEGIN}\n") + len(_BEGIN) + 1 : prompt.index(f"\n{_END}")]
+    assert fenced == carried
 
 
 @pytest.mark.asyncio

@@ -87,6 +87,17 @@ export function useSlotRunsHere(slot: string | null | undefined): boolean | unde
   return undefined
 }
 
+/** Whether ``slot``'s chat is confirmed to run on this machine: a chat bound to a
+ *  remote executor never does, and an unread placement is not yet known to be
+ *  local. For a menu row that opens a path in a local program, which would open
+ *  another copy of a file the chat worked on elsewhere. Whether the transcript is
+ *  writable plays no part. */
+export function useChatRunsHere(slot: { key: string; executor?: string } | null | undefined): boolean {
+  const local = !!slot && slot.executor !== 'remote'
+  const runsHere = useSlotRunsHere(local ? slot.key : null)
+  return local && runsHere === true
+}
+
 /** The project folder relative paths in ``slot``'s transcript are joined to, or
  *  null. Only for a chat confirmed to run on this machine: a remote chat's
  *  project names a folder on another machine, and an unread placement is not
@@ -123,10 +134,12 @@ export function useEnvironmentStartLabel(
     ...SLOT_ENVIRONMENT_RETRY,
     refetchInterval: (query) => (running && query.state.data?.profile ? START_POLL_MS : false),
   })
-  // The cached record predates the turn: read at once when a turn starts.
+  // The cached record predates the turn: read at once when a turn starts. A read
+  // already in flight answers it (enabling this query starts one for a stale
+  // record), so join that read: cancelling it would send the same request again.
   const wasRunning = useRef(false)
   useEffect(() => {
-    if (running && !wasRunning.current && slot) void refetch()
+    if (running && !wasRunning.current && slot) void refetch({ cancelRefetch: false })
     wasRunning.current = running
   }, [running, slot, refetch])
   // When this turn began, for the gap before the first reported stage.

@@ -46,6 +46,7 @@
 import { queryClient } from '../../api/queryClient'
 import { safeGetSessionItem, safeSetSessionItem } from '../../utils/safeStorage'
 import { dictationNoteText } from './dictationNote.prompt'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** The line appended to a dictated message. Exactly this text, once, at the end. */
 export const DICTATION_NOTE = dictationNoteText()
@@ -131,6 +132,25 @@ export function noteComposerEdit(session: string | null | undefined, text: strin
   if (!text.trim()) clearDictated(session, scope)
 }
 
+/**
+ * Sends that took dictated text, by the `meta.sendId` their user row carries, so
+ * auto-speak can tell a reply to a dictated message from a reply to a typed one
+ * (`voice_reply.auto_speak_after_dictation`). Kept in memory only: after a reload
+ * a reply reads as answering a typed message and stays silent.
+ */
+const dictatedSends = new Set<string>()
+
+/** A send that consumed dictated provenance went out as `sendId`. */
+export function noteDictatedSend(sendId: string): void {
+  dictatedSends.add(sendId)
+  while (dictatedSends.size > MAX_RECORDS) dictatedSends.delete(dictatedSends.values().next().value as string)
+}
+
+/** Whether `sendId` (a user row's `meta.sendId`) is a send of dictated text from this tab. */
+export function wasDictatedSend(sendId: unknown): boolean {
+  return typeof sendId === 'string' && dictatedSends.has(sendId)
+}
+
 /** Whether the setting is on, read from the same `['sttConfig']` query the Voice
  *  atom and the Voice settings panel share, so a toggle applies to the next send
  *  without a reload. Unknown (not loaded yet) reads as off, the default. */
@@ -169,5 +189,7 @@ export function withDictationNote(text: string): string {
  *  loads from storage again. */
 export function _resetDictationProvenance(): void {
   dictated = null
+  dictatedSends.clear()
   safeSetSessionItem(DICTATION_STORAGE_KEY, '[]')
 }
+registerModuleStateReset(_resetDictationProvenance)

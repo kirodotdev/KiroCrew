@@ -2,7 +2,8 @@
  * Settings > Display > View: Task Runner's switch (`taskrunner.enabled`).
  *
  * Off hides Task Runner's sidebar row and Search Everywhere result, and the
- * gateway refuses every new run. Default on; only a literal `false` is off.
+ * gateway refuses every new run. Default off on a new install; only a literal
+ * `true` is on.
  *
  * The switch shows the gateway's setting alone. Library does not list Task
  * Runner, so the sidebar unpin this browser may hold for its row
@@ -20,6 +21,7 @@ import { i18nT } from '../../i18n/t'
 import { toggleAppNavHidden, useAppNavHidden } from '../../lib/appNavHidden'
 import { BUILTIN_SURFACE_NAV } from '../../surfaces/surfaceData'
 import { setConfigPathValue, useOptimisticConfigPaths } from './useOptimisticConfigPaths'
+import { saveFailureText } from '../../api/apiError'
 
 /** The config path this row writes; the rail's Task Runner row reads the same one. */
 export const TASK_RUNNER_SWITCH = 'taskrunner.enabled'
@@ -37,12 +39,12 @@ export function TaskRunnerSetting() {
     path: () => TASK_RUNNER_SWITCH,
     displayValue: v => v,
     applyToCache: (cached, value) => setConfigPathValue(cached as TaskRunnerCfg, TASK_RUNNER_SWITCH, value),
-    onFailure: () => setError(i18nT('pages.settings.displayPanel.task_runner_save_failed')),
+    onFailure: (err: unknown) => setError(saveFailureText(err, i18nT('pages.settings.displayPanel.task_runner_save_failed'))),
     onSupersede: () => setError(null),
   }))
   const unpinned = useAppNavHidden().has(BUILTIN_SURFACE_NAV.projects.navId)
   if (typeof cfgQ.data?.taskrunner?.enabled !== 'boolean') return null
-  const on = overlay.shown(TASK_RUNNER_SWITCH, cfgQ.data.taskrunner.enabled !== false)
+  const on = overlay.shown(TASK_RUNNER_SWITCH, cfgQ.data.taskrunner.enabled === true)
   const change = (value: boolean) => {
     if (value && unpinned) toggleAppNavHidden(BUILTIN_SURFACE_NAV.projects.navId)
     if (value !== on) mut.mutate(value)
@@ -52,7 +54,7 @@ export function TaskRunnerSetting() {
       <SettingsToggle
         configKey="taskrunner.enabled"
         label={i18nT('pages.settings.displayPanel.task_runner')}
-        description={i18nT('pages.settings.displayPanel.task_runner_hint')}
+        hint={i18nT('pages.settings.displayPanel.task_runner_hint')}
         checked={on}
         onChange={change}
         disabled={mut.isPending}

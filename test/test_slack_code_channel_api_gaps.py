@@ -599,7 +599,7 @@ def test_the_socket_router_hands_the_event_to_the_action_handler(monkeypatch: An
 
     source = inspect.getsource(events)
     assert "event_type == CODE_CHANNEL_ACTION_EVENT" in source
-    assert "dispatch_code_channel_action(orch, req.payload or {}, event)" in source
+    assert "dispatch_code_channel_action(orch, payload, event)" in source
     assert events.CODE_CHANNEL_ACTION_EVENT == "code_channel_action"
 
 
@@ -1086,7 +1086,7 @@ async def test_slacks_stop_while_making_room_sends_no_removal_or_view(
             raise CodeChannelApiError("agents.conversations.setView", views.TOO_MANY_VIEWS)
         return "Vnew"
 
-    async def room(client: Any, channel_id: str, *, for_key: str, admits: Any = None) -> str:
+    async def room(client: Any, channel_id: str, *, for_key: str, **_kw: Any) -> str:
         stop_running_turn(CH)  # room was made, then Slack's Stop
         return "old"
 
@@ -1200,7 +1200,7 @@ async def test_a_view_write_whose_channel_goes_off_after_making_room_is_not_rese
             raise CodeChannelApiError("agents.conversations.setView", views.TOO_MANY_VIEWS)
         return "Vnew"
 
-    async def room(client: Any, channel_id: str, *, for_key: str, admits: Any = None) -> str:
+    async def room(client: Any, channel_id: str, *, for_key: str, **_kw: Any) -> str:
         admitted["now"] = False  # room was made, then the channel was set Off
         return "old"
 

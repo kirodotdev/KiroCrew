@@ -1,15 +1,16 @@
-"""Dashboard chat: a throttled turn is re-sent with ONE copy of the prompt in history.
+"""Dashboard chat: a turn that failed before output is re-sent with ONE copy of the prompt in history.
 
 KAS stores the user row before it asks the model, so a turn that fails on a
-throttle leaves that row behind and a plain re-send adds another. The fake
-provider here models exactly that: every ``stream`` call appends the prompt to
-``history``, and ``discard_unanswered_prompt`` takes the unanswered one back out.
+throttle or a 5xx leaves that row behind and a plain re-send adds another. The
+fake provider here models exactly that: every ``stream`` call appends the prompt
+to ``history``, and ``discard_unanswered_prompt`` takes the unanswered one back out.
 
 Pinned: after N throttled attempts and a success the history holds one copy, the
 landed row's ``turn_stats`` says N retries, the throttle ladder starts near one KAS
-attempt (~6 s), and telemetry counts the recovery. The nearby inputs keep the plain
-retry: a non-throttle 5xx (2 s ladder, no rewind), a throttle after partial output
-(continuation, no rewind) and a Stop during the backoff (no re-send, no rewind).
+attempt (~6 s), and telemetry counts the recovery. A non-throttle 5xx keeps its 2 s
+ladder and leaves one copy too. The nearby inputs keep the plain retry: a throttle
+after partial output (continuation on the throttle curve, no rewind) and a Stop
+during the backoff (no re-send, no rewind).
 """
 
 from __future__ import annotations
@@ -37,6 +38,16 @@ _THROTTLE_FRAME = {
     },
 }
 _FIVE_XX_FRAME = {"code": -32603, "message": "Internal error: API Error: Internal server error"}
+# Kiro's per-user request-rate limit: the same throttle tag, but no provider is limiting.
+_USER_RATE_FRAME = {
+    "code": -32603,
+    "message": "You're sending requests faster than your rate limit allows.",
+    "data": {
+        "errorType": "ClientThrottleError",
+        "throttleReason": "USER_REQUEST_RATE_EXCEEDED",
+        "retryErrorType": "THROTTLING",
+    },
+}
 
 
 def _error(frame: dict):
@@ -225,7 +236,7 @@ class TestThrottledTurnRetry:
         outcomes.assert_called_once_with("throttle", "exhausted", TRANSIENT_RETRIES)
 
     @pytest.mark.asyncio
-    async def test_a_non_throttle_5xx_keeps_the_2s_ladder_and_no_rewind(
+    async def test_a_non_throttle_5xx_keeps_the_2s_ladder_and_leaves_one_copy(
         self, tmp_path, monkeypatch
     ):
         kas = _KasHistory(failures=2, frame=_FIVE_XX_FRAME)
@@ -233,8 +244,8 @@ class TestThrottledTurnRetry:
         _state, slot, client, outcomes = await self._run(tmp_path, monkeypatch, kas, waits=waits)
 
         assert kas.calls == 3
-        client.discard_unanswered_prompt.assert_not_awaited()
-        assert kas.copies("hello") == 3
+        assert client.discard_unanswered_prompt.await_count == 2
+        assert kas.copies("hello") == 1, kas.history
         assert len(waits) == 2
         assert 2.0 <= waits[0] <= 2.5
         assert 4.0 <= waits[1] <= 5.0
@@ -259,6 +270,28 @@ class TestThrottledTurnRetry:
         notices = [(m.get("meta") or {}).get("notice") for m in slot.messages]
         assert [n for n in notices if n] == ["transient_throttle_resuming"]
         assert not any("Connection" in t for t in self._err_texts(slot))
+
+    @pytest.mark.asyncio
+    async def test_a_throttle_after_partial_output_waits_the_throttle_backoff(
+        self, tmp_path, monkeypatch
+    ):
+        """The continue goes to the same throttled model, so it waits out one KAS attempt."""
+        kas = _KasHistory(failures=1, frame=_THROTTLE_FRAME, partial_first=True)
+        waits: list[float] = []
+        await self._run(tmp_path, monkeypatch, kas, waits=waits)
+
+        assert kas.calls == 2
+        base = llm_helpers.THROTTLE_RETRY_BASE_DELAY
+        assert len(waits) == 1 and base <= waits[0] <= 1.25 * base, waits
+
+    @pytest.mark.asyncio
+    async def test_a_5xx_after_partial_output_keeps_the_2s_continue(self, tmp_path, monkeypatch):
+        kas = _KasHistory(failures=1, frame=_FIVE_XX_FRAME, partial_first=True)
+        waits: list[float] = []
+        await self._run(tmp_path, monkeypatch, kas, waits=waits)
+
+        assert kas.calls == 2
+        assert len(waits) == 1 and 2.0 <= waits[0] <= 2.5, waits
 
     @pytest.mark.asyncio
     async def test_stop_during_the_backoff_sends_nothing_and_rewinds_nothing(
@@ -304,7 +337,34 @@ class TestThrottledTurnRetry:
         assert not any("Connection" in t for t in self._err_texts(slot))
 
     @pytest.mark.asyncio
-    async def test_throttle_fallback_swap_rewinds_before_its_resend(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        ("kas_kw", "run_kw", "expected"),
+        [
+            (
+                {},
+                {"stop_on_rewind": lambda _slot: True},
+                ["transient_throttle_retrying", "transient_throttle_give_up"],
+            ),
+            ({"partial_first": True}, {}, ["transient_throttle_resuming"]),
+        ],
+        ids=["retrying-then-give-up", "resuming"],
+    )
+    async def test_a_per_user_rate_limit_notice_names_no_provider(
+        self, tmp_path, monkeypatch, kas_kw, run_kw, expected
+    ):
+        """The throttle rows also carry Kiro's per-user limit, so they blame no provider."""
+        kas = _KasHistory(failures=1, frame=_USER_RATE_FRAME, **kas_kw)
+        _state, slot, _client, _outcomes = await self._run(tmp_path, monkeypatch, kas, **run_kw)
+
+        notices = [m for m in slot.messages if (m.get("meta") or {}).get("notice")]
+        assert [m["meta"]["notice"] for m in notices] == expected
+        for row in notices:
+            assert "throttl" in row["content"].lower(), row["content"]
+            assert "provider" not in row["content"].lower(), row["content"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("frame", [_THROTTLE_FRAME, _FIVE_XX_FRAME], ids=["throttle", "5xx"])
+    async def test_a_fallback_swap_rewinds_before_its_resend(self, tmp_path, monkeypatch, frame):
         """The model-fallback re-send replays the same prompt, so it rewinds too."""
         from kiro_crew.llm_helpers import TRANSIENT_RETRIES
 
@@ -313,7 +373,7 @@ class TestThrottledTurnRetry:
         )
         # The swap's own short wait before the fallback attempt, not the ladder's.
         monkeypatch.setattr("kiro_crew.dashboard.chat_runner.transient_retry_delay", lambda _a: 0.0)
-        kas = _KasHistory(failures=TRANSIENT_RETRIES + 1, frame=_THROTTLE_FRAME)
+        kas = _KasHistory(failures=TRANSIENT_RETRIES + 1, frame=frame)
         _state, slot, client, _outcomes = await self._run(
             tmp_path, monkeypatch, kas, moves_on_set_model=True
         )

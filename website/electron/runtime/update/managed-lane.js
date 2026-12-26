@@ -3,6 +3,11 @@ const { createUpdateArm } = require("./update-arm");
 const { createRelaunch, runArmedApply } = require("./armed-apply");
 const { isGatewayStillRunning: gatewayStillRunning } = require("../../gateway-stop");
 
+// A checkCommand version on its own (`1.2.3`, `1.2.3.4`, `1.2.3-4`,
+// `1.2.3-insider.5`). From a longer line (`kirocrew 1.2.3.4`) semver keeps
+// `1.2.3` and drops the build, so that line is not ranked.
+const BARE_VERSION = /^v?\d+\.\d+\.\d+(?:\.\d+|-[0-9A-Za-z.]+)?$/;
+
 /**
  * The marker-driven update lane: an EXTERNALLY-MANAGED marker that carries an
  * `updateCommand` (and a required `checkCommand`) owns this install's
@@ -33,11 +38,6 @@ function createManagedLane({
   // lane must also stand down: the policy provider and the EXTERNALLY-MANAGED
   // command would otherwise both try to apply updates on the same install.
   isPolicyGoverned = () => false,
-  // On Windows, BaseWindow emits 'session-end' but App does not, so the
-  // session-end notice listens on the main window this provider returns.
-  getMainWindow = () => null,
-  Notification,
-  osPlatform = process.platform,
   log,
   // The desktop's record of an armed update (update-arm.js), kept in the app's
   // store so it survives a quit whose apply was interrupted. Memory-only when a
@@ -54,6 +54,9 @@ function createManagedLane({
   // for that gateway; a remote crew's arm is its own business. A host that injects
   // none owns nothing, so the sync leaves every arm alone.
   isOwnGateway = async () => false,
+  // Is the OS ending the session (main.js, from powerMonitor `shutdown`)? Such a
+  // quit runs no update command.
+  isOsSessionEnding = () => false,
 }) {
   // Whether a security policy provider owns this install's updates right now.
   // A live verdict is also recorded in the app's store, so a start-time apply
@@ -116,7 +119,6 @@ function createManagedLane({
   let managedQuitArmed = false; // is a before-quit auto-apply handler installed?
   let managedInstalling = false; // an apply is in progress — pause the poll
   let relaunchScheduled = false; // a Restart now already asked the app to come back
-  let sessionEndWindow = null; // window holding the session-end notice listener
 
   // Mirror the feed lane's emitError renderer contract: a failure WITH ITS
   // PHASE so the card can distinguish check from install failures.
@@ -188,6 +190,13 @@ function createManagedLane({
       log.info("[update] policy governed: the managed apply on quit is left to the policy provider");
       return;
     }
+    // The OS waits on this quit for as long as the command runs, and a command
+    // it cuts short can leave a half-installed app. As on Windows, where a
+    // session end never reaches this handler, the arm stays for the next start.
+    if (isOsSessionEnding()) {
+      log.info("[update] the OS is ending the session: not running the update command; an armed update applies at the next start");
+      return;
+    }
     event.preventDefault();
     managedInstalling = true;
     app.once("before-quit", managedInstallOnQuit);
@@ -216,6 +225,12 @@ function createManagedLane({
       // marker's command is spent.
       if (governed()) {
         log.info("[update] policy governed (post-gateway-stop managed): quitting without applying");
+        app.exit(0);
+        return;
+      }
+      // So can the OS's session end.
+      if (isOsSessionEnding()) {
+        log.info("[update] the OS is ending the session (post-gateway-stop managed): quitting without applying; an armed update applies at the next start");
         app.exit(0);
         return;
       }
@@ -303,13 +318,12 @@ function createManagedLane({
     }
   }
 
-  // Install the one-shot quit handler (and the Windows session-end notice).
+  // Install the one-shot quit handler.
   const armQuitHandler = () => {
     if (!managedQuitArmed) {
       managedQuitArmed = true;
       app.once("before-quit", managedInstallOnQuit);
     }
-    if (!sessionEndWindow) armSessionEndNotice();
   };
 
   // Undo a quit-time auto-apply armed by an earlier check and forget the
@@ -328,52 +342,7 @@ function createManagedLane({
       app.removeListener("before-quit", managedInstallOnQuit);
       managedQuitArmed = false;
     }
-    disarmSessionEndNotice();
   };
-
-  // Windows session-end notice. Windows shutdown, restart and sign-out never
-  // emit before-quit, so managedInstallOnQuit is unreachable on those paths.
-  // The notice tells the user the found update is waiting and never runs
-  // updateCommand: Windows gives a process a few seconds at session end, an
-  // apply may run up to MANAGED_APPLY_TIMEOUT_MS, and an external command
-  // killed partway can leave a half-applied install. The toast persists in
-  // Action Center across the session boundary.
-  function armSessionEndNotice() {
-    if (osPlatform !== "win32") return;
-    disarmSessionEndNotice();
-    let win = null;
-    try { win = getMainWindow(); } catch { win = null; }
-    if (!win || (typeof win.isDestroyed === "function" && win.isDestroyed())) return;
-    win.once("session-end", sessionEndPendingNotice);
-    sessionEndWindow = win;
-  }
-
-  function disarmSessionEndNotice() {
-    const win = sessionEndWindow;
-    sessionEndWindow = null;
-    if (!win) return;
-    try {
-      if (!(typeof win.isDestroyed === "function" && win.isDestroyed())) {
-        win.removeListener("session-end", sessionEndPendingNotice);
-      }
-    } catch { /* a torn-down window holds no listener */ }
-  }
-
-  function sessionEndPendingNotice() {
-    // Registered with once(): the window has already dropped it.
-    sessionEndWindow = null;
-    if (managedInstalling) return;
-    // Same rule as managedInstallOnQuit: say so only when a quit would apply it.
-    const pending = versionToApplyOnQuit();
-    if (!pending || governed()) return;
-    try {
-      new Notification({
-        title: "Kiro Crew update ready",
-        body: `An update (version ${pending}) was found but not installed, because Windows was closing. Quit Kiro Crew from the tray to install it.`,
-      }).show();
-    } catch { /* notifications optional */ }
-    log.info("[update] managed session-end — notified user of pending update (install on next quit)");
-  }
 
   // ONE check at a time. The launch timer, the poll and the renderer's Check
   // button all land here, and the commands are slow (up to
@@ -384,7 +353,8 @@ function createManagedLane({
   // the run in flight instead, mirroring the feed lane's `checking` guard while
   // still resolving only when that run has finished.
   let checkInFlight = null;
-  function managedCheck() {
+  let checkInFlightInstalledOnly = false;
+  function managedCheck({ installedOnly = false } = {}) {
     // Policy stand-down: if a security policy provider governs this install,
     // the managed lane's own check/apply must not run — both would otherwise
     // try to apply updates on the same install.
@@ -402,13 +372,21 @@ function createManagedLane({
       emit("installing", { version: foundVersion });
       return Promise.resolve();
     }
+    // A full check that arrives while an installed-only look runs cannot take
+    // that look's local-only verdict: it runs once the look settles. Callers
+    // of the same scope share one run.
+    if (checkInFlight && checkInFlightInstalledOnly && !installedOnly) {
+      const full = () => managedCheck();
+      return checkInFlight.then(full, full);
+    }
     if (!checkInFlight) {
-      checkInFlight = runManagedCheck().finally(() => { checkInFlight = null; });
+      checkInFlightInstalledOnly = installedOnly;
+      checkInFlight = runManagedCheck({ installedOnly }).finally(() => { checkInFlight = null; });
     }
     return checkInFlight;
   }
 
-  async function runManagedCheck() {
+  async function runManagedCheck({ installedOnly = false } = {}) {
     // The ready dialog renders only while the state is "downloaded", so a
     // "checking" here would close it for the whole run (and swallow an Install
     // click) even when the check then re-surfaces the same version. With a
@@ -439,6 +417,7 @@ function createManagedLane({
     }
     const { code, stdout, failed } = await runManagedCommand(managed.checkCommand, {
       timeout: MANAGED_CHECK_TIMEOUT_MS,
+      installedOnly,
     });
     // A check already running when Install was clicked (the launch timer, the
     // poll) must not replace "installing" with its verdict, nor change the
@@ -473,6 +452,21 @@ function createManagedLane({
       // forever. Fail the check rather than report "latest".
       log.error("[update] managed check: exit 0 but printed no version");
       checkFailed(new Error("managed check command produced no version"));
+      return;
+    }
+    // A command that prints the version already installed (a package manager's
+    // "latest" query rather than "newer than mine") offers nothing: offering it
+    // would show "Update available" for the build the person is running. An
+    // unrankable pair or a line that is not a bare version stays offered, so a
+    // version we cannot compare is not hidden.
+    let runningVersion = "";
+    try { runningVersion = String(app.getVersion() || ""); } catch { runningVersion = ""; }
+    if (BARE_VERSION.test(version) && isNewerVersion(version, runningVersion) === false) {
+      log.info(`[update] managed check: ${version} is not newer than running ${runningVersion} — up to date`);
+      disarmManagedQuit();
+      emit("not-available");
+      // The gateway may still hold an arm for a version this app has passed.
+      syncArmFromGateway().catch(() => {});
       return;
     }
     foundVersion = version;
@@ -600,10 +594,13 @@ function createManagedLane({
   if (typeof managedPollTimer.unref === "function") managedPollTimer.unref();
 
   return {
-    check: () => managedCheck(),
+    check: (options) => managedCheck(options),
     download: () => managedDownload(),
     install: () => managedInstall(),
     relaunch: () => managedRelaunch(),
+    // The update the next quit applies, or null; the overnight restart reads it.
+    // A policy-governed install applies nothing on quit, so nothing is pending.
+    pendingVersion: () => (managedInstalling || governed() ? null : versionToApplyOnQuit()),
     getInfo,
   };
 }

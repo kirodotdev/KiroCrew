@@ -25,6 +25,10 @@ if TYPE_CHECKING:
 # identity (PoolKey hashes env).
 KIROCREW_SPAWNED_ENV = "KIROCREW_SPAWNED"
 KIROCREW_SPAWNED_VALUE = "1"
+#: Set in an app backend's environment only when the gateway's audit route is usable for it:
+#: the app holds the owner-enable marker AND got an origin AND a per-app secret. The audit
+#: client, the spawned-tree key rule and the OS key mask all read this one name.
+KIROCREW_SEL_ROUTE_ENV = "KIROCREW_SEL_ROUTE"
 # Per-spawn incarnation of a tree Kiro Crew spawned as its own session leader --
 # an agent runtime, and an app backend -- set on the root's environment and
 # inherited by its whole tree. KIROCREW_SPAWNED says "a Kiro Crew spawned this";
@@ -53,8 +57,8 @@ KIROCREW_RUNTIME_AGENT_ENV = "KIROCREW_RUNTIME_AGENT"
 # another process, where an argv0 basename is merely a name.
 #
 # It is a claim about the TREE, not about each process in it. The chokepoint has
-# callers whose argv0 is itself a managed harness -- a pod child probe, an unattended
-# fix-authoring agent -- and the marker is inherited, so a harness can carry it
+# callers whose argv0 is itself a managed harness -- an unattended fix-authoring
+# agent -- and the marker is inherited, so a harness can carry it
 # without being tool work. The reconciler therefore pairs this marker with the
 # managed-argv test and excludes only a pid that is marked AND is not a harness.
 #
@@ -213,8 +217,10 @@ def node_too_old_message(
         if platform.machine() == "x86_64":
             script = _glibc217_ensure_node_path()
             if script is not None:
+                from kiro_crew.shell_quoting import shell_quoted
+
                 action = (
-                    f"Run `bash {script}` to install the glibc-2.17 Node build "
+                    f"Run `bash {shell_quoted(script)}` to install the glibc-2.17 Node build "
                     "that runs here, or move to a newer base image "
                     "(Amazon Linux 2023, Ubuntu 22.04+)."
                 )
@@ -324,15 +330,14 @@ TOOL_APPROVAL_TIMEOUT = 600.0
 # ``SessionManager.compact_wait_budget_secs()``.
 COMPACT_WAIT_TIMEOUT_SECS = 300.0
 
-# Wall-clock ceiling on one subagent execution: the default of
-# ``agent.subagent_timeout_secs`` and the fallback every consumer falls back to
-# when config is unavailable or the key is 0. Owned here rather than in
-# ``config/sections.py`` because three unrelated layers need the same number
-# without importing the config tree: the manager's ``asyncio.wait_for``, the
-# reaper's force-kill deadline, and the MCP gateway's hard-wedge ceiling, which
-# has to sit ABOVE it or a blocking ``spawn_sub_agents`` awaiting a legitimately
-# long subagent is recycled out from under its caller. Sized for a full test
-# suite, a large refactor or a wide investigation.
+# Default of ``agent.subagent_timeout_secs``: 0, no wall-clock deadline. A run ends by
+# its own finish, its parent, its user or its credit budget, not by the clock.
+DEFAULT_SUBAGENT_TIMEOUT_SECS = 0
+
+# A floor, not a deadline: the ACP prompt transport never waits less than this
+# (``acp/client_timeouts.py``) and the MCP gateway's hard-wedge ceiling sits above it
+# (``mcp_gateway/backend_liveness.py``), so a blocking ``spawn_sub_agents`` is not
+# recycled out from under its caller.
 SUBAGENT_TIMEOUT_SECS = 10800
 
 # Budget for an agent backend's ``initialize`` handshake, in seconds. Spent by
@@ -343,10 +348,13 @@ SUBAGENT_TIMEOUT_SECS = 10800
 # outside the ACP layer, and may not import it.
 INITIALIZE_TIMEOUT_SECS = 90.0
 
-# Tool-call budget for long subagent work. Shared by the config default, loader,
-# manager fallback and tool description; the wall-clock deadline still bounds a
-# run that makes little progress or spends a long time inside one tool.
-DEFAULT_SUBAGENT_MAX_TURNS = 1000
+# Tool-call limit of a subagent run whose spawn sets no ``max_turns``: 0, no limit.
+# ``SubagentManager``'s ``default_turn_limit`` when an embedder passes none.
+DEFAULT_SUBAGENT_MAX_TURNS = 0
+
+# Default of ``agent.subagent_max_credits``: the spend at which a run is stopped with
+# its partial result kept, the one bound on a run with no turn or time limit. 0 is off.
+DEFAULT_SUBAGENT_MAX_CREDITS = 5000.0
 
 # Memory (GiB) that must remain available AFTER a subagent start is admitted:
 # the default of ``agent.spawn_min_memory_gb``. One number for the config
@@ -366,16 +374,9 @@ DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS = 1800
 # priced at, and the auto cap's per-agent fallback. Same one-source reason.
 DEFAULT_SUBAGENT_COST_GB = 0.5
 
-# Load-time clamp for ``agent.subagent_timeout_secs``. Same reason as the other
-# resource knobs in ``_SECURITY_BOUNDED_FIELDS``: the value governs how long one
-# subagent may hold a concurrency slot, so an inflated on-disk value (a direct
-# ``config.json`` edit by any same-uid process, including a prompt-injected
-# agent) is a denial-of-service vector rather than a preference. The max matches
-# ``CHAT_TURN_TIMEOUT_MAX``, since a subagent outliving the longest legal chat
-# turn cannot be awaited by anything; the min keeps the backstop from being set
-# so low it cuts ordinary work.
+# Load-time floor for a positive ``agent.subagent_timeout_secs``: a deadline set
+# so low that it cuts ordinary work is raised to this. 0, no deadline, is kept.
 SUBAGENT_TIMEOUT_MIN = 60
-SUBAGENT_TIMEOUT_MAX = 86400
 
 
 # Canonical "[OPTIONS: a | b | c]" trailer parsers.
@@ -812,14 +813,14 @@ class _MarkerMatcher:
             head_count,
             markers_before,
             option_labels,
+            unfenced,
         )
 
-        source = text
-        text = as_newlines(source)
+        source, text = text, as_newlines(text)
         if head_count(text) > HEAD_CAP:
             return
         if self._pattern is _RAW_OPTIONS_RE_LINE:
-            candidates = _line_marker_candidates(self._pattern, text)
+            candidates = unfenced(_line_marker_candidates(self._pattern, text), source, _FenceWalk)
         else:
             candidates = self._pattern.finditer(text)
         for match in candidates:
@@ -1079,8 +1080,9 @@ def relocate_glued_tail_marker(text: str) -> str:
 #   * ``<!-- keep-visible -->``       — collapse-all exemption
 #   * ``<!-- deliver:<route> -->``    — heartbeat routing
 #   * ``<!-- plan_task_id:<id> -->``  — task-planner Apply-to-Tasks anchor
-#   * ``<!-- option-action:close=<label> -->`` — dashboard close-session chip,
-#     matched by string checks (``_is_string_tag_line``), not by these regexes
+#   * ``<!-- option-action:note=<label> -->`` — dashboard note chip (old replies
+#     also end in an ``option-action:close=`` tag, which offers nothing), matched
+#     by string checks (``_is_string_tag_line``), not by these regexes
 #
 # ONE GRAMMAR, TAIL-ANCHORED + FENCE-GUARDED, case-insensitive, both
 # recognizers (this regex and ``website/src/app-sdk/protocol/
@@ -1588,9 +1590,13 @@ def md_link_destination(char_class: str) -> str:
     a CommonMark reader (an unbracketed destination admits no space) links only
     ``[AKIA](u)`` and shows ``AKIAREST`` joined. A ``](`` that opens no link, as in
     ``https://x/a](b)``, stays part of the URL. Wherever the unit matches, it closes
-    at the same ``)`` as the walker; otherwise it does not match. Only the destination
-    text can differ: the walker drops the backslash of an escaped non-parenthesis
-    character as it walks, and ``messaging.outbound_files._finish_destination`` then
+    at the same ``)`` as the walker; otherwise it does not match. The one exception is
+    an angle destination whose parentheses do not balance: the walker reads ``<...>``
+    as one token, as CommonMark does, and the unit has no angle form, so it counts
+    those parentheses and closes at another ``)``.
+    Only the destination text can differ: the walker drops the backslash of an
+    escaped non-parenthesis character as it walks, and
+    ``messaging.outbound_files._finish_destination`` then
     rewrites or rejects what it collected. Neither moves the end: the dropped
     backslash escapes no parenthesis, and the rewrite runs after the close is found.
     It is a regex rather than a call to the walker because four channel renderers
@@ -1668,7 +1674,7 @@ UNVERIFIED_MODEL_NOTE = (
 # Key under a completion message's ``meta`` where the gateway stamps the
 # structured header facts (outcome, tallies, chunk index, agent id) the
 # dashboard card reads. Mirrors ``META_KEY`` in
-# website/src/pages/chat/subagentCompletion.ts — the two are one wire contract.
+# the frontend's sub-agent completion parser — the two are one wire contract.
 # The card reads this meta, so rewording the header PROSE cannot break it; the
 # prose regexes serve only old scrollback.
 SUBAGENT_COMPLETION_META_KEY = "subagentCompletion"
@@ -1963,6 +1969,9 @@ HOOK_DENY_REASON_MAX_CHARS = 2000
 #: over the payload bound), so kind, identity and target are unknown. Nothing
 #: judged the action: the notice says to reissue it alone or in smaller parts.
 DENY_CAUSE_PROVENANCE_UNRETAINED = "provenance_unretained"
+#: The session handle refused a request whose arguments contradict the ones cached
+#: for its reused toolCallId: the notice says to reissue it as a new call.
+DENY_CAUSE_REUSED_CALL_ID = "reused_call_id"
 
 #: Upper bound on the best-effort in-band deny notice steered into a running
 #: turn before a permission rejection goes back on the wire. Every deny site

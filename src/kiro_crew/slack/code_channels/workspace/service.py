@@ -42,15 +42,16 @@ from kiro_crew.slack.code_channels.models import (  # noqa: F401 - publishing.ca
     CodeChannelApiError,
     CodeChannelError,
 )
-from kiro_crew.slack.code_channels.workspace import folders, git_ops, publishing
+from kiro_crew.slack.code_channels.workspace import checkout_reads, folders, git_ops, publishing
 from kiro_crew.slack.code_channels.workspace.board_cache import BoardCache
-from kiro_crew.slack.code_channels.workspace.code_tab import CodeTab
-from kiro_crew.slack.code_channels.workspace.context_bar import BarState
+from kiro_crew.slack.code_channels.workspace.code_tab import CodeTab, merged_refusal
+from kiro_crew.slack.code_channels.workspace.context_bar import PR_CI_UNREAD, BarState
 from kiro_crew.slack.code_channels.workspace.diff import (
     CLEAN,
     MASK_LINES,
     MAX_VIEW_BYTES,
     OMITTED,
+    UNREAD,
     WITHHOLD,
     DiffGroup,
     assemble,
@@ -75,6 +76,14 @@ from kiro_crew.slack.code_channels.workspace.publishing import (  # noqa: F401 -
 from kiro_crew.slack.code_channels.workspace.remote import (  # noqa: F401 - publishing reads it
     RepoRef,
     parse_remote,
+)
+from kiro_crew.slack.code_channels.workspace.skips import (  # noqa: F401 - re-exported
+    _MAX_BIND_ATTEMPTS,
+    _SETTLED_SKIPS,
+    WORKTREE_REFUSED,
+    SkipRecheck,
+    skip_for,
+    worktree_settled,
 )
 from kiro_crew.slack.code_channels.workspace.store import (
     REPAIRED,
@@ -127,50 +136,23 @@ _CHANNEL_DISABLING_ERRORS = frozenset(
     }
 )
 
-#: ``worktree_skipped`` reasons that describe the project or host, so a later
-#: bind would decide the same. Any other reason is a git error and is retried,
-#: at most :data:`_MAX_BIND_ATTEMPTS` times in all. The ``git_*`` and
-#: ``broken_gitfile`` reasons are git refusing to open the project folder at all.
-WORKTREE_REFUSED = "worktree_refused"  # git_ops.WorktreeRefused: the repository refuses one
-_SETTLED_SKIPS = frozenset(
-    {
-        "",
-        "no_project",
-        "project_missing",
-        "not_a_repo",
-        "broken_gitfile",
-        "git_dubious_ownership",
-        "git_permission_denied",
-        "git_probe_failed",
-        "sensitive_path",
-        "sandbox_unavailable",
-        WORKTREE_REFUSED,
-    }
-)
-_MAX_BIND_ATTEMPTS = 3
-
-
-def worktree_settled(record: WorkspaceRecord) -> bool:
-    """Whether the channel's session can run now: it has its worktree, its
-    project needs none (a settled skip), or every bind attempt failed. A git
-    error is unsettled only while a retry is left: once the attempts are spent
-    no later turn could get a worktree, so the session runs in its project."""
-    return (
-        bool(record.worktree)
-        or record.worktree_skipped in _SETTLED_SKIPS
-        or record.bind_attempts >= _MAX_BIND_ATTEMPTS
-    )
-
-
 #: What a refresh publishes and so writes back; every other field is the bind's.
-_REFRESH_FIELDS = (
+#: The channel's own PR as the last read found it (``refresh_pr``).
+_PR_FIELDS = (
     "pr_number",
     "pr_url",
     "pr_state",
     "pr_ci",
     "pr_for",
     "pr_title",
+    "pr_review",
+    "pr_mergeable",
+    "pr_ci_read",
+)
+_REFRESH_FIELDS = (
+    *_PR_FIELDS,
     "resource_hash",
+    "pr_status_hash",
     "bar_hash",
     "diff_hash",
     "view_id",
@@ -188,17 +170,28 @@ def _pr_identity(repo: Any, branch: str) -> str:
 
 def _clear_pr(record: WorkspaceRecord) -> None:
     record.pr_number, record.pr_url, record.pr_state, record.pr_ci = 0, "", "", ""
-    record.pr_for = record.pr_title = ""
+    record.pr_for = record.pr_title = record.pr_review = record.pr_mergeable = ""
+    record.pr_ci_read = PR_CI_UNREAD
 
 
-#: What a rebind that re-adopts the same worktree keeps from the stored record.
-_ADOPTED_FIELDS = ("folder_id", "pointed_session", "view_id", "diff_hash", "diff_workers")
+#: What a rebind that re-adopts the same worktree keeps from the stored record (its
+#: PR too, until the next pass re-reads it: an unanswered read is no evidence it went).
+_ADOPTED_FIELDS = (
+    "folder_id",
+    "pointed_session",
+    "view_id",
+    "diff_hash",
+    "diff_workers",
+    "pr_status_hash",
+    *_PR_FIELDS,
+)
 #: What every replacement keeps, whatever tree it binds: the channel's diff tab
 #: (its id, and whether it was built with the board, which travels with it).
 #: The tab belongs to the channel, so a rebind to another repository (or to a
 #: folder with no worktree) must still be able to remove the tab the old tree's
 #: diff opened.
-_CHANNEL_FIELDS = ("view_id", "diff_workers")
+#: The channel's pr_status (what was sent) is the channel's too.
+_CHANNEL_FIELDS = ("view_id", "diff_workers", "pr_status_hash")
 
 #: Longest the archive's cleanup waits for a bind still cutting the worktree.
 _QUIET_WAIT_SECS = 120.0
@@ -635,7 +628,7 @@ def dashboard_project_setter(state_getter: Callable[[], Any]) -> ProjectSetter:
     return _set
 
 
-class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
+class WorkspaceService(BoardCache, CodeTab, SkipRecheck, WorkerPrs, WorkerStatus):
     """Owns every code channel's workspace. One instance per gateway."""
 
     def __init__(
@@ -686,12 +679,16 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
         #: See :class:`~.code_tab.CodeTab`: the withdraw backoff, and who was told.
         self._withdraw_wait: dict[str, tuple[float, float]] = {}
         self._withdraw_told: set[str] = set()
+        #: ``channel key -> whether the last pass's Code tab is up`` (``show_code_tab``).
+        self._diff_up: dict[str, bool] = {}
         #: Per channel whose owed Code tab the board's scope (or Off / Review)
         #: refuses: when the watch arms its next takedown pass, and the wait after.
         self._takedown_retry: dict[str, tuple[float, float]] = {}
         self._read_board = read_board
         self._publish_board = publish_board
         self._clock = clock or time.monotonic
+        #: ``channel key -> when git was last asked again`` about a refused project folder.
+        self._rechecked: dict[str, float] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: dict[str, asyncio.Future[None]] = {}
         self._binds: dict[str, asyncio.Future[WorkspaceRecord | None]] = {}
@@ -733,7 +730,9 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
 
     # ── bind ────────────────────────────────────────────────────────────────
 
-    async def ensure(self, binding: Any, *, strict: bool = False) -> WorkspaceRecord | None:
+    async def ensure(
+        self, binding: Any, *, strict: bool = False, bar: bool = True
+    ) -> WorkspaceRecord | None:
         """Make (or reuse) the channel's workspace and publish its context bar.
 
         The bind itself (worktree creation, which can take a while on a large
@@ -744,6 +743,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
         None when the gate is shut or there is no channel. A setup failure is
         logged and also answers None, unless ``strict``: then it is raised, so
         a caller can tell "no workspace wanted" from "the workspace failed".
+        ``bar=False`` skips the bar (:meth:`plan_session`'s stand-in passes no write fence).
         """
         team, channel = str(binding.team_id or ""), str(binding.channel_id or "")
         if not channel or not _gate_open():
@@ -761,6 +761,8 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 fresh = record is None or not await asyncio.to_thread(
                     self._record_matches, record, binding
                 )
+                if record is not None and not fresh:
+                    fresh = await self._skip_outdated(record, binding)  # a fixed folder
                 task = self._binds.get(key) if fresh else None
                 if fresh and task is None:
                     task = asyncio.ensure_future(self._bind_and_store(binding, key))
@@ -810,7 +812,8 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
         # known channel costs no git or Slack call. The bar is cosmetic: its
         # failure is logged and never fails the workspace it describes.
         try:
-            if (fresh or not record.bar_hash) and not await asyncio.to_thread(_archived, binding):
+            due = bar and (fresh or not record.bar_hash)
+            if due and not await asyncio.to_thread(_archived, binding):
                 async with self._lock(key):
                     current = await asyncio.to_thread(self._store.get, team, channel)
                     if current is not None:
@@ -981,7 +984,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
         if not root:
             # git's reason, so /create-pr can name it. Redact the whole line, then
             # clip: a clip first can cut a credential URL before redaction sees it.
-            record.worktree_skipped = "not_a_repo" if refusal == "not_a_git_repository" else refusal
+            record.worktree_skipped = skip_for(refusal)
             _audit(
                 "code_channel_worktree",
                 "denied",
@@ -1022,7 +1025,11 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 # adopt it as it stands (its HEAD may be off the channel branch).
                 made = await asyncio.to_thread(git_ops.adopt_confirmed_worktree, root, top, branch)
             else:
-                made = await asyncio.to_thread(git_ops.create_or_adopt_worktree, root, branch)
+                # The route's own lock: a create can now delete a recorded leftover
+                # at the derived path, so it must not run beside a dashboard create
+                # for the same repository.
+                async with git_ops.repo_lock(root):
+                    made = await asyncio.to_thread(git_ops.create_or_adopt_worktree, root, branch)
         except git_ops.SandboxUnavailable as exc:
             record.worktree_skipped = "sandbox_unavailable"
             _audit(
@@ -1102,7 +1109,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
             project_dir=project_dir,
             title=title,
         )
-        record = await self.ensure(pending)
+        record = await self.ensure(pending, bar=False)
         if record is None or not record.worktree:
             return None
         session_dir = await asyncio.to_thread(self._session_dir, record)
@@ -1341,6 +1348,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
             self._bar_base_keys,
             self._bar_states,
             self._sent_bar,
+            self._rechecked,
         ):
             table.pop(key, None)
         self._crowded.discard(key)
@@ -1578,7 +1586,8 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 return
             token = surface.admit()
             try:
-                await self._refresh(binding, recheck_pr=recheck_pr)
+                with checkout_reads.reading():  # one pass's git answers, asked once
+                    await self._refresh(binding, recheck_pr=recheck_pr)
             finally:
                 surface.release(token)
 
@@ -1664,6 +1673,8 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
             if _activation_admits(binding):
                 # Asked again: the bar's work above takes seconds.
                 await self._publish_resource(record, binding)
+                unread = board is None and (passing or self._board_still_admitted(binding))
+                await publishing.publish_pr_status(self, record, binding, board, unread=unread)
         except Exception:
             # The channel's own steps need git and gh; the board needs neither,
             # so their failure never keeps the board from going out.
@@ -1697,9 +1708,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
             held = board is None
             # The PR tabs before the board, so the board (and its Workers tab)
             # can link each one; the channel's own PR gets its tab with no board.
-            # It never raises. (The Code tab, published above, can displace a PR
-            # tab at the cap; :func:`.publishing.call` then runs one more pass so
-            # the board drops that link.)
+            # It never raises.
             await self._publish_pr_tabs(binding, record, board)
             if board is not None and self._publish_board is not None:
                 # The board's pointers live on the channel's surface record,
@@ -1749,6 +1758,8 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                     current.diff_workers = current.diff_workers or record.diff_workers
                 self._channel_pr_read.pop(key, None)
                 self._sent_bar.pop(key, None)
+                # The channel's pr_status is what this pass last sent, whichever tree.
+                current.pr_status_hash = record.pr_status_hash
                 raced = True
             else:
                 # Someone else published while this pass ran (a turn start's
@@ -1763,7 +1774,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 if raced:
                     current.bar_hash = ""
                     self._sent_bar.pop(key, None)
-            current.slack_off = current.slack_off or record.slack_off
+            current.slack_off = merged_refusal(current, record)
             try:
                 await asyncio.to_thread(self._store.put, current)
             except OSError:
@@ -1804,7 +1815,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
         """Native pull-request tabs for the channel's newest open PRs (:mod:`..tabs`).
 
         The channel's own PR and its workers' -- the ones the context bar and the
-        board show, from this same pass -- at most two, newest first.
+        board show, from this same pass -- newest first, up to Slack's limit.
         """
         if record.slack_off:
             return
@@ -1866,6 +1877,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
             listing = git_ops.untracked_files(cwd, cap=_UNTRACKED_LIST_CAP)
             names, names_cut = listing if listing is not None else ([], False)
             chunks: list[bytes] = []
+            unread = False  # a new file this platform cannot read safely (Windows)
             remaining = MAX_VIEW_BYTES - len(body)
             for rel in names[:_MAX_UNTRACKED]:
                 if remaining <= 0:
@@ -1875,10 +1887,8 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                     names_cut = True  # never read a credential-shaped path
                     continue
                 section = render_untracked(cwd, rel, budget=remaining)
-                if section is None:
-                    continue
-                if section == OMITTED:
-                    names_cut = True  # a new file the tab cannot show: say so
+                if section is None or section in (OMITTED, UNREAD):  # not shown: say why
+                    unread, names_cut = unread or section == UNREAD, names_cut or section == OMITTED
                     continue
                 # The same whole-file screen as tracked files: a rendered new
                 # file is one hunk holding the whole file, and line-level
@@ -1896,9 +1906,10 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 chunks.append(section)
                 remaining -= len(section)
             names_cut = names_cut or len(names) > _MAX_UNTRACKED
-            branch = git_ops.current_branch(cwd) or record.branch
-            workers = (
-                worker_groups(
+            branch = checkout_reads.branch_in_thread(cwd) or record.branch
+            workers: list[DiffGroup] = []
+            if board is not None:
+                workers = worker_groups(
                     cwd,
                     board,
                     branch,
@@ -1907,9 +1918,6 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                     screen=lambda raw, cut: _screen_worker(cwd, raw, cut),
                     header=_worker_header,
                 )
-                if board is not None
-                else []
-            )
         except git_ops.SandboxUnavailable:
             return None
         # Every byte bound for Slack goes through the gateway's outbound
@@ -1923,6 +1931,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 tracked_truncated=body_cut,
                 untracked=tuple(_redact_bytes(chunk) for chunk in chunks),
                 untracked_truncated=names_cut,
+                untracked_unread=unread,
             )
             built = assemble_groups([channel_group, *workers])
         else:
@@ -1931,6 +1940,7 @@ class WorkspaceService(BoardCache, CodeTab, WorkerPrs, WorkerStatus):
                 tracked_truncated=body_cut,
                 untracked=[_redact_bytes(chunk) for chunk in chunks],
                 untracked_truncated=names_cut,
+                untracked_unread=unread,
             )
         base_label = (git_ops.default_branch_name(cwd) if record.base_ref else "") or base[:12]
         return built.content, redact_via_context(base_label), redact_via_context(branch)

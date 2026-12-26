@@ -30,6 +30,7 @@ are read fresh each time, so an unchanged world costs the live rows and nothing 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import os
@@ -41,28 +42,35 @@ from typing import Any, NamedTuple
 
 from aiohttp import web
 
-from kiro_crew import crew_mode
+from kiro_crew import crew_mode, history_archive_tail
+from kiro_crew.dashboard import session_approvals
 from kiro_crew.dashboard.conditional_get import conditional_json_response
+from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-from kiro_crew.dashboard.handlers.members import _deny_app_caller
-from kiro_crew.dashboard.session_activity import (
-    SessionActivity,
-    session_activity,
-    session_execution_active,
+from kiro_crew.dashboard.handlers.crew_worker_status import (  # noqa: F401
+    GROUP_APPROVAL,
+    GROUP_DONE,
+    GROUP_WAITING,
+    GROUP_WITH_CONDUCTOR,
+    GROUP_WORKING,
+    STATUS_ASKING,
+    STATUS_CLOSED,
+    STATUS_IDLE,
+    STATUS_NEEDS_APPROVAL,
+    STATUS_WORKING,
+    _group,
+    _looping,
+    _progress_of,
+    _report_answered,
+    _status,
 )
+from kiro_crew.dashboard.handlers.members import _deny_app_caller
+from kiro_crew.dashboard.session_activity import session_activity
 from kiro_crew.dashboard.slot_projection import summary_rows
 from kiro_crew.dashboard.slot_row_memo import is_posted_note_row
+from kiro_crew.preview_text import strip_markdown_preview
 
 logger = logging.getLogger(__name__)
-
-#: Worker statuses, in the vocabulary the side panel shows.
-STATUS_WORKING = "working"
-STATUS_IDLE = "idle"
-STATUS_NEEDS_APPROVAL = "needs_approval"
-#: A worker whose question card is open (one from before it was adopted); it
-#: waits on its conductor like a question report.
-STATUS_ASKING = "asking"
-STATUS_CLOSED = "closed"
 
 
 def _bad(code: str, message: str, status: int = 400) -> web.Response:
@@ -149,29 +157,6 @@ def _not_root() -> web.Response:
     )
 
 
-def _status(row: Mapping[str, Any], activity: tuple[SessionActivity, ...] = ()) -> str:
-    if row.get("pending_approval"):
-        return STATUS_NEEDS_APPROVAL
-    if row.get("needs_input"):
-        return STATUS_ASKING
-    if row.get("running") or row.get("subagents_running") or session_execution_active(activity):
-        return STATUS_WORKING
-    return STATUS_IDLE
-
-
-#: How the side panel groups workers. A worker never asks the person itself: its
-#: questions and blockers go to its conductor (``with_conductor``), which answers or
-#: asks the person in its own chat. The one thing a conductor cannot answer is a
-#: tool approval (``approval``), which the person resolves on the conductor's
-#: approval card. Then what is moving, what has not started, what is finished. The
-#: dashboard applies the same rule to live slot rows (``lib/crewWorkers.ts``).
-GROUP_APPROVAL = "approval"
-GROUP_WORKING = "working"
-GROUP_WITH_CONDUCTOR = "with_conductor"
-GROUP_WAITING = "waiting"
-GROUP_DONE = "done"
-
-
 class LedgerFacts(NamedTuple):
     """What a worker's ledger item on its root says: id, the card's line, and the
     item's own progress (``done``, ``with_conductor`` or ``""`` when it says neither).
@@ -179,7 +164,8 @@ class LedgerFacts(NamedTuple):
     An item placed on a remote crew also names that crew's instance id (``crew``),
     the ledger it sits on (``board``), its redacted title (it has no local session
     to read a title from) and the work item itself (``work_item``), which the
-    shared remote readers take."""
+    shared remote readers take. ``terminal`` says the item itself is closed
+    (accepted, rejected or abandoned); a ``done`` report alone leaves it open."""
 
     item: str = ""
     line: str = ""
@@ -188,62 +174,11 @@ class LedgerFacts(NamedTuple):
     board: str = ""
     title: str = ""
     work_item: Any = None
+    terminal: bool = False
 
 
 #: Ledger facts for a worker with no item on its root's ledger.
 NO_LEDGER = LedgerFacts()
-
-
-def _group(status: str, progress: str = "", looping: bool = False) -> str:
-    """The side panel group from real signals only.
-
-    A tool approval is ``approval``; a running turn or attached sub-agent is
-    ``working``; a closed tab, a closed ledger item, or a worker that reported
-    ``done`` is ``done``; a worker
-    that reported ``blocked`` or ``question`` (whatever its ``reason``), or one with
-    an open question card, waits on its conductor: ``with_conductor``. An idle
-    worker whose own loop will wake it (*looping*, ``ledger_wake.worker_looping``:
-    a bounded ``monitor_start`` loop waiting on CI) is still ``working``: the flow
-    runs, only the result is outside. Anything else is idle, ``waiting``: having
-    replied is not having finished.
-    """
-    if status == STATUS_NEEDS_APPROVAL:
-        return GROUP_APPROVAL
-    if status == STATUS_WORKING:
-        return GROUP_WORKING
-    if status == STATUS_CLOSED or progress == GROUP_DONE:
-        return GROUP_DONE
-    if status == STATUS_ASKING or progress == GROUP_WITH_CONDUCTOR:
-        return GROUP_WITH_CONDUCTOR
-    if looping:
-        return GROUP_WORKING
-    return GROUP_WAITING
-
-
-def _looping(key: str) -> bool:
-    """Whether *key*'s session holds a loop that will wake it, as the ledger reads it."""
-    from kiro_crew import ledger_wake
-    from kiro_crew.autonudge import get_instance
-
-    return ledger_wake.worker_looping(get_instance(), key)
-
-
-#: Report statuses that mean the worker waits on its conductor.
-_WAITING_REPORTS = frozenset({"blocked", "question"})
-
-
-def _progress_of(item: Any) -> str:
-    """``done`` / ``with_conductor`` / ``""`` from a ledger item's own fields.
-
-    A ``blocked`` or ``question`` report is the conductor's to answer whatever its
-    ``reason`` says: a ``needs_human`` reason tells the conductor to ask the person
-    in its own chat, never the side panel to show the worker as needing them.
-    """
-    if getattr(item, "is_terminal", False) or getattr(item, "status", None) == "done":
-        return GROUP_DONE
-    if getattr(item, "status", None) in _WAITING_REPORTS:
-        return GROUP_WITH_CONDUCTOR
-    return ""
 
 
 def _last_activity(row: Mapping[str, Any]) -> str:
@@ -303,6 +238,10 @@ CACHE_ROOTS = 64
 CACHE_ROOT_SESSIONS = 10_000
 #: The longest closed-worker title or agent name kept; a longer one is read each time.
 CACHE_TITLE_CHARS = 512
+#: The most closed workers one list answer carries, newest first, unless the request
+#: asks for more (``?closed_limit=``). A root's closed workers only ever grow, so the
+#: answer names how many it left out (``closed_omitted``) instead of growing with them.
+CLOSED_WORKERS_PAGE = 200
 
 
 class _Board(NamedTuple):
@@ -392,16 +331,33 @@ def _tree_epoch() -> int | None:
         return int(_tree_seen[1])
 
 
+def _created_at() -> dict[str, int]:
+    """Each session's creation time from the session tree's creation records, ``{}``
+    when the tree cannot answer. In memory."""
+    try:
+        from kiro_crew.crew_log.session_tree_projection import projection
+
+        return {slot: at for slot, (_by, at) in projection().created().items()}
+    except Exception:
+        logger.debug("crew workers: no creation times for closed workers", exc_info=True)
+        return {}
+
+
 def _closed_and_parents(
     entry: _RootCache, root: str, live_keys: frozenset[str]
 ) -> tuple[list[str], dict[str, str]]:
-    """:func:`_closed_workers` and the closed keys' ``crew_mode.persisted_parents``,
-    walked again only when the session tree or the live keys changed. In memory."""
+    """:func:`_closed_workers`, newest created first (a key with no creation record
+    last), and the closed keys' ``crew_mode.persisted_parents``, walked again only
+    when the session tree or the live keys changed. In memory."""
     epoch = _tree_epoch()
     walk = entry.walk
     if epoch is not None and walk is not None and walk[0] == epoch and walk[1] == live_keys:
         return walk[2], walk[3]
     closed = _closed_workers(root, set(live_keys))
+    if closed:
+        born = _created_at()
+        # Stable: keys created at the same time keep the walk's key order.
+        closed.sort(key=lambda key: born.get(key, 0), reverse=True)
     every = crew_mode.persisted_parents() if closed else {}
     parents = {key: every[key] for key in closed if key in every}
     if epoch is not None and len(closed) <= CACHE_ROOT_SESSIONS:
@@ -409,6 +365,20 @@ def _closed_and_parents(
     else:
         entry.walk = None
     return closed, parents
+
+
+def _closed_page(
+    closed: list[str], limit: int, parents: dict[str, str], keep: Iterable[str]
+) -> list[str]:
+    """The newest *limit* of *closed* (newest first), every closed key in *keep*, and
+    the closed leads above each of them up to the root, so a listed worker keeps its
+    lead's row however old that lead is. In memory."""
+    known, listed = set(closed), set()
+    for key in [*closed[:limit], *keep]:
+        while key in known and key not in listed:
+            listed.add(key)
+            key = parents.get(key, "")
+    return [key for key in closed if key in listed]
 
 
 def _board_reader(
@@ -574,7 +544,20 @@ def _closed_rows(state: Any, key: str) -> list[dict[str, Any]] | None:
     if log is None:
         return None
     try:
-        rows = log.read_messages_chained_tail(f"dashboard:{key}", CLOSED_LANE_ROWS)
+        history_key = f"dashboard:{key}"
+        rows = history_archive_tail.live_or_archived(
+            log,
+            history_key,
+            lambda: log.read_messages_chained_tail(history_key, CLOSED_LANE_ROWS),
+            # Each file's archived rows are newer than any row of the file before it.
+            lambda: history_archive_tail.read_newest_first(
+                log,
+                history_key,
+                lambda newest: list(itertools.islice(newest, CLOSED_LANE_ROWS))[::-1],
+                chained=True,
+            ),
+            chained=True,
+        )
     except Exception:
         logger.debug("crew timeline: no transcript for closed %s", key, exc_info=True)
         return None
@@ -604,14 +587,20 @@ def _ledger_items(root: str) -> dict[str, LedgerFacts]:
     from kiro_crew.dashboard.handlers import work_ledger_board
 
     def redacted(text: str) -> str:
-        value = work_ledger_board._redact_deep({"line": text}).get("line")
-        return _one_line(value if isinstance(value, str) else "")
+        # The markdown is stripped before the redaction, as _redacted_preview does, so
+        # marks that split a credential cannot join it back after the redactor ran.
+        value = work_ledger_board._redact_deep({"line": _markdown_line(text)}).get("line")
+        return value[:WORKER_LINE_MAX] if isinstance(value, str) else ""
 
+    board = session_ledger.ledger_key(root)
     out: dict[str, LedgerFacts] = {}
     remote: list[Any] = []
     for worker, item in _ledger_work_items(root, remote).items():
         out[worker] = LedgerFacts(
-            item.item_id, redacted(item.summary or item.title), _progress_of(item)
+            item.item_id,
+            redacted(item.summary or item.title),
+            _progress_of(item, _report_answered(board, item)),
+            terminal=bool(getattr(item, "is_terminal", False)),
         )
     for item in remote:
         # Keyed by the item, never by the peer's slot key: that key names no
@@ -619,11 +608,12 @@ def _ledger_items(root: str) -> dict[str, LedgerFacts]:
         out[REMOTE_KEY_PREFIX + item.item_id] = LedgerFacts(
             item.item_id,
             redacted(item.summary or item.title),
-            _progress_of(item),
+            _progress_of(item, _report_answered(board, item)),
             crew=str(item.worker_instance_id),
-            board=session_ledger.ledger_key(root),
+            board=board,
             title=redacted(item.title),
             work_item=item,
+            terminal=bool(getattr(item, "is_terminal", False)),
         )
     return out
 
@@ -703,6 +693,16 @@ def _one_line(text: str) -> str:
         line = raw.strip().strip("*_`#> ").strip()
         if line:
             return line[:WORKER_LINE_MAX]
+    return ""
+
+
+def _markdown_line(text: str) -> str:
+    """The first line of *text* that reads as text once its markdown is stripped."""
+    for raw in text.splitlines():
+        line = strip_markdown_preview(raw)
+        # A line made only of mark characters says nothing, so the next one is read.
+        if line.strip("*_`#> "):
+            return line
     return ""
 
 
@@ -816,16 +816,48 @@ def _remote_facts(state: Any, remote: list[tuple[str, LedgerFacts]]) -> dict[str
     return out
 
 
+def _wake_rows(state: Any, rows: list[dict[str, Any]], root: str, bot: str) -> list[dict[str, Any]]:
+    """The turns apps woke Bot *bot* in (``crew_api_bot_wake_view``), as rows of its
+    thread *root*: the running ones read from their live rows, then the ended ones."""
+    from kiro_crew.dashboard import crew_api_bot_wake_view as wake_view
+
+    if not bot:
+        return []
+    get_slot = getattr(state, "get_slot", None)
+    keys = wake_view.live_keys(bot)
+    live: dict[str, tuple[str, str, str]] = {}
+    for row in rows:
+        if row.get("key") not in keys:
+            continue
+        key = str(row.get("key"))
+        live_slot = get_slot(key) if callable(get_slot) else None
+        activity = session_activity(state, live_slot) if live_slot is not None else ()
+        status = _status(row, activity)
+        live[key] = (status, _group(status, ""), _last_activity(row))
+    return wake_view.rows_for(bot, live, root)
+
+
 async def api_crew_workers(request: web.Request) -> web.Response:
-    """GET /api/chat/slots/{slot}/crew-workers -- one Crew Mode root's workers."""
+    """GET /api/chat/slots/{slot}/crew-workers -- one Crew Mode root's workers.
+
+    Every live worker, the newest ``closed_limit`` closed ones
+    (:data:`CLOSED_WORKERS_PAGE` by default), the closed ones with an open ledger item
+    and the closed leads of those listed (:func:`_closed_page`); ``closed_omitted``
+    counts the rest."""
     refused = await _gate(request, "crew_mode.workers")
     if refused is not None:
         return refused
+    try:
+        closed_limit = int(request.query.get("closed_limit", CLOSED_WORKERS_PAGE))
+        if closed_limit < 0:
+            raise ValueError(closed_limit)
+    except ValueError:
+        return _bad("invalid_closed_limit", "closed_limit must be a whole number, 0 or more")
     state = request.app["state"]
     root = request.match_info.get("slot", "")
     rows = await _stamped_rows(state)
     root_closed = False
-    kind = _live_root(rows, root)[0]
+    kind, root_row = _live_root(rows, root)
     if not kind:
         # A closed root (its tab gone, its saved session a known root) still has
         # workers: the list is read from saved data, and says so, so a worker page
@@ -848,6 +880,7 @@ async def api_crew_workers(request: web.Request) -> web.Response:
         [*(str(row.get("key")) for row in live), *closed],
     )
     workers: list[dict[str, Any]] = []
+    born = _created_at()
     get_slot = getattr(state, "get_slot", None)
     for row in live:
         key = str(row.get("key"))
@@ -856,14 +889,16 @@ async def api_crew_workers(request: web.Request) -> web.Response:
         status = _status(row, activity)
         facts = items.get(key, NO_LEDGER)
         item, line = facts.item, facts.line
+        looping = status == STATUS_IDLE and _looping(key)
         workers.append(
             {
                 "key": key,
                 "title": str(row.get("title") or ""),
                 "agent": str(row.get("agent") or ""),
                 "status": status,
-                "group": _group(status, facts.progress, status == STATUS_IDLE and _looping(key)),
+                "group": _group(status, facts.progress, looping, bool(row.get("interrupted"))),
                 "last_activity": _last_activity(row),
+                "created_at": born.get(key, 0),
                 "ledger_item": item,
                 "summary": _worker_line(row, line, live_slot),
                 "created_by": str(row.get("created_by") or ""),
@@ -871,10 +906,16 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                 "approval": _approval_of(row),
             }
         )
+    # Kept whatever their age: the leads of live workers, and closed workers whose
+    # ledger item is still open (stuck work its milestone reopens), a done report
+    # awaiting acceptance included.
+    keep = [_dispatcher_of(row) for row in live]
+    keep += [k for k in closed if items.get(k, NO_LEDGER).item and not items[k].terminal]
+    shown = _closed_page(closed, closed_limit, parents, keep)
     closed_meta = await asyncio.to_thread(
-        _cached_closed_titles, cache, state, [*closed, root] if root_closed else closed, live_keys
+        _cached_closed_titles, cache, state, [*shown, root] if root_closed else shown, live_keys
     )
-    for key in closed:
+    for key in shown:
         item, line = items.get(key, NO_LEDGER)[:2]
         title, agent = closed_meta.get(key, ("", ""))
         workers.append(
@@ -885,6 +926,7 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                 "status": STATUS_CLOSED,
                 "group": GROUP_DONE,
                 "last_activity": "",
+                "created_at": born.get(key, 0),
                 "ledger_item": item,
                 "summary": line,
                 "created_by": "",
@@ -904,6 +946,7 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                     "status": status,
                     "group": _group(status, facts.progress),
                     "last_activity": "",
+                    "created_at": 0,
                     "ledger_item": facts.item,
                     "summary": facts.line,
                     "created_by": root,
@@ -913,7 +956,19 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                     "remote_crew": name,
                 }
             )
+    wakes_omitted = 0
+    if kind == ROOT_KIND_MATE:
+        bot = str(root_row.get("agent") or "") if root_row else closed_meta.get(root, ("", ""))[1]
+        workers.extend(_wake_rows(state, rows, root, bot))
+        from kiro_crew.dashboard import crew_api_bot_wake_view
+
+        wakes_omitted = crew_api_bot_wake_view.evicted(bot) if bot else 0
     out: dict[str, Any] = {"root": root, "workers": workers}
+    if wakes_omitted:
+        # Ended wakes past the ones the list keeps: counted, never loadable.
+        out["wakes_omitted"] = wakes_omitted
+    if len(closed) > len(shown):
+        out["closed_omitted"] = len(closed) - len(shown)
     from kiro_crew.dashboard.handlers.crew_pause import pause_view
 
     paused = await asyncio.to_thread(pause_view, root)
@@ -982,22 +1037,85 @@ def _instance_of(value: Any) -> str:
     return ""
 
 
-#: The three decisions the conductor's approval card offers, as the per-slot
-#: approve route spells them. Nothing wider (no command or base grants, no YOLO).
-_CARD_ACTIONS = {"approve": "approved", "reject": "rejected_once", "trust": "trust"}
+#: The decisions the conductor's approval card offers, as the per-slot approve route
+#: spells them: three, and a deny-rule override card's own two. Nothing wider (no
+#: command or base grants, no YOLO).
+_CARD_ACTIONS = {
+    "approve": "approved",
+    "reject": "rejected_once",
+    "trust": "trust",
+    **{decision: decision for decision in DENY_OVERRIDE_ACTIONS},
+}
+
+
+def _coordinator_refusal(
+    record: Mapping[str, Any], action: str, body: Mapping[str, Any]
+) -> web.Response | None:
+    """Why the card may not give *action* to the coordinator request *record*, else ``None``.
+
+    Such a request (a spawn's, a sub-agent's) has no transcript row and no mid: the
+    decision is pinned to the record instance the card showed, the same target the
+    normal approvals route requires, so a stale card cannot decide a same-id record
+    that replaced it. Trust is not offered for these. An override card takes only its
+    own two allows, and no other card takes them.
+    """
+    from kiro_crew.dashboard.interaction_coordinator import is_override_record
+
+    if action == "trust":
+        return _bad("trust_not_grantable", "this request cannot be trusted from the card")
+    instance = _instance_of(body.get("request_instance"))
+    if not instance:
+        return _bad("approval_target_required", "request_instance is required for this request")
+    if record.get("instance") != instance:
+        return _bad("approval_not_pending", "that request is no longer pending", status=404)
+    overrides = action in DENY_OVERRIDE_ACTIONS
+    if action != "rejected_once" and is_override_record(record) != overrides:
+        return _bad(
+            "deny_override_not_offered" if overrides else "deny_override_card_answer",
+            "this request does not take that decision",
+        )
+    return None
+
+
+def _decide_coordinator(
+    request: web.Request, state: Any, request_id: str, action: str, body: Mapping[str, Any]
+) -> web.Response:
+    """Settle the coordinator request *request_id* with *action*, once."""
+    from kiro_crew.shared_crew import decisions as shared_decisions
+
+    future = state._approval_futures.get(request_id)
+    if action == "approved" and future and session_approvals.says_session(request, body):
+        session_approvals.note_session_yes(future)
+    reply = shared_decisions.resolve_state_approval(
+        state, request, request_id, action != "rejected_once", action, ""
+    )
+    if reply is None:
+        return _bad("approval_not_pending", "that request is no longer pending", status=404)
+    return shared_decisions.respond(reply)
 
 
 async def api_crew_worker_approve(request: web.Request) -> web.Response:
     """POST /api/chat/slots/{slot}/crew-workers/{worker}/approve -- the approval card.
 
-    Body: ``{action: approve | reject | trust, request_id, request_mid?}``. The
-    person decides one of *worker*'s pending tool approvals from its conductor's
-    pane. Owner only, app tokens answered 404 (the side panel's gate); the worker
-    must be one of this live root's workers. The decision itself is the existing
-    per-slot approve route's, resolved on the WORKER slot: Approve and Reject are
-    one-time and pinned to the request the card showed; Trust this worker is that
-    route's ``trust`` for the worker's own slot (in memory, gone on a restart).
+    Body: ``{action, request_id, request_mid? | request_instance?}``, *action* one of
+    ``approve``, ``reject``, ``trust`` or a deny-rule override card's
+    ``deny_override_once`` / ``deny_override_session``. The person decides one of
+    *worker*'s pending tool approvals from its conductor's pane. Owner only, app tokens
+    answered 404 (the side panel's gate); the worker must be one of this live root's
+    workers. The decision itself is the existing per-slot approve route's, resolved on
+    the WORKER slot: every one but Trust is pinned to the request the card showed; Trust
+    this worker is that route's ``trust`` for the worker's own slot (in memory, gone on
+    a restart). An override is the machine owner's alone (``session_approvals
+    .owners_press``). An ``approve`` that says ``scope: "session"`` is kept for what the
+    card says it covers (``session_approvals.says_session``).
     """
+    from kiro_crew.dashboard.deny_override import wake_foreign_writes
+
+    # Read when the press arrives, before any await: a Trust press clears the worker's
+    # job-wake mark only if no foreign write came since
+    # (``slot_approve.api_chat_slot_approve``).
+    early = request.app["state"].get_slot(request.match_info.get("worker", ""))
+    early_writes = wake_foreign_writes(early) if early is not None else -1
     refused = await _gate(request, "crew_mode.approve")
     if refused is not None:
         return refused
@@ -1014,7 +1132,30 @@ async def api_crew_worker_approve(request: web.Request) -> web.Response:
     request_id = body.get("request_id")
     request_mid = body.get("request_mid")
     if action is None:
-        return _bad("invalid_action", "action must be approve, reject or trust")
+        return _bad("invalid_action", "that is not a decision the approval card offers")
+    # A relayed pane answers one call at a time: a standing grant would outlive
+    # its capability (instance_pane_marker.refuses_standing_approval).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        STANDING_APPROVAL_REFUSED,
+        refuses_standing_approval,
+    )
+
+    if refuses_standing_approval(request, action):
+        return web.json_response(
+            {
+                "error": "a relayed pane can only approve or reject this one call",
+                "code": STANDING_APPROVAL_REFUSED,
+            },
+            status=403,
+        )
+    if action in DENY_OVERRIDE_ACTIONS and not session_approvals.owners_press(request):
+        # A Shared Crew teammate passes the gate above and is not the machine owner.
+        _audit_card(root, worker, action, ok=False)
+        return _bad(
+            "deny_override_owner_only",
+            "only the machine owner can override a security rule here",
+            status=403,
+        )
     if not isinstance(request_id, str) or not request_id:
         return _bad("missing_request_id", "request_id is required")
     rows = await _stamped_rows(state)
@@ -1027,27 +1168,19 @@ async def api_crew_worker_approve(request: web.Request) -> web.Response:
     slot = state.get_slot(worker)
     if slot is None:
         return _bad("worker_closed", "that crew member's tab is closed", status=409)
+    # A worker replaced since the press arrived is not the one it vouched for.
+    wake_writes = early_writes if slot is early else -1
     # The slot approve route reads the worker's pending cards from its transcript.
     refused = await _load_worker_window(state, root, worker, slot)
     if refused is not None:
         return refused
-    coordinator = state._pending_approvals.get(request_id)
-    if isinstance(coordinator, dict) and coordinator.get("slot") == worker:
-        # A coordinator approval (e.g. a spawn) has no transcript row and no mid:
-        # pin it to the record instance the card showed, the same target the
-        # normal approvals route requires, so a stale card cannot decide a
-        # same-id record that replaced it. Trust is not offered for these.
-        if action == "trust":
-            return _bad("trust_not_grantable", "this request cannot be trusted from the card")
-        instance = _instance_of(body.get("request_instance"))
-        if not instance:
-            return _bad("approval_target_required", "request_instance is required for this request")
-        if coordinator.get("instance") != instance or not state.resolve_state_approval(
-            request_id, action == "approved"
-        ):
-            return _bad("approval_not_pending", "that request is no longer pending", status=404)
-        _audit_card(root, worker, action, ok=True)
-        return web.json_response({"ok": True})
+    record = state._pending_approvals.get(request_id)
+    if isinstance(record, dict) and record.get("slot") == worker:
+        resp = _coordinator_refusal(record, action, body)
+        if resp is None:
+            resp = _decide_coordinator(request, state, request_id, action, body)
+        _audit_card(root, worker, action, ok=resp.status < 300)
+        return resp
     if action != "trust" and not (isinstance(request_mid, str) and request_mid):
         # Never a bare-id decide from the card: it names the request it means.
         return _bad("approval_target_required", "request_mid is required for this request")
@@ -1056,9 +1189,15 @@ async def api_crew_worker_approve(request: web.Request) -> web.Response:
         # Pinned to the exact request the card showed: a stale card cannot pick a
         # same-id request that replaced it.
         decided.update(origin="native", request_mid=request_mid)
+    if action == "approved" and body.get("scope") == "session":
+        # The button that names what a yes covers for the session (``session_allow``).
+        decided["scope"] = "session"
     from kiro_crew.dashboard import chat_handlers
 
     request["kirocrew_crew_worker_approve"] = (worker, decided)
+    # The card's conductor, which a Trust press checks as the worker's creator.
+    request["kirocrew_crew_worker_root"] = root
+    request["kirocrew_crew_worker_wake_writes"] = wake_writes
     resp = await chat_handlers.api_chat_slot_approve(request)
     _audit_card(root, worker, action, ok=resp.status < 300)
     return resp
@@ -1157,8 +1296,12 @@ def _lane_model(row: Mapping[str, Any]) -> dict[str, str]:
     return {"model": default, "model_source": MODEL_DEFAULT}
 
 
-def _lane_head(row: Mapping[str, Any], role: str) -> dict[str, Any]:
-    status = _status(row)
+def _lane_head(state: Any, row: Mapping[str, Any], role: str) -> dict[str, Any]:
+    # The status the Workers list reads (``api_crew_workers``): a session's
+    # background work, such as a running workflow, counts as working.
+    get_slot = getattr(state, "get_slot", None)
+    live_slot = get_slot(str(row.get("key"))) if callable(get_slot) else None
+    status = _status(row, session_activity(state, live_slot) if live_slot is not None else ())
     return {
         "key": str(row.get("key")),
         "title": str(row.get("title") or ""),
@@ -1203,8 +1346,8 @@ async def api_crew_timeline(request: web.Request) -> web.Response:
         if not _closed_root_kind(state, root):
             return _not_root()
         root_closed = True
-    heads = [] if root_row is None else [_lane_head(root_row, "conductor")]
-    heads.extend(_lane_head(row, "worker") for row in _tree_workers(rows, root))
+    heads = [] if root_row is None else [_lane_head(state, root_row, "conductor")]
+    heads.extend(_lane_head(state, row, "worker") for row in _tree_workers(rows, root))
     windows: list[list[dict[str, Any]]] = []
     for head in heads:
         slot = state.get_slot(head["key"])
@@ -1235,6 +1378,7 @@ async def api_crew_timeline(request: web.Request) -> web.Response:
     items = await asyncio.to_thread(
         _crew_ledger_items, root, [*(str(lane["key"]) for lane in lanes), *closed]
     )
+    interrupted = {str(row.get("key")) for row in rows if row.get("interrupted")}
     for lane in lanes:
         lane["group"] = _group(
             lane["status"],
@@ -1242,6 +1386,7 @@ async def api_crew_timeline(request: web.Request) -> web.Response:
             lane["role"] == "worker"
             and lane["status"] == STATUS_IDLE
             and _looping(str(lane["key"])),
+            lane["role"] == "worker" and lane["key"] in interrupted,
         )
 
     def closed_lanes(keys: list[str], role: str) -> list[dict[str, Any]]:
@@ -1282,6 +1427,7 @@ async def api_crew_timeline(request: web.Request) -> web.Response:
         # The closed conductor's lane comes first, as a live one does.
         lanes[:0] = await asyncio.to_thread(closed_lanes, [root], "conductor")
     lanes.extend(await asyncio.to_thread(closed_lanes, closed, "worker"))
+    await asyncio.to_thread(crew_timeline.add_billed_credits, lanes, now=now)
     no_record = any(lane.get("record") is False for lane in lanes)
     live = any(lane["running"] or lane["waiting"] for lane in lanes)
     # Off the event loop like the lane derivation: pairing scans every seed
@@ -1336,7 +1482,10 @@ async def api_crew_worker_steer(request: web.Request) -> web.Response:
     message = body.get("message") if isinstance(body, dict) else None
     if not isinstance(message, str) or not message.strip():
         return _bad("message_empty", "message is empty")
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
     from kiro_crew.dashboard.session_control_parts.session_messaging import MAX_SEND_MESSAGE_CHARS
+    from kiro_crew.shared_crew.attribution import author_meta
+    from kiro_crew.shared_crew.identity import actor_of
 
     if len(message) > MAX_SEND_MESSAGE_CHARS:
         return _bad("message_too_long", f"message exceeds {MAX_SEND_MESSAGE_CHARS} characters")
@@ -1365,7 +1514,15 @@ async def api_crew_worker_steer(request: web.Request) -> web.Response:
     refused = await _load_worker_window(state, root, worker, slot, rows)
     if refused is not None:
         return refused
-    delivered = await _deliver_as_person(state, slot, message, root=root, worker=worker)
+    delivered = await _deliver_as_person(
+        state,
+        slot,
+        message,
+        root=root,
+        worker=worker,
+        author=author_meta(actor_of(request)),
+        owner=is_host_owner_dashboard_request(request),
+    )
     queue_id = delivered.pop("queue_id", "")
     if delivered.pop("requeued", False):
         # Requeued by the turn's teardown: its hold is on the entry, recorded at delivery.
@@ -1516,15 +1673,23 @@ async def person_steer(
 
 
 async def _deliver_as_person(
-    state: Any, slot: Any, message: str, *, root: str = "", worker: str = ""
+    state: Any,
+    slot: Any,
+    message: str,
+    *,
+    root: str = "",
+    worker: str = "",
+    author: dict | None = None,
+    owner: bool = False,
 ) -> dict[str, Any]:
     """Steer *message* into *slot*'s running turn, else queue it; the composer's helpers.
 
     ``user_origin=True`` and ``directive_user_origin=True`` are what the composer
-    passes for its own human: this text is the dashboard owner's, typed into the side
-    panel's view of the worker. The containment stamp is taken before any await, as
-    the composer takes it, so the queue drain re-checks the audience it was admitted
-    under.
+    passes for its own human: this text is *author*'s (the owner or a teammate the
+    route's gate admits), typed into the side panel's view of the worker, and its row,
+    ``steer_push`` frame and queue entry name them as a composer send's do. *owner* says
+    the machine owner typed it, as the composer does for its own send. The
+    containment stamp is taken before any await, so the drain re-checks its audience.
     """
     from kiro_crew.dashboard.chat_delivery import (
         STEER_REQUEUED,
@@ -1549,7 +1714,9 @@ async def _deliver_as_person(
             slot,
             message,
             user_origin=True,
+            owner_origin=owner,
             admission=containment_meta(state, slot),
+            author=author,
         )
         if owns_hold and outcome not in (STEER_STEERED, STEER_REQUEUED):
             # Refused outright. A requeued steer keeps its hold for the teardown's
@@ -1571,7 +1738,13 @@ async def _deliver_as_person(
                 "requeued": True,
             }
     queue_id = queue_for_next_turn(
-        state, slot, message, directive_user_origin=True, composer_send=True
+        state,
+        slot,
+        message,
+        directive_user_origin=True,
+        directive_owner_origin=owner,
+        composer_send=True,
+        author=author,
     )
     started = False
     if not slot.running:

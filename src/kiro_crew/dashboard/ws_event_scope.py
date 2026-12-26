@@ -71,9 +71,10 @@ log                     Gateway log stream (broad)
 
 ## Scope declarations are SELF-declared
 
-Every scope above is read from the app's own ``app.json``. Nothing in this module
-consults an install-time approval, so an app can widen itself by writing
-``slots:all`` into its manifest -- which is consistent with the trust model
+Every scope above is read from the app's own ``app.json``. A fresh install grants
+what the manifest declares with no consent step, and only an update's added entries
+wait for the owner (``staged_app_grants``), so an app can widen itself by shipping
+``slots:all`` in its manifest -- which is consistent with the trust model
 (installing an app already grants it in-process gateway privilege) but means the
 tiers are a *structuring* mechanism plus an audit trail, not a barrier against a
 hostile manifest. The one asymmetric check is ``exposeToApps``: cross-app
@@ -99,7 +100,12 @@ from typing import TYPE_CHECKING, Any
 # which the current import order satisfies (state_parts/slots_push.py imports us lazily inside
 # broadcast_ws, and ws.py imports us before apps.manager). Kept top-level per
 # the top-level-imports guideline.
-from kiro_crew.apps.manager import get_app_manifest, is_app_enabled, staged_app_grants
+from kiro_crew.apps.manager import (
+    app_token_cutoff,
+    get_app_manifest,
+    is_app_enabled,
+    staged_app_grants,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -165,19 +171,21 @@ def _audit_decision(app: str, event_type: str, outcome: str, dedup_reason: str) 
         # circular import: sel.py loads config that transitively pulls in
         # ``kiro_crew.dashboard`` submodules — import lazily.
         from kiro_crew.sel import sel as _sel
+
         _sel().log_api_access(
             caller=app,
             operation="ws_event_scope",
             outcome=outcome,
             source="ws_event_scope",
-            resources=(
-                f"{event_type} (suppressed={suppressed})" if suppressed else event_type
-            ),
+            resources=(f"{event_type} (suppressed={suppressed})" if suppressed else event_type),
         )
     except Exception as exc:
         logger.debug(
             "ws_event_scope: SEL audit for %s %s/%s failed: %s",
-            outcome, app, event_type, exc,
+            outcome,
+            app,
+            event_type,
+            exc,
         )
 
 
@@ -204,14 +212,16 @@ def _audit_allow(app: str, event_type: str) -> None:
 # Events that are always delivered regardless of app scope (no sensitive data)
 # ---------------------------------------------------------------------------
 
-_TIER0_ALWAYS = frozenset({
-    "dashboard",
-    # Dashboard-wide progress signals with no user data.
-    "refresh",
-    "update_progress",
-    # A harness's model list just filled; the payload is empty.
-    "models_changed",
-})
+_TIER0_ALWAYS = frozenset(
+    {
+        "dashboard",
+        # Dashboard-wide progress signals with no user data.
+        "refresh",
+        "update_progress",
+        # A harness's model list just filled; the payload is empty.
+        "models_changed",
+    }
+)
 
 #: Owner-only ``dashboard`` status fields (the checkout and a path in the operator's
 #: home), removed for every app reader on the WebSocket and the SSE stream alike.
@@ -230,55 +240,114 @@ def strip_owner_only_status(data: dict[str, Any]) -> dict[str, Any]:
 # subject to slot-visibility filtering.  Subagent events are a subset.
 # ---------------------------------------------------------------------------
 
-_SLOT_SCOPED_EVENTS = frozenset({
-    # Chat content
-    "chat_chunk", "chat_thinking", "chat_status", "chat_message", "chat_done",
-    "chat_segment", "chat_append", "chat_message_update", "chat_variant_switch",
-    # Side-conversation channel (``broadcast_side_result``); carries ``slot``.
-    "chat.side_result",
-    # Reply-thread channel (``broadcast_thread_reply``); carries ``slot``.
-    "chat.thread_reply",
-    "heartbeat", "context_usage",
-    # Tool / queue
-    "tool_call", "tool_result",
-    "queue_push", "queue_cancel", "queue_edit", "queue_pop", "queue_reorder",
-    "steer_push",
-    # Slot metadata / lifecycle
-    "slot_title", "slot_clear", "slot_agent_switch", "todo_update",
-    # The slot's own MCP session report. Slot-scoped like todo_update and for the
-    # same reason: it carries ``slot`` and describes only that slot's session, so
-    # a token already scoped to the slot learns nothing wider from it.
-    "mcp_report_update",
-    "activity_event", "session_summary",
-    # Voice
-    "voice_chunk", "voice_complete", "voice_error",
-    # Approvals, question cards and an MCP elicitation answer (carry a slot field)
-    "approval", "approval_resolved", "question_card", "elicitation_resolved",
-    # Subagent lifecycle. Every one of these is fired through
-    # ``SubagentManager._fire_event`` and reaches the wire via
-    # ``broadcast_ws(etype, ...)`` with a VARIABLE etype (the ``_subagent_event``
-    # closure in slack/gateway_runtime/subagent_wiring.py), so a guard that scans
-    # broadcast call sites for string literals cannot see them --
-    # ``test_fire_event_names_are_classified`` reads the
-    # emitter's own literals instead. Each payload carries id + slot.
-    "subagent_spawn", "subagent_done", "subagent_tool", "subagent_chunk",
-    "subagent_snapshot", "subagent_status", "subagent_queued",
-    "subagent_stalled", "subagent_retrying", "subagent_recovering",
-    "subagent_waiting", "subagent_resumed",
-    "subagent_injection_failed",
-    # Slack-gateway driven, slot-scoped
-    "autonudge_state", "batch_finished", "spawn_batch_started",
-    # Workflows / misc
-    "workflow_result_injected", "refine",
-})
+_SLOT_SCOPED_EVENTS = frozenset(
+    {
+        # Chat content
+        "chat_chunk",
+        "chat_thinking",
+        "chat_status",
+        "chat_message",
+        "chat_done",
+        # One turn ended, with how (``turn_end_event``); ids only.
+        "chat.turn.completed",
+        "chat_segment",
+        "chat_append",
+        "chat_message_update",
+        "chat_variant_switch",
+        # Side-conversation channel (``broadcast_side_result``); carries ``slot``.
+        "chat.side_result",
+        # Reply-thread channel (``broadcast_thread_reply``); carries ``slot``.
+        "chat.thread_reply",
+        "heartbeat",
+        "context_usage",
+        # Tool / queue
+        "tool_call",
+        "tool_result",
+        "queue_push",
+        "queue_cancel",
+        "queue_edit",
+        "queue_pop",
+        "queue_reorder",
+        "steer_push",
+        # Slot metadata / lifecycle
+        "slot_title",
+        "slot_clear",
+        "slot_agent_switch",
+        "todo_update",
+        # The slot's own MCP session report. Slot-scoped like todo_update and for the
+        # same reason: it carries ``slot`` and describes only that slot's session, so
+        # a token already scoped to the slot learns nothing wider from it.
+        "mcp_report_update",
+        "activity_event",
+        "session_summary",
+        # A chat's background tasks (``dashboard.background_tasks``); carry ``slot``.
+        "background_task_update",
+        "background_tasks_reset",
+        "background_wake_state",
+        "background_wake_turn",
+        "background_wake_turn_end",
+        # Voice
+        "voice_chunk",
+        "voice_complete",
+        "voice_error",
+        # Approvals, question cards and an MCP elicitation answer (carry a slot field)
+        "approval",
+        "approval_resolved",
+        "question_card",
+        "elicitation_resolved",
+        # Subagent lifecycle. Every one of these is fired through
+        # ``SubagentManager._fire_event`` and reaches the wire via
+        # ``broadcast_ws(etype, ...)`` with a VARIABLE etype (the ``_subagent_event``
+        # closure in slack/gateway_runtime/subagent_wiring.py), so a guard that scans
+        # broadcast call sites for string literals cannot see them --
+        # ``test_fire_event_names_are_classified`` reads the
+        # emitter's own literals instead. Each payload carries id + slot.
+        "subagent_spawn",
+        "subagent_done",
+        "subagent_tool",
+        "subagent_chunk",
+        "subagent_thinking",
+        "subagent_tool_result",
+        "subagent_snapshot",
+        "subagent_status",
+        "subagent_queued",
+        "subagent_stalled",
+        "subagent_retrying",
+        "subagent_recovering",
+        "subagent_waiting",
+        "subagent_resumed",
+        "subagent_injection_failed",
+        "subagent_computer_use",
+        # Slack-gateway driven, slot-scoped
+        "autonudge_state",
+        "batch_finished",
+        "spawn_batch_started",
+        # Workflows / misc
+        "workflow_result_injected",
+        "refine",
+    }
+)
 
-_SUBAGENT_EVENTS = frozenset({
-    "subagent_spawn", "subagent_done", "subagent_tool", "subagent_chunk",
-    "subagent_snapshot", "subagent_status", "subagent_queued",
-    "subagent_stalled", "subagent_retrying", "subagent_recovering",
-    "subagent_waiting", "subagent_resumed",
-    "subagent_injection_failed",
-})
+_SUBAGENT_EVENTS = frozenset(
+    {
+        "subagent_spawn",
+        "subagent_done",
+        "subagent_tool",
+        "subagent_chunk",
+        "subagent_thinking",
+        "subagent_tool_result",
+        "subagent_snapshot",
+        "subagent_status",
+        "subagent_queued",
+        "subagent_stalled",
+        "subagent_retrying",
+        "subagent_recovering",
+        "subagent_waiting",
+        "subagent_resumed",
+        "subagent_injection_failed",
+        "subagent_computer_use",
+    }
+)
 
 #: Coalesced subagent frames emitted above ``SubagentEventCoalescer`` threshold
 #: (default 8 active subagents): ONE frame carries MANY subagents' rows, so
@@ -288,10 +357,12 @@ _SUBAGENT_EVENTS = frozenset({
 #: may not see (the same split already used for the ``slots`` re-push). The
 #: classification is what keeps them out of the unknown-event deny, which would
 #: cost an app all subagent status and output once the coalescer engages.
-_SUBAGENT_BATCH_EVENTS = frozenset({
-    "subagent_batch_update",
-    "subagent_batch_chunks",
-})
+_SUBAGENT_BATCH_EVENTS = frozenset(
+    {
+        "subagent_batch_update",
+        "subagent_batch_chunks",
+    }
+)
 
 #: Payload key holding the per-item list, per batch event type.
 _SUBAGENT_BATCH_ITEM_KEY = {
@@ -311,41 +382,52 @@ _SUBAGENT_BATCH_ITEM_KEY = {
 # floor so the denial is INTENTIONAL and audited with its own reason instead
 # of reading as a misconfiguration, and so a future literal broadcast of one
 # of these names cannot silently start reaching app tokens.
-MEMBER_LOG_EVENTS = frozenset({
-    "member_projection",   # types.WS_MEMBER_PROJECTION
-    "members_subscribed",  # types.WS_MEMBERS_SUBSCRIBED
-})
+MEMBER_LOG_EVENTS = frozenset(
+    {
+        "member_projection",  # types.WS_MEMBER_PROJECTION
+        "members_subscribed",  # types.WS_MEMBERS_SUBSCRIBED
+    }
+)
 
-_OWNER_ONLY_EVENTS = MEMBER_LOG_EVENTS | frozenset({
-    # Per-row slot metadata edits. Sent only to dashboard-user sockets that
-    # declared the capability; an app token gets its filtered full list.
-    "slot_patch",
-    # UI-guide state (``handlers/guide.py``, ``deliver_ws_owners``). The guide is
-    # the operator's own dashboard being steered; no app token may watch it.
-    "guide_update",
-    # A live-observation request to one owner tab (``handlers/guide.py``): ids
-    # only, but which controls the agent is asking about is the operator's own.
-    "guide_observe",
-    # One crewmate's dashboard field values
-    # (``handlers/member_dashboard_fields.FIELD_FRAME``). Sent through
-    # ``broadcast_ws_owners``, so an app token is already outside the socket set
-    # it reaches, and the classification guard does not scan that fan-out --
-    # classified anyway, for the reason the comment above this set gives: the
-    # frame carries work-ledger and crew-log values, which is what the whole
-    # ``/api/members`` surface withholds from an app, so the denial should be the
-    # intentional one with its own audit reason rather than the unknown-event
-    # floor, and a later literal broadcast of this name must not silently start
-    # reaching an app token.
-    "dashboard_fields",
-    # The outcome of one bulk Resume run (``chat_resume_all.RESUME_ALL_DONE_FRAME``,
-    # ``broadcast_ws_owners``): slot keys and refusal codes across every slot on
-    # the install, for the owner who pressed the button and no one else.
-    "resume_all_done",
-    # A person's steer into a Crew Mode worker was delivered but its ledger record
-    # failed in the background (``chat_api.crew_steer.CREW_STEER_UNRECORDED_FRAME``,
-    # ``broadcast_ws_owners``). Only the owner's own sends are steers.
-    "crew_steer_unrecorded",
-})
+_OWNER_ONLY_EVENTS = MEMBER_LOG_EVENTS | frozenset(
+    {
+        # Per-row slot metadata edits. Sent only to dashboard-user sockets that
+        # declared the capability; an app token gets its filtered full list.
+        "slot_patch",
+        # UI-guide state (``handlers/guide.py``, ``deliver_ws_owners``). The guide is
+        # the operator's own dashboard being steered; no app token may watch it.
+        "guide_update",
+        # A live-observation request to one owner tab (``handlers/guide.py``): ids
+        # only, but which controls the agent is asking about is the operator's own.
+        "guide_observe",
+        # One crewmate's dashboard field values
+        # (``handlers/member_dashboard_fields.FIELD_FRAME``). Sent through
+        # ``broadcast_ws_owners``, so an app token is already outside the socket set
+        # it reaches, and the classification guard does not scan that fan-out --
+        # classified anyway, for the reason the comment above this set gives: the
+        # frame carries work-ledger and crew-log values, which is what the whole
+        # ``/api/members`` surface withholds from an app, so the denial should be the
+        # intentional one with its own audit reason rather than the unknown-event
+        # floor, and a later literal broadcast of this name must not silently start
+        # reaching an app token.
+        "dashboard_fields",
+        # The outcome of one bulk Resume run (``chat_resume_all.RESUME_ALL_DONE_FRAME``,
+        # ``broadcast_ws_owners``): slot keys and refusal codes across every slot on
+        # the install, for the owner who pressed the button and no one else.
+        "resume_all_done",
+        # A person's steer into a Crew Mode worker was delivered but its ledger record
+        # failed in the background (``chat_api.crew_steer.CREW_STEER_UNRECORDED_FRAME``,
+        # ``broadcast_ws_owners``). Only the owner's own sends are steers.
+        "crew_steer_unrecorded",
+        # The Kiro Workflows router's revision (``kas_workflow_triggers.KAS_REVISION_FRAME``),
+        # sent through ``broadcast_ws_owners``. It carries only an integer, but it
+        # signals runs on the owner-only ``/api/workflows/kas/*`` surface, so it is
+        # classified for the same reason as ``dashboard_fields``: an app token's
+        # denial is audited as ``owner_only``, and a later literal broadcast of the
+        # name cannot silently start reaching an app token.
+        "kas_workflow_revision",
+    }
+)
 
 
 # ---------------------------------------------------------------------------
@@ -363,9 +445,11 @@ _OWNER_ONLY_EVENTS = MEMBER_LOG_EVENTS | frozenset({
 # plain `notification` declaration via `_GLOBAL_EVENT_DECLARATIONS` instead,
 # which is the strongest statement available for a payload that carries a
 # timestamp and nothing else.
-_SOURCE_FILTERED_EVENTS = frozenset({
-    "notification",
-})
+_SOURCE_FILTERED_EVENTS = frozenset(
+    {
+        "notification",
+    }
+)
 
 # The canonical `source` values a note can carry, set server-side and not
 # overridable from a request body:
@@ -390,12 +474,14 @@ _APP_SOURCE_PREFIX = "app:"
 #: ``notifications_clear`` joins them for the same reason: it fires with an
 #: empty payload when the WHOLE log is cleared, not just this app's slice, so
 #: it cannot be judged "own" either.
-_UNATTRIBUTED_NOTIFICATION_EVENTS = frozenset({
-    "notification_ack",
-    "notification_unack",
-    "notification_dismiss",
-    "notifications_clear",
-})
+_UNATTRIBUTED_NOTIFICATION_EVENTS = frozenset(
+    {
+        "notification_ack",
+        "notification_unack",
+        "notification_dismiss",
+        "notifications_clear",
+    }
+)
 
 #: `<app>.<channel_id>` (handlers/notifications_push) or `system.<kind>`
 #: (notifications/bus SYSTEM_CHANNELS) -- the prefix names the owner.
@@ -414,7 +500,7 @@ def notification_source_app(source: str) -> str:
     so comparing it against a bare app name silently never matches.
     """
     if source.startswith(_APP_SOURCE_PREFIX):
-        return source[len(_APP_SOURCE_PREFIX):]
+        return source[len(_APP_SOURCE_PREFIX) :]
     return ""
 
 
@@ -455,6 +541,8 @@ _GLOBAL_EVENT_DECLARATIONS: dict[str, str] = {
     # Channel mute/priority metadata only ({muted, priority}) -- same domain as
     # the notification events themselves, so it rides the same declaration.
     "notification_channel_settings": "notification",
+    # The gateway's Do Not Disturb state ({until, manual}) -- settings, no note content.
+    "notification_dnd": "notification",
     "sessions_restarting": "sessions",
     # A bare {"ts": ...} refresh signal -- no slot, no session key, no counts.
     # It says the session-health verdict moved and nothing about what it says, so
@@ -471,6 +559,8 @@ _GLOBAL_EVENT_DECLARATIONS: dict[str, str] = {
     # what the user is building, so it takes an explicit declaration rather
     # than riding Tier 0. Same treatment as artifact_update above.
     "skills.pending_changed": "skills",
+    # A bare {"active": bool}, scoped with the queue it is read from.
+    "skills.drafting_changed": "skills",
     # Metadata only ({action, source, count}): no rule text, no repo scope, no row
     # key, and only for the GLOBAL store an app token's read resolves to
     # (``kiro_crew.lesson_events``). Still an explicit declaration rather than Tier
@@ -550,9 +640,7 @@ def global_event_declared(event_type: str, allowed_events: frozenset[str]) -> bo
     return required_decl in allowed_events or f"{required_decl}:all" in allowed_events
 
 
-def slots_envelope_extras(
-    allowed_events: frozenset[str], *, yolo: bool
-) -> dict[str, bool]:
+def slots_envelope_extras(allowed_events: frozenset[str], *, yolo: bool) -> dict[str, bool]:
     """The envelope fields beyond ``data`` an app token may see on ``slots``.
 
     Returns only the permitted keys -- an omitted key must be left OUT of the
@@ -581,6 +669,7 @@ _WILDCARD_SCOPES: frozenset[str] = frozenset(
 # ---------------------------------------------------------------------------
 # Allowed-event set computation (called once at WS connect time)
 # ---------------------------------------------------------------------------
+
 
 def build_allowed_event_set(events_declared: list[str]) -> frozenset[str]:
     """Convert a raw ``permissions.events`` list into a normalised frozenset.
@@ -835,6 +924,7 @@ def _decide_ws_event(
 # Slot visibility helpers
 # ---------------------------------------------------------------------------
 
+
 def _slot_visible(
     slot: _ChatSlot,
     app: str,
@@ -994,9 +1084,7 @@ def visible_subagent_slot_keys(
     if not app:
         return set()
     return {
-        key
-        for key, slot in slots.items()
-        if _subagent_visible(slot, app, allowed_events, state)
+        key for key, slot in slots.items() if _subagent_visible(slot, app, allowed_events, state)
     }
 
 
@@ -1067,7 +1155,6 @@ def _subagent_visible(
     if getattr(slot, "_app", "") == app:
         return not app_events_revoked(app)
 
-    # subagent:all
     if "subagent:all" in allowed_events:
         return True
 
@@ -1176,9 +1263,7 @@ def _schedule_expose_to_refresh(target_app: str) -> None:
             # The entry is already released above, so a failed refresh just
             # leaves the previous value (or nothing) for the next broadcast to
             # retry against.
-            logger.debug(
-                "ws_event_scope: exposeToApps refresh failed for %r", target_app
-            )
+            logger.debug("ws_event_scope: exposeToApps refresh failed for %r", target_app)
 
     future.add_done_callback(_store)
 
@@ -1231,9 +1316,10 @@ def _load_expose_to(target_app: str) -> frozenset[str]:
 # for one refresh interval never widens anything.
 # ---------------------------------------------------------------------------
 
-# ``(read_at, enabled, events, unreadable)``: *events* is the WebSocket's mapping (an
-# unreadable set stored as empty); *unreadable* is :func:`declared_events_unreadable`'s.
-_declared_cache: dict[str, tuple[float, bool, frozenset[str], bool]] = {}
+# ``(read_at, enabled, events, unreadable, not_before)``: *events* is the WebSocket's mapping
+# (an unreadable set stored as empty); *unreadable* is :func:`declared_events_unreadable`'s;
+# *not_before* is the app's token cutoff, None when there is none to judge by.
+_declared_cache: dict[str, tuple[float, bool, frozenset[str], bool, float | None]] = {}
 _declared_refreshing: set[str] = set()
 
 
@@ -1308,13 +1394,32 @@ def _read_declared_events_checked(app: str) -> tuple[bool, frozenset[str] | None
         return (True, None)
 
 
-def _store_declared(app: str, enabled: bool, events: frozenset[str] | None) -> None:
-    """Cache one checked read: the WebSocket's mapping plus the unreadable marker."""
+def _read_declared_entry(app: str) -> tuple[bool, frozenset[str] | None, float | None]:
+    """:func:`_read_declared_events_checked` plus *app*'s token cutoff, for the cache.
+
+    Enablement is read first: a re-enable that lands between the two reads then
+    caches the app as still off (Tier 0) until the next refresh, never as on with no
+    cutoff, which would hand a socket from before the disable the app's frames.
+    """
+    enabled, events = _read_declared_events_checked(app)
+    try:
+        not_before = app_token_cutoff(app)
+    except Exception:
+        logger.debug("ws_event_scope: could not read the token cutoff for %r", app)
+        not_before = None
+    return (enabled, events, not_before)
+
+
+def _store_declared(
+    app: str, enabled: bool, events: frozenset[str] | None, not_before: float | None
+) -> None:
+    """Cache one checked read: the WebSocket's mapping, the unreadable marker, the cutoff."""
     _declared_cache[app] = (
         time.monotonic(),
         enabled,
         frozenset() if events is None else events,
         events is None,
+        not_before,
     )
 
 
@@ -1325,13 +1430,13 @@ def _schedule_declared_refresh(app: str) -> None:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        _store_declared(app, *_read_declared_events_checked(app))
+        _store_declared(app, *_read_declared_entry(app))
         return
 
     _declared_refreshing.add(app)
 
     try:
-        future = loop.run_in_executor(None, _read_declared_events_checked, app)
+        future = loop.run_in_executor(None, _read_declared_entry, app)
     except RuntimeError:
         _declared_refreshing.discard(app)
         return
@@ -1365,8 +1470,8 @@ def load_declared_events_for_connect(app: str) -> tuple[bool, frozenset[str]]:
     This is also the only place the connect snapshot is built, so the connect
     path cannot drift from what the live narrowing path reads.
     """
-    enabled, events = _read_declared_events_checked(app)
-    _store_declared(app, enabled, events)
+    enabled, events, not_before = _read_declared_entry(app)
+    _store_declared(app, enabled, events, not_before)
     return (enabled, frozenset() if events is None else events)
 
 
@@ -1376,8 +1481,8 @@ def load_declared_events_checked(app: str) -> tuple[bool, frozenset[str] | None]
     The cache is primed as a WebSocket connect primes it, with the marker kept in
     its own field for :func:`declared_events_unreadable`.
     """
-    enabled, events = _read_declared_events_checked(app)
-    _store_declared(app, enabled, events)
+    enabled, events, not_before = _read_declared_entry(app)
+    _store_declared(app, enabled, events, not_before)
     return (enabled, events)
 
 
@@ -1460,6 +1565,7 @@ def _target_exposes_to(target_app: str, requesting_app: str, state: DashboardSta
 # slots initial-push filter (applied when a new WS client connects)
 # ---------------------------------------------------------------------------
 
+
 def filter_subagent_batch_for_app(
     items: list[dict[str, Any]],
     app: str,
@@ -1526,7 +1632,9 @@ def filter_slots_for_app(
         if slot is None:
             continue
         if _slot_visible(slot, app, allowed_events, state):
-            result.append(_strip_pin_rank(_strip_source_link_status(_withhold_from_apps(slot_dict))))
+            result.append(
+                _strip_pin_rank(_strip_source_link_status(_withhold_from_apps(slot_dict)))
+            )
             _audit_allow(app, "slots_item")
         else:
             _audit_deny(app, "slots_item", "slot_scope_denied")
@@ -1575,13 +1683,10 @@ def _strip_source_link_status(slot_dict: dict[str, Any]) -> dict[str, Any]:
     the input unchanged (no needless copy on the hot path).
     """
     links = slot_dict.get("source_links")
-    if not links or not any(
-        any(k in link for k in _SOURCE_LINK_STATUS_KEYS) for link in links
-    ):
+    if not links or not any(any(k in link for k in _SOURCE_LINK_STATUS_KEYS) for link in links):
         return slot_dict
     cleaned = dict(slot_dict)
     cleaned["source_links"] = [
-        {k: v for k, v in link.items() if k not in _SOURCE_LINK_STATUS_KEYS}
-        for link in links
+        {k: v for k, v in link.items() if k not in _SOURCE_LINK_STATUS_KEYS} for link in links
     ]
     return cleaned

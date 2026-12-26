@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useSmartNotificationKept } from '../../utils/smartNotification'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { AnimatePresence, motion, useReducedMotion, type TargetAndTransition } from 'framer-motion'
 import { i18nT } from '../../i18n/t'
 import { store, useAppDispatch, useAppSelector } from '../../store'
-import { ackNotification } from '../../store/notificationsSlice'
+import { ackNotification, noteShown } from '../../store/notificationsSlice'
 import { setActiveId } from '../../store/instancesSlice'
 import { useLocalCrewHidden } from '../overlayRoot'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useGuardedLeave } from '../NavigationLeaveGuard'
+import { useOpenNoteLink } from './openNoteLink'
 import Clickable from '../Clickable'
 import Glass from '../Glass'
 import ErrorNotice from '../ErrorNotice'
@@ -89,6 +91,8 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
 }) {
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
+  // A note's link navigates as written; a local chat link selects its session first.
+  const openNoteLink = useOpenNoteLink()
   const leave = useGuardedLeave()
   const location = useLocation()
   const isMobile = useIsMobile()
@@ -306,14 +310,26 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
     }
   }, [popoverOpen, onInbox, enabled, clearTimer, removeNotes])
 
-  // ---- Escape dismisses the topmost card --------------------------------------
+  // Smart notification turned on while cards wait: a card the dashboard no longer
+  // lists announces nothing, so it leaves (`shouldBannerNote` reads the same rule).
+  const smartOn = useSmartNotificationKept()
+  useEffect(() => {
+    if (!smartOn) return
+    const gone = pendingRef.current.filter(n => !noteShown(n, true)).map(n => n.ts)
+    if (gone.length) removeNotes(gone)
+  }, [smartOn, removeNotes])
+
+  // ---- Escape dismisses the whole stack ---------------------------------------
+  // One press clears every card, so a stack never stands between the user and
+  // the page controls under it: dismissing only the top card would let the
+  // next one take its place. The notes stay unread in the bell, as a closed card's does.
   // A layout effect, so Escape is armed in the commit that shows the card: a
   // passive effect can run a task later and miss a press made in between.
   useLayoutEffect(() => {
     if (pending.length === 0) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
-      removeNotes([pending[0].ts])
+      removeNotes(pending.map(n => n.ts))
     }
     // Window bubble: it runs after every target and document handler, so a
     // press any of them (or an Escape-stack layer) claimed arrives spent.
@@ -352,9 +368,9 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
       }
       setAckFailed(prev => { const { [n.ts]: _drop, ...rest } = prev; void _drop; return rest })
       removeNotes([n.ts])
-      navigate(url)
+      openNoteLink(url)
     }, url)
-  }, [dispatch, removeNotes, leave, navigate, showLocalCrew])
+  }, [dispatch, removeNotes, leave, openNoteLink, showLocalCrew])
 
   // "+N more in your inbox" goes where the popover's own "Open inbox" goes --
   // the /notifications page -- so the word names one place. Guarded like every

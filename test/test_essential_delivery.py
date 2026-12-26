@@ -11,10 +11,11 @@ from types import SimpleNamespace
 import pytest
 from test_member_essential_context import env as _essential_env
 
-from kiro_crew import prompt_trace
+from kiro_crew import essential_delivery, prompt_trace
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
     EVENT_CLEAR_STATUS,
@@ -26,7 +27,19 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.member_essential_context import MemberEssentialContextError, documents_for_member
+from kiro_crew.essential_delivery import (
+    FOLLOWUP_SLOT,
+    PROJECT_SLOT,
+    RULES_SLOT,
+    RUNTIME_SLOT,
+    SEND_ONCE_SLOTS,
+    EssentialDelivery,
+)
+from kiro_crew.member_essential_context import (
+    ESSENTIAL_MAX_CHARS,
+    MemberEssentialContextError,
+    documents_for_member,
+)
 from kiro_crew.members import (
     member_briefing_path,
     member_briefing_supported,
@@ -239,6 +252,7 @@ async def test_each_surface_and_minimal_conversation_gets_its_own_receipt(env, s
     ],
 )
 async def test_each_changed_source_refreshes_complete_snapshot_once(env, source):
+    """Every source but the briefing re-sends the whole snapshot once."""
     target = provider(env.project)
     await send(target, build(env, target, fresh=True))
     body = "UPDATED_SOURCE_中文"
@@ -281,6 +295,15 @@ async def test_each_changed_source_refreshes_complete_snapshot_once(env, source)
         assert "You are writer." in target.client.messages[0]
         env.forbidden.assert_not_called()
         return
+    if source == "briefing":
+        # The briefing is acknowledged apart from the rest of the snapshot: an
+        # edit sends the [CURRENT ASSIGNMENT] section alone, once.
+        assert [m.count(HEADER) for m in target.client.messages] == [1, 0, 0]
+        assert [m.count(body) for m in target.client.messages] == [0, 1, 0]
+        assert "[CURRENT ASSIGNMENT" in target.client.messages[1]
+        assert "You are writer." not in target.client.messages[1]
+        env.forbidden.assert_not_called()
+        return
     assert [m.count(HEADER) for m in target.client.messages] == [1, 1, 0]
     assert body in target.client.messages[1]
     assert "You are writer." in target.client.messages[1]
@@ -321,7 +344,7 @@ async def test_unreadable_declared_source_still_refuses_on_warm_hit(env):
         {"needs_reinjection": True},
         {"blocks_reads": True},
         {"minimal_context": True},
-        {"model_window": 32_000},
+        {"model_window": 32_000, "window_before": 200_000},
         {"context_groups": frozenset()},
         {"workspace": "another"},
         {"mode": "member"},
@@ -329,7 +352,10 @@ async def test_unreadable_declared_source_still_refuses_on_warm_hit(env):
 )
 async def test_lifecycle_and_scope_changes_refresh_once(env, options):
     target = provider(env.project)
-    await send(target, build(env, target, fresh=True))
+    options = dict(options)
+    # A window known on the first turn, so the second names another known one.
+    before = {"model_window": options.pop("window_before")} if "window_before" in options else {}
+    await send(target, build(env, target, fresh=True, **before))
     await send(target, build(env, target, fresh=bool(options.get("resumed")), **options))
     warm_options = {k: v for k, v in options.items() if k not in {"resumed", "needs_reinjection"}}
     await send(target, build(env, target, **warm_options))
@@ -338,8 +364,44 @@ async def test_lifecycle_and_scope_changes_refresh_once(env, options):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("models", "windows", "sends"),
+    [
+        # Stable model and window: sent once.
+        (["m-one"] * 4, [200_000] * 4, [1, 0, 0, 0]),
+        # ``auto``: model and window unknown on turn 1 and reported from turn 2
+        # on. The same conversation, so nothing is sent again.
+        (["", "m-one", "m-one", "m-one"], [None] * 4, [1, 0, 0, 0]),
+        ([""] * 4, [None, 200_000, 200_000, 200_000], [1, 0, 0, 0]),
+        (["", "m-one", "m-one", "m-one"], [None, 200_000, 200_000, 200_000], [1, 0, 0, 0]),
+        # An unknown reading later changes nothing either.
+        (["m-one", "", "m-one", "m-one"], [200_000, None, 200_000, 200_000], [1, 0, 0, 0]),
+        # A real switch between two known values still sends once.
+        (["m-one", "m-one", "m-two", "m-two"], [200_000] * 4, [1, 0, 1, 0]),
+        (["", "m-one", "m-two", "m-two"], [None] * 4, [1, 0, 1, 0]),
+        ([""] * 4, [None, 200_000, 1_000_000, 1_000_000], [1, 0, 1, 0]),
+    ],
+)
+async def test_first_known_model_or_window_is_not_a_switch(env, models, windows, sends):
+    target = provider(env.project)
+    for turn, (model, window) in enumerate(zip(models, windows)):
+        target.client._resolved_model_id = model
+        await send(target, build(env, target, fresh=turn == 0, model_window=window))
+    assert [m.count(HEADER) for m in target.client.messages] == sends
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "failure",
-    ["exception", "hard_cancel", "cancel", "empty", "synthetic", "notice", "compaction", "clear"],
+    [
+        "exception",
+        "hard_cancel",
+        "silent_cancel",
+        "empty",
+        "synthetic",
+        "notice",
+        "compaction",
+        "clear",
+    ],
 )
 async def test_failed_or_compacted_delivery_retransmits(env, failure):
     target = provider(env.project)
@@ -347,10 +409,8 @@ async def test_failed_or_compacted_delivery_retransmits(env, failure):
     bad = {
         "exception": [RuntimeError("transport failed")],
         "hard_cancel": [asyncio.CancelledError()],
-        "cancel": [
-            AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
-            AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED),
-        ],
+        # Cancelled before the model answered: nothing shows the prompt was read.
+        "silent_cancel": [AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)],
         "empty": [good[-1]],
         "synthetic": [
             good[0],
@@ -374,6 +434,61 @@ async def test_failed_or_compacted_delivery_retransmits(env, failure):
     await send(target, build(env, target))
     await send(target, build(env, target))
     assert [m.count(HEADER) for m in target.client.messages] == [1, 1, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_cancel_after_output_holds_what_it_carried(env):
+    """A cancel the harness keeps (``keeps_history_on_cancel``) leaves the answered
+    prompt in the conversation, so the snapshot it carried is not sent again: the
+    cancel a Bot's responsive steer sends after its grace is one of these."""
+    target = provider(env.project)
+    good = target.client.events
+    target.client.events = [
+        AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
+        AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED),
+    ]
+    await send(target, build(env, target, fresh=True))
+    target.client.events = good
+    await send(target, build(env, target))
+    assert [m.count(HEADER) for m in target.client.messages] == [1, 0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["error_stop", "exception"])
+@pytest.mark.parametrize(
+    ("backend", "resent"),
+    [
+        # kiro-cli logs a prompt only once it is answered; KAS rewinds an unanswered one.
+        (ACP_BACKEND_KIRO, 0),
+        (ACP_BACKEND_KAS, 0),
+        # Claude keeps the failed prompt and every earlier turn: a resend piles up.
+        (ACP_BACKEND_CLAUDE, 0),
+        # Nothing shows this harness keeps the conversation: the failure voids them.
+        (ACP_BACKEND_CODEX, 1),
+    ],
+)
+async def test_a_turn_that_fails_before_any_output_keeps_earlier_receipts(
+    env, failure, backend, resent
+):
+    """A failure before the first token (a throttle, a dropped connection) never
+    reached the model. Where the harness keeps the conversation across it
+    (``keeps_history_on_unanswered_failure``), the conversation still holds what
+    earlier turns gave it and the next turn carries no second copy; elsewhere the
+    next turn sends the snapshot again."""
+    target = provider(env.project, backend)
+    good = target.client.events
+    await send(target, build(env, target, fresh=True))
+    target.client.events = {
+        "error_stop": [AcpEvent(kind=EVENT_COMPLETE, stop_reason="error: ModelThrottleError")],
+        "exception": [RuntimeError("connection reset before the first byte")],
+    }[failure]
+    try:
+        await send(target, build(env, target))
+    except RuntimeError:
+        assert failure == "exception"
+    target.client.events = good
+    await send(target, build(env, target))
+    assert [m.count(HEADER) for m in target.client.messages] == [1, 0, resent]
 
 
 @pytest.mark.asyncio
@@ -420,6 +535,26 @@ async def test_native_inputs_and_manual_payload_contain_each_body_once(env, back
     assert "MANUAL_SECRET" not in combined
     assert "MATCH_SECRET" not in combined
     assert "AUTO_SECRET" not in combined
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "backend, carried",
+    [(ACP_BACKEND_KIRO, True), (ACP_BACKEND_CLAUDE, True), (ACP_BACKEND_KAS, False)],
+)
+async def test_global_steering_reaches_kas_only_through_its_own_load(env, backend, carried):
+    """KAS loads ``~/.kiro/steering`` itself, so the essentials send no second copy."""
+    guide = Path.home() / ".kiro" / "steering" / "global.md"
+    guide.parent.mkdir(parents=True, exist_ok=True)
+    guide.write_text("Global guide: GLOBAL_STEERING_BODY", encoding="utf-8")
+    target = provider(env.project, backend)
+    await send(target, build(env, target, fresh=True))
+    sent = target.client.messages[-1]
+    assert HEADER in sent
+    assert (f"[Essential source: {guide}]" in sent) is carried
+    assert ("GLOBAL_STEERING_BODY" in sent) is carried
+    # Only the global tree is the harness's own: the project's guides still ride along.
+    assert "Always guide: explain assumptions." in sent
 
 
 @pytest.mark.asyncio
@@ -527,7 +662,7 @@ async def test_budget_and_source_tails_remain_complete_before_wire_dedup(env):
     await send(target, build(env, target, model_window=32_000))
     assert body in target.client.messages[0]
     assert HEADER not in target.client.messages[1]
-    path.write_text("x" * 64_001, encoding="utf-8")
+    path.write_text("x" * (ESSENTIAL_MAX_CHARS + 1), encoding="utf-8")
     # The budget is still checked on the complete envelope before wire dedup;
     # an over-budget guide now drops out whole and is named, instead of
     # refusing the turn, and the changed snapshot is delivered again.
@@ -535,7 +670,7 @@ async def test_budget_and_source_tails_remain_complete_before_wire_dedup(env):
     assert len(target.client.messages) == 3
     assert "x" * 1_000 not in target.client.messages[2]
     assert "[Essential source: essential-context#omitted]" in target.client.messages[2]
-    assert f"{path} (64,001 characters)" in target.client.messages[2]
+    assert f"{path} ({ESSENTIAL_MAX_CHARS + 1:,} characters)" in target.client.messages[2]
 
 
 @pytest.mark.asyncio
@@ -571,8 +706,10 @@ async def test_startup_captures_native_inputs_after_real_private_binding(env, mo
     from kiro_crew.member_memory_auth import bind_private_session_store
 
     key = "dashboard:native-start"
-    bind_private_session_store(key, env.store)
-    ConversationLog().update_metadata(key, {"memory_store": env.store, "agent": "writer"})
+    await asyncio.to_thread(bind_private_session_store, key, env.store)
+    await asyncio.to_thread(
+        ConversationLog().update_metadata, key, {"memory_store": env.store, "agent": "writer"}
+    )
     target = AcpProvider(
         work_dir=env.project,
         agent="writer-template",
@@ -608,14 +745,16 @@ async def test_existing_receipt_preserves_captured_store_after_legacy_metadata_c
     from kiro_crew.member_memory_auth import bind_private_session_store
 
     key = "dashboard:private"
-    bind_private_session_store(key, env.store)
+    await asyncio.to_thread(bind_private_session_store, key, env.store)
     log = ConversationLog()
-    log.update_metadata(key, {"memory_store": env.store, "agent": "writer"})
+    await asyncio.to_thread(
+        log.update_metadata, key, {"memory_store": env.store, "agent": "writer"}
+    )
     env.builder.conversation_log = log
     execution = read_session_execution(key, required=True)
     target = provider(env.project)
     await send(target, build(env, target, fresh=True, execution_context=execution))
-    log.update_metadata(key, {"memory_store": "default"})
+    await asyncio.to_thread(log.update_metadata, key, {"memory_store": "default"})
     assert await session_store_for_turn(env.builder, key) == env.store
     assert read_session_execution(key, required=True) == execution
     await send(target, build(env, target, execution_context=execution))
@@ -1191,3 +1330,117 @@ async def test_the_member_projection_follows_the_session_not_the_process(
         assert ("Declared guide: examples must be reproducible." in projected) is joiner
     finally:
         rt._session_queues.clear()
+
+
+async def _deliver(delivery: EssentialDelivery, message: str) -> str:
+    """Send *message* through *delivery* to an engine that answers; the text it was handed."""
+    handed: list[str] = []
+
+    async def _send(text):
+        handed.append(str(text))
+        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done")
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+
+    async for _event in delivery.stream(message, _send, lambda: "conversation"):
+        pass
+    return handed[-1]
+
+
+def _bind_lines(delivery: EssentialDelivery, lines: dict[str, str]) -> None:
+    for slot, line in lines.items():
+        delivery.bind(line, scope=(slot, "dashboard:chat"), incarnation="conversation", slot=slot)
+
+
+def test_send_once_slots_are_every_slot_but_the_essentials_and_the_left_out_list():
+    slots = {value for name, value in vars(essential_delivery).items() if name.endswith("_SLOT")}
+    own = {essential_delivery.ESSENTIALS_SLOT, essential_delivery.LEFT_OUT_SLOT}
+    assert SEND_ONCE_SLOTS == slots - own
+
+
+@pytest.mark.asyncio
+async def test_forget_drops_only_the_named_slots_and_their_retained_digests():
+    delivery = EssentialDelivery()
+    delivery.name_conversation("dashboard:chat", "native-conversation")
+    lines = {RULES_SLOT: "[RULES]\n", FOLLOWUP_SLOT: "(follow-up)\n"}
+    message = "".join(lines.values()) + "request"
+    _bind_lines(delivery, lines)
+    assert await _deliver(delivery, message) == message
+    assert await _deliver(delivery, message) == "request"
+
+    delivery.forget(FOLLOWUP_SLOT)
+
+    kept = essential_delivery._RETAINED[("dashboard:chat", "native-conversation")]
+    assert set(kept) == {RULES_SLOT}
+    assert set(delivery._pending) == {RULES_SLOT, FOLLOWUP_SLOT}, "candidates stay"
+    assert await _deliver(delivery, message) == "(follow-up)\nrequest"
+    assert await _deliver(delivery, message) == "request"
+
+
+@pytest.mark.asyncio
+async def test_a_followup_receipt_goes_with_every_other_one():
+    delivery = EssentialDelivery()
+    lines = {
+        RULES_SLOT: "[RULES]\n",
+        FOLLOWUP_SLOT: "(follow-up)\n",
+        RUNTIME_SLOT: "[RUNTIME] here\n",
+        PROJECT_SLOT: "[PROJECT] there\n",
+    }
+    message = "".join(lines.values()) + "request"
+    _bind_lines(delivery, lines)
+    await _deliver(delivery, message)
+    assert await _deliver(delivery, message) == "request"
+
+    delivery.invalidate()
+
+    assert await _deliver(delivery, message) == message
+
+
+@pytest.mark.asyncio
+async def test_a_noted_event_voids_as_one_in_a_prompts_turn_does():
+    """The reader of a turn no prompt opened has only this call to tell the delivery."""
+    delivery = EssentialDelivery()
+    delivery.name_conversation("dashboard:chat", "native-conversation")
+    lines = {RULES_SLOT: "[RULES]\n", PROJECT_SLOT: "[PROJECT] there\n"}
+    message = "".join(lines.values()) + "request"
+    _bind_lines(delivery, lines)
+    await _deliver(delivery, message)
+
+    for kind in (EVENT_TEXT_CHUNK, EVENT_COMPLETE):
+        delivery.note_event(AcpEvent(kind=kind, text="a build finished"))
+    assert await _deliver(delivery, message) == "request"
+
+    for kind in sorted(essential_delivery.RECEIPT_INVALIDATING_EVENTS):
+        delivery.note_event(AcpEvent(kind=kind, text="completed"))
+        assert essential_delivery._RETAINED == {}, "a later provider adopts none of it"
+        assert await _deliver(delivery, message) == message
+        assert await _deliver(delivery, message) == "request"
+
+
+@pytest.mark.asyncio
+async def test_stands_for_records_the_named_texts_digest():
+    delivery = EssentialDelivery()
+    scope = (RUNTIME_SLOT, "dashboard:chat")
+    head = "[RUNTIME] here\n"
+    line = "[RUNTIME] here\nThis is the interface carrying the message.\n\n"
+    start = head + "the rest of the start"
+
+    def _start_bind() -> None:
+        delivery.bind(
+            head,
+            scope=scope,
+            incarnation="conversation",
+            force=True,
+            slot=RUNTIME_SLOT,
+            volatile="here",
+            stands_for=line,
+        )
+
+    _start_bind()
+    assert delivery._pending[RUNTIME_SLOT].volatile == "", "not combined with a volatile span"
+    assert await _deliver(delivery, start) == start, "a start keeps its header"
+
+    delivery.bind(line, scope=scope, incarnation="conversation", slot=RUNTIME_SLOT)
+    assert await _deliver(delivery, line + "request") == "request"
+
+    _start_bind()
+    assert await _deliver(delivery, start) == start, "forced, so never taken out"

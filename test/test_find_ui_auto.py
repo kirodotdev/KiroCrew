@@ -26,6 +26,16 @@ from kiro_crew.ui_index_load import parse_index_text
 
 _WEBSITE = Path(__file__).resolve().parents[1] / "website"
 
+# 10x the worst of five local gen-ui-index.mjs runs (8.6 s).
+UI_GENERATOR_CEILING_SECS = 90
+
+# Twice the generator's ceiling, so a stuck generator fails by name first. One
+# worker for the module, so its one generator child runs once, not once per worker.
+pytestmark = [
+    pytest.mark.timeout(2 * UI_GENERATOR_CEILING_SECS),
+    pytest.mark.xdist_group(name="node_probe_find_ui_auto"),
+]
+
 
 @pytest.fixture(autouse=True)
 def _fresh_cache(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -320,15 +330,13 @@ def test_the_committed_index_carries_no_auto_tier() -> None:
     assert "auto_controls" not in real["coverage"]
 
 
-@pytest.fixture(scope="module")
-def built(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
-    """(index, auto tier) the real generator writes into a scratch dir.
+def _generator(*args: str) -> subprocess.CompletedProcess[str]:
+    """Run the real generator from website/ with ``args``.
 
-    ``--out`` keeps the committed index untouched (its freshness is
-    ``gen:ui --check``'s job). Needs node and ``website/node_modules``: without
-    them it skips, except where ``KIROCREW_UI_GENERATOR_REQUIRED`` is set (the
-    CI frontend-ratchets job, which has both), where a skip would hide a broken
-    toolchain and so fails instead.
+    Needs node and ``website/node_modules``: without them it skips, except
+    where ``KIROCREW_UI_GENERATOR_REQUIRED`` is set (the CI frontend-ratchets
+    job, which has both), where a skip would hide a broken toolchain and so
+    fails instead.
     """
     node = shutil.which("node")
     if not node or not (_WEBSITE / "node_modules" / "vite").is_dir():
@@ -336,19 +344,46 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
         if os.environ.get("KIROCREW_UI_GENERATOR_REQUIRED"):
             pytest.fail(reason + "; KIROCREW_UI_GENERATOR_REQUIRED is set")
         pytest.skip(reason)
-    out = tmp_path_factory.mktemp("ui-auto")
-    index, auto = out / "ui-index.generated.json", out / "ui-index.auto.json"
-    r = subprocess.run(
-        [node, "scripts/gen-ui-index.mjs", "--out", str(index), "--auto-out", str(auto)],
+    return subprocess.run(
+        [node, "scripts/gen-ui-index.mjs", *args],
         cwd=_WEBSITE,
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=600,
+        timeout=UI_GENERATOR_CEILING_SECS,
         env={**os.environ, "NO_COLOR": "1"},
+    )
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """(index, auto tier) the real generator writes into a scratch dir.
+
+    ``--out`` keeps the committed index untouched (its freshness is
+    ``gen:ui --check``'s job). All three outputs go into a directory that does
+    not exist yet, the way ``npm run gen:ui:auto`` meets its cache straight
+    after ``npm ci``.
+    """
+    cache = tmp_path_factory.mktemp("ui-auto") / "node_modules" / ".cache" / "kc-ui-auto"
+    index, auto = cache / "ui-index.generated.json", cache / "ui-index.auto.json"
+    r = _generator(
+        "--out", str(index), "--auto-out", str(auto), "--sites-out", str(cache / "sites.json")
     )
     assert r.returncode == 0, r.stderr[-4000:]
     return index, auto
+
+
+def test_the_generator_creates_the_directory_of_every_file_it_writes(
+    built: tuple[Path, Path],
+) -> None:
+    """`npm run gen:ui:auto` writes all three outputs into a cache directory a
+    fresh checkout does not have yet: CI's bundle-size job runs it straight
+    after `npm ci`. So `--out` creates its directory, as `--auto-out` and
+    `--sites-out` do, instead of failing with ENOENT before the build starts.
+    """
+    cache = built[0].parent
+    names = ("ui-index.generated.json", "ui-index.auto.json", "sites.json")
+    assert [name for name in names if not (cache / name).is_file()] == []
 
 
 def test_the_generated_auto_tier_is_well_formed(built: tuple[Path, Path]) -> None:
@@ -405,19 +440,20 @@ def test_a_generated_shell_only_control_is_on_every_page(built: tuple[Path, Path
     ("query", "lang", "label", "path"),
     [
         (
+            # Shared by several pages: placed under each page, the chat page one of them.
             "continue with github",
             "en",
             "Continue with GitHub",
-            ["Settings", "Agent Harness", "Continue with GitHub"],
+            ["Sessions", "Continue with GitHub"],
         ),
         (
             "where is the download tailscale button",
             "en",
             "Download Tailscale",
-            ["Settings", "Overview", "Download Tailscale"],
+            ["Settings", "Remote Crew", "Download Tailscale"],
         ),
         ("download tailscale", "en", "Download Tailscale", None),
-        ("下载 Tailscale", "zh-CN", "下载 Tailscale", ["设置", "概览", "下载 Tailscale"]),
+        ("下载 Tailscale", "zh-CN", "下载 Tailscale", ["设置", "远程 Crew", "下载 Tailscale"]),
         ("copy redirect URI", "en", "Copy redirect URI", None),
         ("show pairing code", "en", "Show pairing code", None),
     ],
@@ -431,7 +467,9 @@ def test_the_generated_auto_tier_answers_labels_only_it_carries(
     assert top["tier"] == "auto" and top["conditions_unknown"] is True
     assert top["label"] == label
     if path is not None:
-        assert [s["label"] for s in top["placements"][0]["path"]] == path
+        # Membership, not the first placement: which pages share a control
+        # changes with the dashboard, and the first one is simply the lowest page id.
+        assert path in [[s["label"] for s in p["path"]] for p in top["placements"]], top
     # Without the build-time file the same question is curated-only: no answer.
     ui_index._cache.update(key=None, index=None)
     bare = ui_index.find_ui(query, lang, path=built[0])

@@ -48,6 +48,7 @@ import { tailnetDirectActive } from '../../components/TailnetDirectLink'
 import { buildInviteMessage, ownerDisplayName } from './inviteMessage'
 import { Badge, Btn, Input, Toggle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import TruncatedText from '../../components/TruncatedText'
 import Modal from '../../components/Modal'
 import { copyToClipboard } from '../../utils/clipboard'
 import { sharedCrewKeys } from '../../hooks/sharedCrew/sharedCrewSocket'
@@ -522,7 +523,7 @@ export function InviteRow({ invite, chip }: { invite: InviteRecord; chip?: React
       )}
       <div className="flex flex-col gap-0.5 min-w-0 flex-1 opacity-60">
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
-          <span className="text-sm font-medium text-text-strong truncate max-w-full" title={name}>{name}</span>
+          <TruncatedText full={name} className="text-sm font-medium text-text-strong max-w-full" />
           {chip}
           {invite.kind === 'link' && invite.multi_use
             ? <Badge variant="muted">{i18nT('sharedCrew.invite_reusable')}</Badge>
@@ -530,7 +531,7 @@ export function InviteRow({ invite, chip }: { invite: InviteRecord; chip?: React
               ? <Badge variant="ok">{i18nT('sharedCrew.invite_status_accepted')}</Badge>
               : invite.kind === 'email' && <Badge variant="muted">{i18nT('sharedCrew.invite_status_sent')}</Badge>}
         </div>
-        {name !== who && <span className="text-[12px] text-muted truncate" title={who}>{who}</span>}
+        {name !== who && <TruncatedText full={who} className="text-[12px] text-muted" />}
         {otherAccount && <span className="text-[12px] text-muted" data-testid="invite-other-account">{i18nT('sharedCrew.invite_other_account', { email: invite.email })}</span>}
         {invite.created_at > 0 && <span className="text-[12px] text-muted">{i18nT(invite.kind === 'link' ? 'sharedCrew.invite_created_at' : 'sharedCrew.invite_sent_at', { when: fmtDateTime(invite.created_at * 1000) })}</span>}
       </div>

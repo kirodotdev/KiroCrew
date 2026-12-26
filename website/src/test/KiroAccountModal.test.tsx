@@ -38,6 +38,8 @@ vi.mock('../api/client', async importOriginal => {
       // KiroAccountModal.signOutLink.test.tsx.
       kirocrewConfig: vi.fn(async () => ({ agent: { acp_backend: 'kas' } })),
       kasLoginStatus: vi.fn(async () => ({ authenticated: true, provider: 'Google', identity: 'social' })),
+      // The owner's popup: a failed owner check would add its own notice under the account.
+      viewerOwnerOk: vi.fn(async () => true),
     },
   }
 })
@@ -318,7 +320,7 @@ describe('KiroAccountModal', () => {
     })
     renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
 
-    expect(await screen.findByText('Signed in with Company SSO')).toBeInTheDocument()
+    expect(await screen.findByText('Signed in with Work account')).toBeInTheDocument()
     expect(screen.queryByText('Account details unavailable')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Show email' })).not.toBeInTheDocument()
     expect(screen.getByText(/Remaining credit balance/)).toBeInTheDocument()
@@ -342,7 +344,7 @@ describe('KiroAccountModal', () => {
 
   // The notice names the provider through the badge's own mapping, so the two
   // can never disagree: a state that ever carries another type names that type
-  // in both places, not "Company SSO" under a different badge.
+  // in both places, not the organization identity provider under a different badge.
   it('names the same provider in the notice as in the badge', async () => {
     const usage = parseKiroUsagePayload({
       usage: { available: false, reason: 'account_unproven', account_type: 'IamIdentityCenter' },
@@ -369,15 +371,15 @@ describe('KiroAccountModal', () => {
     expect(usage).toEqual({ accountOnly: true, accountType: 'ExternalIdP' })
     renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
 
-    expect(await screen.findByText('Signed in with Company SSO')).toBeInTheDocument()
+    expect(await screen.findByText('Signed in with Work account')).toBeInTheDocument()
     expect(screen.queryByText('Account details unavailable')).not.toBeInTheDocument()
-    const notice = i18nT('components.kiroAccountModal.credit_usage_sign_in_type', { provider: 'Company SSO' })
+    const notice = i18nT('components.kiroAccountModal.credit_usage_sign_in_type', { provider: 'Work account' })
     expect(screen.getByText(notice)).toBeInTheDocument()
     // The notice names the provider the badge shows and the one cause the
     // gateway can prove: kiro-cli reports no user for this sign-in. It promises
     // nothing about what a fresh sign-in or the account page would show; the
     // Manage account link still stands below it.
-    expect(notice).toContain('this Company SSO sign-in')
+    expect(notice).toContain('this Work account sign-in')
     expect(notice).toContain('kiro-cli doesn’t report which user is signed in')
     expect(notice).not.toContain('signing in again')
     expect(notice).not.toContain(i18nT('app.manage_account'))
@@ -411,7 +413,7 @@ describe('KiroAccountModal', () => {
   // The gateway always sends the type for this state. A state that arrives
   // without one still names a provider in the notice, so the sentence never
   // reads "this  sign-in".
-  it('names Company SSO in the notice when the state carries no type', async () => {
+  it('names the organization identity provider in the notice when the state carries no type', async () => {
     const usage = parseKiroUsagePayload({ usage: { available: false, reason: 'account_unproven' } })
     expect(usage).toEqual({ accountOnly: true, accountType: undefined })
     renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
@@ -419,8 +421,105 @@ describe('KiroAccountModal', () => {
     const notice = i18nT('components.kiroAccountModal.credit_usage_sign_in_type', {
       provider: providerLabelFromWire('externalidp'),
     })
-    expect(notice).toContain('this Company SSO sign-in')
+    expect(notice).toContain('this Work account sign-in')
     expect(await screen.findByText(notice)).toBeInTheDocument()
+  })
+
+  // The usage service answered and reports no credit limit: there is no
+  // balance, and another read answers the same, so the modal says why from the
+  // first view, as a passive notice with no Refresh and no failure.
+  it('says the plan reports no credit limit, with no Refresh and no failure', async () => {
+    const usage = parseKiroUsagePayload({ usage: { available: false, reason: 'plan_without_limit' } })
+    expect(usage).toBe('no-limit')
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+
+    expect(await screen.findByText(i18nT('components.kiroAccountModal.credit_usage_no_limit'))).toBeInTheDocument()
+    expect(screen.queryByText('Could not read your balance.')).not.toBeInTheDocument()
+    expect(screen.queryByText('No balance reading is available for this account yet.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Refresh/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  // A shared credit pool's user with no personal limit: the Kiro CLI and IDE show
+  // the credits used and the purchased packs, with no bar and no balance.
+  it('shows the credits used and the purchased credits of a shared pool with no personal limit', async () => {
+    const usage = parseKiroUsagePayload({
+      usage: {
+        credits_used: 1234,
+        credits_no_limit: true,
+        resets: '2027-01-01',
+        add_on_credits: { left: 1100, total: 1500 },
+      },
+    })
+    expect(usage).toMatchObject({ used: 1234, limit: 0, noLimit: true })
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+
+    const pool = await screen.findByTestId('kiro-credits-shared-pool')
+    expect(within(pool).getByText('1,234')).toBeInTheDocument()
+    expect(within(pool).getByText(i18nT('components.kiroAccountModal.shared_pool_note'))).toBeInTheDocument()
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+    expect(within(screen.getByTestId('kiro-credits-add-on')).getByText(
+      i18nT('components.kiroAccountModal.additional_credits_value', { left: '1,100', total: '1,500' }),
+    )).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('shows the organization pool beside the credits the user used', async () => {
+    const usage = parseKiroUsagePayload({
+      usage: { credits_used: 12, credits_no_limit: true, credit_pool: { used: 90000, total: 100200 } },
+    })
+    expect(usage).toMatchObject({ used: 12, noLimit: true, creditPool: { used: 90000, total: 100200 } })
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+
+    expect(within(await screen.findByTestId('kiro-credits-shared-pool')).getByText('12')).toBeInTheDocument()
+    const org = screen.getByTestId('kiro-credits-organization-pool')
+    expect(within(org).getByText(
+      i18nT('components.kiroAccountModal.organization_pool_value', { used: '90,000', total: '100,200' }),
+    )).toBeInTheDocument()
+    expect(within(org).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '90000')
+  })
+
+  it('shows the organization pool used amount alone when it has no limit', async () => {
+    const usage = parseKiroUsagePayload({
+      usage: { credits_used: 12, credits_no_limit: true, credit_pool: { used: 900 } },
+    })
+    renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
+    const org = await screen.findByTestId('kiro-credits-organization-pool')
+    expect(within(org).getByText(
+      i18nT('components.kiroAccountModal.organization_pool_used', { used: '900' }),
+    )).toBeInTheDocument()
+    expect(within(org).queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
+  it('keeps a purchased-credit sum above one billion', () => {
+    const usage = parseKiroUsagePayload({
+      usage: { credits_used: 1, credits_no_limit: true, add_on_credits: { left: 1_020_000_000, total: 1_020_000_000 } },
+    })
+    expect((usage as KiroCreditUsage).addOnCredits).toEqual({ left: 1_020_000_000, total: 1_020_000_000 })
+  })
+
+  it('keeps a shared-pool used amount under one credit', () => {
+    const usage = parseKiroUsagePayload({ usage: { credits_used: 0.4, credits_no_limit: true } })
+    expect(usage).toMatchObject({ used: 0.4, noLimit: true })
+  })
+
+  it('drops a malformed organization pool', () => {
+    const usage = parseKiroUsagePayload({
+      usage: { credits_used: 5, credits_no_limit: true, credit_pool: { used: -1, total: 10 } },
+    })
+    expect((usage as KiroCreditUsage).creditPool).toBeUndefined()
+  })
+
+  it('drops a malformed purchased-credit sum and keeps the shared-pool reading', () => {
+    const usage = parseKiroUsagePayload({
+      usage: {
+        credits_used: 5,
+        credits_no_limit: true,
+        add_on_credits: { left: -1, total: 0 },
+      },
+    })
+    expect(usage).toMatchObject({ used: 5, noLimit: true })
+    expect((usage as KiroCreditUsage).addOnCredits).toBeUndefined()
   })
 
   it('renders independent identity and usage failure states', async () => {
@@ -911,6 +1010,18 @@ describe('KiroAccountModal refresh', () => {
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
     expect(screen.getByText(/Balance checks are paused because recent ones failed/)).toBeInTheDocument()
     expect(screen.getByRole('button', REFRESH)).toBeDisabled()
+  })
+
+  it('shows the no-limit notice, not a failure, when a refresh lands on a plan with no limit', async () => {
+    refreshMock.mockResolvedValue({ usage: { available: false, reason: 'plan_without_limit' } })
+    const { queryClient } = renderWithProviders(<QueryFedModal initial="none" />)
+
+    fireEvent.click(screen.getByRole('button', REFRESH))
+
+    expect(await screen.findByText(i18nT('components.kiroAccountModal.credit_usage_no_limit'))).toBeInTheDocument()
+    expect(queryClient.getQueryData(['kiro-usage'])).toBe('no-limit')
+    expect(screen.queryByText('Could not read your balance.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('treats a refresh that produced no plan as a failure and writes that state into the query', async () => {

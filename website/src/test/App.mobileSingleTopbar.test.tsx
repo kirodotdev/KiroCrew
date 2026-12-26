@@ -20,11 +20,15 @@
  * ChatPage.mobileSingleTopbar.test.tsx) and renders whatever rail it is handed.
  */
 import { useLayoutEffect, useState } from 'react'
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { captureMockDefaults } from './mockDefaults'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useLocation } from 'react-router-dom'
 import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
+import { relayPaneOpened } from '../store/instancesSlice'
+import { noteTransportRejection } from '../api/transportHealth'
 import { renderWithProviders } from './helpers'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import App from '../App'
 import { api } from '../api/client'
 import { useMobileNavRail, useMobileRosterBar } from '../components/MobileNavRailContext'
@@ -77,6 +81,8 @@ vi.mock('../api/client', () => ({
     notifications: vi.fn().mockResolvedValue({ notifications: [] }),
     status: vi.fn().mockResolvedValue({ uptime: '1h', sessions: 0, messages: 0, cron_jobs: 0, subagents: 0, lessons: 0 }),
     sessionsUsage: vi.fn().mockResolvedValue({ usage: null }),
+    // The owner's tab: with no answer here the owner check fails, and the nav avatar drops the account's initials.
+    viewerOwnerOk: vi.fn().mockResolvedValue(true),
     listApps: vi.fn().mockResolvedValue([]),
     // Command Bar off, so the Search labels and the dialog below are the palette's;
     // the launcher's own labels are pinned in QuickSearchSurface.test.tsx.
@@ -122,6 +128,11 @@ const header = () => document.querySelector('header.topbar') as HTMLElement
 /** Ceiling for a wait behind App's React.lazy route boundary. */
 const LAZY_ROUTE = { timeout: 5000 }
 const flowChildren = (el: HTMLElement) => [...el.children].filter(c => !c.className.includes('absolute'))
+
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(restoreApiDefaults)
 
 describe('phone chat page: one top bar', () => {
   it('renders the single-bar variant with the chat page portal targets and none of the old shell controls', async () => {
@@ -185,19 +196,18 @@ describe('phone chat page: one top bar', () => {
     // The rail is the last row-set before Search; nothing in it is a text label
     // (icon-only, 56px wide), so every row must be named.
     for (const row of within(rail).getAllByRole('button')) expect(row).toHaveAccessibleName()
-    // The Apps list scrolls in its own frame (like the desktop rail), so 14
-    // installed apps cannot push Settings off the bottom of the screen. It keeps
-    // a two-tile floor, and the rail itself scrolls only as the last resort, so
-    // no tile is ever clipped (shell/nav/adaptiveMobileRail.tsx folds the
-    // secondary tiles into the Apps list first on short screens).
-    expect(rail).toHaveClass('overflow-y-auto')
-    expect(rail).not.toHaveClass('overflow-hidden')
-    const apps = within(rail).getByTestId('mobile-nav-rail-apps')
-    expect(apps).toHaveClass('overflow-y-auto', 'flex-1', 'min-h-[7.5rem]')
-    expect(apps).not.toContainElement(within(rail).getByTestId('mobile-nav-rail-home'))
-    expect(apps).not.toContainElement(within(rail).getByTestId('mobile-nav-rail-search'))
-    expect(apps).not.toContainElement(within(rail).getByRole('button', { name: 'Account & Settings' }))
-    expect(apps).not.toContainElement(customize)
+    // Like the desktop rail, everything above Account & Settings and Search scrolls as
+    // ONE region, so 14 installed apps cannot push Account & Settings off the bottom of
+    // the screen and no group scrolls in a frame of its own.
+    expect(rail).toHaveClass('overflow-hidden')
+    expect(rail).not.toHaveClass('overflow-y-auto')
+    const scroller = within(rail).getByTestId('mobile-nav-rail-scroller')
+    expect(scroller).toHaveClass('overflow-y-auto', 'flex-1', 'min-h-0')
+    expect(scroller.querySelectorAll('.overflow-y-auto')).toHaveLength(0)
+    expect(scroller).toContainElement(within(rail).getByTestId('mobile-nav-rail-home'))
+    expect(scroller).toContainElement(customize)
+    expect(scroller).not.toContainElement(within(rail).getByTestId('mobile-nav-rail-search'))
+    expect(scroller).not.toContainElement(within(rail).getByRole('button', { name: 'Account & Settings' }))
   })
 
   it('carries Library and Terminal on the rail, and leaves out Developer and Connect-your-phone', async () => {
@@ -210,13 +220,12 @@ describe('phone chat page: one top bar', () => {
       // Developer lives in Settings > Developer; the old dev-mode key adds nothing.
       expect(within(rail).queryByRole('button', { name: 'Developer' })).toBeNull()
       // Terminal toggles the docked panel from the chat page itself, without a
-      // detour through another page's nav drawer. Pinned below the scrolling
-      // Apps frame, like Capabilities / Settings.
+      // detour through another page's nav drawer. It sits after the apps, with
+      // Capabilities, behind the divider.
       const terminal = within(rail).getByRole('button', { name: 'Terminal' })
       expect(terminal).toHaveAttribute('aria-pressed', 'false')
       expect(within(rail).queryByRole('button', { name: /connect your phone/i })).toBeNull()
-      const apps = within(rail).getByTestId('mobile-nav-rail-apps')
-      expect(apps).not.toContainElement(terminal)
+      expect(within(rail).getByTestId('mobile-nav-rail-secondary')).toContainElement(terminal)
     } finally {
       localStorage.removeItem('mc-dev-mode')
     }
@@ -225,7 +234,7 @@ describe('phone chat page: one top bar', () => {
   it('keeps the logo -> nav drawer on other phone pages and still has three in-flow header cells', async () => {
     localStorage.setItem('mc-onboarded', '1')
     renderWithProviders(<App />, { route: '/settings' })
-    await screen.findByTestId('settings-page')
+    await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
     const h = header()
     expect(h).not.toHaveClass('topbar-single')
     expect(within(h).getByRole('button', { name: 'Open menu' })).toBeInTheDocument()
@@ -379,7 +388,7 @@ describe('phone chat page: one top bar', () => {
   it('shows a reconnecting strip under the bar while the socket is down, since the phone has no capsule dot', async () => {
     localStorage.setItem('mc-onboarded', '1')
     const { store } = renderWithProviders(<App />, { route: '/settings' })
-    await screen.findByTestId('settings-page')
+    await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
     // The page's first socket is still opening: nothing has failed yet (#34947).
     expect(screen.queryByTestId('mobile-offline-strip')).toBeNull()
     // Drive the transport state explicitly rather than resting on the store's
@@ -406,13 +415,46 @@ describe('phone chat page: one top bar', () => {
     expect(screen.queryByTestId('mobile-offline-strip')).toBeNull()
   })
 
+  it('gives way to the connection banner, so a phone shows one offline sign, and comes back without it', async () => {
+    localStorage.setItem('mc-onboarded', '1')
+    const { store } = renderWithProviders(<App />, { route: '/settings' })
+    await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
+    act(() => { store.dispatch(sseDisconnected()) })
+    expect(screen.getByTestId('mobile-offline-strip')).toBeInTheDocument()
+    act(() => { noteTransportRejection('/api/teams', new TypeError('Failed to fetch'), Date.now()) }) // flake-ok: a send time; only its order with the module's own Date.now() counts
+    expect(screen.getByTestId('connection-banner')).toBeInTheDocument()
+    expect(screen.queryByTestId('mobile-offline-strip')).toBeNull()
+    // A remote crew's pane covers the page and its banner: the strip speaks again.
+    act(() => { store.dispatch(relayPaneOpened({ id: 'crew-a', name: 'A' })) })
+    expect(screen.queryByTestId('connection-banner')).toBeNull()
+    expect(screen.getByTestId('mobile-offline-strip')).toBeInTheDocument()
+  })
+
+  it('announces not signed in, with no gateway or expiry claim, to a browser that never signed in', async () => {
+    localStorage.setItem('mc-onboarded', '1')
+    const { isAuthBannerShown } = await import('../api/client')
+    const { noteNotSignedIn } = await import('../api/signInState')
+    vi.mocked(isAuthBannerShown).mockReturnValue(true)
+    noteNotSignedIn(true)
+    try {
+      const { store } = renderWithProviders(<App />, { route: '/settings' })
+      await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
+      act(() => { store.dispatch(sseDisconnected()) })
+      const status = screen.getByTestId('mobile-offline-sr')
+      expect(status).toHaveTextContent(/not signed in/i)
+      expect(status.textContent).not.toMatch(/gateway|offline|expired/i)
+    } finally {
+      vi.mocked(isAuthBannerShown).mockReturnValue(false)
+    }
+  })
+
   it('stays quiet while the socket is down for an expired session, which has its own banner', async () => {
     localStorage.setItem('mc-onboarded', '1')
     const { isAuthBannerShown } = await import('../api/client')
     vi.mocked(isAuthBannerShown).mockReturnValue(true)
     try {
       const { store } = renderWithProviders(<App />, { route: '/settings' })
-      await screen.findByTestId('settings-page')
+      await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
       // Same explicit transport state as above, or `connected` may already be
       // on and the absence below would prove nothing about the auth gate.
       act(() => { store.dispatch(sseDisconnected()) })
@@ -464,7 +506,7 @@ describe('phone chat page: one top bar', () => {
 
       // Every other phone page: the nav drawer has no account row either.
       renderWithProviders(<App />, { route: '/settings' })
-      await screen.findByTestId('settings-page')
+      await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
       fireEvent.click(within(header()).getByRole('button', { name: 'Open menu' }))
       const nav = await screen.findByRole('navigation', { name: 'Main navigation' })
       const row = await within(nav).findByRole('button', { name: 'Account & Settings' })

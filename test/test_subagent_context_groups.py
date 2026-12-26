@@ -267,9 +267,9 @@ class TestEpisodicMemoryGate:
         store = builder.get_memory_for(None)
         store._vector_store = SimpleNamespace(
             get_episodic_context=lambda query_text, cap: "[EPISODIC-SENTINEL]",
-            get_semantic_context=lambda query_text, cap, facts_only=False: "",
+            get_semantic_context=lambda query_text, cap, facts_only=False, **_stage_modes: "",
             get_preferences_context=lambda query_text="", cap=0: "[PREFERENCE-SENTINEL]",
-            get_lessons_context=lambda query_text, cap, project_dir=None, recall_query=None, background=False, hard_cap=0, directive_budget=0, experience_budget=0: "",
+            get_lessons_context=lambda query_text, cap, project_dir=None, recall_query=None, background=False, hard_cap=0, directive_budget=0, experience_budget=0, **_stage_modes: "",
             startup_lesson_query=lambda query_text: None,
             has_any_lesson=lambda: True,
         )
@@ -337,7 +337,7 @@ class TestSubagentCriticalRules:
     _UI_CLAUSES = (
         "you MUST end your response",
         "renders interactive buttons",
-        "UI file viewer panel",
+        "UI file viewer",
         "click-to-copy chip",
         "option label",
         "the user can see what changed",
@@ -352,12 +352,70 @@ class TestSubagentCriticalRules:
         assert "absolute path" in rules
         assert "Do not assume anyone's gender." in rules
 
+    def test_the_runtime_block_has_no_sentence_for_a_person(self, tmp_path):
+        """A child's reader is its parent: it keeps its two identity lines, not the advice
+        on suggesting another interface to a user."""
+        builder = _builder(tmp_path)
+        child = builder.build_session_context(session_key="subagent:abc")
+        person = builder.build_session_context(session_key="dashboard:x")
+
+        head = "[CURRENT AGENT] kirocrew\n[RUNTIME] KiroCrew subagent\n\n"  # brand-ok: prompt bytes
+        assert head in child
+        assert "You ARE this agent running in" not in child
+        line = "You ARE this agent running in KiroCrew dashboard."  # brand-ok: prompt bytes
+        assert line in person
+
     def test_other_runtimes_keep_their_variants(self):
         assert context_module._critical_rules_for("dashboard:x", None) == (
             context_module._CRITICAL_RULES
         )
         assert context_module._critical_rules_for("cron:x", None) == (
             context_module._CRITICAL_RULES_CHANNEL
+        )
+
+    def test_subagent_rules_carry_one_options_mention(self):
+        """The done-report clause's [OPTIONS:] half has no reader in a child; the rest stays."""
+        from kiro_crew.context_assembly import output_contract as oc
+
+        rules = oc._CRITICAL_RULES_SUBAGENT
+        assert rules.count("[OPTIONS:") == 1
+        assert "no [OPTIONS:] unless" not in rules
+        assert "this outranks the [OPTIONS:] rule" not in rules
+        assert oc._ASK_DONE_REPORT not in rules
+        assert (
+            "A report of done work is a statement; an offer of more work is one plain "
+            "sentence, made once. "
+        ) in rules
+        assert oc._ASK_CASES in rules and oc._ASK_SAFETY in rules
+        # One path line, not two.
+        assert rules.count("absolute path") == 1
+        assert (
+            "Name every file you change or reference by its absolute path, never a "
+            "relative path or bare filename. Do not paste the diff of a change unless "
+            "your task asks for it.\n"
+        ) in rules
+
+    def test_ask_core_is_its_three_parts(self):
+        from kiro_crew.context_assembly import output_contract as oc
+
+        assert oc.ASK_CORE == oc._ASK_CASES + oc._ASK_DONE_REPORT + oc._ASK_SAFETY
+
+    def test_a_subagent_is_never_given_an_ask_held_twin(self):
+        """A child keeps its own variant whatever carries the policy beside it."""
+        from kiro_crew.context_assembly import output_contract as oc
+
+        agent = "kirocrew-worker"
+        held = {f"template://{agent}#prompt": "charter\n\n" + oc.ASK_CORE}
+        assert (
+            oc._critical_rules_for(
+                "subagent:abc",
+                None,
+                agent=agent,
+                provider_type="kas",
+                held=held,
+                agent_prompt=oc.ASK_CORE,
+            )
+            is oc._CRITICAL_RULES_SUBAGENT
         )
 
     def test_subagent_rules_survive_marker_neutralization(self, tmp_path):
@@ -371,7 +429,7 @@ class TestSubagentCriticalRules:
         )
         # The final message folds the heading's em dash to "--", so check the
         # body and the closing marker rather than the raw constant.
-        assert "Your reply goes to the agent that started you" in msg
+        assert "Your reply goes to the agent or script that started you" in msg
         assert "[END CRITICAL RULES]" in msg
         assert "renders interactive buttons" not in msg
 

@@ -11,6 +11,7 @@ Shared doubles come from ``instances_crew_reads_helpers`` (this family) and
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 
 import pytest
@@ -92,13 +93,21 @@ class TestCrewScopedSessionReads(CrewReadsCase):
         reg = self._reg(tmp_path)
         reg.add(name="CD", ssh_host="cd-1-alias", instance_id="cd-1")
         body = json.dumps(
-            {"sessions": [{"key": "s1", "title": "T", "agent": "kiro", "messages": 4}]}
+            {
+                "sessions": [
+                    {"key": "s1", "title": "T", "agent": "kiro", "messages": 4, "size_bytes": 812},
+                    {"key": "s2", "size_bytes": True},
+                    {"key": "s3", "size_bytes": -5},
+                ]
+            }
         ).encode()
         state = _State(reg, self._mgr_with(list_body=body))
         r = asyncio.run(handlers.api_crew_sessions_list(self._internal_req(state, crew="cd-1")))
         assert r.status == 200
         rows = _body(r)["sessions"]
         assert rows[0]["key"] == "s1" and rows[0]["messages"] == 4
+        assert rows[0]["size_bytes"] == 812
+        assert "size_bytes" not in rows[1] and "size_bytes" not in rows[2]
 
     def test_read_returns_tail_capped_messages(self, tmp_path, monkeypatch):
         from kiro_crew.dashboard import handlers_instances as handlers
@@ -765,13 +774,22 @@ class TestCrewScopedSessionReads(CrewReadsCase):
             def __init__(self, exc=None):
                 self._exc = exc
 
-            def derive_messages(self, key):
+            def derive_messages_full(self, key):
                 if self._exc is not None:
                     raise self._exc
                 return [{"role": "user", "content": "hi"}]
 
             def read_messages(self, key):
                 return [{"role": "user", "content": "plain"}]
+
+            def has_log(self, key):
+                return True
+
+            def locked_stems(self, stems):
+                return contextlib.nullcontext()
+
+            def _read_messages_with_rotated_head(self, key):
+                return self.read_messages(key)
 
         class _St:
             owner_id = "owner"
@@ -802,7 +820,7 @@ class TestCrewScopedSessionReads(CrewReadsCase):
     def test_the_incognito_metadata_read_leaves_the_event_loop(self):
         """``exclude_incognito`` must not validate and read the transcript inline.
 
-        ``derive_messages`` reads the file under one lock, and this is the path a remote
+        ``derive_messages_full`` reads the file under one lock, and this is the path a remote
         agent reaches, so an inline read stalls every other request.
 
         Asserted on the THREAD rather than by spying on ``asyncio.to_thread``.
@@ -814,13 +832,22 @@ class TestCrewScopedSessionReads(CrewReadsCase):
         seen: dict[str, str] = {}
 
         class _Log:
-            def derive_messages(self, key):
+            def derive_messages_full(self, key):
                 seen["derive"] = threading.current_thread().name
                 return [{"role": "user", "content": "hi"}]
 
             def read_messages(self, key):
                 seen["messages"] = threading.current_thread().name
                 return []
+
+            def has_log(self, key):
+                return True
+
+            def locked_stems(self, stems):
+                return contextlib.nullcontext()
+
+            def _read_messages_with_rotated_head(self, key):
+                return self.read_messages(key)
 
         class _St:
             # The owner's own data: the dashboard-owner guard matches the caller
@@ -863,7 +890,7 @@ class TestCrewScopedSessionReads(CrewReadsCase):
                 self._exc = exc
                 self.plain_reads = 0
 
-            def derive_messages(self, key):
+            def derive_messages_full(self, key):
                 raise self._exc
 
             def read_messages(self, key):

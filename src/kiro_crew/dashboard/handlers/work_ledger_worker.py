@@ -21,10 +21,13 @@ from aiohttp import web
 from kiro_crew import work_ledger, work_preview
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log.resolve import unit_for_session_key
-from kiro_crew.dashboard import trace_binding
+from kiro_crew.dashboard import session_control_replay, trace_binding
 from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _caller_key,
     _contained_channel_caller,
+    _readmit_caller,
+    _refuse_non_internal,
+    _refuse_unattested,
     _worker_binding,
 )
 from kiro_crew.dashboard.handlers.work_ledger_recording import (
@@ -48,12 +51,14 @@ from kiro_crew.dashboard.handlers.work_ledger_recording import (
     _refuse_unrecorded,
 )
 from kiro_crew.dashboard.handlers.work_ledger_refusals import (
+    CODE_NOT_BOUND,
     _audit,
     _drop_nulls,
     _json_object,
     _refuse_400,
     _refuse_403,
     _refuse_404,
+    _refuse_409,
     _refuse_503,
     _refuse_store_error,
     _validation_code,
@@ -68,6 +73,7 @@ from kiro_crew.validation import (
     validate_tool_args,
 )
 from kiro_crew.work_ledger import WorkLedgerError
+from kiro_crew.work_vocab import merge_deliverables
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 
@@ -78,9 +84,10 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 async def api_work_brief(request: web.Request) -> web.Response:
     """GET /api/work-ledger/brief — the ONE item this session was dispatched for.
 
-    Title, acceptance, round, the conductor's latest decision, and this worker's
-    own last status/summary. Deliberately not the conductor's goal and not a
-    sibling's anything: a worker has no reason to see its peers.
+    Title, acceptance, round, the conductor's latest decision, this worker's
+    own last status/summary, and its own session key. Deliberately not the
+    conductor's goal and not a sibling's anything: a worker has no reason to see
+    its peers.
     """
     key, refusal = await _caller_key(request, "work_brief")
     if refusal is not None:
@@ -99,7 +106,22 @@ async def api_work_brief(request: web.Request) -> web.Response:
         dirty = await _refuse_if_dirty(conductor_key, key, "work_brief")
         if dirty is not None:
             return dirty
-        brief = await asyncio.to_thread(work_ledger.read_work_brief, conductor_key, item_id)
+        try:
+            brief = await asyncio.to_thread(
+                work_ledger.read_work_brief, conductor_key, item_id, worker_session_key=key
+            )
+        except WorkLedgerError as exc:
+            if exc.field != "worker_session_key":
+                raise
+            # A stale binding (the item names someone else) is answered as no binding.
+            _audit(key, "work_brief", "denied", error=CODE_NOT_BOUND)
+            return _refuse_403(
+                CODE_NOT_BOUND,
+                "This session is not bound to a work item, so it has no brief to read "
+                "or report against: the message you were given is your whole task. A "
+                "conductor binds an item to a worker session; only that session can use "
+                "the worker tools.",
+            )
     if why := _contained_channel_caller(request, request.headers.get("X-Session-Key", "")):
         # Re-checked AFTER the await, immediately before the data would be
         # returned. An outbound mirror can be added or retargeted at any moment,
@@ -130,21 +152,100 @@ async def api_work_brief(request: web.Request) -> web.Response:
     _audit(key, "work_brief", "ok", resources=item_id)
     # The call got through, so an earlier undelivered one stops being reported.
     await asyncio.to_thread(work_ledger.clear_undelivered, key)
-    return web.json_response({"brief": brief})
+    # The caller's own key, never another session's (RFC §Visibility model).
+    return web.json_response({"brief": {**brief, "session_key": key}})
 
 
 #: A route refusal rather than a store code: the store never sees the report.
 _CODE_DONE_WITHOUT_EVIDENCE = "done_without_evidence"
+#: A ``done`` from a session whose background job still runs: the job is live work, and
+#: closing the item would close the session and stop it.
+_CODE_DONE_WITH_RUNNING_JOBS = "background_jobs_running"
+
+
+def _running_jobs(key: str) -> int:
+    """Running background jobs of the worker session *key*. On the loop; 0 when unreadable.
+
+    shortcut: counts every job of the session, also one started for an earlier item
+    the session was bound to; attributing jobs across a rebind is follow-up B1c.
+    """
+    try:
+        from kiro_crew.agent_sdk.background_tasks import STORE
+
+        return STORE.running_for_key(key)
+    except Exception:  # noqa: BLE001 - the record is a view; a report must still land
+        logger.debug("background job count unreadable for %s", key, exc_info=True)
+        return 0
+
+
+def _dropped(caller: str, item_id: str, why: str) -> web.Response:
+    """The answer to a report from a job's turn that no item should take.
+
+    *why* is the item's terminal state: the job's end started the turn after the
+    conductor finished with the item. Nobody reads such a report, so it is dropped and
+    logged, not refused, and the turn can end quietly.
+    """
+    logger.info("work report from a background-job turn on item %s dropped (%s)", item_id, why)
+    _audit(caller, "work_report", "dropped", resources=item_id, error=why)
+    message = (
+        f"Item {item_id} is already {why}; this report was not recorded. Nothing more is needed."
+    )
+    return web.json_response(
+        {"ok": True, "dropped": True, "item_id": item_id, "status": None, "message": message}
+    )
+
+
+def _closed_state(conductor_key: str, item_id: str) -> str:
+    """*item_id*'s terminal state, or ``""`` while it is open. BLOCKING."""
+    item = work_ledger.read_work_item(conductor_key, item_id)
+    return item.state if item is not None and item.is_terminal else ""
+
+
+def _in_job_wake_turn(state: Any, key: str) -> bool:
+    """Whether *key*'s slot runs a turn KAS started for a background job's end now.
+
+    A model turn runs (the ``turn`` activity), and it is a job's wake: the turn sets
+    ``_turn_kas_wake_sid`` (``chat_runner._note_kas_wake``) and the next turn clears
+    it. Read through the same slot spellings as the activity. Anything unreadable
+    answers False.
+    """
+    from kiro_crew.dashboard.session_activity import session_activity_for_key
+
+    try:
+        if "turn" not in session_activity_for_key(state, key):
+            return False
+        for candidate in (key, f"dashboard_{key}"):
+            slot = state.get_slot(candidate)
+            if slot is not None:
+                return bool(getattr(slot, "_turn_kas_wake_sid", ""))
+    except Exception:  # noqa: BLE001 - unknown: not a wake turn, so the report is refused
+        logger.debug("wake turn read failed for %s", key, exc_info=True)
+    return False
 
 
 async def api_work_report(request: web.Request) -> web.Response:
     """POST /api/work-ledger/report — this worker's status against its own item.
 
     ``status`` and ``summary`` are required; ``artifacts``, ``pr``, ``reason``,
-    ``wake_at`` and ``discussion`` are optional. There is no ``item_id``, no ``session``, no ``acceptance``, no
+    ``wake_at``, ``discussion`` and ``deliverables`` are optional. There is no ``item_id``, no ``session``, no ``acceptance``, no
     ``verdict`` and no ``state``, so no round trip through here can write a
     conductor-owned field.
+
+    A resend of the same ``request_id`` gets the first report's reply rather than a
+    second report (``session_control_replay``).
     """
+    refused = _refuse_non_internal(request, "work_report")
+    if refused is None:
+        refused = _refuse_unattested(request, "work_report")
+    if refused is not None:
+        return refused
+    return await session_control_replay.once(
+        request, "work_report", lambda: _work_report(request), readmit=_readmit_caller
+    )
+
+
+async def _work_report(request: web.Request) -> web.Response:
+    """:func:`api_work_report` for one post, run once per ``request_id``."""
     key, refusal = await _caller_key(request, "work_report")
     if refusal is not None:
         return refusal
@@ -157,6 +258,32 @@ async def api_work_report(request: web.Request) -> web.Response:
     dirty = await _refuse_if_dirty(conductor_key, key, "work_report")
     if dirty is not None:
         return dirty
+
+    def _names_another(worker: str) -> bool:
+        # BLOCKING. Whether the bound item names someone else: another worker, a peer
+        # crew's session or nobody. Never on a dirty board, whose cache cannot say.
+        try:
+            work_ledger.read_work_brief(conductor_key, item_id, worker_session_key=worker)
+        except (WorkLedgerError, OSError) as exc:
+            stale = getattr(exc, "field", None) == "worker_session_key"
+            return stale and not work_ledger.cache_dirty(conductor_key)
+        return False
+
+    def _not_named(worker: str) -> web.Response:
+        _audit(worker, "work_report", "denied", error=CODE_NOT_BOUND)
+        return _refuse_403(
+            CODE_NOT_BOUND,
+            "This session is not bound to a work item, so it has no brief to read "
+            "or report against. A conductor binds an item to a worker session; "
+            "only that session can use the worker tools.",
+        )
+
+    # Under the board lock, before any other answer: a bind or release whose record
+    # fails is undone under it, so a read outside can miss a name about to come back.
+    async with _board_lock(conductor_key):
+        stale = await asyncio.to_thread(_names_another, key)
+    if stale:
+        return _not_named(key)
 
     state: DashboardState = request.app["state"]
     unit, urefusal = await asyncio.to_thread(
@@ -178,6 +305,8 @@ async def api_work_report(request: web.Request) -> web.Response:
     if bad is not None:
         return bad
     assert body is not None
+    # The tool's resend id, which ``once`` has read; the schema refuses an unknown key.
+    body = session_control_replay.without_request_fields(body)
     # ``reply`` is a status only under the remote-dispatch preview; with it off the
     # schema, and so the refusal, is the one from before the status existed.
     remote_dispatch = await asyncio.to_thread(work_preview.remote_dispatch)
@@ -194,6 +323,11 @@ async def api_work_report(request: web.Request) -> web.Response:
     # the fit probe, and the probe measures the complete object the store keeps.
     try:
         discussion = work_ledger._require_discussion(cleaned.get("discussion"))
+    except WorkLedgerError as exc:
+        _audit(key, "work_report", "denied", resources=item_id, error=exc.code)
+        return _refuse_store_error(exc)
+    try:
+        new_deliverables = work_ledger._require_deliverables(cleaned.get("deliverables"))
     except WorkLedgerError as exc:
         _audit(key, "work_report", "denied", resources=item_id, error=exc.code)
         return _refuse_store_error(exc)
@@ -240,6 +374,11 @@ async def api_work_report(request: web.Request) -> web.Response:
         summary=cleaned.get("summary"),
         artifacts=cleaned.get("artifacts") or {},
         discussion=discussion,
+        # The list the commit would hold, at the widest stamp.
+        deliverables=merge_deliverables(
+            getattr(probe_item, "deliverables", None), new_deliverables, _WIDEST_STAMP
+        )
+        or None,
         pr=work_ledger.MAX_PR,
         last_report_at=_WIDEST_STAMP,
         event=_WIDEST_EVENT_TEXT,
@@ -288,9 +427,38 @@ async def api_work_report(request: web.Request) -> web.Response:
         dirty = await _refuse_if_dirty(conductor_key, caller, "work_report")
         if dirty is not None:
             return dirty
+        # Again in the write's own hold: the item may have moved on since the first check.
+        if await asyncio.to_thread(_names_another, caller):
+            return _not_named(caller)
+        # Under the lock, so a close that is still landing (or rolling back) has settled.
+        done = cleaned.get("status") == "done"
+        closed = ""
+        if done or _in_job_wake_turn(state, caller):
+            closed = await asyncio.to_thread(_closed_state, conductor_key, item_id)
+            if closed and _in_job_wake_turn(state, caller):
+                return _dropped(caller, item_id, closed)
         snapshot = await asyncio.to_thread(
             functools.partial(work_ledger.snapshot_for_write, conductor_key, item_id=item_id)
         )
+        # Counted after the last await before the store write, so a job that started or
+        # ended during the reads above is seen. A closed item's report goes on to the
+        # store, which refuses it ``item_closed``.
+        jobs = _running_jobs(caller) if done and not closed else 0
+        if jobs:
+            # A background job of this session still runs: ``done`` would be a claim over
+            # live work, and the conductor's close of this session would stop the job.
+            _audit(
+                key, "work_report", "denied", resources=item_id, error=_CODE_DONE_WITH_RUNNING_JOBS
+            )
+            return _refuse_409(
+                _CODE_DONE_WITH_RUNNING_JOBS,
+                f"{jobs} background job(s) you started still run, so this item is not done. "
+                "Report 'progress' and end your turn; when a job ends, a new turn usually "
+                "starts that tells you how it ended, and you report then (past the hourly "
+                "cap none starts, the item goes stale and your conductor checks). Or stop "
+                "the job first.",
+                field="status",
+            )
 
         async def _commit_and_record() -> web.Response:
             try:
@@ -305,8 +473,14 @@ async def api_work_report(request: web.Request) -> web.Response:
                     cleaned.get("reason"),
                     cleaned.get("wake_at"),
                     discussion,
+                    new_deliverables,
+                    worker_session_key=caller,
                 )
             except WorkLedgerError as exc:
+                if exc.field == "worker_session_key":
+                    return _not_named(caller)
+                if exc.code == work_ledger.CODE_ITEM_CLOSED and _in_job_wake_turn(state, caller):
+                    return _dropped(caller, item_id, "closed")
                 _audit(caller, "work_report", "denied", resources=item_id, error=exc.code)
                 return _refuse_store_error(exc)
             except OSError:
@@ -339,6 +513,7 @@ async def api_work_report(request: web.Request) -> web.Response:
                 summary=item.summary,
                 artifacts=item.artifacts,
                 discussion=item.discussion,
+                deliverables=item.deliverables or None,
                 pr=item.pr,
                 last_report_at=item.last_report_at,
                 event=getattr(result.get("event"), "text", None),
@@ -383,7 +558,26 @@ async def api_work_report(request: web.Request) -> web.Response:
                         landed = await asyncio.to_thread(
                             crew_log_emit.on_work_recorded, acting_unit, entry
                         )
-            if landed and parent_unit and own_unit and parent_unit != own_unit:
+            if not landed:
+                return await _refuse_unrecorded(
+                    caller, "work_report", item.item_id, conductor_key, snapshot
+                )
+            # Queue the report link before the mirror can wake a patrol turn.
+            # shortcut: the board copy's eager publication (crew_log/emit_surfaces._note_eager)
+            # can still wake the conductor during this call's thread hop, so a wake turn that
+            # binds inside that window misses the link and the next patrol turn takes it; closing
+            # it needs a post-append, pre-publication hook in emit_surfaces.
+            await trace_work.recorded(
+                own_unit,
+                conductor_key,
+                "report",
+                actor="worker",
+                item=item,
+                header=board,
+                event_id=getattr(result.get("event"), "id", None),
+                root_kind=lambda: trace_binding.root_kind(state, conductor_key),
+            )
+            if parent_unit and own_unit and parent_unit != own_unit:
                 # The worker's own copy, marked as a mirror of the board's. Nothing reads
                 # it to rebuild the board, so a failure here is logged and the report
                 # stands.
@@ -395,25 +589,11 @@ async def api_work_report(request: web.Request) -> web.Response:
                         "work report for %s landed on the board; the worker's copy did not",
                         item.item_id,
                     )
-            if not landed:
-                return await _refuse_unrecorded(
-                    caller, "work_report", item.item_id, conductor_key, snapshot
-                )
             await asyncio.to_thread(_mark_recorded, conductor_key, item.item_id)
             # Counted from the COMMITTED item, after its record landed: a refused
             # report -- an unknown or closed item, a ``done`` with no evidence, a
             # status outside the worker's vocabulary -- returned long before here.
             work_metrics.record_report(item.status, item.reason)
-            await trace_work.recorded(
-                own_unit,
-                conductor_key,
-                "report",
-                actor="worker",
-                item=item,
-                header=board,
-                event_id=getattr(result.get("event"), "id", None),
-                root_kind=lambda: trace_binding.root_kind(state, conductor_key),
-            )
             from kiro_crew.metrics import crew_mode as crew_mode_metrics
 
             if crew_mode_metrics.board_is_crew_mode(state, conductor_key):
@@ -462,6 +642,7 @@ _WORKER_REPORT_FIELDS: tuple[str, ...] = (
     "summary",
     "artifacts",
     "discussion",
+    "deliverables",
     "pr",
     "round",
     "last_report_at",
@@ -478,6 +659,8 @@ def _report(
     reason: Any = None,
     wake_at: Any = None,
     discussion: Any = None,
+    deliverables: Any = None,
+    worker_session_key: str | None = None,
 ) -> dict[str, Any]:
     return work_ledger.apply_worker_report(
         conductor_key,
@@ -489,6 +672,8 @@ def _report(
         reason=reason,
         wake_at=wake_at,
         discussion=discussion,
+        deliverables=deliverables,
+        worker_session_key=worker_session_key,
     )
 
 
@@ -506,6 +691,9 @@ STEER_NO_ITEM = "no_item"
 STEER_ITEM_TOO_LARGE = "work_item_too_large"
 #: The caller's ``only_while`` test answered False under the board lock.
 STEER_NOT_WAITING = "not_waiting"
+#: The board's crew-log units could not be listed, so no unit was chosen: a storage
+#: fault a retry can clear, never an answer about the item.
+STEER_STORE_UNREADABLE = "ledger_unreadable"
 
 
 def _steer_unit(state: Any, keys: tuple[str, ...], board_key: str) -> str:
@@ -517,19 +705,30 @@ def _steer_unit(state: Any, keys: tuple[str, ...], board_key: str) -> str:
     session (reset by the migration, reaped while idle, before its first turn after
     a restart) still holds its ledger, and the fold reads every unit recorded
     under the board, so the steer lands where the conductor will read it.
+
+    The recorded-unit fallback first takes a strict listing of the whole session
+    store, which raises when the store cannot be listed or a unit header it must read
+    cannot be. When that listing yields no unit for the board, or a file read under it
+    fails (an unreadable work-order hint among the causes), a plain read places the
+    listed units by succession. ``""`` means neither read found a unit for the board.
     """
     from kiro_crew import session_ledger
+    from kiro_crew.crew_log.errors import CrewLogError
     from kiro_crew.crew_log.resolve import UNKNOWN, unit_for_session_key
+    from kiro_crew.crew_log.store import held_listing
 
     sessions = getattr(state, "sessions", None)
     for key in (*keys, board_key):
         unit = unit_for_session_key(sessions, key)
         if unit and unit != UNKNOWN:
             return unit
-    try:
+    with held_listing():
+        try:
+            recorded = session_ledger.work_crew_log_units(board_key)
+        except (CrewLogError, ValueError, OSError):
+            recorded = ()
+    if not recorded:
         recorded = session_ledger.work_crew_log_units(board_key)
-    except Exception:
-        recorded = ()
     return recorded[-1] if recorded else ""
 
 
@@ -566,7 +765,16 @@ async def record_person_steer_result(
     if not crew_log_emit.enabled():
         _audit(board_key, "crew_mode.steer", "denied", resources=item_id, error="crew_log_off")
         return "", STEER_CREW_LOG_OFF
-    unit = await asyncio.to_thread(_steer_unit, state, unit_keys, board_key)
+    try:
+        unit = await asyncio.to_thread(_steer_unit, state, unit_keys, board_key)
+    except Exception:  # noqa: BLE001 - any listing failure is a storage fault
+        logger.warning(
+            "crew steer: the crew-log units of %s could not be listed", board_key, exc_info=True
+        )
+        _audit(
+            board_key, "crew_mode.steer", "denied", resources=item_id, error=STEER_STORE_UNREADABLE
+        )
+        return "", STEER_STORE_UNREADABLE
     if not unit:
         _audit(board_key, "crew_mode.steer", "denied", resources=item_id, error=STEER_NO_UNIT)
         return "", STEER_NO_UNIT

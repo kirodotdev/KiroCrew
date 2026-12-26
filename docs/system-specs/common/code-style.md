@@ -45,7 +45,7 @@ Paths below are relative to `src/kiro_crew/`.
 | Managed MCP server specs | `agent.py` | `_MANAGED_MCP_SERVERS`: which servers are auto-registered and refreshed while preserving user customizations. |
 | AgentCore policy-field validators | `platform/agentcore_schema.py` | `AGENTCORE_GATEWAY_URL_MAX`, `WORKLOAD_NAME_MIN` / `WORKLOAD_NAME_MAX`, `normalize_agentcore_gateway_url`, `normalize_agentcore_workload_name`. AWS-free so governance can parse a policy without the optional extra. |
 | Kiro relay protocol v1 | `relay_client/protocol.py` | Every frame size, timeout, close code and error code of the relay's host leg (`PING_INTERVAL_SECONDS`, `SILENCE_REPLACE_SECONDS`, `BACKOFF_STEPS_SECONDS`, `MAX_TEXT_FRAME_BYTES`, `CLOSE_*`, `ERR_*`). `test/test_relay_client_protocol.py` pins them to the copied contract fixtures. The relay's own names have no built-in default: they come from the lease answer, or from the `RelaySettings` an edition builds with its own host token source (`relay_client/provider.py`). |
-| Built-in skills | `builtin_skills/<name>/SKILL.md` | Frontmatter (`always`, `triggers`, `dir`) is the skill's own contract. This is the only tree copied into a user's `~/.kiro/crew/skills/`, so a skill any shipped feature, tool or doc references MUST live here. The top-level `skills/` tree is repo-checkout-only and reaches no installed user. |
+| Built-in skills | `builtin_skills/<name>/SKILL.md` | Frontmatter (`always`, `triggers`, `dir`) is the skill's own contract. It and `deploy/skills/` (installed by `kiro_crew.deploy`) are the core trees copied into every user's `~/.kiro/crew/skills/`, so a skill any shipped feature, tool or doc references MUST live in one of them. The top-level `skills/` tree is repo-checkout-only and reaches no installed user. |
 
 Other style rules:
 
@@ -190,6 +190,21 @@ helper inside the function that uses it, or bind it on the facade as `hooks.py` 
 for its read owners: a new module-level name in an owner changes what the facade
 serves.
 
+## A whole-value pattern checks with `fullmatch`
+
+In Python `$` matches at the end of the string and also just before a final newline,
+so `PATTERN.match(value)` with `^[a-z0-9]{1,32}$` passes `value + "\n"`. A check that
+must describe the whole value uses `PATTERN.fullmatch(value)` or ends its pattern in
+`\Z`.
+
+`test/test_anchored_pattern_match_ratchet.py` counts, per file under `src/kiro_crew`,
+the `match` and `search` calls on a literal pattern ending in `$` (a `search` only when
+the pattern also starts with `^` or `\A`), and holds each file to the count in
+`test/anchored_pattern_match_baseline.txt`: a count may go down, never up, and a file
+not listed starts at zero. `re.MULTILINE` patterns and `src/kiro_crew/security/` are
+outside the scan. A site that reads one line of text and wants `$` says so on its line
+with `# newline-ok: <reason>`.
+
 ## No file over 2,000 lines
 
 A hand-written code file holds at most 2,000 lines: Python, TypeScript and
@@ -206,8 +221,10 @@ a plain re-export silently stops the patch reaching the moved code.
 Windows) on every change, including the leaf-test and frontend-only reductions,
 and pins every rule. Only tracked files count, so `git add` a new file before
 checking it locally.
-Generated output, vendored code, data, prose and workflow YAML are exempt; the
-script's `EXEMPTIONS` table names each one with its reason. A line counts the way
+Generated output (the regenerated Python client under
+`packages/kirocrew-client-py/kirocrew_client/_generated/` included), vendored code,
+data, prose and workflow YAML are exempt; the script's `EXEMPTIONS` table names each
+one with its reason. A line counts the way
 `wc -l` counts it, plus one for an unterminated last line.
 
 The files that were already over the cap are listed in
@@ -403,12 +420,21 @@ same move as `PYTHONIOENCODING` for a Python child: prefix the command with
 known. Pinning only this end raises `UnicodeDecodeError` on a legacy code page,
 and leaving both ends on the code page silently best-fits an unrepresentable
 character away. Use the BOM-less `UTF8Encoding` spelling so no host prepends a
-byte-order mark to the first field.
+byte-order mark to the first field. Constrained Language Mode (an AppLocker or
+WDAC policy) refuses that assignment and keeps the code page, so a read that must
+work there writes ASCII instead: `process_command_line` has PowerShell print the
+UTF-16 code units in decimal (`[int[]][char[]]$text -join ' '`) and joins them
+back in Python.
 
 ## Frontend
 
 Icons are `lucide-react` components with `className="lucide-inline"`. Never an
 emoji in the UI, never a hand-rolled SVG.
+Host code imports icons by name (`import { X } from 'lucide-react'`). The build
+rewrites each name to that icon's own module
+(`website/scripts/lib/lucideDeepImports.mjs`) and fails on any other import of
+the `lucide-react` barrel, which would pull every icon into the first load.
+Only `src/app-sdk/shared-modules.ts` imports the whole barrel, for installed apps.
 Where emoji may stay outside the web UI: [the 2026-11-18 emoji decision](../../decisions/2026-11-18-emoji-are-replaced-only-in-the-web-ui.md).
 
 Never hardcode a user-facing English string, and never format a date, number or

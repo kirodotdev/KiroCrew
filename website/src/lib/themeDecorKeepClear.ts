@@ -21,15 +21,31 @@ import { decorClipPath, type DecorHole } from './decorClipPath'
 export { decorClipPath, type DecorHole }
 
 /**
- * The boxes of *els*, as drawn now.
- * shortcut: a hole is the box's rectangle, so an overlay behind a rounded
- * corner shows a square notch there; trace the radius if a theme makes it show.
+ * One drawn corner radius in px. A percentage is of the box's smaller side,
+ * close enough for a hole; an elliptical `a b` radius uses its first length.
+ */
+function cornerPx(value: string, w: number, h: number): number {
+  const first = value.trim().split(/\s+/)[0] ?? ''
+  const n = parseFloat(first)
+  if (!Number.isFinite(n) || n <= 0) return 0
+  return first.endsWith('%') ? (n / 100) * Math.min(w, h) : n
+}
+
+/**
+ * The boxes of *els*, as drawn now, with their corner radii, so an overlay
+ * behind a rounded composer follows its corners instead of a square notch.
  */
 function holesOf(els: readonly HTMLElement[]): DecorHole[] {
   const out: DecorHole[] = []
   for (const el of els) {
     const r = el.getBoundingClientRect()
-    if (r.width > 0 && r.height > 0) out.push({ top: r.top, left: r.left, bottom: r.bottom, right: r.right })
+    if (!(r.width > 0 && r.height > 0)) continue
+    const cs = el.ownerDocument.defaultView?.getComputedStyle(el)
+    const radii = cs
+      ? ([cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomRightRadius, cs.borderBottomLeftRadius]
+          .map(v => cornerPx(v ?? '', r.width, r.height)) as [number, number, number, number])
+      : undefined
+    out.push({ top: r.top, left: r.left, bottom: r.bottom, right: r.right, ...(radii && radii.some(v => v > 0) ? { radii } : {}) })
   }
   return out
 }

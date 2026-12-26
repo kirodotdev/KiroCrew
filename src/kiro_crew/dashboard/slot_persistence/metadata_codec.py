@@ -34,9 +34,9 @@ The line is a file the agent's own tools can write. Each row's read keeps exactl
 the checks its hand-written reader applied, no more and no fewer: some values are
 re-validated (the title state, the compaction threshold, the dismissed links, the
 model and effort, the mode, the custom color hex, the tags, the agent kind, the
-artifact, the executor, the held notes, the queue), and the rest are still copied
-as written. The checks a value of its own needs before a slot takes it live in
-``metadata_values``.
+artifact, the executor, the held notes, the queue, the title-notice record), and
+the rest are still copied as written. The checks a value of its own needs before a
+slot takes it live in ``metadata_values``.
 New slot-owned metadata fields belong here: a row, its key in ``LINE_ORDER`` and
 ``MERGE_ORDER``, and in ``history.SLOT_OWNED_META_KEYS`` when its absence must
 clear it; ``test/test_slot_metadata_codec.py`` round-trips the row once
@@ -54,20 +54,16 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from kiro_crew.dashboard import slot_queue_repository as sqr
 from kiro_crew.dashboard.chat_utils import (
     effective_session_key,
     slot_history_key,
     slot_transcript_key,
 )
 from kiro_crew.dashboard.slot_buffers import (
-    MAX_FORK_PARENT_KEY_CHARS,
-    bounded_transcript_created_at,
     restore_deferred_note_hold,
     sanitize_restored_deferred_notes,
-)
-from kiro_crew.dashboard.slot_queue_repository import (
-    queue_persist_signature,
-    sanitize_restored_queue,
+    turn_prompt_for_line,
 )
 from kiro_crew.history import transcript_stem, transcript_stems
 from kiro_crew.memory_stores import named_store_or_empty
@@ -107,9 +103,10 @@ class Restore:
     pins the agent and the mode, so the line's are not read. *agent* is the
     committed agent choice (``_restored_agent_name``) an async reader prefetched
     off the loop; ``None`` reads it inline at the agent's row. *cfg*, *model_map*
-    and *effort_marker* feed the model restore: the restore config, the
-    agent-to-model map for a legacy line with no ``model``, and the off-loop
-    validated-effort marker read.
+    and *effort_marker* feed the model restore: the restore config, the agent-to-model map
+    for a legacy line with no ``model``, and the off-loop validated-effort marker read.
+    *first_row_at*, prefetched as *agent* is, is a line with no ``created_at``'s first row time.
+    *transcript_key* is the file read when *name* does not lead to it (a result tab).
     """
 
     purpose: ClassVar[str] = RESTORE
@@ -120,6 +117,11 @@ class Restore:
     cfg: Any = None
     model_map: Mapping[str, str] = field(default_factory=dict)
     effort_marker: bool = False
+    first_row_at: str | None = None
+    transcript_key: str = ""
+
+    def own_transcript_key(self) -> str:
+        return self.transcript_key or slot_transcript_key(self.name)
 
 
 @dataclass(frozen=True)
@@ -146,7 +148,7 @@ class Resume:
     and *folder_checked_id* are the folder un-hide's verdict and the folder it is
     about. *disk_meta_observed* is whether the line was read off disk (an import
     synthesises it). *app* and *history_key* are construction inputs: the
-    requesting app and the transcript being adopted.
+    requesting app and the transcript being adopted; *first_row_at* is as on :class:`Restore`.
     """
 
     purpose: ClassVar[str] = RESUME
@@ -161,6 +163,7 @@ class Resume:
     #: Whether a non-plain mode the line carries is kept, decided off the loop by the
     #: caller (``apps.hidden_sessions.resume_keeps_mode``); otherwise it resumes plain.
     keeps_mode: bool = True
+    first_row_at: str | None = None
 
 
 Purpose = Restore | Resume
@@ -218,6 +221,8 @@ class SaveFolds:
     mutes_opened: bool | None = None
     # Staged per-row ``muted`` value; same contract as ``mutes_opened`` above.
     muted: bool | None = None
+    # Staged per-session ``source_links_off`` value; the same contract.
+    source_links_off: bool | None = None
     # Staged ``turn_timeout_secs``, the same shape for the turn-time-limit
     # endpoint. Wrapped in a 1-tuple because ``None`` is a real value there (it
     # clears the session's limit): ``None`` here means "nothing staged, read the
@@ -362,17 +367,15 @@ def _read_title(r: _Read) -> None:
 
 
 def _read_created_at(r: _Read) -> None:
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
     slot, meta = r.slot, r.meta
-    if meta.get("created_at"):
-        slot.created_at = meta["created_at"]
-    # The identity of the file this read saw -- lets a later save recognize a
-    # file recreated by another writer after a permanent delete (the delete-won
-    # guard). Legacy metadata has no ``created_at``: the observation itself is
-    # recorded so the guard's missing-file witness still fires for it. An import
-    # synthesises its line, so it records no disk identity.
+    # The identity of the file this read saw, for the delete-won guard; a legacy line has none,
+    # so the read itself is recorded for the guard's missing-file witness. An import, neither.
     observed = r.purpose.disk_meta_observed if isinstance(r.purpose, Resume) else True
     slot._disk_meta_created_at = str(meta.get("created_at") or "") if observed else ""
     slot._disk_meta_observed = observed and bool(meta)
+    slot.created_at = meta.get("created_at") or cp.first_row_created_at(r) or slot.created_at
     # This slot's memory assignment comes from restored history, not a fresh
     # member selection; the runner reads it when selecting the memory binding.
     slot._memory_assignment_from_history = True
@@ -389,7 +392,7 @@ def _read_agent(r: _Read) -> None:
         agent = r.purpose.agent
         if agent is None:
             # The session the conversation runs on names the committed choice.
-            history_key = slot_transcript_key(r.purpose.name)
+            history_key = r.purpose.own_transcript_key()
             session = own_linked_session_key(r.meta, history_key) or history_key
             agent = cp._restored_agent_name(str(session), r.meta)
         r.slot.agent = agent
@@ -524,6 +527,23 @@ def _read_backend(r: _Read) -> None:
         members_mod.note_session_backend_pick(r.slot.key, value)
 
 
+def _read_trigger_skills(r: _Read) -> None:
+    # The worker's conductor-chosen trigger list. A malformed value reads as no
+    # list; the trigger path holds a well-formed one to the session's own scope.
+    # Lazy, as `_read_backend`'s import is: only a restore pays for it.
+    from kiro_crew.worker_trigger_skills import META_KEY, restored_trigger_skills
+
+    r.slot.trigger_skills = restored_trigger_skills(r.meta.get(META_KEY))
+
+
+def _read_context_withheld(r: _Read) -> None:
+    # The context groups the session's creator left out. A malformed value reads
+    # as none withheld. Lazy, as `_read_backend`'s import is.
+    from kiro_crew.session_context_scope import META_KEY, restored
+
+    r.slot.context_withheld = restored(r.meta.get(META_KEY))
+
+
 def _read_crew_mode_agent(r: _Read) -> None:
     # The conductor the chat runs in Crew Mode: it marks the chat as Crew Mode until
     # the migration moves it onto ``agent.crew_mode_agent`` (``crew_mode.runs_crew_mode``).
@@ -532,14 +552,18 @@ def _read_crew_mode_agent(r: _Read) -> None:
         r.slot.crew_mode_agent = value
 
 
+def _read_reply_language(r: _Read) -> None:
+    # The language the chat judged under Auto. Only a value the detector stores is
+    # taken: the line is agent-writable, and this value names the reply language.
+    from kiro_crew.reply_language import stored_code
+
+    r.slot.reply_language = stored_code(r.meta.get("reply_language"))
+
+
 def _read_app_agent_owner(r: _Read) -> None:
-    # "<app>/<agent>": the app-owned agent binding a palette command stamped.
-    owner = r.meta.get("app_agent_owner")
-    if not isinstance(owner, str):
-        return
-    app, sep, agent = owner.partition("/")
-    if sep and app and agent and "/" not in agent:
-        r.slot.app_agent_owner = owner
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    cp._restore_app_agent_owner(r.slot, r.meta)
 
 
 def _read_project(r: _Read) -> None:
@@ -549,21 +573,9 @@ def _read_project(r: _Read) -> None:
 
 
 def _read_executor(r: _Read) -> None:
-    # The marker is restored INDEPENDENTLY of its target fields. The line is a
-    # file, so a truncated write or a hand-edit can leave ``executor="remote"``
-    # without a valid instance_id / remote_slot. Dropping the marker then would
-    # fail OPEN: the session would come back local and run the crew's turn on
-    # THIS machine. Fail CLOSED instead: keep the marker, populate only the valid
-    # target fields, and let the incomplete-binding guards refuse the send.
-    slot, meta = r.slot, r.meta
-    if meta.get("executor") != "remote":
-        return
-    slot.executor = "remote"
-    instance_id, remote_slot = meta.get("instance_id"), meta.get("remote_slot")
-    if isinstance(instance_id, str) and instance_id:
-        slot.instance_id = instance_id
-    if isinstance(remote_slot, str) and remote_slot:
-        slot.remote_slot = remote_slot
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    cp._restore_executor(r.slot, r.meta)
 
 
 def _read_turn_in_flight(r: _Read) -> None:
@@ -583,31 +595,17 @@ _CRON_CREATOR_PREFIX = "cron:"
 
 
 def _read_created_by(r: _Read) -> None:
-    # Creator attribution, so the member ownership boundary in session-control
-    # authorization survives a restart. A sandboxed shell can write this line, so
-    # ``created_by`` is only a claim. A claim naming a session is kept when the crew
-    # log's creation records, which no sandboxed process can write, name the same
-    # creator, and is otherwise ``UNVERIFIED_CREATOR`` (fenced, matching no caller),
-    # the rule a revive applies. A cron's stamp names no session, so the crew log
-    # holds no edge to check it against, and it is kept as written.
-    # ``created_by_sid`` is never restored, and ``_lineage_minted`` stays False.
-    claimed = r.meta.get("created_by")
-    if claimed:
-        # circular import: session control imports the chat persistence facade.
-        from kiro_crew.dashboard.session_control_parts.session_revive import (
-            UNVERIFIED_CREATOR,
-            _creation_parent,
-        )
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
 
-        claimed = str(claimed)
-        verified = (
-            claimed.startswith(_CRON_CREATOR_PREFIX) or _creation_parent(r.slot.key) == claimed
-        )
-        r.slot._created_by = claimed if verified else UNVERIFIED_CREATOR
-        # A mode a person set on this session lived in memory and did not survive,
-        # so the session follows its creator's next mode change again. A raise
-        # still needs the crew log's creation record (``approval_inheritance``).
-        r.slot._posture_inherited = True
+    cp._restore_created_by(r.slot, r.meta)
+
+
+def _read_nest_parent(r: _Read) -> None:
+    # The owner-named sidebar parent, kept as a CLAIM so the next save writes it back.
+    # ``_nest_minted`` stays False, so the lineage join never nests on it.
+    claimed = r.meta.get("nest_parent")
+    if isinstance(claimed, str) and claimed:
+        r.slot._nest_parent = claimed
 
 
 def _creator_line(slot: Any) -> str:
@@ -646,6 +644,14 @@ def _read_participants(r: _Read) -> None:
     from kiro_crew.shared_crew import participants as shared_crew_participants
 
     shared_crew_participants.restore_from_metadata(r.slot, r.meta)
+    # Who wrote before the restore is unknown, so under the Shared Crew preview its
+    # sub-agents' deny refusals stand (``deny_override.others_may_steer``) and its job
+    # wakes take no grant (``background_tasks.wake_withholds_grants``). Never read from the file:
+    # the session file is agent-editable, so a stored "clean" would be forgeable.
+    r.slot._others_wrote = r.slot._wake_foreign_wrote = True
+    # Until a writer marks it, a kept clean mark in the signed kept-grant record may
+    # clear it again (``chat_trust_restart``); the file itself never can.
+    r.slot._wake_mark_restored = True
 
 
 def _participants_value(slot: Any, folds: SaveFolds) -> object:
@@ -706,6 +712,11 @@ def _read_muted(r: _Read) -> None:
         r.slot.muted = True
 
 
+def _read_source_links_off(r: _Read) -> None:
+    if r.meta.get("source_links_off"):
+        r.slot.source_links_off = True
+
+
 def _read_color_index(r: _Read) -> None:
     if r.meta.get("color_index") is not None:
         r.slot.color_index = r.meta["color_index"]
@@ -729,22 +740,27 @@ def _read_color_theme(r: _Read) -> None:
         r.slot.theme_consent_sha = normalize_theme_consent_sha(r.meta.get("theme_consent_sha"))
 
 
+def _persisted_tags(slot: Any) -> list[str]:
+    """The tags a save writes: the shown ones plus the ones `_read_tags` hid."""
+    from kiro_crew.dashboard.tag_vocabulary_read import with_hidden
+
+    return with_hidden(slot.tags, getattr(slot, "_hidden_tag_ids", ()))
+
+
 def _read_tags(r: _Read) -> None:
     raw = r.meta.get("tags")
     if not isinstance(raw, list):
         return
     # Imported here: an owner of the chat_persistence facade imports at module
     # scope only what the facade itself imports.
-    from kiro_crew.dashboard.tag_vocabulary_read import known_tag_ids, prune_tag_ids
+    from kiro_crew.dashboard.tag_vocabulary_read import known_tag_ids, split_tag_ids
 
     slot = r.slot
-    # Prune ids missing from the vocabulary: tag deletion commits the vocab
-    # write first (crash-atomic), so a crash mid-delete can leave dangling ids on
-    # the line. The one vocabulary reader decides the rule for every prune site:
-    # FAIL-OPEN only when the vocabulary is UNKNOWN (tags.json parse or I/O
-    # failure), since pruning then would wipe EVERY assignment and the next save
-    # persists the loss; a legitimately-empty vocabulary IS authoritative.
-    slot.tags = prune_tag_ids(raw, known_tag_ids(r.state))
+    # Ids the vocabulary does not list are hidden, not dropped: a restored or stale
+    # tags.json would otherwise strip them and the next save would make that final.
+    # They ride the next save (the `tags` field below) and show again once the
+    # vocabulary lists them. The one vocabulary reader decides the rule.
+    slot.tags, slot._hidden_tag_ids = split_tag_ids(raw, known_tag_ids(r.state))
     # "tags changed => revision changed" wherever tags are replaced. A resume
     # rotates through the tag module's helper, which also mints a revision for a
     # duck-typed slot without the method; the startup reads call the method only.
@@ -818,16 +834,16 @@ def _read_queued_prompts(r: _Read) -> None:
     # was running and never dispatched. Nothing drains an idle slot on boot, so
     # they wait for the user to send, edit or delete them.
     slot = r.slot
-    queue = sanitize_restored_queue(r.meta.get("queued_prompts"))
+    queue = sqr.sanitize_restored_queue(r.meta.get("queued_prompts"))
     if queue:
         slot._queue[:] = queue
         # ``Resume`` carries no ``name`` (it publishes under the slot's own key);
         # the startup purposes do. Use the slot key for the log either way.
         name = slot.key if isinstance(r.purpose, Resume) else r.purpose.name
         logger.info("Restored %d queued prompt(s) for slot %s", len(queue), name)
-    # Stamped whatever was restored, so the first flush re-persists only a queue
-    # that actually changed.
-    slot._queue_persisted_sig = queue_persist_signature(slot.durable_queue_entries())
+    # Stamped as written, unless the line carried entries the writer would not
+    # keep: then the first flush rewrites it with what fits.
+    slot._queue_persisted_sig = sqr.restored_queue_signature(slot.durable_source())
 
 
 def _read_memory_mode(r: _Read) -> None:
@@ -851,64 +867,37 @@ def _read_memory_mode(r: _Read) -> None:
         admitted[link] = strictest((mode, admitted.get(link, mode))) or mode
 
 
-def _restore_fork_lineage(slot: _ChatSlot, meta: dict) -> None:
-    """Restore a bounded fork parent key and its transcript identity.
-
-    ``forked_from_created_at`` is that transcript's ``created_at``: a merge back
-    checks a chat on the parent's key against it.
-    """
-    forked_from = meta.get("forked_from")
-    if not isinstance(forked_from, str) or not forked_from:
-        if "forked_from" in meta:
-            logger.warning("Discarding invalid persisted forked_from: %r", forked_from)
-        return
-    if len(forked_from) > MAX_FORK_PARENT_KEY_CHARS:
-        logger.warning(
-            "Discarding invalid persisted forked_from of %d characters", len(forked_from)
-        )
-        return
-    slot.forked_from = forked_from
-    slot.forked_from_created_at = bounded_transcript_created_at(meta.get("forked_from_created_at"))
-
-
 def _read_forked_from(r: _Read) -> None:
-    _restore_fork_lineage(r.slot, r.meta)
-
-
-def _refuse_foreign_link(history_key: str, link: str) -> None:
-    logger.warning(
-        "Leaving %s unbound: its persisted linked_session_key %r names another transcript",
-        history_key,
-        link,
-    )
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
 
-    try:
-        cp.sel().log_governance_decision(
-            session_key=history_key,
-            tool_name="chat:adopt_persisted_binding",
-            scope="chat.linked_session_key",
-            item=link,
-            outcome="denied",
-            rule="own_linked_session_key",
-            layer="hydration",
-            reason="the persisted binding names another transcript",
-        )
-    except Exception:
-        logger.debug("persisted-binding refusal audit failed", exc_info=True)
+    cp._restore_fork_lineage(r.slot, r.meta)
+    if "fork_copy_end_mid" in r.meta:
+        r.slot.fork_copy_end_mid = cp.fork_point_text(r.meta["fork_copy_end_mid"]) or ""
+
+
+# The line is agent-writable and the client draws a marker from these values, so a
+# value outside the bound reads back as none.
+def _read_fork_point(r: _Read) -> None:
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    r.slot.fork_point_mid = cp.fork_point_text(r.meta.get("fork_point_mid"))
+    r.slot.fork_point_ts = cp.fork_point_text(r.meta.get("fork_point_ts"))
+    r.slot.fork_direction = cp.fork_direction(r.meta.get("fork_direction"))
 
 
 def _read_linked_session_key(r: _Read) -> None:
     # Rebinds the slot to the session its conversation runs on; skipped, the
     # slot would answer from a dashboard-only session and the channel thread
     # would stop seeing its replies.
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
     slot, meta, purpose = r.slot, r.meta, r.purpose
     history_key = (
-        purpose.history_key if isinstance(purpose, Recent) else slot_transcript_key(purpose.name)
+        purpose.history_key if isinstance(purpose, Recent) else purpose.own_transcript_key()
     )
     link = own_linked_session_key(meta, history_key)
     if meta.get("linked_session_key") and not link:
-        _refuse_foreign_link(history_key, str(meta["linked_session_key"]))
+        cp._refuse_foreign_link(history_key, str(meta["linked_session_key"]))
     if link:
         slot.linked_session_key = link
     elif isinstance(purpose, Recent):
@@ -930,6 +919,12 @@ def _read_tab_id(r: _Read) -> None:
         tab_id = uuid.uuid4().hex[:12]
         r.applied.minted_tab_id = tab_id
     r.slot._tab_id = tab_id
+
+
+def _read_session_title_notice(r: _Read) -> None:
+    from kiro_crew.dashboard.app_title_notice import read_title_notice  # not a facade import
+
+    read_title_notice(r.state, r.slot, r.meta)
 
 
 _ALL = PURPOSES
@@ -1015,6 +1010,15 @@ FIELDS: tuple[Field, ...] = (
         merge=_or_cleared(lambda s: s.reasoning_effort, ""),
         why="restored with the model",
     ),
+    # The merge cannot delete a key, so it writes the cleared False.
+    Field(
+        "effort_overlay_clear",
+        _STARTUP,
+        attr="_effort_overlay_clear",
+        line=_flag(lambda s: s._effort_overlay_clear),
+        merge=lambda s, f: bool(s._effort_overlay_clear),
+        why="restored with the model, beside the Default it belongs to",
+    ),
     Field(
         "autocompact_pct",
         _ALL,
@@ -1091,6 +1095,24 @@ FIELDS: tuple[Field, ...] = (
         read=_read_backend,
     ),
     Field(
+        "trigger_skills",
+        _ALL,
+        attr="trigger_skills",
+        # Set once at creation and never cleared, as ``backend`` is: not slot-owned.
+        line=_truthy(lambda s: list(s.trigger_skills or ())),
+        merge=_truthy(lambda s: list(s.trigger_skills or ())),
+        read=_read_trigger_skills,
+    ),
+    Field(
+        "context_withheld",
+        _ALL,
+        attr="context_withheld",
+        # Set once at creation and never cleared, as ``backend`` is: not slot-owned.
+        line=_truthy(lambda s: sorted(s.context_withheld)),
+        merge=_truthy(lambda s: sorted(s.context_withheld)),
+        read=_read_context_withheld,
+    ),
+    Field(
         "crew_mode_agent",
         _ALL,
         attr="crew_mode_agent",
@@ -1105,6 +1127,14 @@ FIELDS: tuple[Field, ...] = (
         line=_truthy(lambda s: s.app_agent_owner),
         merge=_always(lambda s: s.app_agent_owner),
         read=_read_app_agent_owner,
+    ),
+    Field(
+        "reply_language",
+        _ALL,
+        attr="reply_language",
+        line=_truthy(lambda s: s.reply_language),
+        merge=_always(lambda s: s.reply_language),
+        read=_read_reply_language,
     ),
     Field(
         "project",
@@ -1135,11 +1165,10 @@ FIELDS: tuple[Field, ...] = (
         _ALL,
         attr="_turn_in_flight_prompt",
         line=lambda s, f: (
-            s._turn_in_flight_prompt
-            if s._turn_in_flight_generation > 0 and s._turn_in_flight_prompt is not None
-            else OMIT
-        ),
-        merge=_always(lambda s: s._turn_in_flight_prompt),
+            s._turn_in_flight_generation > 0 and turn_prompt_for_line(s._turn_in_flight_prompt)
+        )
+        or OMIT,
+        merge=_always(lambda s: turn_prompt_for_line(s._turn_in_flight_prompt)),
         why="read with the generation",
     ),
     # The binding is written whole or not at all: a half binding (``executor`` remote
@@ -1200,6 +1229,15 @@ FIELDS: tuple[Field, ...] = (
             "RECENT keep it only when the crew log's creation records do, and an "
             "unconfirmed claim is written back as read"
         ),
+    ),
+    Field(
+        "nest_parent",
+        _STARTUP,
+        attr="_nest_parent",
+        line=_truthy(lambda s: s._nest_parent),
+        merge=_truthy(lambda s: s._nest_parent),
+        read=_read_nest_parent,
+        why="RESUME adopts a transcript with no parent; RESTORE and RECENT keep the claim",
     ),
     # Shared Crew session creator. Write-once: the slot holds the first value
     # stamped or read (``shared_crew.attribution``), and no writer owns the key,
@@ -1314,6 +1352,21 @@ FIELDS: tuple[Field, ...] = (
         read=_read_muted,
     ),
     Field(
+        "source_links_off",
+        _ALL,
+        attr="source_links_off",
+        # Same staged-override contract as ``mutes_opened`` above.
+        line=lambda s, f: (
+            True
+            if (s.source_links_off if f.source_links_off is None else f.source_links_off)
+            else OMIT
+        ),
+        merge=lambda s, f: bool(
+            s.source_links_off if f.source_links_off is None else f.source_links_off
+        ),
+        read=_read_source_links_off,
+    ),
+    Field(
         "color_index",
         _ALL,
         attr="color_index",
@@ -1356,8 +1409,8 @@ FIELDS: tuple[Field, ...] = (
         "tags",
         _ALL,
         attr="tags",
-        line=_truthy(lambda s: list(s.tags)),
-        merge=_always(lambda s: list(s.tags)),
+        line=_truthy(_persisted_tags),
+        merge=_always(_persisted_tags),
         read=_read_tags,
     ),
     # Once-flags (this and ``human_seen``): written when set, never cleared, and
@@ -1461,6 +1514,40 @@ FIELDS: tuple[Field, ...] = (
         merge=_truthy(lambda s: s.forked_from_created_at if s.forked_from is not None else ""),
         why="validated and restored with forked_from by its leading row",
     ),
+    Field(
+        "fork_copy_end_mid",
+        _ALL,
+        attr="fork_copy_end_mid",
+        line=lambda s, f: s.fork_copy_end_mid if s.fork_copy_end_mid is not None else OMIT,
+        merge=lambda s, f: s.fork_copy_end_mid if s.fork_copy_end_mid is not None else OMIT,
+        why="read with forked_from; an empty marker means an unprovable copy boundary",
+    ),
+    # Where the fork was cut, kept beside the parent it names so a restored fork
+    # still marks its point in the parent's transcript.
+    Field(
+        "fork_point_mid",
+        _ALL,
+        attr="fork_point_mid",
+        line=_truthy(lambda s: s.fork_point_mid),
+        merge=_truthy(lambda s: s.fork_point_mid),
+        read=_read_fork_point,
+    ),
+    Field(
+        "fork_point_ts",
+        _ALL,
+        attr="fork_point_ts",
+        line=_truthy(lambda s: s.fork_point_ts),
+        merge=_truthy(lambda s: s.fork_point_ts),
+        why="validated and restored with fork_point_mid by its leading row",
+    ),
+    Field(
+        "fork_direction",
+        _ALL,
+        attr="fork_direction",
+        line=_truthy(lambda s: s.fork_direction),
+        merge=_truthy(lambda s: s.fork_direction),
+        why="validated and restored with fork_point_mid by its leading row",
+    ),
     # Nothing re-creates a channel slot's binding on restart (no injection
     # re-fires), so without it the slot comes back unbound, as a dashboard-only
     # copy of the thread.
@@ -1491,6 +1578,14 @@ FIELDS: tuple[Field, ...] = (
             "applied at construction, together with a persisted link. RESUME derives "
             "it from the transcript key instead; RECENT restores only dashboard keys"
         ),
+    ),
+    Field(
+        "session_title_notice",
+        _ALL,
+        attr="session_title_notice",
+        line=_truthy(lambda s: s.session_title_notice),
+        merge=_always(lambda s: s.session_title_notice),
+        read=_read_session_title_notice,
     ),
     Field(
         "tab_id",
@@ -1562,6 +1657,7 @@ LINE_ORDER: tuple[str, ...] = (
     "agent",
     "model",
     "reasoning_effort",
+    "effort_overlay_clear",
     "autocompact_pct",
     "turn_timeout_secs",
     "dismissed_source_links",
@@ -1570,8 +1666,12 @@ LINE_ORDER: tuple[str, ...] = (
     "memory_store",
     "agent_kind",
     "backend",
+    "trigger_skills",
+    "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
+    "reply_language",
+    "session_title_notice",
     "project",
     "project_picked",
     "executor",
@@ -1584,12 +1684,14 @@ LINE_ORDER: tuple[str, ...] = (
     "app",
     "origin",
     "created_by",
+    "nest_parent",
     "attribution",
     "participants",
     "artifact",
     "pinned",
     "mutes_opened",
     "muted",
+    "source_links_off",
     "color_index",
     "color_hex",
     "color_theme",
@@ -1604,6 +1706,10 @@ LINE_ORDER: tuple[str, ...] = (
     "queued_prompts",
     "forked_from",
     "forked_from_created_at",
+    "fork_copy_end_mid",
+    "fork_point_mid",
+    "fork_point_ts",
+    "fork_direction",
     "linked_session_key",
     "channel_origin",
     "tab_id",
@@ -1618,9 +1724,11 @@ MERGE_ORDER: tuple[str, ...] = (
     "pinned",
     "mutes_opened",
     "muted",
+    "source_links_off",
     "mode",
     "artifact",
     "reasoning_effort",
+    "effort_overlay_clear",
     "color_index",
     "color_hex",
     "color_theme",
@@ -1638,19 +1746,28 @@ MERGE_ORDER: tuple[str, ...] = (
     "memory_store",
     "agent_kind",
     "backend",
+    "trigger_skills",
+    "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
+    "reply_language",
+    "session_title_notice",
     "project",
     "project_picked",
     "app",
     "origin",
     "created_by",
+    "nest_parent",
     "attribution",
     "participants",
     "linked_session_key",
     "channel_origin",
     "forked_from",
     "forked_from_created_at",
+    "fork_copy_end_mid",
+    "fork_point_mid",
+    "fork_point_ts",
+    "fork_direction",
     "turn_in_flight_generation",
     "turn_in_flight_prompt",
     "executor",
@@ -1713,8 +1830,18 @@ def _own_link(meta: Mapping[str, Any], history_key: str, prefix: str | tuple[str
 
 
 def own_cron_link(meta: Mapping[str, Any], history_key: str) -> str:
-    """The line's ``cron:`` link when it names *history_key*'s own file, else ``""``."""
-    return _own_link(meta, history_key, "cron:")
+    """The ``cron:`` key of *history_key*'s own file, else ``""``.
+
+    The line's link when it names that file. An existing ``cron_<job id>``
+    transcript that no tab ever saved carries no link, so it gets the key its
+    job's tab ``cron-<job id>`` restores to (``slot_transcript_key``). No other
+    cron transcript is keyed by its name.
+    """
+    if meta.get("linked_session_key"):
+        return _own_link(meta, history_key, "cron:")
+    stem = transcript_stem(history_key)
+    key = slot_transcript_key("cron-" + stem.removeprefix("cron_"))
+    return key if meta and stem.startswith("cron_") and key.startswith("cron:") else ""
 
 
 def slot_args(meta: dict[str, Any], purpose: Purpose) -> dict[str, Any]:
@@ -1738,15 +1865,19 @@ def slot_args(meta: dict[str, Any], purpose: Purpose) -> dict[str, Any]:
         # Unbound, the slot of a cron transcript, or of a task-runner review
         # transcript the dashboard user reopens, saves to a second ``dashboard:`` file.
         kinds = ("cron:",) if purpose.app else ("cron:", "taskrunner:")
-        if link := _own_link(meta, purpose.history_key, kinds):
+        link = _own_link(meta, purpose.history_key, kinds)
+        if not link and not purpose.app:
+            link = own_cron_link(meta, purpose.history_key)
+        if link:
             args["linked_session_key"] = link
     else:
         args["app"] = meta.get("app", "")
         if purpose.purpose == RESTORE:
-            # PERSISTED provenance only: a name is not evidence.
-            args["channel_origin"] = bool(meta.get("channel_origin")) or bool(
-                own_linked_session_key(meta, slot_transcript_key(purpose.name))
-            )
+            from kiro_crew.dashboard import chat_persistence as cp
+
+            own = own_linked_session_key(meta, purpose.own_transcript_key())
+            unattended = cp.is_cron_link(own) or cp.is_task_review_link(own)
+            args["channel_origin"] = not unattended and cp.marks_channel(meta, purpose.name, own)
     args["origin"] = str(meta.get("origin") or "")
     return args
 
@@ -1775,17 +1906,18 @@ class AppliedMeta:
 
         Call once the window is appended and ``_disk_window_len`` set. Drops the
         restored held notes whose delivered row *persisted* already holds (and
-        records their ids, so the next full save retires them row-lessly),
-        reconciles the local-turn marker against *persisted* -- every on-disk
-        row, not just the window -- and then re-bases the title refresh mark,
-        in that order. Returns whether a local-turn marker was present.
+        records their ids, so the next full save retires them row-lessly), puts
+        each restored put-back entry back under its row in the window, reconciles
+        the local-turn marker against *persisted* -- every on-disk row, not just the
+        window -- and then re-bases the title refresh mark, in that order. Returns
+        whether a local-turn marker was present.
         """
         slot = self.slot
         if self.restored_notes and persisted is not None:
             transcript_key = (
                 self.purpose.history_key
                 if isinstance(self.purpose, (Recent, Resume))
-                else slot_transcript_key(self.purpose.name)
+                else self.purpose.own_transcript_key()
             )
             # The LIVE hold, never the line: a sidebar row's loader clears
             # ``meta`` before its window loads, so by the time this runs the
@@ -1793,6 +1925,7 @@ class AppliedMeta:
             restore_deferred_note_hold(
                 slot, slot._deferred_notes, persisted, transcript_key, state=self.state
             )
+        sqr.relink_restored_put_backs(slot)
         from kiro_crew.dashboard import chat_persistence as cp  # circular import
 
         if self.purpose.purpose != RESTORE:
@@ -1812,18 +1945,35 @@ def apply(
 
     Applies every row whose ``purposes`` include *purpose*, in :data:`FIELDS`
     order, then re-seeds the session's compaction override (after the link, so a
-    channel-born slot seeds the session its turns run on). Synchronous and
+    channel-born slot seeds the session its turns run on). A slot that already
+    shares a live alias's agent unit reads none of the unit's rows, unless it is a
+    member DM tab, and one that shares a chosen model unit reads none of its rows;
+    one that joins only at the link decides at that join
+    (``bind_transcript``). Synchronous and
     loop-affine like the slot it writes. Raises whatever a value check raises; the
     reader's own rollback owns the slot it created.
     """
+    from kiro_crew.dashboard.transcript_binding import (
+        AGENT_UNIT,
+        bind_transcript,
+        live_agent_outranks_disk,
+        live_model_outranks_disk,
+    )
+
     applied = AppliedMeta(state=state, slot=slot, purpose=purpose, meta=meta)
     read = _Read(state=state, slot=slot, meta=meta, purpose=purpose, applied=applied)
+    # Decided once, before the first row: each unit on the line applies whole or not
+    # at all, and not over a live alias's unit, which may be newer than the line.
+    keeps_live_unit = live_agent_outranks_disk(state, slot)
+    keeps_live_model = live_model_outranks_disk(state, slot)
     for row in FIELDS:
         if row.read is not None and purpose.purpose in row.purposes:
-            row.read(read)
+            # The model row reads the whole model unit (``_restore_model_fields``).
+            if not (keeps_live_unit and row.attr in AGENT_UNIT) and not (
+                keeps_live_model and row.attr == "model"
+            ):
+                row.read(read)
     # The link row has run, so the history key is final: join a live alias on it.
-    from kiro_crew.dashboard.transcript_binding import bind_transcript
-
     bind_transcript(state, slot)
     # The line's creator, for display on every purpose. Not ``_created_by``, whose
     # purposes stay as the ``created_by`` row declares: the line is agent-editable,

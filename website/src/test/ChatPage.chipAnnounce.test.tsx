@@ -71,6 +71,7 @@ Object.defineProperty(window, 'matchMedia', {
 
 import ChatPage from '../pages/ChatPage'
 import { api } from '../api/client'
+import { pressMouse } from './mousePress'
 
 function makeStore(activeSlot: string, slots: { key: string; project?: string }[]) {
   return configureStore({
@@ -117,7 +118,7 @@ async function pickMain() {
   const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
   fireEvent.change(ta, { target: { value: '@mai' } })
   const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-  fireEvent.mouseDown(row)
+  pressMouse(row)
   await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
   await screen.findByLabelText('Remove')
   return ta
@@ -127,7 +128,7 @@ async function pickMain() {
 async function pickFile(ta: HTMLTextAreaElement, query: string, name: string, token: string) {
   fireEvent.change(ta, { target: { value: ta.value + '@' + query } })
   const row = await screen.findByText(name, undefined, { timeout: 3000 })
-  fireEvent.mouseDown(row)
+  pressMouse(row)
   await waitFor(() => expect(ta.value).toContain(token))
 }
 

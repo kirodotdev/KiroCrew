@@ -14,6 +14,11 @@ from unittest.mock import patch
 
 import pytest
 from agent_helpers import _pinned_kiro_cli_version  # noqa: F401
+from hook_root_helpers import (  # noqa: F401
+    admitted_tmp_path_fixture,
+    hook_plant_root_fixture,
+    no_git_bash_fixture,
+)
 
 # Shared with ``test_mcp_rebuild_reconsumption`` via a dedicated helpers module --
 # the repo's convention, since a test module is not importable from another one.

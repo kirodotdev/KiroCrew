@@ -10,6 +10,7 @@ registers. These tests keep three things in step:
 
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -100,7 +101,13 @@ def test_every_owner_route_is_described_and_every_described_route_is_served():
 
 
 def test_each_owner_route_wraps_the_handler_of_the_twin_it_names():
+    # Through server.py, which binds the handler names the MCP route table reads.
+    from kiro_crew.dashboard.server import _register_mcp_routes
+
+    # The gateway's order (server.py): the MCP tool routes, which hold the artifact
+    # twins, then the page routes.
     app = web.Application()
+    _register_mcp_routes(app)
     routes_pkg.register_all(app)
     table = {
         (route.method, route.resource.canonical): route.handler
@@ -113,8 +120,31 @@ def test_each_owner_route_wraps_the_handler_of_the_twin_it_names():
                 # No ``/api/*`` twin; test_crew_api_grant_requests.py pins its owner gate.
                 continue
             twin_method, twin_path = operation["x-crew-wraps"].split(" ", 1)
-            wrapped = table[(method.upper(), path)]
-            assert wrapped.__wrapped__ is table[(twin_method, twin_path)]
+            twin = table[(twin_method, twin_path)]
+            # The twin's own handler, under owner_route and any host-owner check
+            # (crew_api_owner_artifacts) that each name what they wrap.
+            chain = [table[(method.upper(), path)]]
+            while chain[-1] is not twin and hasattr(chain[-1], "__wrapped__"):
+                chain.append(chain[-1].__wrapped__)
+            assert _same_handler(chain[-1], twin) and 2 <= len(chain) <= 3, (method, path)
+
+
+def _same_handler(a: Any, b: Any) -> bool:
+    """*a* is *b*, or both bind the same handler on first use (``mcp_routes._deferred``).
+
+    The Goals tab's routes and their Owner twins (``crew_api_owner_goals``) are bound
+    that way: two closures of one module and one handler name serve the same function.
+    """
+    if a is b:
+        return True
+
+    def target(fn: Any) -> tuple[str, str] | None:
+        if getattr(fn, "__qualname__", "") != "_deferred.<locals>._route":
+            return None
+        names = inspect.getclosurevars(fn).nonlocals
+        return names.get("module_name"), names.get("handler_name")
+
+    return target(a) is not None and target(a) == target(b)
 
 
 @pytest.mark.asyncio
@@ -250,3 +280,46 @@ def test_the_bot_prune_gate_holds_the_owner_roster_like_its_twin():
 
     assert server_mod._crewmate_prune_gate_holds_path("/api/members")
     assert server_mod._crewmate_prune_gate_holds_path(BOTS)
+
+
+def _app_credential_request(state: Any, method: str, pattern: str):
+    """A request as token auth would mark one made with an app credential."""
+    app = web.Application()
+    app["state"] = state
+    path = pattern.replace("{", "").replace("}", "")
+    info = {name: name for name in pattern.replace("}", "{").split("{")[1::2]}
+    req = make_mocked_request(method, path, app=app, match_info=info)
+    # The marker carries a ``:``, which no installed app's name can hold.
+    req["app"] = "local-grant:grt_0123456789abcdef"
+    req["user"] = "app:grt_0123456789abcdef"
+    return req
+
+
+@pytest.mark.asyncio
+async def test_no_owner_route_answers_an_app_credential(tmp_path):
+    """Every route registered under the Owner prefix, read from the route table."""
+    routes = _owner_routes()
+    assert len(routes) >= 9
+    state = _owner_state(tmp_path)
+    sel = MagicMock()
+    # A started log: with a cold one the Bot routes answer 503 before their gate.
+    with (
+        patch("kiro_crew.sel.sel", return_value=sel),
+        patch("kiro_crew.sel.sel_is_warm", return_value=True),
+    ):
+        for (method, pattern), handler in sorted(routes.items()):
+            resp = await handler(_app_credential_request(state, method, pattern))
+            body = json.loads(resp.body)
+            assert resp.status == 403, (method, pattern)
+            _validator("#/components/schemas/Error").validate(body)
+            assert body["error"]["code"] == "owner_only", (method, pattern)
+            assert set(body) == {"error"}
+            if "x-crew-wraps" in CONTRACT["paths"][pattern][method.lower()]:
+                # A twin's handler serves teammates too; the route's gate is its refusal.
+                continue
+            # The handler's own check refuses as well, were the route's gate ever to pass.
+            inner = await handler.__wrapped__(_app_credential_request(state, method, pattern))
+            assert inner.status == 403, (method, pattern)
+            assert json.loads(inner.body)["code"] == "owner_only", (method, pattern)
+    outcomes = {call.kwargs["outcome"] for call in sel.log_api_access.call_args_list}
+    assert outcomes == {"denied"}

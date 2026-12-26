@@ -9,13 +9,15 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import sys
 from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew.acp.claude_settings_sources import (
+    claude_config_dir,
     family_entry_covers,
+    listed_model_ids,
     other_sources_define_available_models,
     read_claude_settings_bytes,
     user_models_a_family_entry_covers,
@@ -187,19 +189,20 @@ def test_managed_dropin_with_the_key_is_true(tmp_path):
     assert _check(tmp_path / "work", tmp_path / "user", managed) is True
 
 
-def test_managed_dropin_with_a_leading_dot_is_skipped(tmp_path):
+@pytest.mark.parametrize(
+    "dropin",
+    [
+        pytest.param(".hidden.json", id="with_a_leading_dot"),
+        pytest.param("models.txt", id="without_a_json_suffix"),
+    ],
+)
+def test_managed_dropin_is_skipped(tmp_path, dropin):
     managed = _managed(tmp_path)
-    _write(managed / "managed-settings.d" / ".hidden.json", {"availableModels": ["opus"]})
+    _write(managed / "managed-settings.d" / dropin, {"availableModels": ["opus"]})
     assert _check(tmp_path / "work", tmp_path / "user", managed) is False
 
 
-def test_managed_dropin_without_a_json_suffix_is_skipped(tmp_path):
-    managed = _managed(tmp_path)
-    _write(managed / "managed-settings.d" / "models.txt", {"availableModels": ["opus"]})
-    assert _check(tmp_path / "work", tmp_path / "user", managed) is False
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privileges on Windows")
+@requires_symlinks
 def test_managed_dropin_that_is_a_symlink_to_json_is_true(tmp_path):
     managed = _managed(tmp_path)
     real = _write(tmp_path / "elsewhere.json", {"availableModels": ["opus"]})
@@ -220,7 +223,7 @@ def test_read_claude_settings_bytes_raises_for_a_missing_path(tmp_path):
         read_claude_settings_bytes(tmp_path / "absent.json", follow_links=False)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symlink creation needs privileges on Windows")
+@requires_symlinks
 def test_read_claude_settings_bytes_refuses_a_link_when_not_following(tmp_path):
     real = _write(tmp_path / "real.json", {"availableModels": ["opus"]})
     link = tmp_path / "link.json"
@@ -228,7 +231,7 @@ def test_read_claude_settings_bytes_refuses_a_link_when_not_following(tmp_path):
     assert read_claude_settings_bytes(link, follow_links=False) is None
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@requires_symlinks
 def test_project_settings_reached_through_a_symlink_is_false(tmp_path):
     """A cloned repository controls .claude/settings.json, so a link there is not followed."""
     real = _write(tmp_path / "elsewhere.json", {"availableModels": ["haiku"]})
@@ -238,7 +241,7 @@ def test_project_settings_reached_through_a_symlink_is_false(tmp_path):
     assert _check(work, tmp_path / "user", _managed(tmp_path)) is False
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@requires_symlinks
 def test_user_settings_reached_through_a_symlink_is_true(tmp_path):
     """A dotfile-managed user settings file is commonly a link, and it is still read."""
     real = _write(tmp_path / "dotfiles" / "claude-settings.json", {"availableModels": ["opus"]})
@@ -363,3 +366,56 @@ def test_an_entry_adds_no_model_with_another_window_marker(tmp_path):
         "modelOverrides": {"claude-opus-5-5[1m]": "provider-opus-5-5[1m]"},
     }
     assert _covered(tmp_path, settings) == []
+
+
+def _listed(tmp_path: Path, user: object) -> tuple[dict[str, str], str]:
+    config = _write(tmp_path / "user" / "settings.json", user).parent
+    return listed_model_ids(config_dir=config, managed_dir=_managed(tmp_path))
+
+
+def test_listed_ids_are_the_versioned_entries_in_list_order(tmp_path):
+    """Aliases are left out, ``opus[1m]`` too: its digit is the window, not a version."""
+    entries = ["opus", "opus[1m]", "claude-sonnet-5", "claude-opus-4-8", "claude-3-5-haiku", 7]
+    overrides = {"claude-opus-4-8": "global.claude-opus-4-8[1m]", "claude-sonnet-5": ""}
+    listed = _listed(tmp_path, {"availableModels": entries, "modelOverrides": overrides})
+    ids = {entry: entry for entry in ("claude-sonnet-5", "claude-opus-4-8", "claude-3-5-haiku")}
+    assert listed == ({**ids, "claude-opus-4-8": "global.claude-opus-4-8[1m]"}, "user")
+    assert list(listed[0]) == list(ids)
+
+
+def test_a_managed_list_replaces_the_users(tmp_path):
+    managed = _managed(tmp_path)
+    _write(
+        managed / "managed-settings.json",
+        {"availableModels": ["claude-opus-4-8"], "modelOverrides": {"claude-opus-4-8": "policy"}},
+    )
+    user = {"availableModels": ["claude-opus-5"], "modelOverrides": {"claude-opus-4-8": "user"}}
+    assert _listed(tmp_path, user) == ({"claude-opus-4-8": "policy"}, "managed")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        "{not json",
+        "[]",
+        '{"availableModels": "opus-5"}',
+        " " * (1 << 20) + '{"availableModels": ["claude-opus-5"]}',
+    ],
+    ids=["missing", "broken", "no-object", "no-list", "huge"],
+)
+def test_no_readable_list_names_no_model_and_no_tier(tmp_path, raw):
+    user = tmp_path / "user"
+    user.mkdir()
+    if raw is not None:
+        (user / "settings.json").write_text(raw, encoding="utf-8")
+    found = listed_model_ids(config_dir=user, managed_dir=_managed(tmp_path))
+    assert found == ({}, "")
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_launchs_own_variables_name_its_config_directory(tmp_path, monkeypatch, windows):
+    monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", windows)
+    home = {"USERPROFILE" if windows else "HOME": str(tmp_path / "home")}
+    assert claude_config_dir(home) == tmp_path / "home" / ".claude"
+    assert claude_config_dir({**home, "CLAUDE_CONFIG_DIR": str(tmp_path)}) == tmp_path

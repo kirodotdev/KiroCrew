@@ -38,7 +38,7 @@ out to a tool". It is whether the gateway must spawn a BACKEND CHILD PROCESS:
   `sandbox.wrap_argv` WITHOUT the `first_party_fixed_argv` carve-out, and Kiro
   Crew has no native Windows sandbox backend, so on native Windows that spawn
   needs the operator's `agent.sandbox_allow_unsandboxed_exec=true` (or
-  `agent.sandbox='off'`). `dev_fleet` ships with `windows` declared while in this
+  `agent.sandbox='off'`). `workflows` ships with `windows` declared while in this
   group, which is the precedent that this is a documented prerequisite rather
   than grounds for publishing "does not run here".
 
@@ -54,6 +54,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from shipped_wheel_copies import census_drift
 
 from kiro_crew.apps.execution import _BUILTINS_DIR
 from kiro_crew.apps.manifest import PlatformConfig
@@ -63,10 +64,6 @@ from kiro_crew.apps.manifest import PlatformConfig
 #: `agent.sandbox_allow_unsandboxed_exec` — see this module's docstring.
 _NEEDS_BACKEND_CHILD_PROCESS = frozenset(
     {
-        "design_tweak",
-        "dev_fleet",
-        "file_explorer",
-        "md_notebook",
         "workflows",
     }
 )
@@ -100,7 +97,8 @@ def manifests() -> dict[str, dict]:
 
 def test_there_are_builtin_apps_to_check() -> None:
     """Guard the guard: an empty sweep would make every test below vacuous."""
-    assert len(_app_dirs()) >= 20
+    differs = census_drift(p.name.replace("_", "-") for p in _app_dirs())
+    assert not differs, differs
 
 
 @pytest.mark.parametrize("app", _app_ids())

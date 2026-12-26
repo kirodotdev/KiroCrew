@@ -87,6 +87,19 @@ SEGMENT_OPENERS: "dict[str, dict[str, str]]" = {
         "moves it to iter_from past the watermark",
         "_scan_whole_for_types": "UNCOUNTED whole unit; the session-tree watermark PR "
         "moves it to iter_from past the watermark",
+        "first_entry_of_types": "UNCOUNTED whole unit, stopping at the first match: the "
+        "slot carry's stand-down and uncarried-entry keep, once per older unit per move, and "
+        "the sweep's guard on a superseded unit it would remove",
+    },
+    "crew_log/retention_joins.py": {
+        "_holds": "UNCOUNTED whole unit; the retention sweep's needle-filtered scan "
+        "for a ledger record, a ledger carry or a resumed unit's newest opening, "
+        "which can sit anywhere in the log",
+    },
+    "crew_log/late_writes.py": {
+        "_read_carries": "UNCOUNTED, once per later unit per process: a late write's "
+        "needle-filtered read of a slot carry an earlier process wrote, stopping at the "
+        "end of the carry's one group commit; a unit holding no carry is read through",
     },
     "crew_log/holders.py": {
         "_read_from": "resumes from a cached offset; no product caller builds its scanner",
@@ -107,6 +120,7 @@ FRAMER_CALLERS: "dict[str, dict[str, str]]" = {
     "crew_log/store_handle.py": {
         "_iter_segments_located": "the walk under iter_from, get and page; counted there",
         "_resume_at": "one record at a resume point, inside iter_from; counted there",
+        "_roll": "the full current segment under the append lock; counted in read_budget as 'roll'",
     },
     "crew_log/store_segment_reads.py": {
         "_iter_entries": "the plain wrapper; its own callers are pinned here",
@@ -133,7 +147,6 @@ NOT_A_SEGMENT: "dict[str, dict[str, str]]" = {
         "_close_cut": "the .cuts counter",
     },
     "crew_log/store_paths.py": {"_open_lock": "the unit's .lock file"},
-    "crew_log/store_removal.py": {"_write_hold": "the trash hold file"},
     "eventlog/service.py": {"_remove_legacy_activity": "a directory fd (O_DIRECTORY)"},
     "session_ledger.py": {"purge_matching": "a session-ledger key file"},
 }

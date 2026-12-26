@@ -12,13 +12,16 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from claude_settings_tier_helpers import empty_claude_settings_tiers
 
 from kiro_crew.acp.claude_shared_session import ClaudeSharedSession
 from kiro_crew.acp.harness import claude as claude_mod
 from kiro_crew.acp.harness import harness_for
+from kiro_crew.acp.no_model_provider import AcpModelListRefused
 from kiro_crew.acp.runtime_session_registry import terminate_session
 from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.acp.transport_errors import AcpError
@@ -34,6 +37,11 @@ from kiro_crew.security.redaction_structured.checks import base62_crc32
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 _ARGV = ["/opt/bin/claude-agent-acp"]
+
+
+@pytest.fixture(autouse=True)
+def _claude_settings_tiers(tmp_path, _floor_monkeypatch):
+    empty_claude_settings_tiers(tmp_path, _floor_monkeypatch)
 
 
 @pytest.fixture
@@ -151,6 +159,46 @@ def test_the_envelope_is_the_sessions_own(harness, tmp_path):
     asyncio.run(harness.end_session(state))
 
 
+def test_the_adopted_spec_puts_the_agents_own_prompt_on_the_envelope(
+    harness, tmp_path, monkeypatch
+):
+    import json
+
+    from kiro_crew.agent import kiro_agents_dir_path
+
+    prompt = "You write the release notes for one merged change."
+    # The prompt is read from the user-level spec on disk, never from the adopted copy.
+    home = tmp_path / "user"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("KIRO_HOME", str(home / ".kiro"))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    agents_dir = kiro_agents_dir_path()
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    (agents_dir / "notes-writer.json").write_text(
+        json.dumps({"name": "notes-writer", "prompt": prompt, "tools": ["fs_read"]}),
+        encoding="utf-8",
+    )
+
+    async def _adopted() -> ClaudeSharedSession:
+        state = await harness.prepare_session(
+            work_dir=tmp_path,
+            agent="notes-writer",
+            model="",
+            session_key=f"dashboard:{tmp_path.name}",
+            channel_id="",
+            memory_mode="persistent",
+        )
+        await harness.adopt_session_spec(
+            state, {"name": "notes-writer", "prompt": prompt, "tools": ["fs_read"]}
+        )
+        return state
+
+    state = asyncio.run(_adopted())
+    meta = harness.session_meta(state, [], zero_tools=False, stub_token="tok-1")
+    assert meta["systemPrompt"] == {"append": prompt}
+    asyncio.run(harness.end_session(state))
+
+
 def test_a_zero_tool_session_that_mounts_a_server_is_refused(harness, tmp_path):
     state = asyncio.run(_prepared_for_envelope(harness, tmp_path))
     with pytest.raises(AcpError):
@@ -170,9 +218,9 @@ def test_no_envelope_is_built_before_the_spec_is_adopted(harness, tmp_path):
 def _pinned_scenario(monkeypatch, state: ClaudeSharedSession) -> None:
     """A session the pin applies to: the operator asked for inherited modes to be
     pinned, and the session carries Crew's tools."""
-    from kiro_crew.acp import client_claude_session
+    from kiro_crew.acp import client_claude_starting_mode
 
-    monkeypatch.setattr(client_claude_session, "resolve_cc_pin_inherited_mode", lambda: True)
+    monkeypatch.setattr(client_claude_starting_mode, "resolve_cc_pin_inherited_mode", lambda: True)
     state._mcp_mount_servers = ["kirocrew-core"]
 
 
@@ -375,9 +423,9 @@ def test_a_start_the_host_refuses_leaves_no_seed(harness, tmp_path):
 def test_a_failed_pin_closes_that_session_and_keeps_the_process(
     harness, tmp_path, monkeypatch, failure
 ):
-    from kiro_crew.acp import client_claude_session
+    from kiro_crew.acp import client_claude_starting_mode
 
-    monkeypatch.setattr(client_claude_session, "resolve_cc_pin_inherited_mode", lambda: True)
+    monkeypatch.setattr(client_claude_starting_mode, "resolve_cc_pin_inherited_mode", lambda: True)
     plane = _Plane(
         {"sessionId": "s-2", "modes": {"currentModeId": "bypassPermissions"}},
         refuse=METHOD_SET_MODE,
@@ -400,9 +448,9 @@ def test_a_failed_pin_closes_that_session_and_keeps_the_process(
 
 def test_a_start_cancelled_during_its_pin_closes_that_session(harness, tmp_path, monkeypatch):
     """A cancel the pin does not catch still reaches the start's shielded close."""
-    from kiro_crew.acp import client_claude_session
+    from kiro_crew.acp import client_claude_starting_mode
 
-    monkeypatch.setattr(client_claude_session, "resolve_cc_pin_inherited_mode", lambda: True)
+    monkeypatch.setattr(client_claude_starting_mode, "resolve_cc_pin_inherited_mode", lambda: True)
     plane = _Plane(
         {"sessionId": "s-3", "modes": {"currentModeId": "bypassPermissions"}},
         refuse=METHOD_SET_MODE,
@@ -442,6 +490,31 @@ def test_a_resumed_session_sends_its_own_envelope(harness, tmp_path):
     assert _seed(tmp_path).exists()
     asyncio.run(rt.terminate_session("s-5"))
     assert not _seed(tmp_path).exists()
+
+
+def test_a_named_agents_built_ins_reach_the_shared_sessions_envelope(
+    harness, tmp_path, monkeypatch
+):
+    """The built-ins the mirror's projection keeps (a named agent's ``tools`` list) ride
+    session/new and session/load on a shared process, as on the per-session client."""
+    from kiro_crew.providers.mirrors import claude_code as mirror_mod
+
+    kept = ("Read", "Grep", "Glob", "ToolSearch")
+    monkeypatch.setattr(mirror_mod, "_session_builtin_tools", lambda *_args: kept)
+    plane = _Plane({"sessionId": "s-1", "modes": {"currentModeId": "default"}})
+    rt = _claude_runtime(plane)
+    asyncio.run(rt.create_session(cwd=str(tmp_path), agent="kirocrew"))
+    new = [p for m, p in plane.sent if m == "session/new"]
+    assert new[0]["_meta"]["claudeCode"]["options"]["tools"] == list(kept)
+    asyncio.run(rt.terminate_session("s-1"))
+
+    load_plane = _LoadPlane()
+    load_rt = _claude_runtime(load_plane)
+    load_rt._can_load_session = True
+    asyncio.run(load_rt.load_session("", "s-5", cwd=str(tmp_path), agent="kirocrew"))
+    loads = [p for m, p in load_plane.sent if m == "session/load"]
+    assert loads[0]["_meta"]["claudeCode"]["options"]["tools"] == list(kept)
+    asyncio.run(load_rt.terminate_session("s-5"))
 
 
 def test_a_session_seeds_its_own_model_over_the_runtimes(harness, tmp_path):
@@ -541,12 +614,14 @@ def test_a_claude_chat_takes_the_runtime_arm_only_with_a_placement(tmp_path, mon
     refused = _claude_chat_provider(tmp_path, "dashboard:chat-2-1790000000")
     assert asyncio.run(acp_lifecycle._chat_takes_shared_runtime(refused)) is False
     assert refused._prejoined_chat_share is None
-    # The chat's own choices travel with its session start.
+    # The chat's own choices travel with its session start, the app it runs under included.
+    shared.owning_app = "notes"
     assert _harness_session_options(shared) == {
         "permission_mode": "acceptEdits",
         "side_read_only": True,
         "include_memory": False,
         "model": "",
+        "governance_app": "notes",
     }
 
 
@@ -565,12 +640,14 @@ def test_a_remote_bound_claude_chat_never_asks_for_a_placement(tmp_path, monkeyp
 class _SubstitutingPlane(_Plane):
     """A ``session/new`` the organization policy refuses once, naming a substitute."""
 
-    def __init__(self, new_response: dict[str, Any]) -> None:
+    def __init__(self, new_response: dict[str, Any], max_refusals: int = 1) -> None:
         super().__init__(new_response)
         self.refusals = 0
+        self.max_refusals = max_refusals
+        self.offered = "sonnet-y"
 
     async def send_and_await(self, method: str, params: dict, timeout: Any = None) -> dict:
-        if method == "session/new" and not self.refusals:
+        if method == "session/new" and self.refusals < self.max_refusals:
             self.sent.append((method, params))
             self.refusals += 1
             from kiro_crew.acp.runtime_reader_loop import _runtime_rpc_exception
@@ -581,7 +658,7 @@ class _SubstitutingPlane(_Plane):
                     "message": "Internal error",
                     "data": {
                         "details": 'Model "opus-x" is restricted by your organization\'s '
-                        "settings. Using sonnet-y instead."
+                        f"settings. Using {self.offered.format(n=self.refusals)} instead."
                     },
                 }
             )
@@ -783,6 +860,162 @@ def test_a_spec_tightened_after_prepare_is_the_one_the_session_enforces(
     asyncio.run(rt.terminate_session("s-19"))
 
 
+def test_a_served_pin_is_named_on_the_retry_and_not_adopted_twice(harness, tmp_path, monkeypatch):
+    """The refused model is the inherited default, not the session's pin: a pin the
+    backend advertises is what the retry's seed names, and a second refusal of it
+    is not retried."""
+    import json
+
+    from kiro_crew import model_registry
+
+    pin = "global.anthropic.claude-opus-4-8[1m]"
+    other = "global.anthropic.claude-sonnet-4-6[1m]"
+
+    async def scenario() -> tuple[bool, bool]:
+        state = await _prepared_for_envelope(harness, tmp_path)
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {state._model_registry_namespace: (pin, other)},
+        )
+        state._model = pin
+        first = await harness.adopt_substituted_model(state, other)
+        assert state._model == pin
+        assert json.loads(_seed(tmp_path).read_text()).get("model") == pin
+        second = await harness.adopt_substituted_model(state, other)
+        # The served pin was refused too: the second adoption falls back to the
+        # offered model, and a third has nothing new to name.
+        assert state._model == other
+        assert json.loads(_seed(tmp_path).read_text()).get("model") == other
+        return first, second
+
+    assert asyncio.run(scenario()) == (True, True)
+
+
+_ADOPTED = "global.anthropic.claude-opus-4-8[1m]"
+_OFFERED = "global.anthropic.claude-sonnet-4-6[1m]"
+
+
+@pytest.mark.parametrize(
+    ("advertised", "substitute", "adopts", "model"),
+    [
+        pytest.param((), _OFFERED, True, _OFFERED, id="no_cache"),
+        pytest.param((_OFFERED,), _OFFERED, True, _OFFERED, id="cache_agrees"),
+        pytest.param((_ADOPTED, _OFFERED), _OFFERED, True, _OFFERED, id="cache_stale"),
+        pytest.param((_ADOPTED,), _ADOPTED, False, _ADOPTED, id="adopted_model_offered_again"),
+    ],
+)
+def test_a_model_adopted_earlier_and_refused_now_falls_back_to_the_offered_one(
+    harness, tmp_path, monkeypatch, advertised, substitute, adopts, model
+):
+    """The per-chat client's case on the shared host: a model the seed already adopted
+    and the policy now refuses is not named again, even when an advertised list older
+    than that policy still names it; the offered model is."""
+    import json
+
+    from kiro_crew import model_registry
+    from kiro_crew.acp import seed_provenance as sp
+
+    # Each case starts with no live claim on the seed: a state an earlier case
+    # left behind would otherwise hold the file and decline this case's write.
+    monkeypatch.setattr(sp, "_RECORDS", {})
+    monkeypatch.setattr(sp, "_LIVE", {})
+    monkeypatch.setattr(sp, "_SHARERS", {})
+    monkeypatch.setattr(sp, "_sidecar_path", lambda: tmp_path / "seeds.json")
+
+    async def scenario() -> bool:
+        state = await _prepared_for_envelope(harness, tmp_path)
+        monkeypatch.setattr(
+            model_registry,
+            "_ADVERTISED_MODELS",
+            {state._model_registry_namespace: advertised},
+        )
+        state._model = _ADOPTED
+        state._adopted_substitute_model = _ADOPTED
+        adopted = await harness.adopt_substituted_model(state, substitute)
+        assert state._model == model
+        if adopted:
+            assert json.loads(_seed(tmp_path).read_text()).get("model") == model
+        return adopted
+
+    assert asyncio.run(scenario()) is adopts
+
+
+@pytest.mark.parametrize(
+    ("refusals", "starts", "started"),
+    [(2, 3, True), (99, 3, False)],
+    ids=["the_offered_model_starts", "never_more_than_two_resends"],
+)
+def test_a_refused_pin_falls_back_once_to_the_offered_model(
+    harness, tmp_path, monkeypatch, refusals, starts, started
+):
+    """A session on the offered model beats one that never starts: after the served
+    pin is refused as well, the start is re-sent once on the offered model, and
+    never a third time."""
+    from kiro_crew.acp.client_claude import ClaudeAcpClient
+    from kiro_crew.acp.session_handle import AcpRuntimeError
+
+    monkeypatch.setattr(
+        ClaudeAcpClient, "_substitution_retry_model", lambda self, substitute: "opus-pin"
+    )
+    plane = _SubstitutingPlane(
+        {"sessionId": "s-20", "modes": {"currentModeId": "default"}}, max_refusals=refusals
+    )
+    rt = _claude_runtime(plane)
+    if started:
+        asyncio.run(rt.create_session(cwd=str(tmp_path), agent="kirocrew"))
+        assert rt._session_harness_states["s-20"]._model == "sonnet-y"
+        asyncio.run(rt.terminate_session("s-20"))
+    else:
+        with pytest.raises(AcpRuntimeError):
+            asyncio.run(rt.create_session(cwd=str(tmp_path), agent="kirocrew"))
+    assert [m for m, _ in plane.sent].count("session/new") == starts
+
+
+@pytest.mark.parametrize("refusals", [2, 10, 99], ids=["first", "last", "all_refused"])
+def test_a_refused_substitute_falls_to_the_users_own_list(harness, tmp_path, monkeypatch, refusals):
+    """The per-chat client's rule on the shared host, notice and error included."""
+    import json
+
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.providers.acp import AcpProvider
+
+    listed = ["sonnet", *(f"claude-sonnet-4-{n}" for n in range(9))]
+    started = f"claude-sonnet-4-{refusals - 2}"
+    user = tmp_path / "claude-empty-tiers" / "settings.json"
+    user.write_text(json.dumps({"availableModels": listed}))
+    plane = _SubstitutingPlane(
+        {"sessionId": "s-30", "models": {"currentModelId": started, "availableModels": []}},
+        max_refusals=refusals,
+    )
+    rt = _claude_runtime(plane)
+    if refusals < 99:
+        handle = asyncio.run(rt.create_session(cwd=str(tmp_path), agent="kirocrew"))
+        assert rt._session_harness_states["s-30"]._model == started
+        shared = SimpleNamespace(_handle=handle, _runtime=rt)
+        shared._harness_state_text = AcpSessionProvider._harness_state_text.__get__(shared)
+        read = AcpProvider.listed_model_notice.fget
+        assert started in read(SimpleNamespace(_client=shared, served_model=handle.served_model))
+        handle._model = "claude-opus-4-8"  # The configured pin, applied after the start.
+        assert read(SimpleNamespace(_client=shared, served_model=handle.served_model)) == ""
+        asyncio.run(rt.terminate_session("s-30"))
+    else:
+        with pytest.raises(
+            AcpModelListRefused, match="the model list in your Claude Code settings"
+        ):
+            asyncio.run(rt.create_session(cwd=str(tmp_path), agent="kirocrew"))
+    # The first request, the offered model, then the nine listed names in turn.
+    assert [m for m, _ in plane.sent].count("session/new") == min(refusals + 1, 11)
+
+
+def test_a_new_offer_on_each_refusal_ends_the_start(harness, tmp_path):
+    plane = _SubstitutingPlane({"sessionId": "s-31"}, max_refusals=50)
+    plane.offered = "sonnet-{n}"
+    with pytest.raises(AcpRuntimeError):
+        asyncio.run(_claude_runtime(plane).create_session(cwd=str(tmp_path), agent="kirocrew"))
+    assert [m for m, _ in plane.sent].count("session/new") == 3
+
+
 def test_a_substitution_retry_is_refused_once_the_settings_file_was_replaced(
     harness, tmp_path, monkeypatch
 ):
@@ -944,9 +1177,9 @@ _CREW_SERVER = {"name": "kirocrew-core", "command": "kirocrew", "args": [], "env
 def test_a_start_cancelled_inside_the_mode_pin_closes_its_session(harness, tmp_path, monkeypatch):
     """The session exists on the host once session/new answered: a cancel during the
     pin closes it, so it is not left on a process other chats keep alive."""
-    from kiro_crew.acp import client_claude_session
+    from kiro_crew.acp import client_claude_starting_mode
 
-    monkeypatch.setattr(client_claude_session, "resolve_cc_pin_inherited_mode", lambda: True)
+    monkeypatch.setattr(client_claude_starting_mode, "resolve_cc_pin_inherited_mode", lambda: True)
 
     async def scenario() -> tuple[Any, list]:
         plane = _HeldPinPlane(
@@ -977,10 +1210,10 @@ def test_a_pin_the_shared_connection_refuses_stops_only_this_session(
 ):
     """A JSON-RPC error on the shared connection reads as a failed pin, as on the
     per-chat client: the session is closed and the start refused."""
-    from kiro_crew.acp import client_claude_session
+    from kiro_crew.acp import client_claude_starting_mode
     from kiro_crew.acp.runtime_reader_loop import _runtime_rpc_exception
 
-    monkeypatch.setattr(client_claude_session, "resolve_cc_pin_inherited_mode", lambda: True)
+    monkeypatch.setattr(client_claude_starting_mode, "resolve_cc_pin_inherited_mode", lambda: True)
 
     class _RpcRefusingPlane(_Plane):
         async def send_and_await(self, method: str, params: dict, timeout: Any = None) -> dict:
@@ -1486,7 +1719,15 @@ def test_an_inheriting_session_is_sent_the_model_its_adapter_reports(harness, tm
         )
         return req_id
 
+    async def send_request_for_answer(method: str, params: dict, **_: Any) -> asyncio.Future:
+        # A config-option write reads its answer off the queue, as this future.
+        plane.sent.append((method, params))
+        answer = asyncio.get_running_loop().create_future()
+        answer.set_result({})
+        return answer
+
     rt.send_request = send_request  # type: ignore[method-assign]
+    rt.send_request_for_answer = send_request_for_answer  # type: ignore[method-assign]
     if path == "load":
         handle = asyncio.run(_load(rt, tmp_path, "s-21"))
     else:
@@ -1641,6 +1882,13 @@ def _asks(options: dict) -> list[str]:
 
 
 _SERVERS = [{"name": "gh", "command": "x"}, {"name": "dot.probe", "command": "y"}]
+#: The ask rules every claude session envelope but a zero-tool or Side Chat one
+#: carries for Claude Code's own scheduler tools, ahead of any held or bridged ask.
+_SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_ASKS, *_GATE_ASKS]
 
 
 def test_a_shared_session_of_a_bot_with_a_held_read_limit_asks_for_reads(
@@ -1650,15 +1898,15 @@ def test_a_shared_session_of_a_bot_with_a_held_read_limit_asks_for_reads(
     Bot that holds a read limit asks for each, as the per-session client does."""
     held_ledger("fs_read")
     held = _shared_options(harness, tmp_path, _SERVERS)
-    assert _asks(held) == ["Read", "Grep", "Glob"]
+    assert _asks(held) == [*_CREW_ASKS, "Read", "Grep", "Glob"]
     assert held["allowDangerouslySkipPermissions"] is False
     assert "strictMcpConfig" not in held
 
-    # Controls: another member, and no ledger at all, get nothing.
+    # Controls: another member, and no ledger at all, get only the scheduler asks.
     held_ledger("fs_read", member="other")
-    assert _asks(_shared_options(harness, tmp_path, _SERVERS)) == []
+    assert _asks(_shared_options(harness, tmp_path, _SERVERS)) == _CREW_ASKS
     held_ledger(None)
-    assert _asks(_shared_options(harness, tmp_path, _SERVERS)) == []
+    assert _asks(_shared_options(harness, tmp_path, _SERVERS)) == _CREW_ASKS
 
 
 def test_a_shared_session_under_a_held_mcp_limit_asks_on_each_server_it_sends(
@@ -1667,12 +1915,12 @@ def test_a_shared_session_under_a_held_mcp_limit_asks_on_each_server_it_sends(
     held_ledger("mcp")
     held = _shared_options(harness, tmp_path, _SERVERS)
     # Claude spells a server's tools with `.` as `_`; the ask must match them.
-    assert _asks(held) == ["mcp__gh", "mcp__dot_probe"]
+    assert _asks(held) == [*_CREW_ASKS, "mcp__gh", "mcp__dot_probe"]
     assert held["strictMcpConfig"] is True
 
     held_ledger("mcp", member="other")
     other = _shared_options(harness, tmp_path, _SERVERS)
-    assert _asks(other) == []
+    assert _asks(other) == _CREW_ASKS
     assert "strictMcpConfig" not in other
 
 
@@ -1682,11 +1930,9 @@ def test_the_shared_envelope_asks_what_the_per_session_client_asks(
     """Pinned to the per-session result, so the two paths cannot drift. The array
     carries no pooled stubs: with them the shared list may name more servers."""
     from types import SimpleNamespace
+    from unittest.mock import AsyncMock
 
-    from kiro_crew.acp.client_claude_session import (
-        _claude_session_meta,
-        _prepare_claude_held_asks,
-    )
+    from kiro_crew.acp.client_claude_session import _claude_session_meta, _prepare_claude_held_asks
 
     held_ledger("*")
     client = SimpleNamespace(
@@ -1694,6 +1940,9 @@ def test_the_shared_envelope_asks_what_the_per_session_client_asks(
         memory_mode="persistent",
         _session_key=f"dashboard:{tmp_path.name}",
         _session_mcp_cache=list(_SERVERS),
+        _agent=None,
+        _work_dir=None,
+        _prepare_claude_session_name=AsyncMock(),
     )
     asyncio.run(_prepare_claude_held_asks(client))
     per_session = _claude_session_meta(client)["claudeCode"]["options"]

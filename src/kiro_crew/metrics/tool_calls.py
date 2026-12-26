@@ -43,7 +43,8 @@ surface, and nothing else needs a call site.
 The start times live in ONE process-global registry keyed by ``toolCallId``, and
 a finish POPS its entry: a call with no recorded start emits nothing. So if a
 frame is ever seen by both layers, the first finish records it and the second is
-a no-op -- the layering cannot double-count.
+a no-op -- the layering cannot double-count. The same pop feeds the
+``tool_calls`` count in ``Stats``, which ``kirocrew status`` prints.
 
 **Why not reuse the watchdog's existing dispatch clock.**
 ``acp/liveness_tool_state.py::ToolCallState`` already stamps ``dispatch_ts`` on a tool call,
@@ -66,6 +67,7 @@ import logging
 import threading
 import time
 
+from kiro_crew.stats import Stats
 from kiro_crew.tracing import turns as _trace_turns
 
 logger = logging.getLogger(__name__)
@@ -201,22 +203,28 @@ def note_tool_call_started(
 
 
 def record_tool_call_finished(
-    tool_call_id: str | None, *, status: str | None, scope: str = ""
+    tool_call_id: str | None, *, status: str | None, scope: str = "", duration_known: bool = True
 ) -> None:
-    """Emit one ``kirocrew.tool.call.duration`` sample; never raises.
+    """Close a call's telemetry and emit its ``kirocrew.tool.call.duration`` sample; never raises.
 
     A non-terminal *status* returns without touching the registry, so the call
     is still measured when its real completion arrives. A terminal status POPS
     the entry, which is what makes the two instrumented layers add up to exactly
     one sample per call. *scope* must match the one its start was recorded under.
+    With *duration_known* False the call is closed and counted but emits no
+    sample: its start and its end came in one frame, so the time between them
+    is not the tool's.
     """
-    if not tool_call_id or not status or status not in _TERMINAL_STATUSES:
+    if not tool_call_id or not isinstance(status, str) or status not in _TERMINAL_STATUSES:
         return
     try:
         _trace_turns.tool_finished(scope, tool_call_id, status=status)
         with _lock:
             started = _open_calls.pop(_registry_key(tool_call_id, scope), None)
         if started is None:
+            return
+        Stats().inc_tool_call()
+        if not duration_known:
             return
         started_at, resolved_kind = started
         # ``perf_counter``, not ``monotonic``: on Windows the latter advances in

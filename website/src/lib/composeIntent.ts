@@ -1,3 +1,5 @@
+import { registerModuleStateReset } from './moduleStateReset'
+
 /** Compose intent: the user focused or typed in a chat's composer.
  *
  *  A chat whose session the idle sweep reclaimed while its window kept focus
@@ -16,3 +18,4 @@ export function bindComposeIntentSender(fn: ((slot: string) => void) | null): vo
 export function emitComposeIntent(slot: string | null | undefined): void {
   if (slot) sender(slot)
 }
+registerModuleStateReset(() => bindComposeIntentSender(null))

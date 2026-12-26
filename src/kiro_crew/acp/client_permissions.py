@@ -12,7 +12,8 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_drain_mode_reports``, ``_mcp_notifications``,
 ``_mcp_report_frame_floor``, ``_mimocode_governed_stop``, ``_permission_gate_events``,
 ``_permission_options``, ``_pi_gate_asked_ids``, ``_pi_gate_denied_ids``,
-``_pi_gate_request_tool``, ``_routing_answer_floor``, ``_turn_permission_denied``.
+``_pi_gate_flushed_ids``, ``_pi_gate_request_tool``, ``_routing_answer_floor``,
+``_turn_permission_denied``.
 
 Instance fields read: ``_acp_config_options``, ``_agent``,
 ``_copilot_ambiguous_mcp_calls``, ``_deepseek_gate_nonce``,
@@ -22,7 +23,7 @@ Instance fields read: ``_acp_config_options``, ``_agent``,
 ``_tool_call_harness_tool_name``, ``_tool_call_identity_unreadable``,
 ``_tool_call_input_redacted``, ``_tool_call_inputs``, ``_tool_call_is_shell``,
 ``_tool_call_mcp_server``, ``_tool_call_params``, ``_tool_call_tool_name``,
-``_tool_call_unclassified``, ``_unasked_shell_tripwire``.
+``_tool_call_unclassified``, ``_unasked_shell_tripwire``, ``_work_dir``.
 """
 
 from __future__ import annotations
@@ -33,12 +34,14 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import acp_tool_gate, mediated_request_capability, permission_floor
 from kiro_crew import sel as sel_module
-from kiro_crew.acp import batch_guard
+from kiro_crew.acp import antigravity_new_file_ask, batch_guard
 from kiro_crew.acp._dispatch import (
     ACP_BACKENDS_META_IDENTITY,
     REFUSAL_FOREIGN_SERVER,
+    REFUSAL_REUSED_CALL_ID,
     REFUSAL_UNCLASSIFIED_CALL,
     _loggable_request_id,
+    asks_allow_always,
     build_permission_event,
     foreign_server_refused,
     gate_envelope,
@@ -46,6 +49,8 @@ from kiro_crew.acp._dispatch import (
 from kiro_crew.acp._dispatch import identified_mcp_call as _identified_mcp_call
 from kiro_crew.acp._dispatch import is_mcp_tool_approval as _is_mcp_tool_approval
 from kiro_crew.acp._dispatch import (
+    log_reused_call_id,
+    offered_allow_id,
     unclassified_call_refused,
 )
 from kiro_crew.acp.harness import pi as pi_mod
@@ -68,7 +73,10 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_ANTIGRAVITY,
+    ACP_BACKEND_CODEX,
     ACP_BACKEND_FORBIDDEN_MODES,
+    ACP_BACKEND_GOOSE,
+    ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
     ACP_BACKENDS_DIRECT_CLIENT_CHILD_CALLS_MARKED,
     ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL,
@@ -76,6 +84,8 @@ from kiro_crew.agent_sdk.backends import (
     session_config_drift_issue,
 )
 from kiro_crew.constants import DENY_CAUSE_POLICY
+from kiro_crew.deny_notice import host_reject_kwargs
+from kiro_crew.platform.guest_paths import runs_in_session_shell
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.security.deny_waiver import child_calls_marked
 from kiro_crew.trust_patterns import GrantDeadline, GrantEnded, grant_deadline_guard
@@ -101,7 +111,7 @@ logger = logging.getLogger("kiro_crew.acp.client")
 # ``initialize`` -- the tripwire still catches a call that ran unasked, this
 # names the likely reason before it does. A warning, not a refusal: a newer
 # adapter is the common case and the tripwire is the control.
-PI_ACP_VERIFIED_VERSION = "0.0.34"
+PI_ACP_VERIFIED_VERSION = "0.0.35"
 # Versions already named this process, so a gateway on a newer adapter says so
 # once, not on every session.
 _pi_adapter_versions_noted: set[str] = set()
@@ -261,7 +271,7 @@ async def approve_tool(
     # Taken first, before any await: it records the session's cancellation
     # generation, so a turn Stop at any point after this leaves no grant behind.
     capability = mediated_request_capability.ApprovalMint(
-        getattr(self, "_session_key", "") or "", gate_event
+        getattr(self, "_session_key", "") or "", gate_event, self
     )
     if self.backend == ACP_BACKEND_MIMOCODE and gate_event is not None:
         from kiro_crew.acp.harness.mimocode import _mimocode_governed_mcp_issue
@@ -325,9 +335,36 @@ async def approve_tool(
             permission_floor.loggable_reason(reason),
         )
         await asyncio.to_thread(
-            permission_floor.audit_refusal, gate_event, reason, request_id=request_id
+            permission_floor.audit_refusal,
+            gate_event,
+            reason,
+            request_id=request_id,
+            session_key=getattr(self, "_session_key", "") or "",
         )
-        await self.reject_tool(request_id)
+        # Redacted and clipped: the reason can quote the agent's own path or command,
+        # and a consumer that never takes it leaves it held for the transport's life.
+        batch_guard.keep_refusal(
+            self,
+            request_id,
+            permission_floor.loggable_reason(reason),
+            store=batch_guard.FLOOR_REFUSALS,
+        )
+        reject_kwargs = host_reject_kwargs(gate_event, reason)
+        if gate_event is not None:
+            # A call the floor refused reaches the model as the backend's generic
+            # user denial unless the host notice goes first, while the request is
+            # still unanswered. No recorded event means no title to name.
+            # circular import: llm_helpers_parts.tool_approval imports kiro_crew.acp as it loads.
+            from kiro_crew.llm_helpers_parts.tool_approval import _steer_host_deny
+
+            await _steer_host_deny(
+                self,
+                gate_event,
+                reason,
+                cause=DENY_CAUSE_POLICY,
+                reason_sent=bool(reject_kwargs),
+            )
+        await self.reject_tool(request_id, **reject_kwargs)
         return False
     if withdraw_if is not None and withdraw_if():
         # The floor's thread hop is an await: read again before anything else
@@ -342,13 +379,14 @@ async def approve_tool(
     # Read before the pop below: the allow-always downgrade needs the offered ids.
     once_only = (
         self._is_copilot
-        or capability.for_connection
+        or capability.once_only
         # A session the unasked-shell tripwire watches: the harness would otherwise
         # stop asking about every later call matching the approved pattern, and
         # the tripwire cannot tell such a call from one the harness's own skip-all
         # switch let through, so the session would be killed for the operator's
         # own choice. Crew's side of the grant is unaffected.
         or bool(getattr(self, "_unasked_shell_tripwire", False))
+        or answered_once(getattr(self, "backend", None))
     )
     offered = (self._permission_options.get(request_id) or {}) if once_only else {}
     if resolved_id is None:
@@ -367,6 +405,19 @@ async def approve_tool(
         # whose later calls the gateway proxy then refuses for want of an
         # approval. Crew keeps its own approval memory; the harness is answered once.
         resolved_id = once_for_always(resolved_id, offered)
+    # A canonical literal no recorded id replaced is answered with the offered id of its kind.
+    wants_always = not once_only and asks_allow_always(option_id, gate_event, always=always)
+    offered_id = offered_allow_id(resolved_id, gate_event, always=wants_always)
+    if offered_id is None:
+        logger.warning(
+            "approve_tool: req=%s offers no allow of the kind asked for; refusing",
+            _loggable_request_id(request_id),
+        )
+        # Put back what was taken, so the reject answers with the offered reject id.
+        _restore_withdrawn(self, request_id, gate_event, recorded, pi_gate_tool)
+        await self.reject_tool(request_id)
+        return False
+    resolved_id = offered_id
     # The wait for the write lock is the last await before the answer goes
     # out, so the withdrawal is read again under that lock.
     # The approval mints the single-use mediated-secret capability for this call
@@ -427,6 +478,20 @@ def _bridged_servers(client: AcpClient) -> tuple[str, ...]:
         for n in client._placed_mcp_server_names()
         if crew_oauth_proxy.is_connection_server(session_key, n)
     )
+
+
+def answered_once(backend: str | None) -> bool:
+    """Whether Crew answers *backend* allow-once even when allow-always was chosen.
+
+    Crew keeps its own approval memory. opencode's allow-always stops it asking about
+    every later call the approved pattern covers, and goose's stops it asking about that
+    tool for the rest of the process; Crew's spec allowlist rows judge only a call that
+    asks. codex's writes an exec-policy ``allow`` rule to ``$CODEX_HOME/rules``
+    (``accept_execpolicy_amendment``), or an ``approve`` mode for an MCP tool to its
+    ``config.toml``, so a later call that rule covers runs in every session with no
+    request, past the floors and the denied commands.
+    """
+    return backend in (ACP_BACKEND_OPENCODE, ACP_BACKEND_GOOSE, ACP_BACKEND_CODEX)
 
 
 def once_for_always(resolved_id: str, offered: dict[str, str]) -> str:
@@ -549,6 +614,8 @@ async def _handle_permission(self: AcpClient, msg: JsonRpcMessage) -> None:
         if msg.id is not None:
             await self._send_error(msg.id, -32600, "invalid request id")
         return
+    if await self._refuse_reused_call_id(event):
+        return
     if not self._judges_permission_requests:
         options = getattr(self, "_permission_options", {})
         recorded = options.pop(event.request_id, None)
@@ -597,15 +664,22 @@ async def _handle_permission(self: AcpClient, msg: JsonRpcMessage) -> None:
             permission_floor.loggable_reason(reason),
         )
         await asyncio.to_thread(
-            permission_floor.audit_refusal, event, reason, request_id=request_id
+            permission_floor.audit_refusal,
+            event,
+            reason,
+            request_id=request_id,
+            session_key=self._session_key or "",
         )
         # No consumer answers this request, so the host notice is steered here
         # first: the reject alone reaches the model as a user's denial.
         # circular import: llm_helpers_parts.tool_approval imports kiro_crew.acp as it loads.
         from kiro_crew.llm_helpers_parts.tool_approval import _steer_host_deny
 
-        await _steer_host_deny(self, event, reason, cause=DENY_CAUSE_POLICY)
-        await self.reject_tool(request_id)
+        reject_kwargs = host_reject_kwargs(event, reason)
+        await _steer_host_deny(
+            self, event, reason, cause=DENY_CAUSE_POLICY, reason_sent=bool(reject_kwargs)
+        )
+        await self.reject_tool(request_id, **reject_kwargs)
         return
 
     params = msg.params or {}
@@ -688,6 +762,22 @@ async def _refuse_identity_drift(self: AcpClient, event: AcpEvent) -> bool:
         await self.reject_tool(event.request_id)
         return True
     return False
+
+
+async def _refuse_reused_call_id(self: AcpClient, event: AcpEvent) -> bool:
+    """Refuse, audit and say True for a request ``AcpEvent.tool_call_id_reused`` marks;
+    run first on every site that answers one, whatever the session judges."""
+    if not event.tool_call_id_reused:
+        return False
+    log_reused_call_id(logger, event, self._session_id)
+    self._audit_spec_restriction(
+        tool_name="tool__reused_call_id",
+        outcome="denied",
+        reason=REFUSAL_REUSED_CALL_ID,
+        tool_kind=event.tool_kind or "",
+    )
+    await self.reject_tool(event.request_id)
+    return True
 
 
 def _foreign_mcp_identity(self: AcpClient, event: AcpEvent) -> bool:
@@ -879,7 +969,7 @@ async def _tripwire_session_config(self: AcpClient, msg: JsonRpcMessage) -> None
         )
     except Exception:  # pragma: no cover - audit is best-effort
         logger.debug("session-config tripwire: audit failed", exc_info=True)
-    await self._kill_process(force=True)
+    await self._kill_process_ending_leftovers(force=True)
     try:
         acp_tool_gate.enforce_runtime_routing(
             self.backend,
@@ -938,7 +1028,8 @@ async def _refuse_session_config_drift(self: AcpClient) -> None:
         for msg in self._mcp_notifications
         if isinstance(msg.params, dict) and isinstance(msg.params.get("update"), dict)
     ]
-    # Mode reports the start's drain read (it applies none and clears its buffer).
+    # Mode reports the start's drain read (it applies none and clears its buffer), and
+    # the config reports it read that name another session, which it does not store.
     pending.extend(self._drain_mode_reports)
     self._drain_mode_reports = []
     current = {"sessionUpdate": "config_option_update", "configOptions": self._acp_config_options}
@@ -990,7 +1081,7 @@ async def _tripwire_mimocode_governed_mcp(
         _scrub_observed(issue),
         self._session_id,
     )
-    await self._kill_process(force=True)
+    await self._kill_process_ending_leftovers(force=True)
     try:
         acp_tool_gate.enforce_runtime_routing(self.backend, issue, remedy=remedy)
     except acp_tool_gate.ToolGateUnroutable as exc:
@@ -1027,7 +1118,9 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     An id's gate state lives exactly as long as its call: the terminal update,
     ``completed`` or ``failed``, consumes both the ask and any deny recorded for
     that id, because harness ids recur within a session and an approval left
-    behind would vouch for a later call that merely reused the id.
+    behind would vouch for a later call that merely reused the id. The one
+    exception is Google Antigravity's: a ``failed`` update for an id Crew allowed
+    leaves a record that vouches for one later ``completed`` of that id.
 
     Armed for BOTH gate-extension harnesses, on the same grounds and with the
     same state. What a read-back proves is that the gate loaded in the child it
@@ -1052,7 +1145,9 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     request on ``POST /permission/:id/reply``, and an answer Crew did not send is one
     its gate never gave. ``approve_tool`` and ``reject_tool`` remove the request from
     the outstanding set before their answer is written, so Crew's own answer can never
-    arrive after the completion it allowed.
+    arrive after the completion it allowed. On Google Antigravity an allowed new-file
+    ask also vouches for the one step that writes the file under an id of its own
+    (``acp.antigravity_new_file_ask``).
     """
     shell_only = bool(getattr(self, "_unasked_shell_tripwire", False))
     if not (
@@ -1063,7 +1158,13 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
         return
     params = msg.params if isinstance(msg.params, dict) else {}
     update = params.get("update")
-    if not isinstance(update, dict) or update.get("sessionUpdate") != "tool_call_update":
+    if not isinstance(update, dict):
+        return
+    if update.get("sessionUpdate") == "tool_call":
+        # Antigravity writes an allowed new file under a step id of its own.
+        antigravity_new_file_ask.bind_step(self, update)
+        return
+    if update.get("sessionUpdate") != "tool_call_update":
         return
     status = update.get("status")
     if status not in ("completed", "failed"):
@@ -1089,11 +1190,27 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     # pi-acp maps ``tool_execution_end`` the same way, and that capture shows
     # the second terminal for an id arriving only with the id's second call.
     # ``in_progress`` frames are not terminal and leave the state alone.
+    # Google Antigravity is the residual: it can report a still-running call
+    # ``failed`` early and close the same execution ``completed`` later, so on
+    # it a ``failed`` that consumed an ask Crew ALLOWED (the id's own, or the
+    # new-file ask its step is bound to) records the id, one that consumed a deny
+    # or an unanswered request drops the record, and the record vouches for
+    # exactly one later ``completed`` of the id.
     asked = tool_call_id in self._pi_gate_asked_ids
     denied = tool_call_id in self._pi_gate_denied_ids
     self._pi_gate_asked_ids.discard(tool_call_id)
     self._pi_gate_denied_ids.discard(tool_call_id)
     unanswered = shell_only and _consume_unanswered_asks(self, tool_call_id)
+    vouched = antigravity_new_file_ask.settle_step(self, tool_call_id)
+    if shell_only and self.backend == ACP_BACKEND_ANTIGRAVITY:
+        if status == "failed":
+            if denied or unanswered:
+                self._pi_gate_flushed_ids.discard(tool_call_id)
+            elif asked or vouched:
+                self._pi_gate_flushed_ids.add(tool_call_id)
+        else:
+            vouched = vouched or tool_call_id in self._pi_gate_flushed_ids
+            self._pi_gate_flushed_ids.discard(tool_call_id)
     if status != "completed":
         return
     is_shell = _completed_call_is_shell(
@@ -1107,6 +1224,8 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
     elif unanswered:
         outcome, what = "ran_before_answer", "before Kiro Crew answered its permission request"
     elif not asked:
+        if vouched:
+            return
         if (
             shell_only
             and not is_shell
@@ -1138,17 +1257,14 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
         )
     except Exception:  # pragma: no cover - audit is best-effort
         logger.debug("pi gate: audit of the tripwire failed", exc_info=True)
-    await self._kill_process(force=True)
+    await self._kill_process_ending_leftovers(force=True)
     # The remedy is per harness because the unpinned link differs: pi's is the
-    # adapter that must keep running Crew's launcher and forwarding dialogs, and
-    # this harness's is the plugin composition its own launcher performs.
+    # adapter that must keep running Crew's launcher and forwarding dialogs, and a
+    # gate plugin's is the composition its own launcher performs. A session armed
+    # with the unasked-call tripwire reads its own client's remedy, so one
+    # harness's advice never reaches another's chat.
     if shell_only:
-        remedy = (
-            "Start a new chat. Something answered or switched off the harness's "
-            "approvals mid-session -- for MiMo Code, a request to its own loopback "
-            "permission route, or an approval it stored earlier -- so its tool calls "
-            "no longer reach Kiro Crew's gate."
-        )
+        remedy = self._unasked_call_tripwire_remedy
         call = "shell command" if is_shell else "tool"
         # The call id stays in the log and the audit row above; in the chat it would
         # name nothing the person can act on.
@@ -1396,7 +1512,9 @@ def _note_pi_gate_asked(self: AcpClient, msg: JsonRpcMessage) -> None:
     kill a healthy session for the symmetric reason. What scopes the state instead
     is the call itself: the tripwire consumes an id's ask and deny at that call's
     terminal frame, so a reused id must be asked about afresh before its next
-    ``completed`` is trusted. The third link is untouched: a denied id that
+    ``completed`` is trusted. On Google Antigravity an allowed call reported
+    ``failed`` while still running may still close with one ``completed``, which
+    the tripwire's per-id record covers. The third link is untouched: a denied id that
     completes with NO fresh frame still trips ``ran_despite_deny``.
     """
     params = msg.params if isinstance(msg.params, dict) else {}
@@ -1420,6 +1538,7 @@ def _note_pi_gate_asked(self: AcpClient, msg: JsonRpcMessage) -> None:
     self._pi_gate_denied_ids.discard(tool_call_id)
     if msg.id is not None:
         self._pi_gate_request_tool[str(msg.id)] = tool_call_id
+    antigravity_new_file_ask.note_prompt(self, tool_call, tool_call_id)
 
 
 def _is_child_permission_frame(msg: JsonRpcMessage, own_sid: str) -> bool:
@@ -1512,8 +1631,8 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
     ).get(event.tool_call_id):
         event.mcp_identity_unreadable = True
     if _is_child_permission_frame(msg, getattr(self, "_session_id", "") or ""):
-        # A native sub-agent's request: the dashboard keeps the parent's deny
-        # overrides away from it (``dashboard.deny_override.slot_may_override``).
+        # A native sub-agent's request: "Trust all tools" does not answer its deny
+        # override card (``dashboard.grant_answers.override_answered_by``).
         event.native_child_call = True
         # And a Stop on that child's card settles it (``client_native_children``).
         self._note_native_child_request(msg)
@@ -1525,6 +1644,15 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
         event.spec_shell_allowlist = getattr(self, "_spec_shell_allowlist", None)
         event.spec_write_allowlist = getattr(self, "_spec_write_allowlist", None)
         event.spec_write_cwd = str(getattr(self, "_spec_write_cwd", "") or "")
+    # The folder this client started its agent in: a Windows read of a share at or
+    # under it keeps the read-only auto-approval (``hooks.share_read_needs_card``).
+    event.session_cwd = str(getattr(self, "_work_dir", "") or "")
+    event.asking_session = str(getattr(self, "_session_key", "") or "")
+    # The ``KIROCREW_SCRATCH`` this process was launched with (``launch.py`` exports
+    # exactly ``work_scratch_dir``), for the self-kill floor; ``""`` when it has none, and
+    # for a call another process runs (an MCP server's, a remote workspace's).
+    if runs_in_session_shell(event.is_shell, event.mcp_server_name, event.raw_tool_params):
+        event.scratch_binding = str(getattr(self, "work_scratch_dir", None) or "")
     # Whether the mark above can be trusted for this backend. ``None`` when the
     # attribute is unset, never ``""``: that is Kiro CLI's id.
     event.child_calls_marked = child_calls_marked(

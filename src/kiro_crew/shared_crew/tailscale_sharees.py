@@ -23,7 +23,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from kiro_crew.dashboard import tailnet_localapi
+from kiro_crew.dashboard import tailnet, tailnet_localapi
 from kiro_crew.dashboard.tailnet_direct import TailnetUser, parse_tailnet_users
 from kiro_crew.shared_crew.contracts import Principal, Provenance
 
@@ -87,8 +87,17 @@ def _users_cached() -> tuple[TailnetUser, ...]:
 
 
 async def read_sharees() -> list[Sharee]:
-    """The people the daemon lists besides the owner. Never raises, never blocks the loop."""
+    """The people the daemon lists besides the owner. Never raises, never blocks the loop.
+
+    Empty, without asking the daemon, while governance pins
+    ``capabilities.tailnet_origin`` off.
+    """
     try:
+        # The policy read touches disk, so it runs off the loop under the same bound.
+        if await asyncio.wait_for(
+            asyncio.to_thread(tailnet.is_governance_pinned_off), READ_TIMEOUT_SECS
+        ):
+            return []
         users = await asyncio.wait_for(asyncio.to_thread(_users_cached), READ_TIMEOUT_SECS)
     except Exception:  # noqa: BLE001 -- includes the timeout
         logger.debug("tailscale peers unavailable", exc_info=True)

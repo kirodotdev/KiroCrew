@@ -105,6 +105,16 @@ async def on_turn_start(self: DiscordRenderer) -> None:
     self._typing_task = asyncio.create_task(self._typing_loop())
 
 
+async def on_person_wait(self: DiscordRenderer) -> None:
+    # The turn is quiet until the person answers: no tool footer, no stall mark and no
+    # "typing…", and the text the throttle held back goes out now.
+    self._person_wait, self._tool = True, ""
+    if self._ladder is not None and not self._ladder_paused:
+        self._ladder_paused = True
+        self._ladder.pause_stall_watchdog()
+    await self._stream_live(force=True)
+
+
 # -- status ladder ------------------------------------------------------
 def _ensure_ladder(self: DiscordRenderer) -> PhaseReactionLadder | None:
     """Lazily arm the shared phase ladder at ``queued``.
@@ -132,6 +142,7 @@ def _ensure_ladder(self: DiscordRenderer) -> PhaseReactionLadder | None:
 
 
 def _set_phase(self: DiscordRenderer, phase: str) -> None:
+    self._person_wait = False
     ladder = self._ensure_ladder()
     if ladder is not None:
         ladder.set_phase(phase)
@@ -156,7 +167,8 @@ async def _typing_loop(self: DiscordRenderer) -> None:
     try:
         while not self._closed:
             try:
-                await self._client.send_typing(self._channel_id)
+                if not self._person_wait:
+                    await self._client.send_typing(self._channel_id)
             except Exception:
                 logger.debug("Discord: typing refresh failed", exc_info=True)
             await asyncio.sleep(_TYPING_REFRESH_S)
@@ -221,7 +233,12 @@ def _with_turn_footer(self: DiscordRenderer, text: str) -> str:
     Dropped rather than truncated when the segment leaves no room: a clipped
     answer costs the user more than a missing timing line. ``_limit()``
     already holds back headroom below the platform cap for exactly this.
+
+    With ``discord.show_timing_footer`` off, *text* comes back unchanged. The
+    headroom stays held, so a long reply splits at the same places either way.
     """
+    if not self._show_timing_footer:
+        return text
     footer = f"-# {format_turn_status(max(0.0, self._now() - self._t0), self._context_pct())}"
     if len(text) + len(footer) + 2 > DISCORD_MAX_TEXT:
         return text

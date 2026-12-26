@@ -15,8 +15,7 @@ class TestConfig:
 
         c = InstancesConfig()
         assert c.enabled is True
-        # 0 == automatic: the cap follows the REGISTERED crew count (resolved per
-        # request by resolve_warm_set_cap), so no configured crew is ever evicted.
+        # 0 == automatic, resolved per request by resolve_warm_set_cap.
         assert c.warm_set_cap == DEFAULT_WARM_SET_CAP == 0
         assert c.tunnel_base_port == DEFAULT_TUNNEL_BASE_PORT == 7778
         assert DEFAULT_CONNECT_TIMEOUT_SECS == 15.0
@@ -46,6 +45,7 @@ class TestConfig:
         assert d["instances"] == {
             "enabled": True,
             "crew_reads_enabled": False,
+            "pane_relay": False,
             "warm_set_cap": 0,
             "tunnel_base_port": 7778,
             "ssh_compression": True,
@@ -55,6 +55,16 @@ class TestConfig:
             "recover_backoff_max_secs": 30.0,
             "probe_failure_threshold": 3,
             "default_destination": "",
+            "managed_env_endpoint": "",
+            "managed_env_start_url": "",
+            "managed_env_profile_arn": "",
+            "managed_env_scopes": [],
+            "managed_env_ssh_region": "",
+            "managed_env_kas_endpoint": "",
+            "managed_env_kas_control_plane_endpoint": "",
+            "managed_env_kas_region": "",
+            "managed_env_box_token_path": "",
+            "managed_env_box_env_drop": [],
         }
         paths = {e.path for e in SCHEMA_REGISTRY}
         for p in (

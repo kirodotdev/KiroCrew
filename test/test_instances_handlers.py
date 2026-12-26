@@ -80,62 +80,44 @@ class TestHandlers:
         assert r.status == 201
         r = asyncio.run(handlers.api_instances_list(_FakeReq(state)))
         b = _body(r)
-        # One crew registered => automatic cap 1, and adding it is enough: the
-        # cap does not wait for the tunnel to come up.
-        assert b["warm_set_cap"] == 1 and len(b["instances"]) == 1
+        # The automatic cap is a flat 5, whatever the registry holds: it also
+        # covers relay Crews, which the registry does not count.
+        assert b["warm_set_cap"] == 5 and len(b["instances"]) == 1
         # no manager on this state => enabled-in-config but not active (needs restart)
         assert b["active"] is False
+        # The pane-relay setting is served so the SPA knows whether a non-loopback
+        # dashboard may open a pane through the relay. Off by default.
+        assert b["pane_relay"] is False
 
-    def test_automatic_cap_covers_every_registered_crew_not_just_connected_ones(
-        self, tmp_path, monkeypatch
-    ):
-        """The served cap covers every REGISTERED crew, connected or not.
+    def test_the_list_reports_pane_relay_when_on(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard import handlers_instances as handlers
 
-        A cap from the live connected count arrives one short when a tunnel comes up
-        late, and the viewport evicts a random pane (reads as a disconnect). Here 3 are
-        registered and 2 connected; the cap must still be 3.
+        _enable(tmp_path, monkeypatch, pane_relay=True)
+        reg = self._reg(tmp_path)
+        state = _State(reg, _ConnectedMgr([]))
+        reg.add(name="crew-0", ssh_host="crew-0")
+        body = _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))
+        assert body["pane_relay"] is True
+
+    def test_automatic_cap_does_not_follow_the_registry(self, tmp_path, monkeypatch):
+        """Auto serves 5 for one crew and for eleven alike.
+
+        The cap is shared with relay Crews, which this registry does not hold, so
+        a registered-SSH count would leave a relay-only user no warm pane.
         """
         from kiro_crew.dashboard import handlers_instances as handlers
 
         _enable(tmp_path, monkeypatch)
         reg = self._reg(tmp_path)
-        for name in ("a", "b", "c"):
-            reg.add(name=name, ssh_host=f"{name}-alias")
-        state = _State(reg, _ConnectedMgr(["a", "c"]))
-        b = _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))
-        assert len(b["instances"]) == 3
-        assert b["warm_set_cap"] == 3
-
-    def test_automatic_cap_serves_ten_and_then_stops_growing(self, tmp_path, monkeypatch):
-        from kiro_crew.dashboard import handlers_instances as handlers
-
-        _enable(tmp_path, monkeypatch)
-        reg = self._reg(tmp_path)
-        for index in range(11):
-            reg.add(name=f"crew-{index}", ssh_host=f"crew-{index}")
         state = _State(reg, _ConnectedMgr([]))
-
+        reg.add(name="crew-0", ssh_host="crew-0")
+        one = _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))["warm_set_cap"]
+        for index in range(1, 11):
+            reg.add(name=f"crew-{index}", ssh_host=f"crew-{index}")
         body = _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))
 
         assert len(body["instances"]) == 11
-        assert body["warm_set_cap"] == 10
-
-    def test_adding_a_crew_widens_the_served_cap(self, tmp_path, monkeypatch):
-        """Otherwise every new crew has to be paired with a config edit.
-
-        Forgetting that edit reintroduces the eviction above, so the cap has to
-        rise on its own when the fleet grows.
-        """
-        from kiro_crew.dashboard import handlers_instances as handlers
-
-        _enable(tmp_path, monkeypatch)
-        reg = self._reg(tmp_path)
-        reg.add(name="a", ssh_host="a-alias")
-        state = _State(reg, _ConnectedMgr([]))
-        before = _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))["warm_set_cap"]
-        reg.add(name="b", ssh_host="b-alias")
-        after = _body(asyncio.run(handlers.api_instances_list(_FakeReq(state))))["warm_set_cap"]
-        assert (before, after) == (1, 2)
+        assert (one, body["warm_set_cap"]) == (5, 5)
 
     def test_explicit_cap_is_served_even_below_the_registered_count(self, tmp_path, monkeypatch):
         """An operator's own number is the budget and is not widened for them."""
@@ -519,6 +501,9 @@ class TestHandlers:
             async def refresh_token(self, iid):
                 return None  # re-mint failed (SSH/link unreachable)
 
+            def last_refresh_error(self, iid):
+                return None  # no reason kept: the route's own wording stands
+
         r = asyncio.run(
             handlers.api_instances_connect(_FakeReq(_State(reg, FakeMgr()), match={"id": "cd-1"}))
         )
@@ -587,6 +572,15 @@ class TestHandlers:
             )
         )
         assert _body(stale_ok)["code"] == "instance_connect_failed"
+
+        # The status's own cause rides beside the generic code: the hub reads
+        # `chain_cycle` off this 502 body to take back a row the loop refused.
+        looped = connect_returning(
+            TunnelStatus("cd-1", TunnelState.ERROR, error="a loop", error_code="chain_cycle")
+        )
+        assert looped.status == 502
+        assert _body(looped)["error_code"] == "chain_cycle"
+        assert _body(looped)["code"] == "instance_connect_failed"
 
     def test_connect_missing_manager_and_unknown_id_carry_codes(self, tmp_path, monkeypatch):
         from kiro_crew.dashboard import handlers_instances as handlers
@@ -1024,6 +1018,9 @@ class TestHandlers:
 
             def last_error(self, instance_id):
                 return None
+
+            def get_token(self, instance_id):
+                return "TOK"
 
             def token_ttl_remaining(self, instance_id):
                 return None

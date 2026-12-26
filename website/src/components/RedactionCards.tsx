@@ -13,9 +13,12 @@
  * at rest, so each is re-validated here before any field is rendered, and
  * every retained string renders as TEXT, never HTML.
  */
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { OverlayPortal, useCloseWhenCrewHidden, useLocalCrewHidden } from './overlayRoot'
+import { OverlayPortal, useCloseWhenCrewHidden } from './overlayRoot'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { dialogAround, escapeFromAnotherDialog, escapeFromOpenMenu } from './chat-input/escapeOwners'
 import { noteInPlaceResize } from '../hooks/virtualizer/inPlaceResize'
 import { TOUCH_REPLAY_WINDOW_MS } from './InstantTip'
 import { Check, ChevronRight, Copy, Link2Off, Lock, Shield, X } from 'lucide-react'
@@ -234,16 +237,23 @@ export function RedactionProvider({ credentials, blockedLinks, slotKey, replyKey
     else setOwn(cur => new Map(cur).set(domain, hold))
   }, [replyKey])
   // The card is inline in the transcript (not portalled), so it stays mounted
-  // and comes back as it was on a Crew switch. Only the Escape key handler
-  // stands down while the local Crew is hidden, so Escape on the remote Crew
-  // cannot silently close a card the user left open.
-  const hidden = useLocalCrewHidden()
-  useEffect(() => {
-    if (openId === null || hidden) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [openId, close, hidden])
+  // and comes back as it was on a Crew switch. Only its Escape stands down
+  // while the local Crew is hidden (the stack does that), so Escape on the
+  // remote Crew cannot silently close a card the user left open. Escape
+  // answers through the page-wide Escape stack (#25202), ranked with the
+  // flyouts: a menu or popover opened over the card closes first, and the
+  // press that closes the card does not also close a panel under it.
+  useEscapeLayer(openId !== null, e => {
+    if (e.isComposing) return 'yield'
+    // A press from inside a dialog in front (a Modal over the transcript) is
+    // that dialog's. A dialog that holds the transcript, and so the card's
+    // trigger, is not in front of the card.
+    if (escapeFromAnotherDialog(e, dialogAround(triggerRef.current))) return 'yield'
+    // An open menu or listbox answers its own Escape off the stack.
+    if (escapeFromOpenMenu(e)) return 'yield'
+    close()
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
   const value = useMemo(() => {
     const map = new Map(credentials.map(r => [r.ordinal, r]))
     const first = credentials.length ? Math.min(...credentials.map(r => r.ordinal)) : -1
@@ -839,6 +849,9 @@ function useMarkerPreview(cardId: string) {
   // or dialog holding the transcript stays open and the first Escape closes
   // only the preview. A preview opened by hover alone closes but lets the
   // Escape through, so it still reaches the focused composer or dialog.
+  // shortcut: this read-only tip stays on window capture, off the Escape stack
+  // (#25202), like InstantTip: it must hide on every Escape, ahead of dialogs,
+  // and consume only a press made on its own marker. Move it with InstantTip.
   useEffect(() => {
     if (!shown) return
     const follow = (e: Event) => {
@@ -1324,6 +1337,7 @@ type Feedback = null | { kind: 'opened' } | { kind: 'allowed'; workspace: string
 
 function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedLink; cardId: string; entry: number; allowed: boolean }) {
   const { slotKey, messageTs, blockedLinks, holds, setHold } = useRedactionUi()
+  const allowHeld = useOwnerOnlyAction('security_policy.write', queryClient)
   const hold = holds.get(record.domain)
   const [confirming, setConfirming] = useState<Confirming>(null)
   // A card that re-renders after the reply reloads, or reopens, picks its
@@ -1375,6 +1389,8 @@ function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedL
       })
       // Settings → Security → Redaction caches this list; mark it stale (#34384).
       void queryClient.invalidateQueries({ queryKey: ['redaction-allowed-hosts'] })
+      // The bell's briefs carry the links the gateway blocked, so they are read again.
+      void queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
       window.dispatchEvent(new CustomEvent('mc:redaction-hosts-changed', { detail: { slot: slotKey, messageTs } }))
     } catch {
       setError(i18nT('components.redaction.link_allow_failed'))
@@ -1391,6 +1407,7 @@ function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedL
         if (hold) setHold(record.domain, { ...hold, outcome: 'undone' })
       })
       void queryClient.invalidateQueries({ queryKey: ['redaction-allowed-hosts'] })
+      void queryClient.invalidateQueries({ queryKey: ['notifications', 'inbox'] })
       if (slotKey) window.dispatchEvent(new CustomEvent('mc:redaction-hosts-changed', { detail: { slot: slotKey, messageTs } }))
       // Clears "Undone" only: a re-Allow meanwhile keeps its "Allowed · Undo".
       setTimeout(() => setFeedback(f => (f?.kind === 'undone' ? null : f)), 1600)
@@ -1437,7 +1454,7 @@ function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedL
             <button type="button" className={btnCls} data-testid="blocked-link-open-once" onClick={() => setConfirming('open')}>
               {i18nT('components.redaction.link_open_once')}
             </button>
-            {allowable && !allowed && (
+            {allowable && !allowed && !allowHeld && (
               <button type="button" className={btnWarnCls} data-testid="blocked-link-allow" onClick={() => setConfirming('allow')}>
                 {i18nT('components.redaction.link_allow')}
               </button>
@@ -1466,7 +1483,7 @@ function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedL
             ? i18nT('components.redaction.link_open_confirm_body', { chars: record.query_chars })
             : i18nT('components.redaction.link_open_confirm_body_plain')}
           <div className="mt-2 flex flex-wrap gap-2">
-            <button ref={confirming === 'open' ? cancelRef : undefined} type="button" className={btnPrimaryCls} onClick={() => setConfirming(null)}>{i18nT('components.redaction.cancel')}</button>
+            <button ref={confirming === 'open' ? cancelRef : undefined} type="button" className={btnPrimaryCls} data-testid="blocked-link-cancel" onClick={() => setConfirming(null)}>{i18nT('components.redaction.cancel')}</button>
             <button type="button" className={btnCls} data-testid="blocked-link-open-confirmed" onClick={openOnce}>{i18nT('components.redaction.link_open')}</button>
           </div>
         </div></>)}
@@ -1475,7 +1492,7 @@ function BlockedLinkEntry({ record, cardId, entry, allowed }: { record: BlockedL
           <br />
           <Trans i18nKey="components.redaction.link_allow_confirm_body" components={[<b key="0" />, <b key="1" />]} />
           <div className="mt-2 flex flex-wrap gap-2">
-            <button ref={confirming === 'allow' ? cancelRef : undefined} type="button" className={btnPrimaryCls} onClick={() => setConfirming(null)}>{i18nT('components.redaction.cancel')}</button>
+            <button ref={confirming === 'allow' ? cancelRef : undefined} type="button" className={btnPrimaryCls} data-testid="blocked-link-cancel" onClick={() => setConfirming(null)}>{i18nT('components.redaction.cancel')}</button>
             <button type="button" className={btnWarnCls} data-testid="blocked-link-allow-confirmed" onClick={() => void allow()}>{i18nT('components.redaction.link_allow_short')}</button>
           </div>
         </div></>)}

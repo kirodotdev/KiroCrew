@@ -2,8 +2,8 @@
 
 This package provides a pluggable interface for searching and installing
 skills from external registries. Each provider (skills.sh, a GitHub repository,
-PromptFarm, etc.) implements the ``SkillProvider`` protocol and registers itself
-in the ``ProviderRegistry``.
+PromptFarm, etc.) implements the ``SkillProvider`` protocol, and the dashboard's
+skill discover handler registers it in a ``ProviderRegistry``.
 
 Every provider's network layer comes from ``_http``: the SSRF screen, the
 redirect allowlist and the bounded body read are one implementation, so a new

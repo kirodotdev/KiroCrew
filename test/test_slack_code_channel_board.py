@@ -24,6 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from code_channel_tree_helpers import channel_tree
 from push_guard_helpers import _fixture_git_env
 from slack_sdk.errors import SlackApiError
 
@@ -40,6 +41,7 @@ from kiro_crew.slack.code_channels.workspace import git_ops, service
 from kiro_crew.slack.code_channels.workspace.pr import PrLookup
 from kiro_crew.slack.code_channels.workspace.store import WorkspaceStore
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # ── shared fixtures ─────────────────────────────────────────────────────────
 
@@ -107,6 +109,26 @@ class StepClock:
         return self.now
 
 
+def run_holding_rearms(coro):
+    """``asyncio.run(coro)`` on a loop whose clock stands still.
+
+    A pass that leaves its board unsent arms the board's re-arm, a real
+    ``call_later`` of a few seconds (``board.settle``), and then still awaits: its
+    store merge, then ``asyncio.run``'s own shutdown. A slow host reaches that
+    deadline inside the run, and the timer fires and drops its ``board._timers``
+    entry before the test reads it. On a frozen clock it is never due, so it waits
+    for the test to run it or drop it.
+    """
+
+    async def held():
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        loop.time = lambda: now
+        return await coro
+
+    return asyncio.run(held())
+
+
 #: The scrubber's real host-name lookup, for the cases about that lookup itself.
 _REAL_HOST_NAMES = model._host_names
 
@@ -164,7 +186,13 @@ def _row(item_id="it_00000001", state=model.WORKING, **kw) -> model.WorkerRow:
 
 def _git(*args: str, cwd: Path) -> str:
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 
@@ -204,7 +232,7 @@ def test_aggregate_line_and_overall_state():
         _row("it_00000004", model.WAITING_ON_YOU),
         _row("it_00000005", model.DONE),
     ]
-    assert model.aggregate_line(rows) == "3 working · 1 waiting on you · 1 of 5 done"
+    assert model.aggregate_line(rows) == "1 needs you · 3 working · 1 of 5 done"
     assert model.overall_state(rows) == model.OVERALL_NEEDS_YOU
     assert model.aggregate_line([_row(state=model.WORKING)]) == "1 working · 0 of 1 done"
     assert model.aggregate_line([_row(state=model.CLOSED)]) == "1 closed · 0 of 1 done"
@@ -339,6 +367,7 @@ def test_read_board_projects_only_the_published_set_with_liveness():
         "pr_state",
         "pr_ci",
         "pr_checks",
+        "pr_ci_settled",  # whether that read settled the checks; never rendered
         # Who stopped the worker from the Workers tab, and when (model's
         # published set; cleared by the worker's next turn).
         "stopped_by",
@@ -479,13 +508,14 @@ def test_board_blocks_show_header_rows_and_links():
     context, plan = blocks
     assert context["elements"][0]["text"].startswith("Work board · updated 10:00 UTC · <https://")
     assert "Open the lead session in the dashboard" in context["elements"][0]["text"]
-    assert plan["type"] == "plan" and plan["title"] == "1 working · 1 waiting on you · 0 of 2 done"
-    first, second = plan["tasks"]
-    assert first["task_id"] == "it_00000001" and first["title"] == "Fix login"
+    assert plan["type"] == "plan" and plan["title"] == "1 needs you · 1 working · 0 of 2 done"
+    # Most urgent first: the row that needs the owner leads the working one.
+    second, first = plan["tasks"]
+    assert first["task_id"] == "it_00000001" and first["title"] == "Working: Fix login"
     # Working keeps the spinner; the row waiting on the person gets the empty circle.
     assert first["status"] == "in_progress" and second["status"] == "pending"
     assert "output" not in first and "sources" not in first  # no PR on the board
-    assert second["title"] == "Waiting on you: Pick an icon"
+    assert second["title"] == "Needs you: Pick an icon"
     waiting = second["details"]["elements"][0]["elements"]
     # The row that needs the owner links to where they act on it; the others don't.
     waiting_row = _snapshot().rows[1]
@@ -498,7 +528,7 @@ def test_board_blocks_show_header_rows_and_links():
     working = first["details"]["elements"][0]["elements"]
     assert not any(e.get("type") == "link" for e in working)
     assert render.fallback_text(_snapshot()) == (
-        "Work board: 1 working · 1 waiting on you · 0 of 2 done"
+        "Work board: 1 needs you · 1 working · 0 of 2 done"
     )
     # No custom emoji anywhere: Slack's own status marks are the only ones.
     assert not re.search(r":[a-z_]+:", json.dumps(blocks))
@@ -730,7 +760,14 @@ def _repo_template(tmp_path_factory) -> Path:
     env = _fixture_git_env()
 
     def git(*args: str, cwd: Path) -> None:
-        subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
+        subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
 
     remote = base / "remote.git"
     git("init", "-q", "--bare", "-b", "main", str(remote), cwd=base)
@@ -849,7 +886,7 @@ def test_no_board_keeps_the_plain_single_diff(tmp_path, repo):
     h = _Harness(tmp_path, snapshot=None)
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("changed\n")
+    (channel_tree(rec) / "README.md").write_text("changed\n")
     asyncio.run(h.svc.refresh(binding))
     content = h.client.last("set_diff_view")["content"]
     assert content.startswith("diff --git") and "====" not in content
@@ -1107,7 +1144,8 @@ def test_totals_count_every_item_and_open_rows_are_always_shown():
     snap = model.BoardSnapshot(rows=tuple(rows))
     assert snap.total == 26 and snap.done == 25 and snap.overall == model.OVERALL_NEEDS_YOU
     assert len(snap.shown) == model.MAX_SHOWN and snap.omitted == 6
-    assert snap.shown[-1].title == "Late question"
+    # The open row is always among the shown ones, and leads them.
+    assert snap.shown[0].title == "Late question"
     rows_look = render.board_blocks(snap, _link, look="rows")
     assert "+6 more items" in str(rows_look[-1])
     # The plan shows every row up to Slack's 50 tasks.
@@ -1413,8 +1451,8 @@ def test_a_pending_approval_row_says_what_it_asks_and_counts_as_waiting_on_you(m
     first, second = snap.rows
     assert first.state == model.WAITING_ON_YOU and first.approval_tool == "a command"
     assert second.approval_tool == ""  # no approval pending: nothing on the row
-    assert "*Waiting on you:* approve" in render.row_text(first, _link)
-    assert "1 waiting on you" in snap.aggregate and "1 working" in snap.aggregate
+    assert "*Needs you:* approve" in render.row_text(first, _link)
+    assert "1 needs you" in snap.aggregate and "1 working" in snap.aggregate
     assert render.needs_you_text(first, "U1", _link).count("approve a command") == 1
 
 
@@ -1471,7 +1509,7 @@ def test_the_approval_phrase_is_a_closed_vocabulary(monkeypatch, kind, words):
 def test_an_approval_of_an_unknown_kind_still_reads_as_waiting_on_you(monkeypatch):
     snap = _approval_board(monkeypatch, "rm -rf / <!here>")
     assert snap.rows[0].approval_tool == ""
-    assert model.row_label(snap.rows[0]) == "waiting on you: approve a tool"
+    assert model.row_label(snap.rows[0]) == "needs you: approve a tool"
 
 
 # ── first-dispatch edges ────────────────────────────────────────────────────

@@ -19,6 +19,7 @@ import kiro_crew.acp.client as acp_client
 from kiro_crew.acp.client import AcpClient, AcpError
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 class TestAcpClientInit:
@@ -37,8 +38,8 @@ class TestAcpClientInit:
         assert AcpClient()._audit_source is None
 
     def test_audit_source_opt_in(self):
-        # App/worker-pool clients (code-review-sage, knowledge llm_pool) have no
-        # external audit loop, so they opt in to ACP-layer SEL tool auditing.
+        # Worker-pool clients (the knowledge llm_pool) have no external audit
+        # loop, so they opt in to ACP-layer SEL tool auditing.
         assert AcpClient(audit_source="subagent")._audit_source == "subagent"
 
 
@@ -822,7 +823,7 @@ class TestSpawnEnvScrub:
         monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/fake-agent.sock")
         monkeypatch.setenv("PYTHONPATH", "/gateway/pythonpath")
         monkeypatch.setenv("PYTHONHOME", "/gateway/pythonhome")
-        # AWS account identity and a benign key are not denied.
+        # The key id goes with its secret: alone it makes every ``aws`` call fail.
         monkeypatch.setenv("AWS_ACCESS_KEY_ID", "FAKE-akid")
         monkeypatch.setenv("KIROCREW_UNRELATED_KEEPME", "keep-this-value")
 
@@ -865,6 +866,7 @@ class TestSpawnEnvScrub:
             "SLACK_BOT_TOKEN",
             "KIROCREW_OWNER_ID",
             "AWS_SECRET_ACCESS_KEY",
+            "AWS_ACCESS_KEY_ID",
             "PYTHONPATH",
             "PYTHONHOME",
         ):
@@ -877,7 +879,6 @@ class TestSpawnEnvScrub:
         else:
             assert env.get("SSH_AUTH_SOCK") == "/tmp/fake-agent.sock"
         assert env.get("KIROCREW_UNRELATED_KEEPME") == "keep-this-value"
-        assert env.get("AWS_ACCESS_KEY_ID") == "FAKE-akid"
         assert env.get("KIROCREW_RUNTIME_PYTHON") == sys.executable
 
 
@@ -902,3 +903,70 @@ def test_resolve_spawn_agent_argv_converts_a_refusal_to_acperror(tmp_path):
     client._agent = "fine"
     client._native_skill_projection = NativeSkillProjection(aliases={})
     assert client._resolve_spawn_agent_argv() == "fine"
+
+
+class _PausingClient(AcpClient):
+    """Hold ``_spawn`` at the instant it publishes a replacement ``_process``."""
+
+    def __init__(self, *args, **kwargs):
+        object.__setattr__(self, "process_published", threading.Event())
+        object.__setattr__(self, "release_process_publish", threading.Event())
+        object.__setattr__(self, "pause_process_publish", False)
+        super().__init__(*args, **kwargs)
+
+    def __setattr__(self, name, value):
+        object.__setattr__(self, name, value)
+        if name == "_process" and getattr(self, "pause_process_publish", False):
+            self.process_published.set()
+            # flake-ok: holds the publish until the other thread has looked
+            assert self.release_process_publish.wait(FALLBACK_TIMEOUT_SECS)
+
+
+class TestSpawnStartIdentity:
+    @pytest.mark.asyncio
+    async def test_a_new_process_is_never_paired_with_the_previous_start_identity(self, tmp_path):
+        """A reader of the client at the instant ``_spawn`` publishes the new process sees
+        no start identity rather than the previous process's, so a stop that captures the
+        process there never pairs it with another process's identity."""
+        from kiro_crew import platform_compat
+
+        client = _PausingClient(work_dir=tmp_path, session_key="k")
+        client._start_time = "previous-process-start"
+        client.pause_process_publish = True
+        process = MagicMock()
+        process.pid = UNALLOCATABLE_PID
+        process.returncode = None
+        seen: list[tuple[object, object]] = []
+
+        def _reader_at_publish() -> None:
+            # flake-ok: waits for the spawn to publish the new process
+            assert client.process_published.wait(FALLBACK_TIMEOUT_SECS)
+            seen.append((client._process, client._start_time))
+            client.release_process_publish.set()
+
+        observer = threading.Thread(target=_reader_at_publish)
+        observer.start()
+        try:
+            with (
+                patch("kiro_crew.acp.client._resolve_kiro_bin", return_value="/usr/bin/kiro-cli"),
+                patch(
+                    "kiro_crew.acp.client.wrap_argv",
+                    return_value=(["/usr/bin/kiro-cli", "acp"], None),
+                ),
+                patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec,
+                patch("kiro_crew.session._track_pid"),
+                patch("kiro_crew.session._track_session_pid"),
+                patch.object(platform_compat, "get_process_start_id", return_value="new-start"),
+            ):
+                mock_exec.return_value = process
+                await client._spawn()
+                observer.join(FALLBACK_TIMEOUT_SECS)
+                assert not observer.is_alive()
+        finally:
+            client.release_process_publish.set()
+            observer.join(FALLBACK_TIMEOUT_SECS)
+            client.pause_process_publish = False
+            await _stop_stderr_drain(client)
+
+        assert seen == [(process, None)]
+        assert client._start_time == "new-start"

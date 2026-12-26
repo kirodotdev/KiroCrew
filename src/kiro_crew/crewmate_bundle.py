@@ -106,7 +106,13 @@ _WINDOWS_DEVICE_RE = re.compile(r"^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)
 
 
 def _part_name(value: str, what: str) -> str:
-    if not PART_RE.fullmatch(value) or ".." in value or _WINDOWS_DEVICE_RE.fullmatch(value):
+    # Windows drops a trailing dot on write, so ``notes.`` would land as ``notes``.
+    if (
+        not PART_RE.fullmatch(value)
+        or ".." in value
+        or value.endswith(".")
+        or _WINDOWS_DEVICE_RE.fullmatch(value)
+    ):
         raise _refuse("invalid_path", f"{what} '{value[:64]}' is not an allowed name")
     return value
 
@@ -140,6 +146,23 @@ def _is_plain_file(info: zipfile.ZipInfo) -> bool:
     return not stat.S_IFMT(mode) or stat.S_ISREG(mode)
 
 
+def _is_folder_marker(info: zipfile.ZipInfo) -> bool:
+    """Whether *info* is the empty entry an archiver writes for an allowed folder.
+
+    It is skipped, never read; a folder entry that declares bytes is judged as any entry,
+    and ``skills/<name>/`` with a name the reader refuses is refused here.
+    """
+    if not info.filename.endswith("/") or info.file_size:
+        return False
+    parts = info.filename.split("/")[:-1]
+    if parts in (["skills"], ["crons"]):
+        return True
+    if len(parts) == 2 and parts[0] == "skills":
+        _part_name(parts[1], "skill")
+        return True
+    return False
+
+
 def _read_entry(zf: zipfile.ZipFile, info: zipfile.ZipInfo, cap: int) -> bytes:
     # The header's size is the sender's word; the read itself is what is bounded.
     if info.file_size > cap:
@@ -168,8 +191,14 @@ def _json_part(name: str, blob: bytes) -> Any:
         raise _refuse("invalid_bundle", f"'{name}' is not UTF-8 JSON") from None
 
 
-def read_crewmate_file(data: bytes) -> CrewmateFile:
-    """Vet and parse one ``.crewmate`` file. Raises :class:`catalog.CardCatalogError`."""
+def read_crewmate_file(data: bytes, *, allow_agent_file: bool = False) -> CrewmateFile:
+    """Vet and parse one ``.crewmate`` file. Raises :class:`catalog.CardCatalogError`.
+
+    With *allow_agent_file* (``dashboard.import_agent_files``) a file that is not a
+    zip but opens with a front matter fence is read as an agent definition file
+    (:mod:`kiro_crew.crewmate_agent_file`); without it, it is refused like any file
+    that is not a zip.
+    """
     from kiro_crew.zip_vet import ZipInventoryRejected, vet_zip_inventory_bytes
 
     if not isinstance(data, (bytes, bytearray)) or not data:
@@ -179,6 +208,11 @@ def read_crewmate_file(data: bytes) -> CrewmateFile:
     try:
         vet_zip_inventory_bytes(bytes(data), max_members=ENTRY_MAX)
     except ZipInventoryRejected as exc:
+        if allow_agent_file and exc.reason != "too_many_members":
+            from kiro_crew import crewmate_agent_file
+
+            if crewmate_agent_file.opens_agent_file(data):
+                return crewmate_agent_file.read_agent_file(data)
         code = "too_many_entries" if exc.reason == "too_many_members" else "invalid_bundle"
         raise _refuse(code, "this is not a .kirobot file") from None
     try:
@@ -198,6 +232,9 @@ def read_crewmate_file(data: bytes) -> CrewmateFile:
             raise _refuse("invalid_bundle", "the file names one entry twice")
         total = 0
         for info in infos:
+            if _is_folder_marker(info):
+                # zip, tar.exe, 7-Zip and shutil write one per folder.
+                continue
             kind, where = _entry_kind(info.filename)
             if not _is_plain_file(info):
                 raise _refuse("invalid_entry", f"'{info.filename[:64]}' is not a plain file")

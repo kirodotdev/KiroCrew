@@ -19,9 +19,11 @@ changed.
 **What an invocation does.** Each command becomes a prompt for the bound
 session, delivered the way a message typed in the channel is: the sender is
 authorized against the channel's ORIGIN conversation first (allowed user, origin
-still admits the bot), and every decision is SEL-audited. ``/wrap-up`` also
-arms the wrap-up fallback (:mod:`.wrapup`). Slack may deliver one invocation
-twice; a repeat (same ``trigger_id``) is dropped with no side effect.
+still admits the bot), then the edition's message gate is asked
+(:func:`~kiro_crew.slack.message_gate.turn_admitted`), and every decision is
+SEL-audited. ``/wrap-up`` also arms the wrap-up fallback (:mod:`.wrapup`). Slack
+may deliver one invocation twice; a repeat (same ``trigger_id``) is dropped with
+no side effect.
 
 ``/kirocrew agent [<name>]`` and ``/kirocrew approval [<normal|reads|trust>]`` -- the
 app's manifest command, typed in a code channel -- arrive here too and are
@@ -37,16 +39,19 @@ import json
 import logging
 import os
 import time
+import weakref
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew import slack_manifest
-from kiro_crew.slack.code_channels import surface
+from kiro_crew.slack.code_channels import notices, surface, tabs
 from kiro_crew.slack.code_channels.binding import code_channels_on, live_config
 from kiro_crew.slack.code_channels.models import UNAVAILABLE_ERRORS, CodeChannelApiError
 from kiro_crew.slack.code_channels.store import Binding, store
 from kiro_crew.slack.code_channels.surface_store import get_async as surface_get
 from kiro_crew.slack.code_channels.surface_store import update_async as surface_update
+from kiro_crew.slack.code_channels.workspace import core, publishing
+from kiro_crew.slack.message_gate import turn_admitted
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +97,8 @@ _GH_OK_TTL = 600.0
 _GH_FAIL_TTL = 120.0
 _gh_cache: dict[str, tuple[bool, float]] = {}
 
-_locks: dict[str, asyncio.Lock] = {}
+#: Weak: a lock goes once nobody holds or awaits it.
+_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 _tasks: set[asyncio.Future[Any]] = set()
 
 _seen: Any = None
@@ -133,8 +139,10 @@ def _spawn(coro: Awaitable[Any]) -> None:
 
 async def drain() -> None:
     """Wait for background command syncs (tests, shutdown)."""
-    while _tasks:
-        await asyncio.gather(*list(_tasks), return_exceptions=True)
+    # Only the running tasks: a finished one leaves the set on a later loop pass,
+    # and gathering only finished tasks never yields (3.12+), so this would spin.
+    while pending := [task for task in _tasks if not task.done()]:
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 # ── Capability ────────────────────────────────────────────────────────────
@@ -261,6 +269,33 @@ async def sync_commands(binding: Binding) -> None:
         logger.warning("code channel %s: command sync failed", channel, exc_info=True)
     finally:
         surface.release(token)
+
+
+async def forget_refusals(team_id: str, channel: str, *, required: bool) -> None:
+    """Drop what Slack refused a channel that is about to be adopted (again).
+
+    The refusals were about the binding the channel lost, so the next sync and the
+    next context bar ask Slack once more, and a channel still refused stores its
+    code (and tells its people) again. Under the locks the writers of those codes
+    hold. *required* (all but a channel we just opened): a failure raises, so the bind is
+    not written over a kept refusal and the next message tries again. Else it is logged.
+    """
+    try:
+        # First: it waits out a bar write under way, whose notice then goes below.
+        if (service := core.service()) is not None:
+            await publishing.forget_refusal(service, team_id, channel)
+        tabs.forget(channel)  # the watch may never have seen the channel unbound
+        async with _lock(channel), notices.lock(channel):
+            record = await surface_get(channel)
+            stored = record is not None and (
+                record.commands_off or record.commands_digest or record.notices
+            )
+            if stored and surface.commit_if_not_stopped(channel):
+                await surface_update(channel, commands_off="", commands_digest="", notices=())
+    except Exception:
+        if required:
+            raise
+        logger.warning("code channel %s: refusals not cleared", channel, exc_info=True)
 
 
 async def on_turn_start(binding: Binding, _event: Any) -> None:
@@ -532,6 +567,10 @@ async def run_command(
         # Again at the commit point: the policy may have changed during the
         # awaits above, and nothing is armed or run until it still admits.
         await respond(NOT_AUTHORIZED_TEXT)
+        return
+    # Before the wrap-up is armed and the reply is sent, so a refused command can be repeated.
+    entry = f"/{command}" if via == "command" else f"{via}:{command}"
+    if not turn_admitted(orch, channel=channel, sender_id=user, thread_ts=None, entry=entry):
         return
     surface.audit(user, operation, "allowed", resources)
     from kiro_crew.slack.code_channels import wrapup

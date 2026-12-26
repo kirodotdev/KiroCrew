@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../../../utils/codePoints'
 import { createElement, useMemo } from 'react'
 import { selectPersonSlots } from '../../../store/dashboardSlice'
 import { MessageSquare, Clock } from 'lucide-react'
@@ -176,7 +177,7 @@ export function recencyEpoch(slot: ChatSlot): number {
 
 function shortMsg(slot: ChatSlot): string {
   const m = (slot.last_message || slot.prompt_preview || '').replace(/\s+/g, ' ').trim()
-  return m.length > 80 ? `${m.slice(0, 80).trimEnd()}…` : m
+  return m.length > 80 ? `${sliceCodePoints(m, 0, 80).trimEnd()}…` : m
 }
 
 /**
@@ -346,7 +347,7 @@ export function useRecentsProvider(): ResourceProvider {
               // focused once the switch has LANDED (#15732), never while the gateway
               // round trip is still in flight -- a caret placed before that would
               // file the keystrokes typed meanwhile under a slot a 404 then evicts.
-              const switched = dispatch(switchSlot({ key: s.key, announceOnMissing: true, gesture: true })).unwrap()
+              const switched = dispatch(switchSlot({ key: s.key, announceOnMissing: true, gesture: true, opensTab: true })).unwrap()
               navigate('/chat')
               focusComposerForOpenedSession(switched, s.key, store)
             },
@@ -373,7 +374,7 @@ export function useRecentsProvider(): ResourceProvider {
               // this thunk into a duplicate session. A failed create, or one
               // the user moved away from, leaves the user where they are; a
               // failure goes to the shell notice, as the palette has closed.
-              void createChatForView(dispatch, store.getState, { defaultFolder: true, crewModeDefault: true })
+              void createChatForView(dispatch, store.getState, { defaultFolder: true, crewModeDefault: true, previousProject: true })
                 .then((view) => { showCreatedChat(view, askingNavigate) }, (err) => reportCreateFailure(dispatch, err))
             },
           })
@@ -425,7 +426,7 @@ export function useRecentsProvider(): ResourceProvider {
               // Same contract as the sessions provider's openSession: focus once
               // the resume has entered the session, nothing on failure (#15732).
               focusComposerForResumedSession(
-                dispatch(resumeFromHistory({ key: s.key, title: s.title || s.key })).unwrap(),
+                dispatch(resumeFromHistory({ key: s.key, title: s.title || s.key, opensTab: true })).unwrap(),
                 store,
               )
               navigate('/chat')

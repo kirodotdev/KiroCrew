@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent, TurnUsage
+from kiro_crew.cron_service.service import run_execution
 from kiro_crew.testing.wait import default_timeout
 from kiro_crew.tracing import correlation, ids, provider, runs, surfaces, turns
 
@@ -329,7 +330,7 @@ async def test_a_cron_run_its_deadline_ends_is_traced_as_failed(spans, tmp_path,
     from opentelemetry.trace import StatusCode
 
     async def deadline(coro, timeout):
-        # What ``wait_for`` raises once the deadline cancels the run.
+        # What the deadline wait raises once it cancels the run.
         coro.close()
         raise asyncio.TimeoutError
 
@@ -337,7 +338,7 @@ async def test_a_cron_run_its_deadline_ends_is_traced_as_failed(spans, tmp_path,
         raise AssertionError("never reached")
 
     svc, job, claim = _cron(tmp_path, on_job, script="crons/digest.py:main")
-    monkeypatch.setattr(asyncio, "wait_for", deadline)
+    monkeypatch.setattr(run_execution, "_wait_awake", deadline)
     await svc._execute_with_timeout(job, claim)
     assert job.last_status == "error"
     (step,) = _named(spans, "cron run script")

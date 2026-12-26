@@ -658,6 +658,20 @@ def publish_report(report: ContainmentReport | None) -> None:
     _HARD_MODE_REPORT = report
 
 
+def hard_limits_on() -> bool:
+    """Whether ``dashboard.shared_crew.hard_limits`` is on, read fresh. Synchronous file I/O.
+
+    A config that cannot be read counts as on: a refused start costs one start, an
+    unscoped one under hard mode costs the limits.
+    """
+    try:
+        from kiro_crew.config.sections import load_shared_crew_config
+
+        return bool(load_shared_crew_config().hard_limits)
+    except Exception:  # noqa: BLE001 - fail closed on any config error
+        return True
+
+
 def hard_mode_refusal() -> str | None:
     """The machine reason every runtime start is refused with, or None. In memory."""
     report = _HARD_MODE_REPORT

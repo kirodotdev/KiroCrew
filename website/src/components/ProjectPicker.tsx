@@ -11,6 +11,7 @@ import { NewFolderForm, NewFolderToggle } from './ProjectPickerNewFolder'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { endsWithSeparator, isWindowsPath, lastSegment, parentIsDriveList, pathSeparator, stripTrailingSeparator } from '../utils/browsePath'
 import { pathBasename, stripTrailingSeparators } from '../utils/pathBasename'
+import { includesFolded } from '../utils/fuzzyMatch'
 import { searchErrorCause, type SearchErrorCause } from '../lib/searchErrorCause'
 import { canPickFolderNatively, hasNativeFolderPicker, pickFolderNatively } from '../lib/electron'
 
@@ -194,12 +195,15 @@ interface Props {
    * only a mount with nothing unsaved beneath it may set this: ComposerDockView's
    * project chooser does (its composer draft is persisted per slot by
    * `chatDrafts`). Off by default — the safe direction — for FolderConfigModal
-   * (folder form), RepoSettings (repo form) and ProjectScaffolderPage (wizard).
+   * (folder form), RepoSettings (repo form) and the App SDK's `ProjectPicker`
+   * (an app page).
    */
   errorHandoff?: boolean
   /**
    * The caller's current selection: the directory the Browse pane opens in.
-   * Empty or absent opens at `$HOME`, the backend's default listing. Read once
+   * Empty, blank or absent opens at `$HOME`, the backend's default listing.
+   * Otherwise it is listed as given, since a folder name can end in a space.
+   * Read once
    * per open, so editing the caller's field while the picker is up does not
    * move the listing under the user.
    */
@@ -265,6 +269,10 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
   // A pick answers only the open it started in. Every open, close and unmount moves the
   // generation on, so an answer that lands after any of them is dropped.
   const openGen = useRef(0)
+  // The open whose directory listing `browsePath` holds. A reopen keeps the last open's
+  // `browsePath` until its own first listing lands, so the native chooser trusts it only when
+  // this matches the current open.
+  const listedGen = useRef(-1)
   const listFailed = listFailure?.kind ?? null
   const noteFailure = (kind: ListFailureKind, path: string, err: unknown) => {
     setListFailure({
@@ -374,6 +382,7 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
     api.browseDirs(path).then(d => {
       if (ticket !== listingSeq.current) return
       setListingInFlight(false)
+      listedGen.current = openGen.current
       setBrowsePath(d.path); setBrowseParent(d.parent); setBrowseDirs(d.dirs); setBrowseSel(0); setListing('dir')
       if (carried) noteFailure('dir', carried.path, carried.err)
       else setListFailure(null)
@@ -521,8 +530,8 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
       if (holdTab.current) return
       setTab(favorites?.length ? 'favorites' : recent?.length ? 'recent' : 'browse')
     }
-    const start = startPathRef.current.trim()
-    if (start) browse(start, false, true)
+    const start = startPathRef.current
+    if (start.trim()) browse(start, false, true)
     else browse()
     api.recentProjects().then(d => {
       if (ticket !== recentSeq.current) return
@@ -610,7 +619,10 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
     setNativePickError(null)
     const gen = openGen.current
     const current = () => openGen.current === gen
-    pickFolderNatively().then(result => {
+    // Start the dialog where the picker is: the folder Browse lists, else the caller's selection.
+    // Before this open's first listing lands, `browsePath` is still the last open's folder.
+    const listedNow = listedGen.current === gen ? browsePath : ''
+    pickFolderNatively(listedNow || startPathRef.current).then(result => {
       if (!current()) return
       if (result.status === 'failed') {
         setNativePickError({ message: i18nT('components.projectPicker.system_folder_picker_failed') })
@@ -629,10 +641,10 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
       })
     }).finally(() => setNativePickBusy(false))
   }
-  const rq = recentQuery.trim().toLowerCase()
-  const filteredRecent = rq ? recentDirs.filter(d => d.toLowerCase().includes(rq)) : recentDirs
-  const fq = favoriteQuery.trim().toLowerCase()
-  const filteredFavorites = fq ? favoriteDirs.filter(d => d.toLowerCase().includes(fq)) : favoriteDirs
+  const rq = recentQuery.trim()
+  const filteredRecent = rq ? recentDirs.filter(d => includesFolded(d, rq)) : recentDirs
+  const fq = favoriteQuery.trim()
+  const filteredFavorites = fq ? favoriteDirs.filter(d => includesFolded(d, fq)) : favoriteDirs
   // Membership by string, against the list the SERVER returned. The add path stores a resolved
   // path, and so does every writer of the recents list, so a recents row and its favourite
   // entry are the same bytes.
@@ -649,8 +661,8 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
     // Alt+Enter on a row never reaches the root detector. Above the early return: the
     // keypress is the engagement whatever the write then does.
     engage()
-    const clean = stripTrailingSeparator(path.trim())
-    if (!clean || favoriteBusy) return
+    const clean = stripTrailingSeparator(path)
+    if (!clean.trim() || favoriteBusy) return
     setFavoriteBusy(clean)
     setFavoriteWriteError(null)
     const write = favoriteSet.has(clean) ? api.removeFavoriteProject(clean) : api.addFavoriteProject(clean)
@@ -1118,8 +1130,8 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
               {/* No hand-off unless the mount opts in (`errorHandoff`): three
                   of the four callers float this popover over an unsaved draft —
                   FolderConfigModal's folder form (name, colour, tags,
-                  directory), RepoSettings' repo form, ProjectScaffolderPage's
-                  wizard — and the hand-off would navigate away from it. ChatPage
+                  directory), RepoSettings' repo form, an app page through the
+                  App SDK's export — and the hand-off would navigate away from it. ChatPage
                   opts in; its composer draft is persisted. When on, the popover
                   closes itself so it does not float over the chat it hands to. */}
               <ErrorNotice

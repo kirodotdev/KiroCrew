@@ -30,15 +30,18 @@ import os
 import tempfile
 from datetime import datetime
 
+from kiro_crew import _sqlite_compat
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.sel import sel
 
+from .audience import normalize_audience
 from .ingestion import (
     DUPLICATE_JOB_STATUS,
     FileTooLargeError,
     ImportChunkBudgetError,
     IngestionPipeline,
 )
+from .partial_index import partial_lines
 from .store import AUTO_ADDED_PROP, KnowledgeStore
 
 logger = logging.getLogger(__name__)
@@ -119,7 +122,7 @@ def document_slug(identity: str) -> str:
     return hashlib.sha256(identity.encode()).hexdigest()[:16]
 
 
-def ensure_agent_source(store: KnowledgeStore) -> tuple[str, bool]:
+def ensure_agent_source(store: KnowledgeStore, member_id: str | None = None) -> tuple[str, bool]:
     """Get-or-create the aggregate source row.
 
     Returns ``(source_id, created)``.
@@ -134,24 +137,53 @@ def ensure_agent_source(store: KnowledgeStore) -> tuple[str, bool]:
     while the toggle they can see still reads on. So deleting it means "clear
     what is in here", and the toggle means "stop adding". This matches the
     sibling Artifacts source.
+
+    A bot (``member_id``) gets a row of its own, for that bot alone
+    (``agent_source_uri``): what a bot adds is found by that bot and no other.
+    A chat that is not a bot's adds to the Global row, as before. The switch
+    gates only the Global row. Deleting a bot's own row clears what it holds; the
+    bot's next add makes it again.
     """
-    existing = store.get_source_by_uri(AGENT_SOURCE_URI)
+    uri = agent_source_uri(member_id)
+    existing = store.get_source_by_uri(uri)
     if existing:
-        return existing["id"], False
+        return _same_audience(existing, member_id), False
     try:
         source_id = store.add_source(
             name=AGENT_SOURCE_NAME,
             source_type=AGENT_SOURCE_TYPE,
-            uri=AGENT_SOURCE_URI,
+            uri=uri,
             properties={"sync_status": "active", AUTO_ADDED_PROP: True},
+            **({"audience": member_id} if member_id else {}),
         )
         return source_id, True
     except Exception:
         # Lost a race on the UNIQUE uri -- re-read and treat as pre-existing.
-        existing = store.get_source_by_uri(AGENT_SOURCE_URI)
+        existing = store.get_source_by_uri(uri)
         if existing:
-            return existing["id"], False
+            return _same_audience(existing, member_id), False
         raise
+
+
+class AgentSourceAudienceMismatch(ValueError):
+    """The row at an Auto-added uri is for other readers than the caller."""
+
+
+def _same_audience(row: dict, member_id: str | None) -> str:
+    """*row*'s id when it is for *member_id* (None: Global), else raise.
+
+    A restored bundle can put a Global row at a bot's Auto-added uri, or a bot's
+    row at the Global one. Reusing it would file the document in front of the
+    wrong readers, so the add is refused instead.
+    """
+    if normalize_audience(row.get("audience")) != (member_id or None):
+        raise AgentSourceAudienceMismatch(row["id"])
+    return row["id"]
+
+
+def agent_source_uri(member_id: str | None) -> str:
+    """The control uri of the Auto-added row for one bot, or the Global row's."""
+    return f"{AGENT_SOURCE_URI}bot/{member_id}" if member_id else AGENT_SOURCE_URI
 
 
 def get_state(store: KnowledgeStore, source_id: str, slug: str) -> tuple[str | None, list[str]]:
@@ -252,10 +284,10 @@ def _write_ingest_intent(store: KnowledgeStore, source_id: str, slug: str,
             "ON CONFLICT(source_id, slug, content_hash) DO UPDATE SET "
             "started_at = MIN(agent_ingest_intent.started_at, excluded.started_at)",
             (source_id, slug, content_hash, datetime.now().isoformat()))
+        store.db.execute("COMMIT")
     except BaseException:
-        store.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(store.db)
         raise
-    store.db.execute("COMMIT")
 
 
 def clear_ingesting(store: KnowledgeStore, source_id: str, slug: str,
@@ -417,8 +449,12 @@ async def add_agent_document(
     content: str,
     reason: str = "",
     source_uri: str = "",
+    member_id: str | None = None,
 ) -> dict:
     """Add one document to the aggregate "Auto-added" source.
+
+    ``member_id`` is the calling bot, from the gateway's own reading of the
+    caller: its document goes to that bot's own row (``ensure_agent_source``).
 
     Takes the document TEXT and opens nothing. The caller reads the document
     through its own file tools, under its own approval and audit, and hands over
@@ -441,12 +477,14 @@ async def add_agent_document(
     other source gets -- and the same pre-ingest duplicate gate.
 
     Returns a result dict with ``status`` in ``added`` / ``duplicate`` /
-    ``deferred`` / ``error``.
+    ``deferred`` / ``error``. When the stored copy holds only the document's first
+    part, an ``added`` or ``duplicate`` result also carries ``indexed_lines`` and
+    ``document_lines`` (``partial_index.partial_lines``).
     """
     async with _ADD_LOCK:
         return await _add_agent_document(
             pipeline, title=title, content=content, reason=reason,
-            source_uri=source_uri)
+            source_uri=source_uri, member_id=member_id)
 
 
 def _not_encodable(field: str, value: str) -> dict | None:
@@ -472,6 +510,7 @@ async def _add_agent_document(
     content: str,
     reason: str,
     source_uri: str = "",
+    member_id: str | None = None,
 ) -> dict:
     store = pipeline.store
     title = (title or "").strip()[:_MAX_TITLE_LEN]
@@ -484,7 +523,14 @@ async def _add_agent_document(
     # Off the loop: the get-or-create takes the guarded knowledge connection,
     # and a contended take here busy-waits every task for the whole busy
     # timeout (the watchdog heartbeat included).
-    source_id, _created = await asyncio.to_thread(ensure_agent_source, store)
+    try:
+        source_id, _created = await asyncio.to_thread(ensure_agent_source, store, member_id)
+    except AgentSourceAudienceMismatch:
+        return {
+            "status": "error",
+            "error": "The Auto-added source here is for other readers, so this document "
+            "was not added. The owner can remove that source on the Knowledge page.",
+        }
 
     text = _redact_for_ingest(text)
     title = _redact_for_ingest(title)
@@ -540,7 +586,8 @@ async def _add_agent_document(
                 store.db.commit()
         await asyncio.to_thread(_backfill_uri)
         return {"status": "duplicate", "reason": "unchanged since last add",
-                "slug": slug, "source_id": source_id}
+                "slug": slug, "source_id": source_id,
+                **await asyncio.to_thread(partial_lines, store, content_hash, source_id)}
 
     # Runs BEFORE the ingest and before any state write, so a refusal leaves no
     # row behind and deleting the holder later lets this document be added
@@ -550,7 +597,8 @@ async def _add_agent_document(
     if twin:
         return {"status": "duplicate",
                 "reason": f"identical content is already stored as {twin[1]!r}",
-                "slug": slug, "source_id": source_id}
+                "slug": slug, "source_id": source_id,
+                **await asyncio.to_thread(partial_lines, store, content_hash, source_id)}
 
     # Checked only here, on the paths that store the title: both duplicate
     # returns above never encode it, and main answered them 200.
@@ -572,8 +620,10 @@ async def _add_agent_document(
     # items, so the next add of this document neither replaces them nor is
     # refused by `find_document_by_hash`, and the content is stored twice.
     recorded_ids: list[str] = []
+    kept = False  # an item of the stored version was edited while this text was read
 
     def _record_ownership(new_ids: list[str]) -> None:
+        nonlocal kept
         # Runs INSIDE the finalize hop's delete transaction
         # (``on_committed_in_txn=True`` below), so this takes no transaction
         # and never commits: the old group's delete and this row commit as one
@@ -581,8 +631,12 @@ async def _add_agent_document(
         # "previous version deleted, new version named by no row" with this
         # attempt's intent marker still present -- which the residue sweep then
         # read as crash residue and deleted, losing the document's only copy.
-        _write_state_row(store, source_id, slug, content_hash, new_ids, title,
-                         source_uri=source_uri)
+        # The pipeline hands back the old group when it kept it; the row then stays
+        # as it was, so this document's next add reads again.
+        kept = bool(new_ids) and set(new_ids) <= set(old_item_ids)
+        if not kept:
+            _write_state_row(store, source_id, slug, content_hash, new_ids, title,
+                             source_uri=source_uri)
         # The ownership row and the intent marker live in separate tables, so
         # writing the row does not touch the marker; drop THIS attempt's marker
         # explicitly so a finished ingest leaves no crash evidence behind. But a
@@ -652,6 +706,7 @@ async def _add_agent_document(
                 on_committed=_record_ownership,
                 on_duplicate=_finalize_deduped,
                 on_committed_in_txn=True,
+                keep_edited_group=True,
             )
         except ImportChunkBudgetError as exc:
             # The cross-file import budget refused this add. Surface WHY to the
@@ -715,7 +770,8 @@ async def _add_agent_document(
             # write here.
             return {"status": "duplicate",
                     "reason": "this content is already in the knowledge library",
-                    "slug": slug, "source_id": source_id}
+                    "slug": slug, "source_id": source_id,
+                    **await asyncio.to_thread(partial_lines, store, content_hash, source_id)}
         if status != "completed":
             # Nothing was committed for THIS attempt, but preserve the shared
             # marker while an earlier crashed attempt's unowned same-hash orphan
@@ -726,6 +782,12 @@ async def _add_agent_document(
             return {"status": "error",
                     "error": f"ingestion did not complete (status={status})"}
 
+    if kept:
+        return {"status": "duplicate",
+                "reason": "the stored version was kept: one of its chunks was edited "
+                          "while this version was read",
+                "slug": slug, "source_id": source_id,
+                **await asyncio.to_thread(partial_lines, store, prev_hash, source_id)}
     new_ids = list(recorded_ids)
     sel().log_tool_invocation(
         session_key="gateway", agent="knowledge-agent-source",
@@ -742,4 +804,5 @@ async def _add_agent_document(
     # keeps the redacted title, so slug -> title stays recoverable for support.
     logger.info("Agent added knowledge document %s (%d chunk(s))", slug, len(new_ids))
     return {"status": "added", "slug": slug, "source_id": source_id,
-            "items": len(new_ids), "title": title, "source_uri": source_uri}
+            "items": len(new_ids), "title": title, "source_uri": source_uri,
+            **await asyncio.to_thread(partial_lines, store, content_hash, source_id)}
