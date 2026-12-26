@@ -231,6 +231,219 @@ def test_scan_error_preserves_failure_and_retains_owned_descendant_handles(kerne
     assert pc._PENDING_WINDOWS_TREE_CLEANUPS[(100, 10)].handles == {100: 1000, 200: 2000}
 
 
+def test_an_unopenable_child_still_lets_the_drain_end_the_root_it_holds(kernel, monkeypatch):
+    def snapshot(pid, retained, handle):
+        kernel.scanned.append((pid, kernel.identities[handle][2]))
+        raise pc._WindowsDescendantsUnavailable("Windows descendant handles unavailable: [300]")
+
+    monkeypatch.setattr(pc, "descendant_termination_handles", snapshot)
+    with pytest.raises(pc._WindowsDescendantsUnavailable):
+        pc.terminate_windows_process_tree_owned(1000)
+    assert kernel.killed == [1000]
+    assert kernel.closed == []
+    state = pc._PENDING_WINDOWS_TREE_CLEANUPS[(100, 10)]
+    assert state.handles == {100: 1000}
+    assert state.signalled == {100}
+
+    assert pc.retry_pending_windows_process_trees() == ()
+    assert kernel.killed == [1000], "a signalled member was signalled again"
+    assert kernel.closed == []
+    assert (100, 110) in kernel.scanned, "the exited root stopped being rescanned"
+
+
+def test_an_unopenable_child_signals_only_live_held_members(kernel, monkeypatch):
+    scan = pc.descendant_termination_handles
+    kernel.identities[3000] = (300, 30, 35)
+    kernel.identities[4000] = (400, 40, None)
+    kernel.children[100] = {200: 2000, 300: 3000, 400: 4000}
+
+    def snapshot(pid, retained, handle):
+        if pid == 200:
+            raise pc._WindowsDescendantsUnavailable("Windows descendant handles unavailable: [500]")
+        return scan(pid, retained, handle)
+
+    monkeypatch.setattr(pc, "descendant_termination_handles", snapshot)
+    with pytest.raises(pc._WindowsDescendantsUnavailable):
+        pc.terminate_windows_process_tree_owned(1000)
+    assert kernel.killed == [1000, 2000, 4000]
+    assert kernel.closed == []
+    state = pc._PENDING_WINDOWS_TREE_CLEANUPS[(100, 10)]
+    assert state.handles == {100: 1000, 200: 2000, 300: 3000, 400: 4000}
+    assert state.signalled == {100, 200, 400}
+
+
+def test_a_refused_terminate_does_not_stop_the_other_held_members(kernel, monkeypatch):
+    scan = pc.descendant_termination_handles
+    kernel.identities[3000] = (300, 30, None)
+    kernel.children[100] = {200: 2000, 300: 3000}
+
+    def snapshot(pid, retained, handle):
+        if pid == 200:
+            raise pc._WindowsDescendantsUnavailable("Windows descendant handles unavailable: [500]")
+        return scan(pid, retained, handle)
+
+    attempted = []
+
+    def terminate(handle):
+        attempted.append(handle)
+        if handle == 2000:
+            raise OSError("TerminateProcess failed")
+        return kernel.terminate(handle)
+
+    monkeypatch.setattr(pc, "descendant_termination_handles", snapshot)
+    monkeypatch.setattr(pc, "terminate_process_handle", terminate)
+    with pytest.raises(pc._WindowsDescendantsUnavailable):
+        pc.terminate_windows_process_tree_owned(1000)
+    assert attempted == [1000, 2000, 3000]
+    assert kernel.killed == [1000, 3000]
+    assert pc._PENDING_WINDOWS_TREE_CLEANUPS[(100, 10)].signalled == {100, 300}
+
+
+def _tree_keeping_job(job):
+    state = pc.reserve_windows_tree_cleanup((100, 10))
+    state.root_pid = 100
+    state.handles[100] = 1000
+    state.job = job
+    return state
+
+
+def _refuse_scan_of(refused, scan):
+    def snapshot(pid, retained, handle):
+        if pid == refused:
+            raise pc._WindowsDescendantsUnavailable("Windows descendant handles unavailable: [500]")
+        return scan(pid, retained, handle)
+
+    return snapshot
+
+
+def test_an_unopenable_child_ends_the_tree_job_after_the_held_members(kernel, monkeypatch):
+    state = _tree_keeping_job(7001)
+    events = []
+
+    def terminate(handle):
+        events.append(f"end {handle}")
+        return kernel.terminate(handle)
+
+    monkeypatch.setattr(
+        pc,
+        "descendant_termination_handles",
+        _refuse_scan_of(200, pc.descendant_termination_handles),
+    )
+    monkeypatch.setattr(pc, "terminate_process_handle", terminate)
+    monkeypatch.setattr(pc, "_terminate_windows_tree_job", lambda job: events.append(f"job {job}"))
+    with pytest.raises(pc._WindowsDescendantsUnavailable):
+        pc.terminate_windows_process_tree_owned(1000)
+    assert events == ["end 1000", "end 2000", "job 7001"]
+    assert state.job == 7001
+    assert kernel.closed == []
+    assert pc._PENDING_WINDOWS_TREE_CLEANUPS[(100, 10)] is state
+    assert not state.retired
+
+
+def test_a_refused_tree_job_end_keeps_the_scan_refusal(kernel, monkeypatch):
+    state = _tree_keeping_job(7001)
+    ended = []
+
+    def end_job(job):
+        ended.append(job)
+        raise OSError("TerminateJobObject failed")
+
+    monkeypatch.setattr(
+        pc,
+        "descendant_termination_handles",
+        _refuse_scan_of(100, pc.descendant_termination_handles),
+    )
+    monkeypatch.setattr(pc, "_terminate_windows_tree_job", end_job)
+    with pytest.raises(pc._WindowsDescendantsUnavailable, match="handles unavailable"):
+        pc.terminate_windows_process_tree_owned(1000)
+    assert ended == [7001]
+    assert kernel.killed == [1000]
+    assert state.signalled == {100}
+    assert state.job == 7001
+    assert pc._PENDING_WINDOWS_TREE_CLEANUPS[(100, 10)] is state
+
+
+def test_a_refused_member_terminate_still_ends_the_tree_job(kernel, monkeypatch):
+    state = _tree_keeping_job(7001)
+    events = []
+
+    def terminate(handle):
+        events.append(f"end {handle}")
+        if handle == 2000:
+            raise OSError("TerminateProcess failed")
+        return kernel.terminate(handle)
+
+    monkeypatch.setattr(
+        pc,
+        "descendant_termination_handles",
+        _refuse_scan_of(200, pc.descendant_termination_handles),
+    )
+    monkeypatch.setattr(pc, "terminate_process_handle", terminate)
+    monkeypatch.setattr(pc, "_terminate_windows_tree_job", lambda job: events.append(f"job {job}"))
+    with pytest.raises(pc._WindowsDescendantsUnavailable, match="handles unavailable"):
+        pc.terminate_windows_process_tree_owned(1000)
+    assert events == ["end 1000", "end 2000", "job 7001"]
+    assert state.signalled == {100}
+
+
+def test_a_tree_job_ended_on_a_refusal_closes_once_when_the_tree_retires(kernel, monkeypatch):
+    state = _tree_keeping_job(7001)
+    refusing = [True]
+    ended = []
+    scan = pc.descendant_termination_handles
+
+    def snapshot(pid, retained, handle):
+        if refusing[0]:
+            raise pc._WindowsDescendantsUnavailable("Windows descendant handles unavailable: [500]")
+        return scan(pid, retained, handle)
+
+    monkeypatch.setattr(pc, "descendant_termination_handles", snapshot)
+    monkeypatch.setattr(pc, "_terminate_windows_tree_job", ended.append)
+    with pytest.raises(pc._WindowsDescendantsUnavailable):
+        pc.terminate_windows_process_tree_owned(1000)
+    assert ended == [7001]
+    assert kernel.closed == []
+
+    refusing[0] = False
+    assert pc.retry_pending_windows_process_trees() == (100,)
+    assert ended == [7001, 7001]
+    assert kernel.closed.count(7001) == 1
+    assert state.job is None
+    assert state.retired
+
+
+def test_an_unopenable_child_in_a_tree_with_no_job_ends_no_job(kernel, monkeypatch):
+    monkeypatch.setattr(
+        pc,
+        "descendant_termination_handles",
+        _refuse_scan_of(100, pc.descendant_termination_handles),
+    )
+    monkeypatch.setattr(
+        pc, "_terminate_windows_tree_job", lambda _job: pytest.fail("a tree with no Job ended one")
+    )
+    with pytest.raises(pc._WindowsDescendantsUnavailable):
+        pc.terminate_windows_process_tree_owned(1000)
+    assert kernel.killed == [1000]
+    assert pc._PENDING_WINDOWS_TREE_CLEANUPS[(100, 10)].job is None
+
+
+def test_other_scan_failures_still_end_no_job(kernel, monkeypatch):
+    state = _tree_keeping_job(7001)
+
+    def snapshot(pid, retained, handle):
+        raise OSError("Windows descendant ancestry incomplete: 200")
+
+    monkeypatch.setattr(pc, "descendant_termination_handles", snapshot)
+    monkeypatch.setattr(
+        pc, "_terminate_windows_tree_job", lambda _job: pytest.fail("a failed scan ended the Job")
+    )
+    with pytest.raises(OSError, match="ancestry incomplete"):
+        pc.terminate_windows_process_tree_owned(1000)
+    assert kernel.killed == []
+    assert state.job == 7001
+    assert pc._PENDING_WINDOWS_TREE_CLEANUPS[(100, 10)] is state
+
+
 @pytest.mark.asyncio
 async def test_failed_owner_cleanup_survives_gc_and_retries_from_maintenance(
     kernel, monkeypatch, tmp_path

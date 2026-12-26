@@ -1133,6 +1133,7 @@ class TestWindowsDescendantFailureDiagnostics:
         ) as exc:
             pc.descendant_termination_handles(100, {}, 8001)
         assert "sensitive-secret" not in str(exc.value)
+        assert type(exc.value) is pc._WindowsDescendantsUnavailable
 
     def test_error_survives_later_snapshot_and_query_calls(self, monkeypatch):
         calls = self.kernel(monkeypatch)

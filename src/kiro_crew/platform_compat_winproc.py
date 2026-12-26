@@ -24,6 +24,7 @@ from kiro_crew.platform_compat_descendants import (
     _descendants_from_parent_map,
     _windows_chain_to_root,
     _windows_process_parent_map,
+    _WindowsDescendantsUnavailable,
     _WindowsTreeOverflow,
 )
 from kiro_crew.platform_compat_identity import _windows_process_handle_identity
@@ -473,7 +474,7 @@ def descendant_termination_handles(
                         root_identity,
                         opening_errors,
                     )
-                raise OSError(
+                raise _WindowsDescendantsUnavailable(
                     f"Windows descendant handles unavailable: {sorted(remaining)[:3]}; {details}"
                 )
             vanished = unopened.difference(fresh_map)

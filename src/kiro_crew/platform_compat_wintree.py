@@ -32,6 +32,7 @@ from kiro_crew.executors import subprocess_executor
 from kiro_crew.platform_compat_descendants import (
     _WINDOWS_CLEANUP_ROOT_LIMIT,
     WindowsCleanupCapacityError,
+    _WindowsDescendantsUnavailable,
     _WindowsTreeOverflow,
 )
 from kiro_crew.platform_compat_identity import _windows_process_handle_identity
@@ -394,7 +395,7 @@ def windows_tree_keeps_job(root_pid: int) -> bool:
 
 
 def _terminate_windows_tree_job(job: int) -> None:
-    """End every process left in a drained tree's job; raise ``OSError`` if refused.
+    """End every process left in a tree's job; raise ``OSError`` if refused.
 
     A member whose parent exited first is out of the parent-PID walk's reach
     but still in the job. The caller keeps the handle until the tree retires.
@@ -573,7 +574,21 @@ def _drain_windows_process_tree(
             before = _windows_process_handle_identity(handle)
             if before is None or before[0] != pid:
                 raise OSError(f"Windows process-tree identity unreadable: {pid}")
-            state.handles.update(descendant_termination_handles(pid, state.handles, handle))
+            try:
+                state.handles.update(descendant_termination_handles(pid, state.handles, handle))
+            except _WindowsDescendantsUnavailable:
+                for member, member_handle in tuple(state.handles.items()):
+                    if member in state.signalled:
+                        continue
+                    identity = _windows_process_handle_identity(member_handle)
+                    if identity is not None and identity[0] == member and identity[2] is None:
+                        with contextlib.suppress(OSError):
+                            terminate_process_handle(member_handle)
+                            state.signalled.add(member)
+                if state.job is not None:
+                    with contextlib.suppress(OSError):
+                        _terminate_windows_tree_job(state.job)
+                raise
             after = _windows_process_handle_identity(handle)
             if after is None or after[:2] != before[:2]:
                 raise OSError(f"Windows process-tree identity changed or unreadable: {pid}")

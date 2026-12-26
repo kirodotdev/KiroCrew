@@ -267,6 +267,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _windows_chain_to_root,
         _windows_process_descendant_identities,
         _windows_process_parent_map,
+        _WindowsDescendantsUnavailable,
         _WindowsTreeOverflow,
         attributed_descendants,
         created_after,
