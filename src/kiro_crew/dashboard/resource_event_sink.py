@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew.events.api import TYPE_MATCH
 from kiro_crew.events.local import LocalEvents, source_key
-from kiro_crew.events.resource_source import ResourceSource
+from kiro_crew.events.resource_source import Binding, ResourceSource
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState
@@ -184,46 +184,122 @@ def build_source(
     )
 
 
-async def hold_row(
-    state: Any, session_key: str, server: str, uri: str, sub_id: str, instruction: str
-) -> None:
-    """Make the row of a subscription the calling turn just held, with its grant.
+def calling_turn(state: Any, session_key: str) -> "tuple[Any, Any] | None":
+    """The tab whose running turn calls now, and that turn, read before anything is
+    awaited: a subscribe can take long, and another tab of the session may run by then.
+    None while the Event service is off or no single tab runs the session."""
+    from kiro_crew.dashboard.handlers.automation import _calling_slot
 
-    The grant says yes only when one turn of one tab runs on *session_key* now, it follows
-    the chat's mode, and its own open call is the one that subscribed: a late call of an
-    earlier turn, or a tab that shares the session, lends no right. A failure leaves the
-    row to be made at the first update, with no grant."""
+    if getattr(state, "_resource_events", None) is None:
+        return None
+    slot = _calling_slot(state, session_key)
+    return (slot, slot.task) if slot is not None else None
+
+
+def _still_runs(state: Any, session_key: str, slot: Any, task: Any) -> bool:
+    """Whether *slot* still runs *task*, the turn that called, as the one running caller of
+    *session_key*: only then may that turn's call frame be taken."""
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.handlers.automation import _calling_slot
+
+    return (
+        state.get_slot(slot.key) is slot
+        and effective_session_key(slot) == session_key
+        and slot.task is task
+        and task is not None
+        and not task.done()
+        and _calling_slot(state, session_key) is slot
+    )
+
+
+async def _its_own_call(
+    state: Any, session_key: str, asked: dict[str, Any], slot: Any, task: Any
+) -> bool:
+    """Whether the calling turn's own open call is this subscribe, all of it. The harness's
+    frame of the call may be read a moment after the call is here. A frame is taken only
+    while the captured tab and turn still run; another turn's frame is left alone."""
     from kiro_crew.agent_sdk.open_calls import take_open_call
-    from kiro_crew.channel_host import wake_rights
-    from kiro_crew.dashboard.handlers.automation import _calling_slot, _conversation
+    from kiro_crew.dashboard.handlers import automation
+
+    for _ in range(automation._OPEN_CALL_LOOKS):
+        if not _still_runs(state, session_key, slot, task):
+            return False
+        if take_open_call(state.sessions.get_provider(session_key), _CALL, asked, exact=True):
+            return True
+        await asyncio.sleep(automation._OPEN_CALL_LOOK_SECS)
+    return False
+
+
+async def bind(
+    state: Any, session_key: str, server: str, uri: str, turn: "tuple[Any, Any] | None"
+) -> "Binding | None":
+    """The binding of a subscribe, made before it is awaited: the calling tab's chat
+    address, so the first update finds where to go. Its address is "" (no row at all)
+    when no single tab runs the session or that tab has no chat. None while the Event
+    service is off."""
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.handlers.automation import _conversation
 
     source: ResourceSource | None = getattr(state, "_resource_events", None)
     if source is None:
+        return None
+    to, slot, task = "", None, None
+    if turn is not None:
+        slot, task = turn
+        if state.get_slot(slot.key) is slot and effective_session_key(slot) == session_key:
+            # A chat whose transcript is not saved yet has no name an inbox can carry.
+            chat = await _conversation(state, slot, "schedule")
+            to = chat.inbox if chat is not None else ""
+    return source.bind(session_key, server, uri, to, tab=slot, task=task)
+
+
+async def hold_row(
+    state: Any,
+    session_key: str,
+    server: str,
+    uri: str,
+    sub_id: str,
+    instruction: str,
+    binding: "Binding | None",
+) -> None:
+    """Write the row of a subscribe that returned, with its grant, through its *binding*.
+
+    The grant says yes only when the bound turn still runs, it follows the chat's mode,
+    and its own open call is the one that subscribed. The row is written only while the
+    binding is current, so a re-subscribe or an unsubscribe meanwhile wins. A failure
+    leaves the row to its binding at the first update, with no grant."""
+    from kiro_crew.channel_host import wake_rights
+
+    source: ResourceSource | None = getattr(state, "_resource_events", None)
+    if source is None or binding is None or not binding.to:
         return
-    slot = _calling_slot(state, session_key)
-    if slot is None:
-        return
-    # The turn that subscribed, read before anything is awaited.
-    follows = wake_rights.setter_follows(slot)
-    # A chat whose transcript is not saved yet has no name an inbox can carry: save it.
-    chat = await _conversation(state, slot, "schedule")
-    if chat is None:
-        return
-    provider = state.sessions.get_provider(session_key)
+    slot, task = binding.tab, binding.task
+    follows = (
+        slot is not None
+        and _still_runs(state, session_key, slot, task)
+        and wake_rights.setter_follows(slot)
+    )
     # The open call must be this call, all of it: the arguments the grant signs and no other.
     asked = {"server": server, "uri": uri, "instruction": instruction}
-    follows = follows and take_open_call(provider, _CALL, asked, exact=True)
+    follows = follows and await _its_own_call(state, session_key, asked, slot, task)
     try:
         grant = await asyncio.to_thread(
             wake_rights.sign_grant,
-            chat.inbox,
+            binding.to,
             sub_id,
             _said(server, sub_id, uri, instruction),
             follows=follows,
         )
-        await source.put(session_key, server, uri, sub_id, grant=grant, to=chat.inbox)
+        await source.adopt(binding, session_key, server, uri, sub_id, grant)
     except Exception:  # noqa: BLE001 - the subscribe stands; its row comes at the first update
         logger.warning("events: could not hold the row of %s", sub_id, exc_info=True)
+
+
+def unbind(state: Any, session_key: str, server: str, uri: str, binding: "Binding | None") -> None:
+    """End the binding of a subscribe the holder refused."""
+    source: ResourceSource | None = getattr(state, "_resource_events", None)
+    if source is not None and binding is not None:
+        source.unbind(session_key, server, uri, binding)
 
 
 async def through_events(

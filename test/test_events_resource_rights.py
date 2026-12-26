@@ -116,9 +116,15 @@ async def test_the_grant_asks_the_open_call_for_every_argument_it_signs(
     asked: list[tuple[str, dict]] = []
     put: list[dict] = []
 
+    from kiro_crew.events.resource_source import Binding
+
     class Source:
-        async def put(self, *a: Any, **k: Any) -> None:
-            put.append(k)
+        def bind(self, *_a: Any, to: str = "", tab: Any = None, task: Any = None) -> Binding:
+            return Binding(_a[3], 1, tab, task)
+
+        async def adopt(self, binding: Any, *a: Any) -> bool:
+            put.append({"grant": a[-1], "to": binding.to})
+            return True
 
     def take(provider: Any, tool: str, args: dict, *, exact: bool = False) -> bool:
         assert exact is True
@@ -128,17 +134,26 @@ async def test_the_grant_asks_the_open_call_for_every_argument_it_signs(
     async def conversation(*_a: Any) -> Conversation:
         return CHAT
 
-    slot = SimpleNamespace(running=True)
+    import asyncio
+
+    from kiro_crew.dashboard import chat_utils_slots
+
+    task = asyncio.get_running_loop().create_future()
+    slot = SimpleNamespace(running=True, key="tab-1", task=task)
     state = SimpleNamespace(
         _resource_events=Source(),
         sessions=SimpleNamespace(get_provider=lambda _key: object()),
+        get_slot=lambda _key: slot,
     )
-    monkeypatch.setattr(automation, "_calling_slot", lambda *_a: slot)
+    monkeypatch.setattr(chat_utils_slots, "effective_session_key", lambda _slot: "dashboard:x")
     monkeypatch.setattr(automation, "_conversation", conversation)
+    monkeypatch.setattr(automation, "_OPEN_CALL_LOOKS", 1)
+    monkeypatch.setattr(automation, "_calling_slot", lambda *_a: slot)
     monkeypatch.setattr(open_calls, "take_open_call", take)
     monkeypatch.setattr(wake_rights, "setter_follows", lambda _slot: True)
     for instruction in ("another instruction", "the one the turn asked for"):
-        await sink.hold_row(state, "dashboard:x", "files", "file:///a", "rs1", instruction)
+        binding = await sink.bind(state, "dashboard:x", "files", "file:///a", (slot, task))
+        await sink.hold_row(state, "dashboard:x", "files", "file:///a", "rs1", instruction, binding)
     assert asked == [
         ("resource_subscribe", {"server": "files", "uri": "file:///a", "instruction": i})
         for i in ("another instruction", "the one the turn asked for")
@@ -151,3 +166,50 @@ async def test_the_grant_asks_the_open_call_for_every_argument_it_signs(
         wake_rights.grant_follows(k["grant"], CHAT.inbox, "rs1", s) for k, s in zip(put, said)
     ]
     assert follows == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_does_not_follow_the_chats_mode_signs_a_grant_that_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_sdk import open_calls
+    from kiro_crew.dashboard import chat_utils_slots
+    from kiro_crew.dashboard.handlers import automation
+
+    put: list[dict] = []
+
+    from kiro_crew.events.resource_source import Binding
+
+    class Source:
+        def bind(self, *_a: Any, to: str = "", tab: Any = None, task: Any = None) -> Binding:
+            return Binding(_a[3], 1, tab, task)
+
+        async def adopt(self, binding: Any, *a: Any) -> bool:
+            put.append({"grant": a[-1], "to": binding.to})
+            return True
+
+    async def conversation(*_a: Any) -> Conversation:
+        return CHAT
+
+    task = asyncio.get_running_loop().create_future()
+    slot = SimpleNamespace(running=True, key="tab-1", task=task)
+    state = SimpleNamespace(
+        _resource_events=Source(),
+        sessions=SimpleNamespace(get_provider=lambda _key: object()),
+        get_slot=lambda _key: slot,
+    )
+    monkeypatch.setattr(chat_utils_slots, "effective_session_key", lambda _slot: "dashboard:x")
+    monkeypatch.setattr(automation, "_conversation", conversation)
+    monkeypatch.setattr(open_calls, "take_open_call", lambda *_a, **_k: True)
+    monkeypatch.setattr(wake_rights, "setter_follows", lambda _slot: False)
+    monkeypatch.setattr(automation, "_calling_slot", lambda *_a: slot)
+    binding = await sink.bind(state, "dashboard:x", "files", "file:///a", (slot, task))
+    await sink.hold_row(state, "dashboard:x", "files", "file:///a", "rs1", "go", binding)
+    (row,) = put
+    said = sink._said("files", "rs1", "file:///a", "go")
+    assert wake_rights.grant_follows(row["grant"], CHAT.inbox, "rs1", said) is False
+    event = _event(_row(row["grant"]), server_text=False, instruction="go")
+    assert wake_rights.runs_in_chat_mode(CHAT.inbox, event) is False
