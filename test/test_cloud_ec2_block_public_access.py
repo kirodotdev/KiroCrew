@@ -28,7 +28,10 @@ def _subnet(subnet_id: str, zone: str, mode: str | None) -> dict:
 
 
 def _fake(monkeypatch, *, mode=None, second=None, nat=False, calls=None):
-    """Answer the discovery reads for one default VPC with IGW subnets (and a NAT one)."""
+    """Answer the discovery reads for one default VPC with IGW subnets (and a NAT one).
+
+    The NAT gateway ``nat-1`` lives in ``subnet-pub`` (whose state is *mode*).
+    """
     subnets = [
         _subnet("subnet-pub", "us-east-1a", mode),
         _subnet("subnet-pub2", "us-east-1c", mode if second is None else second),
@@ -52,6 +55,8 @@ def _fake(monkeypatch, *, mode=None, second=None, nat=False, calls=None):
             return {"Subnets": subnets}
         if args[1] == "describe-route-tables":
             return {"RouteTables": tables}
+        if args[1] == "describe-nat-gateways":
+            return {"NatGateways": [{"NatGatewayId": "nat-1", "SubnetId": "subnet-pub"}]}
         return {}
 
     monkeypatch.setattr(aws, "checked_json", fake_json)
@@ -130,4 +135,60 @@ def test_an_explicit_excluded_subnet_is_kept(monkeypatch):
 
 def test_an_explicit_nat_subnet_is_kept(monkeypatch):
     _fake(monkeypatch, mode="block-ingress", nat=True)
+    assert ec2.resolve_explicit_subnet("subnet-nat", "dev", "us-east-1")[2] == "nat"
+
+
+# A NAT gateway's own traffic leaves through its subnet's internet gateway, so in
+# block-bidirectional mode a NAT route is dead unless the gateway's subnet is excluded.
+
+
+def _nat_fake(monkeypatch, gateway_mode, calls=None):
+    # Every subnet reads bidirectional except, maybe, the NAT gateway's own subnet.
+    _fake(monkeypatch, mode="block-bidirectional", nat=True, calls=calls)
+    real = aws.checked_json
+
+    def fake_json(args, profile="", region="", *, action, timeout=aws.DEFAULT_TIMEOUT):
+        out = real(args, profile, region, action=action, timeout=timeout)
+        for row in out.get("Subnets", []) if isinstance(out, dict) else []:
+            if row["SubnetId"] == "subnet-pub":
+                row["BlockPublicAccessStates"] = {"InternetGatewayBlockMode": gateway_mode}
+        return out
+
+    monkeypatch.setattr(aws, "checked_json", fake_json)
+
+
+def test_bidirectional_skips_a_nat_subnet_whose_gateway_is_cut_off(monkeypatch):
+    calls: list = []
+    _nat_fake(monkeypatch, "block-bidirectional", calls)
+    with pytest.raises(aws.AWSError) as ei:
+        ec2.discover_network("dev", "us-east-1")
+    assert ei.value.action == "ec2:DescribeVpcBlockPublicAccessOptions"
+    assert "(block-bidirectional) drops" in ei.value.summary
+    assert "NAT and internet-gateway subnets of VPC vpc-1" in ei.value.summary
+    assert "describe-nat-gateways" in calls
+
+
+def test_bidirectional_picks_a_nat_subnet_whose_gateway_subnet_allows_egress(monkeypatch):
+    # An allow-egress exclusion on the gateway's subnet makes it read block-ingress.
+    _nat_fake(monkeypatch, "block-ingress")
+    assert ec2.discover_network("dev", "us-east-1") == ("vpc-1", "subnet-nat", "nat")
+
+
+def test_block_ingress_reads_no_nat_gateway(monkeypatch):
+    calls: list = []
+    _fake(monkeypatch, mode="block-ingress", nat=True, calls=calls)
+    assert ec2.discover_network("dev", "us-east-1") == ("vpc-1", "subnet-nat", "nat")
+    assert "describe-nat-gateways" not in calls
+
+
+def test_an_explicit_nat_subnet_whose_gateway_is_cut_off_is_refused(monkeypatch):
+    _nat_fake(monkeypatch, "block-bidirectional")
+    with pytest.raises(aws.AWSError) as ei:
+        ec2.resolve_explicit_subnet("subnet-nat", "dev", "us-east-1")
+    assert ei.value.action == "ec2:DescribeVpcBlockPublicAccessOptions"
+    assert "traffic from subnet subnet-nat's NAT gateway in us-east-1" in ei.value.summary
+
+
+def test_an_explicit_nat_subnet_whose_gateway_subnet_allows_egress_is_kept(monkeypatch):
+    _nat_fake(monkeypatch, "block-ingress")
     assert ec2.resolve_explicit_subnet("subnet-nat", "dev", "us-east-1")[2] == "nat"

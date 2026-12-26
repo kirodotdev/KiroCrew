@@ -544,7 +544,8 @@ def discover_network(
     # even without MapPublicIpOnLaunch — but we still must not pick a subnet whose
     # only "egress" is an IGW when the launch can't get a public IP. Prefer, in
     # order: NAT (always works) > IGW (works via the associated public IP).
-    egress, dead = _subnet_egress_kinds(vpc_id, profile, region)  # egress: {subnet: "igw"|"nat"}
+    nat_ids: dict = {}
+    egress, dead = _subnet_egress_kinds(vpc_id, profile, region, nat_ids)  # {subnet: "igw"|"nat"}
 
     def _picked(subnet_id: str, kind: str) -> tuple[str, str, str]:
         if fallback and on_fallback is not None:
@@ -558,20 +559,31 @@ def discover_network(
         return vpc_id, subnet_id, kind
 
     nat = [s for s in candidates if egress.get(s["SubnetId"]) == "nat"]
+    cut = ec2_block_public_access.cut_off_nat_subnets(
+        {s["SubnetId"]: nat_ids.get(s["SubnetId"], "") for s in nat},
+        subnet_list,
+        profile,
+        region,
+        whole_vpc=True,
+    )
+    nat = [s for s in nat if s["SubnetId"] not in cut]
+    igw = [s for s in candidates if egress.get(s["SubnetId"]) == "igw"]
+    mode, blocked = ec2_block_public_access.blocked_subnets(igw)
+    open_igw = [s for s in igw if s["SubnetId"] not in blocked]
+    # Prefer one that also auto-assigns a public IP, but the template's
+    # conditional AssociatePublicIpAddress makes any IGW subnet workable.
+    open_igw.sort(key=lambda s: not s.get("MapPublicIpOnLaunch"))
     if nat:
         return _picked(nat[0]["SubnetId"], "nat")
-    igw = [s for s in candidates if egress.get(s["SubnetId"]) == "igw"]
-    if igw:
-        mode, blocked = ec2_block_public_access.blocked_subnets(igw)
-        igw = [s for s in igw if s["SubnetId"] not in blocked]
-        if not igw:
-            raise ec2_block_public_access.refusal(
-                region, mode, f"the internet-gateway subnets of VPC {vpc_id} this launch can use"
-            )
-        # Prefer one that also auto-assigns a public IP, but the template's
-        # conditional AssociatePublicIpAddress makes any IGW subnet workable.
-        igw.sort(key=lambda s: not s.get("MapPublicIpOnLaunch"))
-        return _picked(igw[0]["SubnetId"], "igw")
+    if open_igw:
+        return _picked(open_igw[0]["SubnetId"], "igw")
+    if igw or cut:
+        raise ec2_block_public_access.refusal(
+            region,
+            mode or "block-bidirectional",
+            f"the {'NAT and ' if cut else ''}internet-gateway subnets of VPC {vpc_id} "
+            "this launch can use",
+        )
     blackholed = [
         f"{s['SubnetId']} -> {dead[s['SubnetId']]}" for s in candidates if s["SubnetId"] in dead
     ]
@@ -630,7 +642,8 @@ def resolve_explicit_subnet(
                 f"{', '.join(sorted(ok_azs))}, or a different size.",
                 action="ec2:DescribeInstanceTypeOfferings",
             )
-    egress, dead = _subnet_egress_kinds(vpc_id, profile, region)
+    nat_ids: dict = {}
+    egress, dead = _subnet_egress_kinds(vpc_id, profile, region, nat_ids)
     if subnet_id in dead:
         raise aws.AWSError(
             f"subnet {subnet_id}'s default route points to {dead[subnet_id]}, which is no "
@@ -654,10 +667,18 @@ def resolve_explicit_subnet(
         mode, blocked = ec2_block_public_access.blocked_subnets([subnet])
         if blocked:
             raise ec2_block_public_access.refusal(region, mode, f"subnet {subnet_id}")
+    elif ec2_block_public_access.cut_off_nat_subnets(
+        {subnet_id: nat_ids.get(subnet_id, "")}, [subnet], profile, region
+    ):
+        raise ec2_block_public_access.refusal(
+            region, "block-bidirectional", f"subnet {subnet_id}'s NAT gateway"
+        )
     return vpc_id, subnet_id, egress[subnet_id]
 
 
-def _subnet_egress_kinds(vpc_id: str, profile: str, region: str) -> tuple[dict, dict]:
+def _subnet_egress_kinds(
+    vpc_id: str, profile: str, region: str, nat_ids: Optional[dict] = None
+) -> tuple[dict, dict]:
     """Map subnet id -> egress kind (``"nat"`` or ``"igw"``) for subnets in ``vpc_id``.
 
     A subnet uses its explicitly-associated route table, else the VPC main route
@@ -669,6 +690,9 @@ def _subnet_egress_kinds(vpc_id: str, profile: str, region: str) -> tuple[dict, 
     The second map holds, for a subnet without egress whose 0.0.0.0/0 NAT or IGW
     route is not active (``blackhole``: its target was deleted, or its IGW
     detached), that target, so a refusal can name the dead route.
+
+    *nat_ids*, when given, is filled with each NAT subnet's route target (the NAT
+    gateway or network interface id) for the Block Public Access check.
     """
     rts = aws.checked_json(
         ["ec2", "describe-route-tables", "--filters", f"Name=vpc-id,Values={vpc_id}"],
@@ -680,6 +704,7 @@ def _subnet_egress_kinds(vpc_id: str, profile: str, region: str) -> tuple[dict, 
 
     def _egress_kind(rt: dict[str, Any]) -> tuple[Optional[str], str]:
         # NAT wins over IGW if both somehow present (private-subnet semantics).
+        # For a NAT route the second value is its target, not a dead route.
         kind = None
         dead = ""
         for route in rt.get("Routes", []):
@@ -691,7 +716,7 @@ def _subnet_egress_kinds(vpc_id: str, profile: str, region: str) -> tuple[dict, 
                 dead = nat or (igw if igw.startswith("igw-") else "")
                 continue
             if nat:
-                return "nat", ""
+                return "nat", nat
             if igw.startswith("igw-"):
                 kind = "igw"
         return kind, dead
@@ -704,19 +729,25 @@ def _subnet_egress_kinds(vpc_id: str, profile: str, region: str) -> tuple[dict, 
     # fallback, not silently treated as having the main table's egress (which
     # would let discover_network pick a dead subnet and hang to WaitCondition).
     main_dead = ""
+    main_nat = ""
     explicit_kind: dict = {}
     dead: dict = {}
     explicitly_bound: set = set()
     for rt in rt_list:
         kind, dead_target = _egress_kind(rt)
+        nat_target = dead_target if kind == "nat" else ""
+        if nat_target:
+            dead_target = ""
         for assoc in rt.get("Associations", []):
             if assoc.get("Main"):
-                main_kind, main_dead = kind, dead_target
+                main_kind, main_dead, main_nat = kind, dead_target, nat_target
             subnet_id = assoc.get("SubnetId")
             if subnet_id:
                 explicitly_bound.add(subnet_id)
                 if kind:
                     explicit_kind[subnet_id] = kind
+                    if nat_target and nat_ids is not None:
+                        nat_ids[subnet_id] = nat_target
                 elif dead_target:
                     dead[subnet_id] = dead_target
 
@@ -734,6 +765,8 @@ def _subnet_egress_kinds(vpc_id: str, profile: str, region: str) -> tuple[dict, 
             if sid and sid not in explicitly_bound:
                 if main_kind:
                     result[sid] = main_kind
+                    if main_nat and nat_ids is not None:
+                        nat_ids[sid] = main_nat
                 else:
                     dead[sid] = main_dead
     return result, dead
