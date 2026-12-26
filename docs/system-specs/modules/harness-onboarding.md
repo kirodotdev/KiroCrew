@@ -1071,7 +1071,12 @@ directory -- masked whole in every agent sandbox and fenced from agents' file to
 the place the gateway already stages its own credential-bearing files -- and handed
 back read-only to the one Copilot CLI child it is for (`extra_expose_files`). It is
 removed as soon as `initialize` answers (measured safe: the harness reads it at boot),
-and on a failed handshake, a failed write or a refused spawn too. An existing masked
+and on a failed handshake, a failed write or a refused spawn too. On Windows a
+delete that another process holds open is retried for about three seconds
+(`remove_with_retry`). A discard after `initialize` that still fails is logged and
+keeps its path for the discard after `session/new`, and never fails the start or
+replaces its error. A failed write's cleanup never replaces the write error. A respawn
+that cannot remove its earlier file fails instead of writing a second one. An existing masked
 directory whose purpose fits was the answer, not a new entry on a sandbox list.
 
 ## Worked example: Strands

@@ -211,6 +211,9 @@ def _config_directory() -> str:
     return str(auth_store_staging_dir(home))
 
 
+_HELD_CONFIG_HINT = "Close the program that holds it open."
+
+
 def _sweep_stale_configs(directory: str) -> None:
     """Remove configs a dead gateway, or a spawn that never started, left behind."""
     now = time.time()
@@ -245,16 +248,20 @@ def write_copilot_mcp_config(document: dict[str, Any]) -> str:
             json.dump(document, handle)
     except BaseException:
         # A half-written file still carries part of a session credential.
-        discard_copilot_mcp_config(path)
+        with suppress(OSError):
+            discard_copilot_mcp_config(path)
         raise
     return path
 
 
 def discard_copilot_mcp_config(path: str) -> None:
-    """Remove a launch config; one already gone is the same outcome. Blocking."""
+    """Remove a launch config; one already gone is the same outcome. Blocking.
+
+    A Windows sharing violation is retried for about three seconds, then raised.
+    """
     if path:
         with suppress(FileNotFoundError):
-            os.remove(path)
+            platform_compat.remove_with_retry(path, retry_hint=_HELD_CONFIG_HINT, file_only=True)
 
 
 def _has_entry(directory: str, *, prefix: str = "", suffix: str = "") -> str:
@@ -497,7 +504,8 @@ class CopilotLaunch(ProcessAdapter):
             # A refused spawn never starts a child to read a file an earlier spawn
             # of this session left, and it carries a session credential, so it does
             # not wait for a later sweep.
-            await session._discard_copilot_mcp_config()
+            with suppress(OSError):
+                await session._discard_copilot_mcp_config()
             raise
         (
             _bin,
