@@ -15,7 +15,7 @@ from chat_test_helpers import _make_state
 from sandbox_floor_helpers import delete_chat, share_store, started_tier
 
 from kiro_crew import chat_sandbox_floor, sandbox
-from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
+from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused, ChatSlotSDK
 from kiro_crew.chat_names import OpenChatName
 from kiro_crew.config.paths import data_home
 from kiro_crew.history_files import transcript_stem
@@ -1044,6 +1044,36 @@ async def test_a_transcript_with_unreadable_metadata_gets_no_floor(tmp_path, mon
     with pytest.raises(chat_sandbox_floor.SandboxFloorRefused) as empty:
         await ChatSlotSDK(APP).open(state, f"{APP}-job-2", sandbox="")
     assert empty.value.code == "unknown_sandbox"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sandbox", [None, "strict"])
+@pytest.mark.parametrize("late", [False, True])
+async def test_a_floored_transcript_that_names_no_owner_opens_for_no_app(
+    tmp_path, monkeypatch, late, sandbox
+):
+    """The record tells the tier, never the owner, and two apps' prefixes fit this key.
+
+    ``late``: the transcript appears after the first check, so the one under the lock meets it."""
+    state = _state(tmp_path, monkeypatch)
+    path = state.conversation_log._path(SESSION)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record, lock = _record().read_bytes(), chat_sandbox_floor.open_lock
+
+    def damaged(key):
+        path.write_text("{not json\n")
+        return lock(key)
+
+    if late:
+        monkeypatch.setattr(chat_sandbox_floor, "open_lock", damaged)
+    for app in (APP, "slot"):
+        path.unlink(missing_ok=True) if late else damaged(SESSION)
+        with pytest.raises(ChatSlotRefused, match="is not this app's"):
+            await ChatSlotSDK(app).open(state, KEY, sandbox=sandbox)
+    assert state.get_slot(KEY) is None and _path().read_bytes() == record
+    # Without a floor the same transcript opens, as it did before floors.
+    _path().unlink()
+    assert (await ChatSlotSDK(APP).open(state, KEY))[1]
 
 
 @pytest.mark.asyncio

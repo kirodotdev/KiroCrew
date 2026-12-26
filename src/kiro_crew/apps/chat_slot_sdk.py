@@ -348,6 +348,23 @@ class ChatSlotSDK:
         meta = log.get_metadata(history_key)
         return meta if isinstance(meta, dict) else {}
 
+    def _own_saved_meta(self, state: Any, key: str) -> dict[str, Any]:
+        """:meth:`_saved_meta`, refused when it names another owner. Blocking.
+
+        Where the chat has a sandbox floor, its transcript has to name this app: the
+        record tells the tier, never the owner. The file is looked for first, so one
+        written meanwhile is judged by the line it came with.
+        """
+        from kiro_crew.chat_sandbox_floor import has_floor, has_transcript
+
+        log = getattr(state, "conversation_log", None)
+        history_key = _host("kiro_crew.dashboard.chat_utils", "_history_key_for")(key)
+        floored = log is not None and has_floor(history_key) and has_transcript(log, history_key)
+        meta = self._saved_meta(state, key)
+        if (meta or floored) and str(meta.get("app") or "") != self._app:
+            raise ChatSlotRefused(f"the saved conversation under {key!r} is not this app's")
+        return meta
+
     def _saved_owner(self, state: Any, key: str) -> str:
         """The app a saved transcript under *key* records as its owner. Blocking."""
         return str(self._saved_meta(state, key).get("app") or "")
@@ -451,7 +468,8 @@ class ChatSlotSDK:
         unscoped chat a person opened) raises :class:`ChatSlotRefused` and is left
         untouched: opening it would rewrite its ownership and pull its transcript
         into this app. So does a saved transcript under the key that records any
-        other owner, read off the event loop when no slot is live. No await between
+        other owner or, where the chat has a sandbox floor, none that can be read; it
+        is read off the event loop when no slot is live. No await between
         the last lookup and the create, so nothing can put a slot under the key in
         between. Read the key back from ``slot.key``:
         the gateway folds it to the charset of a session file name. A slot restored
@@ -547,9 +565,7 @@ class ChatSlotSDK:
         birth_project = ""
         birth_workspace = ""
         if existing is None:
-            meta = await asyncio.to_thread(self._saved_meta, state, key)
-            if meta and str(meta.get("app") or "") != self._app:
-                raise ChatSlotRefused(f"the saved conversation under {key!r} is not this app's")
+            meta = await asyncio.to_thread(self._own_saved_meta, state, key)
             if self.is_legacy_key(key) and str(meta.get("app") or "") != self._app:
                 # A legacy prefix is not namespaced to this app: it reaches a slot the
                 # app already holds (live, or saved under its name) and mints none.
@@ -596,9 +612,7 @@ class ChatSlotSDK:
                     raise ChatSlotRefused(
                         f"a chat with a sandbox floor has the key {key!r} up to letter case"
                     )
-                saved_meta = self._saved_meta(state, key) if existing is None else meta
-                if saved_meta and str(saved_meta.get("app") or "") != self._app:
-                    raise ChatSlotRefused(f"the saved conversation under {key!r} is not this app's")
+                saved_meta = self._own_saved_meta(state, key) if existing is None else meta
                 known = existing is not None or provider is not None or saved_meta or saved
                 # A transcript whose metadata cannot be read is still a chat.
                 if known or (

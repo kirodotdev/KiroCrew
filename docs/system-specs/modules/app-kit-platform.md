@@ -15998,7 +15998,8 @@ this an existing chat. Its saved floor must already cover the request; otherwise
 `SandboxFloorRefused(code="sandbox_floor_fixed")` changes no record, cache or slot.
 No record means no floor. Legacy keys never create records. No HTTP route takes a
 floor, and the SDK cannot change an established floor. A saved transcript whose
-metadata cannot be read is an existing chat too.
+metadata cannot be read is an existing chat too. It names no owner, so `open` refuses
+it to every app where the chat has a floor (`_own_saved_meta`).
 
 Records live in `vouched-executions/<sha256>.floor.json`, separate from execution
 vouches. The digest names the canonical session-key stem without its letter case,
@@ -16042,6 +16043,9 @@ would be linked to that chat; the result stays on the run record
 a restart takes only a link that names the chat's own transcript
 (`own_linked_session_key`), channel, cron and task-review tabs carry gateway names an
 app cannot take, and `open` sets none.
+
+A whole-install export leaves a chat with a floor out ([history](history.md)): the
+archive carries no floor, and an import sets none.
 
 Every start reads the chat's record off-loop (`restore_saved_floor`), a companion
 process its parent chat's. Sub-agents snapshot their parent's floor at start, with no

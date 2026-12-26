@@ -162,6 +162,14 @@ def read_floor(session_key: str) -> str:
     return _read_record(session_key)[1]
 
 
+def has_floor(session_key: str) -> bool:
+    """Whether this chat has a floor record; ``True`` when it cannot tell. Blocking."""
+    try:
+        return present(floor_path(session_key))
+    except OSError:
+        return True
+
+
 def link_refused(link: str, *chat_keys: str) -> bool:
     """Whether *link* may not be the session of the chat these keys name.
 
