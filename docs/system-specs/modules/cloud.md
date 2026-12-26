@@ -76,7 +76,7 @@ claim that a hostile in-process agent is fully contained.
 |--------|------|
 | `aws.py` | The `run_aws` chokepoint for captured AWS CLI calls — fixed argv, no shell, sandbox-wrapped, `--profile` only (never boto3, never a raw key), and a child environment without the gateway's Python interpreter settings (`sandbox.without_python_env`), because aws-cli v1 is a Python program, and without the gateway-owned credentials the standard launcher keeps (`sandbox.scrub_agent_denied_env`). On Linux a launch that another process's config save refused under the sandbox pin runs once more (`sandbox.refused_by_config_save`, see [security](security.md)), unless a signal ended it. `checked`/`checked_json`; `AccessDenied → exact IAM action` mapping; `env_credentials_hint()`; `configured_region(profile)`, the profile's own Region from the AWS config file (`aws configure get region`, "" when unset or in an agent session), which `cloud doctor` compares with the default Region it checks; `warn_if_started_from_agent_session()`, the gateway's log-only post-READY WARNING when its own process reads as an agent session (`_in_agent_session`, the check `assert_human_action` refuses on), e.g. restarted from an agent's shell. |
 | `ec2.py` | `deploy`/`status`/`stop`/`start`/`destroy` via `aws cloudformation` + `ec2`; AZ- **and egress-**aware `discover_network` + `resolve_explicit_subnet` (`--subnet` pin, same guarantees); tag-based stateless discovery (`list_instances` drops an instance EC2 reports terminated, shutting down, or no longer has, so a crew whose stack was deleted leaves `list` as `status`/`destroy` already report it absent); `_validate_cidr`. `find_stack` verifies BOTH `kirocrew:managed=true` AND `kirocrew:instance==<tag>` before status/stop/start/destroy touch a stack — so a same-prefix managed stack with a different instance tag can't be acted on by the wrong `--tag`. It reads a stack as absent only on CloudFormation's own `Stack with id <name> does not exist`; any other failure, an expired SSO sign-in's `Token for ... does not exist` included, raises, so `destroy` never reports a stack it could not read as already gone. |
-| `ec2_block_public_access.py` | Whether VPC Block Public Access drops a subnet's internet-gateway traffic: `blocked_subnets` reads each subnet's own `BlockPublicAccessStates` from the `describe-subnets` rows (exclusions and the owner's setting already applied); `refusal` is the error `discover_network` and `resolve_explicit_subnet` raise for a blocked internet-gateway subnet. A row with no state is one INFO log line and "not blocked". |
+| `ec2_block_public_access.py` | Whether VPC Block Public Access drops a subnet's internet-gateway traffic: `blocked_subnets` reads each subnet's own `BlockPublicAccessStates` from the `describe-subnets` rows (exclusions and the owner's setting already applied); `cut_off_nat_subnets` finds the NAT subnets whose NAT gateway `block-bidirectional` mode cuts off (it reads the gateway's subnet the same way, with `describe-nat-gateways`); `refusal` is the error `discover_network` and `resolve_explicit_subnet` raise for a blocked internet-gateway subnet or a cut-off NAT gateway. A row with no state is one INFO log line and "not blocked". |
 | `ec2_failure.py` | The plain-words cause `ec2.deploy` puts ahead of a failed `cloudformation deploy`: a denied action, an EC2 account refusal (vCPU quota, account validation) or no capacity in a zone, and the zone a capacity refusal names, which `deploy` uses to retry in another zone. |
 | `instance_types.py` | The launch form's custom instance type: `list_offered` reads `describe-instance-type-offerings` (per Availability Zone) and `describe-instance-types` (current generation, not bare metal), keeps the m, t, c and r families with an arm64 or x86_64 CPU and lists those with at least 16 GiB (Kiro Crew's memory floor, the one every size tier keeps; `find_offered` refuses a smaller offered type saying Kiro Crew needs at least 16 GB memory), and caches the list per (profile, Region) for five minutes; `custom_tier` turns an offered type into a `SizeTier` whose architecture picks the AMI and whose type drives `discover_network`'s zone filter. Offered is not in stock: capacity is known only at launch. |
 | `github_tag_probe.py` | `public_tag_exists`: confirms a release tag on the default public repository with one HTTPS GET of GitHub's exact-ref API, for `ec2.release_tag_exists` when this machine has no trusted `git`. Spawns nothing; a 404 is a WARNING and a miss, any other non-200 or error a WARNING and "could not tell" (`None`). |
@@ -278,10 +278,23 @@ a subnet routed to a NAT gateway that Block Public Access lets out (in
 `block-bidirectional` mode the gateway's subnet needs an `allow-egress` exclusion), or
 an allow-bidirectional exclusion for the VPC or subnet. A `--subnet` pin to
 such a subnet is refused the same way, so the dashboard's subnet check answers it as
-`invalid_subnet` under the Subnet ID field. A NAT subnet is still picked first without
-this check. A row with no state (an `aws` CLI too old to know the field) logs one INFO
-line and counts as not blocked, so the launch chooses as before. The check makes no
-new AWS call, so the launcher policy needs nothing new.
+`invalid_subnet` under the Subnet ID field. A row with no state (an `aws` CLI too old
+to know the field) logs one INFO line and counts as not blocked, so the launch chooses
+as before. The internet-gateway check makes no new AWS call.
+
+A NAT route is cut off too in `block-bidirectional` mode: a public NAT gateway's own
+traffic leaves through the internet gateway of the gateway's subnet, so the host behind
+it has no egress unless that subnet has an exclusion (`allow-egress` is enough; the
+subnet then reads `block-ingress`). `ec2_block_public_access.cut_off_nat_subnets` reads
+the NAT gateway each candidate's default route names (`describe-nat-gateways`) and that
+gateway's subnet state, and discovery moves on to the next candidate for one that reads
+`block-bidirectional`; with no subnet left the refusal names "the NAT and internet-gateway
+subnets". Discovery makes the call only when a subnet of the VPC reads
+`block-bidirectional` (a route names a NAT gateway of its own VPC, so the rows it has
+already show the mode). A `--subnet` pin to such a NAT subnet reads the gateway and its
+subnet and is refused the same way ("subnet <id>'s NAT gateway"). A route to a network
+interface (a NAT instance) is not looked up. `ec2:DescribeNatGateways` is inside the
+launcher policy's `ec2:Describe*`, so the policy needs nothing new.
 
 With no default VPC, discovery falls back to the Region's only VPC (none, or two
 or more, is the "no default VPC" error, which gives the Region and the count of
