@@ -62,6 +62,11 @@ def parse_row(row: dict[str, Any], variant: str, index: int = 0) -> ItemUnit:
     source = f"{(row.get('metadata') or {}).get('source') or variant}#{index}"
     context = str(row.get("context") or "")
     items = _chunk_items(context) if variant == "eventqa" else _fact_items(context)
+    # EventQA recalls what happened in the story; nothing in it is superseded.
+    if variant == "eventqa":
+        category = "single_hop"
+    else:
+        category = "multi_hop" if "_mh_" in source else "knowledge_update"
     queries = []
     for n, (question, answers) in enumerate(
         zip(row.get("questions") or [], row.get("answers") or [])
@@ -71,7 +76,7 @@ def parse_row(row: dict[str, Any], variant: str, index: int = 0) -> ItemUnit:
             ItemQuery(
                 query_id=f"{source}:{n}",
                 text=str(question),
-                category="multi_hop" if "_mh_" in source else "knowledge_update",
+                category=category,
                 gold_answer=accepted[0] if accepted else None,
                 extra=(("accepted", json.dumps(accepted, ensure_ascii=False)),),
             )
@@ -115,6 +120,8 @@ SUITE = SuiteInfo(
     license="MIT",
     license_note="Repackages other datasets (RULER, InfBench and others) whose own terms apply.",
     dims=("M2", "M4"),
+    # EventQA recalls stated facts; the suite's own dims are FactConsolidation's.
+    variant_dims={"eventqa": ("M1",)},
     # Items only: a row is a context of facts or chunks, not a conversation, so
     # there are no sessions to replay.
     ingest_modes=("items",),
