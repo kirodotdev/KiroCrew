@@ -6921,6 +6921,19 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 | `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the thirteen above and `work_brief` | 9,150 |
 | a custom agent (`CUSTOM_AGENT_JOB_TOOLS`) | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait` | 3,050 (`CUSTOM_AGENT_JOB_TOOL_BUDGET`) |
 
+A desktop agent chat (Ask Kiro Crew) keeps `DESKTOP_CHAT_TOOLS` loaded beside its agent's
+row: the eleven `computer_*` tools and the five session and drawing tools only that chat is
+given, of those its spec mounts (`desktop_chat_tool_ids`, budget 4,900). The handshake adds
+them for a process whose founding session is such a chat
+(`identity.is_desktop_chat_key`), with and without the loader in the spec. Nearly every
+request there starts with `computer_get_state`: in 114 recorded requests the load in
+front of it cost 1.35 s (median). On KAS the chat founds and joins no shared chat process
+(`desktop_agent_chat`, `chat_sharing_ineligible_reason`), so no other chat's list changes.
+Its own sub-agents and workflow steps on that process take the list too. The five are never
+given to them (`desktop_agent_sessions.with_desktop_tools`), so one that mounts
+`kirocrew-computer` carries the eleven, 3,137 schema tokens a request, against a process and
+a start of its own. A loaded tool gives no right: every call is judged by its caller as before.
+
 A row reaches the engine through the `initialize` request of the process the agent's
 chat starts, so a session on a process another agent founded runs on that founder's
 `neverDefer`. Two cases do. A sub-agent on another agent shares its parent's process by
@@ -7051,8 +7064,9 @@ The rules the table is held to (`test/test_job_tools.py`):
   table from becoming "defer nothing".
 - **The set is fixed per agent**, never per session, so the tool definitions an
   agent's requests open with are the same in every session of it and the cached
-  prefix stays valid. The exception is a sub-agent, whose start leaves out two of
-  them (above).
+  prefix stays valid. The exceptions are a sub-agent, whose start leaves out two of
+  them, and a desktop agent chat, whose own longer list is the same in every such chat
+  (above).
 - **An agent with no row is untouched**, except a custom agent Crew added its own
   servers to, which takes the custom-agent row above: an app's agent, a crew
   member's template and a shipped agent with no row put on the wire what they did
