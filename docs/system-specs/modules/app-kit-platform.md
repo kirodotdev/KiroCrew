@@ -2678,6 +2678,14 @@ an entry ends, so the next load is attempted at once, when:
   off, hookless or gone);
 - the reconciler stops (`stop_hook_reconciler`).
 
+**A load asks the host's policy first.** An app that does not run yet is loaded only when the
+governance `apps` scope and the admission policy admit it, the question a restart of its
+backend asks (`hook_reconcile._policy_refusal`), so an app that the command line installed or
+enabled, or a swap brought back, gets no routes, jobs or startup hook while the policy
+excludes it. The refusal counts as a failed load, so the same backoff asks again and a policy
+that admits the app later loads it. A running app is never unloaded by this question.
+Tests: `test/test_hook_reconcile.py`.
+
 **A module body that ends the process is a failed load.** `module_loader.load_app_module`
 runs a hook module's body under `except (Exception, SystemExit)`: a body that raises, calls
 `sys.exit()` or raises `SystemExit` has its app's modules rolled back and fails with an
@@ -11140,15 +11148,26 @@ runs the pinned tree from the data home, and STAGE skips it. A builtin-owned rec
 (a host that never adopted) has no shipped code left to run and holds no first-party
 status (`is_builtin_app`, `builtin_app_names`), but its name is pinned, so it is not
 an orphan and nothing cleans up its `data/` (a retired-builtin uninstall refuses with
-`not_orphaned`). STAGE and APPLY run for it as for any builtin-owned record, so the
-restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, the
+`not_orphaned`). STAGE and APPLY run for it as for any builtin-owned record, and the
+swap after a staged fetch replaces it in place, keeping `data/`, `.app_secret`, the
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth, Code Review Sage the fourteenth, Files the fifteenth, Issue Radar the sixteenth, Ops Mission Control the seventeenth and Dev Fleet the eighteenth. The accepted cost is availability on a host that never adopted:
-the app is missing from the first boot of that release until STAGE fetches the
-pinned commit and the next restart applies it, and a host that cannot fetch keeps
-the record and its data but stays without the app until it can. A release with no copy
+the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth, Code Review Sage the fourteenth, Files the fifteenth, Issue Radar the sixteenth, Ops Mission Control the seventeenth and Dev Fleet the eighteenth. A host that never adopted has no app, and none of its scheduled work,
+from the first boot of that release until STAGE has fetched the pinned commit. The
+background loop then runs APPLY for that app at once, before it fetches the next (`builtin_adoption_apply._bring_back`)
+and does not wait for a restart: a shipped copy's routes, modules and stores are in use until one, but with no copy
+nothing of the app is. An app whose copy froze `hostGrants` waits for a restart too: the gateway builds
+its check of the strict internal paths once, at its start. APPLY's checks, held grants and rollback are the same, an app that
+is off comes back off, and a swap that fails is left for the next boot, as is one that waits for the owner's
+review of `config.json` (`waiting_for_review`) or for an app's own state move (`state_move_pending`). After the swap,
+the config keys and frame origins of the installed apps are read again, and
+under the lifecycle lock an enabled app's resources are registered, its cron jobs reach the running scheduler and its backend is
+started, unless the governance `apps` scope or the admission policy refuses it; then the hook reconciler loads nothing of it either (§7.4). Its seam providers are registered before that (`seams.load_adopted_app`), since the one-time load ran without it, open dashboards re-read the app list (`app_state`), the gate's app sets are read again, Bot chats that use its tools catch up, and the hook reconciler loads its routes and hooks on
+its next tick (15 s). The accepted cost is a host that cannot fetch: it keeps
+the record and its data but stays without the app until it can (a retry after 5 minutes,
+doubling up to one hour, `GONE_BACKOFF_CAP`, and a longer wait that a release with the copy saved is not waited out). Its adoption row then carries `copyGone`, and the notice on the
+app's detail page says that the app and its scheduled work wait. A release with no copy
 also has nothing to fall back on when E3 refuses the pin, so `adoption_pin.py verify`
 refuses a row with a `deletedCopy` whose pinned `app.json` sets a `minKiroCrewVersion`
 newer than the checkout's own `kiro_crew.__version__`, compared by `check_min_version`

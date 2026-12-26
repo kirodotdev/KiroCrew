@@ -9808,6 +9808,7 @@
         "host": "{{name}} için App Store sürümüne geçiş beklemede: bu sürüm daha yeni bir {{productName}} sürümü gerektiriyor. Geçişi tamamlamak için {{productName}} uygulamasını güncelleyin.",
         "installed_needs_newer_host": "{{name}} için yüklü sürüm daha yeni bir {{productName}} sürümü gerektiriyor. {{productName}} uygulamasını güncelleyin; verileriniz değişmedi.",
         "keeps_builtin": "Yerleşik uygulama olarak kalır.",
+        "unavailable_until": "App Store sürümü yüklenene kadar bu uygulama kullanılamaz ve zamanlanmış işlerinin hiçbiri çalışmaz.",
         "keeps_builtin_until": "O zamana kadar yerleşik uygulama olarak kalır.",
         "local": "{{name}}, App Store sürümünü bu bilgisayarda hazırlayamadı: disk dolu veya bir ayar dosyası okunamadı. {{productName}} otomatik olarak yeniden dener.",
         "network": "{{name}}, App Store sürümünü henüz indiremedi. {{productName}} otomatik olarak yeniden dener; bu bilgisayarın ağ bağlantısını denetleyin.",

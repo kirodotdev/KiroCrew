@@ -9438,6 +9438,7 @@
         "staged": "La version de l’App Store de {{name}} est téléchargée et vérifiée. {{name}} y passe au prochain redémarrage de {{productName}}.",
         "keeps_builtin_until": "D’ici là, elle reste une app intégrée.",
         "keeps_builtin": "Elle reste une app intégrée.",
+        "unavailable_until": "Tant que sa version de l’App Store n’est pas installée, cette app n’est pas disponible et aucune de ses tâches planifiées ne s’exécute.",
         "installed_needs_newer_host": "La version installée de {{name}} nécessite une version plus récente de {{productName}}. Mets à jour {{productName}} ; tes données restent inchangées."
       },
       "grants_reconsent_composer_actions": "Boutons de l'éditeur : permet à l'app d'ajouter ces boutons au menu + de l'éditeur. Un clic insère le texte de l'app dans ton brouillon ; l'app ne peut ni voir le brouillon ni l'envoyer.",

@@ -9090,6 +9090,7 @@
         "staged": "{{name}} 的 App Store 版本已下载并验证。下次 {{productName}} 重启时，{{name}} 会切换到该版本。",
         "keeps_builtin_until": "在此之前，它仍是内置应用。",
         "keeps_builtin": "它仍是内置应用。",
+        "unavailable_until": "App Store 版本安装完成之前，此应用不可用，它的定时任务也不会运行。",
         "installed_needs_newer_host": "已安装的 {{name}} 需要更新的 {{productName}}。请更新 {{productName}}；你的数据不受影响。"
       },
       "grants_reconsent_composer_actions": "输入框按钮：允许应用在输入框的 + 菜单中添加这些按钮。点击后会把应用的文字插入你的草稿；应用看不到草稿，也不能发送。",

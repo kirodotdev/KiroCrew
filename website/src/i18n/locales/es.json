@@ -9438,6 +9438,7 @@
         "staged": "La versión de la App Store de {{name}} ya está descargada y verificada. {{name}} cambia a ella la próxima vez que {{productName}} se reinicie.",
         "keeps_builtin_until": "Hasta entonces sigue siendo una app integrada.",
         "keeps_builtin": "Sigue siendo una app integrada.",
+        "unavailable_until": "Hasta que se instale su versión de la App Store, esta app no está disponible y no se ejecuta ninguna de sus tareas programadas.",
         "installed_needs_newer_host": "La versión instalada de {{name}} necesita un {{productName}} más reciente. Actualiza {{productName}}; tus datos no cambian."
       },
       "grants_reconsent_composer_actions": "Botones del editor: permite que la app añada estos botones al menú + del editor. Un clic inserta el texto de la app en tu borrador; la app no puede ver el borrador ni enviarlo.",
