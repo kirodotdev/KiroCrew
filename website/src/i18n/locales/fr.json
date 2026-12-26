@@ -4870,6 +4870,10 @@
       "schedule_body_while_running": "Une planification exécute une tâche à heures fixes et te rend compte du résultat tant que Crew est en cours d’exécution. Exemple\u202f: un point sur tes pull requests chaque jour ouvré à 8 h 45.",
       "schedule_example_prompt": "Chaque jour ouvré à 8 h 45, fais-moi un point sur mes pull requests ouvertes",
       "set_up_in_chat": "En créer une dans le chat",
+      "discover_title": "Première visite\u202f? Ce que sont les applications",
+      "discover_body": "Les applications ajoutent de nouvelles capacités à Crew, comme la recherche approfondie ou une file de tâches.",
+      "discover_example_prompt": "Installe Research Lab et fais une recherche sur un sujet",
+      "try_in_chat": "En essayer une dans le chat",
       "turn_off": "Désactiver les guides de page",
       "close": "Fermer ce guide",
       "save_failed": "Impossible d’enregistrer ton choix. Ferme à nouveau le guide de page à ta prochaine visite."

@@ -351,9 +351,9 @@ export const PREVIEW_AUTOMATIONS = `${PREVIEW_FLAG_PREFIX}automations`
  * First-run cards: a new chat's start screen shows three cards and a "Show more
  * ideas" button in place of the grid of four to six (`WelcomeView`). With no
  * suggestions from Crew the three are the first-run cards. It also shows the page
- * guide of Schedule (`usePageIntro`). Has SERVER behavior: on, the gateway
- * answers `GET /api/suggestions` with an empty list until a first message is sent.
- * Default OFF, and OFF is both pages as they are on `main`.
+ * guides of Schedule and Discover (`usePageIntro`). Has SERVER behavior: on, the
+ * gateway answers `GET /api/suggestions` with an empty list until a first message
+ * is sent. Default OFF, and OFF is these pages as they are on `main`.
  */
 export const PREVIEW_FIRST_RUN_CARDS = `${PREVIEW_FLAG_PREFIX}first-run-cards`
 
