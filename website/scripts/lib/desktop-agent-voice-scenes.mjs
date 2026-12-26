@@ -250,7 +250,9 @@ export function voiceScenes(kit) {
         await keptInFull(page)
         assert('Stop listening, named, on the row above', (await page.getByTestId('desktop-agent-voice-row').getByTestId('desktop-agent-stop-listening').innerText()).trim() === 'Stop listening')
         const buttons = await panelOf(page).evaluate(el => [...el.querySelectorAll('button')].filter(b => !b.closest('[inert]')).map(b => b.dataset.testid).join())
-        assert('Stop listening, Send and the orb', buttons === 'desktop-agent-stop-listening,desktop-agent-take-heard,desktop-agent-orb', buttons)
+        const end = await panelOf(page).evaluate(el => el.querySelector('[data-desktop-agent-surface]').getBoundingClientRect().right - [...el.querySelectorAll('[data-testid="desktop-agent-hide"]')].find(b => !b.closest('[inert]')).getBoundingClientRect().right)
+        assert('the button that hides at the face\'s right end', Math.round(end) === 6, String(end))
+        assert('Stop listening, the button that hides, Send and the orb', buttons === 'desktop-agent-stop-listening,desktop-agent-hide,desktop-agent-take-heard,desktop-agent-orb', buttons)
       },
       after: async page => {
         await field(page).evaluate(el => el.focus())

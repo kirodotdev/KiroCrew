@@ -1214,6 +1214,13 @@ side is the irreversible false positive, which nothing undoes.
   slot `_rotation_owed`, and the periodic flush (every 5 s) rotates the file once
   no turn runs. The flush does the same for a clean tab whose unstamped file an
   append found over the cap (`ConversationLog.unstamped_tab_files`).
+  A save's rotation that could not write stays owed, and the flush tries again no
+  sooner than 5 minutes later (`ConversationLog.rotation_failed`). With
+  `session.file_changes_keep_turns` on, a save's rotation leaves the oldest turn
+  inside the limit that holds file copies, and every row after it, in the live
+  file, unless those rows alone exceed the byte cap; a segment is never cut back
+  to the limit. An append's rotation does not
+  apply this.
   A full save writes `rows_before_window` (the rows ahead of its window) on the
   metadata line. While the tab is open, an append's rotation moves at most that
   many rows, so the window's rows stay in the live file, unless those rows alone

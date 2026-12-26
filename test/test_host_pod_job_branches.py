@@ -190,9 +190,9 @@ def test_a_read_never_stops_another_read_that_still_holds_its_port() -> None:
     assert exc.value.code == "port_busy" and stopped == []
 
 
-def test_a_serve_whose_job_fails_says_why(tmp_path) -> None:
-    phases = iter([{"phase": "failed", "error": "port_busy"}] * 2)
-    j = _token_job(
+def _failed_serve_job(tmp_path, error: str) -> SimpleNamespace:
+    phases = iter([{"phase": "failed", "error": error}] * 2)
+    return _token_job(
         SHA_RE=job_mod.SHA_RE,
         token_unit=lambda name: "t",
         prepare=lambda: None,
@@ -206,9 +206,19 @@ def test_a_serve_whose_job_fails_says_why(tmp_path) -> None:
         launch=lambda *a: None,
         read_json=lambda path: next(phases),
     )
+
+
+def test_a_serve_whose_job_fails_says_why(tmp_path) -> None:
     with pytest.raises(JobError) as exc:
-        job_token.handout(j, "pod", "4000", "0" * 64)
-    assert exc.value.code == "handout_failed" and exc.value.detail == "port_busy"
+        job_token.handout(_failed_serve_job(tmp_path, "no_taker"), "pod", "4000", "0" * 64)
+    assert exc.value.code == "handout_failed" and exc.value.detail == "no_taker"
+
+
+def test_a_port_taken_before_serve_binds_it_is_refused_port_busy(tmp_path) -> None:
+    # The gateway retries only `port_busy` on another port (`_listen_then_take`).
+    with pytest.raises(JobError) as exc:
+        job_token.handout(_failed_serve_job(tmp_path, "port_busy"), "pod", "4000", "0" * 64)
+    assert exc.value.code == "port_busy" and exc.value.detail == "4000"
 
 
 # --- host_pod_job_up ------------------------------------------------------------------

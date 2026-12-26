@@ -49,6 +49,8 @@ const fx = vi.hoisted(() => ({
   handleApprovalAction: vi.fn(),
   setApprovalNotice: vi.fn(),
   forwardToMain: vi.fn(),
+  /** A release waits for its transcript, to send it (`sendWaits`). */
+  sendWaits: false,
 }))
 
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('./__mocks__/@radix-ui/react-dropdown-menu'))
@@ -101,11 +103,12 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
         run.current = null
         setRecording(true)
       }, [])
-      const stopVoice = React.useCallback((intent?: string) => { fx.stopVoice(intent); setRecording(false) }, [])
+      const stopVoice = React.useCallback((intent?: string) => { fx.stopVoice(intent); if (intent !== 'send') fx.sendWaits = false; setRecording(false) }, [])
       const cancelVoice = React.useCallback(() => { fx.cancelVoice(); setRecording(false) }, [])
       // A duplex capture is one stream: an utterance's end cuts it, and it records on.
       const cutUtterance = React.useCallback(() => { fx.cutUtterance(); run.current = null; return true }, [])
       const disarmForSend = React.useCallback(() => { fx.disarmForSend(); run.current = null }, [])
+      const sendWaits = React.useCallback(() => fx.sendWaits, [])
       const lastWrite = React.useCallback(() => run.current, [])
       return {
         startVoice,
@@ -113,6 +116,7 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
         cancelVoice,
         cutUtterance,
         disarmForSend,
+        sendWaits,
         lastWrite,
         noteComposerValue: () => {},
         noteUserInput: () => {},
@@ -205,6 +209,9 @@ export let bridge: Bridge
 export let shortcut: () => void = () => {}
 export let summon: () => void = () => {}
 export let shellStop: () => void = () => {}
+type FirstClick = (at: { down: boolean; x: number; y: number }) => void
+/** The click that activated the panel's window went down, or came up, at these CSS pixels. */
+export let firstClick: FirstClick = () => {}
 export let panelHidden: () => void = () => {}
 /** The panel's window shows again. */
 export let panelShown: () => void = () => {}
@@ -220,10 +227,11 @@ export type Report = { live: boolean; listening: boolean; tray?: DesktopAgentTra
 export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerReport: (state: Report) => Promise<boolean> = async () => true) {
   panelHidden = () => {}
   panelShown = () => {}
+  firstClick = () => {}
   bridge = {
     // This shell keeps the panel's top-left corner (preload.js).
     pinsPanelOrigin: true,
-    getConfig: vi.fn(async () => ({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true })),
+    getConfig: vi.fn(async () => ({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true, registered: 'Alt+Space', menuBarIcon: true })),
     setConfig: vi.fn(async () => ({ ok: true, error: '' })),
     openAskApp: vi.fn(async () => true),
     onShortcut: vi.fn((cb: () => void) => { shortcut = cb; return () => {} }),
@@ -236,6 +244,8 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
     // The page and its panel hook each listen.
     onPanelHidden: vi.fn((cb: () => void) => { const before = panelHidden; panelHidden = () => { before(); cb() }; return () => { panelHidden = before } }),
     onPanelShown: vi.fn((cb: () => void) => { const before = panelShown; panelShown = () => { before(); cb() }; return () => { panelShown = before } }),
+    // The page marks it as input, and the surface finds what it is on.
+    onFirstClick: vi.fn((cb: FirstClick) => { const before = firstClick; firstClick = at => { before(at); cb(at) }; return () => { firstClick = before } }),
     onStopOtherVoice: vi.fn(() => () => {}),
     claimMic: vi.fn(() => { calls.push('claimMic') }),
     setPanelSize: vi.fn(),
@@ -312,6 +322,7 @@ export function resetDesktopAgentPageCase() {
   fx.handleApprovalAction.mockReset()
   fx.setApprovalNotice.mockReset()
   fx.forwardToMain.mockReset()
+  fx.sendWaits = false
   fx.startVoice.mockReset().mockImplementation(() => { calls.push('startVoice') })
   fx.stopVoice.mockReset()
   fx.cancelVoice.mockReset()
