@@ -10,8 +10,8 @@ taken for the person, so on the routes below it is held to what an agent may do:
   ``session_required``, the answer ``dashboard.sessionless_internal_calls:
   "enforce"`` gives.
 * The per-slot routes in :data:`OWN_SLOT_ROUTES` (project, workspace, agent, fork,
-  close) admit it only on its OWN slot: the attested key must equal
-  ``effective_session_key(slot)``.
+  stop, interrupt, close) admit it only on its OWN slot: the attested key must
+  equal ``effective_session_key(slot)``.
 * The routes in :data:`PERSON_ONLY_ROUTES` (regenerate, edit-resend, rewind,
   continue, repair-images, side turn, thread reply, and the main and side queue
   edit and cancel) refuse it on every slot but one a ``cron:`` script opened itself.
@@ -46,6 +46,8 @@ OWN_SLOT_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/chat/slots/{slot}/workspace"),
         ("POST", "/api/chat/slots/{slot}/agent"),
         ("POST", "/api/chat/slots/{slot}/fork"),
+        ("POST", "/api/chat/slots/{slot}/stop"),
+        ("POST", "/api/chat/slots/{slot}/interrupt"),
         ("DELETE", "/api/chat/slots/{slot}"),
     }
 )

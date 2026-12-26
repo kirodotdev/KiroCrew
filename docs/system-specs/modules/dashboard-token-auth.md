@@ -2588,7 +2588,8 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   to end quietly with `nothing_to_do`, whoever sent the row: the person pressed
   it to get a new answer.
 - On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
-  `…/fork` and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
+  `…/fork`, `…/stop`, `…/interrupt` and `DELETE /api/chat/slots/{slot}`), the
+  per-slot checkpoint admits it
   only when its attested key equals `effective_session_key(slot)`, or when an
   attested `cron:` key equals the slot's `_created_by` (the slots that script cron
   opened, the same fence `cron_creator_admission` applies on its other routes). A
@@ -2605,7 +2606,11 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   and agent handlers check the session they act on through `_app_cancel_denied`
   under their lock, the fork handler through `fork_slot`'s synchronous `recheck`,
   and the close through `close_slot`'s `pre_pop_check`, so a slot rebound to
-  another session while the handler awaits is refused 403 `owner_only`.
+  another session while the handler awaits is refused 403 `owner_only`. Stop and
+  interrupt check the session of the turn they cancel (`_cancel_target`) the same
+  way, so a turn that started before its slot was rebound is the owner's to stop.
+  To stop a session it manages, an agent uses `session_stop`, which has its own
+  fence.
 - The routes in `PERSON_ONLY_ROUTES` (`…/regenerate`, `…/edit-resend`,
   `…/rewind`, `…/continue`, `…/repair-images`, `…/side/turn`,
   `POST /api/chat/threads/{mid}/reply`, and `PATCH`/`DELETE` on
