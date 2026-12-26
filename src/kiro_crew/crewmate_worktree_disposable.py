@@ -24,9 +24,11 @@ import os
 import stat
 import tempfile
 import time
+from pathlib import PurePosixPath
 
 from kiro_crew.bounded_read import bounded_read
-from kiro_crew.platform_compat_links import is_link_or_junction
+from kiro_crew.pinned_fs import PinnedPathRefusal, open_pinned_descendant_dir
+from kiro_crew.platform_compat_links import is_link_or_junction, lstat_is_name_surrogate
 from kiro_crew.subprocess_utf8 import utf8_path_stdout
 
 logger = logging.getLogger(__name__)
@@ -77,7 +79,7 @@ def is_provably_disposable(
     its own git folder holds only entries known to be safe, ``AUTO_MERGE`` only
     while it names ``HEAD``'s tree (:func:`_git_folder_keep_reason`); no submodule
     folder holds anything and no gitlink is staged at another commit
-    (:func:`_submodule_keep_reason`, read before ``status`` so no submodule's
+    (:func:`submodule_keep_reason`, read before ``status`` so no submodule's
     own commands run); no commit or tag is reached only by what this
     worktree's own git folder records, its ``HEAD`` reflog, per-worktree refs and
     their reflogs, ``ORIG_HEAD``, ``REBASE_HEAD`` and ``FETCH_HEAD``, and every tree
@@ -339,7 +341,7 @@ def _keep_reason(
         return why
     if why := _worktree_settings_keep_reason(wt, repo, dest, folder):
         return why
-    if why := _submodule_keep_reason(wt, dest):
+    if why := submodule_keep_reason(wt, dest):
         return why
     if why := _commit_keep_reason(wt, repo, dest):
         return why
@@ -548,7 +550,7 @@ def _offline_env() -> dict[str, str]:
     return {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
 
-def _submodule_keep_reason(wt, dest: str) -> str:
+def submodule_keep_reason(wt, dest: str) -> str:
     """Why a submodule of the worktree *dest* keeps it, ``""`` when none does.
 
     Read before any ``status``, which would otherwise enter a submodule and run
@@ -558,7 +560,8 @@ def _submodule_keep_reason(wt, dest: str) -> str:
     remove`` deletes. So does a gitlink whose staged commit differs from
     ``HEAD``'s, which ``status --ignore-submodules=all`` does not show. An empty
     or missing folder, as ``git worktree add`` leaves every submodule, holds
-    nothing.
+    nothing. :func:`~kiro_crew.crewmate_worktree.remove_run_worktree` asks it of
+    an isolated run's worktree too.
     """
     index = wt._run_git(["ls-files", "-z", "-s"], dest, stdout_decoder=utf8_path_stdout)
     if index.returncode != 0:
@@ -566,12 +569,13 @@ def _submodule_keep_reason(wt, dest: str) -> str:
     staged = _gitlinks(index.stdout, 1)
     if not staged:
         return ""
-    root = os.fsencode(dest)
     for path in staged:
-        if _holds_anything(os.path.join(root, _path_bytes(path))):
+        if _holds_anything(dest, path):
             return f"it holds files in a submodule folder ({_shown(path)})"
+    # The whole tree, no pathspecs: hundreds of submodule paths on one command
+    # line can pass Windows' 32,767-character limit and keep a clean worktree.
     tree = wt._run_git(
-        ["--literal-pathspecs", "ls-tree", "-r", "-z", "HEAD", "--", *staged],
+        ["ls-tree", "-r", "-z", "HEAD"],
         dest,
         stdout_decoder=utf8_path_stdout,
     )
@@ -596,23 +600,73 @@ def _gitlinks(listing: str, commit_field: int) -> dict[str, str]:
     return found
 
 
-def _holds_anything(folder: bytes) -> bool:
-    """Whether *folder* holds an entry; a folder that cannot be read, or a symlink
-    or junction standing in for it, counts as holding one.
+def _holds_anything(dest: str, path: str) -> bool:
+    """Whether the folder at *path* (a gitlink path, ``/``-separated) below the
+    worktree *dest* holds an entry; a folder that cannot be read, or a link or
+    junction anywhere on the way to it, counts as holding one.
 
     A missing folder holds nothing. ``status`` never lists what sits in a
-    submodule's folder, so this is the only check that sees it. A link is never
-    followed: a worker that points a submodule's folder at a masked path would
-    otherwise have the gateway read the target, and leak through the keep/remove
-    outcome whether it holds anything.
+    submodule's folder, so this is the only check that sees it. No link is ever
+    followed, on the folder itself or on any parent of it
+    (:func:`~kiro_crew.pinned_fs.open_pinned_descendant_dir` opens each component
+    no-follow): a worker that points a submodule's folder or a parent of it at a
+    masked path would otherwise have the gateway list the target, and leak
+    through the keep/remove outcome whether it holds anything.
     """
     try:
-        if is_link_or_junction(os.fsdecode(folder)):
+        parts = list(PurePosixPath(path).parts)
+        with open_pinned_descendant_dir(dest, parts, what="submodule folder") as fd:
+            with os.scandir(os.path.join(dest, path) if fd is None else fd) as entries:
+                return next(entries, None) is not None
+    except PinnedPathRefusal as refused:
+        if _absent(refused.__cause__):
+            return False
+        return refused.__cause__ is not None or _holds_by_name(dest, parts)
+    except OSError:
+        return True
+
+
+#: Windows ``ERROR_FILE_NOT_FOUND``. A path past the length limit (206) and a
+#: missing parent (3) also arrive as ``FileNotFoundError``.
+_ERROR_FILE_NOT_FOUND = 2
+
+
+def _absent(exc: BaseException | None) -> bool:
+    """Whether *exc* says the entry itself does not exist. A Windows path-length
+    failure is no proof of absence, so the folder counts as holding something."""
+    return isinstance(exc, FileNotFoundError) and getattr(exc, "winerror", None) in (
+        None,
+        _ERROR_FILE_NOT_FOUND,
+    )
+
+
+def _holds_by_name(dest: str, parts: list[str]) -> bool:
+    """:func:`_holds_anything` for a refusal of the by-name (Windows) arm of
+    :func:`~kiro_crew.pinned_fs.open_pinned_descendant_dir`, which gives no cause
+    for a missing component, a link, or any reparse point alike.
+
+    *dest* and each component are ``lstat``-ed in turn below parents already seen
+    to be directories, so no link is followed to tell them apart: a missing one
+    holds nothing, and a symlink, junction or other name surrogate holds
+    something. A reparse directory that keeps its own contents (a cloud-files
+    placeholder) is a directory, so the folder past it is listed as main did.
+    """
+    current = dest
+    for part in ["", *parts]:
+        current = os.path.join(current, part) if part else current
+        try:
+            found = os.lstat(current)
+        except OSError as exc:
+            return not _absent(exc)
+        if (
+            is_link_or_junction(current)
+            or lstat_is_name_surrogate(found)
+            or not stat.S_ISDIR(found.st_mode)
+        ):
             return True
-        with os.scandir(folder) as entries:
+    try:
+        with os.scandir(current) as entries:
             return next(entries, None) is not None
-    except FileNotFoundError:
-        return False
     except OSError:
         return True
 
@@ -622,8 +676,12 @@ def _path_bytes(path: str) -> bytes:
 
 
 def _shown(path: str) -> str:
-    """*path* safe for a log line: a byte that is not UTF-8 shows as U+FFFD."""
-    return _path_bytes(path).decode("utf-8", "replace")
+    """*path* safe for a log line: a byte that is not UTF-8 shows as U+FFFD, and a
+    character that does not print (a newline, an escape) shows as its escape."""
+    text = _path_bytes(path).decode("utf-8", "replace")
+    return "".join(
+        ch if ch.isprintable() else ch.encode("unicode_escape").decode("ascii") for ch in text
+    )
 
 
 def _worktree_entry(wt, repo: str, dest: str) -> dict[str, str] | None:
