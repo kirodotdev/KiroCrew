@@ -309,6 +309,74 @@ def test_case_variants_that_meet_in_one_absent_parent_still_count_as_one(tmp_pat
     )
 
 
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    ("configured_name", "written_name"),
+    [(_COMPOSED, _DECOMPOSED), (_DECOMPOSED, _COMPOSED)],
+    ids=["nfd-write-into-nfc-folder", "nfc-write-into-nfd-folder"],
+)
+def test_a_write_in_another_unicode_form_is_fenced_where_the_volume_ignores_it(
+    hooks_home: Path, monkeypatch: pytest.MonkeyPatch, configured_name: str, written_name: str
+) -> None:
+    import unicodedata
+
+    configured = hooks_home / configured_name / "hooks"
+    configured.mkdir(parents=True)
+    _configure_hooks_dir(str(configured))
+    # APFS looks a name up in either form: stat the composed spelling of every path.
+    real_stat = os.stat
+    monkeypatch.setattr(
+        os, "stat", lambda path, *a, **kw: real_stat(unicodedata.normalize("NFC", str(path)))
+    )
+
+    assert is_sensitive_write_path(str(hooks_home / written_name / "hooks" / "guard.json"))
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    ("home_name", "asked_name"),
+    [
+        pytest.param(_COMPOSED, _DECOMPOSED, id="one-form-each"),
+        # Each name mixes the forms, so neither is wholly composed or decomposed.
+        pytest.param("Caf\u00e9Noe\u0308l", "Cafe\u0301No\u00ebl", id="mixed-forms"),
+    ],
+)
+def test_a_home_spelled_in_another_unicode_form_still_holds_its_sensitive_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home_name: str, asked_name: str
+) -> None:
+    """macOS opens a home named ``Cafe\u0301`` as ``Caf\u00e9``: the fence matches both forms."""
+    from kiro_crew.security import paths_targets
+
+    # As on macOS; ``raising=False`` lets the test fail by its assertions where it is absent.
+    monkeypatch.setattr(paths_targets, "_NAMES_OPEN_IN_EITHER_UNICODE_FORM", True, raising=False)
+    home = tmp_path / home_name
+    (home / ".ssh").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("KIRO_HOME", raising=False)
+    security._home_targets_cache.clear()
+    asked = str(tmp_path / asked_name / ".ssh" / "id_rsa")
+    try:
+        assert is_sensitive_path(asked)
+        assert is_sensitive_write_path(asked)
+    finally:
+        security._home_targets_cache.clear()
+
+
+@_POSIX_ONLY
+def test_a_folder_differing_from_the_setting_only_in_unicode_form_is_not_fenced_where_kept_apart(
+    hooks_home: Path,
+) -> None:
+    (hooks_home / _COMPOSED / "hooks").mkdir(parents=True)
+    try:
+        (hooks_home / _DECOMPOSED / "hooks").mkdir(parents=True)
+    except FileExistsError:
+        pytest.skip("this volume does not keep Unicode forms apart")
+    _configure_hooks_dir(str(hooks_home / _COMPOSED / "hooks"))
+
+    assert is_sensitive_write_path(str(hooks_home / _COMPOSED / "hooks" / "guard.json"))
+    assert not is_sensitive_write_path(str(hooks_home / _DECOMPOSED / "hooks" / "notes.txt"))
+
+
 @pytest.mark.parametrize(
     ("first", "second", "same"),
     [("a", "a", True), ("a", "b", False), ("a", "missing", False), ("missing", "gone", True)],
