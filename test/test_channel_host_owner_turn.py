@@ -617,7 +617,7 @@ _REPLY_MARK = {
     "a reaction": ({"kind": "reaction"}, OWNER, _LISTED, True, False),
     "a button press": ({"kind": "interactive"}, OWNER, _LISTED, True, False),
     "someone the Bot does not list": ({}, "U0NOBODY9", _LISTED, True, False),
-    # ``*`` is never a one-to-one direct message (docs/decisions 2026-12-21).
+    # ``*`` covers everyone in a listed channel, never a one-to-one direct message.
     "anyone under * in a direct message": ({}, "U0NOBODY9", (OWNER, "*"), True, False),
     # A page the running server did not vouch for proves nothing, a replay included.
     "a page no running server vouched for": ({"live": "false"}, OWNER, _LISTED, False, False),
