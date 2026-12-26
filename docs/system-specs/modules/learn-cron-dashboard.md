@@ -5081,6 +5081,12 @@ chunk-entry leak: without it, `_flush_segment`'s trailing-run walk stops at the
 mid-run steer user message and the pre-steer `chunk` entries stay in
 `slot.messages` for the life of the process.
 
+Both cuts (this one and `_notice_segment_cut` below) do nothing once the end-of-turn
+flush saved the reply (`turn._reply_flushed`). They stay published while the turn is
+saved and its Stop hooks run, so a send, a steer or a notice in that time would
+otherwise save the same reply a second time and empty the `assistant_text` that the
+rest of the turn still reads (`test_queued_send_after_reply_saved.py`).
+
 **Backend — segment cut where the turn takes the steer in.** The model can go on
 with the old answer after the first cut, so that text and the answer to the steer
 would share one segment. When the backend's echo settles a pending steer,
