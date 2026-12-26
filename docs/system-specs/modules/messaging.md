@@ -7987,8 +7987,9 @@ one away, so the model's scratchpad is otherwise part of the answer), a pipe tab
 (flattened to one labelled bullet per row, the shape Slack adopted for mobile
 readability), and a `mermaid` fence (flattened to arrows under a `*Diagram*`
 heading, or kept as source under that same heading when the grammar is not one the
-reduction reads). The thinking reduction reads the reply line by line as it is
-shown: a tag inside a fenced block or inline code is text, so a reply about the
+reduction reads; a `sequenceDiagram` line is read by its first 1,000 characters,
+and a longer message is kept whole). The thinking reduction reads the reply line
+by line as it is shown: a tag inside a fenced block or inline code is text, so a reply about the
 tag, or a parser for it, arrives whole, and inside a block only its closer counts.
 `open_thinking_start` gives the same reading's open block, for the turn renderer's
 fold cut. Each emits Markdown rather than dialect, so `_convert_line`

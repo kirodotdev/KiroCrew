@@ -311,6 +311,10 @@ _GRAPH_EDGE_RE = re.compile(
 )
 # sequenceDiagram messages: ``Actor->>Actor: message``. A ``+`` or ``-`` before
 # the target activates or deactivates it; it is not part of the target's name.
+# On a line without a colon its time grows with the square of the length, so it
+# reads the first characters alone: both names, the arrow and the colon stand
+# there. It gets one character more, as it needs the first one of the message.
+_SEQ_HEAD_CHARS = 1000
 _SEQ_RE = re.compile(r"(\S+?)\s*(->>|-->>|->|-->)\s*[+-]?(\S+?):\s*(.+)")
 
 #: Indent every flattened edge carries, so the diagram reads as a block under
@@ -431,10 +435,12 @@ def _sequence_arrows(body: str) -> str:
     """A ``sequenceDiagram`` body as one indented message per line, or ``""``."""
     lines: list[str] = []
     for line in body.split("\n")[1:]:  # the first line is the diagram declaration
-        match = _SEQ_RE.match(line.strip())
+        line = line.strip()
+        match = _SEQ_RE.match(line[: _SEQ_HEAD_CHARS + 1])
         if not match:
             continue
         src, arrow_type, dst, message = match.groups()
+        message += line[_SEQ_HEAD_CHARS + 1 :]
         # Mermaid arrows read left-to-right, so every glyph points at dst. ">>" is
         # a solid arrowhead and "--" a dashed (reply) line; keeping the four types
         # visually distinct is what stops a dashed reply and a dashed open arrow
