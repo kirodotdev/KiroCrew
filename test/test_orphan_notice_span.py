@@ -13,8 +13,8 @@ from kiro_crew.subagent_manager import orphan_notice_fields as fields
 
 
 @pytest.fixture(autouse=True)
-def _resumable(monkeypatch):
-    monkeypatch.setattr(fields, "session_files_resumable", lambda sid, provider="": True)
+def _resumable(_floor_monkeypatch):
+    _floor_monkeypatch.setattr(fields, "session_files_resumable", lambda sid, provider="": True)
 
 
 def _hint(**state) -> str:

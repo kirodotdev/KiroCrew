@@ -1413,6 +1413,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Redacts INBOUND attacker-controllable provider metadata before it is
         # stored/displayed — a sanitizer on the way in, not an output boundary.
         "dashboard/handlers/mcp_discover.py",
+        # Re-redacts a registry row mcp_discover.py already redacted, after it drops
+        # controls that could have split a credential: the same inbound sanitizer
+        # on the way into the capability catalog, not an output boundary.
+        "dashboard/handlers/member_capability_catalog.py",
         # Inbound provider sanitization: check identities are stripped of URLs and
         # credentials before they enter canonical monitor state. The controller's
         # later agent-session injection is the registered output boundary.
