@@ -10,6 +10,7 @@ imports it, so the CI step that runs that module runs these too.
 from __future__ import annotations
 
 import functools
+import itertools
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -47,6 +48,14 @@ def _message(gateway: Gateway) -> str:
     return str(_send(gateway, POST_MESSAGE, case)["id"])
 
 
+#: Each make of a channel asks a name no earlier make on this gateway used.
+_MADE = itertools.count(1)
+
+
+def _fresh_channel(gateway: Any) -> dict[str, str]:
+    return {"name": f"contract-made-{next(_MADE)}"}
+
+
 def _in_channel(**extra: Any) -> Any:
     return lambda g: {"conversation_id": _channel(g), **extra}
 
@@ -57,7 +66,7 @@ ON_CASES: list[tuple[str, Case]] = [
     (STATUS, Case("the owner reads the status", OWNER, 200)),
     ("get_v1_crew_bot_messaging_users", Case("the owner reads the users", OWNER, 200)),
     ("get_v1_crew_bot_messaging_conversations", Case("the owner lists conversations", OWNER, 200)),
-    (CHANNELS, Case("the owner makes a channel", OWNER, 201, json={"name": "contract-made"})),
+    (CHANNELS, Case("the owner makes a channel", OWNER, 201, json=_fresh_channel)),
     (POST_MESSAGE, Case("the owner posts", OWNER, 201, json={"text": "hello"}, path=_in_channel())),
     (
         POST_MESSAGE,

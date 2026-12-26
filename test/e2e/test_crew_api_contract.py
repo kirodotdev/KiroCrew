@@ -241,6 +241,14 @@ def test_every_bot_messaging_route_has_an_on_case() -> None:
     assert routes == {op for op, _ in ON_CASES}
 
 
+def test_the_create_channel_on_case_asks_a_fresh_name_each_time() -> None:
+    # One gateway serves every run of the case, a repeated run included: a fixed
+    # name would answer 409 name_taken the second time.
+    [case] = [c for op, c in ON_CASES if op == "post_v1_crew_bot_messaging_channels"]
+    assert callable(case.json)
+    assert case.json(None)["name"] != case.json(None)["name"]
+
+
 @pytest.mark.parametrize(
     ("operation_id", "case"),
     [pytest.param(op, case, id=f"{op}:{case.name}") for op, case in ON_CASES],
