@@ -109,6 +109,7 @@
     "resource_subscribe": "Subscribe to resource",
     "resource_subscriptions": "List resource subscriptions",
     "resource_unsubscribe": "Unsubscribe from resource",
+    "subscribe": "Subscribe to events or changes",
     "aws_access": "Ask for AWS access",
     "permissions": "Ask for a Slack role or permission card",
     "schedule": "Schedule a wake-up of this chat",

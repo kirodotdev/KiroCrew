@@ -773,7 +773,11 @@ a new one, which starts unadopted.
 `*.listChanged` is deliberately absent from all of the above: those notifications
 are global broadcasts (`backend._GLOBAL_BROADCAST_NOTIFICATIONS`) and are safe to
 fan out to every attached stub. One that arrives on a `subscriptions/listen`
-stream carries that stream's listen id and goes to its listener only.
+stream carries that stream's listen id and goes to its listener only. A SEP-3415
+push frame (`notifications/events/*`, `list_changed` aside) carries its
+`events/stream` request id under the same key and goes to that subscriber only,
+tagged with the subscriber's own id (`_listen_stream_frame`); one tagged with any
+other request is dropped.
 
 Degradation detection is by PRESENCE of the capability key: in MCP an empty
 object is the standard way to advertise a capability that takes no sub-options,

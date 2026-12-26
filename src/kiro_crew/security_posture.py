@@ -82,6 +82,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # host.
         "pinned_memory.py",
         "chat_names.py",  # judges the name of a new chat; it emits nothing
+        # The Event service's resource source redacts a server's update text before it
+        # stores the owed window on disk; the wake it sends is built by the registered
+        # `dashboard/resource_wakes.py` sink, so this module emits nothing of its own.
+        "events/resource_source.py",
         # The cron MCP-check note reads a text as the bell will store it, to choose
         # which jobs to name; it keeps and emits none of it.
         "notifications/cron_mcp_check_note.py",

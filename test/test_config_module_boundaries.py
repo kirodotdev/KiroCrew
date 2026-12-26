@@ -291,6 +291,7 @@ _OWNER_CONFIG_IMPORTS = {
     "kiro_crew.config.integration_sections": {
         "kiro_crew.config.fields",
         "kiro_crew.config.sections_computer_use",
+        "kiro_crew.config.sections_mcp_events",
     },
     "kiro_crew.config.sections_defaults": {"kiro_crew.config.fields"},
     "kiro_crew.config.sections_agent_capacity": {"kiro_crew.config.fields"},
@@ -346,6 +347,7 @@ _OWNER_CONFIG_IMPORTS = {
         "kiro_crew.config.sections_defaults",
     },
     "kiro_crew.config.sections_computer_use": {"kiro_crew.config.fields"},
+    "kiro_crew.config.sections_mcp_events": {"kiro_crew.config.fields"},
     "kiro_crew.config.sections_decisions": {
         "kiro_crew.config.fields",
         "kiro_crew.config.sections_agent_fields",

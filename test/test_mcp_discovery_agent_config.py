@@ -576,6 +576,10 @@ class TestManagedToolsInProcessNamesOnly:
         import kiro_crew.mcp_tools.automation as automation_tools
 
         monkeypatch.setattr(automation_tools, "_store_is_set", lambda: True)
+        # And subscribe, listed only while MCP event subscriptions are on.
+        import kiro_crew.mcp_tools.automation_subscribe as subscribe_tool
+
+        monkeypatch.setattr(subscribe_tool, "_switch_on", lambda: True)
         # And the result tool: the full build never lists it (a session's policy adds
         # it), and the names-only build names it.
         import kiro_crew.mcp_tools.catalog.result as result_catalog

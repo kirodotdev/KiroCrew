@@ -23,6 +23,7 @@ from kiro_crew.config.fields import (
     field_default,
 )
 from kiro_crew.config.sections_computer_use import ComputerUseConfig  # noqa: F401
+from kiro_crew.config.sections_mcp_events import McpEventSubscriptionsConfig
 from kiro_crew.instances.constants import CONNECT_TIMEOUT_CEILING_SECS as _CONNECT_TIMEOUT_CEILING
 from kiro_crew.instances.constants import DEFAULT_MAX_RECOVERY_ATTEMPTS as _DEFAULT_MAX_RECOVERY
 from kiro_crew.instances.constants import DEFAULT_PROBE_FAILURE_THRESHOLD as _DEFAULT_PROBE_FAILS
@@ -482,6 +483,19 @@ class McpResourceSubscriptionsConfig:
             restart=True,
         ),
     )
+    event_service: bool = field(
+        default=False,
+        metadata=_meta(
+            "Durable Resource Wakes",
+            "Send resource wakes through the Event service into the chat's own "
+            "durable inbox instead of straight into the chat, so a wake that is "
+            "owed or waiting survives a gateway restart. Needs Resource "
+            "Subscriptions on and the chat wake inbox (channel_servers.wakes) set. "
+            "A wake keeps today's rights. Takes effect after a restart. "
+            "Default False -- opt-in.",
+            restart=True,
+        ),
+    )
     max_pinned_backends: int = field(
         default=16,
         metadata=_meta(
@@ -900,6 +914,13 @@ class McpGatewayConfig:
         metadata=_meta(
             "Resource Subscriptions",
             "MCP resource subscriptions a session keeps after its kiro-cli exits.",
+        ),
+    )
+    event_subscriptions: McpEventSubscriptionsConfig = field(
+        default_factory=McpEventSubscriptionsConfig,
+        metadata=_meta(
+            "Event Subscriptions",
+            "MCP event subscriptions a session keeps after its harness exits.",
         ),
     )
 
