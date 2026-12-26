@@ -6,7 +6,7 @@ from __future__ import annotations
 import errno
 import ntpath
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
@@ -14,7 +14,6 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.files import (
         _BROWSE_DEADLINE_SECS,
         _WIN_DRIVE_ROOT_RE,
-        _PartialListing,
         _PathProbeBusy,
         _probe_busy_response,
         _run_path_probe,
@@ -40,6 +39,37 @@ def _browse_entry_is_dir(entry) -> bool:
         return False
 
 
+class _PartialListing(list):
+    """A browse listing the deadline cut short: the reply carries ``truncated: true``."""
+
+    truncated = True
+
+
+def _scan_sorted(
+    base: str, key: Callable[[os.DirEntry[str]], Any], deadline: float | None
+) -> list[os.DirEntry[str]] | None:
+    """*base*'s entries sorted by *key*, or ``None`` when *deadline* passed first.
+
+    The deadline is checked per entry while the directory is still being read, and
+    before each key (which may stat), not only after the whole directory was read
+    and sorted. Without a deadline this is ``sorted(os.scandir(base), key=key)``.
+    """
+    keyed: list[tuple[Any, os.DirEntry[str]]] = []
+    scan = os.scandir(base)
+    try:
+        for entry in scan:
+            if deadline is not None and _walk_monotonic() >= deadline:
+                return None
+            keyed.append((key(entry), entry))
+    finally:
+        # Closed on the early return too, so the handle is not left for the
+        # collector. A stand-in scan without ``close`` (a list) has nothing to close.
+        close = getattr(scan, "close", None)
+        if close is not None:
+            close()
+    return [entry for _, entry in sorted(keyed, key=lambda pair: pair[0])]
+
+
 def _browse_dirs_sync(base: str, skip: set[str], *, bounded: bool = False) -> list[dict]:
     """Walk *base* one level deep and return its visible subdirectories.
 
@@ -54,7 +84,10 @@ def _browse_dirs_sync(base: str, skip: set[str], *, bounded: bool = False) -> li
     dirs: list[dict] = []
     deadline = _walk_monotonic() + _BROWSE_DEADLINE_SECS if bounded else None
     try:
-        for entry in sorted(os.scandir(base), key=lambda e: e.name.lower()):
+        entries = _scan_sorted(base, lambda e: e.name.lower(), deadline)
+        if entries is None:
+            return _PartialListing()
+        for entry in entries:
             if deadline is not None and _walk_monotonic() >= deadline:
                 return _PartialListing(dirs)
             if not _browse_entry_is_dir(entry):
@@ -94,9 +127,12 @@ def _browse_files_sync(
         # Sort: dirs before files, then alphabetical. The key must not raise
         # on an unreadable child: DirEntry.is_dir stats the target, so one
         # bad sibling would abort sorted() and empty the whole listing.
-        for entry in sorted(
-            os.scandir(base), key=lambda e: (not _browse_entry_is_dir(e), e.name.lower())
-        ):
+        entries = _scan_sorted(
+            base, lambda e: (not _browse_entry_is_dir(e), e.name.lower()), deadline
+        )
+        if entries is None:
+            return _PartialListing(), _PartialListing()
+        for entry in entries:
             if deadline is not None and _walk_monotonic() >= deadline:
                 return _PartialListing(dirs), _PartialListing(files)
             # An entry that cannot even be classified is skipped, not fatal:

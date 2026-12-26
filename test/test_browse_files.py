@@ -416,15 +416,22 @@ class TestBrowseFiles:
         assert ran_on[0] != loop_thread
 
 
-def _clock(monkeypatch, step: float) -> None:
-    """Each read of the listing's clock is *step* seconds after the one before."""
+def _clock(monkeypatch, *reads: float, step: float | None = None) -> None:
+    """Drive the listing's clock: the given reads in order, or *step* apart.
+
+    Past the given reads the clock stays at the last one, so a test that gave too
+    few never sees the clock run back.
+    """
     from kiro_crew.dashboard.handlers import files
 
-    now = {"t": 0.0}
+    queue = list(reads)
+    now = {"t": reads[-1] if reads else 0.0}
 
     def monotonic() -> float:
+        if queue:
+            return queue.pop(0)
         value = now["t"]
-        now["t"] += step
+        now["t"] += step if step is not None else 0.0
         return value
 
     monkeypatch.setattr(files, "_walk_monotonic", monotonic)
@@ -436,13 +443,26 @@ class TestTheListingDeadline:
     def test_files_listing_stops_at_the_deadline(self, tmp_path, monkeypatch):
         for name in ("a.txt", "b.txt", "c.txt"):
             (tmp_path / name).write_text("x")
-        # Read once to set the deadline, then once per entry: the second entry is
-        # reached 12 s in, past the 10 s deadline.
-        _clock(monkeypatch, 6.0)
+        # Deadline set at 0, three entries read by 3 s, the first one kept at 4 s,
+        # the second reached at 11 s, past the 10 s deadline.
+        _clock(monkeypatch, 0, 1, 2, 3, 4, 11, 12)
 
         dirs, files = _browse_files_sync(str(tmp_path), set(), bounded=True)
 
         assert [f["name"] for f in files] == ["a.txt"]
+        assert getattr(files, "truncated", False) and getattr(dirs, "truncated", False)
+
+    def test_a_listing_still_reading_the_folder_at_the_deadline_stops_there(
+        self, tmp_path, monkeypatch
+    ):
+        for name in ("a.txt", "b.txt", "c.txt"):
+            (tmp_path / name).write_text("x")
+        # The second entry is read at 11 s: nothing more is read, sorted or kept.
+        _clock(monkeypatch, 0, 1, 11)
+
+        dirs, files = _browse_files_sync(str(tmp_path), set(), bounded=True)
+
+        assert files == [] and dirs == []
         assert getattr(files, "truncated", False) and getattr(dirs, "truncated", False)
 
     def test_dirs_listing_stops_at_the_deadline(self, tmp_path, monkeypatch):
@@ -450,7 +470,7 @@ class TestTheListingDeadline:
 
         for name in ("a", "b", "c"):
             (tmp_path / name).mkdir()
-        _clock(monkeypatch, 6.0)
+        _clock(monkeypatch, 0, 1, 2, 3, 4, 11, 12)
 
         dirs = _browse_dirs_sync(str(tmp_path), set(), bounded=True)
 
@@ -460,7 +480,7 @@ class TestTheListingDeadline:
     def test_a_listing_inside_the_deadline_is_whole(self, tmp_path, monkeypatch):
         for name in ("a.txt", "b.txt"):
             (tmp_path / name).write_text("x")
-        _clock(monkeypatch, 0.001)
+        _clock(monkeypatch, step=0.001)
 
         dirs, files = _browse_files_sync(str(tmp_path), set(), bounded=True)
 
@@ -471,7 +491,7 @@ class TestTheListingDeadline:
     async def test_the_reply_says_it_stopped_early(self, tmp_path, mock_sel, monkeypatch):
         for name in ("a.txt", "b.txt"):
             (tmp_path / name).write_text("x")
-        _clock(monkeypatch, 6.0)
+        _clock(monkeypatch, 0, 1, 2, 3, 11)
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get(
                 "/api/browse-files", params={"path": str(tmp_path), "deadline": "1"}
@@ -484,7 +504,7 @@ class TestTheListingDeadline:
         """An app or API caller may wait longer than the dashboard: no deadline for it."""
         for name in ("a.txt", "b.txt", "c.txt"):
             (tmp_path / name).write_text("x")
-        _clock(monkeypatch, 6.0)
+        _clock(monkeypatch, step=6.0)
 
         dirs, files = _browse_files_sync(str(tmp_path), set())
 
@@ -497,7 +517,7 @@ class TestTheListingDeadline:
     ):
         for name in ("a.txt", "b.txt"):
             (tmp_path / name).write_text("x")
-        _clock(monkeypatch, 6.0)
+        _clock(monkeypatch, step=6.0)
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get("/api/browse-files", params={"path": str(tmp_path)})
             data = await resp.json()

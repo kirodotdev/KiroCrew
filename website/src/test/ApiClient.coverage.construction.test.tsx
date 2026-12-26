@@ -239,6 +239,15 @@ describe('query-string builders', () => {
     expect(call(4).url).toBe('/api/file-diff?path=%2Frepo%2Fa%20b.ts')
   })
 
+  it('a listing the gateway cut short rejects as the read timing out, not as a complete folder', async () => {
+    fetchMock.mockResolvedValueOnce(okJson({ path: '/a', parent: '/', dirs: [], truncated: true }))
+    await expect(api.browseDirs('/a')).rejects.toMatchObject({ name: 'TimeoutError' })
+    fetchMock.mockResolvedValueOnce(okJson({ path: '/a', parent: '/', dirs: [], files: [], truncated: true }))
+    await expect(api.browseFiles('/a')).rejects.toMatchObject({ name: 'TimeoutError' })
+    fetchMock.mockResolvedValueOnce(okJson({ path: '/a', parent: '/', dirs: [], files: [] }))
+    await expect(api.browseFiles('/a')).resolves.toMatchObject({ path: '/a' })
+  })
+
   it('the two Files listings ask for hidden files only while the toggle is on', async () => {
     localStorage.removeItem(SHOW_HIDDEN_FILES_KEY)
     try {

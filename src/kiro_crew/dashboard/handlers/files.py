@@ -138,6 +138,8 @@ from kiro_crew.dashboard.file_api.browse import (  # noqa: F401
     _browse_parent,
     _create_browse_dir_sync,
     _is_windows_drive_root,
+    _PartialListing,
+    _scan_sorted,
     api_browse_create_dir,
 )
 from kiro_crew.dashboard.file_api.channel_upload import (  # noqa: F401
@@ -774,12 +776,6 @@ def _walk_monotonic() -> float:
 #: stops there and answers with what it kept. It reads ``_walk_monotonic``, so a
 #: deadline test drives it the same way. Module-level so a test can shrink it.
 _BROWSE_DEADLINE_SECS = 10.0
-
-
-class _PartialListing(list):
-    """A browse listing the deadline cut short: the reply carries ``truncated: true``."""
-
-    truncated = True
 
 
 # Hard ceiling on the caller-supplied ``limit`` of /api/file-search. The walk
