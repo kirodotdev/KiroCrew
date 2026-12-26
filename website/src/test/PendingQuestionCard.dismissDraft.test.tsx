@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 
 vi.mock('../pages/chat/shared-crew/useRaisedBy', () => ({ useRaisedBy: () => '' }))
@@ -10,7 +10,10 @@ vi.mock('../utils/composerRestore', async (actual) => ({
 }))
 import PendingQuestionCard from '../components/PendingQuestionCard'
 import { createTestStore } from './helpers'
+import { store as appStore, useAppSelector } from '../store'
+import { useComposerCards } from '../hooks/useWebSocket'
 import { api, ApiError } from '../api/client'
+import { registerQuestionDraftTarget } from '../lib/questionDraftHandBack'
 import { resolveQuestionCard, setQuestionCard } from '../store/chatSlice'
 
 /** Dismiss hands a card's unsent answer back to the composer, as an expired card does, with no notice:
@@ -101,19 +104,73 @@ describe('PendingQuestionCard dismiss with a draft', () => {
     expect(restore).toHaveBeenCalledWith('chat-1', 'ap-south-2')
   })
 
-  it('hands back the draft of a blocking ask whose retirement frame beat the dismiss reply', async () => {
-    const store = withCard({ ask_id: 'ask-1' })
-    vi.spyOn(api, 'answerQuestion').mockImplementation((() => {
-      store.dispatch(resolveQuestionCard({ ask_id: 'ask-1' }))
-      return Promise.resolve({ ok: true })
-    }) as never)
-    renderCard(store)
-    typeAnswer('ap-south-1')
-    dismiss()
+  /** Press -> edit -> retirement frame -> reply, on the app store with composerCards subscribed as
+   *  useWebSocket does. The card is mounted only while its slot holds a question, as the desktop
+   *  panel mounts it, so the frame unmounts it before the reply lands. */
+  const frameFirst = async (slot: string, { compact = false, press = dismiss, reason = 'dismissed' } = {}) => {
+    const hook = renderHook(() => useComposerCards(appStore.dispatch))
+    const cards = hook.result.current
+    const detach = appStore.subscribe(cards.onQuestionStateChange)
+    const askId = `ask-${slot}`
+    const Shown = () => useAppSelector((st) => st.chat.pendingQuestions?.[slot])
+      ? (compact ? <PendingQuestionCard compact slotKey={slot} onFallbackSend={vi.fn()} /> : <PendingQuestionCard slotKey={slot} onFallbackSend={vi.fn()} />)
+      : null
+    try {
+      act(() => { appStore.dispatch(setQuestionCard({ slot, ask_id: askId, questions: QUESTIONS })) })
+      let land: (value: unknown) => void = () => {}
+      vi.spyOn(api, 'answerQuestion').mockImplementation((() => new Promise((resolve) => { land = resolve })) as never)
+      const view = render(<Provider store={appStore}><Shown /></Provider>)
+      typeAnswer('ap-south-1')
+      press()
+      typeAnswer('ap-south-2')
+      act(() => cards.onQuestionCardResolved({ slot, ask_id: askId, reason }))
+      expect(screen.queryByPlaceholderText(/custom answer/i)).toBeNull()
+      expect(restore).not.toHaveBeenCalled()
+      land({ ok: true })
+      await waitFor(() => expect(appStore.getState().chat.questionRequestsInFlight?.[askId]).toBeFalsy())
+      expect(appStore.getState().chat.restoredQuestionNotices?.[slot]).toBeUndefined()
+      view.unmount()
+    } finally {
+      detach()
+      hook.unmount()
+      act(() => { appStore.dispatch(resolveQuestionCard({ ask_id: askId })) })
+    }
+  }
 
-    await waitFor(() => expect(store.getState().chat.questionRequestsInFlight?.['ask-1']).toBeFalsy())
+  it('hands back the draft as it stood at the retirement frame when that frame beat the dismiss reply', async () => {
+    await frameFirst('chat-race')
     expect(restore).toHaveBeenCalledTimes(1)
-    expect(restore).toHaveBeenCalledWith('chat-1', 'ap-south-1')
+    expect(restore).toHaveBeenCalledWith('chat-race', 'ap-south-2')
+  })
+
+  it('hands a draft to the slot\u2019s registered target (the desktop panel) when the frame beat the dismiss reply', async () => {
+    const handBack = vi.fn()
+    const release = registerQuestionDraftTarget('panel-race', handBack)
+    try { await frameFirst('panel-race', { compact: true }) } finally { release() }
+    expect(handBack).toHaveBeenCalledTimes(1)
+    expect(handBack).toHaveBeenCalledWith('ap-south-2')
+    expect(restore).not.toHaveBeenCalled()
+  })
+
+  it('keeps an answer that went out when a withdrawal frame beat the submit reply', async () => {
+    await frameFirst('submit-race', { press: () => fireEvent.click(screen.getByText('Submit')), reason: 'withdrawn' })
+    expect(restore).not.toHaveBeenCalled()
+  })
+
+  it('hands a dismissed draft to the slot\u2019s registered target, not a chat composer', async () => {
+    vi.spyOn(api, 'answerQuestion').mockResolvedValue({ ok: true } as never)
+    const handBack = vi.fn()
+    const release = registerQuestionDraftTarget('chat-1', handBack)
+    try {
+      const store = withCard({ ask_id: 'ask-1' })
+      render(<Provider store={store}><PendingQuestionCard compact slotKey="chat-1" onFallbackSend={vi.fn()} /></Provider>)
+      typeAnswer('ap-south-1')
+      dismiss()
+      await waitFor(() => expect(store.getState().chat.pendingQuestions?.['chat-1']).toBeUndefined())
+    } finally { release() }
+    expect(handBack).toHaveBeenCalledTimes(1)
+    expect(handBack).toHaveBeenCalledWith('ap-south-1')
+    expect(restore).not.toHaveBeenCalled()
   })
 
   it('hands back the draft of a card a newer ask displaced during a dismiss that 404s', async () => {

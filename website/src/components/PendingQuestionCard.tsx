@@ -177,16 +177,15 @@ export default function PendingQuestionCard(props: PendingQuestionCardProps) {
 
   /* A dismissed card's unsent picks go back to the composer, as an expired card's
      do, with no notice: the user dismissed it, so the text in their composer is
-     expected. composerCards hands back only cards the server retires: on a landed
-     dismiss the settled mark makes it drop any draft it stashed mid-request.
-     The draft is read from the store when the request ends, never from the press:
+     expected. The draft is read from the store when the request ends, never from the press:
      an edit made while the request ran is part of it, and a card a newer one took
      off screen meanwhile still holds its draft in `displacedQuestions`. A card in
      neither place was retired during the request (the server broadcasts a dismissed
-     ask's retirement before it replies). A landed dismiss then hands back the press's
-     copy, since its settled mark drops composerCards' stash; a 404 leaves the card
-     unsettled, so the stash hands it back and `fromPress` stays off. */
-  const handBackDraft = ({ fromPress = true } = {}) => {
+     ask's retirement before it replies): composerCards stashed the draft (if any) as it stood
+     at that frame and hands it back when the dismiss settles, so a blocking card never
+     falls back to the press's copy. Only a stateless card, which composerCards does
+     not stash, falls back to it. */
+  const handBackDraft = ({ fromPress = !askId } = {}) => {
     const id = askId || pending.serverCardId
     const held = id ? questionCardById(chatStore.getState().chat, id) : undefined
     handBackQuestionDraft(held ?? (fromPress ? pending : undefined), dispatch, { notice: false })

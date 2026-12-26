@@ -20,12 +20,23 @@ export function questionCardById(chat: Pick<ChatState, 'pendingQuestions' | 'dis
       .map(([slot, held]) => ({ slot, ask_id: held[id].ask ? id : undefined, questions: [], ...held[id] }))[0]
 }
 
-/** Hand a retired card's unsent picks to its composer, with a slice notice that survives the chat_done refresh.
+/** Where a slot's handed-back drafts go when not to its chat composer: the desktop agent panel's field. */
+const handBackTargets = new Map<string, (text: string) => void>()
+
+/** Send `slot`'s handed-back drafts to `target` until the returned release is called. */
+export function registerQuestionDraftTarget(slot: string, target: (text: string) => void): () => void {
+  handBackTargets.set(slot, target)
+  return () => { if (handBackTargets.get(slot) === target) handBackTargets.delete(slot) }
+}
+
+/** Hand a retired card's unsent picks to its composer (or the slot's registered target), with a slice notice that survives the chat_done refresh.
  *  `notice: false` skips the notice, whose words say the agent stopped waiting: wrong when the user dismissed. */
 export function handBackQuestionDraft(card: PendingQuestion | undefined, dispatch: (action: unknown) => void, { notice = true } = {}): boolean {
   const text = questionDraftText(card)
   if (!card || !text) return false
-  restoreToComposer(card.slot, text)
+  const target = handBackTargets.get(card.slot)
+  if (target) target(text)
+  else restoreToComposer(card.slot, text)
   if (notice) dispatch(setQuestionNotice({ slot: card.slot, message: answerRestoredNotice(card.questions), kind: 'restored' }))
   return true
 }
