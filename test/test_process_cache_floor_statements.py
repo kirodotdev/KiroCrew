@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from process_cache_floor_statements import FloorStatements
 
 
@@ -89,6 +90,44 @@ def test_a_reset_named_helper_of_the_module_counts_and_another_call_does_not(tmp
 
     assert statements.resets("c.py", "_z")
     assert not statements.resets("c.py", "_w")
+
+
+def test_a_reset_helper_that_only_mentions_the_cache_does_not_count(tmp_path) -> None:
+    src = _src(
+        tmp_path,
+        {
+            "d.py": "\n".join(
+                [
+                    "_v = None",
+                    "def shutdown():",
+                    "    '''Flush what _v holds.'''",
+                    "    if _v is not None:",
+                    "        _v.flush()",
+                ]
+            )
+        },
+    )
+    floor = "def _stop():\n    sys.modules.get('kiro_crew.d').shutdown()\n"
+
+    assert not FloorStatements([floor], src).resets("d.py", "_v")
+
+
+@pytest.mark.parametrize(
+    "decorator",
+    ["@pytest.fixture", "@pytest.fixture(autouse=True, scope='session')"],
+)
+def test_an_opt_in_or_session_fixture_resets_nothing_per_test(tmp_path, decorator) -> None:
+    src = _src(tmp_path, {"e.py": "_pool = None\n"})
+    floor = "\n".join(
+        [
+            decorator,
+            "def _pools():",
+            "    yield",
+            "    sys.modules.get('kiro_crew.e')._pool = None",
+        ]
+    )
+
+    assert not FloorStatements([floor], src).resets("e.py", "_pool")
 
 
 def test_a_reset_through_a_mirror_facade_reaches_its_owner(tmp_path) -> None:

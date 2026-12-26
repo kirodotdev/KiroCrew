@@ -1,10 +1,9 @@
 ﻿"""Which module caches the test floor resets, read one floor statement at a time.
 
 A cache counts as reset only when ONE top-level statement of a floor file (a guard, a
-helper, one entry of a module table) names both its module and the cache. A word match
-over the whole floor text would also accept a cache whose name and module stem appear
-in unrelated statements (``crew_log/lease.py::_held`` matched "lease" in a comment and
-another module's ``_held``), and the ratchet would then let it ship with no reset.
+helper, one entry of a module table) names both its module and the cache. The name and
+the module in two unrelated statements do not count. A fixture a test must request by
+name, or one scoped wider than a test, resets nothing per test and is not read.
 
 A statement names a module through any of these spellings:
 
@@ -16,10 +15,11 @@ A statement names a module through any of these spellings:
 * a facade that serves it: a ``_facade_mirror`` module's ``_OWNERS``, or the parts a
   ``_facade_compose`` module imports ``as _<name>``.
 
-It names the cache when the cache's name is a word of the statement, of a floor helper
-the statement calls, or of a top-level function of the cache's own module the statement
-calls by name or by string (``module.reset_for_testing()``,
-``getattr(module, "reset_for_testing")``), or of a function that one calls in turn.
+It names the cache when the cache's name is a word of the statement or of a floor
+helper the statement calls, or when the statement calls (by attribute, name or string:
+``module.reset_for_testing()``, ``getattr(module, "reset_for_testing")``) a top-level
+function of the cache's own module whose name says it resets, and that function, or a
+module function it calls, rebinds the cache through ``global`` or ``.clear()``s it.
 
 Plain module, never collected.
 """
@@ -66,6 +66,48 @@ def _fold(node: ast.AST, consts: dict[str, str]) -> str | None:
 
 def _words(node: ast.AST, lines: list[str]) -> set[str]:
     return set(_WORD.findall("\n".join(lines[node.lineno - 1 : node.end_lineno])))
+
+
+def _span_words(node: ast.AST) -> set[str]:
+    """The words of *node* itself, not of the lines it shares with its neighbours."""
+    return set(_WORD.findall(ast.unparse(node)))
+
+
+def _runs_per_test(node: ast.AST) -> bool:
+    """False for a fixture a test must ask for by name, or one that outlives a test."""
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return True
+    for deco in node.decorator_list:
+        call = deco if isinstance(deco, ast.Call) else None
+        target = call.func if call is not None else deco
+        if ast.unparse(target) not in ("pytest.fixture", "fixture"):
+            continue
+        keywords = {k.arg: k.value for k in call.keywords} if call is not None else {}
+        autouse = keywords.get("autouse")
+        scope = keywords.get("scope")
+        if not (isinstance(autouse, ast.Constant) and autouse.value is True):
+            return False
+        if scope is not None and not (isinstance(scope, ast.Constant) and scope.value == "function"):
+            return False
+    return True
+
+
+def _rebinds(func: ast.AST) -> set[str]:
+    """The names *func* rebinds or deletes through ``global``, or calls ``.clear()`` on."""
+    declared = {n for g in ast.walk(func) if isinstance(g, ast.Global) for n in g.names}
+    found: set[str] = set()
+    for sub in ast.walk(func):
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+            if sub.id in declared:
+                found.add(sub.id)
+        elif (
+            isinstance(sub, ast.Call)
+            and isinstance(sub.func, ast.Attribute)
+            and sub.func.attr == "clear"
+            and isinstance(sub.func.value, ast.Name)
+        ):
+            found.add(sub.func.value.id)
+    return found
 
 
 def _facade_parts(src_root: Path) -> dict[str, tuple[str, ...]]:
@@ -192,10 +234,12 @@ class FloorStatements:
                 for key, entry in zip(value.keys, value.values):
                     if key is None:
                         continue
-                    words = _words(entry, lines)
+                    words = _span_words(entry)
                     if isinstance(entry, ast.Name) and entry.id in tables:
-                        words |= _words(tables[entry.id], lines)
+                        words |= _span_words(tables[entry.id])
                     self._add(modules(key), words)
+                continue
+            if not _runs_per_test(node):
                 continue
             named = modules(node)
             if not named:
@@ -213,19 +257,26 @@ class FloorStatements:
             self._units.append((frozenset(modules), frozenset(words)))
 
     def _module_functions(self, rel: str) -> dict[str, frozenset[str]]:
-        """Each top-level function of *rel* -> its words, with those of the functions it names."""
+        """Each top-level function of *rel* -> the names it, or a module function it calls,
+        rebinds or clears."""
         if rel in self._functions:
             return self._functions[rel]
-        text = (self._src_root / rel).read_text(encoding="utf-8")
-        lines = text.splitlines()
-        own = {
-            n.name: _words(n, lines)
-            for n in ast.parse(text).body
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        tree = ast.parse((self._src_root / rel).read_text(encoding="utf-8"))
+        funcs = {
+            n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        own = {name: _rebinds(func) for name, func in funcs.items()}
+        calls = {
+            name: {
+                c.func.id
+                for c in ast.walk(func)
+                if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id in funcs
+            }
+            for name, func in funcs.items()
         }
         self._functions[rel] = {
-            name: frozenset(words.union(*(own[w] for w in words if w in own and w != name)))
-            for name, words in own.items()
+            name: frozenset(own[name].union(*(own[c] for c in calls[name] if c != name)))
+            for name in funcs
         }
         return self._functions[rel]
 
