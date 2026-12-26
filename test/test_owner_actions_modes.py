@@ -533,6 +533,7 @@ def kept(monkeypatch, tmp_path) -> Any:
     monkeypatch.setattr(notes, "_kept_key", lambda p: b"k" * 32)
     # The app still holds the approved kind at the yes (``run_now`` reads it again).
     monkeypatch.setattr(flow, "_may_ask", _allowed)
+    monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda app: True)
     return path
 
 

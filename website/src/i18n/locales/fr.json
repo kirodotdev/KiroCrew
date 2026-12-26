@@ -7498,7 +7498,7 @@
         "attach_notice": "Un pod y tourne en tant que {{user}} et peut lire et modifier les fichiers de cet utilisateur.",
         "attach_key_notice": "Un pod y tourne en tant que {{user}}, peut lire et modifier les fichiers de cet utilisateur et reçoit la clé API Kiro des pods."
       },
-      "owner_action_pod_hint": "Un pod est une copie de {{productName}} qui fait le travail de cette app ; {{user}} est le compte qu'il utilise sur cette machine.",
+      "owner_action_pod_hint": "{{user}} est le compte que le pod utilise sur cette machine.",
       "owner_action_undo_attach": "Pour revenir en arrière plus tard, demande à l'app de déconnecter cette machine.",
       "owner_action_undo_key": "Pour revenir en arrière plus tard, demande à l'app de retirer la clé des pods enregistrée : elle est alors supprimée de chaque machine rattachée, et un pod déjà en marche continue de s'en servir pour se connecter jusqu'à son redémarrage.",
       "owner_action_key_hint": "Chaque nouveau pod garde une copie de cette clé sur sa machine et se connecte à Kiro avec. Un pod est une copie de {{productName}} qui fait le travail d'une app.",

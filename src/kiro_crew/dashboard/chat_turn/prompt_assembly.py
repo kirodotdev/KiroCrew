@@ -1036,6 +1036,10 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # about timed-out results and can read them from disk. Settled or put
         # back in _turn_settle_debts; a notice the message already carries (a
         # verbatim replay) is not prepended twice.
+        # Imported here: this function runs under ``chat_runner``'s globals.
+        from kiro_crew.owner_actions import notes as owner_notes
+
+        owner_notes.adopt(state, slot, session_key)
         if slot._pending_subagent_failures:
             failures = slot._pending_subagent_failures[:]
             slot._pending_subagent_failures.clear()

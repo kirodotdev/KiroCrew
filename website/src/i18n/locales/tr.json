@@ -2656,7 +2656,7 @@
         "attach_notice": "Oradaki bir pod {{user}} olarak çalışır ve o kullanıcının dosyalarını okuyup değiştirebilir.",
         "attach_key_notice": "Oradaki bir pod {{user}} olarak çalışır, o kullanıcının dosyalarını okuyup değiştirebilir ve pod'ların Kiro API anahtarını alır."
       },
-      "owner_action_pod_hint": "Pod, bu uygulamanın işini yapan bir {{productName}} kopyasıdır; {{user}}, onun o makinede kullandığı hesaptır.",
+      "owner_action_pod_hint": "{{user}}, pod'un o makinede kullandığı hesaptır.",
       "owner_action_undo_attach": "Bunu daha sonra geri almak için uygulamadan bu makinenin bağlantısını kesmesini iste.",
       "owner_action_undo_key": "Bunu daha sonra geri almak için uygulamadan kayıtlı pod anahtarını kaldırmasını iste: anahtar o zaman bağlı her makineden silinir, zaten çalışan bir pod ise yeniden başlayana kadar onunla oturum açmaya devam eder.",
       "owner_action_key_hint": "Her yeni pod bu anahtarın bir kopyasını kendi makinesinde tutar ve onunla Kiro'da oturum açar. Pod, bir uygulamanın işini yapan bir {{productName}} kopyasıdır.",

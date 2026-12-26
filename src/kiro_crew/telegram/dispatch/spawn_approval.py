@@ -22,11 +22,13 @@ from kiro_crew.messaging.link import (
     parse_session_key,
 )
 from kiro_crew.messaging.renderer import new_approval_nonce
-from kiro_crew.messaging.spawn_approval_delivery import prompt_heading
+from kiro_crew.messaging.spawn_approval_delivery import OWNER_QUESTION_PREFIX, prompt_heading
 from kiro_crew.telegram.renderer import _display_safe
 from kiro_crew.telegram.transport import forum_gate_outcome
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from kiro_crew.subagent import HostSpawnDecision
     from kiro_crew.telegram.transport_dispatch import TelegramDispatcher
 
@@ -49,7 +51,11 @@ OWNER_HEADER = "Your yes is asked:"
 
 
 async def deliver_owner_question(
-    self: TelegramDispatcher, request_id: str, text: str, session_key: str
+    self: TelegramDispatcher,
+    request_id: str,
+    text: str,
+    session_key: str,
+    on_posted: Callable[[], None] | None = None,
 ) -> bool | str | None:
     """Ask the conversation's owner core's line *text* for an owner action.
 
@@ -62,7 +68,13 @@ async def deliver_owner_question(
     if not _owner_can_answer(self, session_key):
         return None
     answer = await deliver_spawn_approval(
-        self, f"owner:{request_id}", text, session_key, header=OWNER_HEADER, one_time_only=True
+        self,
+        f"{OWNER_QUESTION_PREFIX}{request_id}",
+        text,
+        session_key,
+        header=OWNER_HEADER,
+        one_time_only=True,
+        on_posted=on_posted,
     )
     from kiro_crew.messaging.spawn_approval_delivery import owner_answer_of
 
@@ -94,6 +106,7 @@ async def deliver_spawn_approval(
     *,
     header: str = "",
     one_time_only: bool = False,
+    on_posted: Callable[[], None] | None = None,
 ) -> bool | HostSpawnDecision | None:
     """Post a spawn-approval prompt to the ORIGINATING Telegram conversation.
 
@@ -234,6 +247,8 @@ async def deliver_spawn_approval(
             )
             return None
 
+        if on_posted is not None:
+            on_posted()
         decider = facade.TelegramApprovalDecider(session_key=session_key)
         event = SimpleNamespace(request_id=rid)
         approved = bool(await decider(event))

@@ -10,6 +10,7 @@ Supports both exact paths and path parameters (e.g. /tasks/{task_id}/comments).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -25,6 +26,15 @@ from kiro_crew.sel import sel
 
 #: The code of the 502 that answers for an app route handler that raised.
 ROUTE_FAILED = "app_route_failed"
+
+
+class RouteFailed(web.Response):
+    """Core's own 502 for an app route handler that raised (:data:`ROUTE_FAILED`).
+
+    Its type, never its body, tells it from an app's own answer: an app may answer the
+    same code itself (``apps.owner_action_calls`` reads a raised ``perform`` handler as an
+    end nobody knows, and an app's own answer as the app's)."""
+
 
 logger = logging.getLogger(__name__)
 
@@ -355,14 +365,17 @@ class RouteRegistry:
                 exc,
             )
             logger.debug("App %s route %s traceback", app_name, route_name, exc_info=True)
-            return web.json_response(
-                {
-                    "error": "app route failed",
-                    "code": ROUTE_FAILED,
-                    "app": app_name,
-                    "route": route_name,
-                },
+            return RouteFailed(
+                text=json.dumps(
+                    {
+                        "error": "app route failed",
+                        "code": ROUTE_FAILED,
+                        "app": app_name,
+                        "route": route_name,
+                    }
+                ),
                 status=502,
+                content_type="application/json",
             )
 
     async def dispatch(self, request: web.Request) -> web.Response:

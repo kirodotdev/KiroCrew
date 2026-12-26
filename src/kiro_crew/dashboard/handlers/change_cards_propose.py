@@ -11,6 +11,7 @@ Every helper is read from ``change_cards`` at call time, so a test's patch of
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -42,7 +43,12 @@ async def propose_in_slot(
     ):
         raise routes.CardError(403, "app_only", "only the owner can propose this change")
     try:
-        params = catalog.validate_params(kind, params)
+        if kind == catalog.KIND_OWNER_ACTION:
+            # An app's own kind is read from its manifest: off the event loop, where the
+            # read waits out a Windows sharing violation (``read_bytes_with_retry``).
+            params = await asyncio.to_thread(catalog.validate_params, kind, params)
+        else:
+            params = catalog.validate_params(kind, params)
         params = await cards.resolve_params(kind, params)
         cards.check_param_text(params)
         reason = cards.clean_reason(reason)

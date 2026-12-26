@@ -21,9 +21,12 @@ KIND_OWNER_ACTION = "owner.action"
 PERFORM_ROUTE = "/api/owner-actions/perform"
 #: Seconds an owner action card stays answerable.
 TTL_SECONDS = 3600
-#: The key under the card's ``result`` naming who pressed it (the perform route writes
+#: The key under the card's ``result`` naming who pressed it (an admitted press writes
 #: ``{"caller", "owner"}``), which :func:`summary` reads.
 ANSWERED_BY = "answered_by"
+#: The key under a cancelled card's ``result`` that says the owner pressed Decline, which a
+#: card cancelled because its chat closed does not carry.
+DECLINED_KEY = "declined"
 #: The card's result naming what its status cannot: ``{"staged_only": true,
 #: "manual_restart"}`` when a cutover staged the new checkout and restarted nothing.
 OUTCOME = "outcome"
@@ -61,7 +64,9 @@ def _small(value: Any, name: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise _fail("invalid_param", f"'{name}' must be an object")
     try:
-        size = len(json.dumps(value, ensure_ascii=False))
+        # ASCII escapes, as the card's record is measured (``change_cards``): what fits
+        # here fits there, whatever characters it holds.
+        size = len(json.dumps(value))
     except (TypeError, ValueError):
         raise _fail("invalid_param", f"'{name}' must be JSON") from None
     if size > _MAX_PART_BYTES:
@@ -112,7 +117,12 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
     """Fill *out* (title, changes, risk, apply)."""
     from kiro_crew.change_card_catalog_kinds import RISK_CODE_EXEC, RISK_NORMAL
     from kiro_crew.change_card_catalog_plans import _display, _user_fill, _with_fills, step
-    from kiro_crew.owner_actions.request_kinds import attach_rows, attach_title, kind_for
+    from kiro_crew.owner_actions.request_kinds import (
+        attach_rows,
+        attach_title,
+        kind_for,
+        machines_that_get_the_key,
+    )
 
     del snapshot
     spec = kind_for(str(p["app"]), str(p["kind"]))
@@ -129,6 +139,10 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
             out["changes"].append(
                 {"label": label[:1].upper() + label[1:], "after": _display(value)}
             )
+    if machines := machines_that_get_the_key(dict(p["facts"])):
+        out["changes"].append(
+            {"label": "Machines that get a copy of the key", "after": _display(machines)}
+        )
     out["risk"] = RISK_CODE_EXEC if p["kind"] == "host.attach" else RISK_NORMAL
     body = {"request_id": p["request_id"]}
     if spec is not None and spec.secret:
@@ -189,6 +203,7 @@ def summary(
 
 __all__ = [
     "ANSWERED_BY",
+    "DECLINED_KEY",
     "OUTCOME",
     "OUTCOME_UNKNOWN",
     "is_outcome_unknown",

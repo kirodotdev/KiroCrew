@@ -34,10 +34,16 @@ from kiro_crew.discord.transport_dispatch_origin import _CHANNEL, _CHAT_TYPE_THR
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.identity import channel_inbound_permitted
 from kiro_crew.messaging.link import CHAT_TYPE_DIRECT, parse_session_key
-from kiro_crew.messaging.spawn_approval_delivery import prompt_heading, unpressed_wait_answer
+from kiro_crew.messaging.spawn_approval_delivery import (
+    OWNER_QUESTION_PREFIX,
+    prompt_heading,
+    unpressed_wait_answer,
+)
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from kiro_crew.discord.transport_dispatch import DiscordDispatcher
     from kiro_crew.subagent import HostSpawnDecision
 
@@ -50,7 +56,11 @@ OWNER_HEADER = "Your yes is asked:"
 
 
 async def deliver_owner_question(
-    self: DiscordDispatcher, request_id: str, text: str, session_key: str
+    self: DiscordDispatcher,
+    request_id: str,
+    text: str,
+    session_key: str,
+    on_posted: Callable[[], None] | None = None,
 ) -> bool | str | None:
     """Ask the conversation's owner core's line *text* for an owner action.
 
@@ -63,7 +73,12 @@ async def deliver_owner_question(
     if not _owner_can_answer(self, session_key):
         return None
     answer = await deliver_spawn_approval(
-        self, f"owner:{request_id}", text, session_key, header=OWNER_HEADER
+        self,
+        f"{OWNER_QUESTION_PREFIX}{request_id}",
+        text,
+        session_key,
+        header=OWNER_HEADER,
+        on_posted=on_posted,
     )
     from kiro_crew.messaging.spawn_approval_delivery import owner_answer_of
 
@@ -93,6 +108,7 @@ async def deliver_spawn_approval(
     parent_session_key: str,
     *,
     header: str = "",
+    on_posted: Callable[[], None] | None = None,
 ) -> bool | HostSpawnDecision | None:
     """Post a spawn-approval prompt to the ORIGINATING Discord conversation.
 
@@ -249,6 +265,8 @@ async def deliver_spawn_approval(
         )
         return None
 
+    if on_posted is not None:
+        on_posted()
     decider = DiscordApprovalDecider(session_key=session_key)
     approved = bool(await decider(SimpleNamespace(request_id=rid)))
     if not approved and decider.last_deny_cause == DENY_CAUSE_APPROVAL_TIMEOUT:

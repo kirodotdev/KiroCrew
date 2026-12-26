@@ -27,6 +27,11 @@ Each record carries a keyed MAC under a vault subkey (the vault is hidden in eve
 mode), so a record the gateway did not write, or one it wrote and something else edited,
 is dropped on load. Uninstalling an app drops every grant it holds or that names it as
 ``for_app`` (:meth:`GrantStore.revoke_app`).
+
+Every change (a grant made, spent or dropped) reads the saved list and writes it back
+under an exclusive lock on ``grants.lock`` beside the file, so a change in one process
+(an uninstall's revoke from the CLI) and one in another (the gateway spending a use)
+never each read before the other's save, whichever :class:`GrantStore` object makes it.
 """
 
 from __future__ import annotations
@@ -40,14 +45,16 @@ import logging
 import re
 import secrets
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
 #: The data-home directory that holds the store: a hidden sandbox leaf.
 STORE_DIR = "owner-action-grants"
 STORE_NAME = f"{STORE_DIR}/grants.json"
+LOCK_NAME = "grants.lock"
 MAC_PURPOSE = "owner-action-grants"
 DEFAULT_DAYS = 30
 MAX_DAYS = 90
@@ -155,6 +162,11 @@ def _destination_hit(glob: str, value: Any) -> bool:
     return bool(at) and _user_hit(user_glob, user) and _glob_hit(host_glob, host)
 
 
+def destination_matches(glob: str, destination: str) -> bool:
+    """Whether a grant's destination *glob* matches *destination*, as :func:`covers` reads it."""
+    return _destination_hit(glob, destination)
+
+
 def covers(grant: dict[str, Any], kind: str, args: dict[str, Any], facts: dict[str, Any]) -> bool:
     """Whether *grant* covers one request of *kind* with *args* and resolved *facts*."""
     scope = grant.get("scope") or {}
@@ -232,9 +244,23 @@ class GrantStore:
             return None
         return (st.st_ino, st.st_mtime_ns, st.st_size)
 
-    def _load(self) -> list[dict[str, Any]]:
+    @contextmanager
+    def _changing(self) -> Iterator[list[dict[str, Any]]]:
+        """The saved list, read fresh under the cross-process change lock held for the block.
+
+        The lock is a descriptor of its own per call, so it also orders two stores of the
+        same file in one process, and threads. Blocking: call it off the event loop.
+        """
+        from kiro_crew.owner_only_files import mkdirs_owner_only
+        from kiro_crew.platform_compat import file_lock, open_lock_file
+
+        mkdirs_owner_only(self._path.parent)
+        with open_lock_file(self._path.parent / LOCK_NAME) as fd, file_lock(fd, exclusive=True):
+            yield self._load(fresh=True)
+
+    def _load(self, *, fresh: bool = False) -> list[dict[str, Any]]:
         stamp = self._stamp()
-        if self._grants is not None and stamp == self._seen:
+        if not fresh and self._grants is not None and stamp == self._seen:
             return self._grants
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
@@ -274,7 +300,18 @@ class GrantStore:
         self, app: str, kind: str, scope: dict[str, Any], days: int, uses: Optional[int]
     ) -> dict[str, Any]:
         """Make one grant. Blocking (writes the store)."""
-        grants = self._load()
+        with self._changing() as grants:
+            return self._add(grants, app, kind, scope, days, uses)
+
+    def _add(
+        self,
+        grants: list[dict[str, Any]],
+        app: str,
+        kind: str,
+        scope: dict[str, Any],
+        days: int,
+        uses: Optional[int],
+    ) -> dict[str, Any]:
         now = time.time()
         # Expired and used-up grants go first, so the cap never drops a live one for them.
         live = [g for g in grants if g.get("expires_at", 0) > now and g.get("uses_left") != 0]
@@ -302,12 +339,12 @@ class GrantStore:
         )
 
     def _drop(self, gone_if: Any) -> int:
-        grants = self._load()
-        keep = [g for g in grants if not gone_if(g)]
-        gone = len(grants) - len(keep)
-        if gone:
-            self._save(keep)
-        return gone
+        with self._changing() as grants:
+            keep = [g for g in grants if not gone_if(g)]
+            gone = len(grants) - len(keep)
+            if gone:
+                self._save(keep)
+            return gone
 
     def revoke_app(self, app: str) -> int:
         """Drop every grant *app* holds or that names *app* as ``for_app``; how many went.
@@ -321,7 +358,10 @@ class GrantStore:
 
     def use(self, grant_id: str) -> bool:
         """Spend one use of *grant_id*; ``False`` when it is gone or used up. Blocking."""
-        grants = self._load()
+        with self._changing() as grants:
+            return self._use(grants, grant_id)
+
+    def _use(self, grants: list[dict[str, Any]], grant_id: str) -> bool:
         for index, g in enumerate(grants):
             if g.get("id") == grant_id:
                 left = g.get("uses_left")
@@ -380,12 +420,14 @@ __all__ = [
     "GRANTABLE",
     "GrantError",
     "GrantStore",
+    "LOCK_NAME",
     "MAX_DAYS",
     "STORE_DIR",
     "STORE_NAME",
     "clean_scope",
     "clean_terms",
     "covers",
+    "destination_matches",
     "grant_decider",
     "public",
     "store_for",

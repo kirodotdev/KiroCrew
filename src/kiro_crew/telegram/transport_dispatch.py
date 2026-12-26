@@ -1034,6 +1034,9 @@ class TelegramDispatcher:
             from kiro_crew.shared_crew.admission import ReasonCode
             from kiro_crew.shared_crew.turn_gate import capacity_note, run_channel_turn
 
+            # A resumed session runs under its own key; this conversation drives it.
+            driven = self._session_key(route) if resumed_key else ""
+
             async def _refused(reason: Any) -> None:
                 nonlocal drain
                 drain = False
@@ -1041,32 +1044,35 @@ class TelegramDispatcher:
                 if reason is not ReasonCode.CANCELLED_BY_USER:
                     await self._notify(chat_id, capacity_note(reason), thread=reply_thread)
 
-            reached_drain = await run_channel_turn(
-                session_key=session_key,
-                text=text,
-                automation=False,
-                run=lambda: self._run_turn(
-                    msg,
-                    text,
+            from kiro_crew.messaging.link import driving
+
+            with driving(session_key, driven):
+                reached_drain = await run_channel_turn(
                     session_key=session_key,
-                    resumed_key=resumed_key,
-                    route=route,
-                    user_id=user_id,
-                    chat_id=chat_id,
-                    thread=thread,
-                    reply_thread=reply_thread,
-                    interpret_commands=interpret_commands,
-                    drain=False,
-                    agent=turn_agent,
-                    bot=turn_bot,
-                    gen=turn_gen,
-                    # Only an option press carries a tag; its label goes as written.
-                    quick_prompts=not origin_tag,
-                ),
-                refused=_refused,
-                # The token ``/stop`` and the queue name this sender by.
-                owner=_entry_owner(_inbound_origin(msg)),
-            )
+                    text=text,
+                    automation=False,
+                    run=lambda: self._run_turn(
+                        msg,
+                        text,
+                        session_key=session_key,
+                        resumed_key=resumed_key,
+                        route=route,
+                        user_id=user_id,
+                        chat_id=chat_id,
+                        thread=thread,
+                        reply_thread=reply_thread,
+                        interpret_commands=interpret_commands,
+                        drain=False,
+                        agent=turn_agent,
+                        bot=turn_bot,
+                        gen=turn_gen,
+                        # Only an option press carries a tag; its label goes as written.
+                        quick_prompts=not origin_tag,
+                    ),
+                    refused=_refused,
+                    # The token ``/stop`` and the queue name this sender by.
+                    owner=_entry_owner(_inbound_origin(msg)),
+                )
             if resumed_key is None:
                 self._conv.record_turn_end(route, time.time())
         finally:
