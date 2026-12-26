@@ -51,6 +51,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("DELETE", "/api/memory/episodic/{id}"),
         ("DELETE", "/api/memory/semantic/{key}"),
         ("DELETE", "/api/notifications"),
+        ("DELETE", "/api/notifications/bot-rules"),
         ("DELETE", "/api/prompts/{name}"),
         ("DELETE", "/api/redaction/allowed-hosts"),
         ("DELETE", "/api/remote-artifacts/{provider}/{external_id}/comments/{comment_id}"),
@@ -319,6 +320,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/monitors"),
         ("GET", "/api/monitors/slot/{slot_key}"),
         ("GET", "/api/notifications"),
+        ("GET", "/api/notifications/bot-rules"),
         ("GET", "/api/notifications/channels"),
         ("GET", "/api/notifications/dnd"),
         # Smart notification's waiting list: every source it reads is a pane read
@@ -819,6 +821,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/notifications/ack"),
         ("POST", "/api/notifications/ack-all"),
         ("POST", "/api/notifications/clear"),
+        ("POST", "/api/notifications/feedback"),
         ("POST", "/api/notifications/inbox/dismiss"),
         ("POST", "/api/notifications/own/ack"),
         ("POST", "/api/notifications/push/subscribe"),

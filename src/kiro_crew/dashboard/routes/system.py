@@ -112,6 +112,12 @@ def register(app: web.Application) -> None:
     # path, so it needs no place before a pattern.
     app.router.add_get(NOTIFICATION_INBOX_PATH, _lazy_notification_inbox)
     app.router.add_post("/api/notifications/inbox/dismiss", handlers.api_notification_inbox_dismiss)
+    # A Bot's note: an answer, and the rules those answers made.
+    app.router.add_post("/api/notifications/feedback", handlers.api_notification_feedback)
+    app.router.add_get("/api/notifications/bot-rules", handlers.api_notification_bot_rules_get)
+    app.router.add_delete(
+        "/api/notifications/bot-rules", handlers.api_notification_bot_rules_delete
+    )
     # Web Push (dashboard-user): browser subscription lifecycle + VAPID key.
     app.router.add_get("/api/notifications/push/vapid-public-key", handlers.api_vapid_public_key)
     app.router.add_post("/api/notifications/push/subscribe", handlers.api_push_subscribe)

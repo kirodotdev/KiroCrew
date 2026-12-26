@@ -1103,6 +1103,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/notifications/inbox/dismiss"): RouteAccess(
         "notifications.inbox.dismiss", UNSTABLE
     ),
+    # A Bot's note (messaging_api/notifications.py): the owner gate admits the owner or
+    # an admitted teammate and refuses app tokens, internal callers and other dashboard
+    # sessions. A relayed pane is also refused for the answer and Undo.
+    ("POST", "/api/notifications/feedback"): RouteAccess("notifications.feedback.record", UNSTABLE),
+    ("GET", "/api/notifications/bot-rules"): RouteAccess("notifications.bot_rules.read", UNSTABLE),
+    ("DELETE", "/api/notifications/bot-rules"): RouteAccess(
+        "notifications.bot_rules.remove", UNSTABLE
+    ),
     # Gateway auth middleware; an app token is answered 404 and SEL-audited, as the
     # usage series read (handlers/usage_wrapped.py). Reads the usage shards only.
     ("GET", "/api/usage/wrapped"): RouteAccess("usage.wrapped.read", UNSTABLE),

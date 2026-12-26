@@ -1,12 +1,12 @@
 ---
 title: Bots learn when to ping -- Sooner, Later and Not needed on a Bot's notes
-status: accepted
+status: partial
 author: jingchaodev
 created: 2026-12-11
-last-audited: 2026-12-16
-audited-at: 36727b558e
+last-audited: 2026-12-17
+audited-at: 34b13d2aa4
 doc-pr: 51278
-implementation-prs: []
+implementation-prs: [54675]
 tracking-issues: []
 supersedes: []
 superseded-by: []
@@ -14,14 +14,19 @@ superseded-by: []
 
 # RFC: Bots learn when to ping
 
-- Status: accepted 2026-12-16 by maintainer bolichen97 in
+- Status: partial. Accepted 2026-12-16 by maintainer bolichen97 in
   [his review of #51278](https://github.com/kirodotdev/KiroCrew/pull/51278#issuecomment-7786022038),
   with six conditions, all written in below: only the machine owner's answers
-  teach (sections 3.4 and 3.5), Slack answers also wait for the
+  teach, which the 2026-12-26 decision changed so that an admitted teammate may
+  answer and Undo too (sections 3.4, 3.5 and 9), Slack answers also wait for the
   `bridge_approvals` preview (3.8), phase 1 keys on the channel and leaves job
   notes out (6), the digest keeps one daily time and rules are listed in
   Settings only (3.5 and 3.6), the new rule file is sealed (3.4 and 8), and
-  `doc-pr` names #51278. Section 9 records his answers. Nothing built on main.
+  `doc-pr` names #51278. Section 9 records his answers. Phase 1 of section 6,
+  "Answers and rules in the bell", is built in [#54675](https://github.com/kirodotdev/KiroCrew/pull/54675), verified against
+  `34b13d2aa4`; the seal of section 8 is [#54503](https://github.com/kirodotdev/KiroCrew/pull/54503), which merges first.
+  Phases 2 to 4 (the digest, Only when I'm away, answers from Slack) are not
+  built.
 - It amends two non-goals of
   [rfc-notification-bridge-actions.md](rfc-notification-bridge-actions.md) in
   its own document (section 4), so that document is not edited. The maintainer
@@ -35,8 +40,8 @@ superseded-by: []
 ## Summary
 
 Each note a Bot sends, or that reports a Bot's work, gets three buttons in the
-bell: Sooner, Later and Not needed. When the owner gives the same answer to two
-notes in a row from one Bot and one source, Kiro Crew makes a rule for that Bot
+bell: Sooner, Later and Not needed. When the owner or an admitted teammate gives
+one answer to two notes in a row from one Bot and one source, Kiro Crew makes a rule for that Bot
 and source. The note says so and offers Undo, and Settings lists the rule. Each
 new note from that Bot and source then follows the rule:
 
@@ -157,7 +162,10 @@ A Bot note can teach only when all of these hold at delivery:
 - the producer did not ask for `critical`, and the channel is not protected
   (the `urgent` reading `NotificationCoordinator.deliver` already makes before the
   user's settings);
-- the note is not `dnd_exempt`.
+- the note is not `dnd_exempt`;
+- the note is not the gateway's report that a tool approval expired. That report
+  names a Bot's session on `system.agent`, beside the Bot's own notes, and a note
+  about an approval takes no rule, as one on `system.approval` takes none.
 
 `deliver` stamps such a note `learn_bot: <slug>`. The bell shows the buttons only
 on a note that carries it, and the answer route refuses any other note. Like
@@ -186,9 +194,9 @@ and the tag, and before Do Not Disturb and the session mute:
 
 | Rule | What `deliver` does | Stamped |
 |---|---|---|
-| Tell me now | a `passive` note becomes `default`; a higher priority stays | `learned_rule: now` |
-| Hold for my digest | priority becomes `passive` | `learned_rule: digest`, `held: true` |
-| Don't tell me | `silenced: true`, priority `passive` | `learned_rule: silent` |
+| Tell me now | a `passive` note becomes `default`; a higher priority stays | `learned_rule: now`, `learned_rule_id: <id>` |
+| Hold for my digest | priority becomes `passive` | `learned_rule: digest`, `learned_rule_id: <id>`, `held: true` |
+| Don't tell me | `silenced: true`, priority `passive` | `learned_rule: silent`, `learned_rule_id: <id>` |
 
 So:
 
@@ -214,7 +222,8 @@ writes it, and the agent sandbox mounts it read-only (section 8):
 {
   "rules": [
     {"bot": "<slug>", "source": "system.monitor", "rule": "digest",
-     "since": "<ISO time>", "from": ["<note ts>", "<note ts>"]}
+     "since": "<ISO time>", "from": ["<note ts>", "<note ts>"],
+     "id": "<32 lower-case hex>"}
   ],
   "answers": [
     {"bot": "<slug>", "source": "system.member", "ts": "<note ts>", "answer": "sooner"}
@@ -228,20 +237,23 @@ two answers per pair. The store rewrites the file in place
 because a rename over a sealed file detaches the seal in a running sandbox. For
 the same reason a damaged file is copied aside, not renamed, before the next
 write. A damaged or torn file reads as empty with a warning, and `{}` reads as no
-rules and no answers. So a bad file means no rules, never a lost note.
+rules and no answers. So a bad file means no rules, never a lost note. A file the
+gateway cannot read also reads as no rules, and is left as it is: the next answer or
+Undo answers 409 `store_unreadable` until a read succeeds, as `chat_steering_off.json`
+does, so no write replaces rules the store never read.
 
 Routes, beside the channel settings routes in
-`dashboard/messaging_api/notifications.py`. Only the machine owner's answers
-teach (section 9, question 1), so the two writes take the machine owner only
-(`is_host_owner_dashboard_request`) and answer a Shared Crew teammate 403
-`owner_only`. The read keeps the gate of `api_notification_channel_settings`
-(`require_owner_for_dashboard_caller`): the owner or an admitted teammate.
+`dashboard/messaging_api/notifications.py`. The shared owner gate
+(`require_owner_dashboard_request`) admits the owner or an admitted teammate and
+refuses an app token, an internal caller or another dashboard subject with 403
+`owner_only`. The two writes then refuse a relayed pane; the read has no relayed-pane
+check.
 
 | Route | Who | Body | Answers |
 |---|---|---|---|
-| `POST /api/notifications/feedback` | the machine owner; a teammate gets 403 `owner_only` | `{"ts", "answer"}` | the stored answer, and the rule when one was made; 404 for an unknown note, 400 `not_learnable`, 400 `invalid_answer`, 409 `feedback_off` |
-| `GET /api/notifications/bot-rules` | the owner or a teammate, as the channel settings routes | none | each rule, with the Bot's name read from the roster |
-| `DELETE /api/notifications/bot-rules` | the machine owner; a teammate gets 403 `owner_only` | `{"bot", "source"}` | removes the rule and that pair's answers |
+| `POST /api/notifications/feedback` | the owner or an admitted teammate; app tokens, internal callers, other dashboard subjects and relayed panes get 403 `owner_only` | `{"ts", "answer"}` | the stored answer, and the rule when one was made; 404 for an unknown note, 400 `not_learnable`, 400 `invalid_answer`, 409 `feedback_off` |
+| `GET /api/notifications/bot-rules` | the owner or an admitted teammate; app tokens, internal callers and other dashboard subjects get 403 `owner_only` | none | each rule, with the Bot's name read from the roster |
+| `DELETE /api/notifications/bot-rules` | the owner or an admitted teammate; app tokens, internal callers, other dashboard subjects and relayed panes get 403 `owner_only` | `{"bot", "source", "id"}` | removes the named current rule instance and that pair's answers; a stale id removes nothing |
 
 The answer is written to the note through the coordinator's rewrite, as an
 acknowledgement is. Each change broadcasts one frame (`notification_feedback`,
@@ -252,10 +264,9 @@ the answer, never the note's text.
 ### 3.5 Seeing and undoing a rule
 
 - On a note that can teach, the feed row and the detail panel show Sooner, Later
-  and Not needed on the machine owner's dashboard. The chosen answer shows as
-  pressed.
-- A Shared Crew teammate sees no answer button and no Undo, but can read the rule
-  list, as with the channel settings.
+  and Not needed to the owner or an admitted teammate on their own dashboard. The
+  chosen answer shows as pressed.
+- A relayed pane shows no answer button and no Undo.
 - The answer that makes a rule shows one line under the note, for example "From
   now on, monitor notes about <Bot> wait for your digest", with Undo.
 - A note a rule shaped carries a small tag in its detail panel ("Held by your
@@ -450,9 +461,9 @@ pass with the new leaf, and on a fresh install the launcher seals a pre-created
    Exit criteria:
    - With the switch off, `deliver` writes the same note as main for every
      producer, and the bell shows no button.
-   - A Shared Crew teammate's `POST /api/notifications/feedback` and
-     `DELETE /api/notifications/bot-rules` answer 403 `owner_only` and change
-     nothing, and `GET /api/notifications/bot-rules` answers the teammate.
+   - The owner and an admitted teammate can answer, Undo and list rules. An app
+     token, an internal caller and another dashboard subject get 403 `owner_only`;
+     a relayed pane is also refused for answer and Undo.
    - Two `later` answers on two notes from one (Bot, source) make the rule, and
      the next note from that pair is stored `passive` and `held`, and is not
      bridged. One answer makes no rule.
@@ -497,7 +508,7 @@ shows how people answer, and each needs its own review:
 ## 7. Backward compatibility
 
 Compatible. The switch is new and off, and while off `deliver` changes no note.
-The new note keys (`learn_bot`, `feedback`, `learned_rule`, `held`) are ignored by
+The new note keys (`learn_bot`, `feedback`, `learned_rule`, `learned_rule_id`, `held`) are ignored by
 a build that does not know them. The two new files are new, and the seal covers
 only the new rule file, so no existing reader or writer changes. `deliver_when`
 is new and optional, and a build without it rewrites a channel's settings entry
@@ -537,9 +548,10 @@ routed note at once, as main does.
   through `send_notification`, as on main, and no rule changes that. The switch
   lives in `config.json`, which a Bot cannot write.
 - **Forgery.** `member` and `learn_bot` are set only by the gateway. An answer and
-  an Undo need the machine owner's dashboard session (section 3.4). A chat-app
-  answer needs B4's owner check, a live, single-use binding and the
-  `bridge_approvals` preview.
+  an Undo need the owner's or an admitted teammate's own dashboard session; app
+  tokens, internal callers, other dashboard subjects and relayed panes are refused
+  (section 3.4). A chat-app answer needs B4's owner check, a live, single-use
+  binding and the `bridge_approvals` preview.
 - **Presence.** The input frame carries no content and no key, and it is accepted
   only from a dashboard-user socket. The time is kept in memory, per principal, is
   never persisted or logged, and is never sent to another socket. It decides only
@@ -554,10 +566,14 @@ Maintainer bolichen97 answered all six in
 [his review of #51278](https://github.com/kirodotdev/KiroCrew/pull/51278#issuecomment-7786022038),
 on `da4602538d`. The sections named below carry each answer.
 
-1. **Who may teach on a Shared Crew.** Only the machine owner's answers teach. A
-   rule changes what the owner is told, and the away route goes to the owner's
-   DM. The answer and Undo routes refuse a teammate with 403 `owner_only`, and the
-   rule list keeps the channel settings gate (sections 3.4 and 3.5).
+1. **Who may teach on a Shared Crew.** Bolin's 2026-12-16 answer was that only the
+   machine owner's answers teach, because a rule changes what the owner is told and
+   the away route goes to the owner's DM. The
+   [2026-12-26 decision](../decisions/2026-12-26-a-teammate-has-the-owners-rights-except-security-settings-and-destroying-work-for-good.md)
+   changes phase 1: the owner or an admitted teammate answers and undoes. An app
+   token, an internal caller, another dashboard subject and a relayed pane stay
+   refused; the rule list uses the same owner gate without the relayed-pane check
+   (sections 3.4 and 3.5).
 2. **The `bridge_approvals` preview.** Slack answers reuse B4's binding, token and
    owner seams, so phase 4 ships under the same preview as B4 until B4 leaves it,
    plus `dashboard.note_feedback` (section 3.8).

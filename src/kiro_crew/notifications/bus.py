@@ -228,6 +228,15 @@ _RESERVED_NOTE_KEYS = frozenset(
         # The KAS ask a workflow note names (``NotificationPayload.kas_ask``): it folds
         # the note into the chat's live wait, so only gateway producers set it.
         "kas_ask",
+        # The Bot a note can teach about, the answer on it, the learned
+        # rule and rule instance that shaped it, and the hold that rule put on it:
+        # set only by the delivery sink and the answer route, so no caller can make
+        # a note look answerable, answered, raised or held (rfc-bots-learn-when-to-ping).
+        "learn_bot",
+        "feedback",
+        "learned_rule",
+        "learned_rule_id",
+        "held",
     }
 )
 
