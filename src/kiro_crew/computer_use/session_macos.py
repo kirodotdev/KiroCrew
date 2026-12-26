@@ -33,11 +33,13 @@ When the window server answers no session, both readers name
 :data:`CAUSE_OUTSIDE_WINDOW_SERVER` unless nobody is signed in: another user at the
 console is not what keeps this process out, so switching back would not help.
 
-A third fact, read the same way, explains an empty read rather than refusing one:
-whether the session's screen is locked (:func:`screen_locked`). While it is, macOS
-shows no app's windows, so ``snapshot_macos`` asks it when a window read comes back
-empty and names the lock (:data:`SCREEN_LOCKED_TEXT`) instead of the launch hint. Only
-a definite yes counts: an unknown read changes no message and refuses nothing.
+A third fact, read the same way, is whether the session's screen is locked
+(:func:`screen_locked`). While it is, macOS shows no app's windows, so ``snapshot_macos``
+asks it when a window read comes back empty and names the lock (:data:`SCREEN_LOCKED_TEXT`)
+instead of the launch hint, and the live view refuses a frame. The dispatch chokepoint
+asks it too, through :class:`LockCheck`, but only for a tool in
+:data:`SCREEN_LOCK_REFUSAL_TOOLS`. Only a definite yes counts: an unknown read changes no
+message and refuses nothing.
 
 No ctypes here: the CoreGraphics reads live in ``macos_ffi_window``, and the
 ``macos_ffi`` family loads no framework at import, so this module imports on every
@@ -48,8 +50,16 @@ from __future__ import annotations
 
 import logging
 import os
+from typing import TYPE_CHECKING
 
 from kiro_crew.computer_use import macos_ffi
+
+# ``LockCheck`` is a mixin: a backend to the type checker, so ``self.session_refusal``
+# resolves, and a plain class at run time, so this module imports no driver code.
+if TYPE_CHECKING:
+    from kiro_crew.computer_use.backend import ComputerUseBackend as _Backend
+else:
+    _Backend = object
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +148,39 @@ def screen_locked() -> bool:
         return False
 
 
+#: The tools refused at the dispatch chokepoint while the screen is locked: each one a
+#: locked run of every tool shows failing or misdirected there, and nothing else, so a
+#: tool that works on a locked Mac is never taken away. Empty until that run is recorded:
+#: the one locked read on record is a window read of an app started under the lock (the
+#: spec's "The macOS desktop session").
+SCREEN_LOCK_REFUSAL_TOOLS: frozenset[str] = frozenset()
+
+#: The refusal for a tool in :data:`SCREEN_LOCK_REFUSAL_TOOLS` while the screen is locked.
+REFUSAL_SCREEN_LOCKED = (
+    "The Mac's screen is locked, so {tool} was not sent and nothing was done. Ask the "
+    "owner to unlock the Mac, then call it again."
+)
+
+
+def lock_refusal(tool_name: str) -> "str | None":
+    """:data:`REFUSAL_SCREEN_LOCKED` for *tool_name* while the screen reads locked.
+
+    A tool outside :data:`SCREEN_LOCK_REFUSAL_TOOLS` is not read at all, and only a
+    definite locked read refuses: an unknown read refuses nothing.
+    """
+    if tool_name not in SCREEN_LOCK_REFUSAL_TOOLS or not screen_locked():
+        return None
+    return REFUSAL_SCREEN_LOCKED.format(tool=tool_name)
+
+
+class LockCheck(_Backend):
+    """``MacOSBackend``'s answer for a call: its session refusal, then the lock refusal."""
+
+    def session_refusal_for_call(self, tool_name: str = "") -> "str | None":
+        refusal = self.session_refusal()
+        return refusal if refusal is not None else lock_refusal(tool_name)
+
+
 def refusal_cause(console_uid: "int | None" = None) -> "str | None":
     """The setup reader's cause: nobody signed in, else the window server's, else the console's.
 
@@ -165,10 +208,14 @@ __all__ = [
     "CAUSE_OTHER_USER_AT_CONSOLE",
     "CAUSE_OUTSIDE_WINDOW_SERVER",
     "CAUSE_TEXT",
+    "LockCheck",
+    "REFUSAL_SCREEN_LOCKED",
     "SCREEN_LOCKED_TEXT",
+    "SCREEN_LOCK_REFUSAL_TOOLS",
     "console_cause",
     "console_owner",
     "dispatch_cause",
+    "lock_refusal",
     "refusal_cause",
     "screen_locked",
     "window_server_session",

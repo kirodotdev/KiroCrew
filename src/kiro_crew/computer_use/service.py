@@ -270,7 +270,9 @@ class ComputerUseService:
             return offer
         return self.backend.session_refusal()
 
-    def session_refusal_for_call(self, state: "dict | None" = None) -> "str | None":
+    def session_refusal_for_call(
+        self, state: "dict | None" = None, tool_name: str = ""
+    ) -> "str | None":
         """:meth:`session_refusal` for the tool call about to run; only dispatch asks it.
 
         The same offer first, then the backend's answer for a call
@@ -281,7 +283,7 @@ class ComputerUseService:
         offer = private_desktop.offer_refusal(state, self.backend)
         if offer is not None:
             return offer
-        return self.backend.session_refusal_for_call()
+        return self.backend.session_refusal_for_call(tool_name)
 
     def point_click_roles(self) -> frozenset[str]:
         """The roles the backend lets a coordinate ``auto`` click press by element."""

@@ -109,7 +109,7 @@ class _CallBackend(FakeComputerUseBackend):
         self.read += 1
         return None
 
-    def session_refusal_for_call(self) -> "str | None":
+    def session_refusal_for_call(self, tool_name: str = "") -> "str | None":
         self.asked += 1
         return self.answer
 
@@ -194,8 +194,9 @@ class TestNoRefusalChangesNothing:
         (``test_computer_use_private_desktop_wiring``); every other keeps the default."""
         assert MacOSBackend.session_refusal is not ComputerUseBackend.session_refusal
         assert FakeComputerUseBackend.session_refusal is ComputerUseBackend.session_refusal
-        # Only the native Linux driver starts something for a call.
-        for cls in (FakeComputerUseBackend, MacOSBackend, WindowsBackend):
+        # The native Linux driver starts something for a call, and the macOS driver adds
+        # its lock check for one (``test_computer_use_screen_lock_refusal``).
+        for cls in (FakeComputerUseBackend, WindowsBackend):
             default = ComputerUseBackend.session_refusal_for_call
             assert cls.session_refusal_for_call is default, cls.__name__
         assert LinuxBackend(env={"DISPLAY": ":0"}).session_refusal() is None

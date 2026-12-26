@@ -25,7 +25,9 @@ and capture work, and all audit happen here. That split is not stylistic:
    SSH), the native Windows driver, in a session with no desktop (Session 0, or a
    session id it cannot read), and the private desktop's offer on a Linux gateway
    with none, or its start under the native Linux driver, refuse every tool but
-   ``computer_end_turn`` here, before step 2 lists a single window. A backend with no
+   ``computer_end_turn`` here, before step 2 lists a single window. The macOS driver
+   also refuses here a tool in its lock refusal set while the screen is locked
+   (``session_macos.LockCheck``). A backend with no
    refusal here refuses a session it cannot drive inside its own calls, before it
    lists a window. After step 1, so the disabled refusal still wins;
 1c. the desktop agent's hold (:mod:`kiro_crew.computer_use.desktop_agent`), for a
@@ -515,9 +517,12 @@ def _dispatch(
     #      session id it cannot read, a macOS process the window server gives no
     #      session, the private desktop's offer or start on Linux), asked before step
     #      (2) lists a single window, from this call's one keystone read. The answer
-    #      is final prose. ``computer_end_turn`` reaches no desktop, so it runs.
+    #      is final prose. ``computer_end_turn`` reaches no desktop, so it runs. The
+    #      macOS driver also refuses here a tool in its lock refusal set while the
+    #      screen reads locked; the set is empty until a locked run of every tool is
+    #      recorded.
     if tool_name != TOOL_END_TURN:
-        session_refusal = svc.session_refusal_for_call(state)
+        session_refusal = svc.session_refusal_for_call(state, tool_name)
         if session_refusal is not None:
             return _static_refusal(
                 session_refusal, session_key=session_key, agent=agent, tool_name=tool_name
