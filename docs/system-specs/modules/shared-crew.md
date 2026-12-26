@@ -377,7 +377,12 @@ The one name shown for the owner is `owner.owner_name`, read from caches only
 
 It labels the owner's local principals (`identity.local_operator_principal`, the
 owner's subjects only) and the mode route's `owner_label`, so the Sessions creator
-filter and the host sandbox line show the same name. A host name such as an EC2
+filter and the host sandbox line show the same name. Step 3 reads the login under
+`access_set`'s lock, which a writer holds across a disk write, so a check that must
+not wait on the event loop builds the owner's principal and its operator ids
+(`crew_mode.operator_ids`) off the loop first. It hands those ids to
+`crew_mode.others_observed` (`known_operator_ids`, through
+`memory_changes.crew_is_shared_strict`), which then labels no one. A host name such as an EC2
 private DNS name names no one, so while the label is only step 4 the mode route
 says so (`owner_label_is_machine`) with the owner's principal ids (`owner_ids`,
 `owner.owner_principal_ids`, sent only then), and the browser reads the owner as
@@ -749,7 +754,7 @@ two reasons:
 
 | Reason | Actions |
 |---|---|
-| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write` |
+| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `members.writing_style`, `kiro_account.write`, `pod_sign_in.write` |
 | It destroys something of the owner's that nothing here can restore | `session.delete`, `sessions.clear`, `session_trash.empty`, `bot.delete`, `artifact.delete`, `artifact_folder.delete_contents`, `library.delete` (skills, prompts, steering files, agent templates, knowledge), `app_data.delete` (an uninstall with `purge_data`), `remote_crew.delete` |
 
 An action with no row is a teammate's too. The second reason covers work and history: a

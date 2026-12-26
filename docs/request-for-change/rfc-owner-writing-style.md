@@ -3,10 +3,10 @@ title: Learn my writing style, an opt-in and owner-only profile that makes a Bot
 status: draft
 author: jingchaodev, with Kiro Crew
 created: 2026-12-11
-last-audited: 2026-12-11
-audited-at: 6bb3124e41
-doc-pr:
-implementation-prs: []
+last-audited: 2026-12-17
+audited-at: 9accb3d6ab
+doc-pr: 51336
+implementation-prs: [54654]
 tracking-issues: [54510]
 supersedes: []
 superseded-by: []
@@ -14,9 +14,12 @@ superseded-by: []
 
 # RFC: Learn My Writing Style
 
-**Status:** `draft`. Nothing is built. Acceptance is requested from a
-maintainer. The status moves to `accepted` when one records it in section 12
-with the date. Every claim about the code was read at main `6bb3124e41`. This
+**Status:** `draft`. Phase 1, which reads no message, is built by
+[#54654](https://github.com/kirodotdev/KiroCrew/pull/54654). Acceptance is
+requested from a maintainer. The status moves to `accepted` when one records it
+in section 12 with the date. The design's claims about the code were read at
+main `6bb3124e41`; this status was last checked at main `9accb3d6ab`, the
+`audited-at` above. This
 document lands before any code because the change reads a person's own sent
 messages into a stored profile, adds a record format on users' machines and a
 new use of a Gmail grant, and the First Principles lane reads that decision from
@@ -65,7 +68,7 @@ rewrite.
 | `read_slack_history` (`mcp_tools/messaging.py`; route `api_slack_history` in `dashboard/messaging_api/slack_workspace.py`) | Reads up to 100 recent messages of a tracked channel or one of its threads per call, through `fetch_history` on the gateway's own Slack client (`slack/client.py`: "The newest *limit* messages no bot posted"). A row has text only when `is_allowed_user` admits its sender, and `is_allowed_user` is `is_owner` | It reads only channels the owner tracked, never another person's DMs: "The gateway uses no user token" (`slack-manifest.yaml`) |
 | The Gmail connection (`connections/registry.json`, slug `gmail`) | Requests `gmail.readonly` only. Its server offers `search_threads`, `get_thread` and `get_message` ([Gmail MCP reference](https://developers.google.com/workspace/gmail/api/reference/mcp)) | By default the agent harness holds the grant, and Kiro Crew never does ([connections](../system-specs/modules/connections.md)). With the `crew_oauth` Feature Preview on and a chat backend whose sessions reach Crew's sign-in through a bridge, Kiro Crew holds it in its vault (`owns` and `holds_grant` in `connections/crew_oauth.py`). Today only the proxy that serves a bridged session's approved calls uses it (`crew_oauth_proxy.py`) |
 | A Bot's desk (`_desk_withheld` in `context_assembly/member_gates.py`) | The Bot's own dashboard chat, where its desk layers ride | `!bot` joins a Slack thread to that chat (`slack/bot_chat.py`): each Slack message runs there with `_directive_channel_origin=True`, and the chat's replies are mirrored into the thread. Text placed in that conversation can therefore reach a channel |
-| Background turns (`background_turn` in `llm_helpers_parts/background_turns.py`) | A turn on the background agent, `kirocrew-lite`, whose spec is checked to declare no tools before it reads text Kiro Crew did not write (`_lite_spec_unconfirmed`), on a backend that mounts what the spec names. A backend outside `ACP_BACKENDS_HONOR_ZERO_TOOL_BAN` (`agent_sdk/backends_mcp.py`), such as Codex, can still use tools from its own configuration. Consolidation runs on the stateless key `CONSOLIDATE_KEY` with `fresh_conversation`, so each job starts on an empty conversation. An in-place swap keeps a persistent provider's record of the retired conversation, so a member pass deletes that record itself (`_fresh_member_conversation`). `cleanup_session` (`providers/acp_lifecycle.py`) deletes a record by id for Kiro CLI, KAS, Claude Code, Codex and OpenCode, and reports no outcome | Nothing asks it about how the owner writes |
+| Background turns (`background_turn` in `llm_helpers_parts/background_turns.py`) | A turn on the background agent, `kirocrew-lite`, whose spec is checked to declare no tools before it reads text Kiro Crew did not write (`_lite_spec_unconfirmed`), on a backend that mounts what the spec names. A backend outside `ACP_BACKENDS_HONOR_ZERO_TOOL_BAN` (`agent_sdk/backends_mcp.py`), such as Codex, can still use tools from its own configuration. Consolidation runs on the stateless key `CONSOLIDATE_KEY` with `fresh_conversation`, so each job starts on an empty conversation. An in-place swap keeps a persistent provider's record of the retired conversation, so a member pass deletes that record itself (`_fresh_member_conversation`). `cleanup_session` (`providers/acp_lifecycle.py`) deletes a record by id for Kiro CLI, KAS, Claude Code, Codex and OpenCode, and reports no outcome. KAS puts the delete in `released_sessions`, whose sweep retries until it succeeds. A writing-style session on Claude Code sets `persistSession: false`, so it writes no transcript, sets `disableAllHooks`, so no settings or plugin hook is handed its prompt, and turns Claude Code's telemetry off, so none exports it. Kiro CLI and OpenCode can fail a delete with nothing to retry it | Nothing asks it about how the owner writes |
 | A Bot's manual anchors (`memory/preferences.md` and `memory/projects.md` in its store) and memory recall (`memory_recall`) | Owner-edited text in the Bot's essentials, and facts on request | Both reach every turn on the Bot's store, and sandboxed code can read the store (`memory_stores` is in `_CREW_READONLY_LEAVES`, `sandbox_leaves.py`) |
 
 A search of `src/kiro_crew`, `website/src` and `docs` for `writing style`,
@@ -115,8 +118,8 @@ joined from Slack, and a chat transcript is a file sandboxed code can read.
 - Reading anyone else's messages, or the owner's Slack DMs (section 11,
   question 4).
 - Gmail when Kiro Crew does not hold its sign-in (section 11, question 1).
-- Background harnesses other than Kiro CLI, KAS, Claude Code and OpenCode
-  (section 11, question 10).
+- KAS and Claude Code are the only background harnesses in scope. Every other
+  backend is refused (section 11, question 10).
 - Learning facts about the owner's work into memory. That is Memory Sources
   (section 6).
 - Changing how a Bot talks to its owner. Its Soul and the reply style decide
@@ -176,26 +179,70 @@ beside the Soul's `member-soul/<slug>.json`. Every value below is synthetic:
   sandboxed process can read or write it. No agent can turn a switch on, pick a
   source, start learning, read a profile or write one. The new kind joins
   `RECORD_KINDS` (`member_records.py`), whose test pins the list.
-- It is read by name, as the Soul is (`read_member_soul`): a record whose
-  `member_id` and `member` both differ from the Bot reads as none. A file that
-  cannot be read or parsed is logged and reads as none.
+- A record that carries a `member_id` is read by that ID alone, and only by the Bot
+  that holds it, so a renamed Bot keeps its style. When more than one row of the Bot list
+  holds that ID, such as a copied row, no row reads it, because the record has one
+  owner, as for its writers. A legacy Bot whose name resolves
+  to another Bot's ID reads none, even when the record holds its name: a key edit can
+  rename the Bot that saved it and give its old name to the legacy one. A record with
+  no `member_id`, saved while its Bot had none, is read by name, as the Soul is
+  (`read_member_soul`). After that Bot gets an ID and its key is edited, the record
+  reads as none until the next save stamps the ID. A file that cannot be read or
+  parsed is logged and reads as none. The owner's `GET` is the one exception. It reads
+  none only for a record that is absent, or that one readable load of the Bot list
+  shows to be another Bot's. Anything else it cannot tell, such as a file a lock holds
+  past the retry, a file over the 64 KiB a read takes, a record it cannot parse, a
+  record missing a field the save stores or holding one of another type, or a Bot list
+  it cannot read, answers 503 `writing_style_unreadable`, so the editor shows no blank
+  form that a save would write over the record. A delete reports no record only when
+  the file is absent. A record it cannot reach stays, and the delete fails: the owner's
+  `DELETE` answers 503 `writing_style_unreadable`, because the check right before its
+  change cannot read the record (below), and a Bot delete reports that step failed.
 - Caps: `profile` at most 2,000 characters, at most 3 `examples` of 40 to 280
   characters each, and at most 3 `sources.slack_channels`. A value outside a cap
   is refused with 400, never cut. An example of at least 40 characters is one
-  the echo check of 5.5 can always see.
+  the echo check of 5.5 can always see. A rewrite needs a profile, so the switch
+  saves on only with one: a `PUT` that turns it on with an empty profile is refused
+  with 400 `profile_required`, and the section keeps Save off and says why. With
+  the switch off, a record saves without one.
 - `pending` holds a proposal until the owner saves or discards it, for at most
   7 days (5.3). Only a saved profile is used. `learned` holds the time and the two counts of the
   last run. No message id, sender, subject or other text is stored.
 
 The owner routes are `GET`, `PUT` and `DELETE /api/members/{slug}/writing-style`.
 They refuse an app token as the Soul's routes do (`members_soul.py`), the request
-names the exact Bot, and a slug two Bots share is refused. They admit only the
-machine owner, `is_host_owner_dashboard_request`
-(`dashboard/handlers/source_providers.py`), which is stricter than the Soul
-routes: those take `require_owner_dashboard_request`, which also admits a Shared
-Crew teammate (`is_owner_dashboard_request`). `PUT` replaces the record and
-`DELETE` removes it. Each write is a SEL row with the Bot's slug and the counts,
-never the text.
+names the exact Bot, and a slug two Bots share is refused. That check, and the one
+right before a change, count every roster row on the slug, as crew removal does, so a
+hand-edited name the roster grammar rejects still holds its record. They admit only the
+machine owner: one `OWNER_RULES` row, `members.writing_style`
+(`shared_crew/teammate_rules.py`), holds every method of these routes, so the teammate
+gate and the owner gate refuse a Shared Crew teammate with 403 `owner_only`, and the Bot
+editor lists no Writing style section for a teammate (`useOwnerOnlyAction`). That is
+stricter than the Soul routes, which have no row and admit a teammate. `PUT` and
+`DELETE` make each change in one hold of the record's write lock: the check right
+before the change that the
+same Bot still owns the slug, the read of the record they replace, the change, and for
+`PUT` a config read after it that removes the record only when a clean read shows no
+Bot holds the slug. The `member_id` a `PUT` stores is the one that check compares, never
+a second roster read. No other save or delete in the gateway lands inside that hold. So a
+request that resolved the Bot before a rename changes nothing and answers
+`member_changed`, a `PUT`'s removal takes only the record that `PUT` wrote, and
+whether the Bot's desk line is refreshed follows the change that committed. When
+another Bot, or a changed one, holds the slug after the write, the record stays and the
+`PUT` answers `member_changed`. The `GET` also hands out the record's revision, the
+SHA-256 of its stored bytes (`""` with none). A `PUT` sends it back in its body and a
+`DELETE` in its query, and the check in that hold compares it with the stored record. So
+a change made from an older read, such as a second tab's after the first one saved,
+changes nothing and answers 409 `stale_revision` with the current revision. It moves no
+in-process revision either, so a rewrite running meanwhile stays valid (5.4). That
+read takes the record as the `GET` does, so a record the `GET` refuses, such as one
+damaged after the page read it, fails the change with 503 `writing_style_unreadable` and
+stays, and no refusal names its revision. A degraded or unreadable re-check keeps the
+saved record. A read is clean when that load could read the Bot rows
+(`slot_ownership.bot_rows_unreadable`). The marker an earlier unreadable file leaves
+for the life of the process does not count, so a repaired file needs no restart.
+`DELETE` removes the record. Each write is a SEL row with the
+Bot's slug and the counts, never the text.
 
 ### 5.2 The Writing style section
 
@@ -216,11 +263,27 @@ own Save, as the Soul section has:
   examples as ticked rows and the two counts, with **Save** and **Discard**.
   The owner may edit the text before Save.
 - **Delete**: removes the record (switch, sources, profile, examples and any
-  proposal) after one confirm.
+  proposal) after one confirm. It shows only while no draft is open, so it removes
+  only the saved record on screen.
+- **Discard changes**: shown while a draft is open. It sends nothing, so it is off
+  only while a read or a write is out: it stays on after a Save that failed or was
+  refused, and after a read that failed, which turns every other control off. It drops
+  the draft and the last write's notice with no request, so the section shows the
+  record it last read, or nothing after a failed read, and the editor's other sections
+  keep their edits.
+
+A Save sends the revision of the record its draft was copied from, and a Delete the
+revision of the record the section read (5.1). When the gateway refuses either as stale,
+the section says the style changed in another tab or window and reads again. A refused
+Save keeps the draft, so the next Save replaces only the record that refusal named, and
+Delete stays hidden until that draft is saved or discarded.
 
 The section is shown only to the machine owner. On a Shared Crew it says that
 writing style works only on a Crew one person uses, and the switch cannot be
-turned on (5.4).
+turned on (5.4). A relayed remote pane does not list the section, because the pane
+relay refuses its routes. The form belongs to one Bot identity, its name and the slug
+the Bot list gives it: a Bot deleted and made again under the same name gets a new
+slug and a new form, with no draft from the old one.
 
 ### 5.3 Learning
 
@@ -265,12 +328,15 @@ A run has four steps, all in the gateway:
 4. **Extraction.** One `background_turn` on the background agent, which mounts
    no tools, on a new stateless key added to `_STATELESS_KEYS`
    (`session_parts/policy.py`) beside `CONSOLIDATE_KEY`, with
-   `fresh_conversation`. It runs only while the background backend is Kiro
-   CLI, KAS, Claude Code or OpenCode: each is in
-   `ACP_BACKENDS_HONOR_ZERO_TOOL_BAN`, and each keeps a record Kiro Crew deletes
-   by id (`cleanup_session`). On any other backend the route refuses the run with
-   `writing_style_backend`. The samples go in framed as data, with fence markers
-   neutralized. The turn returns a profile and at most 3 examples, each a line
+   `fresh_conversation`. It runs only while the background backend is KAS or
+   Claude Code. Both are in `ACP_BACKENDS_HONOR_ZERO_TOOL_BAN`; KAS keeps a
+   failed delete in `released_sessions` until its sweep succeeds, and Claude
+   Code writes no transcript for the session (`persistSession: false`), runs no
+   settings or plugin hook on it (`disableAllHooks`) and exports none of it as
+   telemetry. On any
+   other backend the route refuses the run with `writing_style_backend`. The
+   samples go in framed as data, with fence markers neutralized. The turn
+   returns a profile and at most 3 examples, each a line
    the owner wrote, with names, numbers and links replaced by placeholders. The
    gateway checks the caps, refuses a profile or an example that trips
    `security.contains_injection()`, redacts both, and stores them as `pending`
@@ -279,10 +345,10 @@ A run has four steps, all in the gateway:
 The gateway enforces the caps itself: at most 3 channels of 100 messages and 20
 emails per run. The samples live in the gateway's memory, and in the one
 background conversation, for the length of the run. When the turn ends, the
-gateway retires that conversation and deletes its native record by id itself,
-as `_fresh_member_conversation` does, because an in-place swap keeps a
-persistent provider's record. On KAS the delete is scheduled in the engine's
-record-retirement sweep (`kas_record_retirement`). `_fresh_member_conversation`
+gateway retires that conversation. On KAS the delete is scheduled in the engine's
+record-retirement sweep (`kas_record_retirement`), which retries it until it
+succeeds. On Claude Code the session writes no native record.
+`_fresh_member_conversation`
 answers False when it cannot empty the conversation. The gateway then refuses
 every run and rewrite on the key with `writing_style_unavailable`, and each
 later call tries the fresh conversation again before it runs, so no turn runs
@@ -295,36 +361,77 @@ gateway deletes a proposal still pending 7 days after its run.
 
 ### 5.4 Who may use the profile
 
-A rewrite (5.5) runs only when all of these hold at the time of the call:
+A rewrite (5.5) runs only when all of these hold at the time of the call. The route
+captures the Bot's in-process writing-style revision before its first record read. A
+save or delete moves that revision when its write starts and when it ends, after its
+checks passed, so one refused before it writes moves none. While one is in flight the
+record has no revision, so every check refuses. The route holds the revision
+from before it captures it until it answers. The gateway drops a Bot's revision once no
+change is in flight and no rewrite holds it, so a deleted Bot leaves none behind. The
+owner routes and the Bot delete step mark the change in flight on the event loop around
+their thread hop; that mark moves no revision. Each
+asynchronous admission reads the record off the event loop and refuses when the record
+or revision changed, and each one
+ends with the prompt gate's own synchronous checks after its last await; the route
+awaits nothing between the post-answer checks and its response. A
+synchronous check under the ACP write lock compares only that
+in-memory revision and checks the mutable turn, sharing, audience and memory-mode state
+from process memory immediately before the prompt frame is written. For sharing it
+compares the owner's principal and ids that each admission reads off the event loop,
+because building the owner's label can wait on a lock that another thread holds across
+a disk write (`access_set`). For the audience it
+takes the session map's lock only when no other thread holds it, and refuses otherwise,
+because a mutation moves the map's counter only after it lands, inside one hold of that
+lock. Under the lock it compares that counter, read before the channel probe; any chat's
+change moves it, so a moved one reads this chat's own link again. Earlier admission checks only
+refuse sooner, and the route runs both checks again after the rewrite before returning
+any text:
 
 1. The Bot's switch is on and a profile is saved.
 2. The caller is the Bot in its own chat. The route refuses any other caller
    with `not_a_crewmate`, as `api_member_self_propose`
-   (`dashboard/handlers/member_self.py`) refuses one today.
-3. The turn is one the owner sent in the dashboard. The route's operation joins
-   `_USER_TURN_OPERATIONS`, so `_resolve_agent_caller`
+   (`dashboard/handlers/member_self.py`) refuses one today. It also refuses a chat whose
+   memory store is not the one its Bot's row names now, with the check self-update makes
+   (`members_parts/self_edit.py`), so a Bot deleted and created again under the same
+   name, by the CLI too, does not lend its style to the old chat. The admission repeats it after
+   its last record read.
+3. The gateway's `_turn_owner_sent` mark must say the owner sent the turn.
+   The route reads it from the resolved slot before its next await. The route
+   refuses a user-sent turn without the mark with `writing_style_shared`. It refuses
+   the same way a turn into which the end of a workflow run that a channel or someone
+   outside started was folded (`_turn_run_from_channel`, `_turn_foreign_steered`):
+   that turn keeps the mark (`dashboard/handlers/kas_workflows.py`). The route's
+   operation also joins `_USER_TURN_OPERATIONS`, so `_resolve_agent_caller`
    (`dashboard/handlers/guide.py`) refuses a turn that came from a messaging
    channel, a `!bot` thread included, and refuses a turn the person did not
    send with `not_user_turn`: a wake, a cron or app message, a `session_send`, a
-   sub-agent result, or a turn that some other text was steered into. Unlike
-   `api_member_self_propose`, the route does not pass `own_goal`, so the Bot's
-   own wakes get no exception.
-4. The Crew is one person's. `crew_is_shared` (`shared_crew/memory_changes.py`)
-   answers false when it cannot read the mode, because it only decides a
-   notice. This check uses a variant that lets the read error through, and an
-   error refuses the call.
-5. No other person wrote in the session: `others_wrote`
-   (`shared_crew/attribution.py`), which reads the authors the server stamped,
-   answers false.
+   sub-agent result, or a non-user steer. Unlike `api_member_self_propose`, the
+   route does not pass `own_goal`, so the Bot's own wakes get no exception.
+4. The Crew is one person's. `crew_is_shared_strict`
+   (`shared_crew/memory_changes.py`) reads sharing for the owner's principal
+   (`owner_principal()`), compared through its operator ids
+   (`crew_mode.operator_ids`), and raises while the team identity configuration is
+   unreadable, so either kind of mode read error refuses the call.
+5. No other person wrote in the rows of the session the gateway holds: every author
+   the server stamped on those rows (`shared_crew/attribution.py`) is one of the
+   owner's principal ids (`owner_principal_ids`). After a restart, or once an idle
+   chat releases its older rows, the gateway holds the newest 500, and the ones it
+   read back come from the session file, so an older row is not judged. Condition 4
+   keeps every teammate out while a rewrite runs, and a teammate let in later opens
+   the Bot's thread whether or not they wrote in it, so that older row adds no reader.
 6. No channel is linked to the chat, so nothing it answers is mirrored
-   anywhere: `sessions.get_mirror_link(effective_session_key(slot))` answers
-   none. That is the channel-neutral check `bot_chat_target` makes
+   anywhere. When the route returns a rewrite, it records the unlinked audience
+   its final admission judged, with no await since, so a channel linked before the
+   reply publishes withholds that reply. A refused rewrite records none, so the
+   Bot's own reply, which holds no rewrite, publishes as any reply does. The probe
+   uses the channel-neutral accessors that `bot_chat_target` makes
    (`slack/bot_chat.py`), and it covers a Slack thread or a Discord
-   conversation joined with `!bot` and a mirror to any other channel. It holds
-   at the time of the call: a link made later can seed the new thread with
-   recent turns, the rewritten draft among them.
+   conversation joined with `!bot` and a mirror to any other channel. A link made
+   after that reply publishes can still seed the new thread with recent turns,
+   the rewritten draft among them.
 7. The turn is not temporary (`blocks_reads`), as a temporary turn already
-   withholds the briefing layer.
+   withholds the briefing layer. A live chat can turn temporary mid-turn, so the
+   prompt gate checks this with the other conditions.
 
 On a Shared Crew a teammate can open a Bot's chat (`api_member_thread` in
 `dashboard/handlers/members_thread.py` admits one through `_teammate_admitted`),
@@ -342,39 +449,58 @@ refusals carry no profile text:
 | Code | When |
 |---|---|
 | `writing_style_off` | the switch is off, or no profile is saved |
-| `writing_style_shared` | the Crew is shared, the mode cannot be read, or another person wrote in the session |
+| `writing_style_shared` | the owner mark is absent, the Crew is shared, the mode cannot be read, or another person wrote in the session |
 | `writing_style_linked` | a channel is linked to the chat |
-| `writing_style_backend` | the background backend is not Kiro CLI, KAS, Claude Code or OpenCode (5.3) |
-| `writing_style_unavailable` | the key's last fresh conversation could not be started (5.3) |
+| `writing_style_backend` | KAS and Claude Code are allowed; every other background backend is refused (5.3) |
+| `writing_style_unavailable` | the key's last fresh conversation could not be started (5.3), or a KAS rewrite's record cleanup cannot run: its entry could not be written, or KAS is not the main backend whose sweep would delete it |
 | `writing_style_private_turn` | a temporary turn |
 | `writing_style_unsafe` | the draft trips `security.contains_injection()` |
 | `writing_style_echo` | the answer repeats the profile or an example (below) |
+| `writing_style_failed` | the rewrite turn failed or gave no usable answer |
 | the route's existing codes | conditions 2 and 3 |
 
 The rewrite is one `background_turn` on the background agent, which mounts no
-tools, on the same stateless key with `fresh_conversation`, on the same four
-backends. As after a run, the gateway deletes the retired conversation's
-native record by id when the turn ends. The profile and the
+tools, on the same stateless key with `fresh_conversation`, on KAS or Claude
+Code only. The prompt is sent once, and a temporary backend error answers
+`writing_style_failed` with a message that tells the owner to keep the draft and try
+again. A turn that ends early (`max_tokens`, a refusal, a cancel, or a completion the
+client synthesized after a stall) answers `writing_style_failed` too, so a partial
+rewrite is never handed back as the draft.
+On KAS, the released-session sweep retries the retired conversation's
+delete until it succeeds. Each tick of that sweep acts only on the entries of the
+main backend the live config names, so a KAS rewrite is refused with
+`writing_style_unavailable` before the prompt unless that same config starts
+background turns on KAS as the main backend: a policy that moved background turns
+onto KAS from another one, a config naming another backend (a KAS session kept from
+before a switch included) and an unreadable config all refuse. On Claude Code, the
+session writes no transcript, runs no settings or plugin hook and exports no
+telemetry. The
+profile and the
 examples go in as data, and so does the draft. The turn is asked to rewrite the
 draft in the owner's style, to keep every fact, name, number, link and
 recipient in it, to add none, and to return only the message.
 
-Before the answer goes back, the gateway folds case and spaces in the answer,
-the draft, the profile and each example, and refuses an answer that holds any
-run of 40 characters from the profile or an example that the draft did not
-already hold. Every example has at least 40 characters, so a full copy of one
+Before the answer goes back, the gateway folds Unicode form, case and spaces in
+the answer, the draft, the profile and each example, and refuses an answer that
+holds any run of 40 characters from the profile or an example that the draft did
+not already hold. Every example has at least 40 characters, so a full copy of one
 that the draft did not hold is caught. The check stops a copy, not a paraphrase: a turn told to
 disguise the text can still carry the gist of the owner's reviewed lines into
 the owner's own chat. It can also refuse a correct rewrite that reuses a stock
 phrase of 40 or more characters from an example. On any refusal the Bot keeps
 its own draft.
 
-The tool then returns only the rewritten text. The Bot's transcript holds the
-draft and the answer, and the echo check keeps the profile's own text out of
-both. While the switch is on and a profile is saved, the Bot's desk carries one
-line that names the tool and says to use it only for text the owner sends under
-their own name. The line holds no profile text. The Bot's own words around the
-draft keep its Soul and the reply style.
+The tool then returns only the rewritten text. The route applies
+`platform.redact_via_context` to the draft and to the saved profile and example lines
+before the rewrite turn, so the background provider gets no credential they held, and
+to the answer after the post-answer admission check. The saved record keeps the
+owner's own text. When platform redaction cannot run, or falls back to its baseline
+because the active adapter failed, the route answers `writing_style_failed` and returns
+no text, and nothing it could not redact is sent. The Bot's transcript holds the draft and the
+answer, and the echo check keeps the profile's own text out of both. While the switch
+is on and a profile is saved, the Bot's desk carries one line that names the tool and
+says to use it only for text the owner sends under their own name. The line holds no
+profile text. The Bot's own words around the draft keep its Soul and the reply style.
 
 The draft leaves Kiro Crew as it does today: the owner copies it, or the Bot
 calls a send tool the owner connected. The Gmail connection cannot send, or even
@@ -407,7 +533,16 @@ question 5).
   `dashboard/agent_admin/crew_removal.py`), but this record holds text from the
   owner's private messages, so it does not outlive the Bot. As with the goal
   check-ins, a slug another live Bot still uses keeps its record
-  (`_member_slug_is_claimed`).
+  (`_member_slug_is_claimed`), and so does a Bot list that load could not read
+  whole (`slot_ownership.bot_rows_unreadable`: a config file it could not parse, or
+  rows it discarded), which cannot show the slug unclaimed. The delete reports a
+  record it keeps as kept, since the owner's routes cannot show it once the Bot is
+  gone. A Save for the Bot left on the slug replaces it. That check and
+  the delete share one hold of the record's write lock, so a save for a Bot that takes
+  the slug meanwhile is never the record removed. The lock is per process: `kirocrew
+  agent delete` holds its own, so a save the gateway makes between that command's check
+  and its delete, for a Bot that took the slug meanwhile, is removed. Closing that needs
+  a lock across processes, which Phase 1 leaves out, as for the cross-process row of 9.1.
 - **A `.crewmate` export** never reads the record, as it never reads memory
   (`crewmate_bundle_export.py`: "Nothing private leaves").
 
@@ -448,11 +583,15 @@ the desk line, the Bot delete step and the export exclusion. The new key joins
 each place that names `CONSOLIDATE_KEY` or `_consolidate` by value: the reset
 after a spec repair (`repair_lite_spec`), `platform/governance_profiles.py`,
 `sel.py` and `messaging/link.py`. A hand-written profile works with every
-source off. Exit criteria:
+source off. Phase 1 reads no message: its record holds `member`, `member_id`,
+`slug`, `enabled`, `profile` and `examples`, and `sources`, `learned` and
+`pending` arrive with Learn now. With nothing to learn yet, its switch reads
+**Use my writing style**. A rewrite turn that fails, or answers nothing usable,
+is refused with `writing_style_failed`. Exit criteria:
 
 - A Bot with no record reads as off, and the tool answers `writing_style_off`.
 - The owner routes refuse an app token as the Soul routes do, a Shared Crew
-  teammate who passes `is_owner_dashboard_request`, and a value outside a cap
+  teammate through the `members.writing_style` row, and a value outside a cap
   with 400.
 - With a profile saved, the tool returns a rewritten draft in a dashboard turn
   the owner sent in the Bot's own chat.
@@ -461,16 +600,16 @@ source off. Exit criteria:
   dashboard turn in a chat linked to a Slack thread and in one mirrored to
   another channel, a worker, a delegate, a temporary turn, a Shared Crew, a
   mode read that raises inside the check, a session where `others_wrote` is
-  true, and a background backend other than Kiro CLI, KAS, Claude Code and
-  OpenCode, Codex and Goose included.
+  true. KAS and Claude Code run; every other background backend is refused,
+  including Kiro CLI, OpenCode, Codex and Goose.
 - A draft that trips `security.contains_injection()` is refused before the
   turn, and an answer that repeats 40 characters of the profile or of an
   example that the draft did not hold is refused.
 - No built prompt of the Bot holds profile or example text, in any of those
   turns (asserted on the built prompts).
-- After a rewrite on Kiro CLI, KAS (once its sweep has run), Claude Code and
-  OpenCode, the retired conversation's native record is gone, and the next turn
-  on the key starts with no profile or draft text. When the fresh conversation
+- After a rewrite on KAS (once its sweep has run) or Claude Code, no native
+  record of the retired conversation remains, and the next turn on the key
+  starts with no profile or draft text. When the fresh conversation
   cannot be started, the next call answers `writing_style_unavailable`.
 - Deleting the Bot removes the record, and a new Bot of the same name reads
   none. The `.crewmate` export plan of a Bot with a profile holds none of its
@@ -490,10 +629,9 @@ criteria:
   hold. With one fixture per row of the cleaning table, Gmail's and Outlook's
   reply headers and a non-English one included, no quoted text reaches the
   prompt (asserted on the prompt).
-- The extraction turn's agent mounts no tools (asserted on its spec), the run
-  is refused on any backend other than the four the rewrite criterion names,
-  and after a run on each of those four the retired conversation's native
-  record is gone.
+- The extraction turn's agent mounts no tools (asserted on its spec). KAS and
+  Claude Code run; every other backend is refused. After a run on either allowed
+  backend, no native record of the retired conversation remains.
 - Save stores the ticked examples only, Discard removes the proposal, a
   proposal still pending 7 days after its run is gone, and the record holds no
   sample text.
@@ -515,11 +653,16 @@ nothing new.
 Additive. While the switch is off, as it is on every Bot until its owner turns
 it on, no prompt line, route answer, record or setting changes. Each Bot's
 `kirocrew-mate` tool list gains `restyle_as_owner`, which answers
-`writing_style_off` until then. The one new desk line appears only while a
-Bot's switch is on and a profile is saved. The record is a new file format on
-users' machines, which is one reason this goes RFC-first. Taking the feature
-out later means deleting `member-records/member-writing-style/`, which no other
-code reads.
+`writing_style_off` until then; another chat that lists it is refused
+(`not_a_crewmate`), and a Bot's worker never mounts it. The list does not follow
+the switch, because a pooled `kirocrew-mate` backend keeps each session's tool
+policy for its life, so a mount changed mid-session would leave the tool hidden.
+The one new desk line appears only while a Bot's switch is on and a profile is
+saved, and it rides on top of the 65,000-character essentials cap, so turning the
+switch on never stops a Bot whose own text sits near the cap. The record is a
+new file format on users' machines, which is one reason this goes RFC-first.
+Taking the feature out later means deleting `member-records/member-writing-style/`,
+which no other code reads.
 
 ## 9. Security considerations
 
@@ -533,18 +676,21 @@ other than the owner. These are its sites, each with its control or its stated r
 |---|---|---|
 | The record, `member-records/member-writing-style/` | Hidden from every sandboxed process, behind routes only the machine owner may call (5.1) | None |
 | A change card's parameters in `change_cards.json`, which agents can read | No card carries the text: the proposal waits in the record and shows in the editor (5.3) | None |
+| The editor's Writing style section, in a browser where another person can sign in | The section shows the record and a draft only after a read that the machine owner's session answered. A sign-in in the same tab, or a caller-change announcement from another dashboard tab, restarts that read and hides both until it answers (the dashboard client's `CALLER_CHANGED_EVENT`, which a pane with no cross-tab channel gets too), a refusal drops the draft and the last write's outcome, and neither the read nor the last write keeps a copy once the section closes: closing it cancels a read still out, so a reopened section reads again (5.2). This site cannot be narrowed out, because the owner must see the record to edit it | A `?token=` sign-in on a page that loads no dashboard announces nothing, so an open section keeps the owner's text on screen until it reads again |
 | The Bot's conversation and chat transcript | The gateway places no sample or profile there, and the Bot gets only the rewritten draft (5.5) | What the rewrite's answer carries, next row |
 | The rewrite's answer | The draft is screened first, and an answer that copies 40 characters of the profile or an example the draft did not hold is refused (5.5) | A paraphrase can carry the gist into the owner's own chat. A correct rewrite that reuses a stock phrase is refused too |
-| The background conversation | A stateless key of its own and a fresh conversation for each turn, and the gateway deletes the retired record by id; a conversation that cannot be emptied refuses further turns (5.3) | The record exists where the harness keeps its sessions for the length of the turn, and on KAS until its sweep runs. `cleanup_session` reports no outcome, so a delete that fails leaves the record to the harness's own cleanup |
-| An in-place swap on a persistent provider, such as Claude Code | The same delete by id, as `_fresh_member_conversation` does | None beyond the row above |
-| A harness whose record Kiro Crew does not delete by id, or one that runs tools whatever the spec says (Goose, DeepSeek, Pi, Strands, Codex) | Both turns run only on Kiro CLI, KAS, Claude Code and OpenCode (5.3) | None; section 11, question 10 |
-| A channel mirror of the Bot's chat: `!bot` on Slack or Discord, or a mirror to another channel | No rewrite while `get_mirror_link` names a link (5.4, condition 6) | A link made later can seed the thread with recent turns, the rewritten draft among them |
+| A writing-style record changed by another process after admission | The post-answer record read sees the changed record and withholds the answer | The in-process revision does not move. The prompt gate can send the admitted profile before the post-answer read catches the change, and that send cannot be undone |
+| The background conversation | A stateless key of its own and a fresh conversation for each turn. On KAS, the gateway writes a delayed retirement entry before the prompt and puts the retired record in `released_sessions`, whose sweep retries deletion until it succeeds; unless the live config starts background turns on KAS as the main backend, whose sweep alone acts on KAS entries, a KAS rewrite is refused before the prompt. On Claude Code the session keeps no record (`persistSession: false`), because Crew's docs tell agents to read past sessions in `~/.claude/projects/`. A conversation that cannot be emptied refuses further turns (5.3) | On KAS the record exists for the turn and until its sweep succeeds. After a crash, a gateway restarted on another background backend keeps the KAS entry until KAS is selected again, because `released_sessions` sweeps only the selected backend's entries. A main backend switched live after that check and before the next tick (60 to 300 seconds) does the same with no crash: the next ticks serve the new backend. Claude Code writes none |
+| An in-place swap on a persistent provider | KAS uses the same retried retirement; Claude Code writes no transcript | None beyond the row above |
+| A hook or a telemetry export the background harness runs on the prompt | On Claude Code the session's settings set `disableAllHooks`, as a Side Chat's do, so no hook from the user, project or local settings or from a plugin is handed the prompt, and `CLAUDE_CODE_ENABLE_TELEMETRY=0` and `ENABLE_BETA_TRACING_DETAILED=0` ride both env tiers, as the auto-memory switch does, so no telemetry exports its text. On KAS the gateway does not announce the hook channel, so an `executeHook` request is answered `-32601`, and the background agent's spec carries no hook | The managed tier, which the machine's administrator sets: its hooks still run and its `env` can turn telemetry back on, because only managed settings outrank the session's own settings |
+| The allowed set is KAS and Claude Code. Every other harness lacks retried record deletion or transcript suppression, runs tools whatever the spec says, or both (Kiro CLI, OpenCode, Goose, DeepSeek, Pi, Strands, Codex) | Both turns check `ACP_BACKENDS_WRITING_STYLE` before they start (5.3) | None; section 11, question 10 |
+| A channel mirror of the Bot's chat: `!bot` on Slack or Discord, or a mirror to another channel | No rewrite while `get_mirror_link` names a link (5.4, condition 6) | A link made later can seed the thread with recent turns, the rewritten draft among them. The prompt gate releases the session map's lock before the prompt frame is written, so a link that the dashboard's mirror writer commits from its worker thread in between (`chat_mirror._claim_binding`) does not stop that prompt. The checks after the answer withhold the text, and the prompt reaches only the background provider, as on an unlinked chat |
 | A wake, a cron turn, a channel turn or a steered turn in the Bot's chat | No rewrite outside a dashboard turn the owner sent (5.4, condition 3) | None |
-| A Shared Crew teammate | Off on a Shared Crew, with the mode read fail-closed, and in a session another person wrote in (5.4, conditions 4 and 5) | None |
+| A Shared Crew teammate | Off on a Shared Crew, with the mode read fail-closed, and in a session another person wrote in (5.4, conditions 4 and 5) | Condition 5 judges only the rows the gateway holds: after a restart, or once an idle chat releases its older rows, a teammate's row older than the newest 500 is not seen. Condition 4 keeps every teammate out while a rewrite runs, and a teammate let in later reads the Bot's thread either way |
 | Other people's words quoted in sent mail | The cleaning table cuts them in code before any model sees the text (5.3) | A header form the table does not know lets quoted text through. The owner sees each example before Save |
 | Text an HTML-only body hid | Only `plaintextBody` is read, and the injection screen and a turn with no tools hold (5.3) | `PLAIN_TEXT` can turn hidden HTML text into plain text |
-| The model provider | None beyond the provider's own terms | The samples and the profile go to it in background turns, as consolidation sends chat transcripts today |
-| A `.crewmate` export, a Bot delete | The export never reads the record, and a Bot delete removes it (5.7) | None |
+| The model provider | The route redacts credentials from the draft and the saved profile and example lines before the rewrite turn (5.5); nothing beyond the provider's own terms otherwise | The samples, and the redacted profile, example lines and draft, go to it in background turns, as consolidation sends chat transcripts today |
+| A `.crewmate` export, a Bot delete | The export never reads the record, and a Bot delete removes it (5.7) | A slug another live Bot uses, or a Bot list read in part, keeps the record, and the delete reports it kept |
 
 A new site of this class is narrowed out of the first phases, as the row for
 other harnesses is, rather than met with a new mechanism.
@@ -601,7 +747,7 @@ A run starts only from the owner's confirm in 9.3.3, never on a schedule.
 | What | Where | How long |
 |---|---|---|
 | Raw messages and cleaned samples | nowhere on disk that Kiro Crew writes: the gateway's memory | the run |
-| The background conversation that holds the samples, or the profile and a draft | the harness's own session store, such as Claude Code's project folder | the turn: the gateway deletes the record by id when it ends, and on KAS at the next record sweep (5.3) |
+| The background conversation that holds the samples, or the profile and a draft | KAS's session store; none on Claude Code, whose session runs with `persistSession: false` | the turn, then until KAS's record sweep succeeds; a crash before retirement leaves the record to the harness's own cleanup (5.3) |
 | The saved profile and its examples | `<data home>/member-records/member-writing-style/<slug>.json` | until the owner edits or deletes it, deletes the Bot, or saves a later run's proposal; switching the feature off keeps it, unused |
 | A proposal not saved yet | the same record | until Save, Discard or the next Learn now, and at most 7 days after its run (for the privacy review) |
 | The time of the last run and two counts | the same record | as long as the record |
@@ -625,9 +771,9 @@ profile or draft text (for the privacy review).
 Settled in 5.1 and 5.2:
 
 - The switch is per Bot and off by default.
-- Only the machine owner can turn it on, pick a source or start a run
-  (`is_host_owner_dashboard_request`). A Shared Crew teammate cannot, and on a
-  Shared Crew the switch cannot be turned on.
+- Only the machine owner can turn it on, pick a source or start a run (an
+  `OWNER_RULES` row, as `members.writing_style` holds the owner routes). A Shared
+  Crew teammate cannot, and on a Shared Crew the switch cannot be turned on.
 - Every source starts unticked. Gmail can be ticked only while Kiro Crew owns
   its sign-in.
 - No agent tool, change card or CLI command can start a run, and a proposal is
@@ -705,11 +851,13 @@ otherwise.
 9. **Examples in the rewrite.** They help the rewrite match the owner's voice,
    and the echo check keeps their text out of its answer. Leaving them out of
    the rewrite would remove even a paraphrase of them. Default: they go in.
-10. **Other background harnesses.** Goose, DeepSeek, Pi and Strands honor a spec
-    with no tools, but Kiro Crew does not delete their retired records by id
-    today, and Codex runs tools from its own configuration. Default: both turns
-    are refused on them (`writing_style_backend`) until each has a delete by id
-    and honors the ban.
+10. **Other background harnesses.** KAS and Claude Code are the allowed set.
+    Kiro CLI and OpenCode honor a spec with no tools, but their retired-record
+    deletion can fail with nothing to retry it. Goose, DeepSeek, Pi and Strands
+    honor the ban but have no record deletion by id, and Codex runs tools from
+    its own configuration. Default: every other backend is refused
+    (`writing_style_backend`) until another harness has retried record deletion
+    or transcript suppression and honors the ban.
 
 ## 12. Acceptance
 

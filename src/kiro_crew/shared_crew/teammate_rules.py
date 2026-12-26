@@ -351,6 +351,13 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         methods=ANY,
     ),
     OwnerRule("kiro_memory.read", Reason.SECURITY, ("/api/memory/kiro/**",), methods=ANY),
+    # The owner's own lines, and whose voice a Bot's rewrites take: read included.
+    OwnerRule(
+        "members.writing_style",
+        Reason.SECURITY,
+        ("/api/members/{slug}/writing-style",),
+        methods=ANY,
+    ),
     OwnerRule(
         "kiro_account.write",
         Reason.SECURITY,

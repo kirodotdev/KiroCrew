@@ -81,6 +81,7 @@ REFUSED = {
     "gateway.cutover": ("POST", "/api/gateway/live-target/cutover"),
     "desktop.watch": ("POST", "/api/computer-use/live/visibility"),
     "kiro_memory.read": ("GET", "/api/memory/kiro"),
+    "members.writing_style": ("GET", "/api/members/scout/writing-style"),
     "session.delete": ("DELETE", "/api/sessions/dashboard:owners-chat"),
     "sessions.clear": ("DELETE", "/api/sessions"),
     "session_trash.empty": ("POST", "/api/system/session-storage/empty"),

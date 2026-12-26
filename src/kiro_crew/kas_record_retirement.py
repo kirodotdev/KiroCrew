@@ -8,8 +8,11 @@ good, and an index that only grows ends with an engine that cannot read it.
 
 The rule this module holds: a KAS record lives as long as Kiro Crew's own transcript
 of that chat or run, and ends once nothing in Kiro Crew can load it.
-Four paths call in here:
+Five paths call in here:
 
+- **A writing-style rewrite.** :func:`register_record_retirement` writes the
+  pending delete before the rewrite prompt, with a delay past the turn budget. The
+  normal settlement still makes the same record due sooner after the turn ends.
 - **A stateless cron run.** :func:`note_stateless_run_session` registers the run's
   session when the run claims it, as a ``released_sessions`` entry owned by the run
   key and due one transcript lifetime later. When ``cron_service.run_residue``
@@ -80,6 +83,15 @@ def _schedule(session_id: str, *, delay_secs: float, owner: str = "") -> bool:
         logger.warning("could not schedule the delete of KAS record %s", session_id, exc_info=True)
         return False
     return True
+
+
+def register_record_retirement(session_id: str, *, delay_secs: float) -> bool:
+    """Register one KAS session record for delayed deletion.
+
+    Blocking file I/O: call it off the event loop. Returns whether the pending
+    delete was written.
+    """
+    return _schedule(session_id, delay_secs=delay_secs)
 
 
 def note_stateless_run_session(session_key: str, provider: Any) -> bool:

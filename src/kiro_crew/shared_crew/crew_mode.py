@@ -117,6 +117,7 @@ def others_observed(
     *,
     creators: Iterable[Principal] = (),
     owner_id: str = "",
+    known_operator_ids: Optional[frozenset[str]] = None,
 ) -> bool:
     """Whether anyone but the local operator viewing now has been seen.
 
@@ -127,8 +128,13 @@ def others_observed(
     *creators* are session creators read back from public attribution, which
     carries no provenance. One counts unless its id is one of
     :func:`operator_ids`; a stored record never makes anyone the operator.
+
+    *known_operator_ids* are :func:`operator_ids` of *viewer* and *owner_id*,
+    read earlier. Deriving them labels the owner's subjects, and the label can
+    wait on a lock held across a disk write, so a check on the event loop
+    passes ids read off it.
     """
-    mine = operator_ids(viewer, owner_id)
+    mine = operator_ids(viewer, owner_id) if known_operator_ids is None else known_operator_ids
     for principal in observed:
         if principal.kind in (PrincipalKind.UNKNOWN, PrincipalKind.SYSTEM):
             continue

@@ -10,7 +10,8 @@ Building ``AcpClient`` for the claude backend builds this
 class (``AcpClient.__new__``), so no caller names it.
 
 The members are bound from the claude owner modules (``client_claude_session``,
-``client_claude_session_name``, ``client_claude_seed``, ``client_seed_ownership``,
+``client_claude_harness_seams``, ``client_claude_session_name``, ``client_claude_seed``,
+``client_seed_ownership``,
 ``client_claude_mode`` and
 ``client_claude_mode_seams``) the way
 ``AcpClient`` binds its own owners, and the class keeps the facade as its module for
@@ -29,6 +30,7 @@ from typing import Any
 
 from kiro_crew import pinned_fs
 from kiro_crew.acp import claude_queued_steer as _claude_queued_steer
+from kiro_crew.acp import client_claude_harness_seams as _client_claude_harness_seams
 from kiro_crew.acp import client_claude_mode as _client_claude_mode
 from kiro_crew.acp import client_claude_mode_seams as _client_claude_mode_seams
 from kiro_crew.acp import client_claude_seed as _client_claude_seed
@@ -568,7 +570,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _reassert_adapter_resolved_model = (
         _client_claude_session_reissue._reassert_adapter_resolved_model
     )
-    _claude_session_mcp_servers = _client_claude_session._claude_session_mcp_servers
+    _claude_session_mcp_servers = _client_claude_harness_seams._claude_session_mcp_servers
     _fork_session = _client_claude_session_reissue._fork_session
 
     # Apply a requested ``auto`` and follow the session's mode reports:
@@ -584,20 +586,21 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     claude_auto_mode_turned_off = _client_claude_mode.claude_auto_mode_turned_off
     leave_claude_auto_mode = _client_claude_mode.leave_claude_auto_mode
 
-    # The ``AcpClient`` seams this class overrides with Claude-owned behavior.
+    # The ``AcpClient`` seams this class overrides with Claude-owned behavior; the harness
+    # seams are ``kiro_crew.acp.client_claude_harness_seams``.
     _pins_starting_mode = True
     _ends_background_only_turns = True
-    _harness_session_mcp_servers = _client_claude_session._harness_session_mcp_servers
-    _harness_session_meta = _client_claude_session._harness_session_meta
+    _harness_session_mcp_servers = _client_claude_harness_seams._harness_session_mcp_servers
+    _harness_session_meta = _client_claude_harness_seams._harness_session_meta
     _retry_after_model_substitution = _client_claude_session_reissue._retry_after_model_substitution
     _reissue_naming_model = _client_claude_session_reissue._reissue_naming_model
     _next_listed_model = _client_claude_session_reissue._next_listed_model
     listed_model_notice = _client_claude_session_reissue.listed_model_notice
-    _local_settings_exclusion = _client_claude_session._local_settings_exclusion
-    _note_worker_builtin_tools = _client_claude_session._note_worker_builtin_tools
+    _local_settings_exclusion = _client_claude_harness_seams._local_settings_exclusion
+    _note_worker_builtin_tools = _client_claude_harness_seams._note_worker_builtin_tools
     _ensure_served_default = _client_claude_session_reissue._ensure_served_default
-    _note_harness_adapter_version = _client_claude_session._note_harness_adapter_version
-    _pin_starting_mode = _client_claude_session._pin_starting_mode
+    _note_harness_adapter_version = _client_claude_harness_seams._note_harness_adapter_version
+    _pin_starting_mode = _client_claude_harness_seams._pin_starting_mode
     _forget_confirmed_mode = _client_claude_mode_seams._forget_confirmed_mode
     _initialize_params = _client_claude_mode_seams._initialize_params
     _drain_notifications = _client_claude_mode_seams._drain_notifications
@@ -611,7 +614,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _initialize_session = _client_claude_mode_seams._initialize_session
     _wait_for_response = _client_claude_mode_seams._wait_for_response
     _unasked_call_attribution = _client_claude_mode._unasked_call_attribution
-    _session_excludes_local_settings = _client_claude_session._session_excludes_local_settings
+    _session_excludes_local_settings = _client_claude_harness_seams._session_excludes_local_settings
     _write_settings_seed = _client_claude_seed._write_settings_seed
     _discard_settings_seed = _client_seed_ownership._discard_settings_seed
     _reset_settings_seed_state = _client_seed_ownership._reset_settings_seed_state

@@ -438,8 +438,8 @@ def build_member_section(
     the briefing on an edit and the block on every ``dashboard_save``.
 
     ``crew_text_out``, when given, receives each piece of Kiro Crew's own text
-    the identity carries (the Slack seat's brief), so the essentials cap can
-    count it on top as it counts a conductor's charter.
+    the identity carries (the Slack seat's brief, the writing-style line), so the
+    essentials cap can count it on top as it counts a conductor's charter.
 
     ``own_library`` is ``mate_worker.is_told_of_own_library`` for the turn: false when its
     documents go to the Global library, and for a delegate on another template.
@@ -546,6 +546,11 @@ def build_member_section(
     from kiro_crew.members import read_member_soul
 
     soul, soul_voice = read_member_soul(slug, member) if soul_override is None else soul_override
+    from kiro_crew.member_writing_style import read_writing_style
+
+    # Only whether the owner's writing style is in use reaches the section, never its text.
+    writing_style = read_writing_style(slug, member)
+    writing_style_in_use = writing_style is not None and writing_style.in_use
     from kiro_crew.member_mate_tools import binding_has_file_write, binding_has_mate_tools
 
     has_mate_tools = binding_has_mate_tools(crew, crew_key)
@@ -634,6 +639,14 @@ def build_member_section(
             # Fail closed but never silently (owner decision in docs/decisions, cases N3 and N4).
             + (_prompt(off_key) if off_key else "")
         )
+        if has_mate_tools and writing_style_in_use:
+            # Names ``restyle_as_owner``. The tool is listed in every Bot's own chat
+            # and refuses ``writing_style_off`` until the style is in use, so only
+            # this line follows the record.
+            line = _prompt("conductor.writing_style_line")
+            identity.append(line)
+            if crew_text_out is not None:
+                crew_text_out.append(line)
 
     parts = ["\n".join(identity)]
     if not desk_withheld:
@@ -1005,9 +1018,10 @@ def build_v2_essentials(
         for source, body in documents
         if source in generated_sources
     )
-    # Kiro Crew's own text in the identity (the Slack seat's brief) is not the
-    # user's: it rides on top of the cap too, so a grant never fails the desk.
-    # Measured from what the identity build inserted, never looked up again.
+    # Kiro Crew's own text in the identity (the Slack seat's brief, the writing-style
+    # line) is not the user's: it rides on top of the cap too, so a grant or the
+    # switch never fails the desk. Measured from what the identity build inserted,
+    # never looked up again.
     allowance += sum(len(ctx._neutralize_structural_markers(text)) + 1 for text in crew_text)
     documents, left_out = _fit_member_guides_into_envelope(
         documents, guide_sources, identity=identity, owner=owner, allowance=allowance
