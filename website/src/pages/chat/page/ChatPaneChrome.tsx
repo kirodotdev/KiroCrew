@@ -57,6 +57,7 @@ interface ChatPaneChromeProps {
   handleSnipCancel: () => void
   handleSnipComplete: (file: File) => void
   closeSessionTab: (key: string) => void
+  closeOtherSessionTabs: () => void
   openShortNameMatch: (match: ShortNameMatch) => void
   resumeSidClosed: (() => void) | null
   ownsSessionTabs: boolean
@@ -82,7 +83,7 @@ interface ChatPaneChromeProps {
  */
 export default function ChatPaneChrome({
   embedded, activeSlot, connected, dispatch, isMobile, navigate, provider, setVoiceRecoverySlot, switchSlotGone, retryOpen, titleInTopbar, undeletableHistory, unresumableResume, crewWindow, messages,
-  slotRunning, splitMode, selectionCapabilitiesQ, actionError, setActionError, setUploadError, setUploadHint, snipFrame, uploadError, uploadHint, handleSnipCancel, handleSnipComplete, closeSessionTab,
+  slotRunning, splitMode, selectionCapabilitiesQ, actionError, setActionError, setUploadError, setUploadHint, snipFrame, uploadError, uploadHint, handleSnipCancel, handleSnipComplete, closeSessionTab, closeOtherSessionTabs,
   openShortNameMatch, resumeSidClosed, ownsSessionTabs, selectSessionTab, sessionTabs, setSidError, setSidMatches, sidError, sidMatches, splitFeatureEnabled, chipDefault, dismissPinStatus, pinError, pinStatus,
   inlineSidePanelShowing, openSidebar, sidebarOpen, COLLAPSED_SESSION_TABS_INSET,
 }: ChatPaneChromeProps) {
@@ -210,6 +211,7 @@ export default function ChatPaneChrome({
             connected={connected}
             onSelect={selectSessionTab}
             onClose={closeSessionTab}
+            onCloseOthers={closeOtherSessionTabs}
             onReorder={sessionTabs.reorderTabs}
             onTogglePin={sessionTabs.togglePin}
           />
