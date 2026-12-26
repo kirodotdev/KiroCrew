@@ -202,7 +202,7 @@ The default socket sits in a `0700` directory under the data home, but `mcp_gate
 | `daemon/launch.py` | target resolution under launch approval and the declared-env projection |
 | `daemon/control_plane.py` | `CONTROL_PLANE_BACKENDS`, the token fence and `_caller_for_backend` |
 | `daemon/wire.py` | JSONL framing, bounded writes, the stub writer pump, keepalive probes |
-| `daemon/sweepers.py` | the idle, backend-temp, socket-liveness, owner-liveness and heartbeat sweeps (the heartbeat also names the claims whose stubs never came), and the backend record writer |
+| `daemon/sweepers.py` | the idle, backend-temp (hourly, with the 24 h cleanup of `mcp_spill/`), socket-liveness, owner-liveness and heartbeat sweeps (the heartbeat also names the claims whose stubs never came), and the backend record writer |
 | `daemon/warm_pool.py` | prewarm passes, the hot-key flush, the top-up and the credential-rotation drain |
 | `daemon/diagnostics.py` | zombie post-mortems and backend-acquire metrics |
 | `daemon/audit.py` | every SEL row the daemon's own code writes (`app_call.py`, `backend_mcp_apps.py` and `backend_liveness.py` write theirs) |
