@@ -24196,8 +24196,20 @@
     "send": "Envoyer",
     "sending": "Envoi…",
     "sent_to": "Envoyé à {{name}}",
+    "settings": "Réglages des décisions",
+    "settings_expand_on_new": "Ouvrir quand une carte arrive",
+    "settings_minimize_to": "Réduire vers",
+    "settings_new_cards": "Nouvelles cartes",
+    "settings_new_first": "Au début",
+    "settings_new_last": "À la fin",
+    "settings_to_bar": "Barre du haut",
+    "settings_to_corner": "Coin inférieur droit",
+    "settings_to_focus": "À côté du bouton Mode concentration",
+    "settings_to_place": "Sur place",
     "show_all": "Tout afficher",
     "show_less": "Afficher moins",
+    "tray_card_of": "Carte {{n}} sur {{total}}",
+    "tray_count": "Décisions qui t’attendent ({{n}})",
     "tray_failed": "Les cartes de décision n’ont pas pu être affichées. Recharge la page pour réessayer."
   }
 }

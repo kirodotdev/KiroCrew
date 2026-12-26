@@ -229,5 +229,5 @@ export function useDecisionCards(onSent?: (sent: SentAnswer) => void) {
     send.mutate({ card, answerId, label, before, ...(steer ? { steer } : {}) })
     return true
   }
-  return { on, cards, sending, pressed, listFailed, listStale, refusal, answer, dismissRefusal: () => setRefusal(null) }
+  return { on, loaded: on && list.data !== undefined, cards, sending, pressed, listFailed, listStale, refusal, answer, dismissRefusal: () => setRefusal(null) }
 }

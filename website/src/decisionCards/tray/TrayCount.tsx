@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next'
 import CrewAvatar from '../../components/CrewAvatar'
 import { motion } from 'framer-motion'
 import { Check } from 'lucide-react'
+import { fmtNumber } from '../../i18n/format'
 import { COUNT_OUT_MS, COUNT_TICK_IN_MS, OPEN_MS, SMALL_H } from './constants'
 
 export interface Face { name: string; avatar?: unknown }
@@ -38,10 +39,12 @@ export interface TrayCountProps {
   reduced: boolean
   /** The last card has landed: a tick and "All answered" stand where the count was. */
   allDone?: boolean
+  /** A finger on it moves the row (`pullRow`), so no side drawer takes that one. */
+  pulls?: boolean
 }
 
 /** *ref* is the number the flight lands on. */
-export const TrayCount = forwardRef<HTMLSpanElement, TrayCountProps>(function TrayCount({ count, faces, front, width, reduced, allDone = false }, ref) {
+export const TrayCount = forwardRef<HTMLSpanElement, TrayCountProps>(function TrayCount({ count, faces, front, width, reduced, allDone = false, pulls = false }, ref) {
   const { t } = useTranslation()
   const half = OPEN_MS / 2
   // The last front face stays drawn while it fades out.
@@ -53,7 +56,7 @@ export const TrayCount = forwardRef<HTMLSpanElement, TrayCountProps>(function Tr
     transition: reduced ? 'none' : `opacity ${half}ms ease-out ${shown ? half : 0}ms`,
   })
   return (
-    <div className="relative flex-none text-muted" style={{ width, height: SMALL_H }} data-testid="decision-tray-count">
+    <div className="relative flex-none text-muted" style={{ width, height: SMALL_H }} data-testid="decision-tray-count" data-owns-swipe={pulls ? 'left right' : undefined}>
       <div className="absolute inset-0 flex flex-col justify-center items-start gap-1.5 pl-1.5 pr-1" style={swap(front === null)} aria-hidden={front !== null}>
         <span className="flex items-center gap-[7px] whitespace-nowrap">
           <FaceStack faces={faces} size={28} ring={2} />
@@ -67,7 +70,7 @@ export const TrayCount = forwardRef<HTMLSpanElement, TrayCountProps>(function Tr
                 opacity: allDone ? 0 : 1, transition: reduced ? 'none' : `opacity ${COUNT_OUT_MS}ms ease-in`,
               }}
             >
-              {count}
+              {fmtNumber(count)}
             </span>
             {allDone && (
               <motion.span

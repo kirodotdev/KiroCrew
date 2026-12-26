@@ -1,10 +1,11 @@
 import { act, renderHook } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { ChatMessage } from '../types'
 import type { DisplayItem } from '../pages/chat/types'
 import { pinCandidateKey, usePinnedPrompt } from '../pages/chat/usePinnedPrompt'
 import { DEFAULT_PINNED_CARD_H, PINNED_BYLINE_H } from '../utils/pinnedPrompt'
+import { HEIGHT_REST_MS } from '../utils/afterQuiet'
 import { beginPanelSlide, markSlideSettling } from '../utils/panelSlide'
 
 /**
@@ -1004,9 +1005,35 @@ describe('usePinnedPrompt caps the card at the transcript floor', () => {
     // The pane shrinks (a window resize, a dock growing a status bar). The
     // same-message path of nextPinnedPromptState must carry the new ceiling, or
     // the card keeps the old one until a different prompt pins.
-    setRect(g.scroller, 0, 400)
+    // At once when the card reaches the new ceiling.
+    setRect(g.scroller, 0, 150)
     act(() => { h.result.current.updatePinnedPrompt() })
-    expect(h.result.current.pinned).toMatchObject({ idx: 2, maxH: 296 })
+    expect(h.result.current.pinned).toMatchObject({ idx: 2, maxH: 46 })
+  })
+
+  it('renders once for a pane that opens over some frames while the card ends clear of both ceilings', () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const h = renderPin()
+    const g = mountGeometry(5)
+    mountTallFold(g)
+    wire(h, g)
+    const before = h.result.current.pinned
+    for (const height of [450, 500, 600]) {
+      setRect(g.scroller, 0, height)
+      act(() => { h.result.current.updatePinnedPrompt() })
+      expect(h.result.current.pinned).toBe(before)
+      act(() => { vi.advanceTimersByTime(16) })
+    }
+    act(() => { vi.advanceTimersByTime(HEIGHT_REST_MS) })
+    expect(h.result.current.pinned).toMatchObject({ idx: 2, maxH: 496 })
+    // A ceiling still waiting goes with the conversation it was for.
+    setRect(g.scroller, 0, 500)
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(vi.getTimerCount()).toBe(1)
+    h.result.current.displayItemsRef.current = []
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
 

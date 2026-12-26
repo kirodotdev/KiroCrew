@@ -36,6 +36,9 @@ vi.mock('../../hooks/usePreviewFlagServerSync', async (importOriginal) => ({
 }))
 const motion = { reduced: true }
 vi.mock('../../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
+// A phone's top bar with the cards laid out as on a wide page: the tray stands under the page, its row open from the start.
+// How a computer's tray comes and goes over the page is in `trayControls.dom.test.tsx`.
+vi.mock('../../hooks/useIsMobile', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../hooks/useIsMobile')>()), useIsMobile: () => true }))
 const busySlots = new Set<string>()
 vi.mock('../../store/chatSlice', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../store/chatSlice')>()),
@@ -59,6 +62,7 @@ import { sseSlots } from '../../store/dashboardSlice'
 import type { ChatSlot } from '../../types'
 import { FLIGHT_MS, HOLD_MS, TRAY_LEAVES_AFTER_LANDING_MS, WITHDRAW_MS } from './constants'
 import { DockReserve, LAST_WITHDRAW } from './dockReserve'
+import { TRAY_SETTINGS_KEY } from './traySettings'
 import { BUSY_SEND_MODE_LS_KEY } from '../../components/BusySendButton'
 
 const SLOT = 'member-ada'
@@ -173,6 +177,8 @@ describe('DecisionTray', () => {
     cancelled.length = 0
     motion.reduced = true
     vi.resetAllMocks()
+    // The row in the gateway's order, which these lists are written in; `trayControls.dom.test.tsx` reads the default one.
+    localStorage.setItem(TRAY_SETTINGS_KEY, JSON.stringify({ newCards: 'last' }))
     j.mockImplementation((r: Response) => r.json())
     listing([])
     post.mockImplementation(() => Promise.resolve(new Response('{}')))

@@ -2,8 +2,8 @@
  * The tray folding to its pill and back (the approved mock's `minimize` and `expand`, `T3.min`).
  *
  * The tray's box takes its new size at once; what is drawn moves instead: its plate (the tray's
- * background) goes from the old box to the new one, standing on the box's bottom edge and centred
- * on it, and the face it now shows (the row of cards, or the pill's faces and count) fades in
+ * background) goes from the old box to the new one, standing on the box's bottom edge, from where
+ * the old one stood to where the new one stands (both centred, unless the dock rests at a side), and the face it now shows (the row of cards, or the pill's faces and count) fades in
  * inside that plate: unfolding, the row is drawn at the plate's width over the tray's and centred
  * in its height, so it grows out of the pill; folding, the pill's face is drawn at its own size,
  * centred in the shrinking plate. The face it showed before goes the same way, drawn the other way
@@ -62,12 +62,13 @@ export const foldCoverOpacity = (u: number): number => 1 - clamp((u - FOLD_FACE_
 
 /**
  * The fold at progress *p* (the room's, 0 to 1) and time share *u*, from the box *from* to the
- * tray's box *to* (its size now); *expand* when it unfolds out of the pill.
+ * tray's box *to* (its size now); *expand* when it unfolds out of the pill. *dx* is where the old
+ * box's left edge stood from the new one's: centred on it when not given.
  */
-export function foldAt(from: Size, to: Size, p: number, u: number, expand: boolean): FoldDraw {
+export function foldAt(from: Size, to: Size, p: number, u: number, expand: boolean, dx: number = (to.w - from.w) / 2): FoldDraw {
   const q = clamp(p, 0, 1)
   const width = lerp(from.w, to.w, q), height = lerp(from.h, to.h, q)
-  const plate = { left: (to.w - width) / 2, top: to.h - height, width, height }
+  const plate = { left: lerp(dx, 0, q), top: to.h - height, width, height }
   // Unfolding, the row is drawn at the plate's width and the pill it leaves at its own size;
   // folding, the other way round. Either way centred in the plate and never larger than it.
   const start = expand ? FOLD_FACE_IN.expand : FOLD_FACE_IN.minimize

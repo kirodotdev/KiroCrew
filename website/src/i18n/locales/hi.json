@@ -23669,8 +23669,20 @@
     "send": "भेजो",
     "sending": "भेजा जा रहा है…",
     "sent_to": "{{name}} को भेजा गया",
+    "settings": "निर्णय की सेटिंग",
+    "settings_expand_on_new": "नया कार्ड आने पर खोलो",
+    "settings_minimize_to": "छोटा करके रखो",
+    "settings_new_cards": "नए कार्ड",
+    "settings_new_first": "सबसे पहले",
+    "settings_new_last": "सबसे बाद",
+    "settings_to_bar": "ऊपर की बार",
+    "settings_to_corner": "नीचे दायाँ कोना",
+    "settings_to_focus": "फ़ोकस मोड बटन के पास",
+    "settings_to_place": "जहाँ है वहीं",
     "show_all": "सभी दिखाएँ",
     "show_less": "कम दिखाएँ",
+    "tray_card_of": "{{total}} में से कार्ड {{n}}",
+    "tray_count": "तुम्हारे निर्णय बाकी: {{n}}",
     "tray_failed": "निर्णय कार्ड दिखाए नहीं जा सके। फिर से कोशिश करने के लिए पेज रीलोड करो।"
   }
 }

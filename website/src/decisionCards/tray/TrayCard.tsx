@@ -48,6 +48,8 @@ export interface TrayCardProps {
   showLarge: boolean
   /** It stands at its open size now (open, closing or answered), not only with its open face mounted. */
   raised: boolean
+  /** On a phone, next to the open card: a sideways finger on it is the row's (`cardSwipe`). */
+  beside?: boolean
   /** The open card's width, the most height it may take, and the most when it shows all its evidence. */
   openW: number
   room: number
@@ -59,6 +61,10 @@ export interface TrayCardProps {
   sent?: boolean
   /** The answer last pressed on it, on its way or refused. */
   pressed?: string
+  /** The answers picked and not sent, by question, while a card stands open. */
+  picks?: Map<string, string>
+  /** No card of the row is open or closing. */
+  rowAtRest?: boolean
   /** Why its answer did not go out, while it stands open. */
   refused?: { text: string; onDismiss: () => void }
   /** Leaving without an answer from here (withdrawn, expired, answered elsewhere). */
@@ -75,7 +81,7 @@ export interface TrayCardProps {
 }
 
 export function TrayCard(props: TrayCardProps) {
-  const { card, botName, avatar, smallW, stage, showLarge, raised, openW, room, roomAll, titleId, done, sending, sent, pressed, refused, gone, reduced, parts, onOpen, onStretch, onNear, onAnswer, onAsk } = props
+  const { card, botName, avatar, smallW, stage, showLarge, raised, beside, openW, room, roomAll, titleId, done, sending, sent, pressed, picks, rowAtRest, refused, gone, reduced, parts, onOpen, onStretch, onNear, onAnswer, onAsk } = props
   const { t } = useTranslation()
   const noteId = useId()
   const slot = useRef<HTMLDivElement>(null)
@@ -155,10 +161,16 @@ export function TrayCard(props: TrayCardProps) {
   const open = stage !== 'rest'
   // A replacement question under the same card id (a new `created_at`) starts with nothing picked,
   // so Send never carries a pick made for the question before it.
-  const body = <DecisionCardBody key={question} card={card} botName={botName} titleId={`${titleId}-${card.card_id}`} evidenceNow={raised || reduced || !showLarge} box={`${openW}:${all ? roomAll : room}`} all={all} onAll={(v, scroll) => { flushSync(() => setAllOf(v ? question : null)); onStretch?.(scroll) }} onAnswer={onAnswer} sending={sending} pressed={pressed} refused={refused} onAsk={onAsk} />
+  const pickKey = `${card.card_id}:${question}`
+  // The tray lets every pick go once no card is open: a face still mounted, or kept drawn, with one starts anew.
+  const held = useRef(false)
+  const round = useRef(0)
+  const kept = useRef<{ card: DecisionCard; body: ReactNode } | null>(null)
+  if (picks?.has(pickKey)) held.current = true
+  else if (held.current && rowAtRest) { held.current = false; round.current++; kept.current = null }
+  const body = <DecisionCardBody key={`${question}:${round.current}`} kept={picks?.get(pickKey)} onPick={id => picks?.set(pickKey, id)} card={card} botName={botName} titleId={`${titleId}-${card.card_id}`} evidenceNow={raised || reduced || !showLarge} box={`${openW}:${all ? roomAll : room}`} all={all} onAll={(v, scroll) => { flushSync(() => setAllOf(v ? question : null)); onStretch?.(scroll) }} onAnswer={onAnswer} sending={sending} pressed={pressed} refused={refused} onAsk={onAsk} />
   // Unseen, it renders again only for a new card, so a press elsewhere does not pay for it.
   // Its title's id carries the card's own: *titleId* names a place in the row, which another card may take.
-  const kept = useRef<{ card: DecisionCard; body: ReactNode } | null>(null)
   if (mounted && (showLarge || kept.current?.card !== card)) kept.current = { card, body }
   return (
     <div ref={slot} data-testid="decision-card-slot" data-card-id={card.card_id} data-w={smallW} data-gone={gone || undefined} {...(gone ? { inert: '', 'aria-hidden': true } as React.HTMLAttributes<HTMLDivElement> : {})} className="flex-none snap-start" style={{ width: smallW, height: SMALL_H }}>
@@ -174,7 +186,7 @@ export function TrayCard(props: TrayCardProps) {
         onPointerEnter={onNear}
         // Its own stacking context: a resting card's rider never paints over the open card
         // or out from under the row's edge fades.
-        className="relative isolate w-full h-full outline-none"
+        className={`relative isolate w-full h-full outline-none ${beside ? 'touch-pan-y' : ''}`}
       >
         <div
           ref={cover}
@@ -189,7 +201,8 @@ export function TrayCard(props: TrayCardProps) {
           className="absolute z-[3] pointer-events-none"
           style={{ left: RIDER.left, top: RIDER.top, width: RIDER.size, height: RIDER.size }}
         >
-          <CrewAvatar seed={botName} avatar={avatar} size={RIDER.openSize} className="w-full h-full" />
+          {/* Over the avatar's own size, which is the open card's: on a small one it would stand taller than wide. */}
+          <CrewAvatar seed={botName} avatar={avatar} size={RIDER.openSize} className="!w-full !h-full" />
         </div>
         {/* Its content: a card leaving from over the page lets it go before its frame (`trayMotion.leaveFade`). */}
         <div ref={layer} className={`absolute inset-0 overflow-hidden ${open ? 'rounded-[14px]' : 'rounded-[12px]'}`} style={{ opacity: `var(${LEAVE_TEXT_VAR}, 1)` }}>
@@ -218,7 +231,7 @@ export function TrayCard(props: TrayCardProps) {
               data-open-face=""
               data-all={all ? '' : undefined}
               data-testid={showLarge ? 'decision-card-open' : undefined}
-              className="absolute left-0 bottom-0 flex flex-col origin-bottom-left"
+              className="absolute left-0 bottom-0 flex flex-col origin-bottom-left select-text"
               // Opacity and scale belong to the motion (`trayMotion`), never to a render; it starts
               // unseen when mounted for a card not standing open (the layout effect above).
               style={{ width: openW, maxHeight: all ? roomAll : room }}

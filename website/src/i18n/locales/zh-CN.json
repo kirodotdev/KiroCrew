@@ -23142,8 +23142,20 @@
     "send": "发送",
     "sending": "发送中…",
     "sent_to": "已发给 {{name}}",
+    "settings": "决定卡设置",
+    "settings_expand_on_new": "来新卡时自动展开",
+    "settings_minimize_to": "最小化到",
+    "settings_new_cards": "新卡放在",
+    "settings_new_first": "最前",
+    "settings_new_last": "最后",
+    "settings_to_bar": "顶栏",
+    "settings_to_corner": "右下角",
+    "settings_to_focus": "专注模式按钮旁",
+    "settings_to_place": "原位",
     "show_all": "显示全部",
     "show_less": "少显示一些",
+    "tray_card_of": "第 {{n}} 张，共 {{total}} 张",
+    "tray_count": "{{n}} 件等你决定",
     "tray_failed": "无法显示决定卡片。请刷新页面再试一次。"
   }
 }

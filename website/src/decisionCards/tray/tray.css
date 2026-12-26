@@ -27,3 +27,31 @@
 [data-tray-face-out="surface"] * { visibility: hidden !important; }
 [data-tray-face-out="surface"] [data-card-large] > [data-card-cover] { visibility: visible !important; }
 [data-tray-face-out="ink"] [data-card-large] > [data-card-cover] { box-shadow: none !important; }
+
+/* The tray's two controls stand one over the other: under a finger each reaches 44px, away from the
+   other, so the two never share a tap. */
+@media (pointer: coarse) {
+  [data-tray-control]::after { content: ''; position: absolute; inset: -16px -9px -2px; }
+  [data-tray-control] ~ [data-tray-control]::after { inset: -2px -9px -16px; }
+  /* The icon in the top bar reaches away from the button beside it. */
+  [data-testid='decision-bar-icon']::after { content: ''; position: absolute; inset: -8px -4px -8px -12px; }
+  /* On the Bots page the Bot's face is to its left and the name chip starts 1px below it: a tap there is the Bot's
+     (`barReach`). */
+  [data-place='phone-page'] [data-testid='decision-bar-icon']::after { inset: -7px -6px -1px calc(-1 * var(--bar-reach)); }
+}
+
+/* The settings panel grows out of the button it hangs from (the popover's own entry). */
+[data-tray-panel][data-state] { transform-origin: calc(100% - 21px) calc(100% + 59px); }
+@media (prefers-reduced-motion: reduce) { [data-tray-panel][data-state] { animation: none; } }
+
+/* The plate between the tray and the top bar changes size on every frame: nothing else is laid out for it. */
+[data-testid='decision-icon-flight'] { contain: layout style; }
+
+/* A tray over the page goes under a dialog that takes the whole window. Most dialogs stand at `body`, over the
+   shell and all in it; the few drawn inside the shell start at z 50. */
+[data-testid='dashboard-shell']:has([aria-modal='true']) [data-tray-floats] { z-index: 49; }
+/* While its cards make way for one that came (`rowKeep`). Over the row's own inline snap. */
+[data-loose] { scroll-snap-type: none !important; }
+/* A phone's open card, and the cards beside it (`TrayCard`), leave a sideways finger to the row (`cardSwipe`). A box
+   that scrolls asks for itself: the browser reads this no further out than the nearest one. */
+[data-phone-row] [data-card-large], [data-phone-row] [data-card-large] :is([data-card-evidence], [data-card-answers]), [data-phone-row] [data-testid='decision-tray-count'] { touch-action: pan-y; }

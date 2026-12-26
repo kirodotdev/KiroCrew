@@ -211,6 +211,56 @@ test.describe('phone bar at 320x740, stable order', () => {
   })
 })
 
+// The minimized decision tray's icon stands between the Bot's face and Search. Below
+// about 340px there is no room for it there, and the tray stays where it is instead.
+for (const [width, fits] of [[320, false], [360, true], [390, true], [430, true]] as const) {
+  test.describe(`decision icon in the phone bar at ${width}px`, () => {
+    test.use({ viewport: { width, height: 740 }, isMobile: true, hasTouch: true })
+    for (const length of ['short', 'long'] as const) {
+      test(`a tap on the Bot, ${length} name, never reaches the decision icon`, async ({ page, request }) => {
+        // The same name on every run, so every run measures the same bar; a second run finds the Bot there.
+        const name = length === 'short' ? `Ivy-at-${width}` : `phone-bar-long-bot-name-${width}`
+        const made = await request.post('/api/agents', { data: { name, kiro_agent: 'kirocrew' } })
+        expect([200, 201, 409], await made.text()).toContain(made.status())
+        await stubInstances(page, [])
+        await page.route(url => url.pathname === '/api/decision-cards', route => route.fulfill({ json: { epoch: 1, seq: 1, cards: [{
+          card_id: 'a'.repeat(32), open_id: 'open-1', slot: `member-${name}`, owner_kind: 'bot', owner_name: name, kind: 'choose', title: 'Merge now?', subtitle: 'All checks pass.',
+          answers: [{ id: 'a', label: 'Merge', send: 'yes' }, { id: 'b', label: 'Wait', send: 'no' }], has_later: false,
+        }] } }))
+        await page.addInitScript(() => {
+          localStorage.setItem('mc-preview-decision-cards', '1')
+          localStorage.setItem('kirocrew.decisionTray.minimized', '1')
+        })
+        await page.goto(`/members?member=${encodeURIComponent(name)}`)
+        await expect(page.getByTestId('member-pill-name')).toHaveText(name, { timeout: 20_000 })
+        await expect(trailOpener(page)).toBeVisible()
+        await expect(page.getByTestId('member-panel-toggle')).toBeVisible()
+        const icon = page.getByTestId('decision-bar-icon')
+        await expect(fits ? icon : page.getByTestId('decision-tray-pill')).toBeVisible()
+        await expect(icon).toHaveCount(fits ? 1 : 0)
+        // Every pixel of the bar: whose tap it is, and the face and the chip keep all of theirs.
+        await expect.poll(() => page.evaluate(() => {
+          const box = (el: Element) => el.getBoundingClientRect()
+          const face = box(document.querySelector('[data-testid="member-pill-face"]')!)
+          const chip = box(document.querySelector('[data-testid="member-pill-name"]')!.closest('.glass-shadow')!)
+          const drawn = document.querySelector('[data-testid="decision-bar-icon"]')
+          let taps = 0, stolen = 0, right = 0
+          for (let y = 0.5; y < 80; y++) for (let x = 0.5; x < innerWidth; x++) {
+            if (!document.elementFromPoint(x, y)?.closest('[data-testid="decision-bar-icon"]')) continue
+            taps++
+            right = Math.max(right, x)
+            const inside = (b: DOMRect) => x > b.left && x < b.right && y > b.top && y < b.bottom
+            if (inside(face) || inside(chip)) stolen++
+          }
+          const opener = box(document.querySelector('[data-testid="member-header-search"], [data-testid="bot-home-transcript-toggle"]')!)
+          const openerTap = opener.left + opener.width / 2 - 22
+          return { stolen, intoOpener: right > openerTap, drawnOverFace: !!drawn && box(drawn).left < face.right, big: taps >= 36 * 36 }
+        })).toEqual({ stolen: 0, intoOpener: false, drawnOverFace: false, big: fits })
+      })
+    }
+  })
+}
+
 // Wider phones, where whole pinned chips fit beside the caret and the toggle.
 for (const [width, shown] of [[414, 1], [500, 2]] as const) {
   test.describe(`phone bar at ${width}x896`, () => {

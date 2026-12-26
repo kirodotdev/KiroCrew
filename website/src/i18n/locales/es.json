@@ -24196,8 +24196,20 @@
     "send": "Enviar",
     "sending": "Enviando…",
     "sent_to": "Enviado a {{name}}",
+    "settings": "Ajustes de decisiones",
+    "settings_expand_on_new": "Abrir cuando llegue una tarjeta",
+    "settings_minimize_to": "Minimizar en",
+    "settings_new_cards": "Tarjetas nuevas",
+    "settings_new_first": "Primero",
+    "settings_new_last": "Al final",
+    "settings_to_bar": "Barra superior",
+    "settings_to_corner": "Esquina inferior derecha",
+    "settings_to_focus": "Junto al botón Modo de concentración",
+    "settings_to_place": "Donde está",
     "show_all": "Mostrar todo",
     "show_less": "Mostrar menos",
+    "tray_card_of": "Tarjeta {{n}} de {{total}}",
+    "tray_count": "Decisiones que te esperan: {{n}}",
     "tray_failed": "No se pudieron mostrar las tarjetas de decisión. Recarga la página para volver a intentarlo."
   }
 }

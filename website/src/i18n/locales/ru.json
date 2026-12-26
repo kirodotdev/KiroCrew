@@ -24723,8 +24723,20 @@
     "send": "Отправить",
     "sending": "Отправка...",
     "sent_to": "Отправлено: {{name}}",
+    "settings": "Настройки решений",
+    "settings_expand_on_new": "Открывать при новой карточке",
+    "settings_minimize_to": "Сворачивать",
+    "settings_new_cards": "Новые карточки",
+    "settings_new_first": "В начале",
+    "settings_new_last": "В конце",
+    "settings_to_bar": "В верхнюю панель",
+    "settings_to_corner": "В правый нижний угол",
+    "settings_to_focus": "К кнопке «Режим фокусировки»",
+    "settings_to_place": "На месте",
     "show_all": "Показать всё",
     "show_less": "Свернуть",
+    "tray_card_of": "Карточка {{n}} из {{total}}",
+    "tray_count": "Ждут твоего решения: {{n}}",
     "tray_failed": "Не удалось показать карточки решений. Обнови страницу, чтобы попробовать ещё раз."
   }
 }

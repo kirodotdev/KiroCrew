@@ -530,9 +530,8 @@ describe('a withdrawn card on the row\'s one clock', () => {
     expect(e.style.pointerEvents).toBe('')
   })
 
-  it('ends a phone card\'s fade back into view when the row cuts it again', () => {
-    const cancel = vi.fn()
-    HTMLElement.prototype.animate = vi.fn(() => ({ cancel, effect: null }) as unknown as Animation)
+  it('draws a phone card by how much of it is in view, in step with the row and on no clock', () => {
+    const animate = HTMLElement.prototype.animate = vi.fn()
     const { host, parts } = row(['a', 'b', 'c'], true)
     let left = 400
     const rect = (l: number, width: number) => ({ left: l, right: l + width, width, top: 0, bottom: 100, height: 100, x: l, y: 0, toJSON: () => ({}) }) as DOMRect
@@ -542,34 +541,34 @@ describe('a withdrawn card on the row\'s one clock', () => {
     const d = new RowMotion()
     d.phoneCut(host)
     expect(c.card.dataset.cut).toBe('1')
-    left = 200
-    d.phoneCut(host)
+    const seen: number[] = []
+    for (left = 380; left >= 200; left -= 10) { d.phoneCut(host); seen.push(parseFloat(c.card.style.opacity || '1')) }
+    expect(seen[0]).toBe(0)
+    expect(seen.at(-1)).toBe(1)
+    expect(seen.some(o => o > 0 && o < 1)).toBe(true)
+    seen.forEach((o, i) => { if (i) expect(o).toBeGreaterThanOrEqual(seen[i - 1]) })
     expect(c.card.dataset.cut).toBeUndefined()
+    expect(c.card.style.pointerEvents).toBe('')
     left = 400
     d.phoneCut(host)
-    expect(cancel).toHaveBeenCalled()
     expect(c.card.style.opacity).toBe('0')
+    expect(animate).not.toHaveBeenCalled()
   })
 
-  it('withdraws a phone card still fading back into view from where that fade got to, never brighter', () => {
-    const cancel = vi.fn()
-    HTMLElement.prototype.animate = vi.fn(() => ({ cancel, effect: null }) as unknown as Animation)
+  it('withdraws a phone card part way into view from how much of it is drawn, never brighter', () => {
     const { host, parts } = row(['a', 'b', 'c'], true)
-    let left = 400
     const rect = (l: number, width: number) => ({ left: l, right: l + width, width, top: 0, bottom: 100, height: 100, x: l, y: 0, toJSON: () => ({}) }) as DOMRect
     host.strip.getBoundingClientRect = () => rect(0, 390)
     const c = parts.get('c') as CardParts
-    c.slot.getBoundingClientRect = () => rect(left, 164)
+    c.slot.getBoundingClientRect = () => rect(280, 164)
     const d = new RowMotion()
     d.phoneCut(host)
-    left = 200
-    d.phoneCut(host)
-    // the fade is part way: the card is drawn at 0.4
-    c.card.style.opacity = '0.4'
+    const drawn = parseFloat(c.card.style.opacity)
+    expect(drawn).toBeGreaterThan(0)
+    expect(drawn).toBeLessThan(1)
     d.withdraw(host, 'c', { ms: 220, last: false, done: vi.fn() })
     vi.advanceTimersByTime(20)
-    expect(cancel).toHaveBeenCalled()
-    expect(parseFloat(c.card.style.opacity)).toBeLessThanOrEqual(0.4)
+    expect(parseFloat(c.card.style.opacity)).toBeLessThanOrEqual(drawn)
   })
 
   it('keeps a phone card the row has cut hidden while it is withdrawn', () => {

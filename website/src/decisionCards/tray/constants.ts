@@ -29,6 +29,8 @@ export const PEEK_OUT_MS = 68
 export const ROW_FADE_MS = 150
 /** Minimize to the pill and back (`T3.min`). */
 export const MIN_MS = 300
+/** Minimize to the top bar and back: the whole height of the page, so a little longer. */
+export const TO_BAR_MS = 380
 
 // ── The done face (`doneIn`, notes §14-16) ──
 /** The open face fades out in this long after Send (`T3.colOut`). */
@@ -115,6 +117,10 @@ export const OPEN_W = 420
 export const TRAY_CAP = 960
 export const TRAY_SIDE = 16
 export const TRAY_BOTTOM = 14
+/** From the window's bottom edge to a tray that stands over the page (a computer's). */
+export const FLOAT_BOTTOM = 20
+/** A new card kept back while the owner writes comes out this soon after the box is left, at most. */
+export const WAIT_POLL_MS = 250
 /** The tray's inner padding: top, right, bottom, left (`.bar-face`). */
 export const TRAY_PAD = { top: 20, right: 8, bottom: 10, left: 10 } as const
 /** Space between the cards of the row and between the tray's parts (`GAP`). */

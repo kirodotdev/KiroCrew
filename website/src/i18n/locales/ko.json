@@ -23142,8 +23142,20 @@
     "send": "보내기",
     "sending": "보내는 중…",
     "sent_to": "{{name}}에게 보냄",
+    "settings": "결정 카드 설정",
+    "settings_expand_on_new": "새 카드가 오면 열기",
+    "settings_minimize_to": "최소화 위치",
+    "settings_new_cards": "새 카드",
+    "settings_new_first": "맨 앞",
+    "settings_new_last": "맨 뒤",
+    "settings_to_bar": "상단 바",
+    "settings_to_corner": "오른쪽 아래 모서리",
+    "settings_to_focus": "집중 모드 버튼 옆",
+    "settings_to_place": "지금 자리",
     "show_all": "모두 보기",
     "show_less": "접기",
+    "tray_card_of": "카드 {{n}}/{{total}}",
+    "tray_count": "결정 대기 {{n}}개",
     "tray_failed": "결정 카드를 표시하지 못했습니다. 페이지를 새로 고쳐 다시 시도하세요."
   }
 }
