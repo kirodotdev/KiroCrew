@@ -68,6 +68,11 @@ requires no activity. On all three, Kiro's per-user rate limit
 allowance, so a swap cannot clear it and the error surfaces as its own, with no
 line saying the model was throttled.
 
+On the dashboard, a routed turn with `decisions.model_route_step_up` on first
+tries the next `model.route` tier's model for a connection, 5xx or
+model-unavailable failure, and only walks this chain when no tier step is left
+(`decisions.md`, "Tier step on a failed turn").
+
 After activity, the dashboard and the sub-agent first spend their one continue
 on the same model. When the error after that continue is a capacity or throttle
 error (`llm_helpers.acp_error_is_capacity_or_throttle`: the structured

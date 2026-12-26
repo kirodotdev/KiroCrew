@@ -8540,6 +8540,7 @@
           "complex": ""
         },
         "model_route_derive": false,
+        "model_route_step_up": false,
         "provider": {
           "endpoint": "https://api.typesafe.ai/v1/systemone",
           "api_key": "secret://TYPESAFE_API_KEY",
@@ -8623,6 +8624,20 @@
       "tags": [],
       "label": "Derive tier models",
       "help": "Fill each EMPTY tier of 'Model per difficulty tier' from the models your account is offered right now, using their credit multipliers: 'simple' runs on the cheapest model priced below the session's own model, 'medium' keeps the session's own model, and 'complex' runs on the dearest model priced above it. A tier you pinned always wins. With this on, a sub-agent spawned with no model of its own is routed the same way once sub-agent tasks are also allowed on the Decisions card, and a chat turn you regenerate, or the turn after one that hit its length or step limit, runs one tier higher. Off by default. No model id is written for you: the targets are read from the live model list each time, and a tier with no price to compare (a cold list, a tie) keeps the session's model. The decision log marks every derived choice 'derived'.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "decisions.model_route_step_up",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Retry a failed routed turn one tier up",
+      "help": "When a turn routed by 'Auto (decision model)' fails before it has streamed anything, because the connection dropped, the provider returned a server error, the model is temporarily unavailable or your account is not entitled to it, try it once on the next tier's model: 'simple', then 'medium', then 'complex'. A tier with no model, or with the model that just failed, is skipped. It runs after the same-model retries and before 'Fallback model', applies to that turn only, and the next turn is routed as usual. A turn can make up to two extra requests, each possibly on a dearer model, which is why it is off by default.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

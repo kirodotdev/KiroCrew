@@ -81,6 +81,11 @@ if TYPE_CHECKING:
         throttle_retry_delay,
         transient_retry_delay,
     )
+    from kiro_crew.dashboard.chat_turn.decisions_hooks import (
+        _record_route_step,
+        _route_step_up_switch,
+        _undo_route_step,
+    )
     from kiro_crew.dashboard.chat_turn.recovery import (
         _count_turn_retry,
         _discard_unanswered_attempt,
@@ -1189,19 +1194,55 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
         )
 
 
-async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool:
-    """Take the pre-token transient ladder's next step: a retry, or a fallback-model swap.
+async def _route_step_up(turn: _ChatTurn, exc: BaseException) -> bool:
+    slot = turn.slot
+    stepped = await _route_step_up_switch(turn, exc)
+    if stepped is None:
+        return False
+    slot._transient_5xx_retries = TRANSIENT_RETRIES
+    slot._transient_ladder_started = 0.0
+    slot.purge_chunks()
+    await _discard_unanswered_attempt(turn)
+    if _should_suppress_requeue(slot) or _stop_pressed(turn):
+        slot._transient_5xx_retries = 0
+        slot._turn_retries = {}
+        slot._infra_retries = 0
+        slot._fallback_candidate_idx = 0
+        slot._fallback_walked = []
+        await _undo_route_step(turn, stepped)
+        return True
+    _count_turn_retry(slot, exc)
+    _queue_recovery(
+        turn,
+        0,
+        turn._message_without_merge_cards,
+        kind=SYNTHETIC_RECOVERY_KIND,
+        payload=payload_for_replay(turn._is_synthetic),
+        provenance=turn._current_recovery_provenance,
+    )
+    await _record_route_step(turn, stepped)
+    return True
 
-    False when neither applies: output streamed, the error is not transient, or the
-    same-model budget is spent and no fallback takes the turn.
+
+async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool:
+    """Take the pre-token transient ladder's next step: a retry, a routed tier step, or a
+    fallback-model swap.
+
+    False when none applies: output streamed, the error is not transient and no tier
+    step takes it, or the same-model budget is spent and no tier step or fallback
+    takes the turn.
     """
     slot = turn.slot
-    if turn._turn_emitted or not acp_error_is_transient(exc):
+    if turn._turn_emitted:
         return False
+    if not acp_error_is_transient(exc):
+        return await _route_step_up(turn, exc)
     if slot._transient_5xx_retries < TRANSIENT_RETRIES or connection_recovery_open(
         exc, slot._transient_ladder_started
     ):
         await _on_acp_transient_retry(turn, exc)
+        return True
+    if await _route_step_up(turn, exc):
         return True
     if (
         turn._prompt_depth == 0

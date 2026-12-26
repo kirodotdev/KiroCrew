@@ -25,6 +25,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_refusal_client_pick_epoch``, ``_refusal_fallback_attempted``,
 ``_refusal_fallback_candidate``, ``_refusal_fallback_primary``,
 ``_refusal_fallback_session_key``, ``_refusal_pick_gen``, ``_retry_wait_until``, ``_reports_held``, ``_held_reports``,
+``_route_answer``,
 ``_deferred_flush_dirty``, ``_deferred_flush_task``, ``_deferred_steer_delivered``, ``_deferred_steer_injected``,
 ``_deferred_steer_ended_gen``, ``_deferred_steer_receipts``, ``_deferred_steers``,
 ``_session_not_found_retry_used``, ``_stale_recovery_exhausted_emitted``,
@@ -258,6 +259,7 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # back onto the model that just refused the account. A cancelled replay
     # clears it (the MODEL_ACCESS refunds in ``recovery_replays``).
     self._model_access_swap_unserved = False
+    self._route_answer = None
     # One-shot guard for the post-token (text-only) transient retry: a turn
     # that has already streamed answer tokens may be re-prompted at most
     # ONCE on a transient 5xx (and only when no tool call fired). Reset on a

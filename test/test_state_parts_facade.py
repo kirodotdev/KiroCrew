@@ -603,6 +603,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_metadata_persist_inflight": ("value", "0"),
     "_model_access_fallback_used": ("value", "False"),
     "_model_access_swap_unserved": ("value", "False"),
+    "_route_answer": ("value", "None"),
     "_model_pick_lock": ("type", "asyncio.locks.Lock"),
     "_model_withheld": ("value", "False"),
     "_model_withheld_for": ("value", "''"),
