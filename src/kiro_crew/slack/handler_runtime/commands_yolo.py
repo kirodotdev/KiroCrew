@@ -72,14 +72,21 @@ async def _bang_yolo(
                 resources="yolo_off",
             )
             reply = "🔒 YOLO mode disabled."
-            if not await kept_grants.settle():  # the answer waits for the disk
+            if not await kept_grants.settle(
+                off=kept_grants.YOLO_RECORD
+            ):  # the answer waits for the disk
                 reply = f"{reply}\n⚠️ {kept_grants.NOT_SAVED}"
             await slack.post_message(channel, reply, reply_ts)
         else:
             # Nothing to tear down, but the off still fences a kept grant's restore
             # and an old YOLO's pending move to Trust (``disable_yolo``).
+            from kiro_crew import kept_grants
+
             await asyncio.to_thread(disable_yolo)
-            await slack.post_message(channel, "YOLO mode is already off.", reply_ts)
+            reply = "YOLO mode is already off."
+            if not await kept_grants.settle(off=kept_grants.YOLO_RECORD):
+                reply = f"{reply}\n⚠ {kept_grants.NOT_SAVED}"
+            await slack.post_message(channel, reply, reply_ts)
     elif len(parts) >= 2 and parts[1].lower() == "on":
         from kiro_crew.dashboard import chat_yolo
 

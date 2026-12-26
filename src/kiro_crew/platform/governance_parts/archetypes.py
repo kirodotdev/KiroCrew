@@ -13,9 +13,7 @@ and patch; this module never imports it.
 
 from __future__ import annotations
 
-import fnmatch
 import logging
-import os
 import re
 from dataclasses import dataclass, field
 from typing import Dict, Mapping, Optional, Protocol, Tuple, runtime_checkable
@@ -36,26 +34,22 @@ from kiro_crew.platform.governance_parts.matching import (
 logger = logging.getLogger("kiro_crew.platform.governance")
 
 
+#: A one-character ``[...]`` class (``[1]``): it equals that character, so it is
+#: almost always a folder name with brackets, not a class. The escapes ``[[]``,
+#: ``[]]``, ``[*]``, ``[?]`` and the negations ``[!``/``[^`` are left out.
+_ONE_CHAR_CLASS = re.compile(r"\[[^\[\]!^*?\\/]\]")
+
+
 def _names_bracket_folder(pattern: str) -> bool:
-    """Whether a path entry's ``[...]`` is a class that misses a folder named with brackets.
+    """Whether a path entry holds a one-character ``[...]`` class such as ``app[1]``.
 
     The matcher reads ``app[1]`` as ``app`` plus a class holding ``1``, so the entry
-    never meets a real folder spelled ``app[1]``. True when the entry's leading
-    wildcard-free part holds a ``[`` and that part, read as a literal path, exists
-    and is not matched by the entry itself. Stats the file system once.
+    never meets a folder spelled ``app[1]``. Read from the pattern alone: profile
+    loading runs on the event loop and must not wait on the file system.
+    shortcut: a class of two or more characters (``build[dev]``) is not flagged; a
+    disk check off the loop would catch it.
     """
-    parts = re.split(r"[/\\]" if _WINDOWS_PATHS else "/", _expand(pattern.strip()))
-    lead = []
-    for part in parts:
-        if "*" in part or "?" in part:
-            break
-        lead.append(part)
-    while lead and "[" not in lead[-1]:
-        lead.pop()
-    if not lead:
-        return False
-    literal = "/".join(lead)
-    return not fnmatch.fnmatchcase(literal, literal) and os.path.lexists(literal)
+    return _ONE_CHAR_CLASS.search(pattern) is not None
 
 
 # ScopedRuleset modes.
@@ -264,9 +258,9 @@ class ScopedRuleset:
                 if "[" in pattern and _names_bracket_folder(pattern):
                     logger.warning(
                         "scope %r uses matcher=path and %s[%d] holds a '[...]' that is read "
-                        "as a character class, so it does not meet the folder on disk "
-                        "whose name holds those brackets, and the scope %s the path it "
-                        "names; write '[[]' for a literal '[' (app[[]1] for app[1])",
+                        "as a character class, so if it names a folder whose name holds "
+                        "those brackets it does not meet it, and the scope %s that path; "
+                        "write '[[]' for a literal '[' (app[[]1] for app[1])",
                         scope,
                         listed,
                         index,

@@ -750,6 +750,9 @@ class ProfileStore:
         # CLOSED (bind-preserving deny-all) so a tightened-then-unreadable profile
         # can never leave newly-denied operations authorized.
         prior_by_name = self._snap.by_name
+        # A prior entry of a file that was unrecoverable holds no real bind (at most
+        # one read from cut text), so it never clears that file's boot refusal.
+        prior_unrecoverable = frozenset(self._snap.unrecoverable)
         by_name: Dict[str, Profile] = {}
         by_bind: Dict[Tuple[str, str], str] = {}
         unrecoverable: list[str] = []
@@ -909,7 +912,7 @@ class ProfileStore:
                 # boot-aborts; standalone tolerates).
                 fallback = _fallback_profile(stem, _unusable(path, "it is not a valid profile"))
                 salvaged = _salvage_bind(data)
-                if salvaged is None:
+                if salvaged is None and path.name not in prior_unrecoverable:
                     prior = prior_by_name.get(stem)
                     salvaged = prior.bind if prior is not None else None
                 if salvaged is not None:

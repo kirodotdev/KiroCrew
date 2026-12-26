@@ -329,7 +329,7 @@ class TestRunYoloCommand:
         grant.activate("test")
         active_at_sync: list[bool] = []
 
-        async def _settled() -> bool:
+        async def _settled(off: str | None = None) -> bool:
             active_at_sync.append(grant.is_active())
             return True
 

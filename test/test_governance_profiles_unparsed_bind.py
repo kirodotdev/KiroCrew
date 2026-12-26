@@ -76,6 +76,52 @@ class TestACutFileKeepsItsBind:
         assert prof is not None and prof.name != "subagents"
 
 
+def _touch_later(path, step: int) -> None:
+    import os
+
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + step * 1_000_000_000))
+
+
+class TestAReloadKeepsTheRefusal:
+    def test_editing_another_profile_keeps_a_cut_file_unrecoverable(self, profiles_dir):
+        from kiro_crew.platform.context import PlatformCompositionError
+
+        _write(profiles_dir, "subagents", _SURFACE)
+        cut = profiles_dir / "researcher.json"
+        cut.write_text(_cut_after_bind(_TASK), encoding="utf-8")
+        assert gp._store().unrecoverable_files() == ("researcher.json",)
+        _write(profiles_dir, "subagents", dict(_SURFACE, tools={"mode": "allow", "allow": []}))
+        _touch_later(profiles_dir / "subagents.json", 5)
+        assert gp._store().unrecoverable_files() == ("researcher.json",)
+        with pytest.raises(PlatformCompositionError):
+            gp.assert_profiles_within_ceiling(
+                parse_policy({"version": 1, "boot": {"fail_closed": True}})
+            )
+        prof = gp.resolve_active_scope("subagent:abc", agent="researcher")
+        assert prof is not None and prof.name != "subagents"
+
+    def test_repairing_the_cut_file_clears_the_refusal(self, profiles_dir):
+        _write(profiles_dir, "subagents", _SURFACE)
+        cut = profiles_dir / "researcher.json"
+        cut.write_text(_cut_after_bind(_TASK), encoding="utf-8")
+        assert gp._store().unrecoverable_files() == ("researcher.json",)
+        _write(profiles_dir, "researcher", _TASK)
+        _touch_later(cut, 5)
+        assert gp._store().unrecoverable_files() == ()
+
+    def test_a_good_file_cut_later_keeps_its_prior_bind_as_before(self, profiles_dir):
+        _write(profiles_dir, "subagents", _SURFACE)
+        _write(profiles_dir, "researcher", _TASK)
+        assert gp._store().unrecoverable_files() == ()
+        cut = profiles_dir / "researcher.json"
+        cut.write_text('{"name": "researcher", "bind": {"ty', encoding="utf-8")
+        _touch_later(cut, 5)
+        assert gp._store().unrecoverable_files() == ()
+        prof = gp.resolve_active_scope("subagent:abc", agent="researcher")
+        assert prof is not None and prof.name != "subagents"
+
+
 class TestWhatStaysAsItWas:
     def test_a_valid_task_profile_still_loads_and_decides(self, profiles_dir):
         _write(profiles_dir, "subagents", _SURFACE)

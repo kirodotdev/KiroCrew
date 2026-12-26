@@ -550,6 +550,7 @@ async def apply_approval_mode(
     # asking for auto-approval on the one session it opened is never the
     # documented action that ends the operator's grant everywhere else.
     slot_scoped_trust = slot_key is not None and mode in _SLOT_SCOPED_TRUST_MODES
+    yolo_off = False
     if (
         not request_app
         and not cron_creator
@@ -576,6 +577,7 @@ async def apply_approval_mode(
                 status=409,
             )
         await asyncio.to_thread(safety_override().deactivate, "dashboard")
+        yolo_off = True
 
     if still_live is not None and mode != "yolo" and not still_live():
         return web.json_response(
@@ -953,7 +955,7 @@ async def apply_approval_mode(
         state, [slot] if slot is not None and mode != "yolo" else list(state._slots.values())
     )
 
-    await finish_approval_change(state)
+    await finish_approval_change(state, yolo_off=yolo_off)
     # A Kiro Workflows step that asked under a chat's previous mode is judged
     # again, and approved only in a chat whose own held calls the sweep above
     # approved.
@@ -963,19 +965,21 @@ async def apply_approval_mode(
     return web.json_response({"ok": True, "mode": mode})
 
 
-async def finish_approval_change(state: DashboardState) -> None:
+async def finish_approval_change(state: DashboardState, *, yolo_off: bool = False) -> None:
     """The closing steps every approval change runs once its grants are written.
 
     Re-derives each session's approval policy from what its slots hold, waits
     for the kept-grant records to reach the disk (a refusal raises the not-saved
     safety notice), then pushes the slot list. Shared by :func:`apply_approval_mode`
-    and the YOLO card's turn-off (``handlers/yolo_off.py``).
+    and the YOLO card's turn-off (``handlers/yolo_off.py``). *yolo_off*: this change
+    ended the whole-gateway YOLO, so the kept YOLO record must also be gone.
     """
     sync_session_policies(state)
 
     from kiro_crew import kept_grants
 
-    if not await kept_grants.settle():  # the answer waits for the disk
+    off = kept_grants.YOLO_RECORD if yolo_off else None
+    if not await kept_grants.settle(off=off):  # the answer waits for the disk
         state.notify(
             "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
         )

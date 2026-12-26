@@ -49,7 +49,28 @@ def test_bracket_deny_entry_naming_a_real_bracket_folder_warns(w, caplog):
     assert len(_bracket_warnings(caplog)) == 1
 
 
+def test_the_check_reads_no_file_system(monkeypatch, caplog):
+    """Profile loading runs on the event loop, so the check must not stat a share."""
+    import os
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("the bracket check touched the file system")
+
+    monkeypatch.setattr(os, "lstat", refuse)
+    monkeypatch.setattr(os, "stat", refuse)
+    caplog.set_level(logging.WARNING, logger=_LOGGER)
+    _load("/no/such/share/app[1]/**")
+    assert len(_bracket_warnings(caplog)) == 1
+
+
 # -- legit uses --------------------------------------------------------------
+
+
+def test_a_multi_character_class_does_not_warn(w, caplog):
+    caplog.set_level(logging.WARNING, logger=_LOGGER)
+    _load(f"{w}/app[ab]/**")
+    _load(f"{w}/app[!x]/**")
+    assert _bracket_warnings(caplog) == []
 
 
 def test_class_entry_with_no_literal_folder_does_not_warn(w, caplog):

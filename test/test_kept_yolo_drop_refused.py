@@ -2,16 +2,26 @@
 
 The off is in force in memory either way. When the kept record is still on disk, a
 restart reads it back, so the off's answer must carry ``kept_grants.NOT_SAVED``
-instead of confirming the change for good. When the delete holds (the normal case),
-the answer is unchanged.
+instead of confirming the change for good. The answer reads the disk for its own
+record (``kept_grants.settle(off=...)``), so an unrelated change's answer is never
+warned about an earlier off. When the delete holds (the normal case), the answer is
+unchanged.
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from slack_handler_coverage_helpers import (  # noqa: F401 -- fixtures are requested by name
+    _clean_handler_state,
+    _texts,
+    owner_fixture,
+    sessions_fixture,
+    slack_fixture,
+)
 
 from kiro_crew import kept_grants, kept_yolo
 from kiro_crew import safety_override as so
@@ -52,10 +62,34 @@ def _armed_with_record(home: Path) -> None:
 
 
 def _refuse_unlink(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _refused(path: Path) -> None:
-        raise PermissionError(13, "held open by another process", str(path))
+    """The YOLO record's unlink is refused, as for a file another process holds open."""
+    real = Path.unlink
 
-    monkeypatch.setattr(kept_grants, "_remove", _refused)
+    def _unlink(self: Path, *args, **kwargs) -> None:
+        if self.name == kept_grants.YOLO_RECORD:
+            raise PermissionError(13, "held open by another process", str(self))
+        real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", _unlink)
+
+
+def _refuse_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every lookup of the YOLO record fails, as in a folder that can be read, not searched."""
+    real_lstat, real_stat = os.lstat, os.stat
+
+    def _guard(real):
+        def _call(path, *args, **kwargs):
+            if os.fspath(path).endswith(kept_grants.YOLO_RECORD):
+                raise PermissionError(13, "search refused", os.fspath(path))
+            return real(path, *args, **kwargs)
+
+        return _call
+
+    monkeypatch.setattr(os, "lstat", _guard(real_lstat))
+    monkeypatch.setattr(os, "stat", _guard(real_stat))
+
+
+OFF = kept_grants.YOLO_RECORD
 
 
 async def _off_reply() -> str:
@@ -87,7 +121,7 @@ class TestARefusedDelete:
         _refuse_unlink(monkeypatch)
         so.safety_override().deactivate("dashboard")
         assert not so.safety_override().is_active()
-        assert await kept_grants.settle() is False
+        assert await kept_grants.settle(off=OFF) is False
 
     @pytest.mark.asyncio
     async def test_the_off_answer_carries_not_saved(
@@ -102,6 +136,41 @@ class TestARefusedDelete:
         assert kept_grants.NOT_SAVED in reply
         assert not so.safety_override().is_active()
 
+    def test_a_lookup_error_is_not_read_as_removed(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _armed_with_record(home)
+        _refuse_unlink(monkeypatch)
+        _refuse_lookup(monkeypatch)
+        assert kept_grants.remove_record(kept_grants.YOLO_RECORD) is False
+
+    @pytest.mark.asyncio
+    async def test_an_unconfirmed_absence_is_not_saved(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        kept_yolo.restore_at_boot()
+        _refuse_lookup(monkeypatch)
+        assert await kept_grants.settle(off=OFF) is False
+
+    @pytest.mark.asyncio
+    async def test_a_slack_off_with_no_grant_says_the_retry_was_not_saved(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, slack, sessions, owner
+    ) -> None:
+        from kiro_crew.slack import handler as h
+
+        _armed_with_record(home)
+        with monkeypatch.context() as mp:
+            _refuse_unlink(mp)
+            so.safety_override().deactivate("dashboard")
+        assert not so.safety_override().has_grant()
+        _refuse_unlink(monkeypatch)
+        await h._handle_slash_command(
+            "!yolo off", slack, sessions, "C1", "t1", "msg1", "t1", "U1", None
+        )
+        texts = _texts(slack)
+        assert "already off" in texts
+        assert kept_grants.NOT_SAVED in texts
+
     @pytest.mark.asyncio
     async def test_a_later_delete_that_holds_clears_the_warning(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
@@ -110,22 +179,9 @@ class TestARefusedDelete:
         with monkeypatch.context() as mp:
             _refuse_unlink(mp)
             assert kept_yolo.drop_record() is False
-        assert await kept_grants.settle() is False
+        assert await kept_grants.settle(off=OFF) is False
         assert kept_yolo.drop_record() is True
-        assert await kept_grants.settle() is True
-
-    @pytest.mark.asyncio
-    async def test_any_later_delete_that_holds_clears_the_warning(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _armed_with_record(home)
-        with monkeypatch.context() as mp:
-            _refuse_unlink(mp)
-            so.safety_override().deactivate("dashboard")
-        assert await kept_grants.settle() is False
-        # A later sync with no grant deletes the record through the store.
-        assert kept_grants.remove_record(kept_grants.YOLO_RECORD) is True
-        assert await kept_grants.settle() is True
+        assert await kept_grants.settle(off=OFF) is True
 
 
 class TestNormalOffKeepsWorking:
@@ -146,12 +202,27 @@ class TestNormalOffKeepsWorking:
         _armed_with_record(home)
         reply = await _off_reply()
         assert reply == "🔴 YOLO OFF — tools ask for approval again."
-        assert await kept_grants.settle() is True
+        assert await kept_grants.settle(off=OFF) is True
 
     @pytest.mark.asyncio
     async def test_off_with_no_record_is_saved(self, home: Path) -> None:
         kept_yolo.restore_at_boot()
         so.safety_override().deactivate("dashboard")
+        assert await kept_grants.settle(off=OFF) is True
+
+    def test_removing_an_absent_record_is_removed(self, home: Path) -> None:
+        assert kept_grants.remove_record(kept_grants.YOLO_RECORD) is True
+
+    @pytest.mark.asyncio
+    async def test_an_unrelated_change_is_not_warned_about_an_earlier_off(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _armed_with_record(home)
+        with monkeypatch.context() as mp:
+            _refuse_unlink(mp)
+            so.safety_override().deactivate("dashboard")
+        assert _record(home).exists()
+        # A Trust change for one chat names no record: its answer is the sync alone.
         assert await kept_grants.settle() is True
 
     @pytest.mark.asyncio

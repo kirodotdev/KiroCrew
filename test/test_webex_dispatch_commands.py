@@ -123,7 +123,7 @@ class TestYolo:
         d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
         at_sync: list[tuple[bool, list]] = []
 
-        async def _settled() -> bool:
+        async def _settled(off: str | None = None) -> bool:
             at_sync.append((so.deactivate.called, list(d.client.sent)))
             return True
 

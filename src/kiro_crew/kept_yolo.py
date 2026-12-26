@@ -350,8 +350,8 @@ def drop_record() -> bool:
     has not restored the record yet survives a crash too. Bumps ``_gen`` so a queued
     write sampled earlier never lands after it, and ``_owners`` so an arm still
     writing leaves the record to it. One unlink; never raises. Returns whether no
-    record is left; a refused unlink is noted so the off's answer (``settle``) says
-    the change may not be saved.
+    record is left; the off's answer (``kept_grants.settle(off=YOLO_RECORD)``) reads
+    the disk itself, so a refused unlink says the change may not be saved.
     """
     global _gen, _owners
     removed = False
@@ -361,11 +361,8 @@ def drop_record() -> bool:
             _owners += 1
             _forget()
             removed = kept_grants.remove_record(kept_grants.YOLO_RECORD)
-            # Under the lock, so notes follow the deletes in order.
-            kept_grants.note_removal(kept_grants.YOLO_RECORD, removed)
     except Exception:
         logger.debug("kept YOLO: could not drop the record", exc_info=True)
-        kept_grants.note_removal(kept_grants.YOLO_RECORD, False)
     return removed
 
 
