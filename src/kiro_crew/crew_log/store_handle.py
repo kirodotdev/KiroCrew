@@ -401,8 +401,13 @@ class CrewLog:
                 raise _unread_listed(unit_id, "segment", exc) from None
         raise CrewLogError(f"no {kind} crew log for {unit_id!r}", code=CODE_NO_LEDGER, field="id")
 
-    def repair_interrupted_turn(self, *, child_gone: "Callable[[str], bool] | None" = None) -> int:
-        """Close an open turn on this crew log. Returns how many closers landed.
+    def repair_interrupted_turn(
+        self, *, child_gone: "Callable[[str], bool] | None" = None
+    ) -> int | None:
+        """Close an open turn on this crew log.
+
+        Returns how many closers landed, or ``None`` when the repair refused to act
+        on a record it could not trust.
 
         The method form of ``open(repair=True)``, for a caller that already holds
         a handle. Two callers reach it: a RESUME, and a SUPERSEDE closing the tail

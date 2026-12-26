@@ -269,8 +269,9 @@ async def test_an_unknown_slot_is_the_uniform_404_recorded_once(service, monkeyp
     seen = _counted(monkeypatch)
     status, body = await _call(slot="no-such-tab")
     assert (status, body["code"]) == (404, "slot_not_found")
-    want = [(sn.ReasonCode.NOT_QUEUED, sn.CALLER_DASHBOARD)]
-    assert [(s["outcome"].reason, s["caller"]) for s in seen] == want
+    want = [(sn.ReasonCode.NOT_QUEUED, sn.CALLER_DASHBOARD, "slot_not_found")]
+    got = [(s["outcome"].reason, s["caller"], s["outcome"].detail.get("code")) for s in seen]
+    assert got == want
 
 
 def _routed(canonical: str, **claims: Any) -> Any:

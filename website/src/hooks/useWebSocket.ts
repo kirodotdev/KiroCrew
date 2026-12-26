@@ -28,6 +28,7 @@ import { applyCardUpdate } from '../api/cards'
 import { coordinatorDenyOverrideMeta } from '../api/client/approvals'
 import type { Notification, TodoList, McpSessionReport, SubagentToolCallRecord } from '../types'
 import { i18nT } from '../i18n/t'
+import { BOTS_MISSING_QUERY_KEY } from '../pages/settings/botsMissingQuery'
 import { CONFIG_PENDING_QUERY_KEY } from '../pages/settings/configPendingQuery'
 import { MCP_GATEWAY_STATUS_QUERY_KEY } from '../pages/overview/mcpShareRefusedQuery'
 import { teamRoots } from '../pages/chat/command-center/model'
@@ -259,9 +260,10 @@ export function useWebSocket() {
       // which a restarted gateway's frames would all fall below. One re-read per
       // connection re-bases it on the process now serving.
       void queryClient.invalidateQueries({ queryKey: ['crew-log-projections'] }, { cancelRefetch: false })
-      // `config_pending_changed` is one-shot: a change while the socket was down
-      // is only seen by re-reading.
+      // `config_pending_changed` and `bots_missing_changed` are one-shot: a change
+      // while the socket was down is only seen by re-reading.
       void queryClient.invalidateQueries({ queryKey: CONFIG_PENDING_QUERY_KEY }, { cancelRefetch: false })
+      void queryClient.invalidateQueries({ queryKey: BOTS_MISSING_QUERY_KEY }, { cancelRefetch: false })
       // A refused share is recorded when the gateway starts, which this tab sees
       // as a new connection: the waiting-share count on Customize re-reads it here.
       void queryClient.invalidateQueries({ queryKey: MCP_GATEWAY_STATUS_QUERY_KEY }, { cancelRefetch: false })
@@ -368,6 +370,10 @@ export function useWebSocket() {
             // pending or was resolved. The Settings nav dot and the Security cards
             // read this one query (pages/settings/configPendingQuery.ts).
             void queryClient.invalidateQueries({ queryKey: CONFIG_PENDING_QUERY_KEY })
+            break
+          case 'bots_missing_changed':
+            // Owner-only frame: Bots went missing from the settings, or the owner answered.
+            void queryClient.invalidateQueries({ queryKey: BOTS_MISSING_QUERY_KEY })
             break
           case 'skills.pending_changed': {
             // A skill candidate (new or an update proposal) was just staged for

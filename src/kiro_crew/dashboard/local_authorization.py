@@ -76,6 +76,7 @@ from kiro_crew.dashboard.crew_api_instance_events import (
     InstanceLog,
     gateway_instance_log,
 )
+from kiro_crew.dashboard.local_authorization_audit import Change, write_audited
 
 # The refusals are part of this module's surface: callers name them ``la.<Name>``.
 from kiro_crew.dashboard.local_authorization_errors import AuthError as AuthError
@@ -298,6 +299,10 @@ class RecordNotLocked(ValueError):
 
 class RecordBusy(RecordNotLocked):
     """The record's lock was not free in time, so trying again later can work."""
+
+
+class RecordNotSynced(OSError):
+    """The record holds the change, and syncing it to disk failed."""
 
 
 @contextmanager
@@ -903,7 +908,9 @@ class LocalAuthorization:
             raise ValueError("local authorization record is full")
         return serialized
 
-    def _write(self, serialized: str) -> None:
+    def _write(self, serialized: str, written: Callable[[], None] | None = None) -> None:
+        """Replace the record. *written* is called once it is replaced, also when the
+        directory sync after that fails and raises."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
         try:
             # Defence in depth only: the sandbox mask is the fence.
@@ -927,12 +934,21 @@ class LocalAuthorization:
         _WORKING[path] = (self._working, frozenset())
         _RENEWED[path] = self._renewed
         # Persist the replacement and the record directory's own entry before acknowledging.
-        fsync_dir(self._path.parent)
-        fsync_dir(self._path.parent.parent)
+        try:
+            fsync_dir(self._path.parent)
+            fsync_dir(self._path.parent.parent)
+        except OSError as exc:
+            raise RecordNotSynced(*exc.args) from exc
+        finally:
+            if written is not None:
+                written()
         # Written: the grants it dropped have their streams removed (:meth:`_revocations`).
         if self._instance_events is not None:
             self._gone.extend(self._pruned)
         self._pruned = []
+
+    def _write_audited(self, serialized: str, change: Change, caller: str) -> None:
+        write_audited(self, serialized, [change], caller=caller, log=sel().log_api_access)
 
     def _save(self, state: dict[str, dict[str, dict[str, Any]]], now: float) -> None:
         self._write(self._encode(state, now))
@@ -1414,15 +1430,9 @@ class LocalAuthorization:
             rec["decided_by"] = {"kind": "owner", "via": "api"}
             # Encoded first: a record too full to take the answer fails before the audit.
             serialized = self._encode(state, now)
-            sel().log_api_access(
-                caller=caller,
-                operation="local_auth.decide",
-                outcome="approved" if approve else "denied",
-                source="local-authorization",
-                resources=f"request={request_id}",
-                critical=True,
-            )
-            self._write(serialized)
+            done = "approved" if approve else "denied"
+            change = Change("local_auth.decide", done, f"request={request_id}")
+            self._write_audited(serialized, change, caller)
             return _request_for_owner(request_id, rec)
 
     def revoke_grant(self, grant_id: str, *, caller: str) -> bool:
@@ -1439,15 +1449,8 @@ class LocalAuthorization:
                 return True
             _revoke(grant, now)
             serialized = self._encode(state, now)
-            sel().log_api_access(
-                caller=caller,
-                operation="local_auth.revoke",
-                outcome="revoked",
-                source="local-authorization",
-                resources=f"grant={grant_id}",
-                critical=True,
-            )
-            self._write(serialized)
+            change = Change("local_auth.revoke", "revoked", f"grant={grant_id}")
+            self._write_audited(serialized, change, caller)
             revoked.append(grant_id)
             return True
 
@@ -1569,15 +1572,8 @@ class LocalAuthorization:
             else:
                 operation = "local_auth.update_rate_limit"
             serialized = self._encode(state, now)
-            sel().log_api_access(
-                caller=caller,
-                operation=operation,
-                outcome="updated",
-                source="local-authorization",
-                resources=f"grant={grant_id}",
-                critical=True,
-            )
-            self._write(serialized)
+            change = Change(operation, "updated", f"grant={grant_id}")
+            self._write_audited(serialized, change, caller)
             return grant, newly_paused
 
     def workspace_roots(self, grant_id: str) -> tuple[str, ...]:
@@ -1616,15 +1612,8 @@ class LocalAuthorization:
                 grant["status"] = ACTIVE
                 grant.pop("pause", None)
                 serialized = self._encode(state, now)
-                sel().log_api_access(
-                    caller=caller,
-                    operation="local_auth.resume",
-                    outcome="resumed",
-                    source="local-authorization",
-                    resources=f"grant={grant_id}",
-                    critical=True,
-                )
-                self._write(serialized)
+                change = Change("local_auth.resume", "resumed", f"grant={grant_id}")
+                self._write_audited(serialized, change, caller)
                 resumed = True
         events = self._instance_events
         if resumed and events is not None and _lists_chats(grant):

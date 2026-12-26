@@ -977,6 +977,35 @@ WAKE_DECLINE_NOTICE = (
 WAKE_DECLINE_REASON = "a turn a background job started in a Bot's chat has nobody to approve it"
 
 
+def bot_slot_check() -> Callable[[Any], bool]:
+    """:func:`is_bot_slot` with its ``kiro_crew.members`` reads taken once, for a loop.
+
+    Each facade read costs a ``MirroredModule.__getattr__``, so a caller asking for every
+    slot (a slots flush, ``slots_frame``) takes the check once per pass, not per row.
+    The reads happen here, at the call, so a patch of the facade made before it applies.
+    """
+    from kiro_crew import members
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    dm_mode = members.DM_SLOT_MODE
+    checks = (
+        members.is_member_session_key,
+        members.is_member_app_turn_key,
+        members.is_crewmate_worker_session,
+    )
+
+    def check(slot: Any) -> bool:
+        try:
+            if getattr(slot, "mode", "") == dm_mode:
+                return True
+            key = effective_session_key(slot)
+            return any(test(key) for test in checks)
+        except Exception:  # noqa: BLE001 -- unknown: treated as a Bot's, which asks nobody
+            return True
+
+    return check
+
+
 def is_bot_slot(slot: Any) -> bool:
     """Whether *slot* is a Bot's: its thread, an app's turn for it, or its worker. Never raises.
 
@@ -985,12 +1014,7 @@ def is_bot_slot(slot: Any) -> bool:
     Unreadable reads as a Bot's.
     """
     try:
-        from kiro_crew import members
-        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-
-        return getattr(slot, "mode", "") == members.DM_SLOT_MODE or is_bot_session(
-            effective_session_key(slot)
-        )
+        return bot_slot_check()(slot)
     except Exception:  # noqa: BLE001 -- unknown: treated as a Bot's, which asks nobody
         return True
 

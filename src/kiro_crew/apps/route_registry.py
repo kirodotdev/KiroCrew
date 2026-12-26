@@ -23,6 +23,9 @@ from kiro_crew.apps.manifest import CORE_APP_ROUTE_SEGMENTS
 from kiro_crew.apps.module_loader import load_app_module, unload_app_modules
 from kiro_crew.sel import sel
 
+#: The code of the 502 that answers for an app route handler that raised.
+ROUTE_FAILED = "app_route_failed"
+
 logger = logging.getLogger(__name__)
 
 
@@ -355,7 +358,7 @@ class RouteRegistry:
             return web.json_response(
                 {
                     "error": "app route failed",
-                    "code": "app_route_failed",
+                    "code": ROUTE_FAILED,
                     "app": app_name,
                     "route": route_name,
                 },
