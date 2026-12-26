@@ -89,13 +89,13 @@ async def _preview(state, name: str, app: str = ""):
 
 
 async def _preview_then_close(state, name: str = "cond") -> tuple[set[str], set[str]]:
-    """The keys the preview names, then the keys DELETE closes with *name*."""
+    """The keys the preview answers, then the keys DELETE closes with *name*."""
     _floor = handlers._close_preview(state, name, caller_access.manager_chain_enabled())
     status, body = await _preview(state, name)
-    assert status == 200 and body == {"workers": len(_floor)}
+    assert status == 200 and body == {"workers": len(_floor), "worker_keys": _floor}
     resp = await handlers.api_chat_slot_delete(_Req(state, name))
     closed = json.loads(resp.text).get("closed_workers", [])
-    return set(_floor), set(closed)
+    return set(body["worker_keys"]), set(closed)
 
 
 @pytest.mark.asyncio
@@ -152,8 +152,8 @@ async def test_with_the_chain_on_a_hand_back_keeps_the_handed_session_out_of_bot
 @pytest.mark.asyncio
 async def test_a_plain_chat_and_a_worker_preview_zero(tmp_path, _floor_monkeypatch):
     state, _ = _crew(tmp_path, _floor_monkeypatch)
-    assert await _preview(state, "other") == (200, {"workers": 0})
-    assert await _preview(state, "w1") == (200, {"workers": 0})
+    assert await _preview(state, "other") == (200, {"workers": 0, "worker_keys": []})
+    assert await _preview(state, "w1") == (200, {"workers": 0, "worker_keys": []})
 
 
 @pytest.mark.asyncio
@@ -165,10 +165,39 @@ async def test_the_preview_closes_nothing_and_writes_no_manager_record(
     _hand(slots, "handed", "cond")
     before = dict(session_managers.load())
 
-    assert await _preview(state, "cond") == (200, {"workers": 3})
+    status, body = await _preview(state, "cond")
+    assert (status, body["workers"], set(body["worker_keys"])) == (200, 3, {"w1", "w2", "w1-sub"})
 
     assert set(state._slots) == set(slots)
     assert session_managers.load() == before
+
+
+@pytest.mark.asyncio
+async def test_a_slot_replaced_during_the_reads_gets_the_not_found_not_its_workers(
+    tmp_path, _floor_monkeypatch
+):
+    # The ownership checks ran on the slot first read; another slot holding the
+    # key by the time the preview is computed is not answered for.
+    state, slots = _crew(tmp_path, _floor_monkeypatch)
+
+    def replace_then_read() -> bool:
+        state._slots["cond"] = slots["other"]
+        return False
+
+    _floor_monkeypatch.setattr(sc, "manager_chain_enabled", replace_then_read)
+    assert await _preview(state, "cond") == (404, _NOT_FOUND)
+
+
+@pytest.mark.asyncio
+async def test_a_slot_closed_during_the_reads_previews_zero(tmp_path, _floor_monkeypatch):
+    state, _ = _crew(tmp_path, _floor_monkeypatch)
+
+    def close_then_read() -> bool:
+        del state._slots["cond"]
+        return False
+
+    _floor_monkeypatch.setattr(sc, "manager_chain_enabled", close_then_read)
+    assert await _preview(state, "cond") == (200, {"workers": 0, "worker_keys": []})
 
 
 @pytest.mark.asyncio
@@ -188,7 +217,7 @@ async def test_an_app_is_refused_a_slot_it_does_not_own_and_answered_zero_on_its
     assert await _preview(state, "cond", app="some-app") == (404, _NOT_FOUND)
     # Its own slot: an app's close never takes workers, so its preview counts none.
     slots["cond"]._app = "some-app"
-    assert await _preview(state, "cond", app="some-app") == (200, {"workers": 0})
+    assert await _preview(state, "cond", app="some-app") == (200, {"workers": 0, "worker_keys": []})
 
 
 @contextlib.asynccontextmanager
