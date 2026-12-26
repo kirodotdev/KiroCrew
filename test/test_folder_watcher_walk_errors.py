@@ -187,3 +187,93 @@ async def test_a_really_deleted_file_is_still_removed(store, vault):
     stats = await fw.scan_source(source)
 
     assert stats["deleted"] == 1
+
+
+def _rows(store, source):
+    return {
+        r["file_path"]: json.loads(r["item_ids"])
+        for r in store.db.execute(
+            "SELECT file_path, item_ids FROM folder_file_state WHERE source_id = ?", (source["id"],)
+        )
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "vanish_after_root_listed, mount_point_left", [(False, False), (True, False), (True, True)]
+)
+async def test_a_root_that_vanishes_mid_walk_keeps_every_row(
+    store, vault, monkeypatch, vanish_after_root_listed, mount_point_left
+):
+    # The root disappears after the up-front check: before the walk lists it,
+    # or after it listed the root but before ``sub``. Every directory still to
+    # be listed then fails as not found. An unmount leaves the empty
+    # mount-point directory behind at the root's path.
+    fw, source = await _indexed(store, vault)
+    before = _rows(store, source)
+    item_count = store.db.execute("SELECT COUNT(*) FROM items").fetchone()[0]
+    moved = vault.with_name("vault-moved")
+    real_walk = os.walk
+
+    def walk_losing_root(top, onerror=None, **kwargs):
+        if not vanish_after_root_listed:
+            vault.rename(moved)
+        for i, entry in enumerate(real_walk(top, onerror=onerror, **kwargs)):
+            yield entry
+            if i == 0 and vanish_after_root_listed:
+                vault.rename(moved)
+                if mount_point_left:
+                    vault.mkdir()
+
+    monkeypatch.setattr(folder_watcher.os, "walk", walk_losing_root)
+    stats = await fw.scan_source(source)
+
+    assert stats == {"error": f"Directory not found: {vault}"}
+    assert _rows(store, source) == before
+    assert store.db.execute("SELECT COUNT(*) FROM items").fetchone()[0] == item_count
+
+
+@pytest.mark.asyncio
+async def test_a_root_back_before_the_recheck_keeps_every_row(store, vault, monkeypatch):
+    # The root fails to list as not found, then is back at the same path with
+    # the same identity before the scan checks it again.
+    fw, source = await _indexed(store, vault)
+    before = _rows(store, source)
+    moved = vault.with_name("vault-moved")
+    real_walk = os.walk
+
+    def walk_missing_root(top, onerror=None, **kwargs):
+        vault.rename(moved)
+        try:
+            yield from real_walk(top, onerror=onerror, **kwargs)
+        finally:
+            moved.rename(vault)
+
+    monkeypatch.setattr(folder_watcher.os, "walk", walk_missing_root)
+    stats = await fw.scan_source(source)
+
+    assert stats["deleted"] == 0
+    assert _rows(store, source) == before
+
+
+@pytest.mark.asyncio
+async def test_a_root_moved_away_and_back_mid_walk_keeps_every_row(store, vault, monkeypatch):
+    # The walk lists the root, the root moves away while ``sub`` is listed (not
+    # found), and it is back with the same identity before the scan checks it.
+    fw, source = await _indexed(store, vault)
+    before = _rows(store, source)
+    moved = vault.with_name("vault-moved")
+    real_walk = os.walk
+
+    def walk_losing_root_briefly(top, onerror=None, **kwargs):
+        for i, entry in enumerate(real_walk(top, onerror=onerror, **kwargs)):
+            yield entry
+            if i == 0:
+                vault.rename(moved)
+        moved.rename(vault)
+
+    monkeypatch.setattr(folder_watcher.os, "walk", walk_losing_root_briefly)
+    stats = await fw.scan_source(source)
+
+    assert stats["deleted"] == 0
+    assert _rows(store, source) == before
