@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import json
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
@@ -39,6 +40,25 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 class SseStreamError(Exception):
     """The stream ended, or sent something the probe does not accept."""
+
+
+#: Whether the last status check of an address had to use this transport, latest last.
+#: ``acp.mcp_relay_launch`` reads it for a harness that cannot find that out itself.
+_CHECKED_URLS: OrderedDict[str, bool] = OrderedDict()
+_CHECKED_URLS_MAX = 256
+
+
+def note_transport(url: str, *, sse: bool) -> None:
+    """Remember which transport the server at *url* answered a status check over."""
+    _CHECKED_URLS.pop(url, None)
+    _CHECKED_URLS[url] = sse
+    while len(_CHECKED_URLS) > _CHECKED_URLS_MAX:
+        _CHECKED_URLS.popitem(last=False)
+
+
+def speaks_only_sse(url: str) -> bool | None:
+    """Whether the server at *url* speaks only this transport; ``None`` when unchecked."""
+    return _CHECKED_URLS.get(url)
 
 
 def _origin(url: str) -> tuple[str, str | None, int | None]:

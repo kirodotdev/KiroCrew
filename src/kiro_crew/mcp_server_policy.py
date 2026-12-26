@@ -309,13 +309,13 @@ def refused_aliases(by_source: Mapping[str, Any]) -> frozenset[str]:
     )
 
 
-def _audit(action: str, item: str, reason: str, decision: object) -> None:
+def _audit(action: str, item: str, reason: str, decision: object, *, session_key: str = "") -> None:
     try:
         from kiro_crew.platform.governance_profiles import HOST_SESSION_KEY
         from kiro_crew.sel import sel
 
         sel().log_governance_decision(
-            session_key=HOST_SESSION_KEY,
+            session_key=session_key or HOST_SESSION_KEY,
             tool_name=action,
             scope=MCP_SERVERS_SCOPE,
             item=item,
@@ -561,14 +561,16 @@ def tool_call_refusal(
     *,
     session_key: str = "",
     shared: StartedServers | None = None,
+    entry: Mapping[str, Any] | None = None,
 ) -> "Decision | None":
     """The refusal of a call to the server *mcp_ref* names, or ``None``.
 
     Asked by the PreToolUse gate on the ceiling and profile it already resolved, and
     reads nothing unless one of them names the scope. *shared* is the record of the shared
     process that serves the call, when one does; else the session's own answers, and with
-    neither the entry now in the file. A server no config file holds (one a harness or a
-    project file supplies itself) has no entry to judge and is left to the ``mcp`` scope.
+    neither *entry*, or without it the entry now in the file. A server no config file holds
+    (one a harness or a project file supplies itself) has no entry to judge and is left to
+    the ``mcp`` scope.
     """
     from kiro_crew.mcp_utils import mcp_server_alias
     from kiro_crew.platform.governance import (
@@ -601,7 +603,7 @@ def tool_call_refusal(
             )
         # Not among the configured servers of this session's start, so no edit of an entry
         # it runs can bring it here.
-        found = _entry_behind(server, agent)
+        found = (server, entry) if entry is not None else _entry_behind(server, agent)
         if found is None:
             return None
         items = server_items(found[1])
@@ -615,6 +617,36 @@ def tool_call_refusal(
             return None
         return dataclasses.replace(decision, reason=_reason(item, decision), item=shown_item(item))
     return None
+
+
+def launch_refused(
+    server: str,
+    agent: str,
+    *,
+    entry: Mapping[str, Any] | None = None,
+    session_key: str = "",
+    app: str = "",
+    audit_as: str = "",
+) -> bool:
+    """Whether the ceiling in force for the chat refuses *server* by what it runs.
+
+    For a reader that starts the server itself, beside the chat's own process. *entry* is
+    what it starts, and is judged; without one the entry now in the file is. *audit_as*
+    names the record of a refusal.
+    """
+    from kiro_crew.platform.context import current_context
+    from kiro_crew.platform.governance_profiles import resolve_active_scope
+
+    decision = tool_call_refusal(
+        getattr(current_context(), "governance", None),
+        resolve_active_scope(session_key, agent=agent, app=app),
+        f"@{server}",
+        agent,
+        entry=entry,
+    )
+    if decision is not None and audit_as:
+        _audit(audit_as, decision.item, decision.reason, decision, session_key=session_key)
+    return decision is not None
 
 
 def policy_refusal_response(servers: Mapping[str, Any], *, action: str) -> "web.Response | None":

@@ -1795,7 +1795,11 @@ secret unless chats run on KAS or no kiro-cli session can start
 names an MCP tool only by the name it registers and dispatches by, the `tool_call`
 title; `permission_requests.bridged_title_identity` splits it for a Crew-owned
 Connection only, when exactly one placed server fits, into
-`AcpEvent.connection_mcp_identity`, which only the proxy's approval reads. OpenCode
+`AcpEvent.connection_mcp_identity`, which only the proxy's approval reads. In a chat
+that shares its process, the session's own harness state says which servers it was
+sent: `HarnessAdapter.placed_mcp_servers`, which every harness with
+`per_session_state` answers, so a Connection's tool works there as in a chat with a
+process of its own (`test/test_shared_session_mcp_servers.py`). OpenCode
 stays on the native path: its permission request carries `rawInput` `{}` and the
 call's arguments arrive only after the answer, so no approval can bind them.
 codex, copilot, pi and strands are bridged too. Their child runs under a credential
@@ -1811,7 +1815,7 @@ Connection's `ui://` view cannot be read, and a view's own call carries no appro
 A vendor told the client renders apps can answer a call with a form only the host
 shows and never make the call: GitHub's `issue_write` does so for an issue's create.
 Told nothing, it runs the call behind the permission card. pi
-gets the Connection in its broker-only composition (a same-named server in pi's own
+gets the Connection in its handoff file (a same-named server in pi's own
 `mcp.json` is refused and reported by the gate extension's registration receipt);
 its approval binds the server and tool Crew's gate extension names from
 its registration table (`AcpEvent.connection_mcp_identity`).

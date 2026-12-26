@@ -272,6 +272,9 @@ class AcpClient:
         # (harness-parity H13). None = not resolved yet; cleared on reset so the
         # next spawn re-reads the spec. See _session_mcp_servers.
         self._session_mcp_cache: list[dict[str, Any]] | None = None
+        # Whether the first turn still has to ask which of those servers Crew's relay
+        # stood in for (``mcp_relay_note.record_stand_ins``).
+        self._relay_notes_due = False
         # The broker stubs that array was built with, none in a session marked
         # per chat (``acp/session_shared_stubs.py``).
         self._placed_stubs: list[dict[str, Any]] = []

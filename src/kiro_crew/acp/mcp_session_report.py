@@ -51,7 +51,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -1429,6 +1429,11 @@ class McpSessionReport:
         if clean in self._failed and clean not in self.crew_left_out:
             self.crew_left_out = (*self.crew_left_out, clean)
         return changed
+
+    def record_pruned_late(self, reasons: Mapping[str, str]) -> None:
+        """:meth:`record_pruned` for servers learned of after the start, announced once."""
+        if any([self.record_pruned(name, reason) for name, reason in reasons.items()]):
+            self._announce()
 
     def has_reported(self, name: Any) -> bool:
         """True when the report holds a settled state for *name* (see :meth:`unreported`)."""

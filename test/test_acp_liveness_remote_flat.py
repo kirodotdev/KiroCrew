@@ -628,10 +628,10 @@ async def test_a_runtime_session_records_the_spec_and_wire_launches():
     rt._process = proc
     rt._pid = UNALLOCATABLE_PID
     rt._initialized = True
-    # stdio only, so the sse element below never reaches the wire.
+    # stdio only, so the http element below never reaches the wire.
     rt._agent_capabilities = {"mcpCapabilities": {"http": False, "sse": False}}
     kept = {"name": "kept", "type": "stdio", "command": "x", "args": ["serve"], "env": []}
-    dropped = {"name": "dropped", "type": "sse", "url": "http://127.0.0.1:1/sse", "headers": []}
+    dropped = {"name": "dropped", "type": "http", "url": "http://127.0.0.1:1/mcp", "headers": []}
     spec = {"tools": ["@kept"], "mcpServers": {"own": {"command": "node", "args": ["own.js"]}}}
 
     async def _send_and_await(method, params, timeout=None):

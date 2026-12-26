@@ -1040,6 +1040,16 @@ class HarnessAdapter(LaunchAdapter):
         """
         return None
 
+    def placed_mcp_servers(self, state: Any) -> tuple[str, ...]:
+        """The names of the MCP servers *state*'s session was sent, in its array's order.
+
+        A permission request of the session is read against them: which server the call
+        names, and which of them is a Crew-owned Connection. Asked only where
+        :attr:`per_session_state` is True, and every such host answers from the array
+        :meth:`session_meta` was handed.
+        """
+        return ()
+
     async def after_session_start(
         self,
         state: Any,

@@ -37,7 +37,12 @@ from kiro_crew.mcp_discovery_probe_state import (
     negotiated_protocol_version,
 )
 from kiro_crew.mcp_discovery_server_info import McpServerInfo, crew_grant_refused
-from kiro_crew.mcp_discovery_sse import SSE_FALLBACK_STATUSES, SseChannel, open_sse_channel
+from kiro_crew.mcp_discovery_sse import (
+    SSE_FALLBACK_STATUSES,
+    SseChannel,
+    note_transport,
+    open_sse_channel,
+)
 from kiro_crew.mcp_gateway.secret_uri import remote_header_secret_ref_error
 from kiro_crew.mcp_grant import grant_observed
 from kiro_crew.mcp_grant_kas import kas_grant_observed
@@ -613,6 +618,7 @@ async def _probe_remote(
                         open_sse_channel(streams, session, server.url, hdrs) as opened,
                     ):
                         if isinstance(opened, SseChannel):
+                            note_transport(server.url, sse=True)
                             if await _probe_over_sse(server, opened, init_body, probe_timeout):
                                 server.status = "ok"
                                 await _record_crew_custody(server)
@@ -625,6 +631,7 @@ async def _probe_remote(
                     await _record_refusal(server, resp)
                     _cache_probe(server)
                     return server
+                note_transport(server.url, sse=False)
                 # A stateful Streamable HTTP server issues a session id on
                 # initialize and requires it on every later request — without
                 # it, tools/list gets a 4xx/error and a HEALTHY server renders

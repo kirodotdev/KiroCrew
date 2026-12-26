@@ -921,7 +921,7 @@ class SessionMcpProjection(NamedTuple):
 
     #: The translated ``mcpServers`` array (:func:`session_mcp_servers`).
     servers: list[dict[str, Any]]
-    #: Servers whose per-tool narrowing forces withholding them
+    #: Servers a switched-off tool narrows, Crew's control plane left out
     #: (:func:`session_mcp_restricted_servers`).
     restricted: frozenset[str]
     #: Every ``(server, tool)`` the spec switches off, no server exempt
