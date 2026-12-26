@@ -1469,8 +1469,8 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
     # Read once for this pass, and before the loop registry: this read can await
     # the store, and nothing below reads the loops again before a pop.
     from kiro_crew.dashboard.slot_retention import (
+        cleanup_keeps_at_pop,
         resource_subscribed_slot_keys,
-        service_subscribed_slot_keys,
     )
 
     subscribed = await resource_subscribed_slot_keys()
@@ -1569,9 +1569,8 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
                 )
                 failed.append(name)
             continue
-        # The pass read its subscribed set once, and a subscribe can commit while
-        # an earlier tab in this loop is being archived.
-        if name in service_subscribed_slot_keys():
+        # Read again: a subscribe, pin, snooze, wake or turn can land while an earlier tab is archived.
+        if cleanup_keeps_at_pop(name, candidate, cutoff):
             candidate.cancel_close()
             continue
         removed = state._slots.pop(name, None)

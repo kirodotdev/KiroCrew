@@ -199,11 +199,14 @@ class TestRemintKeepsTheStoredFolder:
         assert slot is found and slot.folder_id == ""
 
     @pytest.mark.asyncio
-    async def test_a_tab_found_in_the_table_reads_nothing(self, tmp_path, monkeypatch) -> None:
+    async def test_a_linked_tab_found_in_the_table_reads_nothing(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """An unlinked tab is read for its snooze pair (test_session_snooze_wake.py)."""
         from kiro_crew.dashboard.cron_inject import stored_cron_line
 
         state = await asyncio.to_thread(_closed_tab, tmp_path, monkeypatch)
-        state.get_or_create_slot("cron-job42")
+        state.get_or_create_slot("cron-job42").linked_session_key = "cron:job42"
         assert await stored_cron_line(state, "job42") == {}
 
     @pytest.mark.asyncio
@@ -267,6 +270,30 @@ class TestRemintKeepsTheStoredMarks:
             assert resp.status == 200
         assert await asyncio.to_thread(_flush, state)
         _assert_marked(state)
+
+    @pytest.mark.asyncio
+    async def test_to_chat_for_a_deleted_job_gives_a_found_tab_only_the_snooze_pair(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A live tab the bind adopts keeps its place and marks, and takes the line's snooze."""
+        from kiro_crew.dashboard.handlers.cron import api_cron_to_chat
+
+        due = 1_900_000_000.0
+        state = await asyncio.to_thread(_closed_tab, tmp_path, monkeypatch)
+        await asyncio.to_thread(_mark_closed_tab, state)
+        log = state.conversation_log
+        await asyncio.to_thread(log.update_metadata, "cron:job42", {"snoozed_until": due})
+        found = state.get_or_create_slot("cron-job42")
+        app = web.Application()
+        app["state"] = state
+        app.router.add_post("/api/crons/{job_id}/to-chat", api_cron_to_chat)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/crons/job42/to-chat")
+            assert resp.status == 200
+        slot = state.get_slot("cron-job42")
+        assert slot is found and slot.linked_session_key == "cron:job42"
+        assert slot.snoozed_until == due
+        assert (slot.folder_id, slot.pinned, slot.tags, slot.color_index) == ("", False, [], None)
 
 
 class TestRemintKeepsTheStoredMuteAndThreshold:

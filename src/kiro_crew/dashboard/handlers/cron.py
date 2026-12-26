@@ -263,6 +263,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         prefetch_cron_dismissed,
         read_cron_tab_rows,
         restore_cron_turn_timeout,
+        seed_adopted_cron_tab,
         seed_minted_cron_tab,
         stored_cron_line,
         take_stored_created_at,

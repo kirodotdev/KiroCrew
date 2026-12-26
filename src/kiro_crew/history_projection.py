@@ -34,6 +34,7 @@ from kiro_crew import owner_only_files, platform_compat
 from kiro_crew.atomic_write import (  # noqa: F401
     TRANSCRIPT_REPLACE_BUDGET_SECONDS,
     atomic_write,
+    fsync_dir,
     replace_with_retry,
 )
 from kiro_crew.chat_attachments import (
@@ -142,7 +143,7 @@ def _head_and_undecodable_rows(data: bytes) -> tuple[str, bytes] | None:
     try:
         first = (head + newline).decode("utf-8")
         record = json.loads(first)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if "\r" in first.rstrip("\r\n") or not isinstance(record, dict):
         return None
@@ -189,7 +190,7 @@ def _reserialized(head: str) -> bytes | None:
     """Line 0 as a metadata update would write it back, or None when it is not JSON."""
     try:
         return (json.dumps(json.loads(head)) + "\n").encode("utf-8")
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
 
 
@@ -617,14 +618,18 @@ class SessionMetadataProjection:
         *,
         require_existing: bool = False,
         require_write: bool = False,
+        durable: bool = False,
         after_commit_under_lock: Callable[[], None] | None = None,
     ) -> bool:
         """Merge fields only when the locked on-disk metadata passes a guard.
 
         *require_write* refuses a skipped write on a legacy message-first file.
         By default, a passing guard still returns True for that no-op; callers
-        requiring durable fields must read them back. The commit callback runs
-        only when the metadata line was actually written.
+        requiring durable fields must read them back. When *durable* is true,
+        the replacement is synced before its rename and its directory is synced
+        after the lock. A directory sync error raises even though the replacement
+        can already be visible. The commit callback runs only when the metadata
+        line was actually written.
 
         *require_existing* additionally refuses a session that has no file at
         all. The guard cannot express that itself: :meth:`_read_metadata_status`
@@ -664,6 +669,7 @@ class SessionMetadataProjection:
         :meth:`_update_metadata_locked` enforces the same fold on the bytes it
         writes, whatever *fields* say.
         """
+        durable_parent: Path | None = None
         with self._log._locked(key):
             if require_existing and not self._log._path(key).exists():
                 return False
@@ -677,12 +683,19 @@ class SessionMetadataProjection:
                 metadata = {"memory_mode": STRICTEST_MEMORY_MODE}
             if not guard(metadata):
                 return False
-            if not self._log._update_metadata_locked(key, fields):
+            if durable:
+                durable_parent = self._log._path(key).parent
+                written = self._update_metadata_locked(key, fields, durable=True)
+            else:
+                written = self._log._update_metadata_locked(key, fields)
+            if not written:
                 # Legacy callers use read-back to distinguish a skipped write;
                 # lease callers require a persisted claim before reporting success.
                 return not require_write
             if after_commit_under_lock is not None:
                 after_commit_under_lock()
+        if durable_parent is not None:
+            fsync_dir(durable_parent)
         if "tab_id" in fields:
             self._log.invalidate_tab_id_cache()
         _title_stored(key, fields)
@@ -806,7 +819,7 @@ class SessionMetadataProjection:
                 # An undecodable first line arrives as a blank placeholder, so
                 # it fails here and is rewritten like any line that is not JSON.
                 metadata = json.loads(lines[0])
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 _HISTORY_LOGGER.warning(
                     "history: metadata line for %s is corrupt (not JSON); rewriting it "
                     "under the %s mode so the transcript can be written again",
@@ -874,7 +887,7 @@ class SessionMetadataProjection:
                 return
             try:
                 metadata = json.loads(lines[0])
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 return
             if not isinstance(metadata, dict):
                 return

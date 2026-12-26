@@ -32,6 +32,7 @@ from kiro_crew.dashboard.slot_buffers import (
     union_deferred_notes,
 )
 from kiro_crew.dashboard.slot_queue_repository import queue_persist_signature
+from kiro_crew.dashboard.snooze_values import line_pair
 from kiro_crew.dashboard.state import _MAX_DISMISSED_SOURCE_LINKS
 from kiro_crew.execution_context import (
     EXECUTION_CONTEXT_KEY,
@@ -619,6 +620,7 @@ def merge_empty_window(
             mutes_opened=mutes_opened_override,
             muted=muted_override,
             source_links_off=source_links_off_fold(slot, source_links_off_override, meta),
+            snooze=snooze_fold(meta),
             # The turn-time-limit and threshold endpoints' staged values, the same way.
             turn_timeout_secs=turn_timeout_fold(
                 slot, turn_timeout_override, meta, routed_binding, history_key
@@ -772,6 +774,23 @@ def source_links_off_fold(slot: _ChatSlot, override: bool | None, on_disk: dict)
     if getattr(slot, "_source_links_off_hydrated", True):
         return None
     return bool(on_disk.get("source_links_off"))
+
+
+def snooze_fold(on_disk: dict) -> tuple[float | None, float | None] | None:
+    """The ``(snoozed_until, snooze_woke_at)`` pair a save writes, or ``None`` for the unset pair.
+
+    Every save carries the pair on the line it replaces. The snooze route and the
+    wake write the pair alone (``snooze_siblings.write_snooze_pair``) under the
+    same transcript lock, and a snooze reaches a live slot only through that write
+    or from the line itself, so the line is never behind the slot. A sibling tab on
+    the same transcript, minted before the snooze and still holding the unset pair,
+    would otherwise write that pair over it. With no stored line there is nothing
+    to carry, and the unset pair is written: a set live pair there came from the
+    transcript the slot was bound to before a rebind (a cron job adopting a tab).
+    """
+    if not on_disk:
+        return None
+    return line_pair(on_disk)
 
 
 def _stamp_delivered_merge_cards(entries: Iterable[dict], window_note_ids: set[str]) -> list[dict]:
@@ -1058,6 +1077,7 @@ def build_full_line(
             mutes_opened=mutes_opened_override,
             muted=muted_override,
             source_links_off=source_links_off_fold(slot, source_links_off_override, existing_meta),
+            snooze=snooze_fold(existing_meta),
             turn_timeout_secs=turn_timeout_override,
             autocompact_pct=autocompact_override,
         ),
