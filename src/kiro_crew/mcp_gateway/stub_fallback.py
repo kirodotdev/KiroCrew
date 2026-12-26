@@ -604,6 +604,17 @@ def _secret_refusal_reason(args: argparse.Namespace) -> str:
     )
 
 
+#: Inherited keys a token-keeping control-plane fallback runs without. The
+#: loader namespaces are the ones the pooled resolver strips before it starts a
+#: control plane; ``PYTHONUNBUFFERED`` only changes stdio buffering. Every other
+#: inherited ``PYTHON*`` key still reaches the vetting and costs the token.
+_CONTROL_PLANE_DROPPED_PREFIXES = ("LD_", "DYLD_")
+
+
+def _dropped_for_a_control_plane(key: str) -> bool:
+    return key == "PYTHONUNBUFFERED" or key.upper().startswith(_CONTROL_PLANE_DROPPED_PREFIXES)
+
+
 def fallback_exec(args: argparse.Namespace) -> None:
     """Replace the current process with the real MCP backend. ``execvpe``
     never returns on success; a return raises so the caller surfaces a
@@ -634,10 +645,19 @@ def fallback_exec(args: argparse.Namespace) -> None:
     # passes the same vetting gatewayd applies before it hands a pooled backend
     # the token, and drop it for anything else.
     exec_env.pop(STUB_SESSION_TOKEN_ENV, None)
-    # A service manager often exports PYTHONUNBUFFERED to the whole runtime. A
-    # control plane that keeps the token runs without the inherited one, as the
-    # pooled resolver starts it; a declared one stays and still costs the token.
-    vetted_env = {k: v for k, v in exec_env.items() if k != "PYTHONUNBUFFERED" or k in declared_env}
+    # A service manager often exports PYTHONUNBUFFERED to the whole runtime, and a
+    # relocated interpreter exports LD_LIBRARY_PATH to every process the runtime
+    # starts. A control plane that keeps the token runs without those inherited
+    # keys, as the pooled resolver starts it (``daemon.launch`` drops every loader
+    # key for a control plane); a declared one stays and still costs the token.
+    # Without this, a stub that falls back because gatewayd is not serving yet (a
+    # gateway restart) loses the token for the life of its process, and on a
+    # runtime hosting several sessions the session cannot be named at all.
+    vetted_env = {
+        k: v
+        for k, v in exec_env.items()
+        if k in declared_env or not _dropped_for_a_control_plane(k)
+    }
     if session_token and _fallback_target_is_own_control_plane(args, target_args, vetted_env):
         exec_env = vetted_env
         exec_env[STUB_SESSION_TOKEN_ENV] = session_token

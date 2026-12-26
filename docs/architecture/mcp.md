@@ -2783,9 +2783,15 @@ backend the token: control-plane name, managed binary by real path, exact args,
 no loader or `PYTHON*` overlay in the child env (Kiro Crew's own pinned UTF-8
 values excepted), and no import root shadowing `kiro_crew`. The env vetted
 there is the one a kept token's child gets: it has no inherited
-`PYTHONUNBUFFERED`, which a service manager often exports to the whole runtime
-and the pooled resolver removes too, while a declared one stays and still costs
-the token. A target that loses the token keeps its env unchanged. A kept token also
+`PYTHONUNBUFFERED`, which a service manager often exports to the whole runtime,
+and no inherited `LD_*` or `DYLD_*` key, which a relocated interpreter exports
+to every process its runtime starts. The pooled resolver removes all of them
+too. A declared one stays and still costs the token, and so does every other
+inherited `PYTHON*` key. A target that loses the token keeps its env unchanged.
+This matters most after a gateway restart: a stub that starts before gatewayd
+is serving finds no socket and execs its server for the life of that process,
+so a control plane that lost the token there stays unable to name its session
+until the session is reloaded. A kept token also
 gets `PYTHONSAFEPATH` (and `PYTHONNOUSERSITE` unless user-site holds this
 package). Every other target has the token removed, so a third-party binary
 never inherits it. Without the token a fallback control plane relies on the
