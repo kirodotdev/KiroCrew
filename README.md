@@ -59,7 +59,7 @@ Kiro API key instead; see
 ### App downloads
 
 Each link fetches the newest build on that channel, and the app then updates
-itself on the same channel. Take Stable unless you have a reason not to; see
+itself on the same channel. Take Stable unless there is a reason not to; see
 [Release channels](#release-channels) below.
 
 | Download | Stable | Insider | Nightly |
