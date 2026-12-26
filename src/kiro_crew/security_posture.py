@@ -961,6 +961,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The title a chat shows until a name is made, from its own first message: composed
         # into that facade, the same internal persisted copy, no output of its own.
         "dashboard/chat_title_fallback.py",
+        "dashboard/chat_title_bulk.py",
         "dashboard/chat_utils.py",
         # The display-redaction owner served by the ``dashboard/chat_utils.py`` facade:
         # the same redactor calls, moved verbatim, under the facade's classification.

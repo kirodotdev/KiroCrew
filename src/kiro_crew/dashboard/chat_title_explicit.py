@@ -16,12 +16,15 @@ module-level value; nothing but ``chat_title`` imports it.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from aiohttp import web
 
     from kiro_crew.dashboard.chat_title import (
+        _TITLE_NOTICE_KEY,
         _TITLE_ORIGIN_AGENT,
         _TITLE_ORIGIN_AUTO,
         _TITLE_ORIGIN_USER,
@@ -39,6 +42,7 @@ if TYPE_CHECKING:
         _split_ticket_prefix,
         _ticket_key_if_enabled,
         _with_ticket_prefix,
+        binding_tabs,
         drop_title_notice,
         effective_session_key,
         is_slack_slot,
@@ -48,6 +52,35 @@ if TYPE_CHECKING:
         slot_not_found,
     )
     from kiro_crew.transcript_witness import TranscriptWitness
+
+
+async def _model_manual_title(
+    state: DashboardState, slot: _ChatSlot, *, memory_gate: bool = True
+) -> str:
+    # Name the WHOLE session: the opening message, the latest compaction
+    # summary and the newest conversation rows, tool rows dropped first
+    # (``_session_title_window``). The window is never longer than the
+    # prompt builder's head slice, so that slice keeps all of it.
+    convo = _conversation_rows(slot.messages)
+    marker = FORK_TITLE_MARKER if slot.title.startswith(FORK_TITLE_MARKER) else ""
+    base_title = slot.title.removeprefix(marker)
+    # Same label as the automatic paths: the key the title already leads
+    # with, else the opening message's.
+    key = await _ticket_key_if_enabled(_current_ticket_key(base_title, convo))
+    # The model sees the name it replaces, as the refresh does: without the
+    # fork marker and the ticket key, which go back on unchanged below.
+    current = _split_ticket_prefix(base_title)[1] if key else base_title
+    if current == NEW_SESSION_TITLE:
+        current = ""
+    title = await _generate_title_via_kiro(
+        state,
+        _session_title_window(convo),
+        session_key=effective_session_key(slot),
+        memory_gate=memory_gate,
+        current_title=current,
+    )
+    title = _with_ticket_prefix(title, key)
+    return f"{marker}{title}" if title else ""
 
 
 async def generate_manual_title(state: DashboardState, slot: _ChatSlot) -> str:
@@ -66,30 +99,9 @@ async def generate_manual_title(state: DashboardState, slot: _ChatSlot) -> str:
     # name, and the ticket key is read from the name behind it.
     marker = FORK_TITLE_MARKER if slot.title.startswith(FORK_TITLE_MARKER) else ""
     try:
-        # Name the WHOLE session: the opening message, the latest compaction
-        # summary and the newest conversation rows, tool rows dropped first
-        # (``_session_title_window``). The window is never longer than the
-        # prompt builder's head slice, so that slice keeps all of it.
-        convo = _conversation_rows(slot.messages)
-        base_title = slot.title.removeprefix(marker)
-        # Same label as the automatic paths: the key the title already leads
-        # with, else the opening message's.
-        key = await _ticket_key_if_enabled(_current_ticket_key(base_title, convo))
-        # The model sees the name it replaces, as the refresh does: without the
-        # fork marker and the ticket key, which go back on unchanged below.
-        current = _split_ticket_prefix(base_title)[1] if key else base_title
-        if current == NEW_SESSION_TITLE:
-            current = ""
         # Ungated: a person is waiting, and a memory refusal would replace the
         # current title with the heuristic fallback below.
-        title = await _generate_title_via_kiro(
-            state,
-            _session_title_window(convo),
-            session_key=effective_session_key(slot),
-            memory_gate=False,
-            current_title=current,
-        )
-        title = _with_ticket_prefix(title, key)
+        return await _model_manual_title(state, slot, memory_gate=False)
     except Exception:
         logger.debug("Title generation failed for slot %s", slot.key, exc_info=True)
         title = _fallback_title_from_messages(slot.messages, slack=is_slack_slot(slot))
@@ -137,6 +149,110 @@ async def apply_regenerated_title(
     if slot._title_epoch == epoch and state._slots.get(slot.key) is slot:
         state.push_slot_title(slot.key, title)
     return saved
+
+
+async def save_regenerated_title(
+    state: DashboardState,
+    slot: _ChatSlot,
+    title: str,
+    *,
+    still_current: Callable[[], bool] | None = None,
+    may_write: Callable[[], bool] | None = None,
+    may_overwrite: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> tuple[bool, int | None]:
+    tabs = [(tab, tab._title_epoch) for tab in binding_tabs(state, slot)]
+    old_title = slot.title
+    slot._title_epoch += 1
+    epoch = slot._title_epoch
+    applied: int | None = epoch
+    fields: dict[str, Any] = {
+        "title": title,
+        "title_origin": _TITLE_ORIGIN_AUTO,
+        "title_low_signal": False,
+        _TITLE_NOTICE_KEY: None,
+    }
+    staged = (epoch, fields)
+    slot._title_staged = staged
+    cancelled = False
+    saved = False
+    write_refused = False
+    read = {old_title}
+
+    def _write_gate(metadata: Mapping[str, Any]) -> bool:
+        nonlocal write_refused
+        line_title = metadata.get("title")
+        if isinstance(line_title, str):
+            read.add(line_title)
+        write_refused = (may_write is not None and not may_write()) or (
+            may_overwrite is not None and not may_overwrite(metadata)
+        )
+        return not write_refused
+
+    try:
+        persist = asyncio.ensure_future(
+            _persist_title(
+                state,
+                slot,
+                still_current=still_current,
+                require_write=True,
+                may_overwrite=_write_gate,
+                stage=staged,
+            )
+        )
+        while True:
+            try:
+                saved = await asyncio.shield(persist)
+                break
+            except asyncio.CancelledError:
+                if persist.cancelled():
+                    raise
+                cancelled = True
+            except Exception:
+                if cancelled:
+                    raise asyncio.CancelledError from None
+                raise
+        if saved and slot._title_epoch == epoch:
+            assigned = still_current is None or still_current()
+            live = binding_tabs(state, slot)
+            for tab in live:
+                tab.session_title_notice = None
+            moved = [
+                tab for tab, tab_epoch in tabs if tab is not slot and tab._title_epoch != tab_epoch
+            ]
+            known = {id(tab) for tab, _ in tabs}
+            stale: list[Any] = []
+            for tab in live:
+                if id(tab) in known or tab.title == title:
+                    continue
+                untouched = tab.title in read and tab._title_epoch == 0
+                (stale if untouched else moved).append(tab)
+            for tab in moved:
+                tab._dirty = True
+            if moved:
+                applied = None
+            else:
+                for tab in [*(tab for tab, _ in tabs), *stale]:
+                    if tab is slot:
+                        if not assigned:
+                            continue
+                    elif state._slots.get(tab.key) is not tab or tab.is_closing:
+                        continue
+                    else:
+                        tab._title_epoch += 1
+                    tab.title = title
+                    tab._titled = True
+                    tab._title_origin = _TITLE_ORIGIN_AUTO
+                    tab._title_low_signal = False
+                    tab._dirty = True
+    finally:
+        if slot._title_staged is staged:
+            slot._title_staged = None
+            slot._title_staged_landed = None
+            if slot._title_epoch == epoch and not saved and not write_refused:
+                slot._dirty = True
+    if cancelled:
+        raise asyncio.CancelledError
+    return saved, applied
 
 
 async def api_chat_slot_generate_title(request: web.Request) -> web.Response:

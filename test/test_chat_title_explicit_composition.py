@@ -43,11 +43,23 @@ _GLOBAL_OPS = frozenset({"LOAD_GLOBAL", "LOAD_NAME", "STORE_GLOBAL", "DELETE_GLO
 
 #: Each explicit-title function's kind and signature in the one-module file.
 _EXPLICIT_SURFACE: dict[str, tuple[bool, str]] = {
+    "_model_manual_title": (
+        True,
+        "(state: 'DashboardState', slot: '_ChatSlot', *, memory_gate: 'bool' = True) -> 'str'",
+    ),
     "generate_manual_title": (True, "(state: 'DashboardState', slot: '_ChatSlot') -> 'str'"),
     "apply_regenerated_title": (
         True,
         "(state: 'DashboardState', slot: '_ChatSlot', title: 'str', *, "
         "still_current: 'Callable[[], bool] | None' = None) -> 'bool'",
+    ),
+    "save_regenerated_title": (
+        True,
+        "(state: 'DashboardState', slot: '_ChatSlot', title: 'str', *, "
+        "still_current: 'Callable[[], bool] | None' = None, "
+        "may_write: 'Callable[[], bool] | None' = None, "
+        "may_overwrite: 'Callable[[Mapping[str, Any]], bool] | None' = None) "
+        "-> 'tuple[bool, int | None]'",
     ),
     "api_chat_slot_generate_title": (True, "(request: 'web.Request') -> 'web.Response'"),
     "apply_manual_title": (

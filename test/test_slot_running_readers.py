@@ -180,6 +180,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A resumed create seeds only a newborn no send has reserved: it reads
                 # the RESERVATION, as the retraction it pairs with does.
                 ("app_chat_launch_resume.py", "_newborn_taken_reason"),
+                ("chat_title_bulk.py", "_is_busy"),
                 ("handlers/members_thread_turns.py", "_turn_busy"),
                 ("handlers/members_thread_turns.py", "_turn_ends_within"),
                 # A webhook message to a busy chat is kept on disk first, and a new chat

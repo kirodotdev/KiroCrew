@@ -149,6 +149,8 @@ class _ChatSlot:
         "_title_epoch",
         "_title_refresh_mark",
         "_title_low_signal",
+        "_title_staged",
+        "_title_staged_landed",
         "_auto_tagged",
         "_title_in_flight",
         "_title_retry_pending",
@@ -550,6 +552,8 @@ class _ChatSlot:
     _title_epoch: int
     _title_refresh_mark: int
     _title_low_signal: bool
+    _title_staged: tuple[int, dict[str, Any]] | None
+    _title_staged_landed: tuple[int, dict[str, Any]] | None
     _auto_tagged: bool
     _title_in_flight: bool
     _title_task: asyncio.Task[None] | None

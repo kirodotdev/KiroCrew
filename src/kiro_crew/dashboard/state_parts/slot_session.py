@@ -26,7 +26,7 @@ Writes: ``_app``, ``_auto_tagged``, ``_billed_usage``, ``_binding``, ``_channel_
 ``_slack_channel``, ``_slack_linked``, ``_slack_thread_ts``, ``_summary_in_flight``,
 ``_summary_pass_owed``, ``_summary_turn_generation``, ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
 ``_title_low_signal``, ``_title_origin``, ``_title_refresh_mark``,
-``_title_retry_pending``, ``_title_task``, ``_titled``, ``_tool_row_sessions``,
+``_title_retry_pending``, ``_title_staged``, ``_title_staged_landed``, ``_title_task``, ``_titled``, ``_tool_row_sessions``,
 ``_unconfirmed_creator``,
 ``_welcome_preview``, ``_welcomed_agent``, ``app_agent_owner``, ``backend``,
 ``channel_origin``, ``created_at``, ``cron_run_read_only``, ``executor``, ``fork_direction``,
@@ -276,6 +276,8 @@ def init_session_fields(self: _ChatSlot) -> None:
     self._title_task = None
     # Records a chat_done retry that arrived during the on-send attempt.
     self._title_retry_pending = False
+    self._title_staged = None
+    self._title_staged_landed = None
     # True once this fork child's title pass from its first person-typed
     # message has started (chat_title_fork.fork_title_pending), so a SKIP or a
     # failed generation is not retried on every later message. Never

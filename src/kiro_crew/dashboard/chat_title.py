@@ -6,6 +6,7 @@ import asyncio
 import functools
 import logging
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -14,12 +15,24 @@ from aiohttp import web  # noqa: F401 - read by the composed chat_title_explicit
 from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import ui_language_tag
+from kiro_crew.dashboard.app_title_notice import (  # noqa: F401 - read by chat_title_explicit
+    META_KEY as _TITLE_NOTICE_KEY,
+)
 from kiro_crew.dashboard.app_title_notice import (  # noqa: F401 - drop_title_notice: chat_title_explicit
     after_title_check,
     drop_title_notice,
 )
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_folder_suggest import maybe_suggest_folder
+from kiro_crew.dashboard.chat_title_attachments import (
+    _TITLE_MAX_ATTACHMENT_LABEL_BUDGET,
+    _TITLE_SOURCE_SCAN_LIMIT,
+    _TITLE_TEXT_LIMIT,
+    _attachment_labels,
+    _message_attachment_paths,
+    _strip_attached_file_tokens,
+    _strip_markdown_images,
+)
 from kiro_crew.dashboard.chat_title_prompt import (
     DEFAULT_TITLE_INSTRUCTIONS,
     TITLE_MAX_CHARS,
@@ -45,6 +58,7 @@ from kiro_crew.dashboard.title_audit import (  # noqa: F401 - read by chat_title
     record_rename_route_access,
 )
 from kiro_crew.dashboard.title_paired_marks import keep_paired_marks
+from kiro_crew.dashboard.transcript_binding import binding_tabs  # noqa: F401 - chat_title_explicit
 from kiro_crew.execution_context import canonical_memory_mode, stricter_memory_mode
 from kiro_crew.history import HUMAN_TURN_META_KEY, is_incognito_transcript
 from kiro_crew.history_schema import is_retracted_steer_row
@@ -60,7 +74,6 @@ from kiro_crew.label_guard import (
 from kiro_crew.llm_helpers import BackgroundAdmissionRefused, run_bg_oneliner
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.memory_stores import UnknownMemoryStore
-from kiro_crew.messaging.outbound_files import angle_destination_close
 from kiro_crew.messaging.split import FENCE_CLOSE, FENCE_OPEN, iter_fence_lines
 from kiro_crew.mrkdwn_title import (  # noqa: F401 - the last two: chat_title_fallback
     is_slack_slot,
@@ -235,20 +248,6 @@ _TITLE_PROMPT_WINDOW = 10
 # rows, so a raw window over a tool-heavy stretch can hold zero usable lines.
 _TITLE_PROMPT_ROLES = ("user", "assistant")
 
-# Only a small amount of user text can influence a 200-character title prompt.
-# Allow enough bounded source for every dashboard attachment to precede it, then
-# cap the retained text separately after generated references are removed.
-_TITLE_TEXT_LIMIT = 16_384
-_TITLE_MAX_ATTACHMENT_FILES = 20
-_TITLE_MAX_ATTACHMENT_PATH_LENGTH = 4_096
-# Total budget for ALL substituted attachment labels in one message, and the cap
-# for any single label. Bounded so a message carrying 20 deep paths cannot push
-# the real user text out of the prompt window.
-_TITLE_MAX_ATTACHMENT_LABEL_BUDGET = 80
-_TITLE_MAX_ATTACHMENT_LABEL_LENGTH = _TITLE_MAX_ATTACHMENT_LABEL_BUDGET // 2
-_TITLE_SOURCE_SCAN_LIMIT = _TITLE_TEXT_LIMIT + _TITLE_MAX_ATTACHMENT_FILES * (
-    _TITLE_MAX_ATTACHMENT_PATH_LENGTH + 32
-)
 
 # Titling is a trivial 3-6 word task, but it must NOT pin a cheap model by id: a
 # hardcoded model id is not governance-aware, and on an account/partition that
@@ -325,214 +324,6 @@ def _strip_code_fence_lines(content: str) -> str:
     """
     return "\n".join(
         line for line, role in iter_fence_lines(content) if role not in (FENCE_OPEN, FENCE_CLOSE)
-    )
-
-
-def _strip_markdown_images(content: str, *, drop_trailing_partial: bool = False) -> str:
-    """Remove dashboard-generated image blocks in one forward pass.
-
-    Dashboard image references use the fixed ``![image](path)`` form on their
-    own lines. Requiring that shape preserves escaped and code-quoted Markdown
-    written by the user while balanced-parenthesis tracking handles filenames
-    such as ``screenshot(1).jpg`` without regex backtracking. A ``<...>``
-    destination, where the composer puts a path whose parentheses may not
-    balance, is one token: no parenthesis inside it moves the depth.
-    """
-    prefix = "![image]("
-    chunks: list[str] = []
-    cursor = 0
-    while True:
-        image_start = content.find(prefix, cursor)
-        if image_start < 0:
-            chunks.append(content[cursor:])
-            break
-
-        if image_start > 0 and content[image_start - 1] != "\n":
-            chunks.append(content[cursor : image_start + 1])
-            cursor = image_start + 1
-            continue
-
-        index = image_start + len(prefix)
-        if content.startswith("<", index):
-            angle_close = angle_destination_close(content, index)
-            if angle_close != -1:
-                index = angle_close + 1
-        depth = 1
-        while index < len(content) and depth and content[index] not in "\r\n":
-            char = content[index]
-            if char == "\\" and index + 1 < len(content):
-                index += 2
-                continue
-            if char == "(":
-                depth += 1
-            elif char == ")":
-                depth -= 1
-            index += 1
-
-        if depth or (index < len(content) and content[index] not in "\r\n"):
-            if drop_trailing_partial and index == len(content):
-                chunks.append(content[cursor:image_start])
-                break
-            chunks.append(content[cursor : image_start + 1])
-            cursor = image_start + 1
-            continue
-
-        chunks.append(content[cursor:image_start])
-        chunks.append(" ")
-        cursor = index
-
-    return "".join(chunks)
-
-
-def _attachment_labels(paths: tuple[str, ...]) -> dict[str, str]:
-    """Map each attachment path to its title label: the trailing path segment.
-
-    Titles keep the name rather than the full path: the path is noise and can
-    leak a directory layout, but the name is usually the whole topic. A label is
-    widened leftwards while it collides, because three files all named
-    ``report.pdf`` would otherwise read as "report.pdf and report.pdf and
-    report.pdf". Mirrors the disambiguation the composer applies to chips.
-    """
-    normalized = {p: p.replace("\\", "/").rstrip("/") for p in paths if p}
-    labels: dict[str, str] = {}
-    for original, norm in normalized.items():
-        segments = [s for s in norm.split("/") if s]
-        if not segments:
-            labels[original] = ""
-            continue
-        depth = 1
-        while depth < len(segments):
-            mine = "/".join(segments[-depth:])
-            clash = any(
-                other != norm
-                and "/".join([s for s in other.split("/") if s][-depth:]) == mine
-                for other in normalized.values()
-            )
-            if not clash:
-                break
-            depth += 1
-        labels[original] = "/".join(segments[-depth:])[:_TITLE_MAX_ATTACHMENT_LABEL_LENGTH]
-    return labels
-
-
-def _strip_attached_file_tokens(
-    content: str,
-    attached_files: tuple[str, ...] = (),
-    *,
-    drop_trailing_partial: bool = False,
-    labels: dict[str, str] | None = None,
-    budget: list[int] | None = None,
-    label_prefix: str = "",
-) -> str:
-    """Replace dashboard-generated ``[attached_file N] path`` references.
-
-    The marker and its full path are replaced by the attachment's disambiguated
-    NAME, not dropped. Dropping them left an attachment-only message with no
-    content at all: "compare [attached_file 1] /a/x.txt and [attached_file 2]
-    /b/y.txt" collapsed to "compare   and", and an attachment-only message
-    collapsed to a single space. The titling model correctly answered SKIP for
-    those, so every such chat fell back to a truncated default name. The name
-    preserves the topic while still keeping the full path out of the title.
-
-    ``labels`` maps path -> replacement name (see ``_attachment_labels``); pass
-    ``None`` to keep the historical drop-to-space behaviour. ``budget`` is a
-    single-element list carrying the remaining label allowance, so a message with
-    many attachments substitutes the first few and collapses the rest rather than
-    crowding out the user's own words. ``label_prefix`` is written before each
-    substituted name, so a reader elsewhere (the cross-surface echo) can tell an
-    attachment from a word the user typed.
-
-    Current dashboard messages store paths in token-index order, making each
-    lookup constant-time. The whitespace-delimited fallback preserves support
-    for older messages without metadata.
-    """
-    remaining = budget if budget is not None else [_TITLE_MAX_ATTACHMENT_LABEL_BUDGET]
-    prefix = "[attached_file "
-    chunks: list[str] = []
-    cursor = 0
-    while True:
-        token_start = content.find(prefix, cursor)
-        if token_start < 0:
-            chunks.append(content[cursor:])
-            break
-
-        if token_start > 0 and not content[token_start - 1].isspace():
-            chunks.append(content[cursor : token_start + 1])
-            cursor = token_start + 1
-            continue
-
-        index = token_start + len(prefix)
-        digits_start = index
-        # ASCII only: ``isdigit`` admits ``²`` and the like, which ``int`` rejects.
-        while index < len(content) and content[index] in "0123456789":
-            index += 1
-        digit_count = index - digits_start
-        if not 1 <= digit_count <= 2 or not content.startswith("] ", index):
-            chunks.append(content[cursor : token_start + 1])
-            cursor = token_start + 1
-            continue
-
-        token_index = int(content[digits_start:index])
-        path_start = index + 2
-        expected_path = (
-            attached_files[token_index - 1] if 1 <= token_index <= len(attached_files) else ""
-        )
-        path_end = path_start
-        if expected_path and content.startswith(expected_path, path_start):
-            candidate_end = path_start + len(expected_path)
-            if candidate_end == len(content) or content[candidate_end].isspace():
-                path_end = candidate_end
-        elif (
-            drop_trailing_partial
-            and expected_path
-            and expected_path.startswith(content[path_start:])
-        ):
-            path_end = len(content)
-
-        if path_end == path_start:
-            while path_end < len(content) and not content[path_end].isspace():
-                path_end += 1
-        if path_end == path_start:
-            chunks.append(content[cursor : token_start + 1])
-            cursor = token_start + 1
-            continue
-
-        chunks.append(content[cursor:token_start])
-        # Substitute the attachment's name, not a bare space. `labels=None`
-        # preserves the historical drop for callers that only want the text.
-        if labels is None:
-            label = ""
-        else:
-            label = labels.get(expected_path, "")
-            if not label:
-                # Older message with no metadata: derive the label from whatever
-                # the whitespace scan captured.
-                scanned = content[path_start:path_end].strip()
-                label = scanned.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
-                label = label[:_TITLE_MAX_ATTACHMENT_LABEL_LENGTH]
-            if len(label) > remaining[0]:
-                # Budget spent — collapse the rest so the user's own text keeps
-                # its place in the transcript line.
-                label = ""
-            else:
-                remaining[0] -= len(label)
-        chunks.append(f" {label_prefix}{label} " if label else " ")
-        cursor = path_end
-
-    return "".join(chunks)
-
-
-def _message_attachment_paths(message: dict[str, Any]) -> tuple[str, ...]:
-    """Return bounded, index-preserving paths from dashboard message metadata."""
-    meta = message.get("meta")
-    if not isinstance(meta, dict):
-        return ()
-    files = meta.get("files")
-    if not isinstance(files, list):
-        return ()
-    return tuple(
-        path if isinstance(path, str) and 0 < len(path) <= _TITLE_MAX_ATTACHMENT_PATH_LENGTH else ""
-        for path in files[:_TITLE_MAX_ATTACHMENT_FILES]
     )
 
 
@@ -1039,6 +830,8 @@ async def _persist_title(
     still_current: Callable[[], bool] | None = None,
     require_write: bool = False,
     keeps: TranscriptWitness | None = None,
+    may_overwrite: Callable[[Mapping[str, Any]], bool] | None = None,
+    stage: tuple[int, dict[str, Any]] | None = None,
 ) -> bool:
     """Save the slot title (and its provenance) to the conversation history file.
 
@@ -1064,6 +857,13 @@ async def _persist_title(
     ``require_write`` answers ``False`` too for a legacy file that starts with a
     message: it has no metadata line, so the write is skipped until a full save.
     ``keeps`` refuses a write that would start the file, or land in another one.
+    ``may_overwrite`` is asked, under the metadata write lock and after
+    ``still_current``, with the metadata already on disk; a ``False`` refuses
+    the write and leaves the slot's dirty mark alone.
+    ``stage`` is the caller's own ``slot._title_staged``: only that write
+    carries the staged fields before they are on disk, and once it commits it
+    marks the stage landed (``slot._title_staged_landed``). Any other write
+    carries them only once that same stage has landed.
 
     WRITE-ORDER GUARD: two concurrent persists (a background titler's and a
     manual rename's) race on worker threads, and flock acquisition order is
@@ -1102,23 +902,33 @@ async def _persist_title(
         # A one-element list so the lock-held fold can move the epoch this
         # write is checked against when it re-snapshots the title.
         epoch = [slot._title_epoch]
+        snapshot_stage: list[Any] = [None]
+        overwrite_refused = [False]
+        carries_stage = [False]
         fields: dict[str, Any] = {}
 
         def _snapshot_title_fields() -> None:
+            staged = slot._title_staged
+            landed = slot._title_staged_landed
+            fields.clear()
             fields["title"] = slot.title
             origin = slot._title_origin
             if origin in _TITLE_ORIGINS:
                 fields["title_origin"] = origin
-            else:
-                fields.pop("title_origin", None)
             if slot._title_refresh_mark:
                 fields["title_refresh_mark"] = slot._title_refresh_mark
-            else:
-                fields.pop("title_refresh_mark", None)
             # Written unconditionally (unlike the mark, which only grows): the flag
             # goes True -> False when the early refresh consumes it, and a stale
             # True on disk would re-arm the early milestone on every restart.
             fields["title_low_signal"] = slot._title_low_signal
+            snapshot_stage[0] = staged
+            carries_stage[0] = (
+                staged is not None
+                and staged[0] == epoch[0]
+                and (staged is stage or landed is staged)
+            )
+            if staged is not None and carries_stage[0]:
+                fields.update(staged[1])
 
         _snapshot_title_fields()
         # An upsert can be the FIRST write of this session's line: the on-send
@@ -1133,12 +943,19 @@ async def _persist_title(
             # worker obtains the transcript lock, not only when it is queued.
             if still_current is not None and not still_current():
                 return False
+            if may_overwrite is not None and not may_overwrite(metadata):
+                overwrite_refused[0] = True
+                return False
             # Runs under the transcript lock. If an explicit title landed after
             # this write was snapshotted, write the CURRENT values instead: of
             # two racing writes, the one the lock lets through last then always
             # carries the newest title, so the disk is right even when the
             # loop's corrective re-write below fails.
-            if slot._title_epoch != epoch[0]:
+            if (
+                slot._title_epoch != epoch[0]
+                or slot._title_staged is not snapshot_stage[0]
+                or (snapshot_stage[0] is not None and snapshot_stage[0] is not stage)
+            ):
                 epoch[0] = slot._title_epoch
                 _snapshot_title_fields()
             retained_mode = stricter_memory_mode(
@@ -1147,6 +964,11 @@ async def _persist_title(
             if is_incognito_transcript(retained_mode):
                 fields["memory_mode"] = retained_mode
             return True
+
+        def _after_commit() -> None:
+            _record_pending_memory_mode(pending_mode_slot, fields.get("memory_mode", "persistent"))
+            if carries_stage[0] and snapshot_stage[0] is stage:
+                slot._title_staged_landed = stage
 
         try:
             write = state.conversation_log.update_metadata_if
@@ -1158,13 +980,11 @@ async def _persist_title(
                 fields,
                 _fold_memory_mode,
                 require_write=require_write,
-                after_commit_under_lock=lambda: _record_pending_memory_mode(
-                    pending_mode_slot, fields.get("memory_mode", "persistent")
-                ),
+                after_commit_under_lock=_after_commit,
             )
             if not persisted:
                 logger.debug("Failed to persist title for slot %s", slot.key)
-                if keeps is None or not keeps.gone:
+                if not overwrite_refused[0] and (keeps is None or not keeps.gone):
                     # The title is live but not on disk: the next periodic flush owes it.
                     slot._dirty = True
                 await restore_replacement_if_handover_did_not_land(
@@ -1172,7 +992,7 @@ async def _persist_title(
                 )
                 return False
             apply_pending_slot_memory_mode(state, pending_mode_slot)
-            logger.debug("Persisted title %r for slot %s", slot.title, slot.key)
+            logger.debug("Persisted title %r for slot %s", fields["title"], slot.key)
         except Exception:
             logger.debug("Failed to persist title for slot %s", slot.key)
             slot._dirty = True
@@ -1961,11 +1781,13 @@ from kiro_crew._facade_compose import compose as _facade_compose  # noqa: E402
 from kiro_crew.dashboard import chat_title_explicit as _owner_explicit  # noqa: E402
 from kiro_crew.dashboard import chat_title_fallback as _owner_fallback  # noqa: E402
 from kiro_crew.dashboard.chat_title_explicit import (  # noqa: E402,F401
+    _model_manual_title,
     api_chat_slot_generate_title,
     api_chat_slot_rename,
     apply_manual_title,
     apply_regenerated_title,
     generate_manual_title,
+    save_regenerated_title,
 )
 from kiro_crew.dashboard.chat_title_fallback import (  # noqa: E402,F401
     _echoes_link_or_id,
