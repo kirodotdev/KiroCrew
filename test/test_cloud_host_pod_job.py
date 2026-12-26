@@ -1132,6 +1132,28 @@ def test_fetch_bases_fills_the_versions_and_sends_thin(many_missing) -> None:
     assert hb.build(str(m["work"]), m["head"]).pack == "thin"
 
 
+def test_a_check_after_a_fill_that_runs_out_of_time_counts_nothing_as_missing(
+    many_missing, monkeypatch
+) -> None:
+    """Versions the recheck had no time to ask for keep the bundle whole, but not as absent."""
+    m = many_missing
+    real = hb.fill_missing
+
+    def _fill_then_no_probe_time(*args: Any) -> str:
+        filled = real(*args)
+        monkeypatch.setattr(hb, "_PROBE_SECS", 0)
+        return filled
+
+    monkeypatch.setattr(hb, "fill_missing", _fill_then_no_probe_time)
+    bundle = hb.build(str(m["work"]), m["head"], fetch_bases=True)
+    assert bundle.pack == "whole" and bundle.missing_bases == 0
+    assert "fetch_bases fetched, but the check after it ran out of time" in bundle.note
+    assert f"had no time to check {m['count']} earlier file version(s)" in bundle.note
+    assert "makes the next one thin" not in bundle.note
+    assert "the next bundle checks them again" in bundle.note
+    assert "fetch_bases=True" not in bundle.note
+
+
 def test_fetch_bases_fetches_from_the_checked_upstream_never_a_promisors_url(
     many_missing, monkeypatch
 ) -> None:
