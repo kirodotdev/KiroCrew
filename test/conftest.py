@@ -633,6 +633,7 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
     _forget_pending_close_scans,
     _forget_remote_crew_versions,
 )
+from conftest_resets_remote_share import _reset_remote_mcp_shares  # noqa: E402,F401
 from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_required_harness_session_picks,
 )

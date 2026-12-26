@@ -163,8 +163,9 @@ def _resolve_or_unavailable(host: str, port: int) -> list[str]:
         raise AddressLookupUnavailable(host) from None
 
 
-async def vetted_connector(url: str) -> Callable[[], Any]:
-    """Vet *url* as remote discovery vets it; a maker of connectors pinned to the result.
+async def vetted_connector(url: str, *, limit: int = 1) -> Callable[[], Any]:
+    """Vet *url* as remote discovery vets it; a maker of connectors pinned to the result,
+    each with at most *limit* connections.
 
     A resolver that cannot answer right now raises :class:`AddressLookupUnavailable`;
     any other failure of the vet is a refusal (``UnfurlRejected``).
@@ -184,4 +185,4 @@ async def vetted_connector(url: str) -> Callable[[], Any]:
         )
     except asyncio.TimeoutError:
         raise AddressLookupUnavailable(url) from None
-    return lambda: pinned_connector(vetted)
+    return lambda: pinned_connector(vetted, limit=limit)
