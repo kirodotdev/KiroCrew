@@ -24,16 +24,19 @@ which includes the load). Each request is built by the code that sends it:
   synthetic pages read through the real ``_snapshot``,
 
 and put on the wire by ``impl_systemone._to_wire``. A request that fails or answers
-anything but a JSON object stops the run. The server log is written to
-``measure-<id>.server.log`` in the current directory. ``--servers`` points at another
-directory holding the launcher, such as a copy whose dtype choice is changed to
-measure the dtype another host would load. Linux only (``VmHWM``).
+anything but a JSON object stops the run. Each run writes the server log to a new
+``measure-<id>-*.server.log`` in the current directory and prints its path.
+``--servers`` points at another directory holding the launcher, such as a copy whose
+dtype choice is changed to measure the dtype another host would load. Linux only
+(``VmHWM``).
 
 Usage, from the repository root, with the preset's environment and weights (the
-runtime keeps them under the data home's ``models/<id>/``)::
+runtime keeps the environment under the data home's ``run/decisions/<id>/env/`` and
+the weights under its ``decisions/models/<id>/<revision>/``)::
 
     PYTHONPATH=src python3 scripts/measure_local_presets.py laya \\
-        --python <env>/bin/python --weights <models>/laya/<revision> --reps 3
+        --python <data home>/run/decisions/laya/env/bin/python \\
+        --weights <data home>/decisions/models/laya/<revision> --reps 3
 """
 
 from __future__ import annotations
@@ -44,10 +47,12 @@ import functools
 import json
 import math
 import os
+import secrets
 import socket
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -57,13 +62,15 @@ from typing import Any
 from unittest import mock
 
 from kiro_crew.browser_harness import decide as browser_decide
-from kiro_crew.decisions import local_models
+from kiro_crew.decisions import local_models, local_runtime
 from kiro_crew.decisions.impl_systemone import _to_wire
 from kiro_crew.decisions.points import memory_recall, message_steer, model_route, skills_select
+from kiro_crew.loopback_http import build_loopback_opener
 
 SERVERS = Path(local_models.__file__).with_name("local_servers")
 HEALTH_WAIT_S = 900.0
 REQUEST_TIMEOUT_S = 300.0
+_DIRECT = build_loopback_opener()
 
 Captured = tuple[dict[str, Any], list[Any]]
 
@@ -296,7 +303,7 @@ def _send(url: str, body: dict[str, Any]) -> tuple[int, float]:
     t0 = time.perf_counter()
     try:
         # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- url is http://127.0.0.1, a port from _free_port() and SYSTEMONE_PATH, built in main()
-        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as resp:  # noqa: S310
+        with _DIRECT.open(req, timeout=REQUEST_TIMEOUT_S) as resp:
             answer = json.loads(resp.read())
             status = int(resp.status) if isinstance(answer, dict) else -1
     except urllib.error.HTTPError as err:
@@ -312,15 +319,12 @@ def _p95(values: list[float]) -> float:
     return ordered[math.ceil(len(ordered) * 0.95) - 1]
 
 
-def _wait_up(server: subprocess.Popen[bytes], port: int) -> bool:
+def _wait_up(server: subprocess.Popen[bytes], port: int, nonce: str) -> bool:
     deadline = time.monotonic() + HEALTH_WAIT_S
     while time.monotonic() < deadline and server.poll() is None:
-        try:
-            # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- scheme and host pinned to http://127.0.0.1, port an int
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2):  # noqa: S310
-                return True
-        except OSError:
-            time.sleep(1)
+        if local_runtime._health_ok(port, nonce):
+            return True
+        time.sleep(1)
     return False
 
 
@@ -363,17 +367,21 @@ def main() -> int:
         "--port",
         str(port),
     ]
-    with open(f"measure-{preset.id}.server.log", "wb") as log:
+    nonce = secrets.token_hex(16)
+    fd, log_path = tempfile.mkstemp(prefix=f"measure-{preset.id}-", suffix=".server.log", dir=".")
+    print(f"server log: {log_path}", file=sys.stderr)
+    with os.fdopen(fd, "wb") as log:
         server = subprocess.Popen(  # noqa: S603
             # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- no shell; the interpreter, weights and launcher directory are the operator's own arguments to this local script, and the launcher name comes from the preset
             argv,
             stdin=subprocess.PIPE,
             stdout=log,
             stderr=subprocess.STDOUT,
+            env={**os.environ, local_runtime.ATTEST_ENV: nonce},
         )
         try:
-            if not _wait_up(server, port):
-                print("the server did not come up; see its log", file=sys.stderr)
+            if not _wait_up(server, port, nonce):
+                print(f"the server did not come up; see {log_path}", file=sys.stderr)
                 return 1
             times = _measure(
                 f"http://127.0.0.1:{port}{local_models.SYSTEMONE_PATH}", bodies, a.reps
