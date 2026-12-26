@@ -27,6 +27,7 @@ from kiro_crew.dashboard.handlers.terminal_session import (
     _MAX_SESSION_ID_LEN,
     _MAX_SESSIONS,
     _TERMINAL_MAX_SESSIONS,
+    _get_close_requests,
     _get_config,
     _get_registry,
     _is_enabled,
@@ -161,15 +162,18 @@ async def api_terminal_delete(request: web.Request) -> web.Response:
         return web.Response(status=404, text="Session not found")
     sess = registry[session_id]
     if sess is None:
-        # An opening handler can still publish a shell; 404 would claim it stopped.
+        # The opening handler still holds this id, and its shell may be starting.
+        # Mark it closed: the opener ends the shell once it is published, so
+        # the close succeeds now rather than leaving that shell running.
+        _get_close_requests(request).add(session_id)
         _sel().log_api_access(
             caller=caller,
             operation="terminal.session.delete",
-            outcome="denied",
+            outcome="ok",
             source="dashboard",
             resources=f"session={session_id},reservation_in_flight=1",
         )
-        return web.Response(status=409, text="Terminal session is still opening")
+        return web.json_response({"deleted": session_id})
     del registry[session_id]
 
     if sess.ws and not sess.ws.closed:

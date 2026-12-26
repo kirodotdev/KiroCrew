@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import json
 import logging
 import os
 import pathlib
 import sys
+import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -27,6 +29,7 @@ from terminal_handler_helpers import (  # noqa: F401 -- the autouse fixture regi
 
 from kiro_crew import supervised_tree
 from kiro_crew.dashboard.handlers import terminal
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import await_until
 
 # ── api_terminal_ws ──
@@ -215,6 +218,46 @@ class TestApiTerminalWs:
             patch.object(terminal, "_end_evicted_shell", AsyncMock()),
         )
         return old, busy, registry, req, patches
+
+    @pytest.mark.asyncio
+    async def test_a_tab_closed_during_its_cwd_probe_at_the_cap_keeps_the_displaced_shell(
+        self,
+    ):
+        """A DELETE lands while the new tab's directory probe runs at the cap. The
+        open starts no shell and the detached shell it would displace stays."""
+        holder: dict = {}
+
+        async def probe(*_args, **_kwargs):
+            deleted = await terminal.api_terminal_delete(holder["delete"])
+            holder["status"] = deleted.status
+            return "/requested"
+
+        old, busy, registry, req, patches = self._at_the_cap(probe)
+        holder["delete"] = _make_request(registry=registry, session_id="new")
+        holder["delete"].app = req.app
+        spawn = AsyncMock()
+        during_close: list = []
+        with patches[0] as sel, patches[1], patches[2], patches[3] as close, patches[4]:
+            # The displaced shell is back before the close awaits, so an opener
+            # arriving during that await sees the cap full, not a free slot.
+            close.side_effect = lambda *_a, **_k: during_close.append(dict(registry))
+            with (
+                patches[5] as end_evicted,
+                patch.object(terminal.asyncio, "create_subprocess_exec", spawn),
+            ):
+                await terminal.api_terminal_ws(req)
+        assert holder["status"] == 200
+        end_evicted.assert_not_awaited()
+        spawn.assert_not_awaited()
+        assert during_close == [{"old": old, "busy": busy}]
+        assert registry == {"old": old, "busy": busy}
+        assert req.app["state"]._terminal_close_requested == set()
+        deletes = [
+            c
+            for c in sel.return_value.log_api_access.call_args_list
+            if c.kwargs["operation"] == "terminal.session.delete"
+        ]
+        assert len(deletes) == 1
 
     @pytest.mark.asyncio
     async def test_an_unavailable_cwd_at_the_cap_puts_the_displaced_shell_back(self):
@@ -791,6 +834,277 @@ class TestApiTerminalWs:
         assert "win-closed" not in registry
         ws.send_str.assert_not_awaited()
         ws.close.assert_not_awaited()
+
+    @staticmethod
+    def _gated_windows_spawn(started, release, outcome):
+        """A mocked ConPTY spawn that blocks until the test releases it, but only
+        off the loop thread. Run inline on the loop, it returns at once: blocking
+        there would hang the test instead of failing it."""
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.get_ident()
+        seen: dict = {}
+
+        def _spawn(argv, **kwargs):
+            seen["on_loop_thread"] = threading.get_ident() == loop_thread
+            loop.call_soon_threadsafe(started.set)
+            if not seen["on_loop_thread"]:
+                release.wait()
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        return _spawn, seen
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _windows_open_patched(ws, spawn):
+        with (
+            patch.object(terminal.platform_compat, "IS_POSIX", False),
+            patch.object(terminal.platform_compat, "IS_WINDOWS", True),
+            patch.object(terminal.platform_compat, "kill_process_tree_async", AsyncMock()),
+            patch("kiro_crew.conpty.WindowsPty", side_effect=spawn),
+            patch.object(terminal, "_get_config", return_value={"enabled": True}),
+            patch.object(terminal.ws_heartbeat, "LagTolerantWebSocketResponse", return_value=ws),
+            patch.object(terminal, "_sel") as mock_sel,
+        ):
+            mock_sel.return_value.log_api_access = MagicMock()
+            yield mock_sel
+
+    @pytest.mark.asyncio
+    async def test_windows_conpty_spawn_leaves_the_event_loop_free(self):
+        """The ConPTY spawn runs off the loop thread, so the loop keeps
+        running other work (this test's own steps) while the spawn is blocked.
+        A spawn error still reaches the client as before."""
+        registry: dict = {}
+        req = _make_request(registry=registry, session_id="win-offloop")
+        req.query = MagicMock()
+        req.query.get = lambda *a, **k: None
+        ws = AsyncMock()
+        ws.closed = False
+        started, release = asyncio.Event(), threading.Event()
+        spawn, seen = self._gated_windows_spawn(
+            started, release, RuntimeError("no pseudo-console here")
+        )
+
+        with self._windows_open_patched(ws, spawn):
+            task = asyncio.create_task(terminal.api_terminal_ws(req))
+            try:
+                await await_until(started, what="the ConPTY spawn starting")
+                on_loop_thread = seen["on_loop_thread"]
+                in_flight = not task.done()
+            finally:
+                release.set()
+                result = await await_until(task, what="the terminal open finishing")
+
+        assert on_loop_thread is False
+        assert in_flight
+        assert result is ws
+        assert "win-offloop" not in registry
+        sent = json.loads(ws.send_str.call_args.args[0])
+        assert sent == {
+            "type": "error",
+            "message": "Failed to start terminal: no pseudo-console here",
+        }
+        ws.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("spawn_fails", [False, True])
+    async def test_windows_open_cancelled_mid_spawn_ends_the_spawned_shell(self, spawn_fails):
+        """A handler cancelled while the ConPTY spawn is in flight holds the
+        cancellation until the spawn returns, then ends the shell it started and
+        releases the reservation: no shell is left running with no session."""
+        registry: dict = {}
+        req = _make_request(registry=registry, session_id="win-cancel")
+        req.query = MagicMock()
+        req.query.get = lambda *a, **k: None
+        ws = AsyncMock()
+        ws.closed = False
+        wp = MagicMock()
+        wp.pid = UNALLOCATABLE_PID
+        wp.read.return_value = b""
+        started, release = asyncio.Event(), threading.Event()
+        spawn, seen = self._gated_windows_spawn(
+            started, release, RuntimeError("no pseudo-console here") if spawn_fails else wp
+        )
+
+        with self._windows_open_patched(ws, spawn):
+            task = asyncio.create_task(terminal.api_terminal_ws(req))
+            try:
+                await await_until(started, what="the ConPTY spawn starting")
+                on_loop_thread = seen["on_loop_thread"]
+                reserved = dict(registry)
+                task.cancel()
+                await asyncio.sleep(0)
+                held = not task.done()
+            finally:
+                release.set()
+                (outcome,) = await await_until(
+                    asyncio.gather(task, return_exceptions=True),
+                    what="the cancelled terminal open settling",
+                )
+
+        assert on_loop_thread is False
+        assert reserved == {"win-cancel": None}
+        assert held
+        assert isinstance(outcome, asyncio.CancelledError)
+        assert wp.terminate.call_count == (0 if spawn_fails else 1)
+        assert "win-cancel" not in registry
+        ws.send_str.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_windows_delete_during_spawn_ends_the_shell_once_it_starts(self):
+        """Closing a tab while its ConPTY shell starts: the DELETE succeeds at
+        once, and the opener ends the shell as soon as the spawn returns instead
+        of leaving it running with no tab. Nothing stays in the registry."""
+        registry: dict = {}
+        req = _make_request(registry=registry, session_id="win-delete")
+        req.query = MagicMock()
+        req.query.get = lambda *a, **k: None
+        delete_req = _make_request(registry=registry, session_id="win-delete")
+        delete_req.app = req.app
+        ws = AsyncMock()
+        ws.closed = False
+        wp = MagicMock()
+        wp.pid = UNALLOCATABLE_PID
+        started, release = asyncio.Event(), threading.Event()
+        spawn, seen = self._gated_windows_spawn(started, release, wp)
+
+        with self._windows_open_patched(ws, spawn) as mock_sel:
+            task = asyncio.create_task(terminal.api_terminal_ws(req))
+            try:
+                await await_until(started, what="the ConPTY spawn starting")
+                deleted = await terminal.api_terminal_delete(delete_req)
+            finally:
+                release.set()
+                result = await await_until(task, what="the terminal open finishing")
+
+        assert seen == {"on_loop_thread": False}
+        assert deleted.status == 200
+        assert json.loads(deleted.body) == {"deleted": "win-delete"}
+        assert result is ws
+        wp.terminate.assert_called_once()
+        ws.close.assert_awaited_once()
+        assert registry == {}
+        assert req.app["state"]._terminal_close_requested == set()
+        deletes = [
+            c
+            for c in mock_sel.return_value.log_api_access.call_args_list
+            if c.kwargs["operation"] == "terminal.session.delete"
+        ]
+        assert len(deletes) == 1
+
+    @pytest.mark.asyncio
+    async def test_posix_delete_during_spawn_ends_the_shell_once_it_starts(self):
+        """The same close request holds on POSIX, where the spawn also awaits."""
+        registry: dict = {}
+        req = _make_request(registry=registry, session_id="posix-delete")
+        req.query = MagicMock()
+        req.query.get = lambda *a, **k: None
+        delete_req = _make_request(registry=registry, session_id="posix-delete")
+        delete_req.app = req.app
+        ws = AsyncMock()
+        ws.closed = False
+        proc = _make_session().proc
+        deleted: list = []
+        controller_fd, worker_fd = os.pipe()
+
+        async def spawn(*_args, **_kwargs):
+            deleted.append(await terminal.api_terminal_delete(delete_req))
+            return proc
+
+        try:
+            with (
+                patch.object(terminal.platform_compat, "IS_POSIX", True),
+                patch.object(terminal.platform_compat, "IS_WINDOWS", False),
+                patch.object(terminal._pty, "openpty", return_value=(controller_fd, worker_fd)),
+                patch.object(terminal.fcntl, "ioctl", lambda *a: None),
+                patch.object(
+                    terminal.asyncio, "create_subprocess_exec", AsyncMock(side_effect=spawn)
+                ),
+                patch.object(terminal, "_kill_session", new_callable=AsyncMock) as kill,
+                patch.object(terminal, "_get_config", return_value={"enabled": True}),
+                patch.object(
+                    terminal.ws_heartbeat, "LagTolerantWebSocketResponse", return_value=ws
+                ),
+                patch.object(terminal, "_sel") as mock_sel,
+            ):
+                mock_sel.return_value.log_api_access = MagicMock()
+                assert await terminal.api_terminal_ws(req) is ws
+        finally:
+            os.close(controller_fd)
+
+        assert [r.status for r in deleted] == [200]
+        kill.assert_awaited_once()
+        assert kill.await_args.args[0].proc is proc
+        ws.close.assert_awaited_once()
+        assert registry == {}
+        assert req.app["state"]._terminal_close_requested == set()
+        deletes = [
+            c
+            for c in mock_sel.return_value.log_api_access.call_args_list
+            if c.kwargs["operation"] == "terminal.session.delete"
+        ]
+        assert len(deletes) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_during_the_close_requested_kill_still_ends_the_shell(self):
+        """The shell is already out of the registry when the opener ends it for a
+        DELETE that arrived while it started, so nothing else can find it: a
+        cancellation landing mid-kill waits for the kill, then re-raises."""
+        registry: dict = {}
+        req = _make_request(registry=registry, session_id="cancel-kill")
+        req.query = MagicMock()
+        req.query.get = lambda *a, **k: None
+        delete_req = _make_request(registry=registry, session_id="cancel-kill")
+        delete_req.app = req.app
+        ws = AsyncMock()
+        ws.closed = False
+        proc = _make_session().proc
+        kill_started, kill_release, killed = asyncio.Event(), asyncio.Event(), []
+        controller_fd, worker_fd = os.pipe()
+
+        async def spawn(*_args, **_kwargs):
+            await terminal.api_terminal_delete(delete_req)
+            return proc
+
+        async def kill(sess):
+            kill_started.set()
+            await kill_release.wait()
+            killed.append(sess.proc)
+
+        try:
+            with (
+                patch.object(terminal.platform_compat, "IS_POSIX", True),
+                patch.object(terminal.platform_compat, "IS_WINDOWS", False),
+                patch.object(terminal._pty, "openpty", return_value=(controller_fd, worker_fd)),
+                patch.object(terminal.fcntl, "ioctl", lambda *a: None),
+                patch.object(
+                    terminal.asyncio, "create_subprocess_exec", AsyncMock(side_effect=spawn)
+                ),
+                patch.object(terminal, "_kill_session", kill),
+                patch.object(terminal, "_get_config", return_value={"enabled": True}),
+                patch.object(
+                    terminal.ws_heartbeat, "LagTolerantWebSocketResponse", return_value=ws
+                ),
+                patch.object(terminal, "_sel") as mock_sel,
+            ):
+                mock_sel.return_value.log_api_access = MagicMock()
+                task = asyncio.create_task(terminal.api_terminal_ws(req))
+                try:
+                    await await_until(kill_started, what="the close-requested kill starting")
+                    task.cancel()
+                    await asyncio.sleep(0)
+                finally:
+                    kill_release.set()
+                    (outcome,) = await await_until(
+                        asyncio.gather(task, return_exceptions=True),
+                        what="the cancelled terminal open settling",
+                    )
+        finally:
+            os.close(controller_fd)
+
+        assert isinstance(outcome, asyncio.CancelledError)
+        assert killed == [proc]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
