@@ -1101,9 +1101,10 @@ lookups. Both are needed and neither substitutes for the other.
 still ship inside the package, and no new name joins it: a new app, first-party
 included, reaches people from a dedicated GitHub repository listed in the official
 registry (`kirodotdev/KiroCrewApps`), and is installed
-like any other non-built-in app. Each built-in that still ships moves out with its
-user's record, data and enablement kept, so everything this document says about
-`origin: builtin` holds for those apps until each one's move lands. A capability an
+like any other non-built-in app. The 20 former built-ins moved out with their
+user's record, data and enablement kept; `workflows` is the one left. Everything this
+document says about `origin: builtin` holds for it, and for a record that an older Kiro
+Crew wrote, until the adoption has moved that record. A capability an
 app could only get by being built in is a seam gap in these contracts, and the fix
 is a seam every app can use ([decision](../../decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md);
 gated by `no-new-builtin-apps` in `AUTOSDE.yaml`, and the per-app directories and

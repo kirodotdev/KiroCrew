@@ -1511,12 +1511,14 @@ custom-rules:
       - "scripts/**"
       - ".github/workflows/**"
     rule: |
-      Kiro Crew accepts no new built-in app. The set that still ships is CLOSED
-      and is being EMPTIED: every app, first-party included, lives in a
+      Kiro Crew accepts no new built-in app. The set is CLOSED
+      and almost EMPTY: every app, first-party included, lives in a
       dedicated GitHub repository listed in the official registry
       (kirodotdev/KiroCrewApps, what the App Store's Discover page lists; the
-      catalog repo holds data only, never app code). The existing built-ins
-      move out under #26967
+      catalog repo holds data only, never app code). The 20 former built-ins
+      have moved out under #26967; core still holds the workflows folder and
+      the desktop windows of Crew Companion and Mochi (website/src/apps/ and
+      website/electron/)
       (docs/decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md).
       A built-in rides the wheel: it grows every user's install footprint,
       cannot be uninstalled (only disabled), and couples the app's release and
