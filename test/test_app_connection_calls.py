@@ -1630,7 +1630,9 @@ async def test_the_upload_and_the_call_share_one_deadline(
     headers = {"X-Test-Caller": "app", "X-Test-App": APP}
     resp = await client.post(_PATH, json={"tool": TOOL, "arguments": ARGS}, headers=headers)
     assert resp.status == 200
-    assert given[0] - calls.TIMEOUT_S <= began[0], "it started before the body was read"
+    # On one clock tick (Windows ticks are coarse) ``(t + 60) - 60`` can round above ``t``.
+    started = given[0] - calls.TIMEOUT_S
+    assert started <= began[0] + 1e-6, "it started before the body was read"
 
 
 @pytest.mark.asyncio
