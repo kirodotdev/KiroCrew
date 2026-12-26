@@ -393,7 +393,9 @@ def _write_tombstone_file(
     if isinstance(execution, dict) and execution.get("memory_mode") in ("incognito", "temporary"):
         return
     cleanup_identity = {
-        key: state[key] for key in ("session_id", "provider", "cwd") if state.get(key)
+        key: state[key]
+        for key in ("session_id", "provider", "cwd", "harness", "harness_session_id")
+        if state.get(key)
     }
     live_cleanup_identities = _live_cleanup_identities(agent_id)
     latest_live_identity = live_cleanup_identities[-1] if live_cleanup_identities else {}
