@@ -1190,8 +1190,8 @@ async def note_or_refusal(
     from kiro_crew.shared_crew import turn_sender
 
     mine = turn_sender.sender_of(request)
-    if not await note_asking(state, request, run_id, *also, arrived=arrived):
-        return note_refused()
+    noted = await note_asking(state, request, run_id, *also, arrived=arrived)
+    # Before the save's own failure: a stop that goes on unnoted must not go for them.
     if mine and not turn_sender.still_admitted(mine):
         from aiohttp import web
 
@@ -1202,7 +1202,7 @@ async def note_or_refusal(
             },
             status=403,
         )
-    return None
+    return None if noted else note_refused()
 
 
 async def note_asking(

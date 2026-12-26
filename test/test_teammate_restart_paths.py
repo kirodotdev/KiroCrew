@@ -567,6 +567,7 @@ async def test_a_teammates_order_to_a_kiro_workflows_run_is_noted(records, monke
         answer_question=send,
         control=send,
         run_row=lambda _w: {},
+        holds_run=lambda _w: True,
     )
     monkeypatch.setattr(router_mod, "get_router", lambda: router)
     monkeypatch.setattr(router_mod, "CONTROL_METHODS", {"pause": "pause"}, raising=False)
@@ -982,7 +983,9 @@ async def test_a_teammate_can_still_stop_a_kiro_workflows_run_whose_chat_is_clos
     async def control(_w, act, reason, **_k):
         sent.append((act, reason))
 
-    router = SimpleNamespace(slot_of=lambda _w: KEY, control=control, run_row=lambda _w: {})
+    router = SimpleNamespace(
+        slot_of=lambda _w: KEY, control=control, run_row=lambda _w: {}, holds_run=lambda _w: True
+    )
     monkeypatch.setattr(router_mod, "get_router", lambda: router)
     monkeypatch.setattr(kas_workflows, "_refusal", _no_refusal)
     monkeypatch.setattr(kas_workflows, "_audit_authorization", lambda *_a: None)
@@ -1232,6 +1235,7 @@ async def test_words_to_a_kiro_workflows_run_nobody_knows_get_the_routers_409(
         monkeypatch,
         slot_of=lambda _w: None,
         run_row=lambda _w: None,
+        holds_run=lambda _w: False,
         reply_to_step=unknown,
         control=unknown,
         retry=unknown,
@@ -1274,3 +1278,80 @@ async def test_a_teammate_revoked_while_their_note_saves_is_refused(monkeypatch)
     publish_teammate(req)
     resp = await deny_override.note_or_refusal(state, req, "", KEY)
     assert resp is not None and resp.status == 403
+
+
+@pytest.mark.asyncio
+async def test_a_driven_run_with_no_row_is_still_noted(monkeypatch) -> None:
+    """A run the router drives but holds no display row for is a run: its words are
+    noted (here: refused, its chat being closed), never delivered unnoted."""
+    from kiro_crew.dashboard.handlers import kas_workflows
+
+    sent: list[Any] = []
+
+    async def control(*a: Any, **_k: Any) -> None:
+        sent.append(a)
+
+    _kas_router(
+        monkeypatch,
+        slot_of=lambda _w: None,
+        run_row=lambda _w: None,
+        holds_run=lambda _w: True,
+        control=control,
+    )
+    monkeypatch.setattr(
+        "kiro_crew.kas_workflows.router.CONTROL_METHODS", {"resume": "resume"}, raising=False
+    )
+    state = _state()
+    req = _Req(state, body={})
+    req.app = {"state": state}
+    req.match_info = {"workflow_id": "w1", "action": "resume"}
+    publish_teammate(req)
+    resp = await kas_workflows.api_kas_run_control(req)
+    assert resp.status == 503 and sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_revoke_during_a_failed_save_still_refuses_the_teammate(monkeypatch) -> None:
+    """The revoke wins over the save's failure, so no stop goes through with its reason
+    dropped for someone whose access ended."""
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, owner_principal())
+    state = _state(chat)
+
+    async def failed_then_revoked(*_a: Any, **_k: Any) -> bool:
+        ssm_invites._cache.pop(TEAMMATE_INVITE)  # type: ignore[union-attr]
+        return False
+
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_persistence_parts.save_transaction.save_slot_off_loop",
+        failed_then_revoked,
+    )
+    monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
+    req = _Req(state)
+    publish_teammate(req)
+    resp = await deny_override.note_or_refusal(state, req, "", KEY)
+    assert resp is not None and resp.status == 403
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_of_a_run_nobody_holds_notes_nobody(monkeypatch) -> None:
+    """No prior run: the handler answers its own not-found, and no chat is noted."""
+    from kiro_crew.dashboard.handlers.workflows import _rerun_chat
+    from kiro_crew.dashboard.workflow_step_mode import launch_on_arrival
+
+    _saves(monkeypatch)
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, owner_principal())
+    state = _state(chat)
+    state.workflow_service = SimpleNamespace(registry={})
+
+    async def handler(_request: Any) -> str:
+        return "not found"
+
+    req = _Req(state)
+    req.app = {"state": state}
+    req.match_info = {"run_id": "gone"}
+    req.headers["X-Session-Key"] = KEY
+    publish_teammate(req)
+    assert await launch_on_arrival(handler, noted=_rerun_chat)(req) == "not found"
+    assert deny_override.teammate_wrote_in_slot(state, chat) is False

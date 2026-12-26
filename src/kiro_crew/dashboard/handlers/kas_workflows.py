@@ -154,7 +154,7 @@ async def _noted(request: web.Request, workflow_id: str = "", slot_key: str = ""
 
         try:
             router = get_router()
-            if router.run_row(workflow_id) is None:
+            if not router.holds_run(workflow_id):
                 return None  # a run nobody here holds: the router refuses it, unsent
             slot_key = router.slot_of(workflow_id) or ""
         except Exception:  # noqa: BLE001 -- no chat: the words are refused

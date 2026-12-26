@@ -1586,6 +1586,7 @@ class KasWorkflowRouter:
     _reader = _r_reads._reader
     _row = _r_reads._row
     run_row = _r_reads.run_row
+    holds_run = _r_reads.holds_run
     rows = _r_reads.rows
     recipes = _r_reads.recipes
     runs = _r_reads.runs

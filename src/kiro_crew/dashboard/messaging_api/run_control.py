@@ -949,6 +949,7 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
             state, request, agent_id, arrived=retry_asking
         )
         if not_noted is not None:
+            await child_admission.abandon()  # the child it admitted never starts
             return not_noted
         with deny_override.spawn_mode(state, follows, retry_senders):
             return await _retry_failed_run(state, agent_id, old, admission=child_admission)

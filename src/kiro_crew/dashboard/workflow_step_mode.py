@@ -234,7 +234,8 @@ def launch_on_arrival(
     The session header is believed from an internal caller, whose session the handler
     then checks, and from the machine's owner; a teammate passes the owner gate too.
     A teammate's words are noted in the chat the run's result reaches: the caller's, or
-    the one *noted* names for the request (a rerun's prior run's).
+    the one *noted* names for the request (a rerun's prior run's); *noted* answering
+    ``None`` names no run at all, so nothing is noted and the handler refuses it.
     """
 
     @functools.wraps(handler)
@@ -258,9 +259,11 @@ def launch_on_arrival(
 
             # Noted in the chat the run reports to; a run with no chat could be noted
             # nowhere.
-            chat = noted(request) if noted is not None else None
-            not_noted = await deny_override.note_or_refusal(
-                state, request, "", key if chat is None else chat
+            chat = noted(request) if noted is not None else key
+            not_noted = (
+                None
+                if chat is None
+                else await deny_override.note_or_refusal(state, request, "", chat)
             )
             if not_noted is not None:
                 return cast(_T, not_noted)

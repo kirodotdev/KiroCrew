@@ -961,8 +961,9 @@ closed chat, no chat or a sender who cannot be named delivers nothing,
 `teammate_note_unsaved`, except a Kiro Workflows pause, cancel or delete, which goes with
 its reason dropped). Every route notes through `deny_override.note_or_refusal`, which also
 answers 403 `teammate_access_ended` for a teammate whose access ended while the note
-saved; a target the route refuses anyway (a missing or finished run, a run nobody here
-knows, a Kiro Workflows run the router does not hold, an answered question) is refused
+saved, ahead of a failed save; a target the route refuses anyway (a missing or finished
+run, a run nobody here knows, a Kiro Workflows run the router does not hold at all
+(`holds_run`), an answered question, a rerun of a run that is gone) is refused
 as the route refuses it, noting nobody, and a route rechecks what its own wait could
 change before the effect (a Kiro Workflows start: the chat still open, no Pause all). A sender with no entry in the list is added by the principal id
 `turn_sender.sender_of`'s `provider:subject` keys (`turn_sender.note_senders`), which the
