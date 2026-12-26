@@ -35,6 +35,7 @@ rounds*). The comment ends with the round and what the run read.
 - **After round 5:** only those four classes block. Every other item is a `- LATER` line,
   but an open item in a file you did not change since the last review still blocks.
 - **Rebase with nothing open:** no model runs and the verdict carries over.
+- **Edited title or description:** GPT and Opus do not start over.
 
 **Design and First Principles keep a pass.** They judge again when the goal changes (the
 title, or the description above `## What changed`), or when you change more than 100
