@@ -8,7 +8,7 @@ import { HighRiskLine } from '../HighRiskLine'
 import { Btn } from '../ui'
 import { MORE_BELOW_MASK } from '../ModelEffortDropdown'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
-import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { usePaneOnline } from '../../lib/offlineReading'
 import { offlineMenuRow } from '../../utils/offline'
 import {
@@ -81,9 +81,9 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, sessi
   modal?: boolean
 }) {
   const queryClient = useQueryClient()
-  // The narrower tiers are the machine owner's alone (the route answers anyone
-  // else `owner_only`), so a teammate's view does not offer them. Display only.
-  const { notOwner } = useViewerIsNotOwner()
+  // Every tier writes a security setting, which the route keeps for the machine
+  // owner, so a teammate's view offers Allow once alone. Display only.
+  const ruleHeld = useOwnerOnlyAction('security_policy.write', queryClient)
   const [saving, setSaving] = useState(false)
   const paneOnline = usePaneOnline()
   const allow = (tier: Tier) => {
@@ -108,7 +108,7 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, sessi
       <Btn type="button" disabled={disabled || saving} className={`text-left ${className}`} onClick={onAllowOnce} data-testid="soft-confirm-allow-once">
         <CheckCircle size={12} className="shrink-0" />{allowLabel(sessionAllow)}
       </Btn>
-      {always && (
+      {always && !ruleHeld && (
         <DropdownMenu modal={modal}>
           <DropdownMenuTrigger asChild>
             <Btn type="button" disabled={disabled || saving} className={className} data-testid="soft-confirm-always">
@@ -118,8 +118,8 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, sessi
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="end" className="min-w-[240px] max-w-[min(420px,calc(100vw-2rem))]">
             {/* A tier runs this call now and saves the allow: each choice says both. */}
-            {exact && !notOwner && <TierItem tier="exact" label={i18nT('components.softConfirm.always_exact')} detail={exact} onSelect={() => allow('exact')} />}
-            {root && !notOwner && <TierItem tier="root" label={i18nT('components.softConfirm.always_root')} detail={root} onSelect={() => allow('root')} />}
+            {exact && <TierItem tier="exact" label={i18nT('components.softConfirm.always_exact')} detail={exact} onSelect={() => allow('exact')} />}
+            {root && <TierItem tier="root" label={i18nT('components.softConfirm.always_root')} detail={root} onSelect={() => allow('root')} />}
             <TierItem tier="rule" label={i18nT('components.softConfirm.always_rule')} detail={ruleLabel ?? ''} onSelect={() => allow('rule')} />
             {/* How to take a choice back, before the owner makes one. */}
             <p className="px-2 pb-1.5 pt-1 text-[11px] text-muted" data-testid="soft-confirm-always-undo">{i18nT('components.softConfirm.always_hint')}</p>

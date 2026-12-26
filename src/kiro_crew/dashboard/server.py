@@ -1391,6 +1391,10 @@ async def start_dashboard(
 
             lifecycle.install(app)
         _register_change_card_hook(app)
+        # Innermost: what only the Crew's owner may do (shared_crew.teammate_rules).
+        from kiro_crew.shared_crew import teammate_gate
+
+        teammate_gate.install(app)
 
         # Unix-socket cleanup hook — registered before runner.setup freezes the
         # signal lists; the path itself only becomes known after the site starts

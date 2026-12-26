@@ -1147,6 +1147,16 @@ schedule or a webhook started reads `Scheduled: <job name>` or `Webhook: <name>`
 never a person. Until anyone else connects and no sharing path is set up, the
 Crew is personal: the list shows no creator names and no filter.
 
+A teammate can do what you can on the Crew, with two exceptions that stay yours:
+
+- **Security settings:** inviting people, connecting channels, deny rules and the
+  other Settings > Security controls, credentials, the whole-Crew export and import,
+  the Terminal, and signing the Crew in to Kiro.
+- **Deleting your things for good:** sessions you or anyone else started, Bots,
+  artifacts, skills, prompts, steering files, knowledge, remote crews, and emptying
+  the session trash. A teammate can delete a
+  session they started.
+
 Only one person types in a session at a time. When a teammate starts typing,
 your message box turns read-only and its buttons give way to "<name> is
 typing…". Anything you had already written stays in the box. It unlocks the

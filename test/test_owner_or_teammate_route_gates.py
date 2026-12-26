@@ -46,6 +46,7 @@ from kiro_crew.shared_crew.contracts import (
     principal_id_for,
 )
 from kiro_crew.shared_crew.identity import KIRO_ISSUER, PROVIDER_KIRO, ssm_principal
+from kiro_crew.shared_crew.teammate_rules import owner_rule_for
 
 pytestmark = pytest.mark.usefixtures("host_isolation")
 
@@ -241,7 +242,11 @@ async def test_the_owner_passes(method: str, path: str, handler, match_info: dic
 async def test_a_teammate_passes(
     who: str, method: str, path: str, handler, match_info: dict
 ) -> None:
+    """A teammate passes too, except on a route the owner-only rule table holds."""
     request = _request(_app(), who, method, path, match_info)
+    if owner_rule_for(method, path) is not None:
+        assert await _refused(handler, request)
+        return
     assert await _admitted(handler, request)
 
 

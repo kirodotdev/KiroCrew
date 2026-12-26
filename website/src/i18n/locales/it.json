@@ -10009,6 +10009,7 @@
       "add_a_file_from_your_computer_to_the_library": "Aggiungi un file dal tuo computer alla libreria",
       "add_artifact_error_empty": "Questo file è vuoto, non c'è nulla da aggiungere.",
       "add_artifact_error_not_text": "Questo file non è testo UTF-8, quindi la libreria non può visualizzarlo.",
+      "add_artifact_error_unconfirmed": "Il file contiene credenziali e non è stato possibile confermarne la rimozione. Cerca «{{name}}» nella libreria ed eliminalo se è ancora presente.",
       "add_artifact_error_redacted": "Il file contiene credenziali, quindi non è stato aggiunto: la libreria le oscura e il testo verrebbe danneggiato. Rimuovi il segreto e riprova.",
       "add_artifact_error_too_large": "Questo file è troppo grande — il limite è {{limit}} MB.",
       "add_artifact_error_unfiled": "Aggiunto, ma non è stato possibile inserirlo in questa cartella — lo troverai nella radice della libreria.",
@@ -23863,6 +23864,7 @@
     "current_state_label": "Cosa fa ora questo Bot"
   },
   "sharedCrew": {
+    "owner_only": "Solo il proprietario di questa Crew può modificarlo.",
     "approved_by_person": "{{name}} ha approvato",
     "refused_crew_queue_counts": "La coda del Crew è piena ({{n}} su {{limit}} in attesa). La bozza è conservata.",
     "invite_revoke_confirm": "Sì, rimuovi",

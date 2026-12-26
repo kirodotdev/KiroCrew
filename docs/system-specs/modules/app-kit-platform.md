@@ -4674,7 +4674,8 @@ and carries `trustRepository`: the normalized, credential-free coordinate of the
 row it resolved (the prose names no coordinate). The update route is what
 records that repository (`apps/local_trust_switch.py`):
 `POST /api/apps/{name}/update` with `source: "registry:<name>"` and that value as
-`trustRepository`, owner-only like every update. Under the app's lifecycle lock,
+`trustRepository`. A Shared Crew teammate may update an app but not send that value:
+it moves a trust grant, so it is the Crew's owner's (403 `owner_only`). Under the app's lifecycle lock,
 before the install starts, it requires the name to hold exactly a local-only grant
 (name plus local marker, no binding) over positively local installed code and the
 proof to equal the freshly resolved install row, refusing otherwise with
@@ -17673,7 +17674,7 @@ target check: the target is always the gateway's own to judge.
 
 | Route | Who | What |
 |---|---|---|
-| `POST /api/gateway/live-target/cutover` | the machine owner | The cutover, staged cancel and undo: `{path, dry_run?, expected_staged?, undo?}`, answered with the cutover's own result. The shared owner gate, with this path in `teammate_access.GATEWAY_CUTOVER_PATHS`, so a teammate, an app token, an internal-secret caller and every other session are refused `403 owner_only` |
+| `POST /api/gateway/live-target/cutover` | the machine owner | The cutover, staged cancel and undo: `{path, dry_run?, expected_staged?, undo?}`, answered with the cutover's own result. The shared owner gate, with this path in the `gateway.cutover` row of `teammate_rules.OWNER_RULES`, so a teammate, an app token, an internal-secret caller and every other session are refused `403 owner_only` |
 | `GET /api/gateway/live-target` | an app token holding `=/api/gateway/live-target` | The pointer state: `{ok, live, staged, staged_cancel_available, previous, live_verified, service}`, paths and the service facts (level 78, below) and no secret |
 | `POST`, `PUT`, `DELETE /api/gateway/live-target/removal-lease` | an app token holding `=/api/gateway/live-target/removal-lease` | Take (`{path}`, answers `{granted, token}`), renew and release (`{token}`) a lease that holds a cutover off while a worktree is removed |
 | `ctx.checkout_start_reservation(path)` (level 57, in-process) | an app holding `=/api/gateway/live-target/removal-lease` | Hold a checkout against removal leases while a start from it runs in the gateway |

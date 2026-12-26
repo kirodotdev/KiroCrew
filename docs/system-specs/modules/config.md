@@ -383,14 +383,16 @@ load), the
 heartbeat, lite, knowledge, guest and dashboard-manager specs, their `cc_model` sidecars and
 the knowledge pool's model
 keep what the spec already carries (`_model_kept_while_torn`), which covers a process that
-started on such a file and has no earlier settings. `_load_existing_config` reads
-`agent.json` first, so a rebuild whose main spec is current still holds, and re-filters the
-kept specs, while `agent.json` cannot be read; a FIFO or folder in its place, or a link whose
-target is gone, raises rather than blocking or reading as absent. `rebuild_agent_config` ends such a cycle the way it ends one whose main spec cannot be
-read (`_skip_unreadable_main_spec`): the sibling installs and the fork pass still run, every
-spec Kiro Crew owns that an installer could not rebuild is kept and re-filtered through the
-current ceiling in place (`_refilter_kept_owned_specs`), and a fork refresh records each fork
-failed. Every other raw reader of the file keeps its
+started on such a file and has no earlier settings. A main spec that parses is refreshed
+without `agent.json`, so a torn `agent.json` does not hold it; a FIFO or folder in its place,
+or a link whose target is gone, raises rather than blocking or reading as absent. Each spec
+built from `agent.json` then fails and is kept: a main spec rebuilt from defaults holds, and
+`rebuild_agent_config` ends that cycle the way it ends one whose main spec cannot be
+read (`_skip_unreadable_main_spec`); a derived spec is held for the maintenance retry. Either
+way the sibling installs and the fork pass still run, and every spec Kiro Crew owns that an
+installer could not rebuild is kept and re-filtered through the current ceiling in place
+(`_refilter_kept_owned_specs`). While `config.json` cannot be read, a fork refresh also
+records each fork failed. Every other raw reader of the file keeps its
 default, and `test/test_crew_config_unreadable.py` lists each one with what it answers. The
 pending diff and Apply compare values type-strictly (`strict_json_equal`: `true` is not `1`),
 and an on-disk document nested past `MAX_DOCUMENT_NESTING` (or one the decoder cannot parse

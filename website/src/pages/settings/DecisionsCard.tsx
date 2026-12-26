@@ -1,3 +1,5 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
@@ -388,11 +390,13 @@ export function DecisionsCard() {
   const readFailed = consentReadFailed || modelsQ.isError || backendMissing
   const loading = configQ.isLoading || consentQ.isLoading
   const frozen = loading || readFailed || !view.supported
+  // What leaves the machine is the Crew owner's; the share, tiers and judge are not.
+  const consentHeld = useOwnerOnlyAction('data_sharing.consent')
   // The main switch is held ONLY by the reads it needs. Holding it on an auxiliary
   // failure left a consented seam sending with no way for its owner to withdraw --
   // the vault being unreachable is not a reason to keep conversation leaving the
   // machine. Every dependent control still rides `frozen`.
-  const switchFrozen = loading || consentReadFailed || !view.supported
+  const switchFrozen = loading || consentReadFailed || !view.supported || consentHeld
   // With no decision model chosen there is nothing to consent to sending to; the
   // gateway refuses an enabling write, and the switch says so instead of offering one.
   const noModel = provider?.active === PRESET_NONE || view.configuredEndpoint === PRESET_NONE
@@ -689,6 +693,7 @@ export function DecisionsCard() {
   return (
     <>
     <div hidden={controlsWithheld}>
+    {consentHeld && <OwnerOnlyNotice />}
     <SettingsCard>
       {/* ── GLOBAL: what the whole seam shares ──────────────────────────────── */}
       {/* The consent switch. Held while a read has not succeeded -- a keystone nobody
@@ -865,7 +870,7 @@ export function DecisionsCard() {
       {view.supported && (
         <Suspense fallback={<div className="h-24" aria-hidden />}>
           <DecisionsProviderPicker
-            frozen={frozen}
+            frozen={frozen || consentHeld}
             cardReadFailed={readFailed}
             consentOn={view.enabled && !consentInert}
           />
@@ -987,7 +992,7 @@ export function DecisionsCard() {
                 if (!Number.isSafeInteger(next) || next === historyBudget) return
                 budgetMut.mutate({ chars: next, endpoint: draft.endpoint })
               }}
-              disabled={frozen || !view.enabled || consentInert}
+              disabled={frozen || consentHeld || !view.enabled || consentInert}
             />
             {/* Held while consent is OFF, and it SAYS so. The keystone writer stores
                 this ceiling as 0 whenever the switch is off, so a write would answer
@@ -1172,7 +1177,7 @@ export function DecisionsCard() {
                     // Consent has to stand FOR THE ADDRESS IN FORCE before a wider
                     // category can be offered; the gateway refuses the write otherwise.
                     scopeOffered={view.enabled && !consentInert}
-                    scopeDisabled={frozen || consentMut.isPending || scopeMut.isPending}
+                    scopeDisabled={frozen || consentHeld || consentMut.isPending || scopeMut.isPending}
                     onScopeChange={v =>
                       saveScope(shownRow.needsScope as string, v)
                     }

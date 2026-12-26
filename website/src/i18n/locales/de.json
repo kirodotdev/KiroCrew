@@ -9820,6 +9820,7 @@
       "add_a_file_from_your_computer_to_the_library": "Eine Datei von deinem Computer zur Bibliothek hinzufügen",
       "add_artifact_error_empty": "Diese Datei ist leer, es gibt nichts hinzuzufügen.",
       "add_artifact_error_not_text": "Diese Datei ist kein UTF-8-Text, daher kann die Bibliothek sie nicht darstellen.",
+      "add_artifact_error_unconfirmed": "Die Datei enthält Zugangsdaten, und das Entfernen konnte nicht bestätigt werden. Suche in der Bibliothek nach „{{name}}“ und lösche es, falls es noch da ist.",
       "add_artifact_error_redacted": "Diese Datei enthält Zugangsdaten und wurde nicht hinzugefügt — die Bibliothek redigiert sie, und der Text würde beschädigt. Entferne das Geheimnis und versuche es erneut.",
       "add_artifact_error_too_large": "Diese Datei ist zu groß — das Limit beträgt {{limit}} MB.",
       "add_artifact_error_unfiled": "Hinzugefügt, konnte aber nicht in diesem Ordner abgelegt werden — du findest es im Wurzelverzeichnis der Bibliothek.",
@@ -23334,6 +23335,7 @@
     "current_state_label": "Was dieser Bot jetzt tut"
   },
   "sharedCrew": {
+    "owner_only": "Nur der Besitzer dieser Crew kann das ändern.",
     "approved_by_person": "{{name}} hat genehmigt",
     "refused_crew_queue_counts": "Die Crew-Warteschlange ist voll ({{n}} von {{limit}} warten). Dein Entwurf bleibt erhalten.",
     "invite_revoke_confirm": "Ja, entfernen",
