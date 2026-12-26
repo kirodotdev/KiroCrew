@@ -101,6 +101,9 @@ PID_KILL_PRIMITIVES = frozenset(
 #: any other site the change itself adds is what the ratchet exists to stop.
 BYPASS_SITES: dict[str, int] = {
     "acp/runtime_process_tree.py": 1,
+    # The scratch sweep's own git child, started by it a moment before with a
+    # timeout, killed with its group when that runs out: not a runtime anyone leases.
+    "agent_scratch_rescue.py": 1,
     "apps/backend_runtime/stale_reap.py": 2,
     "apps/backend_runtime/termination.py": 7,
     "builtin_skills/ios-simulator-preview/scripts/sim_mirror.py": 1,

@@ -833,20 +833,37 @@ that runtime and finds none of its processes left, it deletes the directory at
 once with the same checks, and leaves anything it cannot delete to the hourly
 sweep.
 
-A directory that holds a git repository (a clone, a workspace of checkouts, a
-bare repository) is never deleted this way, because nothing outside the agent
-can prove the work in it is saved. It is moved into the `.quarantine`
-directory beside the others instead, named `<UTC time of the move>-<its own
+A directory that holds a git repository (a clone, a linked worktree, a workspace of checkouts, a bare repository) keeps only its work. Before the sweep deletes it, it runs git on each repository in it:
+
+| Repository | What is saved |
+|---|---|
+| Clean, every commit on a remote-tracking branch | nothing; the directory is just deleted |
+| Commits no remote-tracking branch has (no remote: every commit) | a `git bundle` of those commits |
+| Staged, unstaged or untracked changes | two patches: what is staged against `HEAD`, and the work tree against the index with untracked text files; untracked binary files are listed, not saved; ignored files (`.gitignore`, `.git/info/exclude`, and your own global `core.excludesFile`) are not kept |
+| A linked worktree | its patch, and a detached commit no branch has; then `git worktree remove` in its repository, so that repository lists no stale worktree |
+
+The saved work goes to `<data home>/rescue/<UTC time>-<its own name>/`: `manifest.json` (the source path, each repository's path, branch, `head` and `patch_base` commit, and how to restore), plus `<n>.bundle`, `<n>.staged.patch` and `<n>.patch`. No sandbox tier hides this folder, so you, a conductor or a Bot can list, read and delete it. Every agent session can read it too, so one session's uncommitted changes are open to the others; scratch kept them private to their session. Each WARNING line names it: `agent-scratch: saved the unpushed and uncommitted work of <path> to <entry> and deleted the rest`. A directory with nothing to save logs `agent-scratch: deleted <path>: its <n> git repositories held no unpushed or uncommitted work`.
+
+To restore, start in a clone of the same remote (a new `git init --object-format=<object_format>` when the manifest lists no remotes; for a linked worktree, the repository the manifest names in `repository`, restored first from its own record in the same entry when `repository_in_this_entry` is true). Run `git fetch <entry>/<n>.bundle 'refs/*:refs/rescued/*'` (a repository with more than one remote gets a self-contained bundle, `bundle_self_contained`, that a new `git init` can fetch), adding `'HEAD:refs/rescued/HEAD'` when the manifest says `bundle_has_head`. Commits that only a reflog still named (made on a detached `HEAD` and left, or a branch tip a reset replaced) are in `<n>.reflog.bundle`: fetch it with `'refs/rescued/*:refs/rescued/*'`. Check out the commit named in `patch_base` (for a linked worktree, `git -C <repository> worktree add <new dir> <patch_base>` and work there; when it is null, run `git switch --orphan <unused branch>` first; a new `git init` is already on one, and for a linked worktree run `git -C <repository> worktree add --orphan <new dir>`), run `git apply --index <entry>/<n>.staged.patch` when it exists, then `git apply <entry>/<n>.patch` when it exists. `git apply` skips a submodule's commit, so then run `git checkout <head>` inside each submodule with the `head` its own record names.
+
+An entry is deleted 14 days after its time. While the folder is larger than `agent.scratch_rescue_cap_gb` (default 10 GB), the oldest entries are deleted first (never one the same sweep saved: work that does not fit in what is left is kept whole in `.quarantine` instead), each with a WARNING line `agent-scratch: deleted <entry> to keep <rescue> under its <n> GB cap`. Copy out what you want to keep.
+
+Git runs inside Kiro Crew's sandbox, with system and global config off, every hook, filesystem monitor, pager, diff driver and filter the repository names switched off, no network, and a 10-minute limit per command. On a host with no sandbox (Windows, or a Linux without user namespaces) git cannot run there, so every such directory is kept whole in `.quarantine`, as before.
+
+When git is missing, fails or times out, when a repository's git directory, objects or refs lead outside the directory (through a link, for example), when a linked worktree's repository does not list it, when a repository holds more than one stash, an untracked file the gateway cannot read, a merge, rebase, cherry-pick, revert or bisect in progress, files marked assume-unchanged or skip-worktree, local Git LFS objects, a submodule repository with no checkout, a linked worktree outside the directory, a git directory inside it whose checkout is elsewhere (or `core.worktree` pointing elsewhere), a tracked file replaced by a directory, or is a bare repository with worktrees inside it, when something writes into the directory while git reads it, or when the work alone is larger than the cap, the whole directory is moved into the `.quarantine` directory beside the others instead, as before, and the log says why: `agent-scratch: could not save only the work of <path> (<reason>); keeping it whole`. A quarantined tree is named `<UTC time of the move>-<its own
 name>`, and deleted from there 14 days after the move (later, if something was
 written into it in the last hour). The gateway log names every move in one
 WARNING line, so it is written at the default log level: `agent-scratch: moved
 <name> to <path in .quarantine> instead of deleting it`, with the date it will
 be deleted. The delete at that date logs a WARNING line too: `agent-scratch:
-deleted <path>, whose quarantine expired`.
+deleted <path>, whose quarantine expired`. `.quarantine` is inside the scratch folder, which sandboxed agents cannot see.
+
+Each hourly sweep also converts what is already in `.quarantine` (from an older version, or one a gateway restart lets it try again): a tree that holds a git repository and has had no write for an hour gets its work saved in `rescue` the same way and is deleted. The sweep removes `.quarantine` once it is empty.
 
 A directory with no `.owner` file has no process to check, so it is never
 deleted in place either: once nothing in it has been written for 7 days it is
-moved into `.quarantine` the same way, and its WARNING line says it has no owner
+handled the same way: its work is saved in `rescue` when it holds a git
+repository, and otherwise it is moved into `.quarantine`, whose WARNING line says it has no owner
 record. This happens only in the default scratch directory, and only to a
 directory named the way Kiro Crew names one: eight hex characters, such as
 `0123abcd`, or, from older versions, a label, a dash and eight hex characters

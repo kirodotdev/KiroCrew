@@ -632,6 +632,7 @@ from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pyte
 )
 from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_unpersisted_scratch_refusals,
+    _forget_unsaveable_scratch_trees,
     _fresh_released_sessions_warning,
     _fresh_update_ownership,
 )
