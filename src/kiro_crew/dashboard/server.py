@@ -174,6 +174,7 @@ from kiro_crew.dashboard.loop_watchdog import (  # noqa: F401
 from kiro_crew.dashboard.origin import (  # noqa: F401
     AUDIT_CLAIMED_KEY,
     PROBE_PATHS,
+    TRUSTED_FRONT_MODE_ENV,
     bind_address_for,
     build_allowed_origins,
     check_host,
@@ -181,6 +182,7 @@ from kiro_crew.dashboard.origin import (  # noqa: F401
     dashboard_socket_path,
     frame_ancestors_value,
     is_proxied_request,
+    is_trusted_front_request,
     mark_audit_claimed,
     resolve_dashboard_host,
     should_canonicalize_host,
@@ -1122,6 +1124,23 @@ async def start_dashboard(
         entry_gate.configured_port(
             _cfg.dashboard.entry_port, _dashboard_sock.getsockname()[1], _entry_ssm_port
         )
+        # The trusted-front port's deployment settings, read at the same point for
+        # the same reason: a value that cannot be served stops the start here. Only
+        # when the environment names a mode: otherwise nothing of the feature is
+        # imported, held or put in the chain (no-new-work-on-gateway-boot-path).
+        _front: Any = None
+        if os.environ.get(TRUSTED_FRONT_MODE_ENV, "") not in ("", "off"):
+            from kiro_crew.dashboard import trusted_front
+
+            _front_settings = trusted_front.load_settings(os.environ)
+            _front_taken = {
+                "the gateway's own port": _dashboard_sock.getsockname()[1],
+                "dashboard.entry_port": _cfg.dashboard.entry_port,
+                "dashboard.shared_crew.ssm_port": _entry_ssm_port,
+            }
+            trusted_front.check_ports(_front_settings, _front_taken)
+            if _front_settings.mode != trusted_front.MODE_OFF:
+                _front = trusted_front
 
         await _start_app_backends(app, state)
 
@@ -1313,6 +1332,11 @@ async def start_dashboard(
         # The entry port's gate holder, empty until the port is bound after the
         # gateway's own (dashboard/entry_gate.py).
         _entry_ref = app[entry_gate.ENTRY_GATE_APP_KEY] = entry_gate.GateRef()
+        # The trusted-front port's gate holder, filled in the same way
+        # (dashboard/trusted_front.py). Present only when a mode is set: the chain
+        # installs the port's layer when it finds the holder.
+        if _front is not None:
+            _front_ref = app[_front.TRUSTED_FRONT_APP_KEY] = _front.GateRef()
 
         # The ordered chain and the dashboard_url token-auth invariant live with the
         # headless chain in one owner, so the two cannot drift apart unseen.
@@ -1427,6 +1451,10 @@ async def start_dashboard(
             _dashboard_sock.getsockname()[1],
             ssm_port=_entry_ssm_port,
         )
+        # The trusted-front port, when the deployment set one. Inside this guard
+        # for the same reason.
+        if _front is not None:
+            await _front.start(_front_ref, runner, _front_settings, _front_taken)
     except BaseException:
         # Every post-reservation failure must release both the app processes and
         # the socket before another process can claim this trusted origin.

@@ -135,6 +135,34 @@ def is_entry_request(request: web.Request) -> bool:
     return read is not None and read(ENTRY_REQUEST_KEY) is True
 
 
+#: Request key the trusted-front layer sets on a request that arrived on the
+#: trusted-front port (``dashboard.trusted_front``). The front connects from an
+#: address this machine may also use, so that layer also replaces ``request.remote``
+#: with a value that is no address, and every peer-address test reads the request as
+#: remote. A copy of the request reads the socket's peer again but keeps this key, so
+#: the tests that decide "this machine's own user" read it through
+#: :func:`is_trusted_front_request` as well.
+TRUSTED_FRONT_REQUEST_KEY = "auth_trusted_front"
+#: aiohttp app key holding the trusted-front port's gate holder
+#: (``dashboard/trusted_front.py``). Set only when a mode is configured, so its
+#: absence is how the chain knows the feature is off.
+TRUSTED_FRONT_APP_KEY = "trusted_front"
+#: The setting that names the trusted front's mode. The gateway's start reads it
+#: before it imports ``dashboard/trusted_front.py``: unset, empty or ``off`` loads
+#: nothing of the feature.
+TRUSTED_FRONT_MODE_ENV = "KIROCREW_TRUSTED_FRONT_MODE"
+
+
+def is_trusted_front_request(request: web.Request) -> bool:
+    """Whether *request* arrived on the trusted-front port.
+
+    Decided by the socket the request arrived on, never by a header. Such a request
+    is never direct local and always forwarded.
+    """
+    read = getattr(request, "get", None)
+    return read is not None and read(TRUSTED_FRONT_REQUEST_KEY) is True
+
+
 def is_direct_local_request(request: web.Request) -> bool:
     """Return ``True`` only for a request made directly from this machine.
 
@@ -147,7 +175,8 @@ def is_direct_local_request(request: web.Request) -> bool:
     headers ⇒ direct local. Anything else is treated as remote (fail-closed
     for the secret-reveal and config-write gates). A request the SSM listener
     admitted is never direct local (:func:`is_ssm_request`), nor is one that
-    arrived on the entry port (:func:`is_entry_request`).
+    arrived on the entry port (:func:`is_entry_request`) or on the trusted-front
+    port (:func:`is_trusted_front_request`).
 
     Known limits: an SSH port-forward (``ssh -L``), socat relay, or a proxy
     that strips all forwarding headers is indistinguishable from a local
@@ -160,7 +189,7 @@ def is_direct_local_request(request: web.Request) -> bool:
     headers. Hosted/multi-user deployments should force read-only via a
     server-side policy regardless of request origin.
     """
-    if is_ssm_request(request) or is_entry_request(request):
+    if is_ssm_request(request) or is_entry_request(request) or is_trusted_front_request(request):
         return False
     if not is_loopback(request.remote or ""):
         return False
@@ -188,7 +217,7 @@ def is_host_forwarded_request(request: web.Request) -> bool:
     For app web origins only. The secret-reveal and config-write gates keep
     :func:`is_direct_local_request`.
     """
-    if is_ssm_request(request) or is_entry_request(request):
+    if is_ssm_request(request) or is_entry_request(request) or is_trusted_front_request(request):
         return False
     if any(h in request.headers for h in _PROXY_FORWARD_HEADERS):
         return False
@@ -240,9 +269,10 @@ def is_proxied_request(request: web.Request) -> bool:
     A request the Kiro relay delivered is proxied by construction: every person
     on the relay reaches this gateway through the one relay client, so it answers
     ``True`` whatever headers the person's client sent. So is a request that arrived
-    on the entry port: every caller behind the proxy presents the proxy's address.
+    on the entry port or the trusted-front port: every caller behind the proxy
+    presents the proxy's address.
     """
-    if is_entry_request(request):
+    if is_entry_request(request) or is_trusted_front_request(request):
         return True
     # Imported here, not at module level: the relay package reads the prefix from
     # ``relay_headers``, which imports aiohttp, and this module is on the slim MCP

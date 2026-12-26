@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         is_csrf_exempt,
         is_pane_relay_bypass,
         is_proxied_request,
+        is_trusted_front_request,
         logger,
         mark_audit_claimed,
         published_relay_caller,
@@ -592,7 +593,9 @@ def build_host_canonical_redirect(
     sub-resource fetches are untouched. Pass ``canonical_host=""`` (e.g. when not
     local_only) to make the middleware a no-op so reverse-proxy / remote-host
     deployments are never redirected. Relay-delivered requests are never redirected
-    because their Host is the gateway's loopback address, not the browser's origin.
+    because their Host is the gateway's loopback address, not the browser's origin,
+    and neither are requests on the trusted-front port, whose browser is on the
+    front's origin.
 
     *holds_every_family* answers, at REDIRECT time, whether this gateway holds
     every loopback family the destination name can resolve to. It gates the same
@@ -640,7 +643,7 @@ def build_host_canonical_redirect(
         request: web.Request,
         handler: object,
     ) -> web.StreamResponse:
-        if published_relay_caller(request) is not None:
+        if published_relay_caller(request) is not None or is_trusted_front_request(request):
             return await handler(request)  # type: ignore[operator]
         # Keep the frame, its files, approval read and confirm window on the
         # dialled origin. The sign-in window follows the owner's session host:
