@@ -39,7 +39,8 @@ export interface ProtectedRange {
 export interface ListMarker {
   indent: string
   bullet: string | null
-  digits: string | null
+  /** The item's number, or its letters (`a`, `ab`) or roman numeral (`iv`) on an indented item. */
+  ordinal: string | null
   delimiter: string | null
   gap: string
   task: boolean
@@ -48,35 +49,39 @@ export interface ListMarker {
   contentStart: number
 }
 
-// indent, then a bullet or `N.`/`N)`, then at least one space or tab. A bare
-// marker with nothing after it ("-", "2024.") is ordinary text, so a line that
-// merely ends in a number never loses it on Enter.
-const MARKER_RE = /^([ \t]*)(?:([-*+])|(\d+)([.)]))([ \t]+)/
-const TASK_RE = /^\[[ xX]\](?=[ \t]|$)([ \t]*)/
+// indent, then a bullet or `N.`/`N)`/`a.`/`i.`, then at least one space or tab.
+// A bare marker with nothing after it ("-", "2024.") is ordinary text, so a
+// line that merely ends in a number never loses it on Enter. Letters are one or
+// two lowercase ones and a roman numeral is up to `xxxviii`. These shapes alone
+// match prose such as "ok. thanks", so `markerAt` also needs a list above the
+// line and an ordinal that opens a list or counts on from the item before it.
+const MARKER_RE = /^([ \t]*)(?:([-*+])|(\d+|[ivx]{1,7}|[a-z]{1,2})([.)]))([ \t]+)/
 
-/** True when `line` starts with a list marker the composer continues and indents. */
-export function isListLine(line: string): boolean {
-  return MARKER_RE.test(line)
+function matchMarker(line: string): RegExpExecArray | null {
+  const match = MARKER_RE.exec(line)
+  if (!match) return null
+  if (match[3] && /^[a-z]/.test(match[3]) && match[1] === '') return null
+  return match
 }
+const TASK_RE = /^\[[ xX]\](?=[ \t]|$)([ \t]*)/
 
 /**
  * Where a list line's text starts: its indent plus marker plus gap (`1. ` is 3,
  * `- ` is 2). A nested item must start at least here to nest under CommonMark.
  */
 export function listContentColumn(line: string): number | null {
-  const match = MARKER_RE.exec(line)
-  return match ? match[0].length : null
+  return matchMarker(line)?.[0].length ?? null
 }
 
 export function parseMarker(line: string): ListMarker | null {
-  const match = MARKER_RE.exec(line)
+  const match = matchMarker(line)
   if (!match) return null
-  const [whole, indent, bullet, digits, delimiter, gap] = match
+  const [whole, indent, bullet, ordinal, delimiter, gap] = match
   const task = TASK_RE.exec(line.slice(whole.length))
   return {
     indent,
     bullet: bullet ?? null,
-    digits: digits ?? null,
+    ordinal: ordinal ?? null,
     delimiter: delimiter ?? null,
     gap,
     task: task !== null,
@@ -85,16 +90,140 @@ export function parseMarker(line: string): ListMarker | null {
   }
 }
 
-/** `9` → `10`, `09` → `10`, `007` → `008`; unsafe integers repeat unchanged. */
-export function nextOrdinal(digits: string): string {
-  const current = Number(digits)
-  if (!Number.isSafeInteger(current) || !Number.isSafeInteger(current + 1)) return digits
-  const next = String(current + 1)
-  return digits.length > 1 && digits.startsWith('0') ? next.padStart(digits.length, '0') : next
+/** The marker of the list item at `lineStart`, or `null` for a line that is not one. */
+export function markerAt(value: string, lineStart: number): ListMarker | null {
+  const newline = value.indexOf('\n', lineStart)
+  const marker = parseMarker(value.slice(lineStart, newline === -1 ? value.length : newline))
+  if (!marker?.ordinal || /^\d/.test(marker.ordinal)) return marker
+  return opensOrContinues(marker, listStack(value, lineStart)) ? marker : null
 }
 
-function nextPrefix(marker: ListMarker): string {
-  const head = marker.bullet ?? `${nextOrdinal(marker.digits!)}${marker.delimiter}`
+/** How an ordinal counts: `1`, `a` or `i`. */
+export type OrdinalKind = 'number' | 'letter' | 'roman'
+
+// Nesting depth picks the style: numbers, then letters, then roman numerals,
+// and round again. Bullets cycle `-`, `*`, `+` the same way.
+const KINDS: readonly OrdinalKind[] = ['number', 'letter', 'roman']
+const BULLETS = ['-', '*', '+']
+
+export function kindAtLevel(level: number): OrdinalKind {
+  return KINDS[level % KINDS.length]
+}
+
+export function bulletAtLevel(level: number): string {
+  return BULLETS[level % BULLETS.length]
+}
+
+interface StackItem {
+  indent: number
+  ordinal: string | null
+}
+
+// A lettered or roman item is a list item when a list line is indented less
+// above it and it is either the first ordinal of its level's style or the one
+// after the item before it at its indent. A word such as `ok.` is neither.
+function opensOrContinues(marker: ListMarker, stack: readonly StackItem[]): boolean {
+  const indent = marker.indent.length
+  const level = stack.filter(item => item.indent < indent).length
+  if (level === 0) return false
+  const kind = ordinalKind(marker.ordinal!, level)
+  if (marker.ordinal === firstOrdinal(kind)) return true
+  const before = stack.find(item => item.indent === indent)?.ordinal
+  return !!before && !/^\d/.test(before) && nextOrdinal(before, kind) === marker.ordinal
+}
+
+// The stack above every line start of one draft, built in one pass: a Tab over a
+// selection asks for each of its lines, and the last draft asked about is reused.
+let stackCache: { value: string; above: Map<number, StackItem[]> } | null = null
+
+/**
+ * The list items above the line that starts at `lineStart`, outermost first and
+ * each indented more than the one before: the latest item at every indent.
+ */
+function listStack(value: string, lineStart: number): StackItem[] {
+  if (stackCache?.value !== value) {
+    const above = new Map<number, StackItem[]>()
+    const stack: StackItem[] = []
+    let start = 0
+    for (const line of value.split('\n')) {
+      above.set(start, [...stack])
+      start += line.length + 1
+      const marker = parseMarker(line)
+      if (!marker) continue
+      const indent = marker.indent.length
+      if (marker.ordinal && !/^\d/.test(marker.ordinal) && !opensOrContinues(marker, stack)) continue
+      while (stack.length > 0 && stack[stack.length - 1].indent >= indent) stack.pop()
+      stack.push({ indent, ordinal: marker.ordinal })
+    }
+    stackCache = { value, above }
+  }
+  return stackCache.above.get(lineStart) ?? []
+}
+
+/**
+ * How many list items enclose a line that starts at `lineStart` and sit at most
+ * `maxIndent` in: the latest item above it at each shallower indent.
+ */
+export function listLevel(value: string, lineStart: number, maxIndent: number): number {
+  return listStack(value, lineStart).filter(item => item.indent <= maxIndent).length
+}
+
+/** The kind of `ordinal` as typed at `level`: only a roman-shaped one (`i`, `v`, `x`, `ii`) depends on the level. */
+export function ordinalKind(ordinal: string, level: number): OrdinalKind {
+  if (/^\d/.test(ordinal)) return 'number'
+  if (!/^[ivx]+$/.test(ordinal)) return 'letter'
+  return kindAtLevel(level) === 'roman' ? 'roman' : 'letter'
+}
+
+/** The ordinal that opens a list of `kind`: `1` (zero padded as `like` is), `a` or `i`. */
+export function firstOrdinal(kind: OrdinalKind, like = '1'): string {
+  if (kind === 'letter') return 'a'
+  if (kind === 'roman') return 'i'
+  return like.length > 1 && like.startsWith('0') ? '1'.padStart(like.length, '0') : '1'
+}
+
+/** The next letters, `a` → `b`, `z` → `aa`, `az` → `ba`; `zz` repeats, as a third letter is not a marker. */
+function nextLetters(letters: string): string {
+  if (letters.length > 2 || letters === 'zz') return letters
+  const last = letters.length - 1
+  if (letters[last] !== 'z') return letters.slice(0, last) + String.fromCharCode(letters.charCodeAt(last) + 1)
+  return letters.length === 1 ? 'aa' : `${nextLetters(letters.slice(0, last))}a`
+}
+
+const ROMAN_VALUES: readonly [number, string][] = [[10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']]
+
+function toRoman(value: number): string {
+  let rest = value
+  let roman = ''
+  for (const [size, text] of ROMAN_VALUES) {
+    for (; rest >= size; rest -= size) roman += text
+  }
+  return roman
+}
+
+// shortcut: no `l` or `c`, so a numeral past `xxxix` repeats; upgrade if a list goes past 39 siblings.
+function nextRoman(roman: string): string {
+  let value = 0
+  let rest = roman
+  for (const [size, text] of ROMAN_VALUES) {
+    for (; rest.startsWith(text); rest = rest.slice(text.length)) value += size
+  }
+  if (rest !== '' || toRoman(value) !== roman || value >= 39) return roman
+  return toRoman(value + 1)
+}
+
+/** `9` → `10`, `09` → `10`, `007` → `008`, `z` → `aa`, `ix` → `x`; unsafe integers repeat unchanged. */
+export function nextOrdinal(ordinal: string, kind: OrdinalKind): string {
+  if (kind === 'letter') return nextLetters(ordinal)
+  if (kind === 'roman') return nextRoman(ordinal)
+  const current = Number(ordinal)
+  if (!Number.isSafeInteger(current) || !Number.isSafeInteger(current + 1)) return ordinal
+  const next = String(current + 1)
+  return ordinal.length > 1 && ordinal.startsWith('0') ? next.padStart(ordinal.length, '0') : next
+}
+
+function nextPrefix(marker: ListMarker, kind: OrdinalKind): string {
+  const head = marker.bullet ?? `${nextOrdinal(marker.ordinal!, kind)}${marker.delimiter}`
   return `${marker.indent}${head}${marker.gap}${marker.task ? `[ ]${marker.taskGap}` : ''}`
 }
 
@@ -138,17 +267,18 @@ export function listLineBreakEdit(
   const newline = value.indexOf('\n', caret)
   const lineEnd = newline === -1 ? value.length : newline
   const line = value.slice(lineStart, lineEnd)
-  const marker = parseMarker(line)
+  const marker = markerAt(value, lineStart)
   if (!marker) return null
   const column = caret - lineStart
   if (column < marker.contentStart) return null
   if (insideMentionToken(line, column)) return null
   if (line.slice(marker.contentStart).trim() === '') {
-    return removeMarker({ start: lineStart, end: lineEnd, insert: '' }, value, lineEnd, marker, protectedRanges)
+    return removeMarker({ start: lineStart, end: lineEnd, insert: '' }, value, lineStart, lineEnd, marker, protectedRanges)
   }
-  const edit: ListLineBreakEdit = { start: caret, end: caret, insert: `\n${nextPrefix(marker)}` }
+  const kind = markerKind(value, lineStart, marker)
+  const edit: ListLineBreakEdit = { start: caret, end: caret, insert: `\n${nextPrefix(marker, kind)}` }
   // The new item takes the next number, so the items below move down by one.
-  return withRenumber(edit, value, lineEnd, marker, protectedRanges, marker.digits && nextOrdinal(nextOrdinal(marker.digits)))
+  return withRenumber(edit, value, lineEnd, marker, kind, protectedRanges, marker.ordinal && nextOrdinal(nextOrdinal(marker.ordinal, kind), kind))
 }
 
 /** `edit` that removes an ordered item's marker, with the items below moved
@@ -157,11 +287,16 @@ export function listLineBreakEdit(
 function removeMarker(
   edit: ListLineBreakEdit,
   value: string,
+  lineStart: number,
   lineEnd: number,
   marker: ListMarker,
   protectedRanges: readonly ProtectedRange[],
 ): ListLineBreakEdit {
-  return withRenumber(edit, value, lineEnd, marker, protectedRanges, marker.digits)
+  return withRenumber(edit, value, lineEnd, marker, markerKind(value, lineStart, marker), protectedRanges, marker.ordinal)
+}
+
+function markerKind(value: string, lineStart: number, marker: ListMarker): OrdinalKind {
+  return ordinalKind(marker.ordinal ?? '1', listLevel(value, lineStart, marker.indent.length - 1))
 }
 
 function withRenumber(
@@ -169,11 +304,12 @@ function withRenumber(
   value: string,
   lineEnd: number,
   marker: ListMarker,
+  kind: OrdinalKind,
   protectedRanges: readonly ProtectedRange[],
   first: string | null,
 ): ListLineBreakEdit {
   if (first === null) return edit
-  const renumber = renumberFollowing(value, lineEnd, marker, protectedRanges, first)
+  const renumber = renumberFollowing(value, lineEnd, marker, kind, protectedRanges, first)
   if (renumber.length) edit.renumber = renumber
   return edit
 }
@@ -198,11 +334,12 @@ export function renumberFollowing(
   value: string,
   lineEnd: number,
   marker: ListMarker,
+  kind: OrdinalKind,
   protectedRanges: readonly ProtectedRange[],
   first: string,
 ): ListLineBreakEdit[] {
   const writes: ListLineBreakEdit[] = []
-  let typed = marker.digits!
+  let typed = marker.ordinal!
   let assigned = first
   let pos = lineEnd
   while (pos < value.length) {
@@ -213,21 +350,21 @@ export function renumberFollowing(
     const line = value.slice(start, end)
     if (line.trim() === '') break
     const sibling = parseMarker(line)
-    if (sibling && sibling.indent === marker.indent && sibling.digits !== null) {
+    if (sibling && sibling.indent === marker.indent && sibling.ordinal !== null) {
       if (sibling.delimiter !== marker.delimiter) break
-      typed = nextOrdinal(typed)
-      if (sibling.digits !== typed) break
+      typed = nextOrdinal(typed, kind)
+      if (sibling.ordinal !== typed) break
       const digitsStart = start + sibling.indent.length
-      const digitsEnd = digitsStart + sibling.digits.length
+      const digitsEnd = digitsStart + sibling.ordinal.length
       if (protectedRanges.some(range => range.start < digitsEnd && digitsStart < range.end)) break
-      if (sibling.digits !== assigned) {
+      if (sibling.ordinal !== assigned) {
         writes.push({ start: digitsStart, end: digitsEnd, insert: assigned })
-        const grown = assigned.length - sibling.digits.length
-        // The text column as typed: indent, digits, one delimiter character, gap.
+        const grown = assigned.length - sibling.ordinal.length
+        // The text column as typed: indent, number, one delimiter character, gap.
         const column = digitsEnd - start + 1 + sibling.gap.length
         if (grown) writes.push(...nestedShifts(value, end, sibling.indent.length, column, grown))
       }
-      assigned = nextOrdinal(assigned)
+      assigned = nextOrdinal(assigned, kind)
       continue
     }
     const indent = /^[ \t]*/.exec(line)![0]
@@ -305,10 +442,10 @@ export function listMarkerBackspaceEdit(
   const newline = value.indexOf('\n', caret)
   const lineEnd = newline === -1 ? value.length : newline
   const line = value.slice(lineStart, lineEnd)
-  const marker = parseMarker(line)
+  const marker = markerAt(value, lineStart)
   if (!marker || caret - lineStart !== marker.contentStart) return null
   if (line.slice(marker.contentStart).trim() === '') {
-    return removeMarker({ start: lineStart, end: lineEnd, insert: '' }, value, lineEnd, marker, protectedRanges)
+    return removeMarker({ start: lineStart, end: lineEnd, insert: '' }, value, lineStart, lineEnd, marker, protectedRanges)
   }
   return { start: lineStart + marker.indent.length, end: caret, insert: '' }
 }

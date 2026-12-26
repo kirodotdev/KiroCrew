@@ -6,20 +6,26 @@
  * literal spaces after the line's own leading whitespace, two per level or the
  * parent item's text column under an ordered marker.
  *
- * A numbered item that changes level is counted at the level it lands on.
- * CommonMark starts a list at its first item's number, so a `2.` moved under
- * `1.` and left as typed opens a nested list that begins at 2 (see `Run`).
+ * A numbered item that changes level is counted and styled at the level it
+ * lands on: `1.`, then `a.`, then `i.`, and round again, with a bullet moving
+ * through `-`, `*` and `+` the same way (see `Run`).
  */
 
 import {
+  bulletAtLevel,
+  firstOrdinal,
   indentShift,
-  isListLine,
+  kindAtLevel,
   listContentColumn,
+  listLevel,
+  markerAt,
   nestedShifts,
   nextOrdinal,
+  ordinalKind,
   parseMarker,
   renumberFollowing,
   type ListMarker,
+  type OrdinalKind,
 } from './composerListContinuation'
 
 /** One indent level. */
@@ -41,6 +47,12 @@ interface Splice {
   rewrite?: true
 }
 
+/** A selected child's number as typed and as this key press gave it, so its next sibling counts on from it. */
+interface Renamed {
+  typed: string
+  assigned: string
+}
+
 /**
  * The numbered items one key press moves to another level together: the first
  * selected one and the selected siblings that count on from it.
@@ -60,6 +72,11 @@ interface Splice {
 interface Run {
   /** The number the first item had. */
   firstTyped: string
+  /** How the items counted as typed, and how they count at the level they land on. */
+  kind: OrdinalKind
+  newKind: OrdinalKind
+  /** The delimiter at the landing level: its numbered parent's. */
+  delimiter: string
   /** The last item so far: its marker as typed, its new number, its line's end. */
   last: ListMarker
   lastNew: string
@@ -94,7 +111,7 @@ function nearestListLineAbove(value: string, lineStart: number, maxIndent: numbe
   for (let end = lineStart - 1; end > 0;) {
     const start = value.lastIndexOf('\n', end - 1) + 1
     const line = value.slice(start, end)
-    if (isListLine(line) && leadingWidth(line) <= maxIndent) return line
+    if (markerAt(value, start) && leadingWidth(line) <= maxIndent) return line
     end = start - 1
   }
   return null
@@ -163,11 +180,6 @@ function widened(value: string, step: Splice, columns: number): Splice {
   return { at: move.start, removed: step.removed + move.end - move.start, insert: pad + move.insert }
 }
 
-/** 1 in the zero padding of `digits`: `07` gives `01`. */
-function firstOrdinal(digits: string): string {
-  return digits.length > 1 && digits.startsWith('0') ? '1'.padStart(digits.length, '0') : '1'
-}
-
 /** `text` with the `splices` that start inside it applied. */
 function applied(text: string, splices: readonly Splice[]): string {
   let next = ''
@@ -197,7 +209,7 @@ function openRun(
   before: string,
 ): Run | null {
   const marker = parseMarker(value.slice(line.start, line.end))
-  if (!marker?.digits) return null
+  if (!marker?.ordinal) return null
   const anchor = nearestListLineAbove(value, line.start, outdent ? indent - 1 : indent)
   if (anchor === null || (!outdent && leadingWidth(anchor) !== indent)) return null
   // The item the run lands behind: on Tab the last one already at the landing
@@ -205,17 +217,25 @@ function openRun(
   const landing = outdent ? step.at - line.start : indent + step.insert.length
   const above = nearestListLineAbove(before, before.length, outdent ? indent - 1 : landing)
   const neighbour = above !== null && leadingWidth(above) === landing ? parseMarker(above) : null
-  const upper = neighbour?.digits && neighbour.delimiter === marker.delimiter ? neighbour : null
+  const parent = nearestListLineAbove(value, line.start, landing - 1)
+  const delimiter = (parent && parseMarker(parent)?.delimiter) || neighbour?.delimiter || marker.delimiter!
+  const upper = neighbour?.ordinal && neighbour.delimiter === delimiter ? neighbour : null
+  const level = listLevel(value, line.start, landing - 1)
+  // The level's own style, unless the item above it already counts in another.
+  const newKind = upper ? ordinalKind(upper.ordinal!, level) : kindAtLevel(level)
   // The items below are still as typed, so they are matched against the number
   // the parent-level item above had before this key press.
   const typed = parseMarker(anchor)
   return {
-    firstTyped: marker.digits,
+    firstTyped: marker.ordinal,
+    kind: ordinalKind(marker.ordinal, listLevel(value, line.start, indent - 1)),
+    newKind,
+    delimiter,
     last: marker,
-    lastNew: upper ? nextOrdinal(upper.digits!) : firstOrdinal(marker.digits),
+    lastNew: upper ? nextOrdinal(upper.ordinal!, newKind) : firstOrdinal(newKind, marker.ordinal),
     lastEnd: line.end,
     landing,
-    upper: outdent && upper && typed?.digits && typed.delimiter === marker.delimiter ? typed : null,
+    upper: outdent && upper && typed?.ordinal && typed.delimiter === delimiter ? typed : null,
   }
 }
 
@@ -236,7 +256,7 @@ function levelResumes(value: string, lineEnd: number, indent: number): number {
 
 /** Whether the item with `marker` counts on from `run`'s last item as typed. */
 function continues(run: Run, marker: ListMarker | null): marker is ListMarker {
-  return !!marker?.digits && marker.delimiter === run.last.delimiter && marker.digits === nextOrdinal(run.last.digits!)
+  return !!marker?.ordinal && marker.delimiter === run.last.delimiter && marker.ordinal === nextOrdinal(run.last.ordinal!, run.kind)
 }
 
 /**
@@ -249,12 +269,12 @@ function continues(run: Run, marker: ListMarker | null): marker is ListMarker {
  */
 function followers(value: string, limit: number, run: Run, outdent: boolean, selected: number): Splice[] {
   const scope = value.slice(0, limit)
-  const below = (marker: ListMarker, first: string) => renumberFollowing(scope, run.lastEnd, marker, [], first)
+  const below = (marker: ListMarker, kind: OrdinalKind, first: string) => renumberFollowing(scope, run.lastEnd, marker, kind, [], first)
   const level = run.last.indent.length
   // How far the old level falls short of the last item's new text column, and
   // how much of that its number's extra digits account for.
   const short = run.landing + run.lastNew.length + 1 + run.last.gap.length - level
-  const gained = run.upper ? run.lastNew.length - run.upper.digits!.length : 0
+  const gained = run.upper ? run.lastNew.length - run.upper.ordinal!.length : 0
   const nested = short <= Math.max(0, gained)
   const writes = outdent
     ? [
@@ -263,10 +283,10 @@ function followers(value: string, limit: number, run: Run, outdent: boolean, sel
           ? nestedShifts(scope, levelResumes(scope, run.lastEnd, level), run.landing, level, short)
             .filter(move => move.start > selected)
           : []),
-        ...(nested ? below(run.last, firstOrdinal(run.last.digits!)) : []),
-        ...(run.upper ? below(run.upper, nextOrdinal(run.lastNew)) : []),
+        ...(nested ? below(run.last, run.kind, firstOrdinal(run.kind, run.last.ordinal!)) : []),
+        ...(run.upper ? below(run.upper, run.newKind, nextOrdinal(run.lastNew, run.newKind)) : []),
       ]
-    : below(run.last, run.firstTyped)
+    : below(run.last, run.kind, run.firstTyped)
   return writes.map((write): Splice => ({ at: write.start, removed: write.end - write.start, insert: write.insert, rewrite: true }))
 }
 
@@ -297,7 +317,7 @@ export function listIndentEdit(
   // where they can, so the selection moves as one block. `grow` is how many
   // digits an item's number gained, which its selected children step further by.
   const splices: Splice[] = []
-  const items: { indent: number; splice: Splice | null; grow: number }[] = []
+  const items: { indent: number; splice: Splice | null; grow: number; level: number; renamed?: Renamed }[] = []
   let run: Run | null = null
   const selected = lineBounds(value, starts[starts.length - 1]).end
   const closeRun = (limit: number) => {
@@ -307,7 +327,8 @@ export function listIndentEdit(
   for (const lineStart of starts) {
     const line = lineBounds(value, lineStart)
     const text = value.slice(line.start, line.end)
-    if (!isListLine(text)) continue
+    const marker = markerAt(value, lineStart)
+    if (!marker) continue
     const indent = leadingWidth(text)
     while (items.length > 0 && items[items.length - 1].indent > indent) items.pop()
     const sibling = items[items.length - 1]?.indent === indent ? items.pop() : undefined
@@ -318,35 +339,56 @@ export function listIndentEdit(
     if (!splice) {
       // Shift+Tab cannot move a line with no indentation. It stays where it is and
       // is counted like an unselected line: it ends no run and leads no child.
-      items.push({ indent, splice, grow: 0 })
+      items.push({ indent, splice, grow: 0, level: listLevel(value, lineStart, indent - 1) })
       continue
     }
     splices.push(followed && parent ? widened(value, followed, parent.grow) : splice)
+    const level = followed && lead
+      ? lead.level + (sibling ? 0 : 1)
+      : listLevel(value, lineStart, (outdent ? splice.at - lineStart : indent + splice.insert.length) - 1)
+    if (marker.bullet && marker.bullet !== bulletAtLevel(level)) {
+      splices.push({ at: lineStart + indent, removed: 1, insert: bulletAtLevel(level), rewrite: true })
+    }
     let grow = followed && parent ? parent.grow : 0
+    let renamed: Renamed | undefined
+    if (parent?.splice && marker.ordinal) {
+      // A child that moves with its parent takes the style of the level it lands on.
+      const typedKind = ordinalKind(marker.ordinal, listLevel(value, lineStart, indent - 1))
+      const kind = kindAtLevel(level)
+      if (typedKind !== kind) {
+        const before = sibling?.renamed
+        const continued = before && nextOrdinal(before.typed, typedKind) === marker.ordinal
+        const assigned = continued ? nextOrdinal(before.assigned, kind) : firstOrdinal(kind, marker.ordinal)
+        splices.push({ at: lineStart + indent, removed: marker.ordinal.length, insert: assigned, rewrite: true })
+        renamed = { typed: marker.ordinal, assigned }
+        grow += assigned.length - marker.ordinal.length
+      }
+    }
     if (!parent?.splice) {
       // Not under a selected item that moves, so its level changes with this key press.
-      const marker = parseMarker(text)
       if (!sibling) {
         closeRun(lineStart)
         run = openRun(value, line, indent, splice, outdent, applied(value.slice(0, lineStart), splices))
       } else if (run && followed && continues(run, marker)) {
         run.last = marker
-        run.lastNew = nextOrdinal(run.lastNew)
+        run.lastNew = nextOrdinal(run.lastNew, run.newKind)
         run.lastEnd = line.end
       } else {
         // Off the count: its number and those below it are the user's own.
         run = null
       }
-      if (run && marker?.digits) {
+      if (run && marker?.ordinal) {
         // This line opened the run or counts on in it.
-        const typed = marker.digits
-        if (run.lastNew !== typed) {
-          splices.push({ at: lineStart + indent, removed: typed.length, insert: run.lastNew, rewrite: true })
+        const typed = marker.ordinal
+        const reworded = marker.delimiter !== run.delimiter
+        if (run.lastNew !== typed || reworded) {
+          const insert = reworded ? run.lastNew + run.delimiter : run.lastNew
+          splices.push({ at: lineStart + indent, removed: typed.length + (reworded ? 1 : 0), insert, rewrite: true })
         }
         grow = run.lastNew.length - typed.length
       }
     }
-    items.push({ indent, splice, grow })
+    items.push({ indent, splice, grow, level, renamed })
   }
   closeRun(value.length)
   if (splices.length === 0) return null
@@ -365,5 +407,10 @@ export function listIndentEdit(
 
 /** True when any line of `value` is a list line, so Tab may indent somewhere. */
 export function hasListLine(value: string): boolean {
-  return value.split('\n').some(isListLine)
+  let start = 0
+  for (const line of value.split('\n')) {
+    if (markerAt(value, start)) return true
+    start += line.length + 1
+  }
+  return false
 }
