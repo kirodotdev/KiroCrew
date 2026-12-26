@@ -1032,6 +1032,14 @@ from kiro_crew.dashboard.handlers.aws_project_profile import (  # noqa: E402, F4
     api_aws_project_profile_put,
 )
 
+# The card for Bots that something else took out of config.json (Settings > Security).
+from kiro_crew.dashboard.handlers.bots_missing import (  # noqa: E402, F401
+    api_bots_missing,
+    api_bots_missing_keep,
+    api_bots_missing_put_back,
+    api_bots_missing_undo,
+)
+
 # Quick asks: the parked ``ask`` op's poll (internal) and the owner's answer.
 from kiro_crew.dashboard.handlers.browser_ask import (  # noqa: E402, F401
     api_browser_ask_answer,

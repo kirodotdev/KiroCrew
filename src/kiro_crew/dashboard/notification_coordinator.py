@@ -142,6 +142,21 @@ def names_restricted_chat(state: Any, note: dict[str, Any]) -> bool:
     return False
 
 
+def _with_transcript_key(state: Any, meta: dict | None) -> dict | None:
+    """*meta* with the transcript key of the open tab its ``slot`` names, unless it has one.
+
+    Resume chat needs it once the tab closes: a cron or Task Runner tab is not named
+    after its transcript. Only the gateway's own notes pass here; an app pushes its
+    note to the bus.
+    """
+    if not meta or not meta.get("slot") or "history_key" in meta:
+        return meta
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+
+    slot = state.get_slot(meta["slot"])
+    return meta if slot is None else {**meta, "history_key": slot_history_key(slot)}
+
+
 def dnd_suppresses(state: Any) -> bool:
     """Whether the gateway's Do Not Disturb is on, timed or manual (``notifications/dnd.py``).
 
@@ -285,7 +300,7 @@ class NotificationCoordinator:
                 kind,
                 title,
                 body,
-                meta,
+                _with_transcript_key(state, meta),
                 url=url,
                 actions=actions,
                 channel=channel,

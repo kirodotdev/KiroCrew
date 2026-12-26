@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from kiro_crew.execution_context import ExecutionContext
     from kiro_crew.repeat_loop import RepeatLoopTracker
     from kiro_crew.security import StreamRedactor
+    from kiro_crew.shared_crew.turn_sender import Senders
     from kiro_crew.start_priority import StartPriority
 
 
@@ -120,6 +121,8 @@ class _ChatTurn:
     _directive_channel_origin: "bool"
     _directive_source_channels: "tuple[str, ...]"
     _directive_owner_origin: "bool"
+    _directive_teammate_origin: "Senders"
+    _directive_rests_on: "Senders"
     _commands_off: "bool"
     _expansions_off: "bool"
     _recovery_echo_owed: "bool"
@@ -178,6 +181,11 @@ class _ChatTurn:
     # it names. The guest's next turn runs on this session, or resumes it, and reads what is in
     # it, so the message goes in without what the owner keeps beside the chat. Set at admission.
     _guest_session: "bool"
+    # Others read this session: the guest above, or a group whose one session answers every
+    # member (``is_shared_session_key``). The message goes in on the minimal build, as the channel's
+    # own does, without folder, board, persona or hook output. A group's agent has its tools, so
+    # its session still takes what was put into this very chat. Set at admission.
+    _shared_session: "bool"
     # This attempt sent its hooks' agentSpawn output (a first prompt) or took the kept-copy
     # arm (``turn_dispatch_gates``). Set in __init__ so every exit can read it.
     _agent_spawn_context_sent: "bool"
@@ -365,7 +373,7 @@ class _ChatTurn:
     # Another sender's words were put in front of this turn's prompt (a history
     # replay, a stopped turn's request, an interrupted request, queued notes or merge
     # cards) or reached it while it ran, so the turn does not report as a sub-agent
-    # run's agent (``queue_drain.turn_reported_agent``).
+    # run's agent (``queue_report.turn_reported_agent``).
     _carries_others_words: "bool"
     _recovery_turn_id: "str"
     _refusal_notices: "list[str]"
@@ -567,6 +575,8 @@ class _ChatTurn:
         _directive_channel_origin: "bool",
         _directive_owner_origin: "bool",
         _directive_source_channels: "tuple[str, ...]" = (),
+        _directive_teammate_origin: "Senders" = (),
+        _directive_rests_on: "Senders" = (),
         _commands_off: "bool",
         _expansions_off: "bool",
         _recovery_echo_owed: "bool",
@@ -624,6 +634,8 @@ class _ChatTurn:
         self._directive_channel_origin = _directive_channel_origin
         self._directive_source_channels = tuple(_directive_source_channels)
         self._directive_owner_origin = _directive_owner_origin
+        self._directive_teammate_origin = _directive_teammate_origin
+        self._directive_rests_on = _directive_rests_on
         self._commands_off = _commands_off
         self._expansions_off = _expansions_off
         self._recovery_echo_owed = _recovery_echo_owed
@@ -651,6 +663,7 @@ class _ChatTurn:
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False
         self._guest_session = False
+        self._shared_session = False
         self._applied_turn_effort = ""
         self._agent_cancel_event = None
         # No admission reservation until the context-builder branch opens one.

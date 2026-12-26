@@ -35,12 +35,13 @@ nor removed does the config save itself fail, rather than leave an older file vo
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import secrets
 import stat
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from kiro_crew.atomic_write import atomic_write
@@ -239,3 +240,30 @@ def _withdraw() -> None:
         for _replaced, _ident, held in run:
             _close(held)
     _PUBLISHED.clear()
+
+
+#: Per thread, not a context variable: a task or thread started inside must not inherit it.
+_upkeep = threading.local()
+
+
+@contextlib.contextmanager
+def upkeep(own: bool = True) -> Iterator[None]:
+    """Mark the ``config.json`` writes of this thread inside as Kiro Crew's own upkeep.
+
+    A load that brings an old or emptied file up to date, or the version stamp at a start, is
+    on the way to something else, which can be ``kirocrew config restore ID``: every command
+    loads first. Such a write keeps versions as any save does but deletes none, or the version
+    the owner named would be gone before the restore looks for it. The outermost mark counts:
+    the config watcher says ``False`` around its load, which ends a write by another program.
+    """
+    before = getattr(_upkeep, "own", None)
+    _upkeep.own = own if before is None else before
+    try:
+        yield
+    finally:
+        _upkeep.own = before
+
+
+def in_upkeep() -> bool:
+    """Whether what this thread writes now is such a write."""
+    return bool(getattr(_upkeep, "own", None))

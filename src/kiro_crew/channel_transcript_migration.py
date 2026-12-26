@@ -72,6 +72,7 @@ from kiro_crew.history import (
 from kiro_crew.history_projection import DISPLAY_ONLY_ROLES
 from kiro_crew.history_rewrite import is_utf8_file, rewrite_transcript, undecodable_copies
 from kiro_crew.messaging.link import is_channel_session_key
+from kiro_crew.platform_compat import is_link_or_junction
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
@@ -505,7 +506,37 @@ def _migrate_one(
         # loss can bring back the old channel transcript with the orphan gone. A
         # failed sync raises, so the orphan is kept for the next pass.
         fsync_dir(channel_path.parent)
+        _unname_record(log._dir, orphan_stem)
         return log.delete_session(orphan_stem, keep_archive=True)
+
+
+def _unname_record(sessions_dir: Path, stem: str) -> None:
+    """Let the retired copy's archive record name no chat: the channel chat's delete takes it.
+
+    One naming the copy would outlive that delete, which knows only the channel chat.
+    The caller holds *stem*'s lock. Raises ``OSError``, so the copy stays for a later pass.
+    """
+    # circular import: history_archive_text imports history.
+    from kiro_crew.history_archive_text import (
+        _live_identity,
+        _read_record,
+        _record_file,
+        _record_lock,
+        _write_record,
+        restore_rotated_record,
+    )
+
+    restore_rotated_record(sessions_dir, stem)  # the copy's own, should it be set aside
+    record = _record_file(sessions_dir, stem)
+    archive_dir = record.parent.parent
+    if is_link_or_junction(archive_dir) or is_link_or_junction(record.parent):
+        return
+    if not record.exists():
+        return
+    with _record_lock(archive_dir):
+        head, segments, owner = _read_record(record)
+        if isinstance(owner, str) and owner == _live_identity(record, owner):
+            _write_record(record, head, segments, fsync=True)
 
 
 def migrate_channel_transcripts(

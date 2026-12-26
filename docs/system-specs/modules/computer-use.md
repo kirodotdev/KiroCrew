@@ -968,7 +968,7 @@ the point.
 | Route | Auth | Caller |
 |---|---|---|
 | `GET /api/computer-use/config` | cookie (browser) | Settings panel |
-| `PUT /api/computer-use/config` | cookie (browser), owner only | Settings panel |
+| `PUT /api/computer-use/config` | cookie (browser), owner only; a teammate 403 `owner_only` (`computer_use.write`) | Settings panel |
 | `GET /api/computer-use/setup` | cookie (browser), owner only | Settings setup card and dialog |
 | `POST /api/computer-use/setup` | cookie (browser), owner only, CSRF | Settings setup dialog |
 | `POST /api/computer-use/invoke` | loopback + `X-Internal-Secret` | the stdio shim ONLY |
@@ -4669,7 +4669,7 @@ and
 too. Each checks, in order: the
 internal secret, 403 `internal_secret_required`; `require_owner_dashboard_request`, 403
 `owner_only` for an app token, an anonymous caller or a non-owner session; a teammate,
-403 `owner_only` by the path row `teammate_access.COMPUTER_USE_LIVE_PATH_PREFIXES`
+403 `owner_only` by the `desktop.watch` row of `teammate_rules.OWNER_RULES`
 ([shared-crew spec](shared-crew.md#what-a-teammate-may-do)); a 4 KiB body cap; a slot
 this dashboard owns, else 404 `unknown_session`; well-formed fields, else 400
 `invalid_visible`, `invalid_client`, `invalid_run`, `invalid_seq` or `invalid_stream`; a
@@ -9272,8 +9272,80 @@ gets none. The frame carries no pixels and no window text beyond the app name.
 
 **The panel** (`website/src/pages/desktop-agent/`) shows one of four faces
 (`useIslandView`): the orb it rests as, the input row, a run's one-row face and the
-opened run, on a transparent window that takes the size of what it shows. The
-document paints nothing from its first frame: on the panel's own path a script in
+opened run, on a transparent window that takes the size of what it shows.
+
+**Hiding the panel.** The person takes it off the screen in three ways, each only
+while nothing is live: its own button (`HideButton`, a small cross named `Hide Ask Kiro
+Crew`), Escape while the panel has the keyboard, and the menu bar's item, which reads
+`Hide Ask Kiro Crew` while the panel is on screen with nothing live
+("The menu bar item", below). An orb at rest has not got the keys and hears no
+Escape, so the pointer needs a way of its own. `faceRuling` says which faces have the
+button (`hide`): the orb at rest, every form of the input row, and a run that did not
+get done, whose face stays until it is opened. A live run has none, since its Stop has
+that place, and neither has a card, which waits for its answer, an ending that goes by
+itself, or the opened run, which closes to one of the others. At rest it stands in the
+slot, where a run has its Stop, and shows while the pointer is over the panel or the
+panel has the keyboard (`useOrbReveal` with `anyFocus`); else it is `sr-only`, after the
+orb in the order, so Tab and a screen reader reach it. An older app whose window keeps its
+center (no `pinsPanelOrigin`) has none at rest: the face would grow both ways there and
+bring it under a pointer that rests on the ghost. The face grows right for it, from
+36 to 70 pt, inside room the window took first, like any other change of size, so the
+ghost never moves. On the other faces it ends the first row in a group of its own, always in view. The click that
+activates the panel, while another app has the keys, does nothing on the page but on this
+button: a person may click only to get to the panel, and Send, a choice or Allow under the
+pointer would act. macOS hands the window that click (`acceptFirstMouse`), and
+`panel-window.js` stops its press (`before-mouse-event`), one each time the panel gets the
+keys by a click, heard without them or within 200 ms after them; keys the shell gave itself
+(`show`) stop none. Both the contents and the window tell of the keys, since either can stay
+silent on macOS, and no event is trusted to come: once a press was stopped every later one
+goes on, until the keys are seen to go, so the panel always answers a second click. The page hears where that
+press went down and came up (`desktop-agent:first-click`). It marks the press as input on the
+panel, or the takeover check would pause a run for it, and presses the button if both places
+are on it (`useFirstClick`), on the still copy too while that covers a face that waits. An older page hears nothing and an older app sends nothing,
+so there such a click only activates the panel. While a recording the shortcut sent is still
+written down its request goes by itself, so the panel counts as live to the shell, has no
+button (`sendsHeard`) and stays at an Escape, and a Stop from the menu bar takes the send back.
+What it does and one way back stand in one line (`DesktopAgentHide.tsx`): `Hide.`, or `Stop and
+hide.` while the panel listens or reads aloud, then `Open it again with` the shortcut the app
+holds now, else `Open it again from the menu bar.` while its icon is shown, else no second
+sentence. The app's config answer says both (`registered`, `menuBarIcon`): the stored shortcut
+may be another program's, and the icon can be turned off. The page reads it as the panel shows
+and again as the pointer or the focus comes onto the button, and names no way back until that
+read answers. The line is the
+button's accessible description, and the face's last row once the pointer or a keyboard's
+focus was on the button for 500 ms (`HIDE_TIP_MS`). It is a row and not a tooltip: a bubble
+of the page is cut at the small window's edge, and macOS shows a native one only for the
+active app, which Kiro Crew is not while the panel rests over another. It is no wider than
+its face, so the button stays under the pointer. At rest it widens the face to 240 CSS pixels
+at most, and never past the display's right edge at the page's zoom, where the shell would
+move the window left. Beside the voice's stop, and beside any two other
+buttons (New or Send, and the switch; a failed voice's two ways out), a hairline sets the button apart, so it stands in a
+group of its own.
+
+A click on the panel makes Kiro Crew the active app, whatever it lands on. macOS lets a click
+pass without that only on a real `NSPanel`, whose own start sets the window server's bit for
+it; Electron's `type: 'panel'` is an `NSWindow` with that style read back, and nothing Electron
+offers sets the bit. So the front is given back as the panel hides (`front-return.js`): the shell
+reads at that click which app was in front before (`lsappinfo`'s list, front first) and at the
+hide opens its bundle, as a click on its Dock tile would. It does so only for a click on the
+panel that made Kiro Crew active, while no other app and no other window of Kiro Crew had the
+keys since, when the panel hides with the keys, is not asked for again meanwhile, and that app
+still runs. Known limits: until the panel hides, Kiro Crew stays in front after a
+click, also after Send or Allow, since the keys followed the click and the next words may be for
+the panel; and Finder is not brought back, since opened with no window it makes one.
+
+The button
+and the Escape that hides are one act (`useDesktopAgentPanel.ts` `hidePanel`): listening,
+or a start of it still out, ends as Stop listening ends it, the field keeps its draft and
+the window hides. The button also stops a reply read with no session open, which Escape
+leaves playing (`closePanel`). They differ in a hands-free session too: there two Escapes end the listening
+and a third hides, since a key can be a stray one, while one press on the button does
+both, since a click on it is meant. A hidden panel comes back only by a summons (the
+shortcut, the menu bar's Ask, the Ask link): no wake, unlock, display change, reload of
+its document, gateway restart or settings change shows it, and there is no timer that
+hides the orb (`desktop-agent-hide.test.js`, `DesktopAgentPage.hide.test.tsx`).
+
+The document paints nothing from its first frame: on the panel's own path a script in
 `index.html`'s head marks `<html>` (`data-desktop-agent-island`) before the body
 exists, and a head style outside every cascade layer clears the page's and the body's
 background and its ambient wash for that mark. Marked only when the page mounted, the
@@ -9354,9 +9426,9 @@ in 180 ms (`desktopAgentMotion.ts` `useSummonEntrance`), while the surface takes
 face's size. The move is on the ghost's spot alone, which nothing measures, so the
 window is never told a scaled size; under reduced motion it stands still. A summons
 (the shortcut, the tray's Ask) shows the typing face: the ghost, the field, Send once there are words, and the input switch,
-plus New once there is a last chat to leave; in voice mode it shows a listening face
+plus New while the field is empty and there is a last chat to leave; in voice mode it shows a listening face
 ([The hands-free voice session](#the-hands-free-voice-session)). The typing face is
-236 pt wide, and the first time its words pass the field's width it takes the widest
+272 pt wide, and the first time its words pass the field's width it takes the widest
 face, 340 pt, and then scrolls; its left edge stays, so the text never slides. The
 field's width is read after each layout, with what shares its row (Send comes with
 the first word), so words typed, pasted, heard or given back by a refused send all
@@ -9366,7 +9438,7 @@ face holds nothing
 but an empty field (no words, no listening, no notice, no grant card waiting on the
 person, as after Open System Settings takes the keys), it folds to the orb, with no
 timer: the panel rests as the orb (`RestOrb`, named `Ask Kiro Crew`), the idle ghost
-alone in a 36 pt circle, until Escape or a summons, and a press, Space or Enter on it
+alone in a 36 pt circle, until the person hides it (above) or a summons, and a press, Space or Enter on it
 opens typing, never the microphone. The field takes the keys with no scroll
 (`preventScroll`), and so does every control the keys are carried to; the surface and
 the page around it clip and never scroll (`overflow: clip`), so no focus and no
@@ -9483,11 +9555,11 @@ others (`KeptRow`), on every face but the orb at rest, and change none of them. 
 every face. A live run has its Stop. A microphone that is on, or a reply being read
 aloud, has a stop of its own (`VoiceStop`: two buttons, so a press begun on one never does the other's, as Pause and Resume are: Stop reading while a reply is read, then Stop
 listening), never the run's. Kept words show `Not sent` and their Send. And a row holds
-two buttons at most, the orb counted where it is one, but for three rows that hold
+two buttons at most, the orb counted where it is one, but for two rows that hold
 three: a paused run's (Stop, Resume and the orb), the opened run's head row while it is
-live (Stop, Pause or Resume, and the orb) and the request's (Send while the field holds
-words, New once a run left steps or a reply, and the switch or, in its place, the
-voice's stop).
+live (Stop, Pause or Resume, and the orb). The request's holds Send while the field holds
+words, else New once a run left steps or a reply, and the switch or, in its place, the
+voice's stop. With the button that hides the panel no row holds more than three.
 
 The voice's stop stands in a live run's own row: both stops keep their whole word, the
 level bars stand between the two while they fit, a hover reveals nothing,
@@ -10055,7 +10127,13 @@ or not done one stays unread after its face is gone, until a summons, a new run 
 that comes while the opened run shows its steps and reply is read as it comes, and so is
 one under a card's own face once that face gives way to the opened run.
 The tray's Ask shows the panel and, with nothing live, acts as the shortcut does;
-during a run the tray's own Stop is the stop.
+during a run the tray's own Stop is the stop. While the panel is on screen with nothing
+live the same item reads `Hide Ask Kiro Crew`, with no chord beside it, and hides the
+window, whose `hide` ends the listening as every hide does (below). The menu is built
+again as the panel comes on screen or leaves it (`index.js` `noteOnScreen`), and not at a
+change that leaves it there. Hide takes its turn behind the panel's calls that already
+arrived (`ipc.js` `inTurn`) and reads `live` then, so a run whose live report still waits
+at the gate, or that started under an open menu, keeps its panel.
 
 **When the panel goes away.** When the panel's document goes away during a run (its
 renderer died, it closed, or its main frame navigated), or the app quits, the
@@ -10256,7 +10334,7 @@ provider"), each `unstable`. Every refusal body is `{"error": code, "code": code
 lower_snake `code`. The order: 403
 `internal_secret_required` for the internal secret, 403 `dashboard_user_required`
 for an app token, then `require_owner_for_dashboard_caller` (a Shared Crew teammate
-is refused by path, `COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`), then 404 off macOS,
+is refused by the `desktop.watch` row of `teammate_rules.OWNER_RULES`), then 404 off macOS,
 then, for summon, ask and addressed, 409 `desktop_agent_off` while the feature preview
 is off.
 Summon reads, off the loop, the frontmost app in window order that is not Kiro Crew,
@@ -11229,7 +11307,7 @@ one closed to the tray or on another Space is shown where it is, and one still l
 reloading, or whose page has not mounted its `navigate` listener yet (`installNavigateReady`), on another origin or destroyed is `not_opened` and does not move. It adds no element: the window comes
 forward on a screen it already has.
 
-**Routing.** The request entry's last line (`DESKTOP_AGENT_SESSIONS_ROUTING`), on every ask of
+**Routing.** The request entry's routing line (`DESKTOP_AGENT_SESSIONS_ROUTING`), on every ask of
 the panel, tells the model to use these tools, never the `computer_*` tools on the Kiro Crew
 window, and to tell the person in their own language with session titles unchanged, since the
 tools answer in English. The tool descriptions do not repeat it; the bundled skill's section
@@ -11246,6 +11324,193 @@ Pinned by `test_desktop_agent_sessions.py`, `test_desktop_agent_sessions_state.p
 `test_desktop_agent_sessions_find.py`, `test_desktop_agent_sessions_routes.py`,
 `test_mcp_tools_desktop_sessions.py`, `test_mcp_shared_caller_identity.py`,
 `desktop-agent-open-in-app.test.js` and `useDesktopAgentOpen.test.ts`.
+
+### Writing and drawing on the screen
+
+The desktop agent's chat writes and draws over every app of the Mac's screen with two
+`kirocrew-core` tools: `screen_draw` and `screen_clear`
+(`mcp_tools/catalog/desktop_screen.py`). They are given, listed and refused as the session
+tools above are (`desktop_tools`, `mcp_tools.given_domains`), and on a Mac only. They are no
+`computer_*` tools: they read no app's content and send no input. Each calls a strict internal
+route, `POST /api/desktop-agent-screen/draw` or `.../clear`
+(`dashboard/handlers/desktop_agent_screen_routes.py`), which checks the caller with the
+session tools' own check: 403 for any other session, 404 off macOS, 409 `desktop_agent_off`
+with the feature preview off. A session a Slack shared user drives is refused by path. The
+request entry of every ask says that the agent can draw and when (`DESKTOP_AGENT_DRAWING`), and
+the bundled skill says how. It draws when the person asks it to write, draw, mark or point, or asks
+where something is or how to find it on the screen, and for no other answer. A chat clears only its own drawing. A chat that runs in a remote
+workspace has neither tool (`session_environment.LOCAL_ONLY_CORE_TOOLS`), and the route draws
+nothing for one. No approval card is asked for the two, in Normal, Reads, Approve for me,
+Trust or YOLO (the gate's `desktop-drawing` row, `desktop_agent.draws_unasked`). What makes that
+safe is what a drawing is held to, not that anyone agreed to it: clicks go through it, the ghost
+says whose it is, it is cleared by time, by Stop and by the next action, and no text of it lies over
+System Settings. They are not reads. The
+exemption is for these two names, from this chat's own session, on a Mac. Every other tool of the
+chat keeps its card, and so do the two from any other caller, in a mode that runs only proven
+reads, and when governance or a `confirm_tools` pattern wants the prompt.
+
+**An item** (`computer_use/drawing_items.py`) is one of a closed list of kinds: `text`, `line`,
+`arrow`, `circle`, `box`, `path` (2 to 200 points) and `ring` (around an element). It has a colour
+of eight names, one of three widths and one of three text sizes. Its points are fractions from 0 to
+1 of a display, or of the frame of the window of `app`; `in` says which, and nothing else, so an
+item at an element is on that element's window either way. Every kind but a path can name an
+`element` by its index in this chat's last `computer_get_state` instead: a ring, a circle or a box
+goes around it, a line under it, an arrow points at it (`from` names the element it starts at) and a
+text stands beside it. A path keeps its sharp corners and rounds the others. The window is then read
+again, and the item is drawn only on what is surely the element the agent was shown (`_found`),
+where it is now. The window must have the same frame as then, and both walks must be whole: neither
+cut by its budget nor narrowed for the reply. One rule finds the element (`_found`): it is at the
+same path from the window down, so each container on the way and the element have the same role,
+subrole and title and the same place among their siblings; it has a title or a value of its own (an
+icon button's description is its value), which is the same; and nothing beside it, or in its row, is
+just like it. In a row the whole row must hold the same besides, no row beside it may hold just
+that, in both walks, and a row is known by what it holds. No label of a neighbour counts. It must be
+in view too: its middle lies in every container around it that has a frame, a scroll area for one,
+and not under a header that the rows of its list scroll behind, else the sentence asks to scroll it
+into view (`_seen`). The walk leaves untitled groups out and lists what they hold in their place
+(`_is_elidable`), so outside rows a card has no name in it: a button that stays in its place while
+only the text of its card changes is taken for the same button. In every other case the item is
+refused, and the sentence asks for a new read or for points. So a very large window, a web page for
+one, takes points only. An index belongs to the window that this chat's last `computer_get_state` of
+the app read (`SnapshotIndex.last_read`, kept also when that window is closed): with another window
+of the app in front it is refused, and the sentence asks for a new read. The app is resolved and
+refused as the `computer_*` tools do it (`policy.check_app`), and a window that moved since that
+state refuses the element. Without `display` or `app` the drawing goes on the display of the app the
+run last acted on, else of the app the person had in front. A call has 1 to 24 items, and 40 are on
+the screen at most. `seconds` is 1 to 300, 15 by default. A call adds to what is shown;
+`screen_clear` first starts again. A wrong item is refused by itself; the answer (`drawn`,
+`on_screen`, `seconds`, `display`, `displays`) names each one that was `refused` or `cut`, and why.
+A call that draws nothing at all, because the run is held or the screen cannot be read, answers 409
+`not_drawn` with the reason. A field that is null or of a wrong type refuses its item; it never
+stands for the default.
+
+**A text** loses its control and format characters (so it cannot turn its direction or hide a
+part), passes `redact_via_context` whole, wraps to its display and is cut to 3 lines of 80
+characters. It is moved, not cut, when it would leave the display. Its width is not guessed: the
+drawing process says where each character ends in the font that it draws with (`measure`), a
+stand-in font for Chinese or an emoji included, and the wrap, the place and the rectangle follow
+from that. It reaches the screen as a plain string, never as markup.
+
+**The layer** is one process of the gateway's (`computer_use/annotation_proc.py`, supervised
+by `computer_use/annotation.py`): a borderless, clear window per display on every Space.
+`setIgnoresMouseEvents:` lets every click through, and the process reads no input and never
+becomes key or front. An agent's screenshot is one window's own buffer, so a drawing is never
+in one. `setSharingType: 0` keeps it out of the older kind of capture too, but a
+ScreenCaptureKit client on a newer macOS that takes the whole display, such as a screen
+share, can show it to others. Its level is 2: over application windows (0), under the
+panel (3), menus, the menu bar, the Dock, notifications and the alerts macOS shows over other
+apps, so each of those covers a drawing. The real-pointer guard leaves its windows out by the
+pid of the live child (`overlay.drawing_pid`), so a `global` click under a drawing is judged by
+the app below. Nothing has a fill. Strokes appear one after another, as a hand draws, all
+within 3 s, and at once when the person reduces motion. The process starts with the first
+drawing and is killed with the last: its end is what clears the screen.
+
+**One way onto the screen.** A call first asks whether the chat may draw, before anything is read.
+Then it has the process measure its texts, and after that finds the app and its elements; the watch
+goes on meanwhile. Then it takes the turn, reads the screen and the switches once, judges by that
+one reading the marks that are there and the new ones alike, and passes one gate, with no wait
+between it and the send. The gate looks at a counter that the route read before its first wait: an
+acting call, as it begins and again when it is over, Pause, Stop, the run's end and Computer Use
+turned off raise it, and a call it moved on for draws nothing. The same is asked once more in the
+step that writes the scene to the process. A clear is noted on the calls under way, for its own chat
+alone, so it touches nothing of another chat's, and the failed turn of a chat that is not the one of
+the run or of the drawing does nothing. The watch reads and judges the same way every 250 ms, from
+read to read, while something is shown. The reads run on computer use's own workers
+(`dispatch_pool.run_dispatch`), so a hung one does not hold the gateway's exit. Each has a limit (2
+s, and 15 s to find an app and its elements); no answer is a no. What is shown stands on one read of
+the screen for half a second at most (`LATE_SECS`), counted from that read: by then the process has
+shown the scene and the watch's next look is over, whatever they waited for (the turn, the read, a
+measurement, the process's answer), or the process is killed and everything goes. The process keeps
+that end by itself: each scene and each keep carries the moment, by the clock every process of a Mac
+shares, and nothing else renews it, so a stalled gateway leaves nothing on the screen, and a scene
+that comes out of the pipe too late, or takes too long to make, is not shown. That look begins 250
+ms after the read, not after the answer. So what may not be on the screen beside a drawing finds it
+gone within half a second at the worst. A call whose scene was not shown in time fails as for any
+other fault. A process that is new, or cleared itself, shows an empty scene, and nothing of the old
+one is sent again. A call that was stopped, or whose chat may not draw any more, is refused before
+it touches the screen, so it takes no other chat's drawing away.
+
+**One scene, one end.** All that is shown ends together: a call that draws sets the end for
+everything, its `seconds` from then on. One whose items were all refused changes no end.
+
+**The rule** (`computer_use/drawing_screen_macos.py`, `why_not`) reads the window list (numbers,
+owners, layers and bounds, never a title), the displays, the lock, and whether secure keyboard entry
+is on (`IsSecureEventInputEnabled`, one flag, no permission). While it is on a password field has
+the focus, in whatever app, so nothing is drawn and what is shown goes. A terminal can keep it on
+for good; then nothing can be drawn, and the refusal says so. A program is named by its file, not by
+its translated name. A macOS security or permission window is not looked up in a list, which would
+always miss one: a window of a program under `/System` counts as one unless the program is a known
+part of the desktop (`SHELL`), a known helper (`HELPERS`), an app or an input method, or one of nine
+utilities named by its whole path (`UTILITIES`; About This Mac is one). What handles passwords is on
+none of the lists: Ticket Viewer, Directory Utility, and the windows of AirPlay, Quick Look, Siri
+and Writing Tools, which can ask for a password or for consent. An app whose own work is passwords
+or consent counts as one wherever macOS keeps it, by its name and by any program inside its bundle
+(`SECRET_APPS`: Keychain Access, Passwords, Migration Assistant, Siri). An app that only asks for a
+password at times, such as Mail or Screen Sharing, is an ordinary one, and secure keyboard entry
+tells of its field. A window of such a program, or of System Settings, whose place cannot be read
+makes the screen unreadable; one of no size does not. Any other window whose place cannot be read
+counts as over everything below it. A window covers a mark on whatever layer it is, but for the
+desktop's own parts and Kiro Crew's floating ones, and only where it lies over a stroke with its
+edge, over a text's rectangle, or over an element the item names: a ring or an arrow never shows the
+way to a control that is hidden. The ghost beside a stroke is judged as a mark is, and stands where
+no window covers it. For an item on the display, which lies over ordinary windows, only a window
+over the drawing's own layer counts, and only over the ghost: no drawing stays without what says
+whose it is. A window can be drawn on only on layer 0.
+
+| What ends it | What goes | How soon |
+|---|---|---|
+| The scene's end, by the gateway's clock and the child's | all | at the second |
+| `screen_clear` of the chat that drew it | all; the answer comes when a drawing in the making is gone too | at once |
+| The run's next acting `computer_*` call, a launch too | all | before its input is sent |
+| Pause and Stop from the panel, the menu bar or the shortcut, and the person taking the app back; another desktop chat's ask; a turn that was stopped or failed | all | at once |
+| Computer Use turned off | all | at once; half a second when a policy or a file did it |
+| Ask Kiro Crew turned off, the chat closed | all | half a second |
+| The screen locked, or its lock unknown | all | half a second |
+| Secure keyboard entry on, or not readable | all, and nothing new | half a second |
+| A macOS security or permission window opened, or a window whose program cannot be read | all, and nothing new | half a second |
+| The displays changed (an id, a place or a size), or the screen could not be read in time, by the watch or by a second call | all | half a second |
+| Its window moved, closed, hid, or is covered at that place | that window's items | half a second |
+| The person scrolls, or presses a key or a mouse button, anywhere | every window's items; what is on the display stays | half a second |
+| A System Settings window under a text | that text; a stroke stays | half a second |
+| Half a second after a read of the screen the scene was not shown, or the next look not over: a slow read, a call that has the turn, or a child that does not answer | all: the child is killed | half a second |
+| The gateway stalled, or its watch ended | all, by the child itself | half a second |
+| The gateway ended or crashed | all: the child's input ends | at once |
+
+An acting call kills the child from its own thread, so a busy event loop does not keep the drawing
+up, and waits until it has exited, at most 0.3 s; then the input is sent, confirmed or not: an
+action is never refused because of a drawing. What was drawn while the act was on its way goes in
+the same way when it is over. A process that was killed and has not exited is kept as ours: no
+second one is started beside it, and `screen_clear` answers 409 `not_cleared`. It does not wait
+behind a read of the screen, and not at all when no child runs. So the agent acts first and draws
+last. The person's own scroll, click or key press is read from the idle time of those events alone,
+so one in the panel or in another app takes the marks on windows away too: to type the next question
+clears them, and a note on the display stays. It neither pauses the run nor makes an app its target.
+
+A turn that ends as it should leaves the drawing: the reply that says "press this one" ends the
+turn. After it a new one is refused, on the latch `open_in_app` waits on. An end that lands while a
+drawing is made wins: one marked before its scene is sent is not sent, and one marked later is taken
+down. Nothing is put back. A stroke that would go past the edge of its display, with its width, is
+refused, and the answer names the display of each item that is not on the call's own. A panel's Stop
+is on the screen only during a run; after it the drawing ends by its time, by `screen_clear` or by
+any row above.
+
+**Why it cannot pose as the system.** Text on the screen is words a model chose, and the model may
+have read them in a page. So: every text starts with the Kiro ghost, one of two or three lines
+carries it on its last line too, and each call's strokes have one beside them, drawn before them,
+put there by the gateway and not by an argument. macOS shows all notification banners in one window
+of NotificationCenter that is always there, on layer 21 and as large as the display (measured), so
+the window list cannot tell where a banner is. A banner sits at the top right and can hide the ghost
+of one line, but not both and still leave words between them to read. A stroke with no place for it,
+clear of the window's own buttons, of the elements named and of other windows, is not drawn. One
+handwritten font and an edge, with no filled panel, no button, no icon and no free colour, look like
+nothing macOS draws. It cannot be pressed or typed into, so it can take no password. It is gone
+while a password field has the focus or a security or permission window is open, strokes included,
+so it cannot say which button to press there, and it never writes over System Settings. It lies
+under every real alert, menu and notification. What stays: a text in plain words can still ask for
+something unwise, as the same reply in the panel can.
+
+Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_child.py`,
+`test_desktop_agent_drawing.py` and `test_desktop_agent_screen_routes.py`.
 
 ---
 
@@ -11343,7 +11608,7 @@ Pinned by `test_desktop_agent_sessions.py`, `test_desktop_agent_sessions_state.p
 | `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, the process facts the responsible-app reading needs (`all_pids`, `process_parent_and_flags`, `responsible_pid`), in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
 | `computer_use/session_macos.py` | The macOS desktop-session facts (the console owner, the window server's session dictionary, the screen lock), their closed cause codes and sentences, the setup and dispatch readings of them, and the locked-screen sentence an empty window read gives |
 | `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
-| `computer_use/macos_keyboard_layout.py` | The current macOS keyboard layout as a `LayoutTable` (`current_table()`, read through Carbon's Text Input Sources and `UCKeyTranslate` under one lock, cached per input source id), and the key a character goes on: `parse_key()` for `press_key`, `shortcut_key()` for a menu item's character; fails closed with `ComputerUseError` |
+| `computer_use/macos_keyboard_layout.py` | The current macOS keyboard layout as a `LayoutTable` (`current_table()`, read through Carbon's Text Input Sources and `UCKeyTranslate` under one lock, cached per input source id), and the key a character goes on: `parse_key()` for `press_key`, `shortcut_key()` for a menu item's character; `secure_entry()`, whether secure keyboard entry is on, for the drawing rule; fails closed with `ComputerUseError` |
 | `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), and the refusal for a background native app's menu shortcut (`background_chord_refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
 | `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its single look past the identified Dock backing window and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; and, for `app_post`, whether another window of the app covers a point above the target (`window_above_target`) |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |
@@ -11367,6 +11632,12 @@ Pinned by `test_desktop_agent_sessions.py`, `test_desktop_agent_sessions_state.p
 | `dashboard/handlers/desktop_agent_voice.py` | The duplex voice socket and the choice routes |
 | `dashboard/handlers/desktop_agent_sessions_routes.py` | The three strict internal routes of the session tools, the `desktop_agent_open` frame and the desktop agent's tenth owner route, `.../opened`, the panel's answer |
 | `mcp_tools/catalog/desktop_sessions.py`, `mcp_tools/desktop_sessions.py` | The session tools' declarations, loaded only for a chat that has the tools (`mcp_tools.GIVEN_DOMAINS`), and their handlers |
+| `mcp_tools/catalog/desktop_screen.py`, `mcp_tools/desktop_screen.py` | The drawing tools' declarations and handlers, given to a desktop agent chat on a Mac |
+| `dashboard/handlers/desktop_agent_screen_routes.py` | The two strict internal routes of the drawing tools |
+| `computer_use/desktop_agent/drawing.py` | What the desktop agent has drawn: placing the items, the watch, and every end |
+| `computer_use/drawing_items.py` | The closed kinds, colours and sizes of an item, its strokes and text, and the ghost. Pure |
+| `computer_use/drawing_screen_macos.py` | One read of the screen, which programs are the desktop's own, and the rule of what may be drawn |
+| `computer_use/annotation.py`, `computer_use/annotation_proc.py` | The drawing child's supervisor, and the AppKit child: a click-through window per display |
 | `computer_use/settings_window_macos.py` | System Settings' largest on-screen layer-0 window, from one window-list pass that reads owner pid, layer and bounds only |
 | `computer_use/cursor_motion.py` | Cursor Motion PATH MODEL — pure geometry (Bezier + arc + progress spring), plus `drag_points` for a multi-point drag. No ctypes, no AppKit, no config |
 | `computer_use/overlay.py` | Gateway-side overlay SUPERVISOR: the `cursor_motion` opt-in (macOS and Windows), the platform's child (`OVERLAY_WIN_MODULE` on Windows) and its lifecycle, motion commands naming the target window, and the live child's own window number or handle (`overlay_window`). Never raises, never blocks the loop |

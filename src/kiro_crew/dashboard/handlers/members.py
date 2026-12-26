@@ -188,6 +188,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.conditional_get import (  # noqa: F401
         conditional_json_response,
     )
+    from kiro_crew.dashboard.crew_api_owner_remote import (  # noqa: F401
+        admitted,
+    )
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         require_owner_dashboard_request,
     )

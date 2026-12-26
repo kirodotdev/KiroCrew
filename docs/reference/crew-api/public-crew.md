@@ -15,7 +15,7 @@ Capability negotiation.
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with any credential the user granted it. |
 
-Call this first. The result is what the engine reports, filtered by the gateway for the current API version and the caller's grant; a capability the gateway cannot confirm is not reported as available. Using a feature reported as false returns 422 capability_unavailable.
+Call this first. The result is what the engine reports, filtered by the gateway for the current API version and the caller's grant; a capability the gateway cannot confirm is not reported as available. Using a feature reported as false returns 422 capability_unavailable. Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") gets 403 owner_only here. What it may do is the scopes it was made with, it reads the version from GET /v1/crew/info, and the RFC gives its limits.
 
 Request headers:
 
@@ -63,10 +63,12 @@ Instance information.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner and apps |
+| Status | Available now: owner, remote owner credential and apps |
 | Tier | Public |
 | Stability | preview |
-| Callers the API defines | The owner, with the owner's own sign-in. An app, with any credential the user granted it. |
+| Callers the API defines | The owner, with the owner's own sign-in. The owner's own program, with a remote owner credential that holds `owner:read`. An app, with any credential the user granted it. |
+
+Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served too, with owner:read. It reads the version here, in `api_version`; the answer does not say what it may do.
 
 Request headers:
 

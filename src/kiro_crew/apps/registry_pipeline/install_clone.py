@@ -25,6 +25,7 @@ from kiro_crew.apps.registry_pipeline import _FACADE, _facade
 from kiro_crew.apps.registry_pipeline.catalog import _version_newer, get_app
 from kiro_crew.apps.registry_pipeline.checkout import (
     _git_clone_or_pull,
+    _probe_settled,
     _resolved_clone_commit,
     _rmtree_force_settled,
 )
@@ -43,6 +44,7 @@ from kiro_crew.apps.registry_pipeline.recovery import (
     _restore_moved_aside,
     app_source_dir,
 )
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.sel import sel
 from kiro_crew.user_json import loads_user_json
 
@@ -613,6 +615,7 @@ async def _clone_build_app_locked(
         # guards a caller that omits it from re-seating a checkout by accident).
         restorable_set = set(restorable_stale or [])
         restored_paths: list[Path] = []
+        cancel_owed = False
         for stale_path in pending_cleanup:
             if stale_path not in restorable_set:
                 # Refused-origin checkout: never restored into the active slot.
@@ -626,7 +629,11 @@ async def _clone_build_app_locked(
             if await asyncio.to_thread(stale_path.exists):
                 await _rmtree_force_settled(pkg_dir)
                 try:
-                    await asyncio.to_thread(stale_path.rename, pkg_dir)
+                    # Settled: a cancel must not leave this worker renaming while the
+                    # caller's own restore looks at the same two paths.
+                    _, cancel_owed = await _probe_settled(
+                        lambda slot: rename_with_retry(stale_path, slot), pkg_dir
+                    )
                     log_lines.append(
                         "Build failed; previous checkout restored from " f"{stale_path.name}"
                     )
@@ -644,6 +651,8 @@ async def _clone_build_app_locked(
         # that FAILED above stays in the list so it is still reported stranded.
         for restored in restored_paths:
             pending_cleanup.remove(restored)
+        if cancel_owed:
+            raise asyncio.CancelledError()
     return result
 
 

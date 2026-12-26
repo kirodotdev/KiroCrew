@@ -30,13 +30,14 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # config.json, which the operator writes and the agent cannot (a READONLY
         # leaf). No shell, stdin DEVNULL, env built from that same entry.
         "channel_host/host.py::_start",
-        # Embedding child: this interpreter, -P, a fixed module; requests travel
-        # on its pipes as data, never as argv. No agent input reaches the spawn.
+        # Embedding child: this interpreter, -P, a fixed module and the gateway's
+        # own pid and creation token; requests travel on its pipes as data, never
+        # as argv. No agent input reaches the spawn.
         "embeddings_child.py::spawn",
         # Memory graph layout build: this interpreter, -P, the fixed module
         # `kiro_crew.memory_graph_build_child build`, the store database, a work file
-        # (pid + random part) and the gateway's pid, all derived by the gateway
-        # (`memory_graph_service._start_build`). stdin is a pipe the gateway writes,
+        # (pid + random part) and the gateway's pid and creation token, all derived
+        # by the gateway (`memory_graph_service._start_build`). stdin is a pipe the gateway writes,
         # carrying nothing (off Windows its end-of-file ends the child); stdout and
         # stderr are DEVNULL. No agent or model text reaches argv, env or cwd.
         "memory_graph_layout.py::spawn_rebuild",
@@ -85,8 +86,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # with no credentials that preflight enforces, a scrubbed env (PATH and
         # locale only), a time limit, and deletion of the run directory after.
         "eval/tasks.py::_run_check",
-        # Consolidation write child: this interpreter, -P, a fixed module; jobs travel
-        # on its pipes as data, never as argv. No agent input reaches the spawn.
+        # Consolidation write child: this interpreter, -P, a fixed module and the
+        # gateway's own pid and creation token; jobs travel on its pipes as data,
+        # never as argv. No agent input reaches the spawn.
         "consolidation_write_child.py::_spawn",
         # Pin scan child: this interpreter, -P, a fixed module and a fixed scan kind;
         # the reply is one JSON line on stdout. No agent input reaches the spawn.
@@ -96,7 +98,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # reaches the spawn.
         "crew_log/slot_backfill_child.py::backfill_group",
         # Recall pool child (both pools spawn through it): this interpreter, -P, a
-        # fixed module; jobs travel on its pipes as data, never as argv. No agent input
+        # fixed module and the gateway's own pid and creation token; jobs travel on its pipes as data, never as argv. No agent input
         # reaches the spawn.
         "recall_pool.py::spawn_child",
         # Page-cache read-ahead child: this interpreter, -I -c with a fixed program;

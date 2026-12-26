@@ -653,6 +653,16 @@ def _open_tar(path: Path) -> Iterator[tarfile.TarFile]:
         raise KasBundleError(f"{path.name}: zstd exited with status {returncode}")
 
 
+def _bundle_member_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
+    """The "data" filter, plus a link target that is rooted or drive-qualified in
+    either spelling: Windows reads "C:outside" against drive C's current folder."""
+    if member.issym() or member.islnk():
+        target = PureWindowsPath(member.linkname)
+        if target.drive or target.root:
+            raise tarfile.AbsoluteLinkError(member)
+    return tarfile.data_filter(member, dest)
+
+
 def _extract_archive(archive: Path, into: Path) -> None:
     """Unpack *archive* under *into*, refusing members that would land outside it."""
     into.mkdir(parents=True, exist_ok=True)
@@ -672,7 +682,7 @@ def _extract_archive(archive: Path, into: Path) -> None:
         with _open_tar(archive) as tf:
             # "data" refuses absolute names, traversal and links out of the tree and
             # strips setuid/setgid; owner exec bits survive, which node needs.
-            tf.extractall(into, filter="data")
+            tf.extractall(into, filter=_bundle_member_filter)
     except tarfile.TarError as exc:
         raise KasBundleError(f"{archive.name}: {exc}") from exc
 

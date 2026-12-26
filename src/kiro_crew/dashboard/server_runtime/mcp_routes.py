@@ -256,6 +256,8 @@ def _register_mcp_routes(app: web.Application) -> None:
     # session only. It answers a card request only for a turn the owner's own Slack
     # message opened; the owner's press on the card is what stores anything.
     app.router.add_post("/api/slack/permissions", _deferred("permissions", "api_slack_permissions"))
+    # The schedule tools' gateway leg: strict internal, the caller's attested chat only.
+    app.router.add_post("/api/automation", _deferred("automation", "api_automation"))
     # The ``pinned_memory`` tool's gateway leg: strict internal, the caller's
     # attested session only.
     app.router.add_post("/api/pinned-memory", _deferred("pinned_memory", "api_pinned_memory"))
@@ -280,6 +282,20 @@ def _register_mcp_routes(app: web.Application) -> None:
     )
     app.router.add_post(
         "/api/desktop-agent-sessions/open", _deferred(_sessions, "api_desktop_agent_open_in_app")
+    )
+    # Its drawing tools' legs, behind the same check of the caller.
+    _screen = "desktop_agent_screen_routes"
+    app.router.add_post(
+        "/api/desktop-agent-screen/draw", _deferred(_screen, "api_desktop_agent_screen_draw")
+    )
+    app.router.add_post(
+        "/api/desktop-agent-screen/clear", _deferred(_screen, "api_desktop_agent_screen_clear")
+    )
+    # Asked by the tool servers before a call that names no session starts work
+    # (``remote_turn.unidentified_refusal``): one boolean. Strict internal.
+    app.router.add_get(
+        "/api/crew-api/remote-credential-record",
+        _deferred("crew_api_remote_record", "api_crew_api_remote_credential_record"),
     )
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
@@ -824,6 +840,13 @@ def _register_mcp_routes(app: web.Application) -> None:
     # to the declaring app's own route. Same trust class as ``/api/browser/op``.
     app.router.add_post(
         "/api/app-tools/call", _deferred("app_agent_tools", "api_app_agent_tool_call")
+    )
+    # An app tool's request for an owner action (``ctx.owner_actions.ask``): the
+    # ``kirocrew-core`` server posts it with the calling chat's verified key, and the
+    # gateway asks the owner in that chat. Same trust class as the call.
+    app.router.add_post(
+        "/api/owner-actions/agent/request",
+        _deferred("owner_actions", "api_owner_action_request"),
     )
     # The approved third-party tools that server lists: the approvals are in a store
     # the session sandbox masks. Same trust class as the call.

@@ -228,29 +228,38 @@ describe('query-string builders', () => {
 
   it('browse/project helpers encode the path they were handed', async () => {
     await api.browseDirs()
-    expect(call().url).toBe('/api/browse-dirs')
+    expect(call().url).toBe('/api/browse-dirs?deadline=1')
     await api.browseDirs('/a b/c')
-    expect(call(1).url).toBe('/api/browse-dirs?path=%2Fa%20b%2Fc')
+    expect(call(1).url).toBe('/api/browse-dirs?path=%2Fa%20b%2Fc&deadline=1')
     await api.browseFiles('/a b')
-    expect(call(2).url).toBe('/api/browse-files?path=%2Fa%20b')
+    expect(call(2).url).toBe('/api/browse-files?path=%2Fa%20b&deadline=1')
     await api.projectGit('/repo x')
     expect(call(3).url).toBe('/api/project/git?path=%2Frepo%20x')
     await api.fileDiff('/repo/a b.ts')
     expect(call(4).url).toBe('/api/file-diff?path=%2Frepo%2Fa%20b.ts')
   })
 
+  it('a listing the gateway cut short rejects as the read timing out, not as a complete folder', async () => {
+    fetchMock.mockResolvedValueOnce(okJson({ path: '/a', parent: '/', dirs: [], truncated: true }))
+    await expect(api.browseDirs('/a')).rejects.toMatchObject({ name: 'TimeoutError' })
+    fetchMock.mockResolvedValueOnce(okJson({ path: '/a', parent: '/', dirs: [], files: [], truncated: true }))
+    await expect(api.browseFiles('/a')).rejects.toMatchObject({ name: 'TimeoutError' })
+    fetchMock.mockResolvedValueOnce(okJson({ path: '/a', parent: '/', dirs: [], files: [] }))
+    await expect(api.browseFiles('/a')).resolves.toMatchObject({ path: '/a' })
+  })
+
   it('the two Files listings ask for hidden files only while the toggle is on', async () => {
     localStorage.removeItem(SHOW_HIDDEN_FILES_KEY)
     try {
       await api.browseFiles('/a b')
-      expect(call().url).toBe('/api/browse-files?path=%2Fa%20b')
+      expect(call().url).toBe('/api/browse-files?path=%2Fa%20b&deadline=1')
       await api.projectTree('/r', 'src')
       expect(call(1).url).toBe('/api/project/tree?shallow=1&path=%2Fr&dir=src')
       localStorage.setItem(SHOW_HIDDEN_FILES_KEY, '1')
       await api.browseFiles('/a b')
-      expect(call(2).url).toBe('/api/browse-files?path=%2Fa%20b&hidden=1')
+      expect(call(2).url).toBe('/api/browse-files?path=%2Fa%20b&hidden=1&deadline=1')
       await api.browseFiles()
-      expect(call(3).url).toBe('/api/browse-files?hidden=1')
+      expect(call(3).url).toBe('/api/browse-files?hidden=1&deadline=1')
       await api.projectTree('/r', 'src')
       expect(call(4).url).toBe('/api/project/tree?shallow=1&path=%2Fr&dir=src&hidden=1')
     } finally {

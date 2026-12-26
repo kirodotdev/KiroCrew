@@ -23,6 +23,7 @@ from integration import conftest as harness
 
 from kiro_crew import identity_stores, onboarding_sources, safety_override
 from kiro_crew.agent_sdk import host_auth
+from kiro_crew.config import bots_missing
 from kiro_crew.dashboard.handlers import kiro_usage_api
 from kiro_crew.platform import governance
 from kiro_crew.slack.gateway import GatewayOrchestrator
@@ -101,6 +102,19 @@ def test_the_reset_forgets_the_confirm_tools_memo(monkeypatch: pytest.MonkeyPatc
     assert harness.home_bound_globals_are_clear()
 
 
+def test_the_reset_forgets_the_bots_of_the_last_home() -> None:
+    """A boot's config watcher remembers the home's Bots. Kept, they would read as lost
+    Bots in the next home, and the watcher would not begin with that home's own."""
+    bots_missing.started(b'{"agents": {"a": {}, "b": {}}}')
+    harness._reset_home_bound_globals()
+    next_home = b'{"agents": {"c": {}}}'
+    bots_missing.started(next_home)
+    bots_missing.loaded(next_home, bots_missing.seen())
+    assert (bots_missing.loss(), bots_missing._seen) == (None, {"c": ""})
+    harness._reset_home_bound_globals()
+    assert (bots_missing._known, bots_missing._seen) == (None, None)
+
+
 def test_the_reset_forgets_the_memory_graphs(tmp_path: Path) -> None:
     """``memory_graph_service._GRAPHS`` holds one ``StoreGraph`` per store path of
     the home, with whether its layout build was asked yet. A boot fills it on its first
@@ -158,6 +172,58 @@ async def test_teardown_waits_out_a_running_graph_build_pass(monkeypatch) -> Non
         release.set()
         running.join(timeout=30)
         memory_graph_service.start_due_build = real
+
+
+@pytest.mark.asyncio
+async def test_a_boot_leaves_no_session_listing_behind(gateway_boot, monkeypatch) -> None:
+    """The Crew Mode start pass lists the home's sessions on a thread the reap does not
+    stop, and ``history_listing_memo`` keeps that listing. Neither a listing that ended
+    during the boot nor one still running at teardown may outlive the boot, or the
+    second-boot witness sees the memo change with how long each boot ran."""
+    from kiro_crew import history_listing_memo
+
+    memo = history_listing_memo._memo
+    entered = threading.Event()
+    release = threading.Event()
+    ended = threading.Event()
+    real_drain = harness._drain_default_pool
+
+    async def drain_with_a_listing_running() -> None:
+        drain = asyncio.create_task(real_drain())
+        try:
+            await async_wait_until(
+                lambda: harness._boot_default_pool is None or drain.done(),
+                describe=lambda: "the drain never took the boot's executor",
+            )
+            assert not drain.done(), "the drain did not wait for the running listing"
+        finally:
+            release.set()
+        await drain
+
+    monkeypatch.setattr(harness, "_drain_default_pool", drain_with_a_listing_running)
+    try:
+        async with gateway_boot() as gw:
+            log = gw.state.conversation_log
+
+            def late_listing() -> None:
+                entered.set()
+                # No deadline of its own: a slow shutdown may use all of
+                # SHUTDOWN_PATH_SECS first, and every exit below sets ``release``.
+                release.wait()
+                log.list_sessions()
+                ended.set()
+
+            await asyncio.to_thread(log.list_sessions)
+            assert memo, "a whole listing was not kept, so this test proves nothing"
+            late = asyncio.create_task(asyncio.to_thread(late_listing))
+            await async_wait_until(entered.is_set, describe=lambda: "the listing never started")
+        assert late.cancelled()
+        assert ended.is_set(), "teardown did not wait for the listing"
+        assert history_listing_memo._memo is memo
+        assert not memo
+        assert harness.home_bound_globals_are_clear()
+    finally:
+        release.set()
 
 
 @pytest.mark.asyncio
@@ -531,6 +597,8 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     # The SSM listener's last answer: every boot replaces it with a new value from its
     # own config (off, or the port it bound), so no earlier boot's answer carries over.
     ("kiro_crew.shared_crew.ssm", "_listener"): "rebuilt by each boot",
+    # The watch service belongs to one dashboard state: each boot builds a new one.
+    ("kiro_crew.event_watch.service", "_service"): "rebuilt by each boot",
     # The hold on background chat starts and its deadline: every boot takes a new
     # one before its dashboard starts, so no earlier boot's hold carries over.
     ("kiro_crew.mcp_gateway.live_manager", "_BOOT_APPLY"): "rebuilt by each boot",

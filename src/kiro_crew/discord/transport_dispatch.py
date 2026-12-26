@@ -304,6 +304,7 @@ class DiscordDispatcher:
 
     # transport_dispatch_spawn_approval.py
     deliver_spawn_approval = _spawn_approval.deliver_spawn_approval
+    deliver_owner_question = _spawn_approval.deliver_owner_question
     _spawn_prompt_channel_permitted = _spawn_approval._spawn_prompt_channel_permitted
     _spawn_prompt_destination_permitted = _spawn_approval._spawn_prompt_destination_permitted
     _spawn_approval_actionable = _spawn_approval._spawn_approval_actionable

@@ -1347,6 +1347,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "session.idle_compaction"
   },
   {
+    "id": "chat.compact-long-chats-in-the-background",
+    "label": "Compact long chats in the background",
+    "labelKey": "pages.settings.chatPanel.background_compaction",
+    "description": "Each summary is one extra request on the chat's model, which uses credits.",
+    "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "session.background_compaction"
+  },
+  {
     "id": "chat.compaction-method",
     "label": "Compaction Method",
     "labelKey": "pages.settings.chatPanel.compaction_method",
@@ -3249,23 +3263,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.summarize-long-kiro-agent-chats-ahead-of-time",
-    "label": "Summarize long Kiro Agent chats ahead of time",
-    "labelKey": "pages.developer.featurePreviewsTab.background_compaction",
-    "description": "Each summary is one extra request on the chat's model, which uses credits.",
-    "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.three-starter-cards-on-a-new-chat",
     "label": "Three starter cards on a new chat",
     "labelKey": "pages.developer.featurePreviewsTab.first_run_cards",
-    "hint": "A click on a card sends its text at once.",
+    "hint": "A click on a card sends its text at once. Also shows page guides, which say what a page is for.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -4239,6 +4240,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "mcp.honour_auto_approve",
     "label": "Ask me before running tools set to auto-approve in a tool server's settings",
     "description": "Tools you set to Always allow, on an approval card or in MCP Servers, still run without asking."
+  },
+  {
+    "id": "security.bots-missing",
+    "labelKey": "components.notifications.systemNote.bots_missing_title",
+    "tab": "security",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "params": {
+      "section": "posture"
+    },
+    "settingId": "security.bots-missing",
+    "label": "Bots are missing from your settings",
+    "description": "When Bots go missing from your settings, put the earlier settings back or keep the change."
   },
   {
     "id": "security.denied-commands",

@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -819,6 +820,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   })
 
   const { confirm, confirmDialog, confirmOpen } = useConfirm()
+  const deleteHeld = useOwnerOnlyAction('artifact.delete')
+  const folderContentsHeld = useOwnerOnlyAction('artifact_folder.delete_contents')
   const handleDelete = useCallback(async (a: Artifact) => {
     if (confirmOpen || (deleteMut.isPending && deleteMut.variables === a.slug)) return
     const slug = a.slug
@@ -1437,7 +1440,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
               <ArtifactCardGrid
                 artifacts={scopedVisible}
                 folders={folders}
-                onDelete={handleDelete}
+                onDelete={deleteHeld ? undefined : handleDelete}
                 deletingSlug={deleteMut.isPending ? (deleteMut.variables as string) : null}
                 h={{
                   onOpen: handleOpen,
@@ -1456,7 +1459,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 scrollerRef={chromeHostRef}
                 fillPage={galleryOwnsScroll}
                 onOpen={handleOpen}
-                onDelete={handleDelete}
+                onDelete={deleteHeld ? undefined : handleDelete}
                 deletingSlug={deleteMut.isPending ? (deleteMut.variables as string) : null}
                 onTogglePin={handleTogglePin}
                 pinningSlug={pinningSlug}
@@ -1470,7 +1473,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 sort={sort}
                 onSort={handleSort}
                 onOpen={handleOpen}
-                onDelete={handleDelete}
+                onDelete={deleteHeld ? undefined : handleDelete}
                 deletingSlug={deleteMut.isPending ? (deleteMut.variables as string) : null}
                 onTogglePin={handleTogglePin}
                 pinningSlug={pinningSlug}
@@ -1490,7 +1493,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 onToggleExpand={toggleExpanded}
                 folderActions={mainFolderActions}
                 onOpen={handleOpen}
-                onDelete={handleDelete}
+                onDelete={deleteHeld ? undefined : handleDelete}
                 deletingSlug={deleteMut.isPending ? (deleteMut.variables as string) : null}
                 onTogglePin={handleTogglePin}
                 pinningSlug={pinningSlug}
@@ -1526,6 +1529,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
           <ArtifactFolderDeleteDialog
             folder={deletingFolder}
             folders={folders}
+            keepContentsOnly={folderContentsHeld}
             onConfirm={confirmDeleteFolder}
             onClose={() => setDeletingFolder(null)}
           />

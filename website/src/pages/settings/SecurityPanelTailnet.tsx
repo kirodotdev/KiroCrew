@@ -17,6 +17,8 @@ import ErrorNotice from '../../components/ErrorNotice'
 import TruncatedText from '../../components/TruncatedText'
 import { copyToClipboard } from '../../utils/clipboard'
 import { CODE_BASE, StatusChip } from './SecurityPanelPosture'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 
 /**
  * Catalog KEY per tailnet `state`, and the badge tone that goes with it.
@@ -83,6 +85,7 @@ export function TailnetOriginCard() {
     mutationFn: (next: boolean) => api.patchConfig('dashboard.tailscale.enabled', next),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['tailnet-status'] }),
   })
+  const held = useOwnerOnlyAction('config.access')
   const [copied, setCopied] = useState(false)
   // Separate from `!copied`: idle and failed both read as not-copied, but only
   // the failure needs a notice.
@@ -124,6 +127,8 @@ export function TailnetOriginCard() {
   const pinned = state === 'pinned'
 
   return (
+    <>
+    {held && <OwnerOnlyNotice askAgent />}
     <SettingsCard>
       {/* data-setting-label: deep-link anchor for the manual registry entry
           (settingsManual.ts) — the highlight hook queries the rendered label. */}
@@ -141,7 +146,7 @@ export function TailnetOriginCard() {
           <Toggle
             checked={effectiveOn}
             onChange={next => save.mutate(next)}
-            disabled={isLoading || pinned || save.isPending}
+            disabled={isLoading || pinned || save.isPending || held}
             label={i18nT('pages.settings.securityPanel.tailnet_title')}
           />
         </span>
@@ -290,5 +295,6 @@ export function TailnetOriginCard() {
         <ErrorNotice variant="inline" className="mt-1.5" message={i18nT('pages.settings.securityPanel.third_party_apps_save_failed')} askAgent />
       )}
     </SettingsCard>
+    </>
   )
 }

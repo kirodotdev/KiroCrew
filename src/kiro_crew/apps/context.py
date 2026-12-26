@@ -47,6 +47,7 @@ from kiro_crew.apps.host_exports_sdk import HostExportsSDK
 from kiro_crew.apps.job_sdk import JobSDK
 from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
 from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
+from kiro_crew.apps.owner_actions_sdk import AppOwnerActionsSDK
 from kiro_crew.apps.scrub_sdk import ScrubSDK
 from kiro_crew.apps.sealed_record_sdk import SealedRecordSDK
 from kiro_crew.apps.seams_sdk import SeamsSDK
@@ -264,6 +265,10 @@ class AppContext:
     # reads and writes that app's own record and no other, from code that already runs
     # in the gateway.
     sealed_record: SealedRecordSDK = field(init=False)
+    # How this app's agent tools ask core for an owner action (seam level 113,
+    # ``owner_actions_sdk``): it builds the answer a tool returns, and calls nothing.
+    # Unconditional, like `untrusted`: core checks the app's declared kinds per request.
+    owner_actions: AppOwnerActionsSDK = field(init=False)
     # This app's provider for a seam core declares and asks (seam level 66,
     # ``seams_sdk``), under its own id and for this load only. Unconditional, like
     # `sealed_record`: built from `name`, it narrows what in-process code can already
@@ -274,6 +279,7 @@ class AppContext:
         self.untrusted = UntrustedTextSDK(self.name)
         self.appearance_packs = AppearancePacks(self.data_dir)
         self.sealed_record = SealedRecordSDK(self.name)
+        self.owner_actions = AppOwnerActionsSDK(self.name, http_app=self.http_app)
         self.seams = SeamsSDK(self.name)
 
     @property
@@ -398,7 +404,9 @@ class AppContext:
 
         return await call_kiro_operation(self.name, operation, payload, caller="hook")
 
-    async def require_owner(self, request: Any, operation: str) -> Any | None:
+    async def require_owner(
+        self, request: Any, operation: str, *, host_only: bool = False
+    ) -> Any | None:
         """``None`` when *request* comes from the dashboard owner; else the refusal.
 
         The refusal is the host's own response, the one its core owner-only
@@ -410,6 +418,11 @@ class AppContext:
         recorded as ``<app>.unnamed`` rather than refused, because the gate must
         still deny.
 
+        A Shared Crew teammate has the owner's rights and passes. *host_only* (App Kit
+        level 115) refuses them too, for the two reasons core keeps an action for the
+        machine's owner (``shared_crew.teammate_rules.Reason``): it is a security
+        setting, or it destroys something of the owner's for good.
+
         Not gated by a permission: it only ever removes access. The import is
         lazy so this module keeps its aiohttp-free import.
         """
@@ -420,7 +433,9 @@ class AppContext:
             if isinstance(operation, str) and _OWNER_OPERATION_RE.fullmatch(operation)
             else "unnamed"
         )
-        return await require_owner_dashboard_request(request, f"{self.name}.{label}")
+        return await require_owner_dashboard_request(
+            request, f"{self.name}.{label}", host_only=host_only
+        )
 
     @property
     def skills_dir(self) -> Path:

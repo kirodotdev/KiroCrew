@@ -31,6 +31,9 @@ which every call reaches:
   free-text box (:data:`CHOICES_ONLY`), and
   answers ``needs_approval`` with its ``ask_id``; the ``browser`` tool parks on
   that ask and posts the call again with ``approval: <ask_id>`` once it is answered.
+  The same call posted again from the same session while its card is still open and
+  unanswered gets that card's ``ask_id`` back instead of a second card (a retry after
+  a lost reply), concurrent posts included;
   An ``upload``, or a ``js`` in the current tab, on a person's slot also offers the
   Trust menu's site grant for the page's host (:func:`trust_label`) where the Trust menu would (:func:`_trust_host`):
   it runs the call like Allow and, once the step got past the tab's re-check, stores
@@ -87,6 +90,8 @@ ALLOW = "Allow"
 DENY = "Deny"
 #: The ask record's field naming the call it was opened for.
 _CALL_FIELD = "browser_call"
+#: The ask record's field holding the card as opened, so only that card is reused.
+_CARD_FIELD = "browser_card"
 #: The ask record's field holding the files an upload card listed.
 _UPLOAD_FIELD = "browser_upload_groups"
 #: The ask record's field holding the site an ``upload`` card offers to trust.
@@ -449,6 +454,7 @@ def take_approval(
     ):
         return harness_ops.refusal("approval_mismatch", "that card was not for this step")
     ask[_CALL_FIELD] = None
+    ask.pop(_CARD_FIELD, None)
     ask.pop(_UPLOAD_FIELD, None)
     host = ask.pop(_TRUST_FIELD, "")
     picked = _answer(ask)
@@ -526,19 +532,96 @@ async def open_card(
     if arrived_asking_nobody(request):
         # A Bot's job wake when this request arrived (``open_agent_ask`` reads it now).
         return harness_ops.refusal("needs_person", NOBODY_TEXT)
-    ask_id = uuid.uuid4().hex
+    digest = _digest(op, args)
     trust_host = _trust_host(state, session_key, op, args, request, hidden)
+    questions = card_questions(op, args, shown, hidden, trust_host)
+    opening = _opening(state)
+    key = (slot_key, session_key, digest)
+    # A post of this same call is opening its card right now: its record names the
+    # call only once ``open_agent_ask`` returns, so wait for it and reuse that card.
+    while (pending := opening.get(key)) is not None:
+        await asyncio.shield(pending)
+    reused = _unanswered_card(state, slot_key, session_key, digest, questions)
+    if reused:
+        return {"ok": False, "code": "needs_approval", "ask_id": reused}
+    opened: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    opening[key] = opened
     try:
-        clients = await state.open_agent_ask(
-            ask_id, slot_key, session_key, card_questions(op, args, shown, hidden, trust_host)
+        return await _open_new_card(
+            state, slot_key, session_key, op, digest, questions, groups, trust_host
         )
+    finally:
+        opening.pop(key, None)
+        opened.set_result(None)
+
+
+#: The dashboard state's attribute holding the cards being opened right now, by
+#: slot, session and call digest. Kept on the state, beside its asks, so it lives
+#: and dies with them.
+_OPENING_ATTR = "_browser_cards_opening"
+
+
+def _opening(state: Any) -> dict[tuple[str, str, bytes], asyncio.Future[None]]:
+    opening = getattr(state, _OPENING_ATTR, None)
+    if not isinstance(opening, dict):
+        opening = {}
+        setattr(state, _OPENING_ATTR, opening)
+    return opening
+
+
+def _unanswered_card(
+    state: Any,
+    slot_key: str,
+    session_key: str,
+    digest: bytes,
+    questions: list[dict[str, Any]],
+) -> str:
+    """The id of this caller's open, unanswered card for this very call, or ``""``.
+
+    A post repeated after its reply was lost would otherwise put a second card
+    beside the first, whose Allow then runs nothing. Only the same card is reused:
+    same slot, session and call, showing the same thing (an upload's files, the
+    site it offers to trust). An answered card is spent (:func:`take_approval`)
+    and never reused, so one Allow still runs one call.
+    """
+    asks = getattr(state, "_agent_asks", None)
+    if not isinstance(asks, dict):
+        return ""
+    for ask_id, ask in asks.items():
+        future = ask.get("future") if isinstance(ask, dict) else None
+        if (
+            future is not None
+            and not future.done()
+            and ask.get("session_key") == session_key
+            and ask.get("slot") == slot_key
+            and ask.get(_CALL_FIELD) == digest
+            and ask.get(_CARD_FIELD) == questions
+        ):
+            return str(ask_id)
+    return ""
+
+
+async def _open_new_card(
+    state: Any,
+    slot_key: str,
+    session_key: str,
+    op: str,
+    digest: bytes,
+    questions: list[dict[str, Any]],
+    groups: tuple[list[Any], int] | None,
+    trust_host: str,
+) -> dict[str, Any]:
+    ask_id = uuid.uuid4().hex
+    try:
+        clients = await state.open_agent_ask(ask_id, slot_key, session_key, questions)
     except Exception:  # noqa: BLE001 - no card is no approval
         logger.warning("browser %s: could not open its card", op, exc_info=True)
         clients = 0
     ask = state._agent_asks.get(ask_id) if clients else None
     if not isinstance(ask, dict):
         return harness_ops.refusal("needs_person", NOBODY_TEXT)
-    ask[_CALL_FIELD] = _digest(op, args)
+    ask[_CALL_FIELD] = digest
+    ask[_CARD_FIELD] = questions
     ask[_UPLOAD_FIELD] = groups
     ask[_TRUST_FIELD] = trust_host
     return {"ok": False, "code": "needs_approval", "ask_id": ask_id}

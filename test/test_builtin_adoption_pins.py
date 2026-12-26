@@ -240,7 +240,6 @@ _LIMIT_INPUT_APPS = {
         "ops-mission-control",
     },
     limits.SEAMS: {
-        "aws-control",
         "design-critique",
     },
     limits.HOST_GRANTS: {

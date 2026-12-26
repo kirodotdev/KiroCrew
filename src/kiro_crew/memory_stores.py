@@ -1796,6 +1796,7 @@ def persist_member_config(
     expected_values: Mapping[str, object] | None = None,
     replaced: dict[str, object] | None = None,
     refuse_stored_starters: Callable[[object], bool] | None = None,
+    before_write: Callable[[], None] | None = None,
 ) -> None:
     """Atomically publish a member and its ownership while retaining other writes.
 
@@ -1824,7 +1825,6 @@ def persist_member_config(
     is made, the entry written), so a member never lands bound to a workspace the
     table does not declare. A create only; an update never allocates one.
 
-
     *expected_values* is a compare-and-set on an update: each named field must
     still hold that value on disk, read inside the cross-process config lock,
     or the write is refused with :class:`MemberFieldConflict` naming the field.
@@ -1840,6 +1840,9 @@ def persist_member_config(
     raw on-disk ``starters`` value; when it returns true the write is refused with
     :class:`MemberStartersMasked`, so a starter another process saved since the
     caller's read is judged too.
+
+    *before_write* runs last of the checks, under the same lock; what it raises
+    refuses the write.
     """
     from dataclasses import asdict
 
@@ -1972,6 +1975,8 @@ def persist_member_config(
             ):
                 raise UnknownMemoryStore(f"memory store {store!r} ownership changed concurrently")
             stores[store] = {**(existing or {}), **store_record}
+        if before_write is not None:
+            before_write()  # before the first step outside the document
         if workspace_entry is not None:
             from kiro_crew.member_workspace import publish_member_workspace
 

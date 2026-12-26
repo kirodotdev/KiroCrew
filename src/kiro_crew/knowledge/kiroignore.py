@@ -83,8 +83,11 @@ def _translate(pattern: str) -> str:
             # ``/`` or the start, right-bounded by the ``/`` it consumes) matches
             # zero or more path segments. A ``**/`` that is NOT segment-aligned on
             # the left (``a**/b``) is not this form -- it falls through so each
-            # ``*`` degrades to the within-segment ``[^/]*``.
-            out.append("(?:[^/]+/)*")
+            # ``*`` degrades to the within-segment ``[^/]*``. Adjacent ones
+            # (``**/**/``) match what one matches, so they share one group: a
+            # second would let the engine try every split of the path between them.
+            if out[-1:] != ["(?:[^/]+/)*"]:
+                out.append("(?:[^/]+/)*")
             star = -1
             i += 3
         elif pattern.startswith("**", i) and (i == 0 or pattern[i - 1] == "/") and i + 2 == n:

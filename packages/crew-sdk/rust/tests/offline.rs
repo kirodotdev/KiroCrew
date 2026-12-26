@@ -134,6 +134,50 @@ async fn a_call_sends_the_credential_and_version_and_reads_the_type() {
 }
 
 #[tokio::test]
+async fn an_entry_grant_struct_literal_is_still_a_create_body() {
+    let fake = fake(vec![json("201 Created", serde_json::json!({}))]).await;
+    let body = types::CreateEntryGrantRequest {
+        bots: None,
+        chat_titles: None,
+        client_name: "CI".parse().unwrap(),
+        expires_in_days: None,
+        kind: types::CreateEntryGrantRequestKind::Entry,
+        scopes: vec!["responses:write".to_string().try_into().unwrap()],
+    };
+    assert_eq!(body.scopes.len(), 1);
+    // The fake answers an empty object, so only what was sent is checked.
+    let _ = api::create_owner_entry_grant(&fake.crew(), &body, &Default::default()).await;
+    let sent: serde_json::Value = serde_json::from_str(&fake.seen()[0].body).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({"kind": "entry", "client_name": "CI", "scopes": ["responses:write"]})
+    );
+}
+
+#[tokio::test]
+async fn an_entry_grant_read_from_json_needs_no_type_written() {
+    let fake = fake(vec![json("201 Created", serde_json::json!({}))]).await;
+    let given = r#"{"kind":"entry","client_name":"CI","scopes":["responses:write"]}"#;
+    let body = serde_json::from_str(given).unwrap();
+    // The fake answers an empty object, so only what was sent is checked.
+    let _ = api::create_owner_entry_grant(&fake.crew(), &body, &Default::default()).await;
+    let sent: serde_json::Value = serde_json::from_str(&fake.seen()[0].body).unwrap();
+    assert_eq!(sent["client_name"], "CI");
+}
+
+#[tokio::test]
+async fn an_owner_remote_grant_is_made_by_the_any_kind_call() {
+    let fake = fake(vec![json("201 Created", serde_json::json!({}))]).await;
+    let given = serde_json::json!(
+        {"kind": "owner_remote", "client_name": "CI", "scopes": ["owner:read"]}
+    );
+    let body: types::CreateGrantRequest = serde_json::from_value(given.clone()).unwrap();
+    let _ = api::create_owner_entry_grant_any_kind(&fake.crew(), &body, &Default::default()).await;
+    let sent: serde_json::Value = serde_json::from_str(&fake.seen()[0].body).unwrap();
+    assert_eq!(sent, given);
+}
+
+#[tokio::test]
 async fn a_non_stream_total_timeout_is_opt_in_and_covers_the_body() {
     use std::time::Duration;
 

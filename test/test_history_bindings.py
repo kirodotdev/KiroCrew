@@ -96,7 +96,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_lock_path": ("function", "445450696709", "history_locks"),
     "_locked": ("function", "e1e3936a7475", "history_locks"),
     "_locked_stem": ("function", "e1e3936a7475", "history_locks"),
-    "_maybe_rotate": ("function", "d0f4aac9e19f", "history"),
+    "_maybe_rotate": ("function", "8a18eef507d3", "history"),
     "_path": ("function", "445450696709", "history"),
     "_pause_for_transient_retry": ("function", "b60c5fea256e", "history"),
     "_persist_inline_attachments": ("function", "c18505814ef3", "history_append"),

@@ -280,7 +280,6 @@ test/test_file_raw.py
 test/test_file_read_resolve.py
 test/test_file_search.py
 test/test_file_search_dirs.py
-test/test_file_send_channel.py
 test/test_file_send_units.py
 test/test_file_stream.py
 test/test_fire_tool_hooks.py
@@ -397,7 +396,6 @@ test/test_project_git_status_log.py
 test/test_provider_dispatch.py
 test/test_publish_providers.py
 test/test_publish_sync.py
-test/test_queue_during_subagents.py
 test/test_quick_send.py
 test/test_read_bounded_json.py
 test/test_redact_meta_snapshot.py

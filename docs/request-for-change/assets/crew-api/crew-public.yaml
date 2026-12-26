@@ -271,7 +271,7 @@ paths:
         `previous_response_id`, and on the Crew API routes it reads as absent to every other caller, the owner
         included. The owner''s dashboard still shows the session and can stop it. No route reads a conversation back
         to an app yet; a turn is read back only as the answer to a retry with its own `Idempotency-Key`. (5) A
-        request from an app credential that is too large to be kept is 413 `payload_too_large`. (6) A grant that
+        request from an app credential that is too large to be kept is 413 `payload_too_large`. Accepted amendment, 2026-12-22: so is such a request from a remote owner credential. (6) A grant that
         ends has the turns it is running stopped: when the owner revokes it, when the app gives it up, and when it
         is revoked because an authorization code or a rotated-out refresh token came back. A turn the stop cuts
         short reads `cancelled`; one that ends first keeps its own status. Installed Apps (the Crew API RFC, "Installed
@@ -291,7 +291,7 @@ paths:
         upload, an expired or deleted one and an id no file has are 404 not_found, the owner included for an
         app''s file; a file whose bytes cannot be read now is 503 instance_unavailable. (4) An image file in
         an `input_file` part, and every `input_image` part, are 422 capability_unavailable: no turn takes an
-        image yet. Capabilities report `input_modalities` [text, file] for every agent.
+        image yet. Capabilities report `input_modalities` [text, file] for every agent. Accepted amendment, 2026-12-22: a remote owner credential''s every `input_file` part is 422 capability_unavailable in place of the 404 of (3).
         Amendment, 2026-12-18, proposed, in place of the sentence on structured_output_invalid: (1) `text.format`
         of type `json_schema` is served for every agent, and capabilities report `structured_output` true. (2) The
         gateway gives the turn''s session one tool, `submit_result`, whose input schema is the request''s `schema`,
@@ -325,7 +325,9 @@ paths:
         `completed`, without `crew.omitted_tool_items`. (4) In a turn whose `text.format` is `json_schema`,
         the `submit_result` call is the gateway''s own: it is no `mcp_call` or `mcp_approval_request` item,
         and no bound or `crew.omitted_tool_items` counts it. The output is the turn''s other tool items, then
-        its result as one `message` item once the turn completed with one; the reply''s own text is no item.'
+        its result as one `message` item once the turn completed with one; the reply''s own text is no item.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with responses:write. It uploads no file, so its input_file part is 422 whatever the id is.'
       requestBody:
         required: true
         content:
@@ -512,7 +514,9 @@ paths:
         grant''s schedules started (the `response` that POST /v1/crew/schedules/{schedule_id}/run answers and
         `last_run.response` names), except every run of a schedule that names a conversation, since its turn is given
         that conversation''s earlier turns; any other response of its grant is 403 insufficient_scope, a grant without
-        the entitlement is 403 entitlement_required, and a response of another grant reads 404 not_found.'
+        the entitlement is 403 entitlement_required, and a response of another grant reads 404 not_found.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with responses:write, for the responses it made.'
   /v1/responses/{response_id}/cancel:
     post:
       operationId: post_v1_responses_response_id_cancel
@@ -599,7 +603,9 @@ paths:
         is accepted and not read; a repeated call answers as the first did. (6) The request body is not read.
         Amendment, 2026-12-23, proposed: (7) An app that may not make this call any more when the cancel answers
         gets 200 with the turn''s id and status and an empty output. A completed turn then reads incomplete with
-        reason grant_unverified, and an error keeps its code with a fixed message.'
+        reason grant_unverified, and an error keeps its code with a fixed message.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with responses:write, for the responses it made.'
   /v1/responses/{response_id}/input_items:
     get:
       operationId: get_v1_responses_response_id_input_items
@@ -674,7 +680,9 @@ paths:
         an input item and is not listed. (2) An input item keeps the role it was sent with, `developer` and `system`
         included. (3) A query value the parameters do not allow, or an `after` that names no item of this response,
         is 400 invalid_request. Amendment, 2026-12-08, proposed: (4) An app credential reads the input items of
-        only the responses its own grant created; any other response, the owner''s included, reads 404 not_found.'
+        only the responses its own grant created; any other response, the owner''s included, reads 404 not_found.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with responses:write, for the responses it made.'
   /v1/files:
     post:
       operationId: post_v1_files
@@ -757,7 +765,7 @@ paths:
         it in input_image / input_file, and a reference from another grant is 404. At most 20 MB. Only types the
         agent''s input_modalities can use are accepted (images: png, jpeg, webp, gif; files: pdf, txt, md, csv,
         json); anything else is 422 capability_unavailable. Spends no credits but counts against the rate limit.
-        When features.file_uploads is false, 422 capability_unavailable. Retention: stored responses (with the stream
+        When features.file_uploads is false, 422 capability_unavailable. Accepted amendment, 2026-12-22: a remote owner credential gets 403 owner_only instead. Retention: stored responses (with the stream
         events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default;
         the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation
         deletes its responses and events. Amendment, 2026-12-16, proposed; items (1) and (2) replace the size and
@@ -1341,7 +1349,9 @@ paths:
         of the app''s capability bundle, <client_id>/<bundle.agent.id>, plus the grant''s bots; for the owner, everything.
         Served so far: the owner gets every Bot and agent template a turn can name. Amendment, 2026-12-03, accepted by a maintainer on 2026-12-07:
         An app credential is listed the Bots its grant may run a turn with, and none
-        without `bots:chat`.'
+        without `bots:chat`.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with responses:write.'
   /v1/crew/capabilities:
     get:
       operationId: get_v1_crew_capabilities
@@ -1393,9 +1403,12 @@ paths:
       - None; new work.
       x-crew-coverage: done
       x-crew-stability: preview
-      description: Call this first. The result is what the engine reports, filtered by the gateway for the current
-        API version and the caller's grant; a capability the gateway cannot confirm is not reported as available.
+      description: 'Call this first. The result is what the engine reports, filtered by the gateway for the current
+        API version and the caller''s grant; a capability the gateway cannot confirm is not reported as available.
         Using a feature reported as false returns 422 capability_unavailable.
+        Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") gets 403
+        owner_only here. What it may do is the scopes it was made with, it reads the version from GET
+        /v1/crew/info, and the RFC gives its limits.'
   /v1/crew/info:
     get:
       operationId: get_v1_crew_info
@@ -1447,6 +1460,8 @@ paths:
       - src/kiro_crew/dashboard/handlers_system.py:228 (api_status)
       x-crew-coverage: done
       x-crew-stability: preview
+      description: 'Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
+        too, with owner:read. It reads the version here, in `api_version`; the answer does not say what it may do.'
   /v1/crew/events:
     get:
       operationId: get_v1_crew_events
@@ -2667,8 +2682,8 @@ paths:
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
           description: '403: insufficient_scope, grant_paused, owner_only. owner_only is a caller that is not a verified
-            app credential and not the machine owner: a person the owner let into a Shared Crew, or any other dashboard
-            caller. Carries X-Crew-Quota-* on delegated-credential requests.'
+            app credential, not the machine owner and not a Shared Crew teammate (a person the owner let into this
+            Kiro Crew). Carries X-Crew-Quota-* on delegated-credential requests.'
           headers:
             X-Request-Id:
               $ref: ./components.yaml#/components/headers/X-Request-Id
@@ -2704,12 +2719,14 @@ paths:
                       param: null
                       request_id: req_01JBXQ4K7Y2M
                 owner_only:
-                  summary: The caller is neither an app credential that holds chats:list nor the machine owner.
+                  summary: The caller is not an app credential that holds chats:list, the machine owner or a
+                    Shared Crew teammate.
                   value:
                     error:
                       type: permission_error
                       code: owner_only
-                      message: The caller is neither an app credential that holds chats:list nor the machine owner.
+                      message: The caller is not an app credential that holds chats:list, the machine owner or a
+                        Shared Crew teammate.
                       param: null
                       request_id: req_01JBXQ4K7Y2M
         '404':
@@ -2753,6 +2770,7 @@ paths:
       x-crew-available-to:
       - owner
       - app
+      - teammate
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -2781,7 +2799,11 @@ paths:
         without limit a page runs to the end of the list, so a request with neither gets the whole list. A page
         starts past the place where this gateway last served the after chat, else past its place in the list, so a
         chat that closes mid-read does not end the read; any other after is 400 invalid_request, and after a
-        gateway restart the read starts again. The one ETag covers every page.'
+        gateway restart the read starts again. The one ETag covers every page. Amendment, 2026-12-23, accepted on 2026-12-25:
+        (10) A Shared Crew teammate is listed the live chats of every person, with titles, except the chats of
+        (2) that are never listed. Each title is redacted, whatever the owner''s setting. A title that may have been
+        cut before it was saved is null for them: one of 80 characters or more, or one that holds an ellipsis
+        character or a redaction placeholder. What the machine owner and an app are listed does not change.'
       x-crew-stability: preview
     post:
       operationId: post_v1_crew_chats
@@ -3316,8 +3338,8 @@ paths:
         '401':
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
-          description: '403: owner_only, a caller that is not the machine owner: an app credential, a person the
-            owner let into a Shared Crew, or any other dashboard caller.'
+          description: '403: owner_only, a caller that is neither the machine owner nor a Shared Crew teammate (a
+            person the owner let into this Kiro Crew): an app credential, or any other dashboard caller.'
           headers:
             X-Request-Id:
               $ref: ./components.yaml#/components/headers/X-Request-Id
@@ -3329,12 +3351,12 @@ paths:
                 $ref: ./components.yaml#/components/schemas/Error
               examples:
                 owner_only:
-                  summary: The caller is not the machine owner.
+                  summary: The caller is neither the machine owner nor a Shared Crew teammate.
                   value:
                     error:
                       type: permission_error
                       code: owner_only
-                      message: The caller is not the machine owner.
+                      message: The caller is neither the machine owner nor a Shared Crew teammate.
                       param: null
                       request_id: req_01JBXQ4K7Y2M
         '404':
@@ -3378,6 +3400,7 @@ paths:
       x-crew-status: available
       x-crew-available-to:
       - owner
+      - teammate
       x-crew-reuses:
       - src/kiro_crew/dashboard/chat_api/slot_detail.py (the chat's transcript, the window and the rows kept on disk
         before it)
@@ -3412,7 +3435,17 @@ paths:
         2026-12-17, proposed: (8) The machine owner''s own dashboard session gets every text redacted as the
         dashboard redacts it for the owner, so the texts follow the owner''s credential-redaction setting;
         every other caller, the owner''s credential sent in Authorization included, gets them redacted in
-        full, whatever the setting.'
+        full, whatever the setting. Amendment, 2026-12-23, accepted on 2026-12-25: (9) A Shared Crew teammate reads the items
+        of any chat GET /v1/crew/chats lists to them. Each saved row is redacted on its own, whatever the
+        owner''s setting. Of the crew fields of an mcp_call they get tool_call_id and ts; the fields that carry
+        what the engine said of the call are null. A teammate is given no tool arguments or output: on every
+        mcp_call they read arguments is empty and output is null, which does not mean that the call had none. Its name is the tool''s recorded
+        name, or tool when none was recorded, never the title of the call, and a refused call has the error
+        refused with no reason, because the title of a shell call is its command. So a teammate reads which
+        tool was called and whether the call was refused, not its arguments, command or refusal reason; the
+        dashboard shows them more. Any other text of an mcp_call that holds the gateway''s cut mark,
+        tool_call_id included, is given as that mark alone. The chat''s stream is not served to them: while
+        a turn runs they read the items again for its reply once it has ended.'
   /v1/crew/chats/{chat_id}/stream:
     get:
       operationId: get_v1_crew_chats_chat_id_stream

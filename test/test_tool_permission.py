@@ -1889,8 +1889,8 @@ async def _ladder_rungs(policy: Policy, ask: Ask) -> tuple[set[str], set[str]]:
         responders.append(policy.child.responder)
     for responder in responders:
         assert responder.attended, f"responder {responder.name!r} is not attached"
-        # A yes is approved under its name, a no refused under it, an unanswered one as expired.
-        refusals |= {responder.name, "approval_expired"}
+        # A no is refused under its name; an unanswered prompt as expired, or as left open.
+        refusals |= {responder.name, "approval_expired", "approval_deferred"}
         approvals.add(responder.name)
     return refusals, approvals
 
@@ -1905,8 +1905,7 @@ async def test_every_rung_the_subagent_ladder_can_settle_on_has_its_row():
         consult=_alternating_gate(),
     )
     refusals, approvals = await _ladder_rungs(policy, Ask(_event(), RecordingWire([]), "k"))
-    # The run bails at its own limits.
-    refusals |= set(get_args(tool_permission.BailReason))
+    refusals |= set(get_args(tool_permission.BailReason))  # the run bails at its own limits
     assert refusals == set(tool_permission._SUBAGENT_REFUSALS)
     assert approvals == set(tool_permission._SUBAGENT_APPROVALS)
 

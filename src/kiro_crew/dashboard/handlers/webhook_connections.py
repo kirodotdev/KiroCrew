@@ -17,9 +17,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 import time
+from collections.abc import Callable
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from aiohttp import web
 
@@ -34,6 +36,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 REFUSED_NO_CHAT = "no_dashboard_chat"
 REFUSED_NOT_THE_OWNERS_TURN = "not_the_owners_turn"
@@ -118,8 +122,138 @@ _DELIVERY_STATUS = {
     webhook_delivery.CHAT_LIMIT: 429,
     webhook_delivery.APP_NOT_ALLOWED: 403,
     webhook_delivery.NOT_NOW: 503,
+    webhook_delivery.TOO_LARGE_TO_KEEP: 413,
 }
 _TOO_OFTEN = "this connection sends too often; try again later"
+
+
+def _inbox_on() -> bool:
+    """Whether this gateway started with ``channel_servers.webhook_inbox`` on (its inbox
+    runs, or could not open). A gateway that started without it never imported it."""
+    started = sys.modules.get("kiro_crew.dashboard.webhook_inbox")
+    return started is not None and started.running() is not None
+
+
+async def _deliver_kept(
+    state: DashboardState, target: dict[str, str], entry: dict[str, Any], call: Any, text: str
+) -> webhook_delivery.Delivery:
+    """:func:`webhook_delivery.deliver_message` with ``channel_servers.webhook_inbox`` on.
+
+    A message that would be answered ``queued`` is written to the inbox before it is
+    answered, so a restart cannot lose it (``webhook_inbox``). A message whose turn starts
+    at once, in an idle chat or a new one, is delivered as with the setting off. A new
+    chat that cannot start it at once is released and the sender told to try again.
+    """
+    from kiro_crew.channel_host.deliver import _holds_delivery
+    from kiro_crew.dashboard import webhook_inbox
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.dashboard.slot_queue_repository import MAX_LIVE_QUEUE_ENTRIES
+
+    admitted = await webhook_delivery.admit_message(
+        state,
+        target,
+        label=str(entry.get("label") or ""),
+        text=text,
+        instruction=str(entry.get("instruction") or ""),
+        created_by=str(entry.get("created_by") or ""),
+    )
+    if isinstance(admitted, webhook_delivery.Delivery):
+        return admitted
+    slot = admitted.slot
+    session_key = effective_session_key(slot)
+    not_now = webhook_delivery.Delivery(refused=webhook_delivery.NOT_NOW, session_key=session_key)
+    inbox = webhook_inbox.running()
+    kept = inbox if isinstance(inbox, webhook_inbox.WebhookInbox) else None
+    try:
+        waiting = await kept.waiting(slot.key) if kept is not None else 0
+    except webhook_inbox.STORE_ERRORS:
+        return not_now
+    delivery_id = webhook_inbox.new_id()
+    if not (slot.running or slot._queue or waiting):
+        # Idle, or a new chat: its turn starts now, as with the setting off. Only if an
+        # existing chat could not start it does it wait, and then it is kept first.
+        result = await webhook_delivery.deliver_admitted(
+            state,
+            admitted,
+            connection=call.token_id,
+            admitted_at=call.admitted_at,
+            delivery_id=delivery_id,
+        )
+        if result.status != webhook_delivery.QUEUED:
+            return result
+        if target["kind"] == connections.TARGET_NEW:
+            # A new chat that cannot start its turn now keeps nothing: the sender is
+            # told to try again, and the chat it opened is released.
+            return await _refuse_new_chat(state, slot, delivery_id, session_key)
+    elif kept is None:
+        return not_now
+    elif _others(slot) + waiting >= MAX_LIVE_QUEUE_ENTRIES:
+        return webhook_delivery.Delivery(
+            refused=webhook_delivery.QUEUE_FULL, session_key=session_key
+        )
+    refusal = webhook_inbox.NOT_KEPT
+    if kept is not None:
+        refusal = await kept.keep(
+            admitted,
+            delivery_id,
+            connection=call.token_id,
+            admitted_at=call.admitted_at,
+            target=target,
+        )
+    if refusal or kept is None:
+        if not webhook_queue.drop_delivery(state, delivery_id) and _holds_delivery(
+            slot.messages, delivery_id
+        ):
+            # Its turn started while it was written: nothing of it is left to lose.
+            return webhook_delivery.Delivery(
+                status=webhook_delivery.STARTED, session_key=session_key
+            )
+        refused = (
+            webhook_delivery.TOO_LARGE_TO_KEEP
+            if refusal == webhook_inbox.TOO_LARGE
+            else webhook_delivery.NOT_NOW
+        )
+        return webhook_delivery.Delivery(refused=refused, session_key=session_key)
+    if webhook_inbox.queued(slot, delivery_id):
+        kept.handed(delivery_id)
+    await kept.pump(slot.key)
+    started = _holds_delivery(slot.messages, delivery_id)
+    return webhook_delivery.Delivery(
+        status=webhook_delivery.STARTED if started else webhook_delivery.QUEUED,
+        session_key=session_key,
+    )
+
+
+async def _refuse_new_chat(
+    state: DashboardState, slot: Any, delivery_id: str, session_key: str
+) -> webhook_delivery.Delivery:
+    """Take the message back from the new chat it queued in, release that chat, and
+    answer try again; a turn that took it meanwhile answers started."""
+    from kiro_crew.channel_host.deliver import _holds_delivery
+    from kiro_crew.dashboard.chat_handlers import SlotCloseError, close_slot
+
+    if not webhook_queue.drop_delivery(state, delivery_id) and _holds_delivery(
+        slot.messages, delivery_id
+    ):
+        return webhook_delivery.Delivery(status=webhook_delivery.STARTED, session_key=session_key)
+
+    def still_empty() -> None:
+        if state.get_slot(slot.key) is not slot or slot.running or slot.queue_depth:
+            raise SlotCloseError("the chat took other work", code="slot_not_empty", status=409)
+
+    try:
+        still_empty()
+        await close_slot(state, slot, slot.key, pre_pop_check=still_empty)
+    except SlotCloseError:
+        logger.info("webhook: the new chat %s took other work and stays open", slot.key)
+    return webhook_delivery.Delivery(refused=webhook_delivery.NOT_NOW, session_key=session_key)
+
+
+def _others(slot: Any) -> int:
+    """The chat's queue entries that are not also waiting in the inbox."""
+    from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
+
+    return sum(1 for e in slot._queue if DELIVERY_ID_META_KEY not in (e.get("meta") or {}))
 
 
 async def api_hooks_send(request: web.Request) -> web.Response:
@@ -129,6 +263,10 @@ async def api_hooks_send(request: web.Request) -> web.Response:
     behind the turn it is running. 410 when the chat or Bot is gone, 429 when the caller
     sends too often, the chat's queue is full or no more chats fit, 403 when the app that
     made the connection lost its permission, 503 when the chat cannot take it just now.
+    With ``channel_servers.webhook_inbox`` on, a message that has to wait is written to the
+    webhook inbox (``webhook_inbox``) before it is answered ``queued``; 413 when it is too
+    large to keep there, 503 when it cannot be written. A message whose turn starts at once
+    is not written.
     """
     from kiro_crew.dashboard import create_rate_limit
     from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, WEBHOOK_SEND, allow_create
@@ -165,16 +303,19 @@ async def api_hooks_send(request: web.Request) -> web.Response:
         return web.json_response({"error": _TOO_OFTEN, "code": "rate_limited"}, status=429)
     label = str(entry.get("label") or "")
     state: DashboardState = request.app["state"]
-    result = await webhook_delivery.deliver_message(
-        state,
-        target,
-        label=label,
-        text=text,
-        instruction=str(entry.get("instruction") or ""),
-        connection=call.token_id,
-        admitted_at=call.admitted_at,
-        created_by=str(entry.get("created_by") or ""),
-    )
+    if _inbox_on():
+        result = await _deliver_kept(state, target, entry, call, text)
+    else:
+        result = await webhook_delivery.deliver_message(
+            state,
+            target,
+            label=label,
+            text=text,
+            instruction=str(entry.get("instruction") or ""),
+            connection=call.token_id,
+            admitted_at=call.admitted_at,
+            created_by=str(entry.get("created_by") or ""),
+        )
     hooks._sel().log_api_access(
         caller=call.source,
         operation="hooks.send",
@@ -245,6 +386,17 @@ async def create_for_owner(request: web.Request, body: dict[str, Any]) -> web.Re
     return web.json_response(_minted(request, *made), status=201)
 
 
+def commit_to_target(target: dict[str, str], commit: Callable[[], _T]) -> _T:
+    """Run *commit*, which stores something that sends to *target*. Blocking.
+
+    The agent a new chat runs is pinned like a one-off token's: under the lock that its
+    template's delete holds while it looks for what still names it. Raises
+    ``hooks._DestinationAgentGone`` when that delete came first.
+    """
+    pinned = target["id"] if target["kind"] == connections.TARGET_NEW else ""
+    return hooks._commit_pinned_token(pinned, commit) if pinned else commit()
+
+
 async def mint_connection(
     request: web.Request, body: dict[str, Any], *, source: str = "dashboard"
 ) -> Minted | web.Response:
@@ -282,13 +434,8 @@ async def mint_connection(
             instruction=instruction,
         )
 
-    # The agent a new chat runs is pinned like a one-off token's: under the lock that its
-    # template's delete holds while it looks for what still names it.
-    pinned = target["id"] if target["kind"] == connections.TARGET_NEW else ""
     try:
-        raw, signing_secret, entry = await asyncio.to_thread(
-            lambda: hooks._commit_pinned_token(pinned, _create) if pinned else _create()
-        )
+        raw, signing_secret, entry = await asyncio.to_thread(commit_to_target, target, _create)
     except hooks._DestinationAgentGone:
         return web.json_response(
             {

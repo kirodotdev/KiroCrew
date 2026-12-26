@@ -260,7 +260,7 @@ def test_a_rebuild_whose_bootstrap_fails_after_the_stop_needs_no_driver_to_down(
     _record_job(monkeypatch, [])
     host.on((str(chosen), "pod", "down"), (0, json.dumps({"outcome": "stopped"}), ""))
 
-    def _failed_install(*_a: object) -> str:
+    def _failed_install(*_a: object, **_k: object) -> str:
         shutil.rmtree(venv)
         raise job_mod.JobError("bootstrap_failed", "pip install failed")
 

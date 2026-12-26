@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
+from real_data_home import refuse_real_home
 
 from kiro_crew.config.loader import config_path
 
@@ -80,7 +81,9 @@ def fake_sel_fixture(monkeypatch) -> MagicMock:
 @pytest.fixture(name="seeded_config")
 def seeded_config_fixture() -> Path:
     """Write a minimal config into the isolated home and return its path."""
+    refuse_real_home()
     path = config_path()
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps({"agent": {"approval_mode": "auto"}}) + "\n",

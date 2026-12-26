@@ -87,8 +87,8 @@ registerModuleStateReset(__resetRefusedNamespaceLogForTests)
  *
  * Why the gate is on the namespace and not on identity: a namespace is granted
  * by ID, and an app id is not unique across origins. An external app can
- * self-register under the name `aws-control`; if the namespace followed the name
- * alone it would land in the builtin's `kc:app:aws-control:*` keys and in its
+ * self-register under the name `my-app`; if the namespace followed the name
+ * alone it would land in the builtin's `kc:app:my-app:*` keys and in its
  * query-key prefix. So identity is still published for an external app
  * (`useAppIdentity`, `useAppInfo`) — what is refused here is the host namespace.
  */

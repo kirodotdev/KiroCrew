@@ -10,11 +10,13 @@ taken for the person, so on the routes below it is held to what an agent may do:
   ``session_required``, the answer ``dashboard.sessionless_internal_calls:
   "enforce"`` gives.
 * The per-slot routes in :data:`OWN_SLOT_ROUTES` (project, workspace, agent, fork,
-  close) admit it only on its OWN slot: the attested key must equal
-  ``effective_session_key(slot)``.
+  stop, interrupt, close) admit it only on its OWN slot: the attested key must
+  equal ``effective_session_key(slot)``.
 * The routes in :data:`PERSON_ONLY_ROUTES` (regenerate, edit-resend, rewind,
   continue, repair-images, side turn, thread reply, and the main and side queue
   edit and cancel) refuse it on every slot but one a ``cron:`` script opened itself.
+* Routes on a recorded object (a cron job, a Task Runner run) admit it only on its
+  own: :func:`own_target_refusal`.
 
 A caller on the host (the gateway's own calls, the CLI in the person's terminal), an
 attested ``cron:`` script (its own ``cron_creator`` fences apply), an app caller and
@@ -44,6 +46,8 @@ OWN_SLOT_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/chat/slots/{slot}/workspace"),
         ("POST", "/api/chat/slots/{slot}/agent"),
         ("POST", "/api/chat/slots/{slot}/fork"),
+        ("POST", "/api/chat/slots/{slot}/stop"),
+        ("POST", "/api/chat/slots/{slot}/interrupt"),
         ("DELETE", "/api/chat/slots/{slot}"),
     }
 )
@@ -105,18 +109,35 @@ async def attested_session(request: web.Request) -> str:
     return (scope.session or "") if scope.verified else ""
 
 
-def _audit(request: Any, session: str, error: str) -> None:
+def _audit(
+    request: Any,
+    session: str,
+    error: str,
+    outcome: str = "denied",
+    operation: str = "internal_auth.sandboxed_chat_caller",
+    resources: str = "",
+) -> None:
     try:
         sel().log_api_access(
             caller=session or "internal",
-            operation="internal_auth.sandboxed_chat_caller",
-            outcome="denied",
+            operation=operation,
+            outcome=outcome,
             source="token_auth",
-            resources=f"{request.method} {request.path}",
+            resources=resources or f"{request.method} {request.path}",
             error=error,
         )
     except Exception:  # noqa: BLE001 - auditing never decides the request
         pass
+
+
+async def audit(request: Any, session: str, error: str = "", **row: str) -> None:
+    """:func:`_audit` from the event loop: a warm log only enqueues, a cold one starts on a worker."""
+    from kiro_crew.sel import sel_is_warm
+
+    if sel_is_warm():
+        _audit(request, session, error, **row)
+    else:
+        await asyncio.to_thread(_audit, request, session, error, **row)
 
 
 def session_required() -> web.Response:
@@ -149,7 +170,7 @@ async def own_slot_route_refusal(
         return None
     session = await attested_session(request)
     if not session:
-        _audit(request, "", "names no attested session; not a host process")
+        await audit(request, "", "names no attested session; not a host process")
         return session_required()
     name = request.match_info.get(slot_param, "") if slot_param else ""
     state = request.app.get("state")
@@ -172,7 +193,7 @@ async def own_slot_route_refusal(
         request[OWN_SESSION_KEY] = effective_session_key(slot)
         request[OWN_CREATOR_KEY] = creator
         return None
-    _audit(request, session, "not the caller's own session")
+    await audit(request, session, "not the caller's own session")
     return not_own_session()
 
 
@@ -204,3 +225,34 @@ def not_own_session() -> web.Response:
     return web.json_response(
         {"error": "owner authorization required", "code": "owner_only"}, status=403
     )
+
+
+async def own_target_refusal(request: web.Request, *owners: str) -> web.Response | None:
+    """Hold a sandboxed internal caller to an object one of *owners* recorded.
+
+    *owners* are the session keys recorded on the target (a cron job's creator and
+    its own ``cron:<id>``, a Task Runner run's origin). The caller's attested
+    session must name one of them; ``cron:`` keys compare by job id
+    (``cron_owner_matches``), every other key exactly, and an empty owner matches
+    nothing. A caller naming no attested session is refused ``session_required``,
+    one naming another session ``owner_only``. ``None`` for the host, the owner's
+    browser and app callers, whose own controls govern them.
+    """
+    if not await is_sandboxed_internal_caller(request):
+        return None
+    session = await attested_session(request)
+    if not session:
+        await audit(request, "", "names no attested session; not a host process")
+        return session_required()
+    if owns_target(session, *owners):
+        await audit(request, session, outcome="allowed")
+        return None
+    await audit(request, session, "not the caller's own session")
+    return not_own_session()
+
+
+def owns_target(session: str, *owners: str) -> bool:
+    """Whether attested *session* is one of *owners* (:func:`own_target_refusal`'s test)."""
+    from kiro_crew.cron import cron_owner_matches
+
+    return bool(session) and any(owner and cron_owner_matches(owner, session) for owner in owners)
