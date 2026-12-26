@@ -1,13 +1,16 @@
-"""The events shim: plain code that polls one channel server for one bot.
+"""The events shim: plain code that reads one channel server's events for one bot.
 
-It plays the part a harness plays once it speaks MCP Events. It long-polls the
-server's ``events_poll`` tool (the SEP-3415 ``events/poll`` shape: ``{name,
-cursor, timeoutMs}`` in, ``{events, cursor, hasMore, nextPollMs}`` out) with the
-bot's events key, and hands each new event to ``deliver``. No model runs here.
+It plays the part a harness plays once it speaks MCP Events. With the bot's events
+key it either streams the server's SEP-3415 ``events/stream`` (a server whose
+``ServerSpec.push_events`` is set: it speaks the Events extension) or long-polls its
+``events_poll`` tool (the Slack servers until they move: the ``events/poll`` shape,
+``{name, cursor, timeoutMs}`` in, ``{events, cursor, hasMore, nextPollMs}`` out),
+and hands each new event to ``deliver``. No model runs here.
 
 Nothing is lost on a restart of either side:
 
-* the server keeps an event until this bot polls with a later cursor;
+* the server keeps an event until this bot polls, or opens a stream, with a later
+  cursor (a stream ends itself after a page, so the next open acks it);
 * this shim stores the cursor on disk only after ``deliver`` took the event,
   so a crash between the two re-delivers that event once, and ``eventId``
   drops it if this process already delivered it.
@@ -48,6 +51,10 @@ _EVENT_NAME = "message.received"
 STOP_QUERY = "message.stop"
 #: Stop pages read per held poll; the rest wait for the next one.
 STOP_PAGES_MAX = 20
+#: The heartbeat a push stream asks for; three missed ones end the stream as dead.
+HEARTBEAT_MS = 15_000
+#: The fields of a pushed event the shim keeps (``_meta`` is the stream's own).
+_OCCURRENCE = ("eventId", "name", "timestamp", "data", "cursor")
 _CURSOR = re.compile(r"^[0-9]{1,20}$")
 
 #: What a ``Deliver`` returns for an event it took off the queue without delivering.
@@ -144,6 +151,7 @@ class EventsShim:
         timeout_ms: int = POLL_TIMEOUT_MS,
         proof: Callable[[], tuple[int, bytes]] = lambda: (0, b""),
         turn: Callable[[], asyncio.Future[Any] | None] = lambda: None,
+        push: bool = False,
     ):
         self.server, self.bot, self.url, self.key = server, bot, url, events_key
         self.cursors, self.deliver, self.timeout_ms = cursors, deliver, timeout_ms
@@ -154,6 +162,9 @@ class EventsShim:
         self.turn = turn
         #: The event ``run`` polls for.
         self.event_name = _EVENT_NAME
+        #: The server speaks the Events extension (``ServerSpec.push_events``): ``run``
+        #: streams ``events/stream``. Otherwise it calls the ``events_poll`` tool.
+        self.push = push
         # Read from the store when ``run`` starts, off the event loop.
         self.cursor = "0"
         self._seen: OrderedDict[str, None] = OrderedDict()
@@ -174,6 +185,10 @@ class EventsShim:
         in between: the server answers this query with Stop presses only and acks
         nothing.
         """
+        if self.push:
+            # Bot messaging, the one server on the Events extension, has no Stop
+            # button; the Slack servers bring ``message.stop`` as an event type.
+            return
         # Its own page position, from the held cursor on: the message cursor itself
         # stays put, so nothing before the held message is acked.
         after = self.cursor
@@ -342,6 +357,52 @@ class EventsShim:
     async def _save_cursor(self) -> None:
         await asyncio.to_thread(self.cursors.save, self.bot, self.cursor)
 
+    async def _stream(self, client: Any) -> bool | None:
+        """One ``events/stream`` from the saved cursor, each frame taken as it comes.
+
+        True when the stream ended (a page sent, or closed with or without its final
+        result: the next open from the saved cursor is the same step), None when it
+        ended before any frame, False when a delivery was held: the stream is closed
+        then, so no later frame (a heartbeat cursor) is read past the held event, and
+        the next open from the saved cursor brings it again.
+        """
+        # From the saved cursor, never one only held in memory: the open acks it, so
+        # a save that failed must not be acked (an event taken twice is dropped by
+        # ``eventId``).
+        self.cursor = await asyncio.to_thread(self.cursors.load, self.bot)
+        params = {"name": self.event_name, "cursor": self.cursor, "heartbeatMs": HEARTBEAT_MS}
+        beat = [HEARTBEAT_MS / 1000]
+        framed = False
+        async with client.stream("events/stream", params, lambda: 3 * beat[0]) as frames:
+            async for message in frames:
+                method = message.get("method")
+                body = message.get("params") if isinstance(message.get("params"), dict) else {}
+                if "id" in message and method is None:
+                    if "error" in message:
+                        err = message.get("error") or {}
+                        raise ChannelServerError(str(err.get("message", "stream error"))[:200])
+                    return True
+                if method == "notifications/events/event":
+                    event = {k: body.get(k) for k in _OCCURRENCE}
+                    out: dict[str, Any] = {"events": [event], "cursor": body.get("cursor")}
+                elif method in ("notifications/events/active", "notifications/events/heartbeat"):
+                    granted = body.get("heartbeatMs")
+                    if isinstance(granted, int) and granted > 0:
+                        beat[0] = granted / 1000
+                    # Rows the server looked at: saved once everything before was taken.
+                    out = {"events": [], "cursor": body.get("cursor")}
+                elif method == "notifications/events/terminated":
+                    found = body.get("error")
+                    err = found if isinstance(found, dict) else {}
+                    raise ChannelServerError(str(err.get("message", "terminated"))[:200])
+                else:
+                    continue  # ``events/error`` and the like: the stream goes on
+                framed = True
+                async with self.taking:
+                    if not await self._take(out):
+                        return False
+        return True if framed else None
+
     async def run(self) -> None:
         self.cursor = await asyncio.to_thread(self.cursors.load, self.bot)
         delay = RETRY_FIRST_SECS
@@ -349,19 +410,29 @@ class EventsShim:
         while True:
             try:
                 async with self._connect() as client:
+                    push = self.push
                     while True:
                         # Read before the poll: the answer is checked against the
                         # start that was running when it was asked for.
                         start, secret = self.proof()
-                        if secret:
+                        if push:
+                            newest = next(reversed(self._seen), None)
+                            ended = await self._stream(client)
+                            if ended is None:
+                                # Closed before a frame: not a page end, so wait.
+                                await asyncio.sleep(RETRY_FIRST_SECS)
+                                continue
+                            taken = ended
+                        elif secret:
                             out = await self._poll_vouched(client, start, secret)
                         else:
                             out = await self._poll(
                                 client, self.event_name, self.cursor, self.timeout_ms
                             )
-                        newest = next(reversed(self._seen), None)
-                        async with self.taking:
-                            taken = await self._take(out)
+                        if not push:
+                            newest = next(reversed(self._seen), None)
+                            async with self.taking:
+                                taken = await self._take(out)
                         if not taken:
                             # A held message is tried again on a growing wait, so a
                             # long hold (a closed session, a live YOLO grant) costs

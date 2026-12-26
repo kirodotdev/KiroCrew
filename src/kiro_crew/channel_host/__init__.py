@@ -9,8 +9,9 @@ Streamable HTTP on loopback. This package:
 * hands each configured bot its own action key, which the bot's stdio facade
   reads (:mod:`.connect`); a bot gets a channel's tools only when its agent spec
   lists that facade, and the server lists a bot only its model tools;
-* polls each server's ``events_poll`` tool (the SEP-3415 ``events/poll`` shape)
-  with the bot's events key, and starts a turn in the bot's session for each new
+* reads each server's events with the bot's events key, over the SEP-3415 Events
+  extension's ``events/stream`` where the server speaks it (Bot messaging), else
+  its ``events_poll`` tool (the Slack servers), and starts a turn in the bot's session for each new
   message once the session is idle (:mod:`.shim`, :mod:`.deliver`). When harnesses speak MCP
   Events, the shim's poll is the one piece to replace.
 
