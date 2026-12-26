@@ -30,12 +30,14 @@ from kiro_crew.task_planner import (
     decompose,
     dep_indices,
     group_parallel_tasks,
+    masked_step_text,
     normalize_cross_group_deps,
     parse_tasks,
 )
 from kiro_crew.task_planner import plan_to_chat_context as _planner_plan_to_chat_context
 from kiro_crew.task_planner import (
     plan_to_yaml,
+    unmasked_step_text,
     update_plan_tasks,
 )
 from kiro_crew.taskrunner_log import logger
@@ -366,16 +368,19 @@ async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict)
         if not isinstance(t, str) or not t.strip():
             raise ValueError("title must be a non-empty string")
         t = t.strip()
-        if len(t) > 500:
+        # Text sent back as read, masked, is not an edit: it is kept, with no limit.
+        kept = unmasked_step_text(t, task.title, strip=True)
+        if kept == t and len(t) > 500:
             raise ValueError("title too long")
-        changes["title"] = t
+        changes["title"] = kept
     if "description" in updates:
         d = updates["description"]
         if not isinstance(d, str):
             raise ValueError("description must be a string")
-        if len(d) > 5000:
+        kept = unmasked_step_text(d, task.description)
+        if kept == d and len(d) > 5000:
             raise ValueError("description too long")
-        changes["description"] = d
+        changes["description"] = kept
     if "depends_on" in updates:
         deps = updates["depends_on"]
         if not isinstance(deps, list):
@@ -401,8 +406,9 @@ async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict)
     await self._apersist_runs()
     return {
         "index": task.index,
-        "title": task.title,
-        "description": task.description,
+        # Masked as the status route masks them: the page shows this answer.
+        "title": masked_step_text(task.title),
+        "description": masked_step_text(task.description),
         "depends_on": task.depends_on,
         "requires_approval": task.requires_approval,
         "force_approval": task.force_approval,

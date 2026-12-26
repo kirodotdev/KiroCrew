@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import re
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -637,6 +638,40 @@ def plan_to_chat_context(run: Project) -> str:
 # ── Plan Update ──
 
 
+def masked_step_text(text: str) -> str:
+    """A step's title or description as the dashboard's task routes serve it.
+
+    The URL pass, then the credential pass, byte for byte what those routes
+    apply. Not the context spelling this module logs through: the result is
+    compared with, or answered beside, what those routes served.
+    """
+    from kiro_crew.security import redact_exfiltration_urls_then_credentials
+
+    return redact_exfiltration_urls_then_credentials(text)
+
+
+def unmasked_step_text(sent: str, stored: str, *, strip: bool = False) -> str:
+    """Return *stored* when *sent* is the masked form of it, else *sent*.
+
+    The dashboard reads a step's title and description with every credential and
+    keyed URL replaced by a placeholder, and its step editor sends the text it
+    read back. Storing that would replace the secret in a step nobody edited with
+    the placeholder for good. Text the person changed is not the masked form of
+    what is stored, so it is stored as sent, placeholder included.
+
+    ``strip`` is for a write that strips the text first: the two are compared,
+    and the stored text returned, stripped.
+    """
+    if not stored or sent == stored:
+        return sent
+    masked = masked_step_text(stored)
+    if masked == stored:
+        return sent
+    if strip:
+        masked, stored = masked.strip(), stored.strip()
+    return stored if sent == masked else sent
+
+
 def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
     """Replace tasks on a planned run. Returns the updated run."""
     updatable = {"planned", "cancelled", "failed"}
@@ -649,6 +684,26 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
     # The plan chat's Tasks JSON carries status_file on every step; the step
     # editor, which edits steps in place, carries it on none.
     edit_names_status_file = any(isinstance(item, dict) and "status_file" in item for item in tasks)
+    # A title or description keeps the stored text of its index when three things
+    # hold: it is the masked form of that stored text, no other stored text of the
+    # field masks to it, and no other row of this save sends it. A caller may have
+    # moved, inserted or removed steps, so the row at an index can be another step.
+    # A row that was read from a stored step sends that step's masked text; if only
+    # one stored text masks to it, the text it was read from and the text at its
+    # index are the same text. A row that copies another sends its text twice, and
+    # neither is kept. So a kept text is the row's own, never another step's or the
+    # other field's.
+    # shortcut: steps that mask alike lose their tokens on a save; keep them once
+    # a save names each step by an id of its own.
+    masked_titles: dict[str, set[str]] = {}
+    masked_descriptions: dict[str, set[str]] = {}
+    for old in existing_map.values():
+        for masked_as, raw in ((masked_titles, old.title), (masked_descriptions, old.description)):
+            if raw:
+                masked_as.setdefault(masked_step_text(raw), set()).add(raw)
+    rows = [item for item in tasks if isinstance(item, dict) and "title" in item]
+    sent_titles = Counter(t for r in rows if isinstance(t := r.get("title"), str))
+    sent_descriptions = Counter(d for r in rows if isinstance(d := r.get("description"), str))
     for i, item in enumerate(tasks, 1):
         if not isinstance(item, dict) or "title" not in item:
             continue
@@ -656,6 +711,17 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
         desc = item.get("description")
         if not isinstance(item["title"], str) or not (desc is None or isinstance(desc, str)):
             raise ValueError(f"Step {i}: title and description must be strings")
+        title = item["title"]
+        if i in existing_map:
+            old = existing_map[i]
+            if sent_titles[title] == 1 and masked_titles.get(title) == {old.title}:
+                title = old.title
+            if (
+                desc is not None
+                and sent_descriptions[desc] == 1
+                and masked_descriptions.get(desc) == {old.description}
+            ):
+                desc = old.description
         deps = item.get("depends_on", [])
         if not isinstance(deps, list):
             deps = []
@@ -684,8 +750,8 @@ def update_plan_tasks(run: Project, tasks: list[dict]) -> Project:
         new_tasks.append(
             Task(
                 index=i,
-                title=item["title"],
-                description=item["title"] if desc is None else desc,
+                title=title,
+                description=title if desc is None else desc,
                 requires_approval=approval_flag(item.get("requires_approval")),
                 force_approval=new_fa,
                 status_file=status_file,
