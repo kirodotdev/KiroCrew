@@ -1,7 +1,8 @@
 /**
  * Screenshots of the shared change card layout from the isolated capture entry
  * website/capture/change-card-layout.html: a goal add, a setting edit and a goal whose
- * Affects row names more than the title, each
+ * Affects row names more than the title, and a capabilities card's prompt row
+ * whole and cut, each
  * wide (720px) and narrow (360px), light and dark.
  *
  * Usage:
@@ -15,7 +16,7 @@ const BASE = process.argv[2] || 'http://127.0.0.1:6816'
 const OUT = process.argv[3] || '../temp-screenshots/change-card-layout'
 mkdirSync(OUT, { recursive: true })
 
-const SCENES = ['goal', 'edit', 'shared']
+const SCENES = ['goal', 'edit', 'shared', 'prompt', 'prompt-cut', 'prompt-none']
 const THEMES = ['dark', 'light']
 const WIDTHS = [720, 360]
 

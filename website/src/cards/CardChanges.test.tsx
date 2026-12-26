@@ -224,6 +224,23 @@ describe('CardChanges', () => {
     expect(rows.map(r => r.dataset.kind)).toEqual(['remove'])
   })
 
+  it('keeps the line breaks of a prompt a capabilities card writes, old and new', () => {
+    // Only a line break changes: drawn as plain text both sides would read the same.
+    const cut = 'prompt. New prompt cut after 5 of 9 characters; the rest is not shown.'
+    render(<CardChanges changes={[
+      { field: 'capability_text', label: 'prompt', before: 'Reply: yes no', after: 'Reply: yes\nno' },
+      { field: 'capability_text', label: cut, after: 'Sort\n' },
+    ]} />)
+    const [changed, cutRow] = screen.getAllByTestId('change-card-value')
+    const [before, , , after] = Array.from(changed.children) as HTMLElement[]
+    expect([before.textContent, after.textContent]).toEqual(['Reply: yes no', 'Reply: yes\nno'])
+    for (const side of [before, after, cutRow.children[0]]) expect(side.className).toContain('whitespace-pre-wrap')
+    // The old text takes its own lines; the gateway's label, with its cut mark, is the row's label.
+    expect(before.className).toContain('w-full')
+    expect(screen.getByText('prompt')).toBeTruthy()
+    expect(screen.getByText(cut)).toBeTruthy()
+  })
+
   it('shows every rule in full and each imported cron as arriving paused', () => {
     render(<CardChanges changes={[
       { field: 'rules', label: 'Rules', after: 'Never push to main.\nAsk before deleting.' },
