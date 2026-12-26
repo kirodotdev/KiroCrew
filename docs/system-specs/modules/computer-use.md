@@ -43,7 +43,7 @@ deliberately invisible to `screencapture`.
 > Cursor Motion curve in `cursor_motion.py` follows `open-codex-computer-use`. The
 > `sky_click` recipe in `macos_skylight.py` follows the macOS driver of trycua/cua (Cua AI, Inc.), as
 > `open-codex-computer-use` also publishes it, and takes yabai's focus-without-raise
-> event record. All three are MIT. Both pieces are written anew with no code copied,
+> and key-window event records. All three are MIT. Both pieces are written anew with no code copied,
 > and `NOTICE` and the "Ported rule sets" section of `THIRD-PARTY-NOTICES` carry the
 > credits. The driver, the compression pipeline and the security floors are
 > Kiro Crew's own.
@@ -1980,8 +1980,9 @@ reads ask the window server or the OS, never an app:
   `floors.ERR_WINDOW_MOVED` when it changed, then the app's own windows above the
   target. Then the post.
 - **macOS `sky_click`.** The window rect, from which the window-local point is derived,
-  then the toolkit read. `macos_skylight.sky_click` then waits for its dispatch lock,
-  which another session's `sky_click` holds for its whole recipe, re-checks the window
+  then the toolkit read. `macos_skylight.sky_click` then waits at most
+  3 s for its dispatch lock, which another session's `sky_click` holds for its whole recipe
+  and a keyboard call for its whole borrow, re-checks the window
   id against the pid, flips the synthetic focus and lets it settle, and reads the rect
   again right before its first event: any difference refuses with no mouse event sent
   and the focus released (`_REFUSAL_WINDOW_MOVED`). Both macOS routes are pinned by
@@ -2011,7 +2012,10 @@ is called, so a gesture refused after the lane wait may already have drawn it.
 **`auto` never resolves to `global` or to `sky_click`.** That is an invariant with
 tests, not a preference: an implicit resolution onto the pointer-warping path would
 let a model take the operator's mouse without ever naming the method, and an implicit
-resolution onto the private path would put undocumented ABI on the default route.
+resolution onto the private path would put undocumented ABI on the default route of a
+click, which has public ones. The keyboard verbs have no method to name and do use the
+private module by default, for a native app that is not in front
+([typing there](#the-ctypes-layer-four-findings-from-running-real-code)).
 
 **`sky_click` is left-button only, and a non-left request is REFUSED rather than
 downgraded** (`ERR_SKY_CLICK_BUTTON`, gated at the chokepoint by
@@ -2083,8 +2087,14 @@ a Zoom annotation overlay: every public method refused or silently did nothing.
   are missing, and every entry point refuses in prose naming `app_post`. A future
   macOS that drops `SLEventPostToPid` costs the model one clear refusal, never a
   crash and never a mis-delivered click;
-- it is reachable **only by name.** `auto` never resolves onto it, exactly as with
-  `global` — a model that did not ask for a private-API path never gets one;
+- the click is reachable **only by name.** `auto` never resolves onto it, exactly as with
+  `global`. **The keyboard verbs are the exception to the rule that a model which did not
+  ask for the private path never gets one.** They borrow a key window without being named,
+  because their arguments are frozen and hold no method, every public route damages the
+  text, and a second try comes after the damage. What contains it: this one module, records
+  to the target process alone, given back inside the call, an audit record for each borrow,
+  and the public post where a symbol is missing. Without the `key_window` call in
+  `type_text_macos.aimed` the verbs are back on the public route alone;
 - the **byte layout and event order are pinned by tests**, because they are the parts
   an edit can change without a linter or type checker noticing, and the failure mode
   is not an exception: it is a click delivered to the wrong window. The primer
@@ -2169,7 +2179,8 @@ Some actions leave the operator's desktop changed: the real pointer, the window 
 front, or keyboard focus. The rule is the same for every driver.
 
 - **What a driver borrows for its own route goes back in the same call.** Today that
-  is `sky_click`'s synthetic focus, released in a `finally` on a best-effort basis: a
+  is the synthetic focus of `sky_click` and of the macOS keyboard verbs
+  (`macos_skylight.key_window`), released in a `finally` on a best-effort basis: a
   failed release never fails a click that already landed. Nothing is given back
   after the call returns.
 - **Disclosed state stays where the action put it.** That is the real pointer after a
@@ -3268,6 +3279,89 @@ Apple's Text Input Sources and `UCKeyTranslate` references describe.
 
 Pinned by `test_computer_use_macos_keyboard_layout.py`.
 
+**An app that is not in front is typed into through a borrowed key window.** Posted to an
+app none of whose windows is the key window, characters are dropped or damaged. Measured
+on macOS 26 with another app in front: PowerPoint took no character of a text, and Excel
+lost the first one, so `=SUM(B2:B4)` became the text `SUM(B2:B4)`, while both results said
+the text was typed. `type_text_macos` has one rule for every app and no list of names:
+
+- `macos_skylight.key_window` makes the target the key window of its own app for the
+  call: the activation record `sky_click` uses, then the two key-window records. They
+  reach the target's process alone, so the app in front stays in front and the user's
+  keys still go to it (measured: keys sent to the system-wide tap during a borrow all
+  arrived in the front app). Nothing is raised. An app in front, a window that is not on
+  the screen and a macOS without the symbols borrow nothing, and the text is posted as
+  it is. A window that is gone, a borrow macOS refuses, or a window server that does not
+  say which app is in front (`GetFrontProcess`) refuses with nothing sent. Each borrow
+  leaves an audit record before the first key: `gate.audit_focus_borrow`,
+  `tool_kind="computer_use_focus"`, `focus=borrowed cause=action outcome=in-call
+  app=<label>`, never the text.
+- The window is borrowed before anything is sent, not after a look at what went wrong:
+  a formula without its first character is already in the sheet by then.
+- The window is kept until the app has the text. Seen means one thing: the text stands
+  in the reading once more than before, as it was typed, the reading grew by its length,
+  since a part of a repeated text looks like the whole, and it then stood still for
+  `QUIET_SECS` (1 s), since an editor that closes a bracket or indents a line by itself
+  shows a text before it has the last key. Standing still alone is no proof: a slide may
+  not show an edit at all, and a quick accessibility answer does not mean that the keys
+  are done (PowerPoint lost the end of a title that way). So the wait then lasts 1 s and
+  0.05 s for each character, at most 5 s more while something changes, and the result
+  says to check (`NOTE_NOT_VERIFIED`). An element that is gone ends the wait at once;
+  only a read that timed out is tried again. The window is given back only while the
+  window server says clearly that the app is not in front: if the user brought it
+  forward meanwhile, the focus is theirs.
+- A long text goes out in parts of `PART_CHARS` (200) characters inside the one borrow,
+  cut between two whole written characters (`messaging.graphemes.joins_previous`). Each
+  is waited for before the next, and before the next the target is looked at again: when
+  its window is gone or not the app's focused one, the focus went to another element, or
+  the user brought the app to the front, the rest is not sent and the result says so.
+  The element that had the focus at the first part is kept and compared. An app can move
+  the focus by itself at the first key (Excel does, from the sheet to the editor in the
+  cell), so an element that shows the part just typed counts as the same one. A text that
+  starts with one written character too long for the time of a call is refused.
+  When the next part would end after `TYPING_BUDGET_SECS` (45 s), the call returns with
+  how many characters it typed and where to go on, since the tool server's caller gives
+  up after 90 s. An error part way waits for what was sent, and one before the first key
+  waits for nothing.
+- The reading is the element's own `AXValue`, or for an element without one, such as a
+  sheet or a slide, the text of its whole window. When it is the same as before, the
+  result says that the app may not have taken the text, or not all of it, in front or
+  not (`NOTE_NOTHING_CHANGED`). A difference claims nothing, and the Effect line stays
+  `no readback for this action`. A reading keeps a digest, a length and a count, never
+  the text. The first one is taken before anything is borrowed.
+- The focus is written after the window is borrowed and right before the keys
+  (`aimed`): becoming key can move an app's focus, and so can a click of another session
+  that held the window until then.
+- A named key of `computer_press_key` without Command borrows the window too
+  for `KEY_WAIT_SECS` (0.5 s): giving the window back after a cell name in Excel's name box left
+  the Return without effect. A character key is posted as it is, since an active input
+  method would take it as the start of a word.
+- `AXFocused` is not written to an element that holds the app's focus already, or to
+  a combo box whose text field holds it: a second write took the focus out of Excel's name box.
+  `took_focus` is set only when it was written.
+- A web page, and an element whose surface cannot be told, keeps the plain route
+  (`is_native`, asked once for each call). A page takes keys in the background, and
+  giving a window back would close the list of suggestions the next key picks from.
+- A password field that has the app's focus once the window is key refuses, with nothing
+  sent, and so does an app that names no focused element or no role of it.
+- The keyboard verbs take turns (`TURN`), from the borrow to the last key: a second call
+  would move the focus under the first. One that waits longer than `TURN_WAIT_SECS` (3
+  s) refuses with nothing sent. `sky_click` waits for a borrow in the same way. Turns
+  are kept for each process: a `kirocrew computer call` in a terminal does not wait for
+  the gateway's calls. Right before a borrow, a `sky_click`, a key and each part of a
+  text the driver asks the desktop agent's hold again (`served_call.check`), since it
+  reads and waits first: a call does nothing more once the person pressed Stop, and a
+  new request in the same chat does not let an old call through (`admitted_refusal`).
+- While its window is borrowed, or `sky_click` gives it a click, an app calls itself
+  frontmost, so
+  `apps_macos.is_frontmost` asks the window server for it and not the app
+  (`borrowed_fronts`), from before the first record until the app itself says that it is
+  not in front any more, or is gone. The takeover check of a desktop run reads that
+  probe: a person who types in another app meanwhile does not pause the run, and one who
+  brings the target forward does.
+
+Pinned by `test_computer_use_type_text_macos.py` and `test_computer_use_skylight.py`.
+
 Two smaller findings encoded the same way: **the advertised action list lies** —
 an `AXScrollArea` advertising `AXScrollDownByPage` returned
 `-25205 (kAXErrorActionUnsupported)`, so `scroll` attempts the AX action and
@@ -3663,7 +3757,7 @@ driver that sets `serializes_real_pointer` (the native macOS and Windows drivers
 session's snapshot and the window as they are now (`check_point_frame`, and the bounds
 floor on a backend that does not confine natively), then calls the driver, which runs
 its whole gesture inside the lane, from its confinement check (`hwnd_owns_point` on
-Windows; on macOS `point_verdict`, with the Dock look-past, over a window list it reads
+Windows; on macOS `point_verdict`, with the look-past, over a window list it reads
 before and after its hit tests) to its last posted event. So each gesture is checked against the screen it
 is posted to, after any wait for the lane.
 A second gesture waits for the lane up to `POINTER_LANE_WAIT_SECS` (15 s, past the
@@ -5436,10 +5530,13 @@ incidental. Each was measured on Windows 11:
   work. The name is already computed for the elision test, so this costs nothing.
 - **A pid is not an app identity, so confinement keys on the HWND.**
   `apps_macos.point_verdict` is sound because macOS delivers input per-process
-  (it looks past exactly one window, the Dock's full-display layer-20 backing
-  window. That window is identified live by the Dock's executable path on the system
-  volume, the title "Dock", layer 20 and bounds equal to the display under the point,
-  and only while it is the Dock's only on-screen window. Every grant also requires
+  (it looks past exactly two windows, each at most once: the Dock's full-display
+  layer-20 backing window and the layer-21 window macOS 26 keeps for Notification Center
+  all the time. Each is identified live by its program's executable path on the system
+  volume, its layer and bounds equal to the display under the point, and only while it is
+  that program's only on-screen window; the Dock's also by its title "Dock", while
+  macOS translates the other's. A banner or an open Notification Center is named by the
+  accessibility hit test and refuses. Every grant also requires
   `AXUIElementCopyElementAtPosition` to name the same pid and one of that app's
   layer-0 windows in the same window-list snapshot. When the call targets a window
   (`point_verdict`'s `window_id`, the snapshot's window), the walk must award the
@@ -5461,7 +5558,8 @@ incidental. Each was measured on Windows 11:
   awarded to the same window at the same bounds refuses, so a window that moved while
   the app answered the hit tests is not clicked. Measured on macOS 26.7.3: 0 unsafe
   grants over 865 points, and one physical click passed through the backing window to
-  TextEdit);
+  TextEdit. On macOS 26.7.3 with Notification Center's window on the screen every `global`
+  click was refused as covered before it was looked past);
   Windows delivers none per-process, and one broker fronts many apps —
   `ApplicationFrameHost.exe` was observed hosting *Settings* and *HP Audio
   Control* simultaneously under a single pid. `apps_windows.hwnd_owns_point`
@@ -8684,7 +8782,7 @@ tools would let a model launder one per-call gate decision into many.
 
 | Reference surface | Why not |
 |---|---|
-| ~~`sky_click` (a fifth `click_method`)~~ | **Now ported** — see "`sky_click` — the private path, and why it IS shipped" above. Kept in this table as a pointer, because the reasoning that once excluded it (do not depend on private ABI) still governs how it is contained: quarantined in `macos_skylight.py`, never reachable from `auto`, and fully degrading when a symbol is missing. |
+| ~~`sky_click` (a fifth `click_method`)~~ | **Now ported** — see "`sky_click` — the private path, and why it IS shipped" above. Kept in this table as a pointer, because the reasoning that once excluded it (do not depend on private ABI) still governs how it is contained: quarantined in `macos_skylight.py`, a click never reachable from `auto`, and fully degrading when a symbol is missing. |
 | `install-codex-mcp`, `install-claude-mcp`, `install-gemini-mcp`, `install-opencode-mcp`, `install-codex-plugin` | N/A by design. Kiro Crew **self-registers**: `kirocrew-computer` is a managed server in `agent.py:_MANAGED_MCP_SERVERS`, auto-written into the agent config and refreshed while preserving user customizations. There is no external host to install into, so an install verb would have nothing to do. |
 | `snapshot <app>` | covered by `apps` + `computer_get_state`, and a CLI spelling of an LLM-facing capability is exactly what the MCP-first rule asks us not to add. |
 | `turn-ended [--previous-notify]` (a host notify hook) | same intent, different shape: `computer_end_turn` is an MCP tool, so the model drops its own snapshot cache rather than relying on a host lifecycle hook Kiro Crew does not have. |
@@ -11600,7 +11698,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/check_record.py` | The desktop check's record, platform-free: a bounded map per platform identity and Kiro Crew version in `desktop-check.json`, written atomically, read bounded, removed by `forget`; the leaf it lives in (`LEAF`, `leaf_dir`) |
 | `computer_use/driver_removal_migration.py` | The cleanup of an older release's downloaded driver files under `<data-home>/computer-use/` (`run`, `remove_downloaded_driver_files`, `Removal`): a closed list (`TREES`, `FILES`), links, junctions and entries of another kind refused, write bits restored without following a link, one WARNING line (the gateway's default level, so the line the guide promises shows), a held file left for the next start; never the keystone or `desktop-check.json`. Kicked after bind on every start by `dashboard/server_runtime/maintenance.py` (`_kick_driver_removal`). Removed in RFC phase Y |
 | `computer_use/display_awake.py` | `DisplayAwakeHold`: per-session leases that keep the display on while Computer Use acts |
-| `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
+| `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer) and the key window the keyboard verbs borrow (`key_window`); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
 | `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), key/scroll/mouse event synthesis, the drag's posted point list (`drag_path`), the held-button read and the seconds since the last input of a type (`seconds_since_input`) |
 | `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()` and `responsible_pid_function()` (the only home of the optional private-but-stable lookups, `_AXUIElementGetWindow` and `responsibility_get_pid_responsible_for_pid`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
 | `computer_use/macos_ffi_cf.py` | CF hygiene: CFString lifetime, type-checked number/bool/array reads, the CF dictionary |
@@ -11610,7 +11708,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
 | `computer_use/macos_keyboard_layout.py` | The current macOS keyboard layout as a `LayoutTable` (`current_table()`, read through Carbon's Text Input Sources and `UCKeyTranslate` under one lock, cached per input source id), and the key a character goes on: `parse_key()` for `press_key`, `shortcut_key()` for a menu item's character; `secure_entry()`, whether secure keyboard entry is on, for the drawing rule; fails closed with `ComputerUseError` |
 | `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), and the refusal for a background native app's menu shortcut (`background_chord_refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
-| `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its single look past the identified Dock backing window and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; and, for `app_post`, whether another window of the app covers a point above the target (`window_above_target`) |
+| `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its look past the identified Dock and Notification Center backing windows and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; and, for `app_post`, whether another window of the app covers a point above the target (`window_above_target`) |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |
 | `computer_use/capture_macos.py` | In-process capture between two reads of its window + ImageIO encode (`capture_window_frame`, in memory) + `0o700` persistence + ring trim |
 | `computer_use/live_capture_macos.py` | The macOS source of the owner's live stream: the lock read, one in-memory capture through `capture_window_frame` between two walks (`floors.capture_between_walks`, the walk before kept from the last frame by `floors.LiveWalks` when it still serves), and `MacOSLiveFrame`, the `live_frame` verb and `live_capture_needs_consent` flag `MacOSBackend` inherits |
@@ -11651,6 +11749,8 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/macos_driver_texts.py` | The macOS driver's reply texts: what a press, a sent accessibility action and a coordinate click say, the caveat on a Cmd shortcut sent to a background app, and the refusals for a failed focus and a failed accessibility action |
 | `computer_use/point_refusals_macos.py` | The refusals a macOS coordinate gesture gets with nothing sent: an `app_post` or `sky_click` point outside the target window (`outside_target_window`), a point on an app-modal dialog (`modal_dialog`, also the driver's `window_bounds_refusal`), a window rect that changed across the driver's reads (`window_moved`), an `app_post` point another window of the app covers (`under_own_window`), and the wording of a `global` gesture the real-pointer guard refused, built from its verdict (`point_not_owned`) |
 | `computer_use/pointer_toolkit_macos.py` | Which toolkit that cannot take a background point click (Tk, LibreOffice's VCL, Quartz GDK) a pid has mapped (`pointer_toolkit`), read from `proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, bounded and never raising, and the refusal the driver returns for one (`refusal`) |
+| `computer_use/served_call.py` | What a driver may ask of the call it serves: whether it may still act (`check`), to wait for a lock (`turn`), and to record a borrowed window; `tools._run` opens it, the macOS keyboard verbs and `sky_click` read it |
+| `computer_use/type_text_macos.py` | Typing into a macOS app: the borrowed key window for one that is not in front, the wait until the text has arrived, the note when nothing changed, and the same window for a named key; the focus write both keyboard verbs make first |
 | `computer_use/set_value_macos.py` | The macOS `set_value` write and its readback through the written element: the surface walk, the value before and after, the budget; its surface walk (`surface_of`) is the one the row selection asks too |
 | `computer_use/ax_select_macos.py` | The macOS row selection: which element click it routes (`routes`), the live settable, surface and enabled reads before it, the `AXSelected` write under the row's own timeout, its readback and the container's selection list, and its three refusals |
 | `computer_use/disabled_target.py` | The refusal when an action would operate a control that reports disabled right now, platform-free, so every driver that makes the live check refuses in the same words |

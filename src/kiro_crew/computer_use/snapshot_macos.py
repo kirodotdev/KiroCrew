@@ -1518,6 +1518,30 @@ def _traits(element: object, *, secure: bool) -> tuple[str, ...]:
     return tuple(words)
 
 
+def holds_focus(app: AppRef, element: object) -> bool:
+    """Whether *app*'s own focus is on *element*, or in the text field of the combo box it is.
+    An app that does not say reads as no, and so does a password field: one that shows its text
+    can hide it again and stay the same element."""
+    with macos_ffi.ax_read_scope(), macos_ffi.ax_application(app.pid) as app_elem:
+        if not app_elem:
+            return False
+        with _focused_element(app_elem) as focused:
+            if focused is None:
+                return False
+            role, subrole = (macos_ffi.ax_str(focused, name) for name in (AX_ROLE, AX_SUBROLE))
+            if not role or _is_secure(role, subrole):
+                return False
+            if macos_ffi.same_element(focused, element):
+                return True
+            if role != "AXTextField" or macos_ffi.ax_str(element, AX_ROLE) != "AXComboBox":
+                return False
+            parent = macos_ffi.ax_parent(focused)
+            try:
+                return macos_ffi.same_element(parent, element)
+            finally:
+                macos_ffi.release_all([parent] if parent else [])
+
+
 def _first_text(element: object) -> str:
     """First non-empty text attribute of *element* (value, then description).
 

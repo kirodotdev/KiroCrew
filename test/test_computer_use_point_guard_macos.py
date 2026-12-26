@@ -75,6 +75,11 @@ CONTROL_CENTER_PID = 4107
 TERMINAL_PID = 4108
 NOTES_PID = 4109
 SPOTLIGHT_PID = 999
+NOTIFICATION_PID = 998
+#: Read on macOS 26, and compared with the product's own constant below.
+NOTIFICATION_CENTER_EXECUTABLE = (
+    "/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter"
+)
 #: The process that served the hosted menu extra at (1400, 5).
 MENU_EXTRA_PID = 1250
 #: The label of a refusal the guard made because a fact raised.
@@ -100,6 +105,8 @@ MENU_BAR = _win(30489, WINDOW_SERVER_PID, "Window Server", 24, (0, 0, 1728, 33),
 TEXTEDIT = _win(30806, TEXTEDIT_PID, "TextEdit", 0, (185, 83, 656, 422))
 KIRO_CREW = _win(25377, KIRO_CREW_PID, "Kiro Crew", 0, (74, 33, 1654, 1084))
 PREVIEW = _win(24347, PREVIEW_PID, "Preview", 0, (63, 33, 1410, 1084))
+#: Read on macOS 26 with no notification and no panel shown.
+NOTIFICATIONS = _win(10, NOTIFICATION_PID, "Notification Center", 21, DISPLAY)
 SPOTLIGHT = _win(26, SPOTLIGHT_PID, "Spotlight", 23, (442, 271, 844, 577))
 
 
@@ -213,6 +220,7 @@ def _recorded_hit(answer, asking_pid):
 def guard(fakes: _Fakes, point_facts: PointFacts) -> PointFacts:
     """The facade stubs, over the fake frameworks so an unstubbed fact never reaches macOS."""
     point_facts.paths[DOCK_PID] = DOCK_EXECUTABLE
+    point_facts.paths[NOTIFICATION_PID] = NOTIFICATION_CENTER_EXECUTABLE
     return point_facts
 
 
@@ -284,6 +292,62 @@ def test_a_dock_hover_label_on_screen_stops_the_look_past(guard):
     verdict = point_verdict(TEXTEDIT_PID, [(513.0, 310.0)])
     assert verdict.granted is False
     assert verdict.label == "the topmost window there is 'Dock' (layer 20, 1728x1117)"
+
+
+def _with_notifications(window=NOTIFICATIONS):
+    windows = _desktop()
+    windows.insert(windows.index(BACKING), window)
+    return windows
+
+
+def test_the_resting_notification_center_window_is_looked_past_with_the_docks(guard):
+    _desktop_guard(guard, _with_notifications())
+    verdict = point_verdict(TEXTEDIT_PID, [(513.0, 310.0)])
+    assert verdict == PointVerdict(
+        True, "the topmost window there is 'TextEdit' (layer 0, 656x422)", (513.0, 310.0)
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"layer": 20}, {"layer": 22}, {"bounds": (0.0, 0.0, 1728.0, 1100.0)}],
+    ids=["layer-20", "layer-22", "not-the-display"],
+)
+def test_a_notification_window_missing_one_fact_decides(guard, change):
+    _desktop_guard(guard, _with_notifications(dataclasses.replace(NOTIFICATIONS, **change)))
+    verdict = point_verdict(TEXTEDIT_PID, [(513.0, 310.0)])
+    assert verdict.granted is False
+    assert "'Notification Center'" in verdict.label
+
+
+@pytest.mark.parametrize("path", ["", "/tmp/NotificationCenter", DOCK_EXECUTABLE])
+def test_a_notification_window_of_another_program_decides(guard, path):
+    guard.paths[NOTIFICATION_PID] = path
+    _desktop_guard(guard, _with_notifications())
+    assert point_verdict(TEXTEDIT_PID, [(513.0, 310.0)]).granted is False
+
+
+def test_a_second_notification_center_window_ends_the_look_past(guard):
+    banner = _win(11, NOTIFICATION_PID, "Notification Center", 21, (1360, 44, 350, 80))
+    _desktop_guard(guard, [banner, *_with_notifications()])
+    verdict = point_verdict(TEXTEDIT_PID, [(513.0, 310.0)])
+    assert verdict.granted is False
+    assert "'Notification Center'" in verdict.label
+
+
+def test_each_backing_window_is_looked_past_only_once(guard):
+    twin = dataclasses.replace(NOTIFICATIONS, window_id=12, pid=NOTIFICATION_PID + 100)
+    guard.paths[twin.pid] = NOTIFICATION_CENTER_EXECUTABLE
+    _desktop_guard(guard, [twin, *_with_notifications()])
+    assert point_verdict(TEXTEDIT_PID, [(513.0, 310.0)]).granted is False
+
+
+def test_an_open_notification_center_refuses_where_accessibility_names_it(guard):
+    _desktop_guard(guard, _with_notifications())
+    guard.hits[(513.0, 310.0)] = _recorded_hit((NOTIFICATION_PID, 10), TEXTEDIT_PID)
+    verdict = point_verdict(TEXTEDIT_PID, [(513.0, 310.0)])
+    assert verdict.granted is False
+    assert verdict.label == "accessibility names 'Notification Center' (pid 998) there"
 
 
 @pytest.mark.parametrize(
@@ -1326,6 +1390,8 @@ def test_the_bindings_are_declared_as_the_headers_declare_them():
 
 def test_the_constants_are_the_values_the_platform_uses():
     assert macos_ffi.CG_WINDOW_LAYER_DOCK == 20
+    assert macos_ffi.CG_WINDOW_LAYER_NOTIFICATION_CENTER == 21
+    assert point_guard_macos.NOTIFICATION_CENTER_EXECUTABLE == NOTIFICATION_CENTER_EXECUTABLE
     assert macos_ffi.K_CG_EVENT_SOURCE_STATE_HID_SYSTEM == 1
     assert DOCK_EXECUTABLE == "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"
     assert DOCK_EXECUTABLE == APPS_SUITE_DOCK_EXECUTABLE

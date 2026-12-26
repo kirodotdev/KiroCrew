@@ -112,6 +112,16 @@ def hold_refusal(tool_name: str, caller: DesktopCaller) -> "str | None":
         return hold.REFUSAL_STOPPED if tool_name in MUTATING_TOOLS else None
 
 
+def admitted_refusal(tool_name: str, caller: DesktopCaller, run: int) -> "str | None":
+    """:func:`hold_refusal` for a call that passed it in *run* (:func:`run_generation`).
+
+    A Stop and a new ask in the same chat, or a Resume, made another run since: that one
+    did not ask for this call.
+    """
+    refusal = hold_refusal(tool_name, caller)
+    return refusal or (None if run_generation() == run else hold.REFUSAL_NOT_RUNNING)
+
+
 def open_refusal(session_key: str, run: int) -> "str | None":
     """BLOCKING (a takeover may still be settling). The hold's refusal for the desktop
     chat *session_key*'s ``open_in_app``, asked in *run* (:func:`run_generation`), or
@@ -258,6 +268,7 @@ __all__ = [
     "drawings",
     "draws_unasked",
     "hold",
+    "admitted_refusal",
     "hold_refusal",
     "identity",
     "is_desktop_session",
