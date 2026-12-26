@@ -55,6 +55,7 @@ from .inline_payload import (
     _has_self_importing_inline_program,
 )
 from .self_kill_windows import _windows_self_kill
+from .self_mint_twin import twinned
 from .shell_normalizer import (
     _PYTHON_INLINE_PROGRAM_FLAGS,
     _PYTHON_OPERAND_FLAGS,
@@ -548,7 +549,9 @@ def _self_floor_can_fire(text_lower: str) -> bool:
     return bool(_INLINE_DYNAMIC_EXEC_RE.search(stripped))
 
 
-def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) -> bool:
+def _credential_mint_reading(
+    text_lower: str, *, raw_text: "str | None" = None, frame_only: bool = False
+) -> bool:
     """True if *text_lower* invokes the ``kirocrew token`` credential mint.
 
     The mint prints a signed dashboard access URL, so it is the escalation path
@@ -566,6 +569,20 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
     argv whose PROGRAM is the CLI, and ``kirocrew doctor | grep token`` puts the
     word in ``grep``'s argv, not the CLI's.
     """
+
+    def frame_list(text: str) -> "list[tuple[str, list[str]]]":
+        """The frames to judge: every shell layer, or just the top one.
+
+        ``twinned`` calls this with *frame_only* on one frame's own quote-literal
+        twin, so a nested ``bash -c``/``sh -c``/``eval`` payload is twinned after
+        the frame extractor has removed the outer shell's quoting, not before.
+        """
+        if frame_only:
+            # Only this frame's own argv: a full payload walk would re-read every
+            # nested script and then discard all but the first frame.
+            return [(text, _shell_normalizer._self_tokens(text))]
+        return _self_frames(text)
+
     # CPython NFKC-normalizes identifiers, so ``import \uff4biro_crew.cli`` imports the
     # product: judge the text as Python reads its names too. The reading is a different
     # string only when it holds a non-ASCII name character, so ASCII verdicts are unchanged.
@@ -574,7 +591,7 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
     read_text = _inline_payload.identifier_view(text_lower)
     if read_text != text_lower:
         read_raw = _inline_payload.identifier_view(raw_text) if raw_text is not None else None
-        if _credential_mint_reading(read_text, raw_text=read_raw):
+        if _credential_mint_reading(read_text, raw_text=read_raw, frame_only=frame_only):
             return True
     # Perf short-circuit: the tokenize-and-descend below is the deny
     # scan's dominant cost, and it cannot produce a hit when the gate says the
@@ -595,8 +612,13 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
     # reads every frame AS WRITTEN, before any body is blanked -- the bash frames and,
     # beside them, PowerShell's reading of each source (where ``$p = '<import>'; python
     # -c $p`` binds the payload), the same pair the verb scan below walks.
-    real_readings = _self_token_frames(text_lower)
-    for source, _tokens in _self_frames(text_lower):
+    if frame_only:
+        frame_sources = frame_list(text_lower)
+        real_readings = [tokens for _source, tokens in frame_sources]
+    else:
+        real_readings = _self_token_frames(text_lower)
+        frame_sources = _self_frames(text_lower)
+    for source, _tokens in frame_sources:
         for spoken in (_powershell_tokens(source), _powershell_tokens(source, fill=True)):
             if spoken is not None:
                 real_readings.append(spoken)
@@ -630,7 +652,7 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
         "<<" in line and line.endswith("\\") for line in text_lower.split("\n")
     )
     view = text_lower if cased is None or guarded else _heredoc_data_view(cased).lower()
-    frames = _self_frames(view)
+    frames = frame_list(view)
     # The bash reading of the line as typed keeps its source for the written-word check
     # below; a nested payload can run under names its outer line set up. PowerShell's
     # reading of a source is judged BESIDE the bash one, never in its place: bash runs
@@ -672,7 +694,7 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
             if _data_consumer_exempt(i, token, programs, tokens, command_disqualified=disqualified):
                 continue
             if dir_globs is None:
-                root = any(s == view and t == tokens for s, t in _self_frames(view))
+                root = any(s == view and t == tokens for s, t in frames)
                 dir_globs = _for_list_directory_globs(tokens, view, root)
             if i in dir_globs:
                 continue
@@ -729,7 +751,7 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
     return False
 
 
-_is_credential_mint = reads_escapes(reads_quoted_separators(_credential_mint_reading))
+_is_credential_mint = twinned(reads_escapes(reads_quoted_separators(_credential_mint_reading)))
 
 
 def _static_substitution_output(body: str) -> str:
