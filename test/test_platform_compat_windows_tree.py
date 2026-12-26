@@ -544,9 +544,9 @@ class TestWindowsRecycledDescendantAgeDisproof:
 
         The System process is the stable instance of that shape: terminating it
         is denied to every caller, while ``PROCESS_QUERY_LIMITED_INFORMATION``
-        exists precisely so an unprivileged reader can still identify it. A
-        positive instant here also proves the read validated its own handle,
-        since an identity naming another PID is reported as unknown.
+        still lets an elevated caller identify it. A positive instant here also
+        proves the read validated its own handle, since an identity naming
+        another PID is reported as unknown.
         """
 
         system_pid = 4
@@ -556,6 +556,11 @@ class TestWindowsRecycledDescendantAgeDisproof:
         assert granted is None, "the System process granted a termination handle"
 
         instant = pc._windows_process_query_creation(system_pid)
+        if not ctypes.windll.shell32.IsUserAnAdmin():
+            # An unelevated caller is refused even a query-only handle on the
+            # System process, and the refused read is reported as unknown.
+            assert instant is None, "an unelevated caller read the System process instant"
+            return
         assert isinstance(instant, int) and instant > 0, (
             "a query-only handle could not read the System process creation instant, "
             "so the creation-order disproof cannot fire on this host"
