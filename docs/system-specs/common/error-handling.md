@@ -665,9 +665,10 @@ the adapter's tool-call, plan and permission frames to AIR shapes. Members of
   said one, came earlier only as a `session_info_update` with
   `_meta.codex.error` and `willRetry: true`. The handle keeps the last such
   message of the turn from a frame routed to it (`codex_reported_error`; the
-  same frame with `willRetry: false` is another turn's error and is ignored).
-  After the bare answer is classified as sent, its text is reworded
-  (`name_codex_turn_reason`, redacted, 2000 chars at most), so the user reads
+  same frame with `willRetry: false` is another turn's error and is ignored),
+  already unwrapped, redacted and cut to 2000 chars; a message over 16 KiB is
+  not kept. After the bare answer is classified as sent, its text is reworded
+  (`name_codex_turn_reason`), so the user reads
   `Codex turn failed: <reason>`, the retry verdict and tags stay those of the
   bare answer, and the credential-mask note can match it.
 

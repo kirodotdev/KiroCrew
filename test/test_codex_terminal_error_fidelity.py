@@ -510,6 +510,39 @@ class TestABareTurnFailureKeepsTheReason:
         assert str(exc).startswith("Codex turn failed: xxx")
         assert secret[:6] not in str(exc)
 
+    @pytest.mark.asyncio
+    async def test_an_oversized_retry_message_is_not_kept(self):
+        handle = _handle([_retry_error("y" * 20_000), BARE_FAILURE])
+        _events, exc = await _run(handle)
+
+        assert handle._codex_turn_reason is None
+        assert isinstance(exc, AcpError)
+        assert "yyyy" not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_a_kept_reason_is_already_bounded(self):
+        handle = _handle([_retry_error("z" * 5_000), _chunk("ok", "msg_1"), END_TURN])
+        _events, exc = await _run(handle)
+
+        assert exc is None
+        assert handle._codex_turn_reason == "z" * 2000
+
+    @pytest.mark.asyncio
+    async def test_a_decoder_recursion_error_still_raises_the_turns_failure(self, monkeypatch):
+        # JSON nested deeper than the decoder's stack raises RecursionError, not
+        # ValueError; the reason is then kept as the plain text it is.
+        from kiro_crew.acp._dispatch_parts import adapter_signals
+
+        def too_deep(_text: str) -> object:
+            raise RecursionError("maximum recursion depth exceeded")
+
+        frames = [_retry_error('{"a": [[["deep"]]]}'), BARE_FAILURE]
+        monkeypatch.setattr(adapter_signals.json, "loads", too_deep)
+        _events, exc = await _run(_handle(frames))
+
+        assert isinstance(exc, AcpError)
+        assert str(exc) == 'Codex turn failed: {"a": [[["deep"]]]}'
+
 
 class TestTheVocabulary:
     def test_codex_is_the_only_member(self):
