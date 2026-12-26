@@ -190,13 +190,6 @@ def batch_channel_replies(consumed: list[dict[str, Any]]) -> frozenset:
     return frozenset().union(*(pairs(item.get(CHANNEL_REPLIES_KEY)) for item in consumed))
 
 
-def add_turn_channel_replies(slot: Any, replies: frozenset) -> None:
-    """Add *replies* to the running turn's set (``_ChatTurn._channel_replies``)."""
-    live = getattr(slot, "_turn_channel_replies", None)
-    if replies and slot.running and isinstance(live, set):
-        live.update(replies)
-
-
 def stamp_approval_opener(owner: Any, queue_id: str, opener: str) -> None:
     """Record *opener* on the queued entry *queue_id* (:data:`APPROVAL_OPENER_KEY`)."""
     if not opener:

@@ -642,11 +642,6 @@ class _ChatTurn:
         self._sound_automation = _sound_automation
         self._live_sender_key = _live_sender_key
         self._channel_replies = set(_channel_replies)
-        if _prompt_depth == 0:
-            # The running turn's set, which a channel steer adds to
-            # (``slot_queue_repository.add_turn_channel_replies``); the next turn
-            # replaces it.
-            slot._turn_channel_replies = self._channel_replies
         self._approval_opener = _approval_opener
         self._vouched_sender = ""
         self._outside_text = _outside_text

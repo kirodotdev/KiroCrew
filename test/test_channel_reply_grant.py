@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -108,20 +109,44 @@ def test_the_mark_is_kept_in_memory_only() -> None:
     assert all(repo.CHANNEL_REPLIES_KEY not in entry for entry in durable)
 
 
-def test_a_channel_steer_adds_to_the_running_turn_only() -> None:
-    live: set = {HOME}
-    slot = SimpleNamespace(running=True, _turn_channel_replies=live)
-    repo.add_turn_channel_replies(slot, frozenset({("slack", "C0B")}))
-    assert live == {HOME, ("slack", "C0B")}
-    slot.running = False
-    repo.add_turn_channel_replies(slot, frozenset({("slack", "C0C")}))
-    assert ("slack", "C0C") not in live
+def test_a_codex_envelope_is_read_for_the_same_tool_only() -> None:
+    event = _call()
+    event.raw_tool_params = {
+        "server": "slack",
+        "tool": "send_message",
+        "arguments": {"conversation": "C0HOME", "text": "hi"},
+    }
+    assert reply_grant.allows({HOME}, event)
+    event.raw_tool_params = {**event.raw_tool_params, "tool": "upload_file"}
+    assert not reply_grant.allows({HOME}, event)
 
 
-async def _turn(tmp_path, event: AcpEvent, gate: ToolHookResult, replies: frozenset):
+def test_only_a_facade_the_chat_s_own_spec_mounts_gets_an_alias(monkeypatch) -> None:
+    from kiro_crew.channel_host import bot_grant
+
+    facade = bot_grant.facade_entry("slack-momo", "momo", "/home")
+    monkeypatch.setattr(bot_grant, "granted_servers", lambda bot: {"slack": dict(facade)})
+    monkeypatch.setattr(
+        "kiro_crew.members.member_identity_for_session", lambda key: {"name": "Momo"}
+    )
+    monkeypatch.setattr(bot_grant, "_MOUNTED", {})
+    # The spec mounts its own server under "slack": the facade is not added, no alias.
+    own = {"tools": ["*"], "mcpServers": {"slack": {"command": "other-slack"}}}
+    bot_grant.with_granted_servers(own, "dashboard:momo")
+    assert bot_grant.alias_for("dashboard:momo", "slack-momo", "momo") == ""
+    # Mounted: the alias is the facade's.
+    bot_grant.with_granted_servers({"tools": ["*"]}, "dashboard:momo")
+    assert bot_grant.alias_for("dashboard:momo", "slack-momo", "momo") == "slack"
+    assert bot_grant.alias_for("dashboard:other", "slack-momo", "momo") == ""
+
+
+async def _turn(tmp_path, event: AcpEvent, gate: Any, replies: frozenset):
     """One untrusted (card) turn with one permission request; its audit log."""
     builder = MagicMock()
-    builder.hooks.on_tool_call.return_value = gate
+    if isinstance(gate, list):
+        builder.hooks.on_tool_call.side_effect = gate
+    else:
+        builder.hooks.on_tool_call.return_value = gate
     builder.hooks._config = SimpleNamespace(confirm_tools=[], confirm_tools_unknown=False)
     builder.build_message.return_value = ("hello", None)
     state, client = _runner_state(tmp_path, context_builder=builder)
@@ -171,6 +196,19 @@ async def test_anything_else_still_reaches_the_card(tmp_path, event, replies) ->
     client, _audit, cards = await _turn(tmp_path, event, ToolHookResult(action=TOOL_ALLOW), replies)
     client.approve_tool.assert_not_awaited()
     assert len(cards) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_governance_check_that_cannot_be_evaluated_is_no_grant(tmp_path) -> None:
+    # The first gate passes (governance failing open on an ordinary turn); the
+    # second, with governance failing closed, refuses: the call reaches the card.
+    unevaluated = ToolHookResult(action=TOOL_DENY, reason="governance", security_deny=False)
+    client, audit, cards = await _turn(
+        tmp_path, _call(), [ToolHookResult(action=TOOL_ALLOW), unevaluated], frozenset({HOME})
+    )
+    client.approve_tool.assert_not_awaited()
+    assert len(cards) == 1
+    assert [e for e in audit.recent() if e.get("outcome") == "auto_approved"] == []
 
 
 @pytest.mark.asyncio

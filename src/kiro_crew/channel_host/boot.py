@@ -87,13 +87,15 @@ def wildcard_bot_turn_limit(orch: Any) -> int:
     return max(1, (live.snapshot() or orch._cfg).slack.trusted_bot_turn_limit)
 
 
-def _replies_to(spec: Any, server: str, bot: str, conversation: str) -> frozenset[tuple[str, str]]:
+def _replies_to(
+    session_key: str, server: str, bot: str, conversation: str
+) -> frozenset[tuple[str, str]]:
     """The ``(alias, conversation)`` a message of *bot* on *server* may be answered in:
-    the alias the Bot's chat mounts the facade under. Empty for an entry given to a
-    session key, which has no facade alias (its replies ask as before)."""
+    the alias the chat *session_key* mounts this facade under. Empty when its spec
+    mounts none, an entry given to a session key included (its replies ask)."""
     from kiro_crew.channel_host import bot_grant
 
-    alias = bot_grant.alias_for(spec.crew_bot, server, bot) if spec.crew_bot else ""
+    alias = bot_grant.alias_for(session_key, server, bot)
     return frozenset({(alias, conversation)}) if alias and conversation else frozenset()
 
 
@@ -726,7 +728,7 @@ async def _start_channel_host(
             # that follows the grant itself is not held (``deliver_to_session``).
             hold_under_grants=workflows_on(orch),
             # Its turn may answer in text where it came from (``reply_grant``).
-            replies_to=_replies_to(spec, server, bot, conversation),
+            replies_to=_replies_to(session_key, server, bot, conversation),
         )
         # Counted once the turn started: a held message is tried again. Any event of
         # such a bot counts; only a person's plain message starts the count again (a

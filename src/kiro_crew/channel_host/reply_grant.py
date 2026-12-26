@@ -9,16 +9,20 @@ server's tool, a reply anywhere else) keeps today's rule.
 The mark is the host's, never the text's or the model's. ``deliver_to_session``
 names the conversation of the event its own server took, as an ``(alias,
 conversation)`` pair: *alias* is the name the Bot's chat mounts that server's
-facade under (``bot_grant.alias_for``). The turn keeps the set of pairs whose
-messages are in it: the started turn's own, every entry a queue drain joins
-(carried in memory only, ``slot_queue_repository.CHANNEL_REPLIES_KEY``, so a
-restart or an edit drops it), and a channel message steered into the running
-turn. A dashboard steer adds nothing and clears nothing. A turn no channel message
+facade under in that chat's own spec (``bot_grant.alias_for``: never a server of the
+spec's own that holds the alias). The turn keeps the set of pairs whose messages
+are in it: the started turn's own, and every entry a queue drain joins (carried in
+memory only, ``slot_queue_repository.CHANNEL_REPLIES_KEY``, so a restart or an edit
+drops it). The host never steers a channel message into a running turn (it waits
+for the turn to end), so no steer adds one; a dashboard steer adds nothing and
+clears nothing. A turn no channel message
 started (a typed message, a wake, a cron, a sub-agent) has an empty set, so it asks
 as today, and the set ends with the turn.
 
 ``chat_turn.tool_approval`` asks :func:`allows` only after every deny tier,
-governance and the hook gate passed the call: a refusal still wins. A yes turns the
+governance and the hook gate passed the call, then asks the operator's
+``confirm_tools`` off the loop and the gate once more with governance failing
+closed: a refusal, or a check that could not be evaluated, still wins. A yes turns the
 call's ask into an approval that still fires the PreToolUse hooks and writes an
 audit row (``tier`` ``channel_reply``). The reply's text is scrubbed on the way out
 as every call's is, by the facade (``facade_bridge.ChannelBridge``) and by the
@@ -58,8 +62,13 @@ def allows(replies: Collection[Pair], event: Any) -> bool:
         event, "raw_params_trusted", False
     ):
         return False
-    params = getattr(event, "raw_tool_params", None)
-    conversation = params.get("conversation") if isinstance(params, dict) else None
+    if not isinstance(getattr(event, "raw_tool_params", None), dict):
+        return False
+    from kiro_crew.agent_sdk import mcp_call_arguments
+
+    # Through the harness envelopes too (Codex's ``{server, tool, arguments}``), read
+    # only when the envelope names this same tool.
+    conversation = mcp_call_arguments(event, server, event.tool_name).get("conversation")
     return isinstance(conversation, str) and (server, conversation) in replies
 
 

@@ -816,35 +816,42 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         # dispatch) and an App's Crew API turn that may run a listed tool run
         # with nobody watching: a governance check that cannot be evaluated
         # refuses the call. Every request here can reach the approval card.
-        with unattended_turn(await gate_fails_closed(turn)), approver_present():
-            tool_result = await run_in_tool_gate_pool(
-                state.context_builder.hooks.on_tool_call,
-                event.title,
-                on_queue_timeout=hook_gate_busy,
-                session_key=session_key,
-                agent=slot.agent or "",
-                app=slot._app or "",
-                **hook_gate_kwargs(event),
-                # The RESOLVED agent (what actually served the turn), not
-                # slot.agent — that is an alias resolve_agent_bindings
-                # maps to a concrete kiro agent, so it must never decide
-                # which builtin app an agent belongs to.
-                resolved_agent=read_effective_agent(client),
-                # The slot's Reads approval mode, so the gate's read-only
-                # tier may prove one of Kiro Crew's OWN read-only MCP
-                # tools by its trusted identity (``@kirocrew-core/
-                # memory_recall`` and its siblings). A surface fact, like
-                # ``classifier_only``: it unlocks that one proof and
-                # nothing else, and the auto-approve it yields walks the
-                # same hook branch below. Never in a Bot's job wake (no grant).
-                trust_reads=bool(slot._trust_reads) and not _bg().wake_asks_nobody(turn, slot),
-                # The hook branch below fires the PreToolUse hooks on an
-                # auto-approve too, so the gate may answer a grant a hook held.
-                pre_tool_hooks_fire=True,
-                # The rules a person overrode for this session on the deny card,
-                # passed only when there are any (``deny_override``).
-                **_deny_waiver_kwargs(turn),
-            )
+        _gate_hooks = state.context_builder.hooks
+
+        async def _run_gate(closed: bool) -> Any:
+            """The hook gate on this call; *closed* refuses a governance check that
+            cannot be evaluated."""
+            with unattended_turn(closed), approver_present():
+                return await run_in_tool_gate_pool(
+                    _gate_hooks.on_tool_call,
+                    event.title,
+                    on_queue_timeout=hook_gate_busy,
+                    session_key=session_key,
+                    agent=slot.agent or "",
+                    app=slot._app or "",
+                    **hook_gate_kwargs(event),
+                    # The RESOLVED agent (what actually served the turn), not
+                    # slot.agent — that is an alias resolve_agent_bindings
+                    # maps to a concrete kiro agent, so it must never decide
+                    # which builtin app an agent belongs to.
+                    resolved_agent=read_effective_agent(client),
+                    # The slot's Reads approval mode, so the gate's read-only
+                    # tier may prove one of Kiro Crew's OWN read-only MCP
+                    # tools by its trusted identity (``@kirocrew-core/
+                    # memory_recall`` and its siblings). A surface fact, like
+                    # ``classifier_only``: it unlocks that one proof and
+                    # nothing else, and the auto-approve it yields walks the
+                    # same hook branch below. Never in a Bot's job wake (no grant).
+                    trust_reads=bool(slot._trust_reads) and not _bg().wake_asks_nobody(turn, slot),
+                    # The hook branch below fires the PreToolUse hooks on an
+                    # auto-approve too, so the gate may answer a grant a hook held.
+                    pre_tool_hooks_fire=True,
+                    # The rules a person overrode for this session on the deny card,
+                    # passed only when there are any (``deny_override``).
+                    **_deny_waiver_kwargs(turn),
+                )
+
+        tool_result = await _run_gate(await gate_fails_closed(turn))
         if tool_result.action == TOOL_DENY:
             # Surface WHY: carry the deny reason into the pill so
             # the user sees "Blocked by security policy: ..." rather
@@ -1012,8 +1019,13 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             and not _held
             and not turn._web_ask
             and reply_grant.allows(turn._channel_replies, event)
-            and not _operator_confirms_call(state, event)
         )
+        if _channel_reply:
+            # Off the loop (it may read the config files), and the gate once more with
+            # governance failing closed: a grant needs a check that was evaluated.
+            _channel_reply = not await asyncio.to_thread(_operator_confirms_call, state, event)
+        if _channel_reply:
+            _channel_reply = (await _run_gate(True)).action != TOOL_DENY
         if _channel_reply:
             tool_result = ToolHookResult(action=TOOL_AUTO_APPROVE)
         if tool_result.action == TOOL_AUTO_APPROVE:

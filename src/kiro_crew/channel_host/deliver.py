@@ -504,9 +504,7 @@ async def deliver_to_session(
             state,
             slot,
             text,
-            session_deliver.peer(
-                steer=True, owner=owner, outside_text=not owner, replies_to=replies_to
-            ),
+            session_deliver.peer(steer=True, owner=owner, outside_text=not owner),
             author=author,
         )
         if steered not in (session_deliver.DELIVERED_STEERED, session_deliver.DELIVERED_REQUEUED):

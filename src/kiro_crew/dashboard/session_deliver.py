@@ -125,8 +125,7 @@ class Origin:
     #: runs it as any peer's.
     owner: bool = False
     #: The ``(alias, conversation)`` pairs a channel message came from: the turn it
-    #: starts, the turn a drain joins it to, or the running turn it steers may reply
-    #: there in text without asking (``channel_host.reply_grant``). Host-set only; a
+    #: starts, or the turn a drain joins it to, may reply there in text without asking (``channel_host.reply_grant``). Host-set only; a
     #: queue entry carries it in memory only.
     replies_to: frozenset = frozenset()
 
@@ -416,12 +415,6 @@ async def _deliver_running(
             nudge_meta=dict(origin.nudge or {}),
         )
         if outcome == STEER_STEERED:
-            # The running turn took the text, so it may answer where it came from.
-            # shortcut: a steer that is requeued instead starts its own turn with no
-            # pairs (its reply asks); stamp the requeued entry once that path keeps meta.
-            from kiro_crew.dashboard.slot_queue_repository import add_turn_channel_replies
-
-            add_turn_channel_replies(slot, origin.replies_to)
             return DELIVERED_STEERED
         if outcome == STEER_REQUEUED:
             return DELIVERED_REQUEUED

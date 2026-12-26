@@ -446,7 +446,6 @@ class _ChatSlot:
         "_deferred_flush_task",
         "_deferred_flush_dirty",
         "_steer_attachment_meta",
-        "_turn_channel_replies",
         "_steer_act_now",
         "_steer_automation",
         "_wait_state",
@@ -913,9 +912,6 @@ class _ChatSlot:
     #: A boundary arrived while that flush ran: it runs one more pass when it finishes.
     _deferred_flush_dirty: bool
     _steer_attachment_meta: dict[str, dict[str, Any]]
-    #: The running turn's ``(alias, conversation)`` reply set (``_ChatTurn._channel_replies``),
-    #: which a channel steer adds to; the next top-level turn replaces it.
-    _turn_channel_replies: set[tuple[str, str]]
     _steer_act_now: set[str]
     _steer_automation: dict[str, dict]
     _wait_state: dict | None
