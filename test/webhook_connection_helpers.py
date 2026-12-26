@@ -20,6 +20,7 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_runner_coverage_helpers import _complete, _quiet_sel, _runner_state
+from real_data_home import refuse_real_home
 from webhooks_api_helpers import wired_fixture  # noqa: F401 - the fixture ``desk`` builds on
 
 from kiro_crew import webhooks
@@ -210,7 +211,9 @@ def add_bot(name: str, **fields: Any) -> None:
     """Put a Bot called *name* in the test home's config."""
     from kiro_crew.config import loader
 
+    refuse_real_home()
     path = loader.config_dir() / "config.json"
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     raw.setdefault("agents", {})[name] = {"kiro_agent": "kirocrew", **fields}
