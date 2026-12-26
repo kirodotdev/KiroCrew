@@ -68,12 +68,14 @@ FEATURES: Final = (
     "chat_create",
     "chat_edit",
     "inbound_webhooks",
+    "chat_cancel",
 )
 #: The features a Crew API route on this gateway serves. A name is added here by the
 #: change that makes the route serve it.
 SERVED_FEATURES: Final[frozenset[str]] = frozenset(
     {
         "background",
+        "chat_cancel",
         "chat_close",
         "chat_create",
         "chat_edit",
@@ -84,7 +86,14 @@ SERVED_FEATURES: Final[frozenset[str]] = frozenset(
 )
 #: The served features only the machine owner's routes give: ``false`` to an app.
 OWNER_FEATURES: Final[frozenset[str]] = frozenset(
-    {"chat_close", "chat_create", "chat_edit", "inbound_webhooks", "tool_call_details"}
+    {
+        "chat_cancel",
+        "chat_close",
+        "chat_create",
+        "chat_edit",
+        "inbound_webhooks",
+        "tool_call_details",
+    }
 )
 
 

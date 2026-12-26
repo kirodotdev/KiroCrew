@@ -307,6 +307,10 @@ class _Turn:
     closing: int = 0
     #: How often its readers were let go while the turn runs on (:meth:`let_go`).
     let_goes: int = 0
+    #: ``crew_api_chat_cancel`` stops it (:func:`close_turn`).
+    stopping: bool = False
+    #: The task that held the turn's session when the turn opened (:func:`session_holder`).
+    holder: Any = None
 
     def add(self, kind: str, text: Any = "", size: int | None = None) -> None:
         cost = (len(text) or 1) if size is None else size
@@ -538,16 +542,23 @@ def forget(state: Any, message_id: str) -> None:
         records.joins.pop(message_id, None)
 
 
+def session_holder(state: Any, session_key: str) -> Any:
+    """The task that holds *session_key*'s turn permit, or None."""
+    held_by = getattr(getattr(state, "sessions", None), "turn_holder", None)
+    return held_by(session_key) if callable(held_by) and session_key else None
+
+
 def open_turn(
     state: Any,
     slot: Any,
     turn: int,
     start_mid: str = "",
     message_ids: tuple[str, ...] = (),
+    session_key: str = "",
 ) -> None:
     """Open the record of crew-log turn *turn* of *slot*, whose last row when the
-    turn opened has the ``meta.mid`` *start_mid* and which answers the messages
-    *message_ids* (:func:`sent_ids`). Never raises."""
+    turn opened has the ``meta.mid`` *start_mid*, which answers the messages
+    *message_ids* (:func:`sent_ids`) and runs on *session_key*. Never raises."""
     try:
         from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 
@@ -568,6 +579,7 @@ def open_turn(
             created_at=int(time.time()),
             model=agent if isinstance(agent, str) else "",
             message_ids=message_ids,
+            holder=session_holder(state, session_key),
         )
         for message_id in message_ids:
             waiting = records.expected.pop(message_id, None)
@@ -718,7 +730,7 @@ def open_run(state: Any, session_key: str) -> tuple[str, int] | None:
             return None
         turn = int(getattr(slot, "_disk_older_durable_count", 0) or 0)
         turn += durable_row_count(slot.messages) + 1
-        open_turn(state, slot, turn)
+        open_turn(state, slot, turn, session_key=session_key)
         record = running(state, slot.key)
         if record is None or record.turn != turn:
             return None
@@ -1197,19 +1209,30 @@ def drop(state: Any, key: str) -> None:
     _add(state, key, _DROP)
 
 
-def close_turn(state: Any, key: str, turn: int, result: str | None) -> None:
-    """End the record of turn *turn* of slot *key* with *result*. Never raises."""
+def close_turn(state: Any, key: str, turn: int, result: str | None) -> str | None:
+    """End the record of turn *turn* of slot *key* with *result*. Never raises. Returns the
+    result the turn's other events give, None when *result* is.
+
+    A turn the Crew API stops whose agent does not confirm has its session restarted, and
+    its runner reads that as a failure: the record ends ``cancelled``, as its caller was
+    told. So does a scheduled run cut between an attempt that died and its retry.
+    """
     try:
         records = book(state)
         if records is not None and records.starts.get(key, (None,))[0] == turn:
             del records.starts[key]
         record = records.turns.get(key) if records is not None else None
         if records is None or record is None or record.turn != turn:
-            return
+            return result
         del records.turns[key]
+        if record.stopping and (
+            result == "failed" or (record.elsewhere and result in (None, "incomplete"))
+        ):
+            result = "cancelled"
         record.end(result or "incomplete")
     except Exception as exc:  # noqa: BLE001 - the turn never fails for it
         logger.warning("Crew API chat stream record not closed: %s", type(exc).__name__)
+    return result
 
 
 class _Builder:

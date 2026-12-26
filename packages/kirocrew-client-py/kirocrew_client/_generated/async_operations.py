@@ -1326,6 +1326,45 @@ async def update_chat(
     return result
 
 
+async def cancel_chat_turn(
+    t: AsyncTransport,
+    chat_id: str,
+    body: m.ChatCancelRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.ChatCancel:
+    """Stop the running turn of one of the user's chats
+
+    Amendment, 2026-12-23, proposed: Stops the running turn of one of the user's dashboard chats, as Stop in the dashboard does. For the machine owner only; no scope reaches it yet. (1) response_id names the one turn it may stop. When that turn is not the one that runs, because it ended, another one runs or none does, the answer is 410 response_ended, as on the chat's stream, and nothing is stopped. A message that still waits in the chat has no response_id, so this route cannot stop it. A chat the list does not show the machine owner is 404 not_found. (2) An approval or a question the turn waits on is closed: the approval is refused. Queued messages stay queued, so the next one then starts. The turn's sub-agents keep running, and their reports wait for the chat's next turn. A Bot's own chat starts no turn by itself until its next message. (3) The answer comes once the agent confirms the stop. An agent that does not confirm within the engine's stop limit (`agent.soft_stop_budget_secs`, 10 seconds unless set) has its session restarted, as in the dashboard, and the sub-agents that share its process end with it. A scheduled job's run in its tab is cancelled as Cancel on the Schedule page does, without that wait. When a stop is already on its way the answer comes at once. (4) How the turn ended is on GET /v1/crew/chats/{chat_id}/stream: response.incomplete with status cancelled, or response.completed when it ended by itself while the stop was on its way. (5) Repeating the call is safe: it never becomes the dashboard's second press, which restarts the session and empties the queue. Stop pressed in the dashboard while this stop is on its way is that second press. The route does not read Idempotency-Key. (6) While the chat compacts its context the answer is 409 chat_busy and the turn runs on. (7) A turn whose stream ended because it passed 8 MiB of text is 410 response_ended here although it runs; stop it in the dashboard. (8) A body whose Content-Type is not JSON is 415 unsupported_media_type.
+    """
+    result: m.ChatCancel = await t.call(
+        "POST",
+        "/v1/crew/chats/{chat_id}/cancel",
+        path_params={"chat_id": chat_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.ChatCancel},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            410: m.Error,
+            413: m.Error,
+            415: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def close_chat(
     t: AsyncTransport,
     chat_id: str,

@@ -823,6 +823,25 @@ async fn create_chat_message_sends_the_text_and_the_key_and_reads_the_202() {
 }
 
 #[tokio::test]
+async fn cancel_chat_turn_names_the_turn_and_reads_the_200() {
+    let turn = format!("resp_{}", "0".repeat(32));
+    let answer = serde_json::json!({"object": "chat.cancel", "chat": "chat_1", "response_id": turn, "status": "cancelling"});
+    let fake = fake(vec![json("200 OK", answer)]).await;
+    let request: types::ChatCancelRequest =
+        serde_json::from_value(serde_json::json!({"response_id": turn})).unwrap();
+    let stopped = api::cancel_chat_turn(&fake.crew(), "chat_1", &request, &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(stopped.status.as_str(), "cancelling");
+    let seen = &fake.seen()[0];
+    assert_eq!(
+        (seen.method.as_str(), seen.target.as_str()),
+        ("POST", "/v1/crew/chats/chat_1/cancel")
+    );
+    assert_eq!(seen.body, format!(r#"{{"response_id":"{turn}"}}"#));
+}
+
+#[tokio::test]
 async fn a_dot_path_parameter_is_refused_before_sending() {
     let fake = fake(vec![]).await;
     for id in ["", ".", ".."] {
