@@ -386,6 +386,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PATCH", "/api/chat/slots/{slot}/source-links-off"): RouteAccess(
         "chat.source_links_off.change", UNSTABLE
     ),
+    # Machine owner only (shared_crew/routes_admission.api_slot_start_now): 403 for a
+    # teammate, an app token and an internal caller.
+    ("POST", "/api/chat/slots/{slot}/start-now"): RouteAccess("shared_crew.start_now", UNSTABLE),
     # Dashboard user only, past the slot-ownership checkpoint: 403 for an app token
     # and an internal caller (handlers/pinned_memory_panel.py); writes nothing.
     ("GET", "/api/chat/slots/{slot}/pinned-memory"): RouteAccess(

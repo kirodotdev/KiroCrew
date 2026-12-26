@@ -2,7 +2,6 @@
 # From 15 run(s). Each line is a file's measured test seconds (setup, call
 # and teardown, summed over workers). scripts/ci_file_shards.py spreads a
 # --file-shard-targets list by them; a file not listed gets the median.
-6.202 src/kiro_crew/apps/builtins/aws_control/tests/test_aws_control_windows.py
 5.635 src/kiro_crew/apps/builtins/workflows/tests/test_workflows_server_coverage.py
 3.824 src/kiro_crew/apps/builtins/workflows/tests/test_workflows_windows.py
 9.620 test/channel_bot_messaging/test_channel_bot_messaging_e2e.py
@@ -1329,41 +1328,6 @@
 4.031 test/test_aws_consent.py
 2.190 test/test_aws_consent_bedrock.py
 0.033 test/test_aws_consent_undecodable.py
-1.823 test/test_aws_control_app.py
-0.898 test/test_aws_control_app_hardening.py
-0.784 test/test_aws_control_app_profiles.py
-0.221 test/test_aws_control_app_shares.py
-0.190 test/test_aws_control_backup.py
-0.272 test/test_aws_control_backup_archive_pin.py
-7.905 test/test_aws_control_backup_composition_contract.py
-15.230 test/test_aws_control_backup_composition_contract_patch_guards.py
-1.302 test/test_aws_control_backup_conversations.py
-1.672 test/test_aws_control_backup_job.py
-1.297 test/test_aws_control_backup_layer_b.py
-0.719 test/test_aws_control_backup_layer_b_mid_build.py
-0.952 test/test_aws_control_backup_ownership.py
-1.854 test/test_aws_control_backup_retention.py
-1.423 test/test_aws_control_backup_retention_setting.py
-0.948 test/test_aws_control_backup_retention_unclaimed.py
-1.031 test/test_aws_control_backup_retry_backoff.py
-1.262 test/test_aws_control_backup_run_state.py
-1.491 test/test_aws_control_backup_unchanged.py
-0.555 test/test_aws_control_backup_upload_records.py
-0.098 test/test_aws_control_costs_month_rollover.py
-0.071 test/test_aws_control_drive_upload_cancel.py
-0.315 test/test_aws_control_hooks.py
-0.770 test/test_aws_control_library.py
-0.894 test/test_aws_control_nightly_sessions.py
-0.086 test/test_aws_control_nightly_snapshot_blocked.py
-0.259 test/test_aws_control_permission_parity.py
-1.844 test/test_aws_control_routes.py
-1.370 test/test_aws_control_routes_backup.py
-0.872 test/test_aws_control_routes_costs_library.py
-0.570 test/test_aws_control_routes_folders_shares.py
-0.016 test/test_aws_control_shares_created_at.py
-0.533 test/test_aws_control_state_pool.py
-2.157 test/test_aws_control_storage.py
-0.135 test/test_aws_control_trailing_newline.py
 0.264 test/test_aws_login_profile.py
 2.041 test/test_aws_profile_charset.py
 0.605 test/test_aws_project_profile_api.py
@@ -1400,7 +1364,6 @@
 1.193 test/test_background_turn_accounting.py
 0.828 test/test_background_turn_limit_starts_at_permit.py
 0.735 test/test_background_turn_queued_flag.py
-0.044 test/test_backup_conversations_part.py
 3.450 test/test_backup_sidecar_facade.py
 0.088 test/test_bang_command_catchall.py
 1.037 test/test_bare_rename_ratchet.py
@@ -8222,7 +8185,6 @@
 2.239 test/test_route_registry.py
 0.275 test/test_route_registry_structural.py
 1.600 test/test_routes_facade.py
-8.052 test/test_routes_parts_facade.py
 1.203 test/test_rowless_child_wakes_parent.py
 1.805 test/test_rule_authority_order.py
 0.410 test/test_run_background_jobs.py
@@ -9898,7 +9860,6 @@
 0.495 test/test_stop_untracked_native_turn.py
 0.045 test/test_stop_wedged_dispatched_turn.py
 1.294 test/test_stopped_isolated_run_completion_names_worktree.py
-5.449 test/test_storage_owners_facade.py
 9.637 test/test_store_crew_log_facade.py
 0.453 test/test_store_links.py
 16.721 test/test_store_parts_bindings.py

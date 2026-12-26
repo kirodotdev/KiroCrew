@@ -274,6 +274,7 @@ async def test_a_child_tool_approval_sits_under_the_childs_own_turn(spans, by, e
     ask = SimpleNamespace(
         request_id=1, event=SimpleNamespace(tool_name="shell", title="t", tool_call_id="tc-9")
     )
+    ask.shown = ask.event
     token = turns.bind_turn_root("e" * 32, attrs={"kirocrew.subagent_id": "sa2"})
     try:
         child = turns.start_turn(_source("acp-child", "subagent:sa2"))
