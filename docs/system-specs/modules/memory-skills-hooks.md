@@ -11775,7 +11775,7 @@ deny blocked:
 | `spec-builtin-grant` | grant | a built-in the KAS session's agent spec grants in `allowedTools` (or an unscoped `permissions` allow covers), which the projection kept at `ask` so it reaches this gate ([security](security.md)) |
 | `batch-guard-grant` | grant | an MCP tool the KAS agent spec auto-approves that KAS keeps at `ask` (a write the batch write guard holds, or a tool a PreToolUse hook holds) |
 | `desktop-drawing` | grant | `screen_draw` and `screen_clear` of `kirocrew-core` from the desktop agent's own chat on a Mac (`desktop_agent.draws_unasked`; [computer-use](computer-use.md)). No read, and no other tool or chat |
-| `read-only` | classify | the read-only classifier, except for an MCP call `confirm_tools` names (or any MCP call while the list is unknown) and a shell command that runs `git` at any command position (`readonly_bash.command_invokes_git`), which falls through to the surface's own approval; the only auto-approve under `classifier_only` |
+| `read-only` | classify | the read-only classifier, except for an MCP call `confirm_tools` names (or any MCP call while the list is unknown) and a shell command that runs `git` at any command position (`readonly_bash.command_invokes_git`), which falls through to the surface's own approval; the only auto-approve under `classifier_only`. It approves the two computer-use observation tools on their host-stamped identity ([security](security.md)) |
 
 `classifier_only` skips every grant row (each grant body steps aside, after resolving the owner app as before). `gate_tier_problems` checks the table when
 the module loads; an unsound table is not raised at import (that would fail every

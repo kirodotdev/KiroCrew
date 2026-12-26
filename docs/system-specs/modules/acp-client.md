@@ -6473,7 +6473,8 @@ applies it.
   carries it, so a typed message drained in the same batch keeps FOREGROUND, and
   `_turn_start_priority` then answers BACKGROUND. The eager respawn that turn arms takes its priority, and so does the
   poisoned-conversation canary inside it. An eager spawn from the dashboard
-  owner's own slot create, agent switch, project switch or tab-menu Reload; the
+  owner's own slot create, agent switch, project switch, tab-menu Reload or summon of
+  the desktop agent panel; the
   focus resume prefetch, every other reload (the `session_reload` verb, a Bot's
   spec or harness change, the image repair) and any app-token request stay
   BACKGROUND. (What a start does for a person once it runs is a separate
