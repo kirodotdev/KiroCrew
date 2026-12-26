@@ -37,7 +37,9 @@ class _Carrier:
 
 @pytest.fixture()
 def ready(monkeypatch) -> SimpleNamespace:
-    world = SimpleNamespace(carrier=_Carrier(), check_secs=0.0, performed=[], act_secs=0.0)
+    world = SimpleNamespace(
+        carrier=_Carrier(), check_secs=0.0, performed=[], act_secs=0.0
+    )  # flake-ok: fake delays
 
     async def resolve(state: Any, args: dict, app: str) -> dict:
         await asyncio.sleep(world.check_secs)
@@ -64,7 +66,7 @@ def ready(monkeypatch) -> SimpleNamespace:
 
 
 async def _handle(state: Any, **kw: Any) -> dict:
-    kw.setdefault("wait_secs", 0)
+    kw.setdefault("wait_secs", 0)  # flake-ok: zero means no wait
     return await flow.handle(
         state,
         app=APP,
@@ -85,13 +87,13 @@ def test_a_waiting_tool_with_no_time_left_hears_no_answer_not_asked(ready, waits
 
 
 def test_facts_still_being_read_at_the_deadline_ask_nobody(ready, monkeypatch) -> None:
-    monkeypatch.setattr(flow, "MIN_ACT_SECS", 0.05)
+    monkeypatch.setattr(flow, "MIN_ACT_SECS", 0.05)  # flake-ok: a product floor, no wait
     ready.check_secs = 30.0
 
     async def scenario() -> dict:
         deadline = asyncio.get_running_loop().time() + 0.05
         return await asyncio.wait_for(
-            _handle(SimpleNamespace(), wait_secs=30, deadline=deadline), 10
+            _handle(SimpleNamespace(), wait_secs=30, deadline=deadline), 10  # flake-ok: hang guard
         )
 
     out = asyncio.run(scenario())
@@ -100,7 +102,7 @@ def test_facts_still_being_read_at_the_deadline_ask_nobody(ready, monkeypatch) -
 
 
 def test_the_check_and_the_action_share_the_tools_deadline(ready, monkeypatch) -> None:
-    monkeypatch.setattr(flow, "MIN_ACT_SECS", 0.05)
+    monkeypatch.setattr(flow, "MIN_ACT_SECS", 0.05)  # flake-ok: a product floor, no wait
 
     async def granted(*_args: Any) -> str:
         return "grant:g1"
@@ -112,7 +114,9 @@ def test_the_check_and_the_action_share_the_tools_deadline(ready, monkeypatch) -
         loop = asyncio.get_running_loop()
         state = SimpleNamespace()
         start = loop.time()
-        out = await _handle(state, wait_secs=10, act_secs=10, deadline=start + 0.4)
+        out = await _handle(  # flake-ok: upper bounds only, never waited out
+            state, wait_secs=10, act_secs=10, deadline=start + 0.4
+        )
         spent = loop.time() - start
         for task in list(state.owner_action_tasks):
             task.cancel()

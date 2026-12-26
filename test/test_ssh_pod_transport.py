@@ -128,6 +128,7 @@ def test_closing_the_shared_connection_never_opens_one(tmp_path) -> None:
         [argv[0], "-F", str(config), "-G", *argv[1:]],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=default_timeout(),
     ).stdout.splitlines()
     assert "controlmaster false" in seen and "batchmode yes" in seen  # wokeignore:rule=master
@@ -168,6 +169,7 @@ def test_closing_the_shared_connection_names_the_attached_accounts_socket(tmp_pa
             [argv[0], "-F", str(path), "-G", *argv[1:]],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=default_timeout(),
         ).stdout.splitlines()
         return next(line for line in lines if line.startswith("controlpath "))
@@ -264,6 +266,7 @@ def test_an_ipv6_alias_still_gets_its_loopback_listener(tmp_path) -> None:
         [argv[0], "-F", str(config), "-G", *argv[1:]],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=default_timeout(),
     ).stdout.splitlines()
     assert "addressfamily any" in seen
@@ -307,6 +310,7 @@ def _resolved(argv: list[str], config: Path) -> list[str]:
         [argv[0], "-F", str(config), "-G", *argv[1:]],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=default_timeout(),
     ).stdout.splitlines()
 
