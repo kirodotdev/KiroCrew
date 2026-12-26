@@ -136,13 +136,13 @@ def serve(j: Any, name: str, port: int, digest: str, *asked: str) -> dict:
     connection that proves it holds the secret."""
     marker = _marker(j, name, asked[0] if asked else "", port)
     deadline = time.monotonic() + j.HANDOUT_SECS
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv = j.loopback_socket()
     try:
         try:
             srv.bind(("127.0.0.1", port))
+            srv.listen(4)
         except OSError:
             raise j.JobError("port_busy", str(port)) from None
-        srv.listen(4)
         j.write_json(marker, {"phase": "listening"})
         while time.monotonic() < deadline:
             srv.settimeout(max(0.1, deadline - time.monotonic()))
