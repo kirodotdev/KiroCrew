@@ -194,7 +194,7 @@ def turn_off(store: la.LocalAuthorization, app: str, *, caller: str) -> str | No
     if not live or live[-1][1]["status"] == la.PAUSED:
         return live[-1][0] if live else None
     # A pause revokes nothing, but its write may drop an expired grant whose stream goes.
-    # On the event loop, where a registration may run, it waits for no lock.
+    # On the event loop it waits for no lock.
     tidy = not la.on_event_loop()
     with store._revocations(announce=False, tidy=tidy), la._unwaited_on_loop(la._LOCK):
         now = store._clock()
@@ -229,9 +229,8 @@ def narrow(store: la.LocalAuthorization, app: str, scopes: Iterable[str], *, cal
     # A change that drops nothing takes no lock of the record, so it waits for none.
     if not any(narrower(g) for _gid, g in _live_of(store._read(), app)):
         return
-    # On the event loop, where a registration may run, a lock held elsewhere refuses the
-    # change (``la.RecordBusy``). The streams' lock is then held around all of it, so no
-    # step inside waits for it.
+    # On the event loop a lock held elsewhere refuses the change (``la.RecordBusy``). The
+    # streams' lock is then held around all of it, so no step inside waits for it.
     streams = la._unwaited_on_loop(RETENTION_LOCK) if la.on_event_loop() else nullcontext()
     with streams, store._revocations() as revoked, la._unwaited_on_loop(la._LOCK):
         now = store._clock()
@@ -301,8 +300,7 @@ def remove(
 
 
 def grant_id_of(store: la.LocalAuthorization, app: str) -> str | None:
-    """The id of *app*'s live grant, active or paused, or ``None``. Waits for no lock: a
-    registration asks it on the event loop."""
+    """The id of *app*'s live grant, active or paused, or ``None``. Waits for no lock."""
     live = _live_of(store._read(), app)
     return live[-1][0] if live else None
 

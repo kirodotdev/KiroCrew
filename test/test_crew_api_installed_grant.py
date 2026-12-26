@@ -1406,7 +1406,7 @@ class TestARealUpdate:
             if how == "registration":
                 return register(version, scopes)
 
-            async def on_the_loop():  # as a self-managed App's registry update does
+            async def on_the_loop():
                 return register(version, scopes)
 
             return asyncio.run(on_the_loop())
@@ -1716,7 +1716,7 @@ class TestARealUpdate:
         sent = Mock(spec=["log_api_access"])
         monkeypatch.setattr("kiro_crew.sel.sel", lambda: sent)
 
-        async def on_the_loop():  # as a self-managed App's registry update does
+        async def on_the_loop():
             return register("1.1.0", left)
 
         with _in_a_thread(lambda: _holding(lock)) as let_go:
