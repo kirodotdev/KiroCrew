@@ -682,6 +682,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/telemetry/onboarding-step"): RouteAccess(
         "telemetry.onboarding_step.record", UNSTABLE
     ),
+    # Dashboard callers only; an app is refused, SEL-audited
+    # (handlers/telemetry_chat_spend.py). Reads one chat's per-turn usage rows.
+    ("GET", "/api/usage/chat-spend"): RouteAccess("usage.chat_spend.read", UNSTABLE),
     # Owner gate, then the machine owner; or a verified app credential with a Bot of
     # its grant (crew_api_responses, crew_api_grant_turn).
     # Contract tests: test_crew_api_responses.py, test_crew_api_grant_turn.py.

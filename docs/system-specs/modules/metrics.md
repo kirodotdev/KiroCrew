@@ -2069,6 +2069,30 @@ therefore invisible to app callers; if webhook sessions gain app ownership,
 that write site must stamp too. Same independence from the
 `telemetry.enabled` switch as the context trace.
 
+**One chat's spend since its first turn.** `handlers/telemetry_chat_spend.py` serves
+`GET /api/usage/chat-spend?slot=<session key>` to the Crew log tab's Spend section
+(`pages/chat/ChatSpendSection.tsx`). It reads the same per-turn rows with no window,
+through `usage_rows.slot_rows` (the walk under `slot_turn_rows`): from one day before
+the second a `chat-<seq>-<epoch>` key names, or ten years back for a key that names
+none, so a total covers every turn since the chat began, across resets, model switches
+and compactions, which the crew-log `usage` fold does not. A live tab linked to another
+session (`linked_session_key`) reads every row `spend_key_for_slot` files under that
+session too (so a `dashboard:chat-…` link takes the chat's bare `chat-…` rows), and a
+linked `cron:<job>` takes each run's `cron:<job>:<run>` rows, as the job's tab shows them. The unit is
+`cost_breakdown`'s choice: `usd` only when the chat's turns billed dollars and no
+credits (`usage_cost._billed`). A chat billed in both is the credits view with its
+dollars beside it: `usd` holds the dollar total and each split row its own `usd`, so
+every turn is counted once and every amount has a row. Each unit is checked on its
+own: a row is dropped only when no unit the chat is read in holds a finite charge, so
+in a chat billed in both a bad amount in one unit drops only that amount, and models and purposes are named as the Spend tab names them. The response
+carries `credits`, `turns`, `credits_subagents` (the crew-log fold parts of every row
+key the chat's turns carry, summed; `None` when none was reported) with `subagents_pending` while a first read of that fold is in flight (the
+section asks again each second until it lands), the four token sums with
+`tokens_reported`, and `by_model`, `by_agent` and `by_purpose` ranked by `rank_spend`,
+every row of each. The route is dashboard-only: an app caller is refused with `404`
+and SEL-audited, as the context trace refuses one. The project (sidebar folder) roll-up
+the Spend tab's Folder grouping shows is not part of this answer.
+
 **Where it renders.** The breakdown is a **per-session side-panel tab**
 (`ViewKind` `context`, opened from the panel's `+` menu directly under Logs), not
 a section of the global Telemetry page. It is a **developer surface**, listed

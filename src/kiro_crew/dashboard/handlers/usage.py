@@ -1007,6 +1007,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _COST_SLOT_KEY_MAX_CHARS,
         _COST_SLOT_SPEND_CAP,
         _COST_TOP_CONVOS,
+        _billed,
         _per_turn,
         _purpose_of,
         _slot_spend,

@@ -6749,6 +6749,11 @@
         "subagents_unmatched_one": "{{count}} subagent with no recorded start is left out of this list. Its credits are in this session’s total.",
         "subagents_unmatched_other": "{{count}} subagents with no recorded start are left out of this list. Their credits are in this session’s total."
       },
+      "chatSpend": {
+        "section_title": "Spend since first turn",
+        "empty": "No turns recorded for this chat yet.",
+        "scope_note": "Every turn since this chat began, across resets and model switches."
+      },
       "decisionStrip": {
         "steer_confidence": "confidence {{p}}",
         "steer_rate_label": "This choice",

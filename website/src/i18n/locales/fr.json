@@ -11774,6 +11774,11 @@
         "subagents_unmatched_one": "{{count}} sous-agent sans début enregistré est exclu de cette liste. Ses crédits sont dans le total de cette session.",
         "subagents_unmatched_other": "{{count}} sous-agents sans début enregistré sont exclus de cette liste. Leurs crédits sont dans le total de cette session."
       },
+      "chatSpend": {
+        "section_title": "Dépenses depuis le premier tour",
+        "empty": "Aucun tour enregistré pour ce chat pour l’instant.",
+        "scope_note": "Chaque tour depuis le début de ce chat, y compris après les réinitialisations et les changements de modèle."
+      },
       "decisionStrip": {
         "steer_confidence": "confiance {{p}}",
         "steer_rate_label": "Ce choix",

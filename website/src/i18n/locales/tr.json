@@ -11282,6 +11282,11 @@
         "unaddressable_title": "Bu sohbetin son sıfırlanmasından beri hiçbir şey kaydedilmedi",
         "writes_pending": "bekleyen yazma işlemi"
       },
+      "chatSpend": {
+        "section_title": "İlk turdan bu yana harcama",
+        "empty": "Bu sohbet için henüz kaydedilmiş tur yok.",
+        "scope_note": "Bu sohbet başladığından beri her tur, sıfırlamalar ve model değişiklikleri dahil."
+      },
       "crewWindow": {
         "action_failed": "{{name}} bu eylemi reddetti. Yeniden deneyin veya ekibin kendi panosunu açın.",
         "approval_elsewhere": "{{name}} üzerindeki ajan, bu pencerenin yanıtlayamayacağı bir onay bekliyor. Onayı ekibin kendi panosunda yanıtlayın.",

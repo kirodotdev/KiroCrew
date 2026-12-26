@@ -11517,6 +11517,11 @@
         "subagents_unmatched_one": "{{count}} Subagent ohne erfassten Start fehlt in dieser Liste. Sein Guthaben ist im Gesamtwert dieser Sitzung enthalten.",
         "subagents_unmatched_other": "{{count}} Subagenten ohne erfassten Start fehlen in dieser Liste. Das Guthaben dieser Subagenten ist im Gesamtwert dieser Sitzung enthalten."
       },
+      "chatSpend": {
+        "section_title": "Ausgaben seit dem ersten Durchlauf",
+        "empty": "Für diesen Chat sind noch keine Durchläufe erfasst.",
+        "scope_note": "Jeder Durchlauf seit Beginn dieses Chats, auch nach Resets und Modellwechseln."
+      },
       "decisionStrip": {
         "steer_confidence": "Zuversicht {{p}}",
         "steer_rate_label": "Diese Wahl",

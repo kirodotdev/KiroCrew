@@ -11774,6 +11774,11 @@
         "subagents_unmatched_one": "{{count}} subagente sem início registrado ficou fora desta lista. Os créditos dele estão no total desta sessão.",
         "subagents_unmatched_other": "{{count}} subagentes sem início registrado ficaram fora desta lista. Os créditos deles estão no total desta sessão."
       },
+      "chatSpend": {
+        "section_title": "Gastos desde o primeiro turno",
+        "empty": "Ainda não há turnos registrados para este chat.",
+        "scope_note": "Cada turno desde o início deste chat, incluindo redefinições e trocas de modelo."
+      },
       "decisionStrip": {
         "steer_confidence": "confiança {{p}}",
         "steer_rate_label": "Esta escolha",

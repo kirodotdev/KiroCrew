@@ -11260,6 +11260,11 @@
         "subagents_undetailed_running_atleast": "其中至少 {{running}} 个仍在运行。",
         "subagents_unmatched_other": "有 {{count}} 个子代理没有启动记录，未列在此列表中。它们的积分已计入此会话的总额。"
       },
+      "chatSpend": {
+        "section_title": "自首轮以来的花费",
+        "empty": "这个聊天还没有记录任何轮次。",
+        "scope_note": "这个聊天开始以来的每一轮，包括重置和切换模型之后。"
+      },
       "decisionStrip": {
         "steer_confidence": "置信度 {{p}}",
         "steer_rate_label": "此判断",
