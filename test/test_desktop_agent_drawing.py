@@ -481,6 +481,49 @@ async def test_the_watch_drops_only_what_may_not_stay(world) -> None:
     assert world.child.scenes[-1]["seconds"] == 55.0
 
 
+@pytest.mark.parametrize(
+    "windows, free",
+    [
+        # Left, right, above and below, the largest of them, rounded inward.
+        ([(501.0, 0.0, 499.0, 500.0)], "x 0 to 0.5, y 0 to 1"),
+        ([(0.0, 0.0, 333.0, 500.0)], "x 0.34 to 1, y 0 to 1"),
+        ([(0.0, 251.0, 1000.0, 249.0)], "x 0 to 1, y 0 to 0.5"),
+        ([(0.0, 0.0, 1000.0, 201.0)], "x 0 to 1, y 0.41 to 1"),
+        ([(300.0, 0.0, 100.0, 500.0)], "x 0.4 to 1, y 0 to 1"),
+        # Two windows count as one, and one on another display as none.
+        ([(0.0, 0.0, 300.0, 500.0), (400.0, 0.0, 200.0, 500.0)], "x 0.6 to 1, y 0 to 1"),
+        ([(501.0, 0.0, 499.0, 500.0), (2000.0, 0.0, 10.0, 10.0)], "x 0 to 0.5, y 0 to 1"),
+        # No side a text fits in, or no window there.
+        ([(100.0, 50.0, 800.0, 400.0)], ""),
+        ([(2000.0, 0.0, 10.0, 10.0)], ""),
+        ([], ""),
+    ],
+)
+def test_the_free_side_beside_system_settings_is_named(windows, free) -> None:
+    display = (0.0, 0.0, 1000.0, 500.0)
+    screen = replace(SCREEN, displays=(display,), settings=tuple(windows))
+    said = ds.free_of_settings(display, screen)
+    assert said == (f'; free of it, with in "display": {free}' if free else "")
+    # A display that does not begin at 0, 0 has the same fractions.
+    moved = tuple((x - 1000.0, y + 300.0, w, h) for x, y, w, h in windows)
+    away = (-1000.0, 300.0, 1000.0, 500.0)
+    assert ds.free_of_settings(away, replace(screen, settings=moved)) == said
+
+
+@pytest.mark.asyncio
+async def test_a_text_over_system_settings_is_told_where_it_can_go_and_goes_there(world) -> None:
+    x, y, width, height = MAIN
+    half = (x + width / 2, y, width / 2, height)
+    world.screen = replace(SCREEN, settings=(half,))
+    there = {**TEXT, "points": [[0.6, 0.2]]}
+    answer = await world.draw(there)
+    assert answer["drawn"] == 0
+    why = answer["refused"][0]["why"]
+    assert "System Settings is open there, perhaps behind other windows" in why
+    assert "on top" not in why and why.endswith('with in "display": x 0 to 0.5, y 0 to 1')
+    assert (await world.draw({**there, "in": "display", "points": [[0.05, 0.2]]}))["drawn"] == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("second, ends", [(60, 63), (5, 8)])
 async def test_a_call_that_draws_sets_one_end_for_all(world, second, ends) -> None:

@@ -36,6 +36,7 @@ import posixpath
 import time
 from dataclasses import dataclass, replace
 from itertools import takewhile
+from math import ceil, floor
 from typing import Final, Iterable
 
 from kiro_crew.computer_use import macos_ffi, macos_keyboard_layout, point_guard_macos
@@ -105,6 +106,8 @@ PROMPT_PT: Final = 40.0
 TOUCHES: Final = TAKEOVER_EVENT_TYPES
 #: Where a window is whose place cannot be read: it covers, and nothing is ever placed by it.
 EVERYWHERE: Final[Rect] = (-1e6, -1e6, 2e6, 2e6)
+#: The least width and height worth naming as free for a text.
+FREE_PT: Final = (200.0, 80.0)
 #: How far a window's edge may differ between two reads and still be where it was.
 SAME_PT: Final = 0.5
 
@@ -115,7 +118,8 @@ WHY_SECURE: Final = (
 )
 WHY_PROMPT: Final = "a macOS security or permission window is open, and nothing is drawn beside one"
 WHY_SETTINGS: Final = (
-    "text is never written over System Settings; draw a ring or an arrow, and say the rest"
+    "System Settings is open there, perhaps behind other windows, and no text is written over it "
+    "(a ring or an arrow may be drawn); close it, or write in another place"
 )
 WHY_WINDOW: Final = "its window moved, closed or is hidden"
 WHY_COVERED: Final = "another window covers that place"
@@ -223,6 +227,30 @@ def why_not(mark: Mark, window: "WindowAt | None", screen: Screen) -> str:
         if now is None or now.pid != window.pid or not _same(now.bounds, window.bounds):
             return WHY_WINDOW
     return WHY_COVERED if any(covers(b, mark) for b in above(window, screen)) else ""
+
+
+def free_of_settings(display: Rect, screen: Screen) -> str:
+    """The largest side of *display* that System Settings leaves free, in the words and the
+    fractions of the draw tool, or ``""`` for none a text fits in."""
+    x, y, width, height = display
+    there = [b for b in screen.settings if overlap(b, display)]
+    if not there:
+        return ""
+    left, top = min(b[0] for b in there) - x, min(b[1] for b in there) - y
+    right, foot = max(b[0] + b[2] for b in there) - x, max(b[1] + b[3] for b in there) - y
+    sides = ((0, 0, left, height), (right, 0, width, height), (0, 0, width, top))
+    roomy = [
+        s
+        for s in (*sides, (0, foot, width, height))
+        if s[2] - s[0] >= FREE_PT[0] and s[3] - s[1] >= FREE_PT[1]
+    ]
+    if not roomy:
+        return ""
+    a, b, c, d = max(roomy, key=lambda s: (s[2] - s[0]) * (s[3] - s[1]))
+    # Rounded inward, so that nothing named free is not.
+    x0, y0 = ceil(a / width * 100) / 100, ceil(b / height * 100) / 100
+    x1, y1 = floor(c / width * 100) / 100, floor(d / height * 100) / 100
+    return f'; free of it, with in "display": x {x0:g} to {x1:g}, y {y0:g} to {y1:g}'
 
 
 def above(window: "WindowAt | None", screen: Screen) -> tuple[Rect, ...]:
