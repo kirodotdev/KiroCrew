@@ -7276,6 +7276,11 @@
       "bot_paused_notice_many": "Hai messo in pausa questo Bot. {{count}} worker fermati. Riprendilo dal suo profilo.",
       "bot_paused_notice_other": "Hai messo in pausa questo Bot. {{count}} worker fermati. Riprendilo dal suo profilo."
     },
+    "modeSetAside": {
+      "trust_hint": "Approva questa richiesta e attiva Fiducia fino al riavvio di {{productName}}. I passaggi avviati da un job in background terminato possono ancora chiedere.",
+      "wake_outside_turn": "Chiede anche con Fiducia o YOLO: un job in background terminato ha avviato questo passaggio, e quel job potrebbe non venire dai tuoi messaggi.",
+      "wake_shared_crew": "Chiede anche con Fiducia o YOLO: un job in background terminato ha avviato questo passaggio con l’anteprima Crew condivisa attiva, e qualcun altro potrebbe aver scritto in questa chat."
+    },
     "guideLayer": {
       "region_label": "Guida",
       "close": "Chiudi",

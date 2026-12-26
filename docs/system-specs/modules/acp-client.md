@@ -5180,6 +5180,15 @@ with background jobs on read such a turn. Design record:
   background turns (`turn_follows_chat_mode`). What each mode asks is the same table as
   on any other turn ([security](security.md), "What Trust and YOLO ask, in every kind of
   session"), deny-rule overrides included; keystone and ceiling refusals stay.
+- **A held wake's card says why the mode did not answer.** Where a wake takes no
+  grant and the chat's Trust or YOLO is on anyway (`answering_mode.chat_mode`,
+  *granted*), `tool_approval._note_wake_hold` writes an `auto_approve_declined` audit
+  row and puts the hold's code (`background_tasks.wake_hold_reason`:
+  `wake_outside_turn` or `wake_shared_crew`) on the call's permission row as
+  `mode_set_aside`. `slot_projection` relays it in `pending_approval_info`, so the
+  chat's own card and the conductor's card name the hold, and the conductor's Trust
+  hint no longer promises that the worker stops asking
+  (`website/src/components/ModeSetAsideNote.tsx`). It reads the hold and decides nothing.
 - **A Bot's wake turn asks nobody.** Other people write in a Bot's thread, and only a
   typed message names who may answer its turn's cards. A card that no grant answered
   in a turn KAS starts for a job in a Bot's chat, or in a typed turn whose stream reads

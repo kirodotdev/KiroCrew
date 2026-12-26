@@ -4159,6 +4159,11 @@
       "bot_paused_notice_one": "You paused this bot. {{count}} worker stopped. Resume from its profile.",
       "bot_paused_notice_other": "You paused this bot. {{count}} workers stopped. Resume from its profile."
     },
+    "modeSetAside": {
+      "trust_hint": "Approves this and turns on Trust until {{productName}} restarts. Steps a finished background job starts can still ask.",
+      "wake_outside_turn": "Asked even on Trust or YOLO: a finished background job started this step, and the job may have come from outside your own messages.",
+      "wake_shared_crew": "Asked even on Trust or YOLO: a finished background job started this step while the Shared Crew preview is on, and someone else may have written in this chat."
+    },
     "guideLayer": {
       "region_label": "Guide",
       "close": "Close",

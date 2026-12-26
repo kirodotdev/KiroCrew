@@ -65,6 +65,9 @@ def _card_marks(marks: Mapping[str, Any], redact: Callable[[str], str]) -> dict[
     # A yes covers its kind for the session (``session_approvals``).
     if marks.get("session_allow"):
         out["session_allow"] = redact(str(marks["session_allow"]))
+    # Which rule kept the chat's live Trust or YOLO off the call (a job wake's hold).
+    if marks.get("mode_set_aside"):
+        out["mode_set_aside"] = redact(str(marks["mode_set_aside"]))
     # A deny-rule override (``deny_override``): a plain approve never answers it, so a
     # surface that cannot send its own decisions offers Reject alone.
     if marks.get("deny_override_rule"):

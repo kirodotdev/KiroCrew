@@ -7022,6 +7022,11 @@
       "reply_status_open": "打开执行者面板",
       "bot_paused_notice_other": "你暂停了这个 Bot。已停止 {{count}} 个 worker。可在它的资料卡中继续。"
     },
+    "modeSetAside": {
+      "trust_hint": "批准此请求，并在 {{productName}} 重启前开启信任。由已结束的后台作业启动的步骤仍可能询问。",
+      "wake_outside_turn": "即使在信任或 YOLO 模式下也会询问：一个已结束的后台作业启动了此步骤，而该作业可能来自你自己的消息之外。",
+      "wake_shared_crew": "即使在信任或 YOLO 模式下也会询问：共享 Crew 预览开启期间，一个已结束的后台作业启动了此步骤，而可能有其他人在此聊天中写过内容。"
+    },
     "guideLayer": {
       "region_label": "引导",
       "close": "关闭",

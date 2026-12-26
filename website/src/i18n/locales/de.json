@@ -7149,6 +7149,11 @@
       "bot_paused_notice_one": "Du hast diesen Bot pausiert. {{count}} Worker gestoppt. Fortsetzen über sein Profil.",
       "bot_paused_notice_other": "Du hast diesen Bot pausiert. {{count}} Worker gestoppt. Fortsetzen über sein Profil."
     },
+    "modeSetAside": {
+      "trust_hint": "Gibt dies frei und schaltet Vertrauen ein, bis {{productName}} neu startet. Schritte, die ein beendeter Hintergrundjob startet, können weiter nachfragen.",
+      "wake_outside_turn": "Fragt auch bei Vertrauen oder YOLO nach: Ein beendeter Hintergrundjob hat diesen Schritt gestartet, und der Job kam vielleicht nicht aus deinen eigenen Nachrichten.",
+      "wake_shared_crew": "Fragt auch bei Vertrauen oder YOLO nach: Ein beendeter Hintergrundjob hat diesen Schritt bei aktivierter Vorschau für geteilte Crews gestartet, und vielleicht hat jemand anderes in diesen Chat geschrieben."
+    },
     "guideLayer": {
       "region_label": "Anleitung",
       "close": "Schließen",
