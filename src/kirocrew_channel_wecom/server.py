@@ -157,8 +157,13 @@ def _kept_refused(
         raw = json.loads((state_dir / STATUS_FILE).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
-    except (OSError, ValueError):
+    except OSError:
+        # Locked or denied for now (a Windows sharing violation): read again later.
         return None
+    except ValueError:
+        # Broken for good (cut short, not UTF-8, edited by hand): it keeps nothing,
+        # and the next write replaces it.
+        return []
     rows = raw.get("refused_senders") if isinstance(raw, dict) else None
     return [
         {"id": r["id"], "at": float(r["at"])}

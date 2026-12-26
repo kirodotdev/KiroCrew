@@ -137,7 +137,9 @@ def held_back(
                 spec.name,
                 taken[bot_id],
             )
-        elif member == "wecom" and builtin_on and bot_id == builtin_bot:
+        elif member == "wecom" and builtin_on and builtin_bot in (bot_id, entry_bot_id(spec.env)):
+            # The id it runs on, or the one its next start reads: either signs out the
+            # built-in channel.
             held[spec.name] = BUILTIN_SAME_BOT
             logger.warning(
                 "channel host: not starting %s: the built-in WeCom channel uses the same AI "

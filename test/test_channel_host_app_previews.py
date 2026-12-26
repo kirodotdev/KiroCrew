@@ -167,6 +167,25 @@ def test_a_vault_edit_never_frees_the_bot_id_a_running_server_started_on(
     assert app_previews.held_back([a, b], on, "slack_v2", ORCH_OFF, {"wecom-a": a}) == {}
 
 
+def test_a_running_entry_whose_stored_bot_id_is_now_the_built_in_one_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Started on aib-2; its stored Bot ID now reads the built-in's: its next start
+    # would sign the built-in out, so a named restart gets the built-in's reason.
+    monkeypatch.setattr(app_previews, "entry_bot_id", lambda env: "aib-1")
+    a = _spec("wecom-a", _entry("wecom", WECOM_BOT_ID="secret://a", WECOM_BOT_SECRET="secret://s"))
+    held = app_previews.held_back(
+        [a],
+        frozenset({"wecom_v2"}),
+        "slack_v2",
+        ORCH_ON,
+        {"wecom-a": a},
+        None,
+        {"wecom-a": "aib-2"},
+    )
+    assert held == {"wecom-a": app_previews.BUILTIN_SAME_BOT}
+
+
 def test_the_bots_page_reads_rejected_credentials(tmp_path: Path) -> None:
     raw = _entry("wecom", WECOM_BOT_ID="secret://x", WECOM_BOT_SECRET="secret://y")
     folder = server_dir(tmp_path, "wecom-momo")

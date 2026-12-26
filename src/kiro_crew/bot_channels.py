@@ -711,7 +711,9 @@ def _status(folder: Path) -> dict[str, Any]:
     Its ``state`` is why it is not talking to its chat app: ``taken_over``,
     ``credentials_rejected`` or ``unreachable`` (while it keeps retrying), "" once WeCom
     accepted its sign-in; ``refused_senders`` the last sender ids it refused. A file
-    that is missing or cannot be read proves no sign-in, so it reads ``connecting``."""
+    that is missing or cannot be read proves no sign-in, so it reads ``connecting``.
+    shortcut: a state an earlier start left counts until this start replaces it;
+    upgrade by reading only a state this child start wrote."""
     try:
         raw = json.loads((folder / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import errno
-import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -1259,47 +1258,6 @@ class TestApiSecretsChannelCredentialRemote:
 
         assert status == 409
         assert SecretVault(tmp_path).get("MY_DC_TOKEN").reveal() == "dc-original"
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("method", ["set", "delete"])
-    @pytest.mark.parametrize(
-        ("config", "reference", "name"),
-        [
-            # A Bots-page entry's token (``bot_channels.vault_name``), Slack and WeCom.
-            ("config.json", "channel-slack-ada-bot_token-r1", "channel-slack-ada-bot_token-r1"),
-            ("config.json", "channel-wecom-ada-secret-r1", "channel-wecom-ada-secret-r1"),
-            # A hand-written entry's own name, from the overlay, and a field's item.
-            ("config.local.json", "MY_WECOM", "MY_WECOM"),
-            ("config.json", "MY_ITEM#secret", "MY_ITEM"),
-        ],
-    )
-    async def test_remote_write_to_a_name_a_channel_server_references_is_refused(
-        self, tmp_path: Path, method: str, config: str, reference: str, name: str
-    ) -> None:
-        entry = {"command": ["python"], "env": {"WECOM_BOT_SECRET": f"secret://{reference}"}}
-        (tmp_path / config).write_text(
-            json.dumps({"channel_servers": {"servers": {"wecom-ada": entry}}}), encoding="utf-8"
-        )
-        SecretVault(tmp_path)._set_sync(name, "original")
-
-        status, data = await self._call(tmp_path, method, name, headers=_REMOTE)
-
-        assert status == 409
-        assert data["code"] == "managed_by_channels"
-        assert SecretVault(tmp_path).get(name).reveal() == "original"
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("config", ["config.json", "config.local.json"])
-    async def test_an_unreadable_config_fails_closed_for_remote_write(
-        self, tmp_path: Path, config: str
-    ) -> None:
-        (tmp_path / config).write_text("{not json", encoding="utf-8")
-
-        status, data = await self._call(tmp_path, "set", "ANY_NAME", headers=_REMOTE)
-
-        assert status == 409
-        assert data["code"] == "managed_by_channels"
-        assert SecretVault(tmp_path).get("ANY_NAME") is None
 
     @pytest.mark.asyncio
     async def test_unreadable_env_fails_closed_for_remote_write(self, tmp_path: Path) -> None:

@@ -169,6 +169,17 @@ describe('BotChannelsSection', () => {
         i18nT('pages.membersPage.bot_channels_status_preview_off', { place: i18nT('pages.settings.developerPanel.feature_previews') }))
     })
 
+    it('asks for a restart for any other chat app once Slack v2 is on, as the host reads it', async () => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      setPreviewFlag(PREVIEW_SLACK_V2, true)
+      const other = { ...WECOM, entry: 'discord-momo', server: 'discord-momo', channel_type: 'discord', managed: false, held: 'preview_off' }
+      vi.mocked(api.botChannels).mockResolvedValue({ preview: true, channel_types: ['wecom'], live: true, connections: [other] })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      expect((await screen.findByTestId('bot-channel-discord-momo')).textContent).toContain(
+        i18nT('pages.membersPage.bot_channels_status_restart'))
+      expect(screen.queryByTestId('bot-channels-restart')).toBeTruthy()
+    })
+
     it('says a Bot ID changed outside the page needs it entered again', async () => {
       setPreviewFlag(PREVIEW_WECOM_V2, true)
       vi.mocked(api.botChannels).mockResolvedValue({

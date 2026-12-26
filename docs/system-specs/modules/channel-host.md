@@ -115,7 +115,7 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
 - **Takeover.** WeCom keeps one connection per bot; a new one gets the bot and the
   old one is told `disconnected_event`. The client then stops for good and the
   server writes `status.json` (`{"state": "taken_over"}`) in its state folder; the
-  Bots page row says so and offers its restart button. A start clears it, then reads `connecting` until WeCom answers the first subscribe (the row says "Connecting to WeCom."). Before it signs in, the server reads its saved inbox (`Inbox(defer_load=True)`, `Inbox.load`): one that exists and cannot be read, or holds a queued event without its cursor, id or record, holds the start (`inbox_unreadable`, the inbox held so nothing is shown, acked or written over, `Inbox.ack` does nothing while held) and is read again every `INBOX_RETRY_S` (5 s); a missing file is no inbox. A start writes `connecting` (never "Connected" before WeCom answers) and keeps the refused senders an earlier run wrote, less any listed now; while that file cannot be read it is never written over, and each write tries the read again first (`STATUS_RETRY_S`). The state folder is bound to its Bot ID at the first start (`account.json`, `{"bot_id_tag": ...}`, written before anything is kept). A folder bound to another Bot ID, or holding another Bot ID's inbox (`inbox-<other hash>.json`), means the entry's Bot ID was changed in place, in `config.json` or in the vault: the host's cursor and queue for that name count the old Bot ID's messages, so the server never signs in and writes `bot_id_changed` ("Enter the Bot ID here again, or give a hand-written entry a new name"); the page's own save makes a new entry. That row lists no refused senders: they wrote to the old Bot ID. The file is always written whole (`atomic_write`: a fresh temp renamed over it, the rename retried), never deleted: on Windows a delete or a rename fails while the Bots page reads it, and a failed write is tried again after `STATUS_RETRY_S` (1 s), so the page never keeps a state the server left. Nothing
+  Bots page row says so and offers its restart button. A start clears it, then reads `connecting` until WeCom answers the first subscribe (the row says "Connecting to WeCom."). Before it signs in, the server reads its saved inbox (`Inbox(defer_load=True)`, `Inbox.load`): one that exists and cannot be read, or holds a queued event this inbox could not have written (`inbox._check_pending`: a record with a string id and sender, its cursor a whole number above the one before and not above `fetched`), holds the start (`inbox_unreadable`, the inbox held so nothing is shown, acked or written over, `Inbox.ack` does nothing while held) and is read again every `INBOX_RETRY_S` (5 s); a missing file is no inbox. A start writes `connecting` (never "Connected" before WeCom answers) and keeps the refused senders an earlier run wrote, less any listed now; while that file cannot be read (an `OSError`, such as a Windows sharing violation) it is never written over, and each write tries the read again first (`STATUS_RETRY_S`); one that is broken (not JSON, not UTF-8, not a map) keeps nothing and is written again. shortcut: a start that cannot replace the file leaves the last run's state on the row until it can, [#59934](https://github.com/kirodotdev/KiroCrew/issues/59934). The state folder is bound to its Bot ID at the first start (`account.json`, `{"bot_id_tag": ...}`, written before anything is kept). A folder bound to another Bot ID, or holding another Bot ID's inbox (`inbox-<other hash>.json`), means the entry's Bot ID was changed in place, in `config.json` or in the vault: the host's cursor and queue for that name count the old Bot ID's messages, so the server never signs in and writes `bot_id_changed` ("Enter the Bot ID here again, or give a hand-written entry a new name"); the page's own save makes a new entry. That row lists no refused senders: they wrote to the old Bot ID. The file is always written whole (`atomic_write`: a fresh temp renamed over it, the rename retried), never deleted: on Windows a delete or a rename fails while the Bots page reads it, and a failed write is tried again after `STATUS_RETRY_S` (1 s), so the page never keeps a state the server left. Nothing
   reconnects in a loop. A Bot ID or Secret WeCom refuses writes
   `credentials_rejected` the same way, so the row does not read "Connected". A
   reconnect that keeps failing for `UNREACHABLE_AFTER_S` (60 s) writes
@@ -169,7 +169,9 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   `boot._builtin_wecom_on`), is refused (`ChannelHost.bot_id_holder`), and the holds
   (`held_back(started=...)`, `boot._takes_kept_bot_id`) read the recorded Bot ID of a
   running server and of an unchanged entry it runs, never the vault again: a vault
-  edit never makes a Bot ID in use look free.
+  edit never makes a Bot ID in use look free. The built-in check reads both that id
+  and the entry's current one, so a restart onto the built-in's Bot ID is held
+  `builtin_same_bot`.
   The server itself refuses to start an entry with more than one Bot: one Bot's named
   sender would reach the other through its `*`.
 - **Approvals.** On the dashboard card only; WeCom gets no card.
@@ -1696,11 +1698,7 @@ A read returns only `has_bot_token` /
 host takes that grant: a list the host rejects reads as empty. The entry carries `managed_by: "bots_page"` and `updated_at`; one
 without that mark is hand-written, listed read-only, and never edited or removed
 from the page. A write from anywhere but the gateway's own machine is refused
-(`403 local_only`), as every channel settings save is, and so is a remote write
-through `POST`/`DELETE /api/secrets` of a vault name any `channel_servers` entry
-references, the page's or a hand-written one, in `config.json` or
-`config.local.json` (409 `managed_by_channels`; a file that cannot be read refuses
-every name, `secrets._channel_server_referenced_names`).
+(`403 local_only`), as every channel settings save is.
 
 While a host runs, a save or a remove is applied at once (`boot.apply_config`):
 the config is read again, the tables each message is judged by (the sender and

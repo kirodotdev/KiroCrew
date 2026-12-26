@@ -69,6 +69,32 @@ def _hears(allowed: frozenset[str], data: dict[str, Any]) -> bool:
     return data.get("user_id") in allowed or "*" in allowed
 
 
+def _check_pending(events: list[Any], fetched: int) -> None:
+    """Raise ``ValueError`` unless *events* is a queue this inbox could have written:
+    each a record with a string id and sender, its cursor a whole number above the one
+    before and not above *fetched*. Anything else is not read, so the caller's hold
+    stays: a poll would fail on it, or number new messages below a cursor it saved."""
+    last = 0
+    for event in events:
+        data = event.get("data") if isinstance(event, dict) else None
+        if (
+            not isinstance(data, dict)
+            or not isinstance(event.get("eventId"), str)
+            or not isinstance(data.get("user_id", ""), str)
+        ):
+            raise ValueError("a queued event without its record or ids")
+        cursor = event.get("cursor")
+        if isinstance(cursor, bool) or not isinstance(cursor, (int, str)):
+            raise ValueError("a queued event without its cursor")
+        try:
+            number = int(cursor)
+        except ValueError:
+            raise ValueError("a queued event without its cursor") from None
+        if not last < number <= fetched:
+            raise ValueError("queued cursors out of order or above the highest id")
+        last = number
+
+
 class Inbox:
     def __init__(
         self,
@@ -119,19 +145,7 @@ class Inbox:
         acked = {b: int(c) for b, c in (st.get("acked") or {}).items()}
         events = list(st.get("pending") or [])
         fetched = int(st.get("fetched", 0))
-        # Every queued event names its cursor, id and record, or the file is not read:
-        # a poll would fail on it later, past any hold the caller keeps.
-        for event in events:
-            if (
-                not isinstance(event, dict)
-                or not isinstance(event.get("data"), dict)
-                or not isinstance(event.get("eventId"), str)
-            ):
-                raise ValueError("a queued event without its record or id")
-            try:
-                int(event["cursor"])
-            except (KeyError, TypeError, ValueError):
-                raise ValueError("a queued event without its cursor") from None
+        _check_pending(events, fetched)
         self.acked, self.events, self.fetched, self.loaded = acked, events, fetched, True
         for event in self.events:
             self.on_event(event)

@@ -3124,7 +3124,7 @@ Security properties:
   client secret, the WakaTime OAuth tokens, connected computers' own state
   (`CONNECTED_COMPUTERS_LOCAL`, `CONNECTED_COMPUTERS_DEVICES`, which the routes
   also leave out of the listing), and for a remote caller a channel
-  credential (any name a `channel_servers` entry's env references included), so a remote session cannot plant one from the browser card; the
+  credential, so a remote session cannot plant one from the browser card; the
   route and that check share `_managed_name_owned` and `_remote_channel_reserved`,
   so each rule is written once). One SEL row per vault fill and per save
   names the item and the origin.

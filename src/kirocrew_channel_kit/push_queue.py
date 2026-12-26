@@ -21,7 +21,9 @@ class PushQueue:
         """*last_update_id* is the inbox's ``fetched``, so ids keep rising across a
         restart."""
         self.next_id = last_update_id + 1
-        #: Built, not yet saved by the inbox.
+        #: Built, not yet saved by the inbox. shortcut: no bound while every save
+        #: fails (a full disk), so it grows at the senders' rate; bound it at
+        #: admission when a full disk is seen in use.
         self.pending: list[dict[str, Any]] = []
         self._changed = anyio.Event()
 

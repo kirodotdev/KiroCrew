@@ -237,7 +237,8 @@ export default function BotChannelsSection({ slug, member, name, onChooseHarness
   const mcpEvents = usePreviewFlag(PREVIEW_MCP_EVENTS)
   const on = (slackV2 || wecomV2) && mcpEvents
   // Each chat app's preview as saved now, which a row held for it at start reads.
-  const previewOn = (kind: string) => mcpEvents && (kind === 'wecom' ? wecomV2 : kind === 'slack' ? slackV2 : false)
+  // The host's own rule (app_previews.preview_for): WeCom v2 for WeCom, Slack v2 for any other.
+  const previewOn = (kind: string) => mcpEvents && (kind === 'wecom' ? wecomV2 : slackV2)
   const previewsLocked = useControlLocked(LOCKED_FEATURE_PREVIEWS)
   const navigate = useNavigate()
   const { t } = useTranslation()

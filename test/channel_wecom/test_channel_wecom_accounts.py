@@ -235,6 +235,23 @@ def test_a_long_message_id_gives_a_file_handle_that_downloads(tmp_path: Path) ->
         # A queued event without its record or id: a poll would fail on it past the hold.
         json.dumps({"fetched": 50, "pending": [{"cursor": "7"}]}),
         json.dumps({"fetched": 50, "pending": [{"cursor": "7", "data": {}}]}),
+        # A cursor above the highest id, cursors out of order, a sender that is no string.
+        json.dumps({"fetched": 5, "pending": [{"cursor": "50", "eventId": "e", "data": {}}]}),
+        json.dumps(
+            {
+                "fetched": 50,
+                "pending": [
+                    {"cursor": "9", "eventId": "a", "data": {}},
+                    {"cursor": "8", "eventId": "b", "data": {}},
+                ],
+            }
+        ),
+        json.dumps(
+            {
+                "fetched": 50,
+                "pending": [{"cursor": "7", "eventId": "e", "data": {"user_id": ["alice"]}}],
+            }
+        ),
         json.dumps({"fetched": 50, "pending": [{"data": {"message_id": "m0"}}]}),
     ],
 )
@@ -360,6 +377,18 @@ def test_a_bot_id_changed_in_place_is_refused_and_signs_in_to_nothing(
             await fake.stop()
 
     anyio.run(main)
+
+
+@pytest.mark.parametrize("broken", ["{not json", "[1, 2]", "\udcff"])
+def test_a_broken_status_file_is_written_again_at_the_start(broken: str, tmp_path: Path) -> None:
+    # Not JSON, not a map, not UTF-8: it keeps nothing, so the start writes it whole.
+    state = tmp_path / "servers" / "wecom-momo"
+    state.mkdir(parents=True)
+    path = state / wecom_server.STATUS_FILE
+    path.write_bytes(broken.encode("utf-8", "surrogateescape"))
+    wecom_server.create_server(_env(state, "ws://127.0.0.1:1"))
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["state"] == wecom_server.CONNECTING and raw["refused_senders"] == []
 
 
 def test_a_status_file_that_cannot_be_read_is_not_written_over_at_the_start(
