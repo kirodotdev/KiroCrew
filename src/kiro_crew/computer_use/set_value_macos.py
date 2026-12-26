@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import time
 
-from kiro_crew.computer_use import effect, macos_ffi
+from kiro_crew.computer_use import effect, macos_ffi, served_call
 from kiro_crew.computer_use.snapshot_macos import AX_WEB_AREA
 from kiro_crew.computer_use.types import (
     AX_ROLE,
@@ -68,6 +68,7 @@ def write(element: object, value: str) -> "tuple[int, EffectFact]":
     deadline = time.monotonic() + READBACK_BUDGET_SECS
     surface = surface_of(element, deadline)
     before = _value(element, deadline) if surface in _OWN_STATE_SURFACES else None
+    served_call.check()
     err = macos_ffi.ax_set_str(element, AX_VALUE, value)
     if surface == SURFACE_WEB:
         return err, EffectFact(readback=READBACK_INCONCLUSIVE, same_handle=True, surface=surface)

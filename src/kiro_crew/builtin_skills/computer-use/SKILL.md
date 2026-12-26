@@ -60,8 +60,9 @@ differs:
 computer_list_apps()
 ```
 
-Returns the open applications with their bundle ids (on Windows, image names),
-pids and window titles. Skip this if the user named an app you can pass straight
+Returns the open applications with bundle ids (on Windows, image names), pids and
+window titles. One marked hidden or minimized (macOS) is used like any other: do not
+ask the user to open it. Skip this if the user named an app you can pass straight
 through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle id
 (`"com.apple.finder"`) on macOS, and an app name (`"Notepad"`) or an image name
 (`"notepad.exe"`) on Windows, matched case-insensitively.
@@ -77,12 +78,10 @@ Applications folder. **A filesystem path, a command line and a document are all
 refused**, because this opens an application and nothing else: launch the app, then
 open the file from inside it with the tools below.
 
-It returns the new window's element tree, so you can act immediately without a
-separate `computer_get_state`. Two things to remember:
+It returns the new window's element tree, so act without a `computer_get_state`:
 
-- **A cold start can take ten seconds.** The result says how long it took. Do NOT
-  call it twice for one app — a second call is how you end up with two copies and two
-  unsaved documents.
+- **A cold start can take ten seconds.** Do NOT call it twice for one app: that is
+  how you end up with two copies and two unsaved documents.
 - **If the app already has a window it is not launched again.** The refusal names
   that window and carries its tree: act on it.
 
