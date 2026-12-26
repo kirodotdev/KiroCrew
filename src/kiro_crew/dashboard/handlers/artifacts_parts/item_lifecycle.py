@@ -712,6 +712,17 @@ async def api_artifact_relocate(request: web.Request) -> web.Response:
             return _err(f"path does not exist: {source_path}", status=400)
         if await asyncio.to_thread(resolved_path.is_dir):
             return _err("source_path must be a file, not a directory", status=400)
+        # A file past the content cap can only be read in part, so linking it
+        # would offer a save that cuts it short: refused, as saving a file to
+        # artifacts refuses one (the create route's read of the file).
+        from kiro_crew.artifacts_writes import refuse_source_over_cap
+
+        try:
+            await asyncio.to_thread(
+                refuse_source_over_cap, get_default_store(), str(resolved_path), for_save=False
+            )
+        except ArtifactValidationError as exc:
+            return _err(str(exc), status=400)
         source_path = str(resolved_path)
 
     store = get_default_store()
