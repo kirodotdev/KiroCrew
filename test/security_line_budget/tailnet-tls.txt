@@ -1,0 +1,2 @@
+1
+tailnet-tls: the direct tailnet listener's TLS key directory joins _SENSITIVE_HOME_DIRS so no file tool reads or writes it; the fuller reason sits beside its sandbox._CREW_HIDDEN_LEAVES mask.

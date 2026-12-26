@@ -170,6 +170,7 @@ PREVIEW_ONLY_MODULES = [
     "kiro_crew.shared_crew.lifecycle",
     "kiro_crew.dashboard.tailnet_direct",
     "kiro_crew.dashboard.tailnet_direct_listener",
+    "kiro_crew.dashboard.tailnet_direct_tls",
     "kiro_crew.dashboard.tailnet_localapi",
 ]
 

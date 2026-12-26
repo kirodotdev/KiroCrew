@@ -731,6 +731,7 @@ _DASHBOARD_HOOKS = {
         "_status_sink_shutdown",
         "_hooks_shutdown",
         "_contrib_shutdown",
+        "_stop_direct_tls",
         "_watchdog_shutdown",
         "_diag_recorder_shutdown",
         "_prevent_sleep_shutdown",

@@ -12245,6 +12245,7 @@
           "containment_enabled": true,
           "hard_limits": false,
           "tailnet_direct": false,
+          "tailnet_direct_https_port": 0,
           "ssm": false,
           "ssm_port": 5477,
           "typing_idle_seconds": 10
@@ -12562,6 +12563,7 @@
         "containment_enabled": true,
         "hard_limits": false,
         "tailnet_direct": false,
+        "tailnet_direct_https_port": 0,
         "ssm": false,
         "ssm_port": 5477,
         "typing_idle_seconds": 10
@@ -12651,6 +12653,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "dashboard.shared_crew.tailnet_direct_https_port",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Direct Tailnet HTTPS Port",
+      "help": "Off at 0. From 1024 to 65535 (any other value reads as off), with the Direct Tailnet Link on: also listen at this port over HTTPS on this machine's own Tailscale addresses, with the certificate Tailscale issues for this machine's MagicDNS name (`tailscale cert`; HTTPS must be enabled for the tailnet). Everyone is admitted exactly as on the plain listener, by Tailscale naming the connection's own peer, so it works the same on macOS, Linux and Windows. Open https://<machine>.<tailnet>.ts.net:<port>/. A port equal to the dashboard's own port, or one that cannot be bound, leaves it off, as does a port `tailscale serve` already uses. On Linux `tailscale cert` needs root or `tailscale set --operator=$USER`. Needs Shared Crew turned on in Feature Previews; without it this reads as its default.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0,
       "requiresRestart": true
     },
     {

@@ -24,6 +24,7 @@ SHARED_CREW_BOUNDS: dict[str, tuple[int, int]] = {
     "crew_concurrency": (0, 1024),
     "typing_idle_seconds": (3, 60),
     "ssm_port": (1024, 65535),
+    "tailnet_direct_https_port": (1024, 65535),
 }
 
 
@@ -96,6 +97,25 @@ class SharedCrewConfig:
             "decides who can reach it. Never binds any other address. Off keeps the "
             "loopback-only listener. A value that is not true or false reads as "
             "off." + SHARED_CREW_NEEDS_PREVIEW_HELP,
+            restart=True,
+        ),
+    )
+    tailnet_direct_https_port: int = field(
+        default=0,
+        metadata=_meta(
+            "Direct Tailnet HTTPS Port",
+            "Off at 0. From 1024 to 65535 (any other value reads as off), with the Direct "
+            "Tailnet Link on: also "
+            "listen at this port over HTTPS on this machine's own Tailscale "
+            "addresses, with the certificate Tailscale issues for this machine's "
+            "MagicDNS name (`tailscale cert`; HTTPS must be enabled for the "
+            "tailnet). Everyone is admitted exactly as on the plain listener, by "
+            "Tailscale naming the connection's own peer, so it works the same on "
+            "macOS, Linux and Windows. Open https://<machine>.<tailnet>.ts.net:<port>/. "
+            "A port equal to the dashboard's own port, or one that cannot be bound, "
+            "leaves it off, as does a port `tailscale serve` already uses. On Linux "
+            "`tailscale cert` needs root or `tailscale set --operator=$USER`."
+            + SHARED_CREW_NEEDS_PREVIEW_HELP,
             restart=True,
         ),
     )
@@ -192,9 +212,41 @@ def shared_crew_config_from(raw: object) -> SharedCrewConfig:
             )
         values[name] = raw is True
     for name in SHARED_CREW_BOUNDS:
+        if name == "tailnet_direct_https_port":
+            continue
         lo, hi = SHARED_CREW_BOUNDS[name]
         values[name] = section.read(name, _safe_int, lo, hi)
+    values["tailnet_direct_https_port"] = _listener_port(data.get("tailnet_direct_https_port"))
     return SharedCrewConfig(**values)
+
+
+def _listener_port(raw: object) -> int:
+    """The HTTPS port as written: ``0`` (off) or within its bounds, else off.
+
+    A listener port that is out of range is not the nearest valid one, so it is not
+    clamped the way a limit is. A missing or non-integer value is off too.
+    """
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+    lo, hi = SHARED_CREW_BOUNDS["tailnet_direct_https_port"]
+    if raw is None:
+        return 0
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        _warn_agent_field_once(
+            "config: 'dashboard.shared_crew.tailnet_direct_https_port' must be an integer; "
+            "leaving it off"
+        )
+        return 0
+    if raw == 0 or lo <= raw <= hi:
+        return raw
+    _warn_agent_field_once(
+        "config: 'dashboard.shared_crew.tailnet_direct_https_port' is %d, outside 0 or "
+        "%d to %d; leaving it off",
+        raw,
+        lo,
+        hi,
+    )
+    return 0
 
 
 @dataclass(frozen=True)

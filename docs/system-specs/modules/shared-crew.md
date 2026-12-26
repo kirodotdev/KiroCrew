@@ -204,6 +204,54 @@ owner login. Loopback is unchanged. Off keeps the loopback-only listener; a chan
 applies at the next gateway start. The bind is fixed at start; a Tailscale that starts later, or
 an address change, needs a gateway restart.
 
+With `dashboard.shared_crew.tailnet_direct_https_port` set (`0` is off; 1024 to 65535)
+the same addresses also listen at that port over TLS
+(`dashboard/tailnet_direct_tls.py`, imported only once a port is set). The certificate is the one `tailscale cert`
+issues for the MagicDNS name (`tailnet_serve.issue_cert`, governed like a publish); the
+files sit in the data home's top-level `tailnet-tls/` leaf, which the sandbox masks
+(`sandbox_leaves._CREW_HIDDEN_LEAVES`, with the tool gate's `security.paths_lists`). The
+issue and the `load_cert_chain` both run in the executor, into a new
+`_ssl_compat.server_context()` that no site holds yet (`tailnet_direct_tls.load`); a context
+a running site holds is never loaded again. The sites start in a background task
+(`tailnet_direct_listener._serve_https`) after the plain ones are published, so a slow first
+certificate never holds the boot or the plain link. That task asks again every day, and each
+round reads `tailnet_serve.serve_state(...).port_free` first: `False` while the sites serve
+(Serve now answers that port) withdraws them, their link and the origin the task added; `None`
+(the status could not be read) keeps the running sites and asks again next round; sites that
+do not serve are bound only when it is `True`. With the port free, a round with no
+certificate keeps the sites in service, the same certificate changes nothing, and a new one
+replaces the sites (released, then bound on the new context). The bind is
+all-or-nothing (`tailnet_direct.start_sites(..., require_all=True)`): an address that will not
+bind, a cancellation or an error mid-bind releases what was bound, and the HTTPS link is
+published only once every tailnet address serves; otherwise it is withdrawn and the next
+round tries again. The task owns its sites and releases them when it ends; `on_cleanup`
+cancels and awaits it (`stop_https_renewal`). A withdrawal, by a failed rebind or the task
+ending, also takes the `https://` origin back out of `allowed_origins`, unless it was in the
+set before the task added it. Once HTTPS has served in this process, a withdrawal publishes
+the numeric IP links without the plain `http://<magicdns-name>` one, which a browser that saw
+the HSTS header would upgrade to a handshake the plain listener cannot answer. The HTTPS sites
+are not recovered by `ListenerGuard`: a site Windows closes after a failed accept stays down
+until the gateway restarts, while the gateway's loopback listener keeps its own guard. The published capability
+carries the bound listeners' origins (`DirectTailnet.origins`) apart from the shown links, and
+`origin.withdraw_refused_origins` exempts those, so the plain MagicDNS listener keeps its
+origin while its link is not shown. `dashboard.tailscale.https_port` is reserved only while
+`dashboard.tailscale.enabled` is on; the live `serve_state` check applies either way. A
+change card ranks the port as widening when it turns on or moves and tightening at `0`
+(`change_card_catalog_plans._listener_port_risk`): a tailnet ACL may let a person reach
+this port and not the plain one. The sites share the plain listener's gate, so admission is unchanged
+and reads no forwarded header; the `https://<magicdns-name>:<port>` origin joins the
+allowlists and leads the published links, which then omit the plain `http://<magicdns-name>` one (the
+dashboard's HSTS header makes a browser rewrite it to `https`). Nothing about it depends on the platform: it
+needs no proof about a proxy, so it works on Linux and Windows where the
+`tailscale serve` owner sign-in does not. The port is skipped, with a warning, when it is
+the dashboard's own or the Tailscale Serve integration's while that is on, when `tailscale serve status` shows it in use or cannot be read
+(`tailnet_serve.serve_state(...).port_free` is not `True`), below 1024 or above 65535 (the loader reads it as
+off), the machine has no MagicDNS name or HTTPS is not enabled for the tailnet; the plain
+listener runs either way. On Linux `tailscale cert` needs root or
+`tailscale set --operator=$USER`. The context is built from the
+interpreter's own `ssl.SSLContext` (`_ssl_compat.server_context`) because the gateway
+injects truststore's client-side class on macOS and Windows.
+
 A request is on the direct listener when the local end of its TCP connection is one
 of those addresses (`DirectGate.owns`). `token_auth_middleware` decides it before
 any token is read:

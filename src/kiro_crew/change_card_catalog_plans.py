@@ -169,9 +169,31 @@ def _order_risk(order: tuple[Any, ...], before: Any, after: Any) -> str:
     return RISK_NORMAL
 
 
+#: Listener ports where 0 is off and every other port opens a way in.
+_LISTENER_PORT_SETTINGS = frozenset({"dashboard.shared_crew.tailnet_direct_https_port"})
+
+
+def _listener_port_risk(before: Any, after: Any) -> str:
+    """Rank a listener port: a new port widens, 0 tightens, the same port is normal.
+
+    A value that is not a number reads as 0, the loader's off.
+    """
+
+    def port(value: Any) -> Any:
+        number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        return value if number else 0
+
+    b, a = port(before), port(after)
+    if a == b:
+        return RISK_NORMAL
+    return RISK_TIGHTEN if a == 0 else RISK_WIDEN
+
+
 def _setting_risk(path: str, before: Any, after: Any) -> str:
     if path in _CODE_EXEC_SETTINGS:
         return RISK_CODE_EXEC
+    if path in _LISTENER_PORT_SETTINGS:
+        return _listener_port_risk(before, after)
     order = _SETTING_ORDER.get(path)
     if path == "session.max_per_creator" and isinstance(after, float) and math.isfinite(after):
         # The route saves ``int(value)``, so a card for 449.5 writes 449: rank the

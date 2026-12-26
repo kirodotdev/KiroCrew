@@ -917,6 +917,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.change_card_catalog_plans import (  # noqa: F401
         _BOOL_VALUES,
+        _LISTENER_PORT_SETTINGS,
         _TOOLS_SHOWN,
         _WEEKDAY_NAMES,
         CHECK_IN_LABELS,
@@ -949,6 +950,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _kr_line,
         _launched_servers,
         _list_diff,
+        _listener_port_risk,
         _order_risk,
         _plain,
         _server_spec_rows,
