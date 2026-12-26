@@ -27,9 +27,9 @@ from kiro_crew.apps import connection_calls as calls
 
 
 @pytest.fixture(autouse=True)
-def warm_log(monkeypatch: pytest.MonkeyPatch) -> None:
+def warm_log(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     # A warm log takes each row at once, so the row is there when the call ends.
-    monkeypatch.setattr("kiro_crew.sel.sel_is_warm", lambda: True)
+    _floor_monkeypatch.setattr("kiro_crew.sel.sel_is_warm", lambda: True)
 
 
 @pytest.mark.asyncio
