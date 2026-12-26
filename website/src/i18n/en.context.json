@@ -315,6 +315,8 @@
     "components.crewMode.midchat_confirm_title": "Title of the confirm dialog shown when the person turns conductor mode on in a chat that already has messages. Conductor mode is a product feature name kept in English.",
     "components.crewMode.reply_status_label": "Screen-reader label of the clickable status line under a conductor's latest reply. {{status}} is a full sentence of worker counts (for example \"3 sessions, 1 needs you, 2 running\"); keep it verbatim. Ends with what a click does.",
     "components.crewMode.reply_status_open": "Tooltip of that status line: what a click does. Use the same word as the Workers side-panel tab.",
+    "components.crewMode.suggestion_body": "Text of a small card above the composer that the agent can show once per chat, beside the Conductor mode button: the work looks like separate tasks, and once turned on, conductor mode stays on for this chat.",
+    "components.crewMode.suggestion_dismiss": "Accessible name and tooltip of the close button on that card. It only hides the card.",
     "components.crewPrFacts.read": "On the work board, after a pull request's state tags: the time the app itself last looked the pull request up on GitHub ('read at 19:22'); {{time}} is a clock time.",
     "components.crewWakeSection.active": "Status word on a schedule row in the crew editor: the job is enabled and will fire. An adjective describing the schedule, not a verb and not \"activate\". Width-constrained: keep it short.",
     "components.crewWakeSection.new_schedule": "Button in the crew editor's schedules pane that expands an inline form to create a new schedule for this crew. \"New\" is the create action, not a freshness adjective. Width-constrained: keep it short.",

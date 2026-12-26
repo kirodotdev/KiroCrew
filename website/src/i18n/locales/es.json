@@ -7433,6 +7433,8 @@
       "midchat_confirm_body": "Conductor mode no se puede desactivar en este chat.",
       "midchat_confirm_action": "Activar Conductor mode",
       "midchat_confirm_dont_show": "No volver a mostrar este aviso",
+      "suggestion_body": "Este trabajo parece dividirse en varias tareas separadas. Una vez activado, Conductor mode sigue activado en este chat.",
+      "suggestion_dismiss": "Descartar",
       "title": "Conductor mode",
       "tagline_lead": "Tú fijas el objetivo.",
       "tagline_strong": "Tu equipo hace el trabajo.",

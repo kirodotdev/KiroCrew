@@ -1,12 +1,12 @@
 ---
 title: "Conductor mode suggestion: the agent offers the mid-chat switch once, and the person presses it"
-status: draft
+status: implemented
 author: neilieva
 created: 2026-11-19
-last-audited: 2026-11-19
-audited-at: b3aa5fbb24
+last-audited: 2026-12-25
+audited-at: 775e70f4eb
 doc-pr: 39471
-implementation-prs: []
+implementation-prs: [59581]
 tracking-issues: [33753]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Conductor mode suggestion
 
-**Status:** `draft`. Nothing here is built. Measured against main `b3aa5fbb24`.
+**Status:** `implemented`. Merged as a draft on 2026-12-17 (#39471). The design sign-off is a maintainer's override on the PR that closes #33753. The RFC's symbols were re-checked on the implementation commit, based on main `775e70f4eb`. The design was measured against main `b3aa5fbb24`.
 
 ## 1. Summary
 
@@ -58,6 +58,7 @@ A new session directive kind, `suggest_crew_mode`, with no arguments. The MCP to
 3. "Not saved" when the slot save in the next paragraph fails. The applier clears the flag and sends nothing.
 4. "Not delivered" when `deliver_ws_owners` reports zero completed sends. The applier clears the flag, saves the slot again, and the model says it in text instead.
 5. "Sent" when at least one client got the `crew_mode_suggestion` event. The reply says the dashboard shows the card only where the chat can switch now, so the model must not assume the person saw it.
+6. "Delivery failed" when `deliver_ws_owners` raises after the save. The offer stays spent and nothing is restored, the same fail-closed outcome as a crash after the save.
 
 The applier checks and sets `crew_mode_offered` with no await in between. Then it force-saves the slot, the way the pin route saves `pinned` (`save_slot_off_loop(..., force=True)`, `dashboard/chat_folders.py`), and only then delivers. So two calls in the same chat can't both send, and a restart can't offer the card twice. A crash after the save and before delivery spends the offer with no card shown, which fails closed. Every case writes an audit row through `_audit`, like the other kinds (`session_directive_apply.py`).
 
@@ -93,11 +94,11 @@ A slot saved before this change reads as not offered. Once set, the directive se
 
 ### 5.5 When the agent suggests it
 
-One short line in the interactive guidance, appended after the `suggest_followup` line (`context_assembly/turn.py`) and behind the same gate. The rule is the one #33753 proposes, "three or more independent items with separate done conditions", with "items" read as tasks in the agent's plan:
+One short line in the interactive guidance, placed just before the `suggest_followup` line (`context_assembly/turn.py`) and behind the same gate. Main keeps the `suggest_followup` line last and binds it apart from the other rules (`FOLLOWUP_SLOT`) because only a person's turn carries it; this line is carried the same way, so the two lines form `turn.PERSON_TURN_GUIDANCE` and are bound together in `FOLLOWUP_SLOT`. The rule is the one #33753 proposes, "three or more independent items with separate done conditions", with "items" read as tasks in the agent's plan:
 
-> (The suggest_crew_mode tool offers this chat a switch to conductor mode. Use it once, only when your plan has three or more independent tasks with separate done conditions. Never switch the chat yourself.)
+> (The suggest_crew_mode tool offers this chat a switch to conductor mode. Use it once, only on a turn a person sent and only when your plan has three or more independent tasks with separate done conditions. Never switch the chat yourself.)
 
-Cost: this line is 205 characters, about 50 tokens. The `suggest_followup` line is 330 characters (`turn.py`), about 80 tokens. The schema sits beside `suggest_followup`'s (`mcp_tools/control_parts/schemas.py`), which is about 4 KB. This one has no properties, so it is smaller.
+Cost: this line is 238 characters, about 60 tokens. The `suggest_followup` line is 458 characters (`turn.py`), about 110 tokens. The schema sits beside `suggest_followup`'s (`mcp_tools/control_parts/schemas.py`), which is about 4 KB. This one has no properties, so it is smaller.
 
 ## 6. Migration plan
 
@@ -112,6 +113,7 @@ The implementation ships in one phase, small enough for one PR.
 - A second call in the same chat answers "already offered" and sends nothing. This holds after a dismiss. It also holds after a gateway restart.
 - In a chat already in conductor mode, the call answers "already in conductor mode", sends nothing, and leaves `crew_mode_offered` as it was.
 - In a dashboard-born chat with every tab closed, the call answers "not delivered" and leaves `crew_mode_offered` unset on disk.
+- A call whose delivery raises after the save answers "delivery failed" and leaves `crew_mode_offered` set.
 - The same call from a cron turn, a loop wake and a sub-agent on that slot is refused with the user-origin refusal.
 - A call on a turn with no slot is refused with the dashboard-only refusal.
 - Two calls in one turn send one event. The second answers "already offered".

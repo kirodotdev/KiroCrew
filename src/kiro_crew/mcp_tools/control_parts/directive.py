@@ -2,8 +2,8 @@
 
 :func:`_emit_directive` encodes a validated directive into the tool result and publishes
 the call out of band. ``nothing_to_do``, ``set_project``, ``reset_conversation``,
-``chat_tag``, ``chat_rename`` and ``suggest_followup`` validate their arguments and return
-its marker; the
+``chat_tag``, ``chat_rename``, ``suggest_followup`` and ``suggest_crew_mode`` validate
+their arguments and return its marker; the
 session-aware consumer applies the directive to its own session, so none of them resolves
 a session identity. The monitoring tools emit theirs through the same function.
 
@@ -24,6 +24,7 @@ from kiro_crew.validation import (
     RESET_CONVERSATION_SCHEMA,
     SECTION_MARKER_SCHEMA,
     SET_PROJECT_SCHEMA,
+    SUGGEST_CREW_MODE_SCHEMA,
     SUGGEST_FOLLOWUP_SCHEMA,
     validate_tool_args,
 )
@@ -284,4 +285,17 @@ def suggest_followup(name: str, args: dict[str, Any]) -> str:
         f"none is attached the card is dropped. {_REFUSED_TURNS} (no card "
         "is shown). Restate the follow-ups in your reply text if they must "
         "not be lost. End your turn now.",
+    )
+
+
+def suggest_crew_mode(name: str, args: dict[str, Any]) -> str:
+    validate_tool_args(args, SUGGEST_CREW_MODE_SCHEMA)
+    return _emit_directive(
+        "suggest_crew_mode",
+        {},
+        "Conductor mode suggestion requested for this session. A chat is offered "
+        "it at most once, only on a turn a person sent in a dashboard chat, and "
+        "the dashboard shows the card only where this chat can switch now, so do "
+        f"not assume the person saw it. {_REFUSED_TURNS} (no card is shown). "
+        "Only the person's press switches the chat; never switch it yourself.",
     )

@@ -9,10 +9,11 @@ they need a marker the model and the frontend can both recognise.
 though someone is waiting for a conversational reply.
 
 An injected turn is built with no person's provenance, so its message carries the
-`[REPLY FORMAT RULES]` block without the suggest_followup paragraph: the applier
-refuses that card on such a turn. On a harness whose compaction Kiro Crew sees
-(kiro, kas, codex, claude) that paragraph has its own send-once slot, so the
-engine is sent neither the rules nor the paragraph again, on the injected turn or
+`[REPLY FORMAT RULES]` block without the suggest_crew_mode and suggest_followup
+paragraphs: the applier refuses those cards on such a turn. On a harness whose
+compaction Kiro Crew sees (kiro, kas, codex, claude) the two paragraphs have their
+own send-once slot, so the engine is sent neither the rules nor the paragraphs
+again, on the injected turn or
 on the person's turn after it; see
 [context-management](../../architecture/context-management.md).
 

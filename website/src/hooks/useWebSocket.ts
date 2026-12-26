@@ -762,6 +762,9 @@ export function useWebSocket() {
           case 'followup_card':
             cards.onFollowupCard(data)
             break
+          case 'crew_mode_suggestion':
+            cards.onCrewModeSuggestion(data)
+            break
           case 'slot_read': {
             // Another window read this slot (relayed via the gateway): retire
             // the bubble here too, honoring the read watermark — a badge lit

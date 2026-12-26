@@ -449,17 +449,17 @@ it. There is no second record of what was sent: the delivery is the one place
 that knows when a conversation may have lost it, and it decides at the send,
 after the client is ready.
 
-The suggest_followup paragraph, the block's last, is bound apart in
-`FOLLOWUP_SLOT`, because only a turn a person sent carries it
-(`user_origin_gate_admits`): a sub-agent completion, a cron notification or a
-wake between two of a person's turns changes neither slot's text, so neither
-that turn nor the person's next one is sent the rules again. The engine then
-reads the copy a person's turn carried on the automated turns after it, so the
-paragraph says itself that the card shows only on a turn a person sent. When a
-conversation's first turn is an automated one, the rules go out without the
-paragraph, and the first turn a person sends carries the paragraph alone, with
-no marker, right before the request header. That is intended: the rest of the
-block is held, and the paragraph explains itself.
+The suggest_crew_mode and suggest_followup paragraphs, the block's last, are
+bound apart in `FOLLOWUP_SLOT` (`turn.PERSON_TURN_GUIDANCE`), because only a turn
+a person sent carries them (`user_origin_gate_admits`): a sub-agent completion, a
+cron notification or a wake between two of a person's turns changes neither
+slot's text, so neither that turn nor the person's next one is sent the rules
+again. The engine then reads the copy a person's turn carried on the automated
+turns after it, so each paragraph says itself that its card is for a turn a
+person sent. When a conversation's first turn is an automated one, the rules go
+out without the two paragraphs, and the first turn a person sends carries them
+alone, with no marker, right before the request header. That is intended: the
+rest of the block is held, and the paragraphs explain themselves.
 
 | What happens | Why the next prompt carries the block again |
 |---|---|

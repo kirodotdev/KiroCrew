@@ -4595,7 +4595,7 @@ answers `tools/list` from):
 - **Capability requests:** `request_server` (any template session asks the user
   for an MCP server it lacks; see *Asking for an MCP server mid-chat*)
 - **Session-bound directives** (`session_directive.DIRECTIVE_TOOLS`):
-  `nothing_to_do`, `suggest_followup`, `monitor_start`, `monitor_watch`,
+  `nothing_to_do`, `suggest_followup`, `suggest_crew_mode`, `monitor_start`, `monitor_watch`,
   `monitor_update`, `monitor_stop`, `autonudge_stop`, `set_project`,
   `reset_conversation`, `chat_tag`, `chat_rename`, `section_marker`. `ask_question` is not one: it
   blocks and returns the answers as its own result (see the stateful-tool model below).
@@ -5106,7 +5106,7 @@ of its responsibility:
 |---|---|
 | `control.py` | `task_run`, `wait` and its deferred step, `route_crew`, `select_crew`, `register_hook`, `ask_question` and its card wait, `HANDLERS` |
 | `control_parts/schemas.py` | every control descriptor, and the structured-arming and runtime-ceiling reads that shape one |
-| `control_parts/directive.py` | `_emit_directive`, and the tools whose effect is one directive: `nothing_to_do`, `set_project`, `reset_conversation`, `chat_tag`, `chat_rename`, `section_marker`, `suggest_followup` |
+| `control_parts/directive.py` | `_emit_directive`, and the tools whose effect is one directive: `nothing_to_do`, `set_project`, `reset_conversation`, `chat_tag`, `chat_rename`, `section_marker`, `suggest_followup`, `suggest_crew_mode` |
 | `control_parts/monitor.py` | `monitor_start`, `monitor_watch`, `monitor_inspect`, `monitor_update`, `monitor_stop`, `autonudge_stop`, and their context and preflight refusals |
 | `control_parts/mcp_wait.py` | `mcp_server_wait` with its deferred step, and the text the model is given for each state a server can be in |
 | `control_parts/webhook.py` | `webhook_connection`, and the wording of its answers |
@@ -7973,7 +7973,7 @@ in its parent's slot.
 
 **Return a session directive and let the session-aware consumer apply it.** This
 is what `nothing_to_do`, `monitor_start`, `monitor_watch`, `monitor_update`,
-`monitor_stop`, `autonudge_stop`, `set_project`, `suggest_followup`,
+`monitor_stop`, `autonudge_stop`, `set_project`, `suggest_followup`, `suggest_crew_mode`,
 `reset_conversation`, `chat_tag`, `chat_rename` and `section_marker` do (`session_directive.DIRECTIVE_TOOLS`). The tool validates its arguments and
 returns a human-readable confirmation plus a marker line carrying the validated
 payload and **no session key**. `_on_tool_result` (`dashboard/chat_turn/tool_results.py`)

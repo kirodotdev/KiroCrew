@@ -71,6 +71,7 @@
   "select_crew",
   "session_directive",
   "set_project",
+  "suggest_crew_mode",
   "suggest_followup",
   "task_run",
   "validate_ask_user_question",

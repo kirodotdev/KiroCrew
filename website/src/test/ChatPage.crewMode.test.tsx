@@ -13,7 +13,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import chatReducer, { appendMessage } from '../store/chatSlice'
+import chatReducer, { appendMessage, setActiveSlot, setCrewModeSuggestion } from '../store/chatSlice'
 import dashboardReducer, { sseStatus, updateSlot } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import { ThemeProvider } from '../hooks/useTheme'
@@ -859,6 +859,83 @@ describe('Conductor mode on ChatPage', () => {
     act(() => { store.dispatch(updateSlot({ key: 'slot-a', agent: 'kirocrew-conductor', agent_kind: 'template', crew_mode_root: true })) })
     await act(async () => { land({ agent: 'kirocrew-conductor', workspace: 'default' }) })
     expect(store.getState().dashboard.slots[0].crew_mode_root).toBe(true)
+  })
+
+  it("shows the agent's conductor mode card mid-chat, and its button turns the chat on like the chip", async () => {
+    chatSlotAgent.mockClear()
+    const store = await renderWith({ messages: [{ role: 'user', content: 'hello' }] })
+    act(() => { store.dispatch(setCrewModeSuggestion({ slot: 'slot-a', ts: 1 })) })
+    const card = screen.getByTestId('crew-mode-suggestion')
+    expect(card).toHaveTextContent('Once turned on, conductor mode stays on for this chat.')
+    fireEvent.click(within(card).getByTestId('crew-mode-suggestion-switch'))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Turn on conductor mode' }))
+    await waitFor(() => expect(chatSlotAgent).toHaveBeenCalledWith('slot-a', 'kirocrew-conductor', 'template'))
+    await waitFor(() => expect(screen.queryByTestId('crew-mode-suggestion')).toBeNull())
+  })
+
+  it('hides the conductor mode card where the chip is not offered', async () => {
+    const store = await renderWith({ messages: [] })
+    act(() => { store.dispatch(setCrewModeSuggestion({ slot: 'slot-a' })) })
+    expect(screen.queryByTestId('crew-mode-suggestion')).toBeNull()
+  })
+
+  it('hides the conductor mode card in a chat with a non-persistent memory mode', async () => {
+    const store = await renderWith({ messages: [{ role: 'user', content: 'hello' }], memoryMode: 'temporary' })
+    act(() => { store.dispatch(setCrewModeSuggestion({ slot: 'slot-a' })) })
+    expect(screen.queryByTestId('crew-mode-suggestion')).toBeNull()
+  })
+
+  it('frees the conductor mode card button once the reply ends', async () => {
+    const store = await renderWith({ messages: [{ role: 'user', content: 'hello' }], listedRunning: true })
+    act(() => { store.dispatch(setCrewModeSuggestion({ slot: 'slot-a' })) })
+    const button = () => within(screen.getByTestId('crew-mode-suggestion')).getByTestId('crew-mode-suggestion-switch')
+    expect(button()).toHaveAttribute('aria-disabled', 'true')
+    act(() => { store.dispatch(updateSlot({ key: 'slot-a', running: false })) })
+    await waitFor(() => expect(button()).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(button())
+    expect(await screen.findByRole('dialog', { name: 'Turn on conductor mode for this chat?' })).toBeInTheDocument()
+  })
+
+  it('shows no conductor mode card stored for another chat', async () => {
+    const store = await renderWith({ messages: [{ role: 'user', content: 'hello' }], slotKeys: ['slot-a', 'slot-b'] })
+    act(() => { store.dispatch(setCrewModeSuggestion({ slot: 'slot-b' })) })
+    expect(screen.queryByTestId('crew-mode-suggestion')).toBeNull()
+  })
+
+  it('shows the conductor mode card once the person opens the chat it was sent for', async () => {
+    const store = await renderWith({ messages: [{ role: 'user', content: 'hello' }], slotKeys: ['slot-a', 'slot-b'] })
+    act(() => { store.dispatch(setActiveSlot('slot-b')) })
+    act(() => { store.dispatch(setCrewModeSuggestion({ slot: 'slot-a' })) })
+    expect(screen.queryByTestId('crew-mode-suggestion')).toBeNull()
+    act(() => { store.dispatch(setActiveSlot('slot-a')) })
+    expect(await screen.findByTestId('crew-mode-suggestion')).toBeInTheDocument()
+  })
+
+  it('drops the conductor mode card when another window switches the chat', async () => {
+    const store = await renderWith({ messages: [{ role: 'user', content: 'hello' }] })
+    act(() => { store.dispatch(setCrewModeSuggestion({ slot: 'slot-a' })) })
+    expect(screen.getByTestId('crew-mode-suggestion')).toBeInTheDocument()
+    act(() => { store.dispatch(updateSlot({ key: 'slot-a', agent: 'kirocrew-conductor', agent_kind: 'template', crew_mode_root: true })) })
+    await waitFor(() => expect(screen.queryByTestId('crew-mode-suggestion')).toBeNull())
+  })
+
+  it('keeps the conductor mode card button unavailable while a reply runs', async () => {
+    const store = await renderWith({ messages: [{ role: 'user', content: 'hello' }], listedRunning: true })
+    act(() => { store.dispatch(setCrewModeSuggestion({ slot: 'slot-a' })) })
+    const button = within(screen.getByTestId('crew-mode-suggestion')).getByTestId('crew-mode-suggestion-switch')
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(button)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('dismisses the conductor mode card without switching the chat', async () => {
+    chatSlotAgent.mockClear()
+    const store = await renderWith({ messages: [{ role: 'user', content: 'hello' }] })
+    act(() => { store.dispatch(setCrewModeSuggestion({ slot: 'slot-a' })) })
+    fireEvent.click(screen.getByTestId('crew-mode-suggestion-dismiss'))
+    expect(screen.queryByTestId('crew-mode-suggestion')).toBeNull()
+    expect(screen.getByTestId('crew-mode-switch')).toBeInTheDocument()
+    expect(chatSlotAgent).not.toHaveBeenCalled()
   })
 
   it('leaves the chat unchanged when the mid-chat confirm is cancelled', async () => {

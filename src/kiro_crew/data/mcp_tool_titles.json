@@ -44,6 +44,7 @@
     "chat_rename": "Rename session",
     "section_marker": "Mark section end",
     "suggest_followup": "Suggest follow-ups",
+    "suggest_crew_mode": "Suggest conductor mode",
     "request_server": "Request MCP server",
     "propose_hook": "Propose hook",
     "send_message": "Send message",

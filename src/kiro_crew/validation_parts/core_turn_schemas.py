@@ -156,6 +156,11 @@ RESET_CONVERSATION_SCHEMA = ToolSchema(
     fields=[],
 )
 
+SUGGEST_CREW_MODE_SCHEMA = ToolSchema(
+    tool_name="suggest_crew_mode",
+    fields=[],
+)
+
 
 def _validate_chat_tag(cleaned: dict[str, Any]) -> None:
     """At least one of set_state / add / remove must be present.

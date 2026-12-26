@@ -36,7 +36,7 @@ const slotKeyedMaps = (state: ChatState) => [
   state.slotSide, state.slotSideClosed, state.slotSideRestored ?? {}, state.slotSideReading ?? {}, state.slotSideClosedElsewhere ?? {}, state.slotStatusDetail,
   state.slotContextPct, state.slotContextTokens, state.stopPressedAt,
   state.endedTurn,
-  state.followups, state.folderSuggestions, state.restoredQuestionNotices,
+  state.followups, state.crewModeSuggestions ?? {}, state.folderSuggestions, state.restoredQuestionNotices,
   state.pendingQuestions, state.displacedQuestions ?? {}, state.subagentQueued, state.subagentQueuedReason, state.subagentReplayCut ?? {}, state.drivenRuns ?? {},
   state.automations,
   // A surviving pane marker makes a recreated slot's hydrate early-return into

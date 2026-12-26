@@ -304,6 +304,7 @@ class TestTheBlockLayout:
         assert paragraphs[-1] == ""
         assert all(p.startswith("(") and p.endswith(")") for p in paragraphs[:-1])
         assert (paragraphs[-2] == turn_owner.SUGGEST_FOLLOWUP_GUIDANCE.lstrip("\n")) is person
+        assert (paragraphs[-3] == turn_owner.SUGGEST_CREW_MODE_GUIDANCE.lstrip("\n")) is person
 
     def test_the_breakdown_books_the_block_and_the_header_apart(self, chat: _Chat) -> None:
         """The header starts a line, so the context breakdown finds it where it is."""

@@ -7310,6 +7310,8 @@
       "midchat_confirm_body": "এই চ্যাটে Conductor mode বন্ধ করা যায় না।",
       "midchat_confirm_action": "Conductor mode চালু করো",
       "midchat_confirm_dont_show": "এই নোটিশ আর দেখিও না",
+      "suggestion_body": "এই কাজটি কয়েকটি আলাদা কাজ বলে মনে হচ্ছে। একবার চালু করলে Conductor mode এই চ্যাটে চালুই থাকে।",
+      "suggestion_dismiss": "খারিজ করুন",
       "title": "Conductor mode",
       "tagline_lead": "তুমি লক্ষ্য ঠিক করো।",
       "tagline_strong": "তোমার দল কাজটি করে।",

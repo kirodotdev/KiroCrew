@@ -1585,21 +1585,26 @@ def build_message(
         if _guidance_precedes_request and _interactive_guidance:
             # Each paragraph starts a line and a blank line follows it, so the block
             # opens on its first rule and the request header starts its own line.
-            # The suggest_followup paragraph, last, is kept apart: only a turn a
-            # person sent carries it, and an automated turn that leaves it out must
-            # not change the rest of the block (bound below, each in its own slot).
+            # The suggest_crew_mode and suggest_followup paragraphs, last, are kept
+            # apart: only a turn a person sent carries them, and an automated turn
+            # that leaves them out must not change the rest of the block (bound
+            # below, each block in its own slot).
             _rules_block = (
                 ctx._REPLY_FORMAT_RULES_MARKER
                 + "\n"
                 + "".join(
                     _paragraph.lstrip("\n") + "\n\n"
                     for _paragraph in _interactive_guidance
-                    if _paragraph != _turn.SUGGEST_FOLLOWUP_GUIDANCE
+                    if _paragraph not in _turn.PERSON_TURN_GUIDANCE
                 )
             )
             parts.append(_rules_block)
-            if _turn.SUGGEST_FOLLOWUP_GUIDANCE in _interactive_guidance:
-                _followup_block = _turn.SUGGEST_FOLLOWUP_GUIDANCE.lstrip("\n") + "\n\n"
+            _followup_block = "".join(
+                _paragraph.lstrip("\n") + "\n\n"
+                for _paragraph in _interactive_guidance
+                if _paragraph in _turn.PERSON_TURN_GUIDANCE
+            )
+            if _followup_block:
                 parts.append(_followup_block)
         parts.append("[CURRENT USER REQUEST — respond to this]\n")
     # The current turn: a transform hook's output or the user's text, with quick

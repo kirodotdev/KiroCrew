@@ -1,9 +1,9 @@
 """The directives that act on the turn's slot, and the quiet end of a turn.
 
 Setting the slot's project, resetting its conversation, applying a chat tag, renaming
-the slot, suggesting a follow-up, and the nothing-to-do outcome, with the push that tells
-the browser. A new slot-targeted directive goes here. Its function-local imports are deliberate;
-the facade's module docstring says why.
+the slot, suggesting a follow-up or conductor mode, and the nothing-to-do outcome, with
+the push that tells the browser. A new slot-targeted directive goes here. Its
+function-local imports are deliberate; the facade's module docstring says why.
 
 Served through :mod:`kiro_crew.dashboard.session_directive_apply`, which callers import
 and tests patch; its mirror (:mod:`kiro_crew._facade_mirror`) carries such a patch to
@@ -993,6 +993,64 @@ async def _suggest_followup(state: Any, slot: Any, args: dict[str, Any]) -> str:
             "repository's root directory (the composer's Project chip)."
         )
     return "Follow-up card shown below the composer."
+
+
+CREW_MODE_ALREADY_ON = "This chat is already in conductor mode, so no card was sent."
+CREW_MODE_ALREADY_OFFERED = "Conductor mode was already offered in this chat, so no card was sent."
+CREW_MODE_NOT_SAVED = (
+    "Error: the conductor mode offer could not be saved, so no card was sent. "
+    "Mention conductor mode in your reply text instead."
+)
+CREW_MODE_NOT_DELIVERED = (
+    "No dashboard client received the conductor mode card. "
+    "Mention conductor mode in your reply text instead."
+)
+CREW_MODE_DELIVERY_FAILED = (
+    "Error: the conductor mode card could not be delivered, and this chat's one "
+    "offer is spent. Mention conductor mode in your reply text instead."
+)
+CREW_MODE_SENT = (
+    "Conductor mode card sent. The dashboard shows it only where this chat can "
+    "switch now, so do not assume the person saw it."
+)
+
+
+async def _suggest_crew_mode(state: Any, slot: Any) -> str:
+    from kiro_crew.crew_mode import slot_is_crew_mode_root
+    from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
+
+    if slot_is_crew_mode_root(slot):
+        return CREW_MODE_ALREADY_ON
+    if slot.crew_mode_offered:
+        return CREW_MODE_ALREADY_OFFERED
+    deliver = getattr(state, "deliver_ws_owners", None)
+    if deliver is None:
+        return CREW_MODE_NOT_DELIVERED
+    slot.crew_mode_offered = True
+    try:
+        saved = await save_slot_off_loop(state, slot, force=True, best_effort=False)
+    except Exception:
+        logger.warning("saving the conductor mode offer failed", exc_info=True)
+        saved = False
+    if not saved:
+        slot.crew_mode_offered = False
+        return CREW_MODE_NOT_SAVED
+    try:
+        clients = int(await deliver("crew_mode_suggestion", {"slot": slot.key, "ts": time.time()}))
+    except Exception:
+        logger.warning("delivering the conductor mode card failed", exc_info=True)
+        return CREW_MODE_DELIVERY_FAILED
+    if clients == 0:
+        slot.crew_mode_offered = False
+        try:
+            restored = await save_slot_off_loop(state, slot, force=True, best_effort=False)
+        except Exception:
+            logger.warning("restoring the conductor mode offer failed", exc_info=True)
+            restored = False
+        if not restored:
+            slot.crew_mode_offered = True
+        return CREW_MODE_NOT_DELIVERED
+    return CREW_MODE_SENT
 
 
 QUIET_END_REFUSED_USER_TURN = (

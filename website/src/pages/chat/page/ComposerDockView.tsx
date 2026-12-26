@@ -16,6 +16,7 @@ import AgentDropdownList, { isCrewmateChat, DefaultAgentRow, defaultWriteKind, M
 import type { KiroCrewAgent } from '../../../components/AgentSelector'
 import { MemoryModeChip, type MemoryMode } from '../../../components/MemoryModeChip'
 import { CrewModeChip } from '../../../components/CrewModeChip'
+import { CrewModeSuggestionCard } from '../../../components/CrewModeSuggestionCard'
 import type { PromptHistoryItem } from '../../../components/composerPromptHistory'
 import type { ResolvedSessionControl } from '../../../hooks/useSessionControls'
 import { useComposerActionItems } from '../../../composerActions/useComposerActionItems'
@@ -595,6 +596,9 @@ export default function ComposerDockView({
                     onSkip={(index) => dispatch(dismissFollowupItem({ slot: activeSlot, index, ts: pendingFollowup.ts }))}
                   />
                 </div>
+              )}
+              {crewModeMidChatOffered && activeSlot && (
+                <CrewModeSuggestionCard slot={activeSlot} onTurnOn={turnOnCrewMode} busy={crewModeBusy} disabled={memorySwitching || !!crewModeSwitching} />
               )}
               {(showComposerMemoryChip || crewChipPressed) && (
                 // No backdrop: the chip is glass and whatever scrolls under it is meant to show.

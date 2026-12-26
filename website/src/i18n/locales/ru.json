@@ -7556,6 +7556,8 @@
       "midchat_confirm_body": "Conductor mode нельзя выключить для этого чата.",
       "midchat_confirm_action": "Включить Conductor mode",
       "midchat_confirm_dont_show": "Больше не показывать это уведомление",
+      "suggestion_body": "Похоже, эта работа делится на несколько отдельных задач. После включения Conductor mode остаётся включённым для этого чата.",
+      "suggestion_dismiss": "Скрыть",
       "title": "Conductor mode",
       "tagline_lead": "Ты ставишь цель.",
       "tagline_strong": "Твоя команда делает работу.",

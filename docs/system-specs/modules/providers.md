@@ -1732,9 +1732,9 @@ that carries member essentials binds those (`ESSENTIALS_SLOT`, the default). Any
 turn that carries the `[REPLY FORMAT RULES]` block, on a provider that reports its
 compaction (`LLMProvider.reports_compaction`), binds the block in `RULES_SLOT`, so
 the engine is not sent the rules on every message, in a member's chat too. Its
-suggest_followup paragraph, which only a turn a person sent carries, is bound in
-`FOLLOWUP_SLOT`, so an automated turn that leaves it out does not change the
-rules' digest. Every such turn, interactive or not, binds its `[RUNTIME]` line in
+suggest_crew_mode and suggest_followup paragraphs, which only a turn a person
+sent carries, are bound in `FOLLOWUP_SLOT`, so an automated turn that leaves them
+out does not change the rules' digest. Every such turn, interactive or not, binds its `[RUNTIME]` line in
 `RUNTIME_SLOT` and its `[PROJECT]` line in `PROJECT_SLOT` when it carries the rules
 or its caller read the re-injection mark (`needs_reinjection` not `None`). Under the
 same condition it binds the standing guidance its request prefix starts with

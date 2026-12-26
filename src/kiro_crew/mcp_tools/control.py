@@ -38,6 +38,7 @@ from kiro_crew.mcp_tools.control_parts.directive import (
     reset_conversation,
     section_marker,
     set_project,
+    suggest_crew_mode,
     suggest_followup,
 )
 from kiro_crew.mcp_tools.control_parts.mcp_wait import mcp_server_wait
@@ -737,6 +738,7 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
     "chat_rename": chat_rename,
     "section_marker": section_marker,
     "suggest_followup": suggest_followup,
+    "suggest_crew_mode": suggest_crew_mode,
 }
 
 

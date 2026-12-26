@@ -83,6 +83,7 @@ from kiro_crew.dashboard.session_directive_apply_slot import (
     _reset_conversation,
     _section_marker,
     _set_project,
+    _suggest_crew_mode,
     _suggest_followup,
 )
 from kiro_crew.directive_origin import user_origin_gate_admits
@@ -442,6 +443,8 @@ async def apply_session_directive_outcome(
             result = await _section_marker(slot, session_key, args)
         elif kind == "suggest_followup":
             result = await _suggest_followup(state, slot, args)
+        elif kind == "suggest_crew_mode":
+            result = await _suggest_crew_mode(state, slot)
         elif kind == "nothing_to_do":
             result = _nothing_to_do(
                 args,
@@ -553,6 +556,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.session_directive_apply_slot import (  # noqa: F401
         _SELF_RENAME_REFUSALS,
+        CREW_MODE_ALREADY_OFFERED,
+        CREW_MODE_ALREADY_ON,
+        CREW_MODE_DELIVERY_FAILED,
+        CREW_MODE_NOT_DELIVERED,
+        CREW_MODE_NOT_SAVED,
+        CREW_MODE_SENT,
         QUIET_END_REFUSED_USER_TURN,
         _push,
         _slot_has_pending_interaction,

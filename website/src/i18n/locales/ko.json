@@ -7187,6 +7187,8 @@
       "midchat_confirm_body": "이 채팅에서는 Conductor mode를 끌 수 없습니다.",
       "midchat_confirm_action": "Conductor mode 켜기",
       "midchat_confirm_dont_show": "이 알림 다시 표시 안 함",
+      "suggestion_body": "이 작업은 여러 개의 별도 작업으로 나뉘는 것 같습니다. 한 번 켜면 이 채팅에서는 Conductor mode가 계속 켜져 있습니다.",
+      "suggestion_dismiss": "닫기",
       "title": "Conductor mode",
       "tagline_lead": "목표는 당신이 정하고,",
       "tagline_strong": "일은 크루가 합니다.",
