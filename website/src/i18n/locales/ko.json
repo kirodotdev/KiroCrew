@@ -10110,6 +10110,7 @@
         "open_in_editor_2": "{{path}}을(를) 에디터에서 열기",
         "open_side_panel_tab": "사이드 패널 탭 열기",
         "pick_a_panel_to_view": "표시할 패널 선택",
+        "reset_tab_order": "탭 순서 초기화",
         "resize_panel": "패널 크기 조절",
         "show_line_numbers": "줄 번호 표시",
         "switch_to_split_view": "분할 보기로 전환",

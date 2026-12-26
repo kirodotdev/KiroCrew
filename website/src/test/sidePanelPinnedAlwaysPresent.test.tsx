@@ -4,8 +4,9 @@
  * This exists because the contract is easy to read backwards. `syncPinned` is
  * parameterised and its removal arm is genuinely reachable through its argument,
  * so the hook on its own looks content-gated. It is not: the ONE production
- * caller -- `SidePanel`'s `syncPinned(PINNED_VIEWS)`, unconditional in an effect
- * keyed only on the callback -- always passes the whole list, so no pinned view
+ * caller -- `usePinnedViews`'s `syncPinned(order)`, unconditional in an effect
+ * keyed only on the callback and the order -- always passes the whole list, in
+ * the person's dragged order, so no pinned view
  * is ever removed. A comment can state that and still be read the other way; a
  * test cannot.
  *
@@ -86,9 +87,9 @@ describe('the pinned block is permanent, not content-driven', () => {
   beforeEach(() => { localStorage.clear(); __resetPanelTabs() })
 
   it('declares the block as three views in a fixed order', () => {
-    // The declaration IS the contract the strip renders from ("Order here =
-    // strip order"), so a silent reorder or a fourth member is loud here before
-    // it reaches the DOM assertions below.
+    // The declaration IS the default order the strip renders from until the
+    // person drags one (sidePanelPinnedReorder.test.tsx), so a silent reorder
+    // or a fourth member is loud here before it reaches the DOM assertions below.
     expect(PINNED_VIEWS).toEqual(['changes', 'artifacts', 'files'])
   })
 

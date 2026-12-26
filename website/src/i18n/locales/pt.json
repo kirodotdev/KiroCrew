@@ -10496,6 +10496,7 @@
         "open_in_editor_2": "Abrir {{path}} no editor",
         "open_side_panel_tab": "Abrir aba do painel lateral",
         "pick_a_panel_to_view": "Escolha um painel para visualizar",
+        "reset_tab_order": "Redefinir a ordem das abas",
         "resize_panel": "Redimensionar painel",
         "show_line_numbers": "Mostrar números de linha",
         "switch_to_split_view": "Alternar para a visualização dividida",

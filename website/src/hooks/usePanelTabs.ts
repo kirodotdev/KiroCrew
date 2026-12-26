@@ -57,13 +57,15 @@ export type TabKind = ViewKind | 'file' | 'diff' | 'wtdiff' | 'artifact' | 'term
 
 /** The PERMANENT pinned block: these views are ALWAYS present — pinned to the
  *  front, non-closable, and absent from the + menu — regardless of whether they
- *  currently have content. Order here = strip order.
+ *  currently have content. Order here = the default strip order; a drag
+ *  among them stores the person's own (`pages/chat/pinnedViewOrder.ts`).
  *
  *  `syncPinned` below is PARAMETERISED and would drop a view left out of the set
  *  it is handed, so the FUNCTION reads as content-gated on its own. It is not:
- *  the one production caller — `usePinnedViews`'s `syncPinned(PINNED_VIEWS, …)`,
- *  unconditional in an effect keyed only on the callback and on Pin Summary —
- *  always passes this whole list, so no pinned view is ever removed. Pin Summary
+ *  the one production caller — `usePinnedViews`'s `syncPinned(order, …)`,
+ *  unconditional in an effect keyed only on the callback, the dragged order and
+ *  Pin Summary — always passes this whole list (in the person's order, which
+ *  `resolvePinnedViewOrder` keeps complete), so no pinned view is ever removed. Pin Summary
  *  only adds Summary ahead of the block. Pinned at the render level by
  *  `sidePanelPinnedAlwaysPresent.test.tsx`. A host that cannot feed a pinned
  *  view (`SidePanel.hiddenViews`, the Members page and `changes`) hides it at
@@ -535,8 +537,12 @@ function trackFocus(prev: Bucket, next: Bucket, left: string | null): Bucket {
  *
  *  `choice` marks a tab that was asked for (see `takePlainPanelShow`); it is
  *  counted even when it names the tab already shown, since that ask still
- *  decides the tab and releases any Summary landing that owned focus. */
-function mutateSlot(key: string, fn: (b: Bucket) => Bucket, unfocusedShows: string | null = null, opts?: { choice?: boolean }): void {
+ *  decides the tab and releases any Summary landing that owned focus.
+ *
+ *  `persist` decides whether the change is saved; every change is saved
+ *  unless it says no. `syncPinned` says no to a change that only moves the
+ *  pinned views (see `onlyPinnedViewsMoved`). */
+function mutateSlot(key: string, fn: (b: Bucket) => Bucket, unfocusedShows: string | null = null, opts?: SlotChangeOpts): void {
   if (opts?.choice) {
     tabChoices.set(key, (tabChoices.get(key) ?? 0) + 1)
     stoppedAt.set(key, null)
@@ -548,8 +554,25 @@ function mutateSlot(key: string, fn: (b: Bucket) => Bucket, unfocusedShows: stri
   const nextBucket = trackFocus(prev, changed, prev.activeId ?? unfocusedShows)
   store = { ...store, [key]: nextBucket }
   for (const cb of listeners) cb()
-  schedulePersist(key)
+  if (opts?.persist?.(prev, nextBucket) ?? true) schedulePersist(key)
   syncUnloadGuard()
+}
+
+type SlotChangeOpts = { choice?: boolean; persist?: (prev: Bucket, next: Bucket) => boolean }
+
+/** `next` holds the same tabs and focus as `prev`, and only the permanent
+ *  pinned views changed places among themselves: what a new pinned order
+ *  (`pages/chat/pinnedViewOrder.ts`) makes `syncPinned` write. That order is
+ *  one per browser and `syncPinned` puts it back on every mount, so the strip
+ *  is not saved for it. Saving it would let a browser tab whose copy of a chat
+ *  is stale write that copy over a newer save the moment another browser tab
+ *  stores an order, with nobody acting in the stale tab. A file tab the other
+ *  browser tab had opened and saved would then be gone on the next reload. */
+function onlyPinnedViewsMoved(prev: Bucket, next: Bucket): boolean {
+  if (next.activeId !== prev.activeId || next.tabs.length !== prev.tabs.length) return false
+  const pinned = PINNED_VIEWS as readonly string[]
+  return next.tabs.every((t, i) => t === prev.tabs[i]
+    || (pinned.includes(t.id) && pinned.includes(prev.tabs[i].id) && prev.tabs.includes(t)))
 }
 
 /** Whether a tab is a file whose buffer holds edits it never saved: the panel's own
@@ -711,16 +734,20 @@ function upsertInBucket(b: Bucket, tab: PanelTab, replaceId?: string): Bucket {
  *  fresh browser, a reload or a reopened tab.
  *
  *  "Nobody has picked one" is read from the stored strip, not a new store: no
- *  focus at all, or focus still on the first pinned view (Changes, which
- *  `syncPinned` writes on its own) with the focus history never having left it
+ *  focus at all, or focus still on a pinned view, which `syncPinned` writes on
+ *  its own (the view that led the block then; a drag or Reset tab order can
+ *  move it since), with the focus history never having left it
  *  and no tab asked for in this page session (`tabChoices`: a PR chip opening
  *  Changes is such an ask). Any other stored focus is kept. */
 export function offerPanelView(slotKey: string | null, kind: ViewKind): void {
   const key = bucketKey(slotKey)
   mutateSlot(key, b => {
     const has = b.tabs.some(t => t.id === kind)
+    // Any pinned view can be the written focus: the order can change after
+    // `syncPinned` wrote it, here or in another browser tab.
+    const writtenFocus = b.activeId !== null && (PINNED_VIEWS as readonly string[]).includes(b.activeId)
     const unpicked = b.activeId === null
-      || (b.activeId === PINNED_VIEWS[0] && !tabChoices.get(key)
+      || (writtenFocus && !tabChoices.get(key)
         && (b.recent ?? []).every(id => id === b.activeId))
     if (has && !(unpicked && b.activeId !== kind)) return b
     const tabs = has ? b.tabs : [...b.tabs, { id: kind, kind, title: viewTitle(kind) }]
@@ -1167,7 +1194,7 @@ export function usePanelTabs(
   )
 
   /** Apply a bucket transform to the CURRENT slot's strip. */
-  const update = useCallback((fn: (b: Bucket) => Bucket, opts?: { choice?: boolean }) => {
+  const update = useCallback((fn: (b: Bucket) => Bucket, opts?: SlotChangeOpts) => {
     mutateSlot(key, fn, defaultLeadingId, opts)
   }, [key, defaultLeadingId])
 
@@ -1209,13 +1236,16 @@ export function usePanelTabs(
 
   /** Reconcile the pinned views (Changes / Artifacts / Files) to exactly the
    *  ``available`` set: its members are kept (or created), pinned to the FRONT in
-   *  PINNED_VIEWS order; a pinned view left OUT of it is removed. ``leading``
+   *  ``available``'s order, which is the person's dragged order
+   *  (`pinnedViewOrder.ts`); a pinned view left OUT of it is removed. ``leading``
    *  views are pinned AHEAD of that block (Summary, while Pin Summary is on);
    *  one that leaves the list stays in the strip as an ordinary tab. Dynamic
    *  tabs (documents / terminal / other views) keep their order after the pinned
    *  block. No-ops when already in the target shape so it's safe to call from an
    *  effect that runs on every render. Its focus write is not a tab choice
-   *  (see `takePlainPanelShow`).
+   *  (see `takePlainPanelShow`). A reconcile that only moves the pinned views,
+   *  which is all a new pinned order asks of it, is shown but not saved (see
+   *  `onlyPinnedViewsMoved`).
    *
    *  The removal arm is reachable through the ARGUMENT, not through content: the
    *  one production caller passes PINNED_VIEWS whole, so it does not fire in the
@@ -1226,7 +1256,8 @@ export function usePanelTabs(
    *  `openPanelTab` creates a contributed tab, slot stamp included. */
   const syncPinned = useCallback((available: ViewKind[], leading: readonly ViewKind[] = []) => {
     update(b => {
-      const desired = [...leading, ...PINNED_VIEWS.filter(k => available.includes(k))]
+      const block = available.filter((k, i) => PINNED_VIEWS.includes(k) && !leading.includes(k) && available.indexOf(k) === i)
+      const desired = [...leading, ...block]
       const edition = pinnedEditionPanelTabs()
       const pinnedIds = new Set<string>([...PINNED_VIEWS, ...leading, ...edition.map(d => d.kind)])
       const dynamic = b.tabs.filter(t => !pinnedIds.has(t.id))
@@ -1263,7 +1294,7 @@ export function usePanelTabs(
         && nextTabs.every((t, i) => t.id === b.tabs[i].id)
       if (sameOrder && activeId === b.activeId) return b
       return { tabs: nextTabs, activeId }
-    })
+    }, { persist: (prev, next) => !onlyPinnedViewsMoved(prev, next) })
   }, [update, leadingIds, keepFocusIds, slotKey])
 
   const openFile = useCallback((path: string, content: string, slot: string | null = null, opts?: { replaceId?: string; line?: number; endLine?: number; diffMode?: boolean; binary?: boolean; partial?: PartialCause | false; placeholder?: boolean; hold?: boolean }) => {

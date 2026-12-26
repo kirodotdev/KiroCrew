@@ -10303,6 +10303,7 @@
         "open_in_editor_2": "{{path}} im Editor öffnen",
         "open_side_panel_tab": "Seitenpanel-Tab öffnen",
         "pick_a_panel_to_view": "Wähle ein Panel zur Anzeige",
+        "reset_tab_order": "Tab-Reihenfolge zurücksetzen",
         "resize_panel": "Größe des Panels ändern",
         "show_line_numbers": "Zeilennummern anzeigen",
         "switch_to_split_view": "Zur geteilten Ansicht wechseln",

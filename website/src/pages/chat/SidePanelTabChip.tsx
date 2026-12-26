@@ -3,11 +3,13 @@
  *
  * `TabChip` (glyph, label, badge, close control and middle-click close),
  * `DraggableTabItem` (a reorderable chip with its press-and-hold drag and its
- * close menu). `SidePanel.tsx` lays out the strip and renders these chips;
+ * close menu), `DraggablePinnedChip` (a pinned view's chip, reorderable among
+ * the pinned views). `SidePanel.tsx` lays out the strip and renders these chips;
  * this module never imports it.
  */
 import TabCloseMenu, { openTabCloseMenu } from '../../components/TabCloseMenu'
-import type { ReactNode } from 'react'
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '../../components/ui/context-menu'
+import { useRef, type ReactNode } from 'react'
 import { useLongPressReorder } from '../../hooks/useLongPressReorder'
 import { Reorder } from 'framer-motion'
 import { X } from 'lucide-react'
@@ -69,6 +71,61 @@ function DraggableTabItem({ tab, active, separator, instantLayout, onSelect, onC
       <TabChip chipId={tab.id} tab={tab} active={active} onSelect={onSelect} onClose={onCloseDirect} />
     </Reorder.Item>
     </TabCloseMenu>
+  )
+}
+
+/** One reorderable chip in the pinned block (Changes / Artifacts / Files).
+ *
+ *  The dynamic chip's drag, so a mouse or pen drags on press and a touch after
+ *  a hold. A pinned view cannot be closed, so its menu holds only Reset tab
+ *  order, the way back from an accidental drag. It opens on right-click, or on
+ *  a touch hold lifted in place, as the dynamic chip's close menu does. The
+ *  value is the view's id, which is what the stored order
+ *  (`pinnedViewOrder.ts`) holds. */
+function DraggablePinnedChip({ tab, active, instantLayout, orderChanged, onSelect, onResetOrder }: {
+  tab: PanelTab
+  active: boolean
+  /** Skip the layout spring while the panel is being resized, as the dynamic chips do. */
+  instantLayout: boolean
+  /** The block is in a dragged order; Reset tab order is disabled otherwise. */
+  orderChanged: boolean
+  onSelect: () => void
+  onResetOrder: () => void
+}) {
+  const { itemProps, dragging } = useLongPressReorder({ onHoldRelease: openTabCloseMenu })
+  // The pointer that started the current drag. A touch hold lifted in place
+  // opens the menu while `dragging` is still true, so only a mouse or pen
+  // drag may hold the menu shut.
+  const dragPointer = useRef<string | null>(null)
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <Reorder.Item
+          as="div"
+          value={tab.id}
+          {...itemProps}
+          onPointerDown={e => { dragPointer.current = e.pointerType; itemProps.onPointerDown(e) }}
+          // A right-click during a mouse drag would open the menu over the chip
+          // being dragged, so it is swallowed until the drop. A Ctrl+click is
+          // let through: macOS sends it as a primary press, which arms the
+          // drag, and then asks for the menu with it. A touch needs no guard
+          // here: `useLongPressReorder` swallows Android's long-press
+          // `contextmenu` for the whole touch.
+          onContextMenu={e => { if (dragging && dragPointer.current !== 'touch' && !e.ctrlKey) e.preventDefault() }}
+          data-testid={`side-panel-pinned-chip-${tab.id}`}
+          data-dragging={dragging ? 'true' : undefined}
+          className={`relative shrink-0 rounded-t-md rounded-b-none ${dragging ? 'ring-1 ring-accent' : ''}`}
+          transition={instantLayout ? { duration: 0 } : { type: 'spring', stiffness: 700, damping: 45 }}
+        >
+          <TabChip chipId={tab.id} tab={tab} active={active} closable={false} pinned onSelect={onSelect} onClose={() => {}} />
+        </Reorder.Item>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="min-w-[190px]">
+        <ContextMenuItem className="[@media(pointer:coarse)]:min-h-11" disabled={!orderChanged} onSelect={onResetOrder}>
+          {i18nT('pages.chat.sidePanel.reset_tab_order')}
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   )
 }
 
@@ -184,4 +241,4 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
 }
 
 // The strip in `SidePanel.tsx` renders these.
-export { DraggableTabItem, TabChip }
+export { DraggablePinnedChip, DraggableTabItem, TabChip }

@@ -10110,6 +10110,7 @@
         "open_in_editor_2": "在编辑器中打开 {{path}}",
         "open_side_panel_tab": "打开侧边面板标签页",
         "pick_a_panel_to_view": "选择要查看的面板",
+        "reset_tab_order": "重置标签页顺序",
         "resize_panel": "调整面板大小",
         "show_line_numbers": "显示行号",
         "switch_to_split_view": "切换到并排视图",

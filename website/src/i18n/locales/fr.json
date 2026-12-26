@@ -10496,6 +10496,7 @@
         "open_in_editor_2": "Ouvrir {{path}} dans l’éditeur",
         "open_side_panel_tab": "Ouvrir l'onglet du panneau latéral",
         "pick_a_panel_to_view": "Choisissez un panneau à afficher",
+        "reset_tab_order": "Réinitialiser l'ordre des onglets",
         "resize_panel": "Redimensionner le panneau",
         "show_line_numbers": "Afficher les numéros de ligne",
         "switch_to_split_view": "Passer en vue divisée",
