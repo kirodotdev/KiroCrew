@@ -49,12 +49,15 @@ def mounted_facades(client: Any) -> dict[str, tuple[str, str]]:
     """``{alias: (server, bot)}`` for each channel facade *client*'s session mounted.
 
     Read from what the session was given, by the harness's own channel: the agent
-    entry a KAS session runs now (``AcpSessionHandle.kas_registered_agents``), and
-    the MCP array a session-array harness was sent (``AcpClient._session_mcp_cache``,
-    never resolved here). A harness that hands neither (pi's handoff) mounts none
-    here, so its replies ask. An entry that is not a facade is left out.
+    entry a KAS session runs now (``AcpSessionHandle.kas_registered_agents``; an entry
+    KAS starts through Crew's launcher is read from its launch snapshot,
+    ``kas_env_launch.launched_from``), and the MCP array a session-array harness was
+    sent (``AcpClient._session_mcp_cache``, never resolved here). A harness that hands
+    neither (pi's handoff) mounts none here, so its replies ask. An entry that is not
+    a facade is left out. Blocking (a launch snapshot is read).
     """
     from kiro_crew.acp.kas_agents import active_registered_entry
+    from kiro_crew.acp.kas_env_launch import launched_from
     from kiro_crew.channel_host.bot_grant import facade_of
 
     out: dict[str, tuple[str, str]] = {}
@@ -67,7 +70,7 @@ def mounted_facades(client: Any) -> dict[str, tuple[str, str]]:
         )
         servers = entry.get("mcpServers") if isinstance(entry, dict) else None
         for alias, raw in servers.items() if isinstance(servers, dict) else ():
-            if isinstance(alias, str) and (facade := facade_of(raw)):
+            if isinstance(alias, str) and (facade := facade_of(launched_from(raw) or raw)):
                 out[alias] = facade
     elements = getattr(client, "_session_mcp_cache", None)
     for element in elements if isinstance(elements, list) else ():

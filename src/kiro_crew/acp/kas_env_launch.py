@@ -868,6 +868,34 @@ def is_crew_bridge_launch(element: Any) -> bool:
     )
 
 
+def launched_from(entry: Any) -> dict[str, Any] | None:
+    """The ``command`` and ``args`` an entry that starts through the launcher runs, read
+    from the snapshot its reference names, or ``None`` for any other entry and for a
+    snapshot that is missing, not an owner-only regular file, or names another
+    reference. Blocking."""
+    from kiro_crew.config.loosening_provenance import read_regular_with_retry
+
+    args = entry.get("args") if isinstance(entry, dict) else None
+    if not isinstance(args, list) or SHIM_MODULE not in args:
+        return None
+    ref = [_flag(args, f) for f in ("--session", "--agent", "--server", "--version")]
+    if not all(ref):
+        return None
+    path = snapshot_dir() / snapshot_name(*ref)
+    try:
+        info = path.lstat()
+        if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+            return None
+        doc = json.loads(read_regular_with_retry(path))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    if [doc.get("session"), doc.get("agent"), doc.get("server"), doc.get("version")] != ref:
+        return None
+    return {"command": doc.get("command"), "args": doc.get("args")}
+
+
 def batch_snapshot_names(custom_agents: Any) -> list[str]:
     """The snapshot file names a projected ``customAgents`` batch references."""
     names: list[str] = []

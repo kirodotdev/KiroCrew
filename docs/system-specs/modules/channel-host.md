@@ -1011,8 +1011,9 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   started have none, so they ask as before. `tool_approval` asks `reply_grant.allows`
   after the deny tiers, governance and the hook gate passed the call, against the
   facade the ASKING client mounted under the alias the call names
-  (`reply_grant.mounted_facades`: the KAS entry the session runs now, the MCP array a
-  session-array harness was sent; `bot_grant.facade_of` reads `(server, bot)` from
+  (`reply_grant.mounted_facades`, read off the loop: the KAS entry the session runs
+  now, one KAS starts through Crew's launcher read from its launch snapshot
+  (`kas_env_launch.launched_from`), and the MCP array a session-array harness was sent; `bot_grant.facade_of` reads `(server, bot)` from
   the entry's own arguments), so a server of the chat's own under that alias never
   inherits it; pi's handoff gives none, so its replies ask. It then asks the
   operator's `confirm_tools` off the loop and runs the gate once more, uncounted, with

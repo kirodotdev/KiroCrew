@@ -865,8 +865,11 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         _reply_cleared = False
         if (
             tool_result.action != TOOL_DENY
+            and turn._channel_replies
             and reply_grant.allows(
-                turn._channel_replies, event, reply_grant.mounted_facades(client)
+                turn._channel_replies,
+                event,
+                await asyncio.to_thread(reply_grant.mounted_facades, client),
             )
             and not await asyncio.to_thread(_operator_confirms_call, state, event)
         ):

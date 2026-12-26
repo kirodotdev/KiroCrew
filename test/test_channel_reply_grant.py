@@ -131,6 +131,28 @@ def test_the_facades_are_read_from_the_asking_client() -> None:
     assert reply_grant.mounted_facades(object()) == {}
 
 
+def test_a_kas_facade_started_through_the_launcher_is_read_from_its_snapshot() -> None:
+    from kiro_crew.acp import kas_env_launch
+    from kiro_crew.channel_host import bot_grant
+
+    facade = bot_grant.facade_entry("slack-momo", "momo", "/home")
+    shim = kas_env_launch.launch_through_shim(
+        dict(facade), session_key="dashboard:momo", agent_id="mate", server="slack", env={}
+    )
+    assert bot_grant.facade_of(shim) is None  # the launcher hides the arguments
+    kas = SimpleNamespace(
+        kas_registered_agents=[{"id": "mate", "mcpServers": {"slack": shim}}],
+        kas_projected_agent="mate",
+        kas_active_mode_id="",
+    )
+    assert reply_grant.mounted_facades(kas) == MOUNTED
+    # A reference naming another server's snapshot proves nothing.
+    args = list(shim["args"])
+    args[args.index("--server") + 1] = "other"
+    kas.kas_registered_agents = [{"id": "mate", "mcpServers": {"slack": {**shim, "args": args}}}]
+    assert reply_grant.mounted_facades(kas) == {}
+
+
 @pytest.mark.xfail(strict=True, reason="deferred to #59970: pi's facade identity is not read")
 def test_pi_s_verified_facade_reply_goes_free() -> None:
     # Pi names the verified server and tool in connection_mcp_identity, and its
@@ -318,7 +340,7 @@ def test_the_reply_text_is_scrubbed_on_the_way_out(monkeypatch: pytest.MonkeyPat
         server="slack-momo",
         out=io.BytesIO(),
         err=io.StringIO(),
-        permitted=lambda: True,
+        refusal=lambda: None,
         redact=redact_exfiltration_urls_then_credentials,
     )
     monkeypatch.setattr(Bridge, "send", lambda self, line: sent.append(line))
