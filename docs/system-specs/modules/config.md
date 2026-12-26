@@ -1789,8 +1789,9 @@ from every judge decision, so a write of either, by its dotted key or inside an
 object above it, is held to the Settings PATCH spec's type, length bound and pattern (a
 `null` passes, as it does on a stored leaf). The
 other model pins take any id here, because an id no catalog claims (a regional
-Bedrock profile) reaches the wire unchanged. The one value refused at `agent.model`,
-`agent.role_models.*` and `agents.<name>.model` is `auto:jev` (any case, surrounding
+Bedrock profile) reaches the wire unchanged. At `agent.model`, `agent.role_models.*` and
+`agents.<name>.model` a value that is neither text nor `null` is refused, and the one
+text refused is `auto:jev` (any case, surrounding
 spaces ignored), the chat picker's Auto (decision model) entry
 (`settings_value_error`, by its dotted key or inside an object above it): no backend
 serves it as a model id, so a stored one leaves new chats unrouted.
