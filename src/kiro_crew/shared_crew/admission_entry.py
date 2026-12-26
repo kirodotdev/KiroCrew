@@ -69,6 +69,11 @@ def admission_pending(slot_key: str) -> bool:
     return slot_key in _PENDING_SLOTS
 
 
+def pending_work_id(slot_key: str) -> str:
+    """The work id of *slot_key*'s turn still waiting for admission, else ``""``."""
+    return _PENDING_SLOTS.get(slot_key, "")
+
+
 def startable_work_id(slot: Any, named: object) -> str:
     """*named* when it is *slot*'s waiting or running turn, else ``""``; a parked one never is."""
     ids = (_PENDING_SLOTS.get(slot.key), _RUNNING_SLOTS.get(slot.key))

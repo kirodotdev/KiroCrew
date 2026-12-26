@@ -124,6 +124,9 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # The note a terminal run leaves in the chat: a relayed pane has no terminal.
         ("POST", "/api/chat/slots/{slot}/terminal-run"),
         # Question answer is baseline deny-other, so a relayed pane gets 404 until decided.
+        # Start now is owner-only and moves a turn ahead of fair admission; a relayed
+        # pane stays deny-other until relaying it is decided.
+        ("POST", "/api/chat/slots/{slot}/start-now"),
         ("POST", "/api/chat/slots/{slot}/question/answer"),
         # Question dismissal is baseline deny-other, so a relayed pane gets 404 until decided.
         ("POST", "/api/chat/slots/{slot}/question/dismiss"),

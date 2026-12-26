@@ -1,0 +1,136 @@
+/** The machine owner's Start now on a chat turn that waits in fair admission.
+ *  It names the turn the row shows, so a stale click cannot start its successor.
+ *  A teammate never sees it: the gateway keeps `start_now.use` for the owner. */
+import { useEffect, useRef, useState, type SyntheticEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { useQueryClient } from '@tanstack/react-query'
+import { api } from '../../../api/client'
+import ErrorNotice from '../../../components/ErrorNotice'
+import { Btn } from '../../../components/ui'
+import { Popover, PopoverAnchor, PopoverContent } from '../../../components/ui/popover'
+import { useOwnerOnlyAction } from '../../../hooks/sharedCrew/useOwnerOnlyAction'
+import { sharedCrewKeys } from '../../../hooks/sharedCrew/sharedCrewSocket'
+import { i18nT } from '../../../i18n/t'
+
+const REFUSAL_LINE = {
+  start_now_limit: 'sharedCrew.start_now_limit',
+  memory_floor: 'sharedCrew.start_now_memory',
+} as const
+
+type Refusal = keyof typeof REFUSAL_LINE
+
+/** Whether this viewer may use Start now: the machine owner, once the gateway said so. */
+export function useStartNowAllowed(): boolean {
+  return !useOwnerOnlyAction('start_now.use')
+}
+
+// The sidebar row is itself a button: a press here must not also open the chat.
+const stop = (e: SyntheticEvent) => e.stopPropagation()
+
+export function StartNowButton({
+  slotKey,
+  workId,
+  feedbackOverlay = false,
+  feedbackSlot,
+}: {
+  slotKey: string
+  workId: string | undefined
+  /** Show a refusal in a popover anchored to the button (a fixed-height row cannot grow). */
+  feedbackOverlay?: boolean
+  /** Where a caller wants the inline refusal, so it does not move the button. */
+  feedbackSlot?: HTMLElement | null
+}) {
+  const allowed = useStartNowAllowed()
+  const queryClient = useQueryClient()
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [refusal, setRefusal] = useState<Refusal | null>(null)
+  const [error, setError] = useState('')
+  const feedback = refusal ? i18nT(REFUSAL_LINE[refusal]) : error
+  const overlayOpen = feedbackOverlay && !!feedback
+  useEffect(() => {
+    if (!overlayOpen) return
+    // The popover follows the button, but once the list scrolls the row it names may be out of view.
+    const close = () => {
+      setRefusal(null)
+      setError('')
+    }
+    window.addEventListener('scroll', close, { capture: true, passive: true })
+    return () => window.removeEventListener('scroll', close, { capture: true })
+  }, [overlayOpen])
+  if (!allowed || !workId) return null
+  const clear = () => {
+    setRefusal(null)
+    setError('')
+  }
+  const refocus = () => buttonRef.current?.focus({ preventScroll: true })
+  const start = async () => {
+    if (busy) return
+    setBusy(true)
+    clear()
+    try {
+      const result = await api.chatSlotStartNow(slotKey, workId)
+      if (!result.ok && result.code !== 'not_queued') setRefusal(result.code)
+      void queryClient.invalidateQueries({ queryKey: sharedCrewKeys.work(slotKey) })
+      void queryClient.invalidateQueries({ queryKey: sharedCrewKeys.capacity })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : i18nT('sharedCrew.start_now_failed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const notice = feedback && (
+    <ErrorNotice
+      message={feedback}
+      variant="inline"
+      askAgent
+      onDismiss={feedbackOverlay ? () => { clear(); refocus() } : undefined}
+      testId={refusal ? 'start-now-refusal' : 'start-now-error'}
+    />
+  )
+  const button = (
+    <Btn
+      ref={buttonRef}
+      className="h-6 px-2 text-[12px]"
+      busy={busy}
+      aria-label={i18nT('sharedCrew.start_now_label')}
+      data-testid="start-now"
+      onKeyDown={stop}
+      onClick={() => { void start() }}
+    >
+      {i18nT('sharedCrew.start_now')}
+    </Btn>
+  )
+  const inlineNotice = notice && <span role="presentation" className="min-w-0" data-testid="start-now-feedback">{notice}</span>
+  return (
+    <span
+      role="presentation"
+      className={`inline-flex items-end min-w-0 ${feedbackOverlay || feedbackSlot ? '' : 'flex-col gap-0.5'}`}
+      onMouseDown={stop}
+      onClick={stop}
+    >
+      {feedbackOverlay ? (
+        <Popover open={overlayOpen} onOpenChange={open => { if (!open) clear() }} guideProbe={false}>
+          <PopoverAnchor asChild>{button}</PopoverAnchor>
+          <PopoverContent
+            align="start"
+            side="bottom"
+            collisionPadding={8}
+            className="w-64 max-w-[calc(100vw-2rem)]"
+            data-testid="start-now-feedback"
+            onOpenAutoFocus={e => e.preventDefault()}
+            onCloseAutoFocus={e => e.preventDefault()}
+            onEscapeKeyDown={refocus}
+          >
+            {notice}
+          </PopoverContent>
+        </Popover>
+      ) : (
+        <>
+          {button}
+          {feedbackSlot && inlineNotice ? createPortal(inlineNotice, feedbackSlot) : inlineNotice}
+        </>
+      )}
+    </span>
+  )
+}
