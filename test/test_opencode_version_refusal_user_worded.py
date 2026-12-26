@@ -56,11 +56,21 @@ def _surfaces_showing(exc: BaseException) -> list[str]:
 @pytest.mark.parametrize(
     ("probe_stdout", "issue", "raw"),
     [
-        ("opencode 2.0.27", "major 2", "2.0.27"),
+        ("opencode 3.0.1", "major 3", "3.0.1"),
+        ("opencode 2.0.27", "below 2.6.5", "2.0.27"),
+        ("opencode 2.8.1", "at or above 2.7.0", "2.8.1"),
+        ("opencode 2.6.5-beta.1", "pre-release", "2.6.5-beta.1"),
         ("0.104.0", "major 0", "0.104.0"),
         ("", "did not report a readable version", None),
     ],
-    ids=["untested-newer-major", "older-major", "unreadable-version"],
+    ids=[
+        "untested-newer-major",
+        "below-the-2x-floor",
+        "past-the-2x-ceiling",
+        "2x-pre-release",
+        "older-major",
+        "unreadable-version",
+    ],
 )
 def test_a_version_refused_start_shows_its_reason_on_every_chat_surface(
     monkeypatch, tmp_path, probe_stdout, issue, raw

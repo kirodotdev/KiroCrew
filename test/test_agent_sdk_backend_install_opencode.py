@@ -53,8 +53,22 @@ class TestOpencodeWrongMajor:
         state = self._probe(monkeypatch, _npm_opencode(tmp_path, "2.0.27"))
         assert state.installed == probe.MISSING
         assert state.found_version == "2.0.27"
-        assert state.missing_components == ("opencode 1.x",)
+        assert state.missing_components == ("opencode 1.x or 2.6.5 to before 2.7.0",)
         assert state.install_command == "npm i -g opencode-ai@1"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="npm bin links are symlinks on POSIX")
+    @pytest.mark.parametrize("version", ["2.7.0", "2.6.5-beta.1"])
+    def test_an_unmeasured_2x_release_is_missing_the_tested_line(
+        self, monkeypatch, tmp_path, version
+    ):
+        state = self._probe(monkeypatch, _npm_opencode(tmp_path, version))
+        assert state.installed == probe.MISSING
+        assert state.found_version == version
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="npm bin links are symlinks on POSIX")
+    def test_a_2x_release_at_the_floor_is_installed(self, monkeypatch, tmp_path):
+        state = self._probe(monkeypatch, _npm_opencode(tmp_path, "2.6.5"))
+        assert state.installed == probe.INSTALLED
 
     @pytest.mark.skipif(sys.platform == "win32", reason="npm bin links are symlinks on POSIX")
     def test_a_1x_release_is_installed(self, monkeypatch, tmp_path):

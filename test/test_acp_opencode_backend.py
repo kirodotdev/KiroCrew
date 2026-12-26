@@ -1241,7 +1241,9 @@ def test_the_backend_declares_the_verified_mechanism() -> None:
 def test_the_harness_names_the_tested_major() -> None:
     """The pin is a fact of this harness's own module, beside the probe that reads
     it -- the install advice in the launch table pins the same line."""
-    assert opencode_mod._OPENCODE_TESTED_MAJOR == 1
+    assert opencode_mod._OPENCODE_TESTED_MAJORS == (1, 2)
+    assert opencode_mod._OPENCODE_MAJOR_FLOORS == {2: (2, 6, 5)}
+    assert opencode_mod._OPENCODE_MAJOR_CEILINGS == {2: (2, 7, 0)}
     assert "opencode-ai@1" in launch_for(ACP_BACKEND_OPENCODE).install_command
 
 
@@ -1290,6 +1292,25 @@ def test_a_tested_major_passes(tmp_path, monkeypatch) -> None:
     assert calls["argv"] == ["/opt/run/launcher", "/opt/bin/opencode", "--version"]
 
 
+def test_the_gate_records_the_reported_major(tmp_path, monkeypatch) -> None:
+    _version_gate(monkeypatch, stdout="opencode 2.6.5")
+    client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+    read_back = opencode_mod.HarnessReadBack()
+
+    async def _go():
+        return await opencode_mod._opencode_version_refusal(
+            client,
+            "/opt/bin/opencode",
+            sandbox_mode="standard",
+            hidden=(),
+            expose=(),
+            read_back=read_back,
+        )
+
+    asyncio.run(_go())
+    assert read_back.harness_major == 2
+
+
 def test_the_gate_is_probed_fresh_on_every_launch(tmp_path, monkeypatch) -> None:
     """No cache sits in front of this answer, on purpose.
 
@@ -1308,11 +1329,11 @@ def test_the_gate_is_probed_fresh_on_every_launch(tmp_path, monkeypatch) -> None
 def test_an_untested_newer_major_refuses_and_names_both_lines(tmp_path, monkeypatch) -> None:
     """A PATH refresh onto the untested line is the exact hazard: the refusal says
     which major moved, and the remedy is a tested release or the override."""
-    calls = _version_gate(monkeypatch, stdout="opencode 2.0.27")
+    calls = _version_gate(monkeypatch, stdout="opencode 3.0.1")
     client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
     issue, remedy = _version_refusal(client, "/opt/bin/opencode")
-    assert "major 2" in issue
-    assert "major 1" in issue
+    assert "major 3" in issue
+    assert "major 1 or 2" in issue
     assert OPENCODE_INSTALL_COMMAND in remedy
     assert _ENV_BIN in remedy
     # And the answer is re-read next launch, so a retry wears nothing down.
@@ -1320,8 +1341,41 @@ def test_an_untested_newer_major_refuses_and_names_both_lines(tmp_path, monkeypa
     assert calls["probes"] == 2
 
 
+def test_a_2x_release_below_the_floor_refuses(tmp_path, monkeypatch) -> None:
+    _version_gate(monkeypatch, stdout="opencode 2.0.27")
+    client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+    issue, remedy = _version_refusal(client, "/opt/bin/opencode")
+    assert "below 2.6.5" in issue
+    assert "2.0.27" not in issue
+    assert OPENCODE_INSTALL_COMMAND in remedy
+
+
+def test_the_measured_2x_releases_pass(tmp_path, monkeypatch) -> None:
+    client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+    for banner in ("opencode v2.6.5", "2.6.9"):
+        _version_gate(monkeypatch, stdout=banner)
+        assert _version_refusal(client, "/opt/bin/opencode") == ("", "")
+
+
+@pytest.mark.parametrize(
+    ("banner", "words"),
+    [
+        ("2.7.0", "at or above 2.7.0"),
+        ("opencode v2.8.1", "at or above 2.7.0"),
+        ("opencode 2.6.5-beta.1", "pre-release"),
+        ("2.6.6-rc.2", "pre-release"),
+    ],
+)
+def test_an_unmeasured_2x_release_refuses(tmp_path, monkeypatch, banner, words) -> None:
+    _version_gate(monkeypatch, stdout=banner)
+    client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+    issue, remedy = _version_refusal(client, "/opt/bin/opencode")
+    assert words in issue
+    assert OPENCODE_INSTALL_COMMAND in remedy
+
+
 def test_an_older_major_refuses_too(tmp_path, monkeypatch) -> None:
-    """The pin is one measured line, not a ceiling: 0.x is as unmeasured as 2.x."""
+    """The tested lines are not a floor alone: 0.x is as unmeasured as 3.x."""
     _version_gate(monkeypatch, stdout="0.104.0")
     client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
     issue, _remedy = _version_refusal(client, "/opt/bin/opencode")
