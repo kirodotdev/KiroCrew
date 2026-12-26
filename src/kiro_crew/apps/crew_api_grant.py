@@ -526,9 +526,13 @@ def after_record_write(name: str, enabled: bool) -> None:
 
 def _audit_failed(verb: str, name: str, exc: Exception) -> None:
     """The audit row of a change of *name*'s grant that failed. It names what is wrong with
-    a lock file that cannot be used. Never raises."""
+    a lock file that cannot be used. None when the record holds the change, whose own row
+    says so (``local_authorization_audit``). Never raises."""
     from kiro_crew.dashboard import local_authorization as la
     from kiro_crew.sel import sel
+
+    if isinstance(exc, la.RecordNotSynced):
+        return
 
     grant_id = installed_grant_id(name) or "unknown"
     broken = isinstance(exc, la.RecordNotLocked) and not isinstance(exc, la.RecordBusy)

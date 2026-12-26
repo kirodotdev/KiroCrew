@@ -191,6 +191,10 @@ export interface LaunchJob {
   /** AWS's own text for the failure, whole, when `error` is its plain sentence;
    *  shown folded under it. Absent from an older gateway. */
   error_detail?: string
+  /** The AWS action a failed launch lacked that attaching the launcher policy grants.
+   *  Empty when AWS named none, the policy does not cover it, or a Deny statement, an
+   *  organization's policy or a boundary refused each one; absent from an older gateway. */
+  missing_action?: string
   /** True only when a failed provision's rollback found no stack or task for
    *  the launch's tag and its delete confirmed. False or absent (an older
    *  gateway) says nothing either way. */

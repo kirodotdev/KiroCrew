@@ -2472,7 +2472,14 @@ disposition:
   audits BOTH the allowed and the denied decision and **fails closed**: it passes
   `governance_permits(fail_closed=True)`, and its outer error branch also denies
   (`return False` + `audit_governance_degraded(failed_closed=True)`), so a
-  transport connects ONLY on a positive permit. This deliberately DIVERGES from
+  transport connects ONLY on a positive permit. One exception: Kiro bot messaging,
+  the gateway's built-in chat server for Bots, is a feature rather than a
+  transport, so it never asks this gate or any other `channels` rule; its Feature
+  Preview turns it on or off, each Bot's posting asks `capabilities.messaging`,
+  and a `channels` policy that would have held it, or has an entry matching
+  `bot-messaging`, only logs a warning at start ([channel-host](channel-host.md), decision
+  [2026-12-26](../../decisions/2026-12-26-bot-messaging-is-a-feature-not-a-channel.md)).
+  This deliberately DIVERGES from
   app-activation and `mcp_core._vet_channel_governance` (both fail open) because a
   transport is an externally-reachable network surface — deny-by-default on any
   error is the safer posture there, and a transport that fails to start leaks
@@ -2918,7 +2925,11 @@ read-your-writes should add it deliberately, with its own tests.
   not reach the store left them firing. Only a definite `enabled: true`
   authorizes: app metadata that cannot be READ is no licence to run an app's
   code either, the same closed reading `apps.backend` takes before it spawns
-  one, and the gate persists nothing so the next fire re-asks.
+  one, and the gate persists nothing so the next fire re-asks. The same check
+  asks whether the governance `apps` scope and the admission policy let that app
+  run (`backend_runtime.restart.boot_refusal`): a job of an app that the policy
+  excludes is refused and kept. A one-shot job that comes due then is switched off,
+  as one of a disabled app is.
 
   The ceiling and the composition scan are DISTINCT decisions and both are
   re-run: the ceiling authorizes who may run the command, while the scan judges
@@ -3034,7 +3045,8 @@ read-your-writes should add it deliberately, with its own tests.
   decision row per hook and reads an answer that cannot be had as a refusal in
   every edition; inbound
   webhook sources in `webhook_sources.source_refusal` (the `webhooks` scope,
-  members `agent` for `POST /api/hooks/agent` and, through
+  members `agent` for `POST /api/hooks/agent`, `POST /api/hooks/send` and
+  the making of a webhook connection by an agent or an app, and, through
   `webhook_sources.app_source_refusal`, the name of each app whose manifest
   declares `permissions.webhookSource` for that app's own route
   (`app-kit-platform.md` section 42); policy layer only, asked before the token or
@@ -4313,7 +4325,7 @@ Three keys from the RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts
 | `app_versions` (ruleset, `identifier`) | Which third-party app versions may be installed and loaded | `<app>@<version>` from the manifest, or the registration's own version when no manifest is sent, or, for an activation (boot, enable, restart) whose manifest names no version, the installed record's version (an install or update never falls back); with no readable (semver) version, such as none or a JSON `null`, any policy that governs the key refuses. The registry install's pre-clone admission skips the version (its manifest can be a stale local checkout); the clone-time admission asks it on the fetched manifest before the build or `onInstall` | `apps/admission.py::app_admission_denied`, run at install, update, boot, restart and enable; builtins stay exempt as for every admission rule |
 | `capabilities.app_dev_mode` | App developer mode: the toggle and every dev-mode read | the gate | `apps/dev_mode.py` (`set_dev_mode`, `is_dev_mode`, `is_dev_mode_cached`, `_load_dev_apps`) through `extension_governance.developer_mode_permitted`, which any other developer-mode switch reads too |
 
-The seam runs each check on `governance_executor`, off the event loop, because the profile store stats the profiles directory. The async registry install paths (`registry_pipeline/install.py`, `install_clone.py`) run `app_admission_denied` in a thread for the same reason; the self-managed registration, which stays on the loop, asks `admission.app_version_refusal` and the `apps` activation check (`_app_activation_denied`) off the loop first and passes `version_checked=True` and that verdict as `activation_permitted` to `register_external_app`. `is_dev_mode_cached` (the UI hot path) reads only the in-memory set: `_load_dev_apps` and the off-loop cache writers filter it by the key, and the watcher re-reads it on the tick after the key's answer changes. A denial and a governed permit are audited; a permit nothing governs is not. In an LTS build with no ceiling and no profile, where `governance_permits` answers "ungoverned" (left to the LTS gate, see above), `extension_governance` asks `resolve` instead, so these three keys answer the baseline and stay off; other scopes are unchanged.
+The seam runs each check on `governance_executor`, off the event loop, because the profile store stats the profiles directory. The async registry install paths (`registry_pipeline/install.py`, `install_clone.py`) run `app_admission_denied` in a thread for the same reason; the self-managed registration, which runs in a worker, asks `admission.app_version_refusal` and the `apps` activation check (`_app_activation_denied`) first and passes `version_checked=True` and that verdict as `activation_permitted` to `register_external_app`. `is_dev_mode_cached` (the UI hot path) reads only the in-memory set: `_load_dev_apps` and the off-loop cache writers filter it by the key, and the watcher re-reads it on the tick after the key's answer changes. A denial and a governed permit are audited; a permit nothing governs is not. In an LTS build with no ceiling and no profile, where `governance_permits` answers "ungoverned" (left to the LTS gate, see above), `extension_governance` asks `resolve` instead, so these three keys answer the baseline and stay off; other scopes are unchanged.
 
 Plugin sync asks `extensions:plugin:<package>` for each package `plugins_out_of_sync` reports, and refuses the whole sync if any is denied. A package that drifts between that read and the sync is not asked (a known gap). A refused dev-mode toggle answers `locked_by_policy` (409 over HTTP), audited as a denied `app_dev_mode` SEL row.
 

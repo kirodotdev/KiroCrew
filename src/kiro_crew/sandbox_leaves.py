@@ -182,9 +182,9 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # ``transfer-staging`` reason.
     "file-diff-cache",
     "file-snapshots",
-    # The staging leaf the AWS Control app's own copies stage under, with exactly the
-    # disposition above, so a host that holds files there keeps them masked. It stays
-    # until a later change confirms no host still holds data under it.
+    # The staging leaf releases 0.1.2 to 0.1.8 of the AWS Control app stage under, with
+    # exactly the disposition above. A host that adopted one keeps running it until its
+    # owner updates the app, and a file left there stays masked.
     "aws-control-staging",
     # Kiro Space store sign-ins (``apps.market_registries.MARKET_REGISTRIES_LEAF``):
     # one folder per added store holding that store's CLI config and credential file,
@@ -377,6 +377,11 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # it would reorder for must not rewrite it on disk. Gateway-only reader and
     # writer, like tag-grants above.
     "pinned-order",
+    # The owner's standing grants for apps' owner actions
+    # (``owner_actions.grants``): a copy written back would restore a revoked grant or
+    # spent uses. Gateway-only reader and writer, like tag-grants above. Whole
+    # directory, so the ``atomic_write`` temp is covered too.
+    "owner-action-grants",
     "agentcore-inbound",
     "routing",
     "webhooks",
@@ -494,6 +499,10 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # Masked, not read-only, like ``.vault``: an agent that could read the policy
     # learns the allowlist, and one that could write it could plant entries.
     _SECRET_REQUEST_POLICY_LEAF,
+    # Earlier versions of ``config.json`` (``config.config_history``), each with whatever
+    # secret the file held then, one the owner has since removed included. Hidden, unlike
+    # ``config-provenance``: no in-sandbox loader reads a copy. Whole directory: names change.
+    "config-history",
     # No producer and no consumer left in the tree; masked so a backup restore that
     # resurrects a stale file cannot make it readable either.
     ".kiro_cli_binary_trust.json",

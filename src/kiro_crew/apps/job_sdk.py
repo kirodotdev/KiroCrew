@@ -423,7 +423,7 @@ class JobStore:
         app-writable, so a link at a record's name is refused, a non-regular file is
         skipped and a read stops at ``_MAX_RECORD_BYTES`` (``open_regular_nofollow``).
         Not ``safe_read_file_bytes_nolink``: its agent-facing path screen refuses an
-        app data dir the security lists protect, aws-control's among them. Only a
+        app data dir the security lists protect. Only a
         file named as a valid run id is read, and one whose body names another
         ``run_id`` yields nothing, so the sweep never removes a different run's
         file. Any refusal or parse failure skips that file, and the scan never

@@ -64,10 +64,11 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: sink)
     granted = {APP: "", OTHER: ""}
     monkeypatch.setattr(
-        routes,
-        "_app_refusal",
+        "kiro_crew.owner_actions.kinds_hosts.app_refusal",
         lambda app: ("", "") if app in granted else (routes.UNKNOWN_APP, "x"),
     )
+    monkeypatch.setattr("kiro_crew.apps.hosts_attach.app_is_gone", lambda app: app not in granted)
+    monkeypatch.setattr("kiro_crew.apps.hosts_attach.current_install", lambda app: f"one-{app}")
     monkeypatch.setattr(hosts, "grant_refusal", lambda app: "")
     limits = SimpleNamespace(
         max_live_per_app=2, lifetime_hours=4, sizes=["light"], max_attached_per_app=3
@@ -168,6 +169,48 @@ async def test_an_acknowledged_attach_records_the_host_and_its_preflight(world) 
     assert f"page={PAGE}" in resources and "acknowledged=yes user=fakeuser" in resources
     assert "builder@" not in resources and "box.example.test" in resources
     assert "port=2222" in resources
+
+
+@pytest.mark.asyncio
+async def test_the_apps_lock_is_held_from_the_look_to_the_record(world, monkeypatch) -> None:
+    """An app that another of its name replaces in between would get the machine."""
+    from kiro_crew.apps import hosts_attach
+    from kiro_crew.apps.manager import app_lifecycle_lock
+
+    held: list[bool] = []
+    create, preflight = hosts_attach.create, hosts_attach.preflight
+
+    async def made(*args: Any, **kwargs: Any) -> Any:
+        held.append(app_lifecycle_lock(APP).locked())
+        return await create(*args, **kwargs)
+
+    async def checked(job: Any) -> Any:
+        held.append(app_lifecycle_lock(APP).locked())
+        return await preflight(job)
+
+    monkeypatch.setattr(hosts_attach, "create", made)
+    monkeypatch.setattr(hosts_attach, "preflight", checked)
+    body = _attach_body(acknowledged=True)
+    status, _answer = await _call(world, "owner", "POST", routes.ATTACHED_PATH, body)
+    assert status == 201 and held == [True, False], "the slow check of the machine holds nothing"
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_is_no_app_keeps_no_lock(world) -> None:
+    from kiro_crew.apps import manager_install
+
+    body = _attach_body(acknowledged=True, app="no-such-app")
+    status, answer = await _call(world, "owner", "POST", routes.ATTACHED_PATH, body)
+    assert (status, answer["code"]) == (400, routes.UNKNOWN_APP)
+    assert "no-such-app" not in manager_install._LIFECYCLE_LOCKS
+
+
+@pytest.mark.asyncio
+async def test_an_app_that_goes_before_the_record_is_unknown(world, monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.apps.hosts_attach.app_is_gone", lambda _app: True)
+    body = _attach_body(acknowledged=True)
+    status, answer = await _call(world, "owner", "POST", routes.ATTACHED_PATH, body)
+    assert (status, answer["code"]) == (400, routes.UNKNOWN_APP)
 
 
 @pytest.mark.asyncio
@@ -283,6 +326,26 @@ async def test_detach_takes_clean_in_its_body_and_forgets_the_host(world) -> Non
     assert f"for={APP}" in row["resources"] and f"page={PAGE}" in row["resources"]
     status, body = await _call(world, "owner", "POST", path, {"app": APP})
     assert status == 404 and body["code"] == "unknown_host"
+
+
+@pytest.mark.asyncio
+async def test_a_detach_that_an_up_outlasts_is_refused_and_keeps_the_host(
+    world, monkeypatch
+) -> None:
+    from kiro_crew.apps import host_pods_sdk as hp
+    from kiro_crew.apps import hosts_attach as ha
+
+    monkeypatch.setattr(ha, "UP_SETTLE_SECS", 0)
+    jid = await _attached(world)
+    hp._pending_names(world.state).add((jid, "p1"))
+    path = f"/api/hosts/attached/{jid}/detach"
+    status, body = await _call(world, "owner", "POST", path, {"app": APP})
+    assert status == 409 and body["code"] == hp.POD_BUSY and body["error"] == ha.STILL_BUSY_TEXT
+    status, body = await _call(world, "owner", "POST", path, {"app": APP, "clean": True})
+    assert status == 409 and body["error"].endswith("~/kirocrew-host-pods stays on it.")
+    assert not world.state.cloud_launch_store.get(jid).removed_at
+    said = [(r["outcome"], r["error"]) for r in _ops(world, routes.DETACH_OPERATION)]
+    assert said == [("denied", hp.POD_BUSY)] * 2
 
 
 def test_no_route_ends_in_a_host_id() -> None:

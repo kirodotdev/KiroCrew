@@ -94,7 +94,11 @@ def _serve_job(j: Any, unit_name: str, name: str, port: str, digest: str, asked:
         if phase == "listening":
             return {"phase": phase}
         if phase == "failed":
-            raise j.JobError("handout_failed", str(j.read_json(marker).get("error", "")))
+            error = str(j.read_json(marker).get("error", ""))
+            if error == "port_busy":
+                # Taken between `port_free` and serve's own bind: the gateway draws another.
+                raise j.JobError("port_busy", port)
+            raise j.JobError("handout_failed", error)
         time.sleep(0.5)
     raise j.JobError("handout_failed", "the handout did not start listening")
 

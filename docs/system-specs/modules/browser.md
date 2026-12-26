@@ -127,7 +127,16 @@ and build (`ARCHIVE_PINS`); the bytes are checked as they stream and an archive
 that does not match, from either host, is refused before it is unpacked, so the
 installed copy stays as it was. A version with no pin is refused before any
 download, and a test fails a version bump that leaves one out. A copy already on
-disk is kept as it is; it is not downloaded or checked again. The prefix is a `READONLY` crew-home leaf, so
+disk is kept as it is; it is not downloaded or checked again. When every host
+fails and one failed its certificate check, the install error
+(`ChromiumCertificateError`, shown as `install_job.error_detail` with no stage
+prefix) leads with `CERTIFICATE_FAILURE_MESSAGE`: the cause in plain words and two
+next steps (use another network, or make the gateway's computer trust the
+organization's root certificate). It names no store and no file, so it holds
+whichever roots the download trusts; an added root counts at the next Retry without
+a restart. `Details:` and each host's raw error follow. The error is cut from its
+end at `ERROR_DETAIL_CAP`, so the plain text stays; every other install error is `<stage>: <detail>`, its detail
+cut from its start. The prefix is a `READONLY` crew-home leaf, so
 a sandboxed process can neither replace the interpreter nor the browser the
 gateway executes; the install job (`POST /api/browser/install`, one at a time,
 `409` otherwise, `{"components": ["harness"|"chromium"]}` to redo one part) runs
@@ -1003,7 +1012,11 @@ sandbox policy.
 
 **Accepted residuals.** (i) The agent can browse as the signed-in user on those
 sites, and a page's own script reads non-`httpOnly` cookies as it always would;
-what is withheld is the value as data. (ii) Where Kiro's Chromium falls back to a
+the value is not withheld as data from the agent's own `js` and `cdp`: where the
+card or an exception to it lets the call run, a `js` call can read the cookies its
+page's own script can and a `cdp` call can read every site's cookies, and
+redaction masks credential-shaped text, not every secret (see Security, "Agent
+runs its own script or CDP command"). (ii) Where Kiro's Chromium falls back to a
 debugging port on Windows (see Security), a local process that finds it can read
 the cookies the same way it could already drive the browser. (iii) One browser serves
 every chat on the gateway, so the provider's cookies reach every agent browsing
@@ -2806,7 +2819,8 @@ One card and three controls; everything else is under a collapsed More group.
   (an edition supplies a sign-in provider; the public build never renders it). It
   reads the EFFECTIVE `credentials.enabled` (the edition's default while the key is
   unset); its info tip says the sign-in goes to Kiro's own browser only, never the
-  person's Chrome. The status line follows `credentials.state`: `applied` is
+  person's Chrome, and that the agent may be able to read the sign-in's cookies
+  there. The status line follows `credentials.state`: `applied` is
   "N cookies applied" (`credentials.applied`) and no line at all when that count
   is 0, because a provider that signs each site as it opens sets no cookie up
   front and "0" would read as a sign-in that did nothing; `needs_refresh` is the provider's

@@ -80,6 +80,7 @@ from kiro_crew.providers.base import (
     EVENT_TEXT_CHUNK,
     LLMEvent,
 )
+from kiro_crew.remote_turn import SLOT_PREFIX
 from kiro_crew.security import deny_scope, is_denied, soft_confirm
 from kiro_crew.testing.wait import async_wait_until, finished
 
@@ -163,6 +164,9 @@ TERMINAL_RUN = Kind(
 )
 #: A late answer to an approval card (``chat_turn/approval_defer._pass_on_answer``).
 APPROVAL_ANSWERED = Kind("approval_answered", {"_synthetic_payload": True, "_text_injected": True})
+#: A program's message on a webhook connection (``session_deliver.webhook``, drained by
+#: ``chat_turn/queue_drain.py``).
+WEBHOOK_MESSAGE = Kind("webhook_message", {"_turn_actor": "resource", "_synthetic_payload": True})
 
 
 def answered(**marks: Any) -> dict[str, Any]:
@@ -170,6 +174,12 @@ def answered(**marks: Any) -> dict[str, Any]:
     return {**APPROVAL_ANSWERED.opener, **OpenerMarks("made-up", **marks).run_kwargs()}
 
 
+#: A turn of the owner's remote credential (``crew_api_responses._run``).
+OWNER_REMOTE = Kind(
+    "owner_remote_credential",
+    {"_message_is_typed": False, "_commands_off": True, "_expansions_off": True},
+    key=f"{SLOT_PREFIX}1",
+)
 KINDS = (
     OWNER_CHAT,
     Kind("owner_chat_mirrored_to_slack", _TYPED, slack_mirrored=True),
@@ -190,6 +200,8 @@ KINDS = (
     Kind("owner_program_wake", _PROGRAM_WAKE, key="member-alice"),
     APPROVAL_ANSWERED,
     Kind("approval_answered_of_the_owners_marked_turn", answered(user=True, owner=True)),
+    WEBHOOK_MESSAGE,
+    OWNER_REMOTE,
 )
 
 #: The mode of a chat on neither.
@@ -408,6 +420,16 @@ async def test_an_ordinary_call_and_a_browser_script_ask_nobody(chat_of, kind, m
     assert browser and all(browser)
     # The gateway read the turn as a job's wake exactly where the kind is one.
     assert wakes == [kind.job_wake]
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_message_on_an_apps_connection_takes_neither_mode(chat_of, mode):
+    """The card mark its queue entry carries (``session_deliver.webhook(untrusted=True)``)."""
+    chat = chat_of(WEBHOOK_MESSAGE, mode)
+    await chat.turn(_edit(1), _card_origin=True)
+    assert list(chat.cards) == ["req-1"]
+    assert chat.approved == []
 
 
 @pytest.mark.asyncio
@@ -1008,7 +1030,9 @@ def _a_channel_message(_chat: Chat, _monkeypatch: pytest.MonkeyPatch) -> dict[st
 
 def _a_channel_runs_end(chat: Chat, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The owner typed the turn, and a workflow run a channel started ends into it."""
-    router = SimpleNamespace(observe_from_channel=lambda _message: True)
+    router = SimpleNamespace(
+        observe_from_channel=lambda _message: True, observe_senders=lambda _message: ()
+    )
     monkeypatch.setattr("kiro_crew.kas_workflows.router._ROUTER", router)
     return _TYPED
 
@@ -1030,12 +1054,14 @@ _PLAIN = Kind("chat", {})
 
 
 @_cases(_a_card_reply, _an_apps_chat, _a_listed_sender, _a_teammate, _a_channel_message)
+@pytest.mark.parametrize("kind", [_PLAIN, OWNER_REMOTE], ids=lambda kind: kind.name)
 @both_modes
 @pytest.mark.asyncio
 async def test_a_denied_command_on_an_outside_turn_keeps_its_flat_refusal(
-    chat_of, monkeypatch, case, mode
+    chat_of, monkeypatch, case, kind, mode
 ):
-    chat = chat_of(_PLAIN, mode)
+    """Whatever the session: one of the owner's remote credential lends its mode to none."""
+    chat = chat_of(kind, mode)
     chat.slot._session_approvals = {"deny:permissions"}
     await _outside_turn(chat, monkeypatch, case, shell(1, CHMOD))
     assert chat.cards == {}

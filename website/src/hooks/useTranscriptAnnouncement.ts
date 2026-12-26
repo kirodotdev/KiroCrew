@@ -51,7 +51,7 @@ import { parseGrill } from '../app-sdk/protocol/grillMarker'
 import { isNoteRow } from '../lib/noteContract'
 import { isStopEvent } from '../lib/stopEvent'
 import { resolveInjectCard } from '../pages/chat/RecoveryCard'
-import { isEnvelopeRow, isTurnEnd, opensRunTurn, stripAppEnvelope } from '../pages/chat/groupDisplayItems'
+import { isEnvelopeRow, isTurnEnd, opensRunTurn, stripAppEnvelope, stripWebhookFrame } from '../pages/chat/groupDisplayItems'
 
 /**
  * How long the region keeps a settled reply before releasing it, in ms.
@@ -198,12 +198,13 @@ function injectSpoken(row: AnnouncementTail | undefined): { speaker: string; sou
   if (row?.role !== 'inject') return null
   const cronLabel = typeof row.meta?.cronLabel === 'string' ? row.meta.cronLabel : ''
   const appLabel = typeof row.meta?.appLabel === 'string' ? row.meta.appLabel.split('/')[0] : ''
+  const webhookLabel = typeof row.meta?.webhookLabel === 'string' ? row.meta.webhookLabel : ''
   const content = row.content ?? ''
-  if ((!cronLabel && !appLabel) || resolveInjectCard({ content, meta: row.meta })) return null
+  if ((!cronLabel && !appLabel && !webhookLabel) || resolveInjectCard({ content, meta: row.meta })) return null
   const text = cronLabel
     ? content.replace(/^\[Cron notification from ".*"\]\n/, '').replace(/\n\[End of cron notification\]$/, '')
-    : stripAppEnvelope(content)
-  return { speaker: cronLabel || appLabel, source: isNoteRow(row) ? parseOptions(text).text : text }
+    : appLabel ? stripAppEnvelope(content) : stripWebhookFrame(content)
+  return { speaker: cronLabel || appLabel || webhookLabel, source: isNoteRow(row) ? parseOptions(text).text : text }
 }
 
 /** Every mounted hook's way to speak a send into the session it shows. */

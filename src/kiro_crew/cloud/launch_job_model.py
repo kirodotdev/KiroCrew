@@ -12,7 +12,7 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from kiro_crew.cloud import launch_api_key
 from kiro_crew.cloud.login_target import KiroLoginTarget, LoginTargetError
@@ -160,6 +160,12 @@ class LaunchJob:
     # The failure's raw provider text (AWS's own words, ARNs included), whole,
     # when ``error`` is its plain sentence; the dashboard folds it under that.
     error_detail: str = ""
+    # The first denied action of a failed launch that attaching the launcher policy
+    # grants (``iam.grantable_action`` on each of ``AWSError.denials``), which may not be
+    # the one ``error`` names. Passed over: an action or resource that policy does not
+    # cover, and a refusal by a Deny statement or a limit above the user or role (an
+    # organization's policy, a boundary), which no grant lifts. "" when none is left.
+    missing_action: str = ""
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     # Which remote-instance provisioner drives this job (the CPP
@@ -214,10 +220,9 @@ class LaunchJob:
     # failed) or was itself refused. Such a record is not live and is removed without
     # asking the lane (``hosts_sdk.is_gone``). Set by ``run_launch`` only.
     created_nothing: bool = False
-    # A new built-in EC2 job's fresh tag, not yet checked free by the engine's lookup
-    # (``on_tag_checked``): a restart before the check resumes nothing by that tag, since
-    # no create can have run and the name may be another launch's. False on a record
-    # written before the field existed, and on every other lane.
+    # The engine checks a fresh name before creating anything (``on_tag_checked``).
+    # Until then a restart resumes nothing by that name: it may be another launch's.
+    # False on an older record and on lanes without a name check.
     tag_unchecked: bool = False
     # The id of the stack this launch created (the built-in EC2 lane), written to disk as
     # soon as the create call returns; "" before then, on other lanes, and when the
@@ -258,6 +263,10 @@ class LaunchJob:
     #: An attached host's facts (``cloud/attach_engine.py``): its port, when and for which
     #: app the owner attached it, the remote user, and the last preflight. ``{}`` otherwise.
     attach: dict = field(default_factory=dict)
+    #: What a lane writes down for itself while it provisions, so a launch interrupted by a
+    #: gateway restart resumes from what is already done (``LaneState``). Plain scalars
+    #: only; ``{}`` for a lane that keeps nothing.
+    lane_state: dict = field(default_factory=dict)
 
     @property
     def terminal(self) -> bool:
@@ -317,6 +326,7 @@ class LaunchJob:
             "signin_detected": self.signin_detected,
             "error": self.error,
             "error_detail": self.error_detail,
+            "missing_action": self.missing_action,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "login_target": self.login_target.to_dict(),
@@ -347,6 +357,7 @@ class LaunchJob:
             "removal_checks": self.removal_checks,
             "app_pod_tips": list(self.app_pod_tips),
             "attach": dict(self.attach),
+            "lane_state": dict(self.lane_state),
         }
 
     @classmethod
@@ -386,6 +397,7 @@ class LaunchJob:
             signin_detected=bool(d.get("signin_detected", False)),
             error=error,
             error_detail=str(d.get("error_detail") or ""),
+            missing_action=str(d.get("missing_action") or ""),
             created_at=float(d.get("created_at", time.time())),
             updated_at=float(d.get("updated_at", time.time())),
             provider_id=str(d.get("provider_id") or BUILTIN_PROVISIONER_ID),
@@ -417,7 +429,53 @@ class LaunchJob:
             removal_checks=_count_field(d.get("removal_checks")),
             app_pod_tips=_commits_field(d.get("app_pod_tips")),
             attach=dict(d["attach"]) if isinstance(d.get("attach"), dict) else {},
+            lane_state=_scalars_field(d.get("lane_state")),
         )
+
+
+#: The lane state key whose sentence the provision step shows below the machine's id once
+#: provisioning is done (``LaneState.note``).
+LANE_NOTE = "note"
+
+
+def _scalars_field(value: object) -> dict:
+    """A stored lane state: string keys with plain scalar values; ``{}`` for anything else."""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        str(k): v
+        for k, v in value.items()
+        if isinstance(v, (str, int, float, bool)) and not isinstance(k, bool)
+    }
+
+
+class LaneState:
+    """A lane's durable notes for one launch, handed to its engine by the launch job.
+
+    ``provision`` and ``resume_provision`` take it as the optional keyword ``lane_state``.
+    :meth:`put` writes the job to disk before it returns, so what a lane put down before a
+    gateway restart is what its ``resume_provision`` reads after it: the lane can record
+    "this machine is proven mine" before it destroys the means of proving it again.
+    """
+
+    def __init__(self, job: "LaunchJob", save: Callable[[], None]) -> None:
+        self._job = job
+        self._save = save
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self._job.lane_state.get(key, default)
+
+    def put(self, **values: Any) -> None:
+        """Record *values* (str, int, float or bool each) and save the job."""
+        bad = [k for k, v in values.items() if not isinstance(v, (str, int, float, bool))]
+        if bad:
+            raise TypeError(f"lane state takes plain values only: {sorted(bad)}")
+        self._job.lane_state.update(values)
+        self._save()
+
+    def note(self, text: str) -> None:
+        """A sentence for the provision step once it is done (``LANE_NOTE``)."""
+        self.put(**{LANE_NOTE: text})
 
 
 def _commits_field(value: object) -> list:

@@ -13,7 +13,6 @@ import types
 import pytest
 
 from kiro_crew import cli
-from kiro_crew.apps.builtins import BUILTIN_NAMES
 
 
 def _run_cli(monkeypatch, tmp_path, argv):
@@ -29,13 +28,10 @@ def _run_cli(monkeypatch, tmp_path, argv):
     cli.main()
 
 
-def _moduleless_builtins() -> list[str]:
-    """Builtin names that do not resolve an ``mcp_server`` module."""
-    return [name for name in BUILTIN_NAMES if not cli._builtin_mcp_server_available(name)]
-
-
 #: A built-in package name no shipped app uses, for :func:`served_builtin`.
 _SERVED = "verb_fixture"
+#: The same for :func:`moduleless_builtin`.
+_MODULELESS = "no_verb_fixture"
 
 
 @pytest.fixture
@@ -56,25 +52,35 @@ def served_builtin(monkeypatch, tmp_path) -> str:
     return _SERVED
 
 
+@pytest.fixture
+def moduleless_builtin(monkeypatch, tmp_path) -> str:
+    """A built-in package with no ``mcp_server`` module, planted the same way."""
+    root = tmp_path / "moduleless"
+    (root / _MODULELESS).mkdir(parents=True)
+    (root / _MODULELESS / "__init__.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(cli._builtins_pkg, "__path__", [*cli._builtins_pkg.__path__, str(root)])
+    monkeypatch.setattr(cli, "_BUILTIN_NAMES", [*cli._BUILTIN_NAMES, _MODULELESS])
+    return _MODULELESS
+
+
 class TestPredicate:
     def test_a_builtin_that_ships_a_server_module_resolves(self, served_builtin):
         assert cli._builtin_mcp_server_available(served_builtin) is True
 
-    def test_moduleless_builtins_exist_and_do_not_resolve(self):
-        """The defect class is live: some builtins have no ``mcp_server`` module."""
-        missing = _moduleless_builtins()
-        assert missing, "every builtin resolved an mcp_server module — gate is vacuous"
+    def test_a_moduleless_builtin_does_not_resolve(self, moduleless_builtin):
+        """A package that exists and ships no ``mcp_server`` module earns no verb."""
+        assert cli._builtin_mcp_server_available(moduleless_builtin) is False
 
     def test_missing_parent_package_returns_false_instead_of_raising(self):
         """A name with no package under ``apps/builtins`` resolves to False."""
         assert cli._builtin_mcp_server_available("no_such_builtin_xyz") is False
 
-    def test_probing_does_not_import_builtin_packages(self):
+    def test_probing_does_not_import_builtin_packages(self, served_builtin, moduleless_builtin):
         """Resolution must not EXECUTE app packages: each builtin's
         ``__init__`` pulls in its backend routes, and the probe must stay a
         pure filesystem walk even on the invocations that do run it."""
         before = set(sys.modules)
-        for name in BUILTIN_NAMES:
+        for name in (served_builtin, moduleless_builtin):
             cli._builtin_mcp_server_available(name)
         assert set(sys.modules) == before
 
@@ -104,18 +110,22 @@ class TestParserRegistration:
         assert excinfo.value.code == 0
         assert f"mcp-{served_builtin}" in capsys.readouterr().out
 
-    def test_moduleless_builtins_are_not_registered(self, monkeypatch, tmp_path, capsys):
+    def test_moduleless_builtins_are_not_registered(
+        self, monkeypatch, tmp_path, capsys, moduleless_builtin
+    ):
         """A module-less builtin's verb is rejected by argparse, not registered."""
-        name = _moduleless_builtins()[0]
+        name = moduleless_builtin
         with pytest.raises(SystemExit) as excinfo:
             _run_cli(monkeypatch, tmp_path, [f"mcp-{name}"])
         assert excinfo.value.code == 2
         assert "invalid choice" in capsys.readouterr().err
 
-    def test_builtin_gaining_a_server_module_gains_the_verb(self, monkeypatch, tmp_path, capsys):
+    def test_builtin_gaining_a_server_module_gains_the_verb(
+        self, monkeypatch, tmp_path, capsys, moduleless_builtin
+    ):
         """Registration is driven by the predicate: a builtin that starts
         resolving an ``mcp_server`` module is registered with no list edit."""
-        name = _moduleless_builtins()[0]
+        name = moduleless_builtin
         real = cli._builtin_mcp_server_available
         monkeypatch.setattr(
             cli,
@@ -142,12 +152,14 @@ class TestDispatch:
         _run_cli(monkeypatch, tmp_path, [f"mcp-{served_builtin}"])
         assert calls == [served_builtin]
 
-    def test_moduleless_dispatch_exits_with_clean_message(self, monkeypatch, tmp_path, capsys):
+    def test_moduleless_dispatch_exits_with_clean_message(
+        self, monkeypatch, tmp_path, capsys, moduleless_builtin
+    ):
         """A module-less verb that reaches dispatch exits 1 with a one-line message.
 
         The real import runs the parent package's ``__init__`` and fills ``sys.modules``
         for this worker; the probe test snapshots inside itself, so that is harmless."""
-        name = _moduleless_builtins()[0]
+        name = moduleless_builtin
         monkeypatch.setattr(cli, "_builtin_mcp_server_available", lambda _bname: True)
         with pytest.raises(SystemExit) as excinfo:
             _run_cli(monkeypatch, tmp_path, [f"mcp-{name}"])

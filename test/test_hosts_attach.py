@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -37,6 +38,8 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the attach lane
 APP = "host-app"
 OTHER = "other-app"
 DEST = "builder@box.example.test"
+#: The install that every app of these tests has, unless a test says another.
+INSTALL = "install-one"
 
 
 class _Rows:
@@ -65,6 +68,10 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     sink = _Rows()
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: sink)
     monkeypatch.setattr(hosts, "grant_refusal", lambda _app: "")
+    gone: set[str] = set()
+    monkeypatch.setattr(ha, "app_is_gone", lambda app: app in gone)
+    installs: dict[str, str] = {}
+    monkeypatch.setattr(ha, "current_install", lambda app: installs.get(app, INSTALL))
     limits = SimpleNamespace(
         max_live_per_app=2, lifetime_hours=4, sizes=["light"], max_attached_per_app=2
     )
@@ -74,7 +81,15 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         cloud_launch_sync=True,
         cloud_launch_store=lj.LaunchJobStore(root=tmp_path / "launch-jobs"),
     )
-    yield SimpleNamespace(state=state, host=host, log=log, limits=limits, rows=sink.rows)
+    yield SimpleNamespace(
+        state=state,
+        host=host,
+        log=log,
+        limits=limits,
+        rows=sink.rows,
+        gone=gone,
+        installs=installs,
+    )
     host.stop_all()
 
 
@@ -90,7 +105,11 @@ def _attach(world: Any, app: str = APP, dest: str = DEST, port: int = 0) -> Any:
             destination=dest,
             port=port,
             label="lab",
-            facts={"user": "fakeuser", "hostname": dest.rpartition("@")[2]},
+            facts={
+                "user": "fakeuser",
+                "hostname": dest.rpartition("@")[2],
+                "install": INSTALL,
+            },
         )
     )
 
@@ -108,6 +127,25 @@ def test_an_attach_records_a_host_on_the_attach_lane_for_the_app(world) -> None:
     assert [h["job_id"] for h in _run(sdk.list())] == [job.id]
     other = hosts.AppHostsSDK(OTHER, http_app={"state": world.state})
     assert _run(other.list()) == []
+
+
+def test_an_attach_cut_off_after_its_first_write_names_its_install(world, monkeypatch) -> None:
+    store, write = world.state.cloud_launch_store, lj.LaunchJobStore.save
+
+    def _write_then_stop(self, job, **kw):
+        write(self, job, **kw)
+        raise RuntimeError("the gateway stops here")
+
+    monkeypatch.setattr(lj.LaunchJobStore, "save", _write_then_stop)
+    with pytest.raises(RuntimeError, match="stops here"):
+        _attach(world, port=2222)
+    monkeypatch.setattr(lj.LaunchJobStore, "save", write)
+    [left] = store.list()
+    assert left.status == lj.DONE and left.region == ""
+    assert left.attach["install"] == INSTALL and left.attach["port"] == 2222
+    world.installs[APP] = "another-install"
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
+    assert _run(sdk.list()) == [] and ha.of_an_earlier_install(left)
 
 
 def test_an_attached_host_view_says_detach_and_its_own_facts(world) -> None:
@@ -317,7 +355,12 @@ def test_an_attach_waits_while_a_launch_record_cannot_be_read(world) -> None:
 )
 def test_a_second_alias_of_an_attached_ssh_account_is_refused(world, app, code) -> None:
     """Pods on one SSH account share its pods folder and their names: one attachment each."""
-    facts = {"user": "fakeuser", "hostname": "box.example.test", "resolved_port": 22}
+    facts = {
+        "user": "fakeuser",
+        "hostname": "box.example.test",
+        "resolved_port": 22,
+        "install": INSTALL,
+    }
     _run(ha.create(world.state, app=APP, destination=DEST, port=0, label="", facts=facts))
     before = sorted(j.id for j in world.state.cloud_launch_store.list())
     with pytest.raises(ha.AttachRefused) as caught:
@@ -397,6 +440,272 @@ def test_the_recovery_command_runs_the_job_the_host_has(world, tmp_path) -> None
     )
     assert done.returncode == 0, done.stderr
     assert seen.read_text(encoding="utf-8") == "down p1 1"
+
+
+# ── the app is uninstalled ──
+
+
+def test_an_uninstall_leaves_no_machine_attached(world) -> None:
+    """The app's machines are detached by the sweep, and no later app of its name gets them."""
+    job = _with_pod(world)
+    other = _attach(world, app=OTHER, dest="box-four")
+    store = world.state.cloud_launch_store
+    told, how = ha.ask_to_detach(store, APP)
+    assert f"lab ({DEST}) was attached for host-app. {ha.LOOKS}" in told and ": p1." in told
+    assert "~/kirocrew-host-pods stays" in told and ha.recover_down() in how
+    assert calls(world.log) == [], "an uninstall waits for no machine"
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
+    assert _run(sdk.list()) == []
+    for use in (sdk.status(job.id), sdk.pod(job.id, "status", "p1"), sdk.remove(job.id)):
+        with pytest.raises(hosts.AppHostRefused) as gone:
+            _run(use)
+        assert gone.value.code == hosts.UNKNOWN_HOST
+    with pytest.raises(ha.AttachRefused) as early:
+        _attach(world)
+    assert early.value.code == ha.STILL_DETACHING
+    assert _run(hosts.expire_hosts(world.state)) == [job.id]
+    assert not (world.host.home / "kirocrew-host-pods" / "pods" / "p1").exists()
+    assert not store.get(other.id).removal_requested_at
+    assert _attach(world).launched_by == APP
+    assert ha.ask_to_detach(store, "no-such-app") == []
+
+
+def test_the_sweep_asks_for_what_an_uninstall_could_not(world, monkeypatch) -> None:
+    """A failed write leaves the machine attached for an app that is gone."""
+    job = _with_pod(world)
+    other = _attach(world, app=OTHER, dest="box-four")
+    store = world.state.cloud_launch_store
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "update", lambda *_: (_ for _ in ()).throw(OSError("disk full")))
+        told, how = ha.ask_to_detach(store, APP)
+    assert "not detached yet: disk full" in told and ha.RETRIES in told
+    assert ": p1." in told and ha.recover_down() in how
+    start = time.time()
+
+    def sweep(after: float) -> list[str]:
+        return _run(hosts.expire_hosts(world.state, now=start + after))
+
+    world.gone.add(APP)
+    assert sweep(0) == sweep(10) == [], "one look is not enough"
+    world.gone.clear()
+    assert sweep(300) == [], "an installed app keeps its machine"
+    world.gone.add(APP)
+    assert sweep(600) == [], "the count starts again"
+    assert sweep(600 + ha.GONE_SECS) == [job.id]
+    assert not (world.host.home / "kirocrew-host-pods" / "pods" / "p1").exists()
+    assert not store.get(other.id).removal_requested_at
+
+
+def test_an_app_that_is_busy_holds_up_no_other_host(world, monkeypatch) -> None:
+    """An install or update holds the app's lock across a build. The count starts again."""
+    from kiro_crew.apps.manager import app_lifecycle_lock
+
+    job = _attach(world)
+    world.gone.add(APP)
+    start = time.time()
+
+    async def sweeps() -> list[list[str]]:
+        seen = [await hosts.expire_hosts(world.state, now=start)]
+        async with app_lifecycle_lock(APP):
+            seen.append(await hosts.expire_hosts(world.state, now=start + 300))
+        seen.append(await hosts.expire_hosts(world.state, now=start + 600))
+        seen.append(await hosts.expire_hosts(world.state, now=start + 900))
+        return seen
+
+    assert _run(sweeps()) == [[], [], [], [job.id]]
+
+
+@pytest.mark.parametrize("uninstalled", [True, False])
+def test_the_bell_names_the_pods_a_sweep_could_not_stop(world, monkeypatch, uninstalled) -> None:
+    """No page lists the machine of an uninstalled app any more. An owner's own detach says it."""
+    job = _with_pod(world)
+    store = world.state.cloud_launch_store
+    notes: list[tuple] = []
+    world.state.notify = lambda *args, **_kwargs: notes.append(args)
+    monkeypatch.setenv("FAKE_SSH_FAIL", "ssh: connect to host box port 22: Connection timed out")
+    if uninstalled:
+        ha.ask_to_detach(store, APP)
+        assert _run(hosts.expire_hosts(world.state)) == [job.id]
+        ((_kind, title, text),) = notes
+        assert APP in title and f"lab ({DEST})" in title
+        assert "p1" in text and ha.recover_down() in text
+    else:
+        _job, answer = _run(ha.detach(world.state, job))
+        assert answer["pods_left"] == ["p1"] and notes == []
+
+
+def test_a_record_that_cannot_be_read_is_told_and_swept_once_it_can(world) -> None:
+    job = _attach(world)
+    store = world.state.cloud_launch_store
+    kept = store._path(job.id).read_text(encoding="utf-8")
+    store._path(job.id).write_text("{", encoding="utf-8")
+    (told,) = ha.ask_to_detach(store, APP)
+    assert "1 saved host record(s) could not be read" in told and ha.RETRIES in told
+    world.gone.add(APP)
+    store._path(job.id).write_text(kept, encoding="utf-8")
+    start = time.time()
+    assert _run(hosts.expire_hosts(world.state, now=start)) == []
+    assert _run(hosts.expire_hosts(world.state, now=start + ha.GONE_SECS)) == [job.id]
+
+
+def test_a_machine_of_an_earlier_install_counts_against_no_limit(world) -> None:
+    world.limits.max_attached_per_app = 1
+    _attach(world)
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
+    assert _run(sdk.limits())["attached"] == 1
+    world.installs[APP] = "two"
+    assert _run(sdk.limits())["attached"] == 0
+    facts = {"user": "fakeuser", "hostname": "box-two", "install": "two"}
+    _run(ha.create(world.state, app=APP, destination="box-two", port=0, label="", facts=facts))
+    assert _run(sdk.limits())["attached"] == 1
+
+
+def test_a_machine_of_an_app_that_is_gone_is_still_being_detached(world) -> None:
+    _attach(world, app=OTHER)
+    world.gone.add(OTHER)
+    with pytest.raises(ha.AttachRefused) as taken:
+        _attach(world)
+    assert taken.value.code == ha.STILL_DETACHING
+
+
+def test_a_machine_asked_to_go_before_its_uninstall_rings_the_bell_too(world, monkeypatch) -> None:
+    """A detach that waited for a pod's start leaves the ask, then the command line uninstalls."""
+    job = _with_pod(world)
+    job.removal_requested_at = time.time()
+    world.state.cloud_launch_store.save(job)
+    monkeypatch.setattr(hosts, "_sweep_due", lambda _job, _now: False)
+    world.gone.add(APP)
+    start = time.time()
+    for at in (0, ha.GONE_SECS):
+        _run(hosts.expire_hosts(world.state, now=start + at))
+    assert world.state.cloud_launch_store.get(job.id).launched_by == APP + ha.UNINSTALLED
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_the_sweeps_own_detach_tells_what_stays(world, monkeypatch, gone) -> None:
+    """A detach that waited is ended by the sweep: on its first pass, before it can say that
+    the app is gone, and for an app that is still there. Nobody reads the sweep's answer."""
+    job = _with_pod(world)
+    job.removal_requested_at = time.time()
+    world.state.cloud_launch_store.save(job)
+    notes: list[tuple] = []
+    world.state.notify = lambda *args, **_kwargs: notes.append(args)
+    monkeypatch.setenv("FAKE_SSH_FAIL", "ssh: connect to host box port 22: Connection timed out")
+    if gone:
+        world.gone.add(APP)
+    assert _run(hosts.expire_hosts(world.state)) == [job.id]
+    ((_kind, title, text),) = notes
+    assert APP in title and "p1" in text and ha.recover_down() in text
+    assert "is detached now" in text and "is uninstalled" not in text
+
+
+def test_an_app_installed_anew_under_the_name_gets_no_machine(world) -> None:
+    """The command line can uninstall and install again before the sweep looks once."""
+    job, other = _attach(world), _attach(world, app=OTHER, dest="box-four")
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
+    assert [h["job_id"] for h in _run(sdk.list())] == [job.id], "an update keeps the install"
+    world.installs[APP] = ""
+    assert _run(sdk.list()) == [] and _run(hosts.expire_hosts(world.state)) == []
+    with pytest.raises(ha.AttachRefused) as unread:
+        _attach(world, dest="box-five")
+    assert unread.value.code == ha.INSTALL_UNREADABLE and "install the app again" in str(
+        unread.value
+    )
+    world.installs[APP] = "install-two"
+    assert _run(sdk.list()) == []
+    with pytest.raises(hosts.AppHostRefused) as unknown:
+        _run(sdk.status(job.id))
+    assert unknown.value.code == hosts.UNKNOWN_HOST
+    with pytest.raises(ha.AttachRefused) as late:
+        _attach(world, dest="box-five")
+    assert late.value.code == ha.UNKNOWN_APP, "admitted for the install that is gone"
+    facts = {"user": "fakeuser", "hostname": "box.example.test", "install": "install-two"}
+
+    def attach_anew() -> Any:
+        return _run(
+            ha.create(world.state, app=APP, destination=DEST, port=0, label="", facts=facts)
+        )
+
+    with pytest.raises(ha.AttachRefused) as early:
+        attach_anew()
+    assert early.value.code == ha.STILL_DETACHING
+    assert _run(hosts.expire_hosts(world.state)) == [job.id]
+    assert not world.state.cloud_launch_store.get(other.id).removal_requested_at
+    assert attach_anew().launched_by == APP
+
+
+def test_the_install_is_the_apps_secret_and_not_its_record(tmp_path, monkeypatch) -> None:
+    """Two installs in one second have the same ``installedAt``, and a sandbox can write it."""
+    from kiro_crew.apps import crew_api_grant, protected_app_state
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    assert ha.current_install(APP) == ""
+    protected_app_state.write_secret(APP, "first")
+    first = ha.current_install(APP)
+    assert first and first == ha.current_install(APP)
+    assert first != crew_api_grant.install_of(APP), "no other record's identity"
+    protected_app_state.write_secret(APP, "second")
+    assert ha.current_install(APP) not in ("", first)
+
+
+def test_an_attach_that_ends_after_the_uninstall_is_refused(world) -> None:
+    world.gone.add(APP)
+    with pytest.raises(ha.AttachRefused) as gone:
+        _attach(world)
+    assert gone.value.code == ha.UNKNOWN_APP and world.state.cloud_launch_store.list() == []
+
+
+def test_an_app_is_gone_only_when_that_is_known(tmp_path, monkeypatch) -> None:
+    from kiro_crew.apps import manager_records as records
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    assert not ha.app_is_gone(APP), "no apps folder: a data home that is not there"
+    record = records.app_dir(APP) / records.INSTALLED_META_FILENAME
+    (record.parent / "data").mkdir(parents=True)
+    assert ha.app_is_gone(APP), "an uninstall keeps the data"
+    marker = records._update_marker_dir(APP)
+    marker.mkdir(parents=True)
+    assert not ha.app_is_gone(APP), "an update runs, or a crash ended it"
+    marker.rmdir()
+    record.write_text("{", encoding="utf-8")
+    assert not ha.app_is_gone(APP), "a record that cannot be read"
+    with monkeypatch.context() as denied:
+        denied.setattr(os, "lstat", lambda *_a, **_k: (_ for _ in ()).throw(PermissionError()))
+        assert not ha.app_is_gone(APP)
+        denied.undo()
+    record.unlink()
+    assert ha.app_is_gone(APP)
+    record.symlink_to(tmp_path / "nowhere")
+    assert not ha.app_is_gone(APP), "a link that leads nowhere"
+    record.unlink()
+    (record.parent / "data").rmdir()
+    record.parent.rmdir()
+    record.parent.symlink_to(tmp_path / "unplugged-disk")
+    assert not ha.app_is_gone(APP), "its folder is on a disk that is away"
+
+
+def test_the_uninstall_of_the_command_line_tells_and_writes_nothing(world, capsys) -> None:
+    """It runs beside a gateway that has its own copy of each record."""
+    from kiro_crew.cli_commands_app import _leave_attached_hosts
+
+    store = lj.LaunchJobStore()
+    job = store.create(
+        profile=DEST,
+        region="",
+        size_key="",
+        provider_id=ae.ATTACH_PROVISIONER_ID,
+        launched_by=APP,
+        label="lab\x1b[2K\nok",
+    )
+    with pytest.MonkeyPatch.context() as broken:
+        broken.setattr(lj.LaunchJobStore, "snapshot", lambda _self: 1 / 0)
+        _leave_attached_hosts(APP)
+    assert ha.RETRIES in capsys.readouterr().err
+    _leave_attached_hosts(APP)
+    told = capsys.readouterr().err
+    assert "was attached for host-app" in told and "\x1b" not in told and told.count("\n") == 1
+    assert ha.LOOKS_TWICE in told
+    assert not lj.LaunchJobStore().get(job.id).removal_requested_at
 
 
 # ── the preflight ──
@@ -491,6 +800,16 @@ def test_a_launched_host_with_a_pod_lane_can_run_pods(world) -> None:
 # ── what a detach says is left ──
 
 
+def test_removing_an_attached_host_answers_what_stays_on_it(world, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_SSH_FAIL", "ssh: connect to host box port 22: Connection timed out")
+    job = _attach(world)
+    sdk = hosts.AppHostsSDK(APP, http_app={"state": world.state})
+    view = _run(sdk.remove(job.id))
+    assert view["removal"] == "detach" and view["removed_at"] > 0
+    assert view["left_behind"] == ha.NOTHING_MADE
+    assert view["pods_stopped"] == [] and view["pods_left"] == [] and view["cleaned"] is False
+
+
 def test_a_host_never_reached_says_nothing_is_left(world, monkeypatch) -> None:
     monkeypatch.setenv("FAKE_SSH_FAIL", "ssh: connect to host box port 22: Connection timed out")
     job = _attach(world)
@@ -528,7 +847,14 @@ def test_a_host_a_preflight_reached_still_names_the_folder(world, monkeypatch) -
 )
 def test_an_attached_host_is_named_by_its_destination_and_user(world, dest, user, port, label):
     job = _run(
-        ha.create(world.state, app=APP, destination=dest, port=port, label="", facts={"user": user})
+        ha.create(
+            world.state,
+            app=APP,
+            destination=dest,
+            port=port,
+            label="",
+            facts={"user": user, "install": INSTALL},
+        )
     )
     view = hosts.host_view(world.state.cloud_launch_store.get(job.id))
     assert view["label"] == label

@@ -35,8 +35,11 @@
  *   else starts input (listening in voice mode, the field in typing mode). A
  *   shortcut press never asks macOS for the microphone: without the grant the
  *   panel shows the Allow microphone step.
- * - Command+D switches voice and typing. Escape hides the panel while nothing
- *   runs; it never stops a run.
+ * - Command+D switches voice and typing. Escape and the panel's close button
+ *   (`hidePanel`) hide the panel while nothing runs; neither stops a run. In a
+ *   hands-free session the button hides at once, where Escape takes two presses
+ *   to end the listening: a key can be a stray one, a click on it is not. It
+ *   also stops a reply being read, which Escape leaves playing (`closePanel`).
  * - The panel never listens while its window is hidden: whatever hid it, the
  *   shell says so (`onPanelHidden`), and the listening ends as Stop listening
  *   ends it. A reply read aloud stops with a hands-free session; with no
@@ -92,6 +95,8 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorag
 import { forwardToMain } from '../../utils/filePopout'
 import { AWAY_ATTR } from '../../components/pressArm'
 import { settingsPath } from '../../components/settingsPath'
+import { CODE_PROVIDER_UNAVAILABLE } from '../../lib/sttProviders'
+import { speechProviderRefusal } from '../../lib/speechProviders'
 import { answerRestoredNotice } from '../../utils/questionAnswers'
 import { stopSpeaking } from '../chat/speakReply'
 import { speakRepliesOf } from '../../lib/autoSpeakSlots'
@@ -461,7 +466,7 @@ export function useDesktopAgentPanel() {
     setInput: setText,
     onAutoSubmit: nextBegan => endpointRef.current(nextBegan),
   })
-  const { disarmForSend, stopVoice, startVoice } = voice
+  const { disarmForSend, stopVoice, startVoice, sendWaits } = voice
   /** Words a hands-free session judged meant for the agent. */
   const deliverRef = useRef<(words: string) => void>(() => {})
   const feedRef = useRef(feed)
@@ -495,6 +500,11 @@ export function useDesktopAgentPanel() {
     else if (spokenOnlyRef.current || !fieldInView()) sendSpokenRef.current()
     else submitRef.current()
   }
+  /** The shortcut sent a capture whose words are still being written down: its
+   *  request goes by itself, so the panel stays, and the app knows it as live. */
+  const [sendsHeard, setSendsHeard] = useState(false)
+  // `voice` is new in each render, and its own effects, which settle it, run first.
+  useEffect(() => { setSendsHeard(voice.sendWaits()) }, [voice])
   /** A capture of the panel's own runs. */
   const capturing = voice.voice.recording && voice.voiceOwned
   /** The panel listens: a capture runs, or a hands-free session is open. While
@@ -551,6 +561,11 @@ export function useDesktopAgentPanel() {
    *  sent (`onShellStop`) is only this, since the shell sent the request. */
   const stopLocally = useCallback(() => {
     stopCountRef.current += 1
+    // Words still being written down stay in the field.
+    if (sendWaits()) {
+      stopVoice()
+      setSendsHeard(false)
+    }
     endListening()
     if (slot) abortPendingSends(slot)
     stopSpeaking()
@@ -559,7 +574,7 @@ export function useDesktopAgentPanel() {
     if (!liveRef.current && !sendingRef.current) return
     stopPressedRef.current = true
     setStopping(true)
-  }, [endListening, slot])
+  }, [endListening, slot, sendWaits, stopVoice])
 
   /** The panel's own Stop: its one stop request. A send that leaves the hold
    *  with no turn to end it releases it here too. */
@@ -1041,6 +1056,22 @@ export function useDesktopAgentPanel() {
     endListening()
   }, [handsFreeListening, endListening])
 
+  /** The person hides the panel: its close button (`closePanel`), and Escape
+   *  with no session open. Listening, or a start of it still out, ends as Stop listening ends
+   *  it, and the field keeps its draft. A live run keeps its
+   *  panel, and so do words that go by themselves once written down. Whether it hid. */
+  const hidePanel = useCallback((): boolean => {
+    if (liveRef.current || sendWaits()) return false
+    stopListening()
+    bridge?.hidePanel()
+    return true
+  }, [stopListening, bridge, sendWaits])
+  /** The close button: what it says it does, Stop and hide, holds for a reply
+   *  being read with no session too. */
+  const closePanel = useCallback(() => {
+    if (hidePanel()) stopSpeaking()
+  }, [hidePanel])
+
   /** Stop reading, the same control while a reply is read aloud: only the reply
    *  stops, and the listening goes on. */
   const stopReply = useCallback(() => { stopSpeaking() }, [])
@@ -1108,8 +1139,8 @@ export function useDesktopAgentPanel() {
   // it in the shell's queue, so the shell ends on the panel's own state once
   // that send is over.
   useEffect(() => {
-    void Promise.resolve(bridge?.reportState({ live, listening, tray })).catch(() => false)
-  }, [bridge, live, listening, tray])
+    void Promise.resolve(bridge?.reportState({ live: live || sendsHeard, listening, tray })).catch(() => false)
+  }, [bridge, live, sendsHeard, listening, tray])
   // The panel can go while its page stays (its feature preview was turned off): no
   // control is left for a reply being read or a recording, so a start that still waits
   // for the microphone's answer, or for the microphone, records nothing (`wanted`).
@@ -1143,11 +1174,7 @@ export function useDesktopAgentPanel() {
     // so a stray press keeps the session.
     if (sessionEscape()) return 'take'
     // A bare Escape never stops a run; while one runs it does nothing here.
-    if (liveRef.current) return 'pass'
-    listenAskRef.current += 1
-    if (capturingRef.current) stopVoice()
-    bridge?.hidePanel()
-    return 'take'
+    return hidePanel() ? 'take' : 'pass'
   }, ESCAPE_PRIORITY.panel)
 
   // With Speak replies on, the chat's replies are read aloud sentence by
@@ -1166,7 +1193,10 @@ export function useDesktopAgentPanel() {
   useEffect(() => (speakReplies !== undefined && slot ? speakRepliesOf(slot, speakReplies ? { clientFallback: true, bySentence: true } : { silent: true }) : undefined), [speakReplies, slot])
 
   /** The way to voice input's setup once a voice start did not record, or ''. */
-  const voiceOff = voice.setup.open ? i18nT('desktopAgent.panel.voice_setup') : ''
+  const refused = voice.setup.reason === 'unavailable' ? voice.setup.providerNotice : null
+  const voiceOff = voice.setup.open ? i18nT(refused ? 'components.voiceDisabledModal.open_settings' : 'desktopAgent.panel.voice_setup') : ''
+  /** Why, when its provider cannot run: its own words, or ours when its check failed. */
+  const voiceRefused = voice.setup.open && refused ? { failed: refused.error, words: speechProviderRefusal(refused.error ? null : refused.reason, refused.error ? '' : refused.action?.label) } : null
 
   /** Settings > Voice, in the main window: this window keeps its one chat. Any
    *  pop-out channel reaches the main window's one applier (`appShell`), which
@@ -1179,6 +1209,7 @@ export function useDesktopAgentPanel() {
 
   // By the stream's code: the message is text in the language it failed in.
   const voiceModelMissing = voice.voice.errorCode === 'stt_model_missing'
+  const voiceNeedsSettings = voiceModelMissing || voice.voice.errorCode === CODE_PROVIDER_UNAVAILABLE
 
   return {
     state,
@@ -1189,6 +1220,7 @@ export function useDesktopAgentPanel() {
     cardsEnded,
     live,
     listening,
+    sendsHeard,
     speaking,
     sending,
     sendingWords,
@@ -1205,6 +1237,7 @@ export function useDesktopAgentPanel() {
     startInput,
     stopListening,
     stopReply,
+    closePanel,
     text,
     setText,
     error: error || (controlFailed && live ? i18nT('desktopAgent.panel.action_failed') : ''),
@@ -1215,12 +1248,14 @@ export function useDesktopAgentPanel() {
     micBlocked,
     fieldAsked,
     voiceOff,
+    voiceRefused,
     openVoiceSettings,
     // With no speech model downloaded another try fails the same way, so the line
     // names the way out in place of the stream's "try again".
     voiceError: voiceModelMissing ? i18nT('components.voiceDisabledModal.model_not_downloaded_open_settings') : voice.voice.error,
-    /** The voice failed for that cause: the face offers Open settings, not Retry. */
-    voiceModelMissing,
+    /** The voice failed for that cause, or its provider cannot run until the person
+     *  signs in or sets it up: the face offers Open settings, not Retry. */
+    voiceNeedsSettings,
     feed,
     chatReady: own.showChat,
     chatFailure: own.failure,

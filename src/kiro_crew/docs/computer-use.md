@@ -820,6 +820,14 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
 - **The panel.** It rests as a small round button with the Kiro ghost, at the top
   of the screen under the middle of the menu bar. Click the ghost to type. The panel
   grows to the right and down from the ghost, and the ghost never moves.
+  To close it, point at the ghost and click the small **x** beside it, or choose
+  **Hide Ask Kiro Crew** from the menu bar icon. While you type or it listens, the
+  **x** is at the end of the row, and ends the listening too. Rest the pointer on the
+  **x** to read what it does and how to open the panel again. When you come from another
+  app, the first click on the panel only brings you to it, except on the **x**, which
+  closes it at once. Escape closes it too while the panel has the
+  keyboard. What you typed is kept. Your shortcut or the menu bar icon brings the
+  panel back; it does not come back by itself. While a request runs, **Stop** is there instead.
   1. Ask, and the panel folds back to the ghost. A ring around it turns while it
      works, and **Stop** stays beside it, in the same place for the whole run. A
      small arrow after it says a click opens the run.
@@ -848,7 +856,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
      then goes away. Point at it, or move the keyboard focus to it, to keep it longer.
      A run you have open as it ends stays open until you close it.
      A run that did not get done shows a warning triangle and what failed, with the
-     error under it when there is one, and it stays until you open it or ask again.
+     error under it when there is one, and it stays until you open it, close it with its **x**, or ask again.
 
   Leave the field empty and click elsewhere, and the panel goes back to the ghost,
   unless a permission is still off: then it stays open with its Permissions card.
@@ -901,7 +909,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   aloud, it says Reading aloud.
   Listening ends with Stop or **Stop listening** (a small button with a stop sign
   in a circle and its name, beside the ghost; while it reads a reply aloud it is
-  **Stop reading**, which stops only the reply and keeps listening), Escape twice (also with the panel open),
+  **Stop reading**, which stops only the reply and keeps listening), Escape twice (also with the panel open), the **x** (which also closes the panel),
   your shortcut (which sends what you are saying, after any text you can see in the field; text a card or a reply covers stays there), switching to typing, typing in
   the field, Computer Use or **Streaming** turned off, the panel going away
   (turning the agent off, as Clear shortcut does, or anything else that hides

@@ -4,7 +4,9 @@
  * and the sentences a sign-in failure is shown as. Pure logic, no JSX; read by
  * `RemoteCrewPanel.tsx` and its two component owners.
  */
+import { queryOptions } from '@tanstack/react-query'
 import {
+  api,
   type LaunchJob,
 } from '../../api/client'
 import {
@@ -18,6 +20,13 @@ import type { SizeTier } from '../../utils/crewSizeTiers'
  *  status list is the shared one in utils/remoteCrew, so the Members page's
  *  cloud panel and this one classify a launch the same way. */
 export const isInProgress = (j: LaunchJob) => launchIsInFlight(j.status)
+
+/** The launcher policy, read before its copy button shows: Safari refuses a
+ *  clipboard write that starts after the click has waited on the network. */
+export const launcherPolicyQuery = queryOptions({
+  queryKey: ['cloud', 'iam-policy'], queryFn: () => api.cloudIamPolicy(), retry: false,
+})
+export type LauncherPolicy = Awaited<ReturnType<typeof api.cloudIamPolicy>>
 
 /** Remembered across navigation — see the state declarations for why. */
 export const CLOUD_PROFILE_KEY = 'mc-cloud-profile'

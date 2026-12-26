@@ -989,6 +989,7 @@ async def on_gateway_startup(
     """
     if not _lifecycle_dispatcher:
         return
+    from kiro_crew.apps.backend_runtime.restart import boot_refusal
 
     # list_apps() walks the apps dir (two file reads per app) — off the loop.
     installed = await asyncio.to_thread(list_apps)
@@ -1037,6 +1038,21 @@ async def on_gateway_startup(
             # denied apps need no record (the reconciler ignores them).
             if manifest_declares_hooks(app_info):
                 await record_hook_antichurn_signature(name, app_info)
+            continue
+
+        # What the start of its backend asks. Nothing of the app is removed: its jobs stay
+        # and are refused when they fire (``mcp_cron_vet._vet_app_owner_enabled``), and with
+        # nothing recorded the hook reconciler asks again and loads it once it is admitted.
+        excluded = await asyncio.to_thread(boot_refusal, name)
+        if excluded:
+            logger.warning("Startup: hooks and crons of app %s not loaded: %s", name, excluded)
+            sel().log_api_access(
+                caller="gateway",
+                operation="app_hooks_boot",
+                outcome="denied",
+                resources=f"app={name}",
+                error=excluded,
+            )
             continue
 
         # Reconcile app-declared crons into the running scheduler.
@@ -1154,6 +1170,18 @@ async def on_gateway_startup(
 _BACKEND_STOP_BUDGET_SECS = 6.0
 
 
+def _apps_never_loaded(enabled: list[dict[str, Any]]) -> list[str]:
+    """The apps of *enabled* that declare an ``on_shutdown`` hook and that this gateway has
+    not loaded."""
+    names = []
+    for app_info in enabled:
+        backend = (app_info.get("manifest") or {}).get("backend") or {}
+        name = app_info.get("name", "")
+        if (backend.get("hooks") or {}).get("on_shutdown") and loaded_hook_manifest(name) is None:
+            names.append(name)
+    return names
+
+
 async def on_gateway_shutdown() -> None:
     """Called during gateway shutdown — invoke on_shutdown hooks for enabled
     apps, then stop the backend processes this gateway spawned.
@@ -1176,6 +1204,8 @@ async def on_gateway_shutdown() -> None:
     retained prior-generation orphan record stays recoverable by the next
     boot's stale-reap.
     """
+    from kiro_crew.apps.backend_runtime.restart import boot_refusal
+
     try:
         # list_apps() walks the apps dir (two file reads per app) — off the
         # loop. Inside the try: the sweep in the finally block must run even
@@ -1185,7 +1215,14 @@ async def on_gateway_shutdown() -> None:
         enabled = [a for a in installed if a.get("enabled")]
 
         if _lifecycle_dispatcher and enabled:
-            invoked = await _lifecycle_dispatcher.dispatch_shutdown(enabled)
+            # An app that was never loaded because the host's policy excludes it has
+            # nothing to stop, so none of its code runs here either.
+            excluded = [
+                name
+                for name in _apps_never_loaded(enabled)
+                if await asyncio.to_thread(boot_refusal, name)
+            ]
+            invoked = await _lifecycle_dispatcher.dispatch_shutdown(enabled, skip=excluded)
             if invoked:
                 logger.info("Shutdown hooks invoked for: %s", ", ".join(invoked))
     finally:

@@ -121,6 +121,8 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 | `config/loader_credentials.py` | Credential keys (`CRED_*`, `CREDENTIAL_KEYS`, named by [code-style](../common/code-style.md)), the `.env` reader and its decoder, `secret://` env resolution, the `kiro-cli` API-key injection, the dashboard port. |
 | `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `pending_saved_workspace_root` (the gateway boot's "saved root not there yet" check, see [Workspace Root](#workspace-root)), `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
 | `config/bot_loss.py` | `holdings`: the Bots and named memory stores of a document, names only; `bot_loss` / `bot_loss_refusal`: whether a `config.json` write would drop every Bot or every named memory store |
+| `config/config_history.py` | The kept earlier versions of `config.json`: which there are (`copies`), keeping one (`keep`), and why the last one could not be kept (`failure`). See "Earlier versions" below. |
+| `config/config_history_writes.py` | When a version is kept: `keep_replaced` and `keep_version` around each write (called by `endorsing` alone), `keep_loaded_config` at each gateway load. Imported only by a write or the gateway, never by a process that just reads settings. |
 | `config/loader_document.py` | Document I/O: `_raw_config`, `read_config_for_update`, the publish floor, `write_config_atomically`, `update_config_locked` and its lock, the meta stamp, the unsandboxed-exec policy and `acp_backend_declared` read from the raw document, and the validated-document cache fingerprint. The config-writer scans exempt it with `loader_config.py` (`save`). |
 | `config/write_provenance.py` | The record of the latest `config.json` / `config.local.json` / `refresh_chains.json` inode this gateway process published (read from the staged descriptor, held open), vouched for from each file of the bounded run of its own saves that led to it, with its per-process nonce, read by the Linux launcher's pin (security.md). Written by `write_config_atomically` and the refresh-token store; logs under `kiro_crew.config.loader`. |
 | `config/loader_builders.py` | The load-time field readers, the security clamp and its SEL event, the agent, session, telemetry and dashboard `_build_*` helpers, the harness-choice mapping (`_read_backend_choice`, `_stored_agent_dict`, `_restore_stored_harness_fields`), and the loop-stall and managed-launch readers. |
@@ -130,6 +132,162 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 | `config/loader_config.py` | `KiroCrewConfig`: fields, `load`, `to_dict`, `save`, model, effort and credential resolution, and the provider factory. |
 | `config/loader_pipeline.py` | The load pipeline (`ConfigDocument`, `read_config_document`, `build_config`, `persist_write_back`) and the one-call loaders built on the class (`workspace_dir_for`, `default_project_dir`, `load_config_with_content_stamp`, `load_loop_stall_exit_after`). |
 | `config/syntax_report.py` | The person-facing report of a `config.json` / `config.local.json` that does not parse: `find_config_syntax_errors` reads each file as it is on disk (read-only, never repaired or moved, a FIFO or device refused through `loosening_provenance.read_regular_with_retry` as the loader refuses it) and returns the path, the line and column the loader stops at (line ends read as `read_config_text` reads them, so a lone CR ends a line; for a file that is not UTF-8, those of the first byte that does not decode), the parser's reason, one fix (a missing comma names the line it belongs at the end of, or its column when the line goes on; a comma is added only before a next value and removed only before a closing bracket, else the fix names the line and column) and the `<path>.bak` migration copy when one exists. It quotes no text of the file, so a credential on the broken line (quoted or not) never reaches the terminal, the log or the bell. A broken `config.local.json` says `config.json` still applies, since the loader drops only the overlay. Where the sandbox seals these files `loosening_provenance.reconcile` serves a parseable endorsed copy instead of the disk bytes (the report asks `reconcile` itself), so the report says the last approved settings are in effect and the fixed edit must be applied in Settings > Security or with `kirocrew config pending`, not that defaults run. The gateway prints it to stderr and the log once it is ready and keeps one critical `system.agent` bell note keyed `config-syntax-error` (`notifications/config_syntax_note.py`): a restart whose stored note carries the same body rings nothing, and the first start that finds the files parse removes it. The report's "will not save over the file" sentence rests on `save()` and `read_config_for_update()` refusing an unparseable file (above), and names the interactive writer that resets the reported file on purpose (`on_corrupt="reset"`): `kirocrew config set --local` for the overlay, `kirocrew config set --file` for `config.json`. |
+
+**Earlier versions of `config.json`.** `config/config_history.py` keeps one file per version in
+`<data home>/config-history/<UTC time it took effect>[-<microseconds>us]-<digest>.json`; the
+microseconds, how long it was in effect, are added once it is replaced (after the clock was set back they
+come from the file's own write time, and a version saved before that counts as settled). `endorsing` keeps the version
+a write replaces before the write (the endorsed copy where the seal applies, else the file on disk)
+and the version it wrote after it. The config watcher keeps the version it loads
+(`keep_loaded_config`, on every load, and always the text that load parsed, not a second read; the
+version the gateway booted with comes first, in a worker thread, so it holds up no start; one that was
+replaced by then goes by its file's time before the versions that took its place), so what an editor or a script
+wrote is held before the next outside write replaces it; an edit still pending is not in effect, so
+it is a version only once applied. One that is discarded, or that a restore replaces, is set aside (below)
+and never listed. The same goes for the file beside an endorsed copy that is there but cannot be read or
+parsed: what was in effect is not known then. The watcher waits up to 2 seconds for the config lock,
+in its worker thread, then goes on without it. It takes no lock, and so leaves no `.lock` file, for a
+`config.json` that links out of the data home (`_inside_data_home`, as the load's write-back asks); a load
+without the lock deletes no version, so there the next save does. A half-written file does not parse, so it is no version
+and pushes none out, and the next load keeps the finished one. The digest leaves out `meta`, whose time stamp every
+save changes, and content equal to the newest copy is not kept twice; a newest copy
+that is damaged (its content no longer matches the digest in its name) is written again under its own name, with its own time. Content that is not a JSON
+object is never kept as a version. The snapshot restore, which installs by copy, moves the file it replaces to
+its own backup folder instead.
+
+Kept: new versions and older ones are counted apart, so neither takes a place from the other. A count is of
+files: going back and forth between two contents makes a new file each time.
+
+- New, up to 200 files: every version written in the last 24 hours, and the 20 newest whatever their age. One
+  of these can go only when there are more than 200. Then those that were in effect for less than 10 minutes go
+  first, oldest first; the 20 newest, and the ones that the rule below picks among the new ones, stay.
+- Older, up to 37 files: all others, and only what this rule picks among them stays: the 10 newest of these older
+  ones, the 10 newest that were in effect for 10 minutes or longer, the longest-lived one between each two of
+  those, and the last of each of the 7 newest days with a change. So a day of 200 quick saves shrinks to about 30
+  to 50 files at the first save after it is over.
+
+Versions are deleted (`config_history.prune`) only once a new `config.json` has landed: at the end of
+`endorsing`, and when the gateway loads a file that another program wrote. Before a write there is only keeping.
+So a write that fails, is refused or is killed on the way deletes no version, "nothing was changed" holds for the
+list too, and more than 237 files can be there until the next write that lands. A write that keeps failing does not
+pile up copies: the content it would replace is the newest version already. The copy a gateway start keeps, a load that did
+not get the config lock, and a save whose own copy could not be kept delete none either. Nor do two writes that the
+program makes on its own (`write_provenance.upkeep`): the load's write-back of an old or emptied file, which
+every command does first, `config restore ID` included, and the version stamp at a gateway start. The config
+watcher's load is not one of them: it deletes when its write-back lands, also for an upgrade that an earlier load
+could not write. Any other write of
+the program that lands, such as a one-time repair at a gateway start, counts as a save and deletes as one. A restore
+that lands can delete day-old versions that its own list still showed, never the one it puts back or the one it
+replaces.
+
+The age is counted from the later of two times: when the copy was written, and when its version took effect,
+which is always after the version before it. So an old time from `cp -p`, a clock that was set back, or one that
+was behind and is put right does not make a version look old. Two cases are left to the 20 newest: a clock that
+jumps ahead by a day or more, which looks like a day without a save, and a clock a day or more behind while no
+earlier version was there. A copy holds whatever secret the
+file held: the folder is 0700 and the files 0600, every agent sandbox hides it
+(`sandbox_leaves._CREW_HIDDEN_LEAVES`), the file tools refuse it, and no log line, note or command
+prints a value from one. A secret that the owner removes from `config.json` stays in the versions that
+held it until the rules above delete each of them, which has no fixed end. To clear it at once, the owner
+saves without it first (that save keeps the version with it) and applies the edit if it is held for review
+(Apply keeps that version too), then deletes the files inside `config-history` and `config.json.bak`, the copy
+from before the last upgrade, by hand; saves go on, and the earlier versions are gone. A removed key still
+works until it is revoked where it was issued.
+
+A copy that cannot be written does not cost the owner the save. The save lands, a warning names the
+folder and the system's reason (a terminal command prints it), and the gateway raises one bell note
+per run of failures, not per save and not again once deleted
+(`notifications/config_history_note.py`), acknowledged once a copy is written again, by any process.
+Only two writes do not go ahead without the version they replace: a restore, and an owner's write
+that drops every Bot, a single one included, or whose old file cannot be read to tell. An owner's
+write is one with `allow_bot_loss=True` or the Apply or Discard of a held edit. Those and a restore
+first set the file itself aside when no copy of it can be kept: it gets a second name,
+`set-aside-<time>-<4 hex digits>-config.json` in `config-history`, not listed by `config restore`. After each such
+write the 20 newest stay (`drop_old_set_aside`); only regular files of this account with a name of exactly
+that form are ever deleted. A hard link needs no room for a second copy; where the
+disk gives none, as to another disk, a file that can be read is copied to that name. Nothing is put
+beside `config.json`, where a sandbox could read it. This also holds for `config edit` over a file that
+does not parse, so that one leaves no `config.json.unreadable`. When the write lands, the log, which a
+terminal command prints, says how to use it (paste its text into `config edit`, which also takes a file
+with no Bots; `config set --file` refuses both that and a path in this folder), and it is made 0600; when the write fails, the second
+name goes and the live file keeps its mode. When the folder takes nothing, those two writes are refused
+with `ConfigWriteRefused`, nothing changed: one sentence on what happened, one on what to do. Every
+other write goes ahead with the warning.
+
+**The names `config.json` and its endorsed copy are never empty.** No step of a write through
+`endorsing` or of `config restore` moves or deletes either file; the only step that takes a name is the rename that puts the new content there. A load that finds
+no `config.json` starts with defaults and no Bots, and one that finds no endorsed copy takes an edit
+nobody approved. So an endorsed copy that cannot be read is made readable where it is
+(`replacing_config`): its mode goes back to 0600 when it is this account's own regular file, no link,
+judged and changed through one open handle on Linux. Anything else there refuses the restore, and so
+does a folder, a pipe, a link that leads to one, or a link to a file that is not there at `config.json`.
+`test_no_restore_leaves_a_name_empty` and `test_no_other_write_leaves_a_name_empty` watch every rename,
+unlink and link. A snapshot restore and a **Replace** import do not go through `endorsing`, and keep the
+same rule for `config.json` and `config.local.json` (`settings_swap.py`): under the config lock they stage
+the new file, copy the old one to their own backup folder (on Windows with its access list and read-only mark), sync both
+folders, then rename the new one over it. A failed restore renames the old one back over it and keeps what
+it replaces as `<name>.replaced` in the backup folder, because that can hold a save made since. A file that
+only fills a free name never replaces one that appears meanwhile. A save that waited for the lock looks
+again at which file a symlinked `config.json` leads to (`_locked_target`), since a restore puts a file in
+the place of the link. An old file that other accounts may use, or that cannot be copied (unreadable, two names, a full disk), gets a second
+name in the backup folder instead, so nobody's access to it changes. A shared one is never copied. On macOS the backup folder's own access list is
+cleared before a copy, which would take grants from it. One that can have
+neither is kept, and the restore is refused and says
+to move it away (`import_path_refused` in the dashboard). A file that another program writes while the old
+one is copied is kept, and the restore is refused; one that ignores the config lock and writes after that
+check, before the rename, is overwritten, as in every save. A process
+killed at any step leaves the old file or the new one, whole
+(`test_snapshot_replace_config_never_absent.py`). The one exception is a Windows junction or folder link at
+the name: it leads to a folder, so no settings were read through it, and it is moved aside first.
+
+The history folder must be this account's own (`_own_folder`): a real folder, no link or junction, and
+on POSIX with this account as its owner; its mode then goes back to 0700. Windows gives no owner id to
+ask for, so there a real folder is enough: it takes the owner-only access list of the data home. Only
+this folder is judged, never the ones above it. One that is not the owner's counts as a folder that
+takes nothing.
+
+`kirocrew config restore` (`cli_config_restore.py`) lists the versions with their time, Bots and
+memory stores, and puts one back through `update_config_locked`. It is the way back when other
+writers refuse, so it works on a full disk, over a file that is `{}`, cannot be read or does not parse
+(one nested too deep to parse included; set aside first; `replacing_config` holds the config lock from the first check to the end), and over an outside edit held for review, which
+it keeps and names. A copy whose content does not match its digest is counted as damaged and is neither
+listed, restored nor offered as an undo. It prints the command that undoes it when the
+replaced version was kept. With no room even for the new file it changes nothing and says how much to
+free. It says that a version also brings back the keys and tokens it was saved with. The version's own
+`meta` stays, because the one-shot migrations read it. Only settings go back,
+never chats, memories or Bot folders. `config.local.json` and the other protected files have no
+history. The write itself is `config_put_back.put_back`, which the dashboard card below also uses.
+
+**Bots that something else took out.** `config/bots_missing.py` keeps the Bots the gateway last knew.
+The watcher shows it each version it loads (`loaded`), and each save of the gateway's own process shows
+it the version the save replaces (`own_save`). Bots missing there were taken by an editor, a script or
+another process. Half of them or more, one of one included, is a loss. What the gateway's own save
+removes is never one, however many, so an owner who deletes Bots in the dashboard hears nothing; a
+**Replace** import is the owner's too (`owner_replaces`). A Bot is the same when its row, its `member_id`
+or else its name is there, so a rename is no loss, and one Bot stands for one other only, two rows with
+one `member_id` included. A load that ran beside
+a save says nothing, because it may hold the version from before it. At a start the version that was
+newest in the history before the gateway's first save is compared with the file (`started`), so a write
+made while the gateway was down counts, unless another Kiro Crew process saved over it before the start.
+When the file does not parse then, the first load that does is compared, unless the owner was told of that
+version or kept it. No version is kept of "no file", so after a deletion the owner was told of or kept, a
+newest version from before it (the mark names it) is not compared with at the next start. What the owner
+kept counts at a start only while that named version is still the newest; once another version is saved, the
+same file is a loss of what that one held. A second loss before the owner answers keeps the way back to the version from before the first.
+A loss holds times, counts and version ids, never a name or a setting. It ends when the owner answers, or
+when more than half of its Bots are back in a version this process saw, never in a kept one alone. It
+opens, and an undo opens it again, only once it is written down; until then each heartbeat tries. The same holds for the end of
+one: a card whose record cannot be removed stays until it can. While it is
+open it notes each version that takes effect, so a start on that version finds nothing new. The open loss, or the version the owner chose to keep, outlasts
+a restart in the `open-loss` mark in `config-history`, which every sandbox hides. It is never read from
+the notification log, because an agent can write there.
+`notifications/config_loss_notes.py` tells the owner, in the heartbeat's 30-second config sync, on
+`system.approval`. Three notes exist: Bots are missing (with a link to the card,
+[security](security.md)); a save that would remove every Bot or every named memory store was refused
+(once per run, no button, because nothing was lost); and the sandbox is off on a host that can run one
+(once each time it goes off, restarts included; not with `agent.sandbox_allow_no_isolation`). The refused
+save can be another process's, so `config/owner_marks.py` leaves a one-word file for it in
+`config-history`, and another one there remembers that the sandbox note was sent. A mark never fails a save.
 
 **Sandbox-loosening content provenance.** `config/loosening_provenance.py` stores the exact
 bytes of every gateway write of `config.json` / `config.local.json` (at
@@ -271,14 +429,16 @@ load), the
 heartbeat, lite, knowledge, guest and dashboard-manager specs, their `cc_model` sidecars and
 the knowledge pool's model
 keep what the spec already carries (`_model_kept_while_torn`), which covers a process that
-started on such a file and has no earlier settings. `_load_existing_config` reads
-`agent.json` first, so a rebuild whose main spec is current still holds, and re-filters the
-kept specs, while `agent.json` cannot be read; a FIFO or folder in its place, or a link whose
-target is gone, raises rather than blocking or reading as absent. `rebuild_agent_config` ends such a cycle the way it ends one whose main spec cannot be
-read (`_skip_unreadable_main_spec`): the sibling installs and the fork pass still run, every
-spec Kiro Crew owns that an installer could not rebuild is kept and re-filtered through the
-current ceiling in place (`_refilter_kept_owned_specs`), and a fork refresh records each fork
-failed. Every other raw reader of the file keeps its
+started on such a file and has no earlier settings. A main spec that parses is refreshed
+without `agent.json`, so a torn `agent.json` does not hold it; a FIFO or folder in its place,
+or a link whose target is gone, raises rather than blocking or reading as absent. Each spec
+built from `agent.json` then fails and is kept: a main spec rebuilt from defaults holds, and
+`rebuild_agent_config` ends that cycle the way it ends one whose main spec cannot be
+read (`_skip_unreadable_main_spec`); a derived spec is held for the maintenance retry. Either
+way the sibling installs and the fork pass still run, and every spec Kiro Crew owns that an
+installer could not rebuild is kept and re-filtered through the current ceiling in place
+(`_refilter_kept_owned_specs`). While `config.json` cannot be read, a fork refresh also
+records each fork failed. Every other raw reader of the file keeps its
 default, and `test/test_crew_config_unreadable.py` lists each one with what it answers. The
 pending diff and Apply compare values type-strictly (`strict_json_equal`: `true` is not `1`),
 and an on-disk document nested past `MAX_DOCUMENT_NESTING` (or one the decoder cannot parse
@@ -1589,8 +1749,8 @@ refuses before the endorsed copy or the file changes, and names a pending outsid
 since `config edit` refuses while one is held. `config set --file` runs the same check before it
 records any acknowledged choice. Deleting the last Bot is one row,
 and its store record stays, so it is written. The writes that may drop them all are
-`kirocrew config edit` and the prune of uninstalled package Bots, which pass
-`allow_bot_loss=True`, and Apply or Discard of a pending change. A **Replace** import and a
+`kirocrew config edit` and the prune of uninstalled package Bots, which pass `allow_bot_loss=True`,
+`kirocrew config restore`, and Apply or Discard of a pending change. A **Replace** import and a
 snapshot restore install the file directly, so this check does not run on them. Two explicit, user-invoked paths replace
 the document instead: `kirocrew config set --file` installs the given file
 whole (under the same lock and the same Bot check, with `on_corrupt="reset"`, so it also overwrites a
@@ -1660,8 +1820,9 @@ from every judge decision, so a write of either, by its dotted key or inside an
 object above it, is held to the Settings PATCH spec's type, length bound and pattern (a
 `null` passes, as it does on a stored leaf). The
 other model pins take any id here, because an id no catalog claims (a regional
-Bedrock profile) reaches the wire unchanged. The one value refused at `agent.model`,
-`agent.role_models.*` and `agents.<name>.model` is `auto:jev` (any case, surrounding
+Bedrock profile) reaches the wire unchanged. At `agent.model`, `agent.role_models.*` and
+`agents.<name>.model` a value that is neither text nor `null` is refused, and the one
+text refused is `auto:jev` (any case, surrounding
 spaces ignored), the chat picker's Auto (decision model) entry
 (`settings_value_error`, by its dotted key or inside an object above it): no backend
 serves it as a model id, so a stored one leaves new chats unrouted.
@@ -2530,7 +2691,18 @@ runs three stages in `config/loader_pipeline.py`, each callable on its own:
 |---|---|---|
 | `read_config_document() -> ConfigDocument` | Draws the load-order ticket, takes one fingerprint stat pass of both files, and serves the cache entry that fingerprint names or reads, merges, repairs, validates, clamps and caches the document (a security clamp that fires records a SEL event; a repair that drops the `agents` value or an agents entry sets `agents_repaired`, which marks `agents` degraded for that load only and rides the cache entry, so a crewmate it drops does not read as deleted and a fixed file stops deferring the live appliers). Reports superseded defaults, and on a disk read decides which ones are adoptable and whether the legacy `skills.lazy_load` rewrite is due. | Raise for a missing, unreadable or malformed file, or write a config file. |
 | `build_config(doc, config_cls=KiroCrewConfig) -> KiroCrewConfig` | Reads `doc` and the process-wide sticky set of degraded-section observations, and extends that set. Extracts and degrades every section, runs the section builders, assembles the config and captures unknown sections and keys from the base view. Applies the fail-closed overrides for what it finds degraded itself or the sticky set records: Temporary memory mode for a degraded dashboard section or file, and publish denial for a malformed narrowing. An unloaded document (neither file read) gives the field defaults plus the seeded default crew, with the project-skills off-switch an unreadable file leaves. | Any filesystem I/O, a read-stage repair (the agent off-switch coercion, validation, the security clamp), or the write-back. |
-| `persist_write_back(cfg, doc)` | Returns at once for an unloaded document. Otherwise decides the pending migrations, seeds the default crew and `default_agent` into `cfg`, writes the delta under the lock, moves `cfg` to each confirmed adoption, records the `connections_ui` marker, and drops the cache when an adoption did not land. | Write after a load that degraded a section, create `config.json` (a home with only `config.local.json` keeps a crew the load seeds in memory), or raise. |
+| `persist_write_back(cfg, doc)` | Returns at once for an unloaded document. Otherwise decides the pending migrations, seeds the default crew and `default_agent` into `cfg`, writes the delta under the lock, moves `cfg` to each confirmed adoption, records the `connections_ui` marker, and drops the cache when an adoption did not land. | Read or write `config.json` for an upgrade on the event loop (below), write after a load that degraded a section, create `config.json` (a home with only `config.local.json` keeps a crew the load seeds in memory), or raise. |
+
+**An upgrade is written only off the event loop.** Many loads run on the loop, and a write
+keeps the version it replaces, which lists a folder. There `_persist_config_migration` returns
+before it reads or writes a file, and the load gives the upgraded values from memory: the
+workspaces, the seeded crew and `default_agent`, the plain-session template,
+`verify_with_slack` and `connections_ui`. `skills.lazy_load` and a default adopted on its own keep the stored value there
+until a load in a thread has written the change, because memory follows only a confirmed
+write. The first load of every command runs before its loop starts, and the gateway's own is in a
+thread. A load that could not write, on the loop or because another writer held the lock,
+has `live.reread_on_next_tick` make the watcher load again within one poll interval, also when no
+file changes, until the upgrade is written.
 
 A `ConfigDocument` carries what the read tells the later stages: the ticket, the
 path, `data`, whether a file `loaded`, the content digest, `base_unreadable`, the
@@ -3647,6 +3819,7 @@ through `call_soon_threadsafe`. The force flag matters independently of the
 wake — the fingerprint is mtime-based, and a coarse filesystem clock can make a
 write invisible to it, so a kicked cycle reloads whether or not the fingerprint
 moved. Safe from any thread and a no-op in a process with no watcher (the CLI).
+`live.reread_on_next_tick()` sets the same flag without the wake.
 
 **One reload, one diff, one dispatch.** A cycle performs exactly one
 `KiroCrewConfig.load()` off the loop, so the `publish_*` snapshots the loader
@@ -5001,7 +5174,7 @@ pass `--profile`.
   - Both verbs are owner-only, through the audited
     `require_owner_dashboard_request` gate.
   - The GET returns the binding (`profile`, `boundDir`), the picker's names
-    (AWS Control registry names plus mapped values, charset-checked) and a health
+    (the deploy profile registry's names plus mapped values, charset-checked) and a health
     word. The health word is `ok`, `expired` (an SSO or `aws login` profile whose
     `aws_consent.probe_identity` fails) or `unavailable`. No account id, ARN or CLI
     text is returned. The pill is not told which of the two sign-ins ran out, so its
@@ -6216,6 +6389,13 @@ add; readers of copies (the pod seed and export bundles) and `agent._load_json` 
 `user_json.strip_utf8_bom` directly. Writers emit plain UTF-8, so a locked write
 removes the mark. `test/test_config_json_bom.py` walks the source by AST and
 allows a direct read of the live files only inside `read_config_text`.
+
+A file nested too deep to parse raises `json.JSONDecodeError` in `read_config_text` and
+`read_endorsed_config_text`, not the `RecursionError` of `json.loads`. So every reader gives it the
+answer it has for a half-written file (`test/test_config_too_deep_readers.py` compares the two for each),
+and a new reader needs nothing of its own. `any_depth=True` returns the text all the same. It is for a
+caller that catches `RecursionError` where it parses (the load, the agent spec builder, the governance
+scan) or that hands the text to the owner to repair (`kirocrew config edit`); the same test names them all.
 
 A file that is not UTF-8 raises `resolution.ConfigNotUtf8Error` there, a
 `UnicodeDecodeError` whose text is the path, the line and column of the first byte

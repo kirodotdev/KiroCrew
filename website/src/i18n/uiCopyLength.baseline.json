@@ -1,9 +1,6 @@
 {
   "keys": [
     "api.client.sign_in_url_not_verified_here",
-    "apps.awsControl.console.backup_restore_recovered_note",
-    "apps.awsControl.console.backup_shared_note",
-    "apps.awsControl.manifest.description",
     "apps.workflows.manifest.description",
     "components.agentSkillsEditor.skills_this_agent_template_loads_written_as_skil",
     "components.appstore.trustAppModal.aws_cli_desc",
@@ -73,7 +70,6 @@
     "pages.developer.featurePreviewsTab.decisions_provider_memory_cost",
     "pages.developer.featurePreviewsTab.decisions_provider_sagemaker_not_sending",
     "pages.developer.featurePreviewsTab.decisions_what_browser_step",
-    "pages.developer.featurePreviewsTab.intro.webhooks_where",
     "pages.hooksPage.hooks_run_shell_commands_on_chat_events_agentspa",
     "pages.mcpManagement.assessment.how_measured",
     "pages.mcpManagement.assessment.legend",

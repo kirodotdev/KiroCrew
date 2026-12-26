@@ -6,7 +6,8 @@ is a ``LaunchJob`` on the attach lane (``cloud/attach_engine.py``): ``launched_b
 app it was attached for, ``profile`` the destination, and ``attach`` the port, the remote
 user, the owner's acknowledgement, the app whose page asked, and the last preflight.
 
-Detaching never deletes, stops or changes the machine. It closes every forward, runs
+Detaching never deletes, stops or changes the machine. It closes every forward, takes the
+pods' Kiro API key off the host when it may hold one (``host_pods_key.remove_on``), runs
 ``down`` for each pod this product started there, ends the shared ssh connection and
 marks the record removed. It leaves ``~/kirocrew-host-pods`` on the host (the job, the
 shared clone and any pod folder a failed ``down`` left) unless the owner also asks to
@@ -18,7 +19,11 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import hashlib
+import logging
+import os
 import time
+from types import SimpleNamespace
 from typing import Any, Optional
 
 from kiro_crew.cloud import attach_engine as ae
@@ -29,6 +34,16 @@ from kiro_crew.constants import (
     parse_node_version,
 )
 
+logger = logging.getLogger(__name__)
+
+#: Refused: no app of that name is installed (any more).
+UNKNOWN_APP = "unknown_app"
+#: Refused: the app is installed, and which install it is cannot be read.
+INSTALL_UNREADABLE = "install_unreadable"
+INSTALL_UNREADABLE_TEXT = (
+    "the secret of this app cannot be read, so a machine cannot be kept for this install; "
+    "install the app again, then attach the machine"
+)
 #: Refused: the app already has ``app_hosts.max_attached_per_app`` attached hosts.
 ATTACH_LIMIT_REACHED = "attach_limit_reached"
 #: Refused: this app already has that destination and port, or its SSH account, attached.
@@ -36,11 +51,21 @@ ALREADY_ATTACHED = "already_attached"
 #: Refused: another app has that destination and port, or the SSH account it resolves
 #: to, attached now.
 ATTACHED_FOR_ANOTHER_APP = "attached_for_another_app"
+#: Refused: an earlier attachment of that machine is not detached yet.
+STILL_DETACHING = "still_detaching"
 #: The longest an attached host's ``down`` of one pod may take: longer than the regular pod
 #: ``down``'s wait, so a slow ``down`` is not taken for a lost host.
 DOWN_WAIT_SECS = 600
 #: The pods folder an attached host keeps until the owner cleans it.
 PODS_FOLDER = "~/kirocrew-host-pods"
+#: The sentence a detach adds when it took the pods' key off the host.
+KEY_REMOVED = "The pods' Kiro API key was removed from it."
+#: The sentence a detach adds when the pods' key could not be taken off the host.
+KEY_LEFT = (
+    "The pods' Kiro API key may still be on the host, in "
+    + PODS_FOLDER
+    + "/crew/.env: delete that file there."
+)
 
 
 class AttachRefused(Exception):
@@ -109,6 +134,38 @@ def _same_account(job: Any, facts: dict, port: int) -> bool:
     )
 
 
+def current_install(app: str) -> str:
+    """Which install of *app* this is, or ``""`` when that cannot be read. Blocking.
+
+    From the app's gateway secret (``crew_api_grant.install_of``): an update keeps it, a new
+    install under the same name has another, and no sandbox can write it. Hashed once more,
+    so the value in a launch record is no other record's identity of the app.
+    """
+    from kiro_crew.apps.crew_api_grant import install_of
+
+    install = install_of(app)
+    return hashlib.sha256(f"attached-host:{install}".encode()).hexdigest()[:32] if install else ""
+
+
+def is_of_current_install(job: Any) -> bool:
+    """Whether the app that has *job*'s app name now is the install it was attached for.
+    ``True`` for a host with no install on its record. Blocking."""
+    was = (getattr(job, "attach", None) or {}).get("install")
+    return not was or was == current_install(job.launched_by)
+
+
+def of_an_earlier_install(job: Any) -> bool:
+    """Whether *job* is known to be of another install than its app's name has now, so its
+    machine may be detached: not while the current install cannot be read. Blocking."""
+    was = (getattr(job, "attach", None) or {}).get("install")
+    return bool(was) and current_install(job.launched_by) not in ("", was)
+
+
+def _of_earlier_installs(jobs: list) -> set[str]:
+    """The job ids of *jobs* that :func:`of_an_earlier_install` holds for. Blocking."""
+    return {j.id for j in jobs if of_an_earlier_install(j)}
+
+
 async def create(
     state: Any,
     *,
@@ -121,7 +178,8 @@ async def create(
     """Record *destination* as a host attached for *app*, inside the owner's limit.
 
     Counted and created under the launch lock, so two attaches cannot both pass the limit.
-    *facts* lands in ``LaunchJob.attach`` beside the port and the time. Raises
+    *facts* lands in ``LaunchJob.attach`` beside the port and the time; its
+    ``install`` is the one of *app* that the caller admitted. Raises
     :class:`AttachRefused`.
     """
     from kiro_crew.apps.hosts_sdk import (
@@ -130,7 +188,6 @@ async def create(
         LIMITS_UNREADABLE,
         _limits,
     )
-    from kiro_crew.cloud import launch_job as lj
 
     hc = _hc()
     store = await hc._astore(state)
@@ -139,20 +196,42 @@ async def create(
         # The owner's limits are not known: attach nothing, as a launch starts nothing.
         raise AttachRefused(LIMITS_UNREADABLE, _LIMITS_UNREADABLE_TEXT)
     async with hc._launch_lock(state):
+        now = await asyncio.to_thread(current_install, app)
+        gone = await asyncio.to_thread(app_is_gone, app)
+        if not now and not gone:
+            raise AttachRefused(INSTALL_UNREADABLE, INSTALL_UNREADABLE_TEXT)
+        if gone or now != facts.get("install"):
+            # Uninstalled, or installed anew, since the caller looked it up. Its uninstall
+            # takes this lock to look for the app's machines, so one that is made here is
+            # found by it. The command line can do both with no lock of this process.
+            raise AttachRefused(UNKNOWN_APP, "no app of that name is installed")
         jobs, unreadable = await asyncio.to_thread(store.snapshot)
         if unreadable:
             # An unreadable record may be an attachment: the address and limit checks
             # cannot be completed without it.
             raise AttachRefused(LAUNCH_RECORD_UNREADABLE, UNREADABLE_TEXT)
         every = attached_jobs(jobs)
-        standing = [j for j in every if j.launched_by == app]
+        earlier = await asyncio.to_thread(_of_earlier_installs, every)
+        left = earlier | {j.id for j in every if j.removal_requested_at}
+        standing = [j for j in every if j.launched_by == app and j.id not in earlier]
         taken = [
             j for j in every if _same_address(j, destination, port) or _same_account(j, facts, port)
         ]
+        if any(j.id in left for j in taken):
+            raise AttachRefused(
+                STILL_DETACHING,
+                f"{destination} is still being detached; try again in a few minutes",
+            )
         if any(j.launched_by == app for j in taken):
             raise AttachRefused(ALREADY_ATTACHED, "this machine is already attached for the app")
         others = sorted({j.launched_by for j in taken})
         if others:
+            if await asyncio.to_thread(_all_gone, others):
+                raise AttachRefused(
+                    STILL_DETACHING,
+                    f"{destination} was attached for an app that is uninstalled; try again in "
+                    "about 10 minutes",
+                )
             raise AttachRefused(
                 ATTACHED_FOR_ANOTHER_APP,
                 f"{destination} is already attached for {', '.join(others)}; detach it there "
@@ -164,7 +243,9 @@ async def create(
                 f"the app has {len(standing)} attached and the owner allows "
                 f"{cfg.max_attached_per_app}",
             )
-        job = await asyncio.to_thread(
+        # One write: a stop after a first write with no ``install`` would leave a record that
+        # reads as one from before the field, which any install of the name may use.
+        return await asyncio.to_thread(
             lambda: store.create(
                 profile=destination,
                 region="",
@@ -172,13 +253,144 @@ async def create(
                 provider_id=ae.ATTACH_PROVISIONER_ID,
                 launched_by=app,
                 label=label or default_label(destination, str(facts.get("user") or ""), port),
+                attach={**facts, "port": port, "attached_at": time.time()},
             )
         )
-        job.region = ""
-        job.status = lj.DONE
-        job.attach = {**facts, "port": port, "attached_at": time.time()}
-        await asyncio.to_thread(store.save, job)
-        return job
+
+
+#: What an uninstall puts behind the app's name on its attached hosts. No app can have such
+#: a name, so an app installed later under the old one does not get them.
+UNINSTALLED = "#uninstalled"
+#: What the owner is told of a machine that an uninstall could not ask for.
+RETRIES = "Kiro Crew tries again within about 10 minutes while it is running."
+#: When the sweep detaches a machine that was asked for, and one that it has to find itself.
+LOOKS = (
+    "Kiro Crew looks every 5 minutes while it is running, and detaches it unless a pod is "
+    "being started or stopped there."
+)
+LOOKS_TWICE = LOOKS + " It looks twice before it does."
+#: How long an app has to be gone before the sweep asks for its hosts: one pass to the next.
+GONE_SECS = 240.0
+
+
+def app_is_gone(app: str) -> bool:
+    """Whether *app* is known not to be installed. Blocking.
+
+    Not when that cannot be told: the apps folder or the record cannot be read, or an
+    update of the app, one that a crash ended too, may have its files moved aside. A
+    built-in that waits for its registry copy has a record.
+    """
+    from kiro_crew.apps.manager import (
+        INSTALLED_META_FILENAME,
+        _record_absent,
+        _update_in_progress,
+        app_dir,
+        apps_dir,
+    )
+
+    try:
+        os.listdir(apps_dir())
+    except OSError:
+        return False
+    # A link that leads nowhere, at the record or at the app's folder, is not a missing one.
+    return _record_absent(app_dir(app) / INSTALLED_META_FILENAME) and not _update_in_progress(app)
+
+
+def _all_gone(names: list[str]) -> bool:
+    """Whether every app of *names* is gone. Blocking."""
+    return all(app_is_gone(name) for name in names)
+
+
+async def ask_for_gone_apps(state: Any, now: float) -> None:
+    """Ask for the hosts of every app that is gone to be detached.
+
+    For an uninstall that reached no gateway, and for what one could not write or did not
+    see: a full disk, or a record it could not read. It stops pods on the owner's machine,
+    so an app has to be gone on two passes that are :data:`GONE_SECS` apart. A host of an
+    earlier install needs no second look: the record of the later one says it. An app that is
+    installed, updated or removed right now is left for a later pass, so the hosts after
+    it do not wait for a build.
+    """
+    from kiro_crew.apps.manager import app_lifecycle_lock
+
+    hc = _hc()
+    store = await hc._astore(state)
+    jobs = await asyncio.to_thread(store.list)
+    before = getattr(state, "hosts_apps_gone_since", {})
+    since: dict[str, float] = {}
+    names = {j.launched_by for j in attached_jobs(jobs)}
+    # One that was asked to go already, and could not, is named as the uninstalled app's too.
+    for app in sorted(name for name in names if not name.endswith(UNINSTALLED)):
+        lock = app_lifecycle_lock(app)
+        if lock.locked():
+            continue
+        async with lock:
+            old = await asyncio.to_thread(_of_earlier_installs, attached_jobs(jobs, app))
+            if old:
+                async with hc._launch_lock(state):
+                    await asyncio.to_thread(ask_to_detach, store, app, only=old)
+            if not await asyncio.to_thread(app_is_gone, app):
+                continue
+            since[app] = before.get(app, now)
+            if now - since[app] >= GONE_SECS:
+                async with hc._launch_lock(state):
+                    await asyncio.to_thread(ask_to_detach, store, app)
+    state.hosts_apps_gone_since = since
+
+
+def _shown(job: Any) -> str:
+    """How a notice names attached host *job*: its label, and its address when that differs."""
+    port = ae.attach_port(job)
+    where = f"{job.profile}:{port}" if port else str(job.profile)
+    return f"{job.label} ({where})" if job.label and job.label != where else where
+
+
+def ask_to_detach(
+    store: Any, app: str, *, write: bool = True, only: Optional[set[str]] = None
+) -> list[str]:
+    """Ask for every host attached for *app* to be detached, as its uninstall does, and
+    return what the owner should know. Blocking.
+
+    Reaches no machine: the sweep (``hosts_sdk.expire_hosts``) detaches them, and asks
+    again for what failed here (:func:`ask_for_gone_apps`). A disable or an update never
+    calls this. *write* False only tells, for a process that is not the gateway: the two
+    would write over each other's copy of a record, and a pod's name with it. *only* names
+    the job ids to ask for, for the hosts of an earlier install.
+    """
+    told = []
+    pods = False
+
+    def change(job: Any) -> None:
+        job.removal_requested_at = job.removal_requested_at or time.time()
+        job.launched_by = app + UNINSTALLED
+
+    jobs, unreadable = store.snapshot()
+    for job in attached_jobs(jobs, app):
+        if only is not None and job.id not in only:
+            continue
+        text = f"{_shown(job)} was attached for {app}. {LOOKS if write else LOOKS_TWICE}"
+        try:
+            if write:
+                store.update(job.id, change)
+        except OSError as exc:
+            text = f"{_shown(job)} was attached for {app} and is not detached yet: {exc}. {RETRIES}"
+        if job.app_pods:
+            text += f" It then stops these pods there: {', '.join(job.app_pods)}."
+            pods = True
+        if folder_made(job):
+            text += f" {PODS_FOLDER} stays on the machine."
+        told.append(text)
+    if unreadable:
+        told.append(
+            f"{len(unreadable)} saved host record(s) could not be read, so a machine attached "
+            f"for {app} may be missing here. {RETRIES}"
+        )
+    if pods:
+        told.append(
+            "Pods on a machine that cannot be reached then keep running. To stop one, run this "
+            f"there: {recover_down()} <name>"
+        )
+    return told
 
 
 async def update_facts(state: Any, job_id: str, facts: dict) -> Any:
@@ -239,7 +451,30 @@ def recover_down() -> str:
     return f"KCHP_CONFINE=1 KCHP_SUDO=no python3 {job} down"
 
 
-def _left_behind(cleaned: bool, left: list[str], made: bool = True) -> str:
+#: The host job's ``down`` outcome for a pod it found nothing of (``host_pod_job.NOTHING_FOUND``).
+NOTHING_FOUND = "nothing_found"
+
+
+def _left_behind(
+    cleaned: bool,
+    left: list[str],
+    made: bool = True,
+    missing: tuple[str, ...] = (),
+    key_left: bool = False,
+    key_removed: bool = False,
+) -> str:
+    said = _left_behind_pods(cleaned, left, made)
+    if missing:
+        said = (
+            f"Nothing of the pods {', '.join(missing)} was found on the host, so none was "
+            f"stopped. {said}"
+        )
+    if key_left and not cleaned:
+        return f"{said} {KEY_LEFT}"
+    return f"{said} {KEY_REMOVED}" if key_removed and not cleaned else said
+
+
+def _left_behind_pods(cleaned: bool, left: list[str], made: bool) -> str:
     if not made and not left:
         return NOTHING_MADE
     if left:
@@ -253,51 +488,96 @@ def _left_behind(cleaned: bool, left: list[str], made: bool = True) -> str:
     return f"{PODS_FOLDER} stays on the host: the job, its shared clone and the pods' history."
 
 
-async def detach(state: Any, job: Any, *, clean: bool = False) -> tuple[Any, dict]:
+def detaching(state: Any) -> dict[str, Any]:
+    """The detach that runs now, by host id: its ``task``, and whether to ``clean``."""
+    running = getattr(state, "app_hosts_detaching", None)
+    if running is None:
+        running = state.app_hosts_detaching = {}
+    return running
+
+
+async def detach(
+    state: Any, job: Any, *, clean: bool = False, tell: bool = False
+) -> tuple[Any, dict]:
     """Detach attached host *job*: ``(updated record, {detached, pods_stopped, ...})``.
 
     Never deletes, stops or changes the machine itself. A host that cannot be reached is
-    still forgotten; the answer says what may still run there.
+    still forgotten; the answer says what may still run there. One detach runs per host, to
+    its end: a caller that comes while it runs gets its answer, and its wish to clean counts
+    until the clean's turn comes; after that it is refused. Raises ``AppHostRefused``
+    (``pod_busy``) when an up of the host does not end in time; the host then stays
+    attached, takes no new up, and the sweep detaches it once that up has ended.
+    *tell* rings the bell for what stays on the machine, for the sweep, whose answer
+    nobody reads.
     """
+    from kiro_crew.apps.host_pods_sdk import HOST_NOT_READY
+    from kiro_crew.apps.hosts_sdk import AppHostRefused
+
+    running = detaching(state)
+    now = running.get(job.id)
+    if now is None:
+        now = running[job.id] = SimpleNamespace(clean=clean, tell=tell, decided=False)
+        now.task = asyncio.ensure_future(_detach(state, job, now))
+        now.task.add_done_callback(lambda _done: running.pop(job.id, None))
+    if clean and now.decided and not now.clean:
+        raise AppHostRefused(HOST_NOT_READY, TOO_LATE_TO_CLEAN_TEXT)
+    now.clean = now.clean or clean
+    return await asyncio.shield(now.task)
+
+
+async def _detach(state: Any, job: Any, wish: Any) -> tuple[Any, dict]:
+    from kiro_crew.apps import host_pods_key as hpk
     from kiro_crew.apps.host_pods_sdk import close_job_forwards
     from kiro_crew.apps.hosts_sdk import _mark_removed, _mark_requested
     from kiro_crew.cloud import host_pod_scripts as hps
     from kiro_crew.cloud import host_pod_transport as tr
 
     await close_job_forwards(state, job.id)
+    hpk.stop_deliveries(state, job.id)
     if job.removed_at:
         return job, {
             "detached": True,
             "pods_stopped": [],
             "pods_left": [],
             "cleaned": False,
+            "key_left": False,
             "left_behind": _left_behind(False, []),
         }
     # Marked under the launch lock before the pods are read, so no new up starts a pod
     # this detach does not see; an up already let through ends before the read.
     job = await _mark_requested(state, job) or job
-    job = await _after_running_ups(state, job)
+    job = await _after_running_ups(state, job, wish)
     made = folder_made(job)
     transport = ae.engine_for_job(job).pod_transport(
         instance_id="", tag="", profile=job.profile, region=""
     )
+    # Every detach takes the key off first, whatever else fails after.
+    held = hpk.may_hold_key(job)
+    key_error = await hpk.remove_on(state, job) if made or held else ""
+    key_left = bool(key_error)
     stopped: list[str] = []
     left: list[str] = []
+    missing: list[str] = []
     reachable = True
     for name in builtins.list(job.app_pods):
         if not reachable:
             left.append(name)
             continue
         try:
-            await asyncio.to_thread(tr.run_verb, transport, "down", name, total_wait=DOWN_WAIT_SECS)
-            stopped.append(name)
+            answer = await asyncio.to_thread(
+                tr.run_verb, transport, "down", name, total_wait=DOWN_WAIT_SECS
+            )
+            (missing if answer.get("outcome") == NOTHING_FOUND else stopped).append(name)
         except tr.HostPodError:
             left.append(name)
         except Exception:  # noqa: BLE001 - an unreachable host is still forgotten
             left.append(name)
             reachable = False
-    cleaned = False
-    if clean and made and not left and reachable:
+    if key_left and reachable and (stopped or missing):
+        # A build that ran holds the key's lock, and its ``down`` above ended it.
+        key_left = bool(await hpk.remove_on(state, job))
+    cleaned, wish.decided = False, True
+    if wish.clean and made and not left and reachable:
         try:
             result = await asyncio.to_thread(
                 tr.bounded,
@@ -310,29 +590,78 @@ async def detach(state: Any, job: Any, *, clean: bool = False) -> tuple[Any, dic
             cleaned = False
     await asyncio.to_thread(transport.close_shared)
     updated = await _mark_removed(state, job)
+    key_left = key_left and not cleaned
+    # Read from the record as it is now: the app can be uninstalled while this waits.
+    if wish.tell or (updated or job).launched_by.endswith(UNINSTALLED):
+        _tell_of_what_stays(state, updated or job, left, key_left and held)
     return updated, {
         "detached": True,
         "pods_stopped": stopped,
         "pods_left": left,
         "cleaned": cleaned,
-        "left_behind": _left_behind(cleaned, left, made),
+        "key_left": key_left,
+        "left_behind": _left_behind(
+            cleaned, left, made, tuple(missing), key_left, held and not key_left
+        ),
     }
 
 
-async def _after_running_ups(state: Any, job: Any) -> Any:
-    """*job* read again once no up of it runs, or after :data:`UP_SETTLE_SECS`."""
-    from kiro_crew.apps.host_pods_sdk import _pending_names
-    from kiro_crew.apps.hosts_sdk import _hc
+def _tell_of_what_stays(state: Any, job: Any, left: list[str], key_left: bool) -> None:
+    """Ring the bell for the pods and the pods' key that may still be on a machine that was
+    detached: no page lists it any more. Never raises."""
+    if not left and not key_left:
+        return
+    app = job.launched_by.removesuffix(UNINSTALLED)
+    text = f"The machine was attached for {app} and is detached now."
+    if job.launched_by != app:
+        text = f"{app} is uninstalled and the machine is detached."
+    if left:
+        text += (
+            f" These pods could not be stopped there: {', '.join(left)}. To stop one, run this "
+            f"on the machine: {recover_down()} <name>"
+        )
+    if key_left:
+        text += f" {KEY_LEFT}"
+    what = f"Pods of {app}" if left else "The pods' Kiro API key"
+    try:
+        state.notify(
+            "update",
+            f"{what} may still {'run' if left else 'be'} on {_shown(job)}",
+            text,
+            meta={"app": app},
+            channel="system.apps",
+        )
+    except Exception:  # noqa: BLE001 - the detach stands
+        logger.warning("could not tell of what stays on %s", job.id, exc_info=True)
+
+
+async def _after_running_ups(state: Any, job: Any, wish: Any) -> Any:
+    """*job* read again once no up of it runs; refused after :data:`UP_SETTLE_SECS`."""
+    from kiro_crew.apps.host_pods_sdk import POD_BUSY, pod_work_runs
+    from kiro_crew.apps.hosts_sdk import AppHostRefused, _hc
 
     deadline = time.monotonic() + UP_SETTLE_SECS
-    while any(jid == job.id for jid, _ in _pending_names(state)):
+    while pod_work_runs(state, job.id):
         if time.monotonic() >= deadline:
-            break
+            raise AppHostRefused(
+                POD_BUSY, STILL_BUSY_TEXT + (NOT_CLEANED_TEXT if wish.clean else "")
+            )
         await asyncio.sleep(UP_SETTLE_POLL_SECS)
     store = await _hc()._astore(state)
     return await asyncio.to_thread(store.get, job.id) or job
 
 
+#: What a detach says when an up of the host outlasts its wait.
+STILL_BUSY_TEXT = (
+    "A pod is still being started or stopped on this machine, so it stays attached for now. "
+    "It is detached by itself once that ends; you can also detach it again then."
+)
+#: Added when the owner asked to clean: the sweep's detach never does.
+NOT_CLEANED_TEXT = f" When it is detached by itself, {PODS_FOLDER} stays on it."
+#: For a clean that is asked while a detach without one is about to end.
+TOO_LATE_TO_CLEAN_TEXT = (
+    f"This machine is already being detached without cleaning, so {PODS_FOLDER} stays on it."
+)
 #: The longest a detach waits for an up of the host that was let through before its mark.
 UP_SETTLE_SECS = DOWN_WAIT_SECS
 UP_SETTLE_POLL_SECS = 0.2
@@ -453,16 +782,18 @@ async def preflight(job: Any) -> dict:
     transport = ae.engine_for_job(job).pod_transport(
         instance_id="", tag="", profile=job.profile, region=""
     )
-    try:
-        # The probe is built in the worker: it reads and compresses package files.
-        result = await asyncio.to_thread(
-            tr.bounded,
-            lambda: transport.run(
-                hps.script("probe", ec2.PUBLIC_REPO_URL), timeout_secs=PREFLIGHT_SECS
-            ),
+
+    def run() -> Any:
+        # Building the script reads and packs the job files: off the event loop.
+        text = hps.script("probe", ec2.PUBLIC_REPO_URL, files=hps.ATTACHED_JOB_FILES)
+        return tr.bounded(
+            lambda: transport.run(text, timeout_secs=PREFLIGHT_SECS),
             PREFLIGHT_SECS + tr.RUN_GRACE_SECS,
             "run the preflight",
         )
+
+    try:
+        result = await asyncio.to_thread(run)
     except tr.TransportTimedOut:
         return _refused_preflight("transport_timed_out", "The host did not answer in time.")
     except PodTransportError as exc:
@@ -500,6 +831,8 @@ __all__ = [
     "ALREADY_ATTACHED",
     "ATTACHED_FOR_ANOTHER_APP",
     "ATTACH_LIMIT_REACHED",
+    "KEY_LEFT",
+    "KEY_REMOVED",
     "PODS_FOLDER",
     "AttachRefused",
     "attached_jobs",
@@ -508,6 +841,7 @@ __all__ = [
     "detach",
     "find",
     "folder_made",
+    "preflight",
     "preflight_facts",
     "update_facts",
 ]

@@ -375,18 +375,17 @@ def _write_config(document):
 async def _expire_one_card(monkeypatch, *, loader=None):
     """Run one approval to expiry; return (waited, steered reasons, client).
 
-    The module's ``asyncio`` is swapped so ``wait_for`` records its window and expires at
+    The card module's ``asyncio`` is swapped so ``wait_for`` records its window and expires at
     once, with no wall clock. ``loader`` replaces ``KiroCrewConfig`` for a read that raises.
     """
     import asyncio
     import types
 
     import kiro_crew.channel as channel_mod
+    from kiro_crew import channel_approval_card as card_mod
 
     if loader is not None:
-        # ``raising=False``: on a channel module that never read the setting, the
-        # name is absent, and the test must still reach its window assertion.
-        monkeypatch.setattr(channel_mod, "KiroCrewConfig", loader, raising=False)
+        monkeypatch.setattr(card_mod, "KiroCrewConfig", loader)
     waited: list = []
 
     async def _expiring_wait_for(aw, timeout=None):
@@ -397,7 +396,7 @@ async def _expire_one_card(monkeypatch, *, loader=None):
 
     fake_asyncio = types.SimpleNamespace(**vars(asyncio))
     fake_asyncio.wait_for = _expiring_wait_for
-    monkeypatch.setattr(channel_mod, "asyncio", fake_asyncio)
+    monkeypatch.setattr(card_mod, "asyncio", fake_asyncio)
     steered = AsyncMock()
     monkeypatch.setattr(channel_mod, "_steer_host_deny", steered)
 

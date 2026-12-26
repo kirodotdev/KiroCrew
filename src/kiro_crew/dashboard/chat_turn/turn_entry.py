@@ -24,6 +24,7 @@ from kiro_crew.dashboard.background_tasks import (
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
 from kiro_crew.dashboard.chat_utils import RecoveryProvenance, has_recovery_provenance
 from kiro_crew.dashboard.deny_override import note_turn_opener, opener_is_outside
+from kiro_crew.dashboard.external_turns import turn_saves_nothing
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
@@ -380,6 +381,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # the depth-1 re-entry runs inside the same turn and must keep a narrowing
         # the turn already took.
         slot._turn_channel_narrowed = False
+        slot._turn_out_of_memory = turn._saves_nothing = turn_saves_nothing(turn)
         slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
         slot._turn_steered = False
@@ -405,6 +407,36 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # with it, and whatever the previous turn left in `_turn_owner_sent` is
         # overwritten here. Adopted only for a turn the person sent.
         slot._turn_owner_sent = turn._directive_owner_origin is True and slot._turn_user_sent
+        # A Shared Crew teammate's turn holds the owner's turn rights in a session,
+        # never in a Bot's chat, and never `_turn_owner_sent`: a crew-scoped read and
+        # `crew=` dispatch stay the owner's (``deny_override.turn_is_owners``).
+        from kiro_crew.dashboard import deny_override as _rights
+        from kiro_crew.shared_crew import turn_sender
+
+        # Who sent it rides beside the mark: each tool call asks again whether they
+        # are still admitted, and a mark with nobody named gives no rights.
+        slot._turn_teammate_sent = (
+            bool(turn._directive_teammate_origin)
+            and slot._turn_user_sent
+            and not slot._turn_owner_sent
+            and _rights.is_teammate_session(slot)
+        )
+        # Every teammate whose words this turn runs, whatever gave it its mode: a
+        # batch whose other entries are not the owner's or a teammate's, or a retry
+        # of a turn someone else opened. Each is checked again at every call.
+        # Text read back from disk names nobody: where a teammate may have written, the
+        # turn rests on words nobody here can name (``turn_sender.UNNAMED``).
+        _unnamed = bool(_turn_provenance_restored) and _rights.teammate_wrote_in_slot(state, slot)
+        turn_sender.start_turn(
+            slot,
+            turn_sender.merge(
+                turn._directive_teammate_origin,
+                turn._directive_rests_on,
+                turn_sender.UNNAMED if _unnamed else (),
+            ),
+            turn._queued_entries,
+        )
+        slot._running_turn = turn
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
@@ -420,9 +452,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         note_turn_opener(
             slot,
             _crew_log_actor,
-            slot._turn_owner_sent,
+            slot._turn_owner_sent or slot._turn_teammate_sent,
             background=_kas_wake_turn,
             creator_sent=_vouched,
+            teammate_sent=slot._turn_teammate_sent,
             outside_text=opener_is_outside(turn),
         )
         if _kas_wake_turn and wake_withholds_grants(slot):
@@ -474,8 +507,11 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         slot._turn_row = _current_replay_message
         _record_withheld_person_authority(turn, _current_replay_message)
         from kiro_crew.dashboard import outside_text
+        from kiro_crew.shared_crew import turn_sender
 
         outside_text.note_row(turn, _current_replay_message)
+        # Who it rests on, for a Continue or Regenerate of this row.
+        turn_sender.note_row(slot, _current_replay_message, turn_sender.of_turn(slot))
 
     # One recovery owner may act only on turns carrying host-minted provenance.
     # Queue drain copies the queue entry's tag onto the persisted current row.

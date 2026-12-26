@@ -30,6 +30,7 @@ import { useAutoGrowTextarea } from '../hooks/useAutoGrowTextarea'
 import ListDetailBack from '../components/ListDetailBack'
 import { fmtDateFields, fmtList } from '../i18n/format'
 import { showInvisible } from '../utils/invisibleText'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 // ── Types ──
 
 interface ChannelAgent {
@@ -71,6 +72,8 @@ export interface ApprovalMeta {
   base_derivable?: string
   base_command?: string
   name_grants_refused?: string
+  /** Names this card, so the server never takes a click on it for a later one. */
+  approval_id?: string
 }
 
 export interface Channel {
@@ -737,6 +740,7 @@ const apiError = (err: unknown, fallback: string) => {
 }
 
 export default function ChannelPage() {
+  const closeHeld = useOwnerOnlyAction('session.delete')
   const [channels, setChannels] = useState<Channel[]>([])
   const [presets, setPresets] = useState<Preset[]>(FALLBACK_PRESETS)
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -1265,7 +1269,7 @@ export default function ChannelPage() {
                   ? <Loader2 className="lucide-inline animate-spin" aria-hidden="true" />
                   : <RotateCcw className="lucide-inline" />} {i18nT('pages.channelPage.clear_context_2')}
               </Btn>
-              <Btn onClick={async () => {
+              <Btn disabled={closeHeld} onClick={async () => {
                 if (confirmOpen) return
                 const channelId = channel.id
                 const ok = await askConfirm({
@@ -1291,7 +1295,7 @@ export default function ChannelPage() {
                 const keepsPane = selected !== null && selected !== channelId
                   && channelsRef.current.some(c => c.id === selected)
                 if (!keepsPane && !crewRoomOpenRef.current) closeDetail()
-              }} danger title={i18nT('pages.channelPage.close_channel')}>
+              }} danger title={closeHeld ? i18nT('sharedCrew.owner_only') : i18nT('pages.channelPage.close_channel')}>
                 <X className="lucide-inline" /> {i18nT('pages.channelPage.close')}
               </Btn>
             </div>
@@ -1336,7 +1340,7 @@ export default function ChannelPage() {
                 <MessageBubble key={msg.id} msg={msg} agents={channel.agents}
                   onReply={() => openThread(msg.id)}
                   onOpenThread={() => openThread(msg.id)}
-                  onApprove={msg.msgType === 'approval' ? (action, pattern) => api.channelApproveAgent(channel.id, msg.fromId, action, pattern) : undefined} />
+                  onApprove={msg.msgType === 'approval' ? (action, pattern) => api.channelApproveAgent(channel.id, msg.fromId, action, pattern, msg.meta?.approval_id) : undefined} />
               ))}
               {channel.agents.filter(a => a.state === 'working' || a.state === 'tool_running').map(a => (
                 <div key={a.id + '-typing'} className="flex items-center gap-2 px-3 py-1.5 text-[13px] text-muted animate-pulse">
@@ -1368,11 +1372,11 @@ export default function ChannelPage() {
                 }>
                   <div className="flex flex-col gap-1 -mx-3 -mt-2">
                     {parent && <MessageBubble key={parent.id} msg={parent} agents={channel.agents}
-                      onApprove={parent.msgType === 'approval' ? (action, pattern) => api.channelApproveAgent(channel.id, parent.fromId, action, pattern) : undefined} />}
+                      onApprove={parent.msgType === 'approval' ? (action, pattern) => api.channelApproveAgent(channel.id, parent.fromId, action, pattern, parent.meta?.approval_id) : undefined} />}
                     {replies.length > 0 && <div className="border-t border-border my-2" />}
                     {replies.map(msg => (
                       <MessageBubble key={msg.id} msg={msg} agents={channel.agents}
-                        onApprove={msg.msgType === 'approval' ? (action, pattern) => api.channelApproveAgent(channel.id, msg.fromId, action, pattern) : undefined} />
+                        onApprove={msg.msgType === 'approval' ? (action, pattern) => api.channelApproveAgent(channel.id, msg.fromId, action, pattern, msg.meta?.approval_id) : undefined} />
                     ))}
                     {channel.agents.filter(a => a.state === 'working' || a.state === 'tool_running').map(a => (
                       <div key={a.id + '-typing-t'} className="flex items-center gap-2 px-2 py-1 text-[13px] text-muted animate-pulse">

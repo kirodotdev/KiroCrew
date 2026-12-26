@@ -2646,8 +2646,59 @@ ladder decides it in strict priority order and answers it on the wire:
    The gateway's `on_tool_approval` returns a `HostSpawnDecision` for an answer
    it gave with nobody asked ([slack-gateway](slack-gateway.md), background
    approvals item 7), and `CallbackResponder` records that prompt's crew-log
-   decision as `by: host` with its `cause`
+   decision as `by: host` with its `cause`. The run does not wait the prompt out:
+   see *A card outlives its turn's wait* below
 5. **Deny by default** — none of the above matched → reject
+
+**A card outlives its turn's wait** (`late_approvals.LateApprovals`, one per execution of a
+run, `SubagentInfo._late_approvals`, handed to the ladder as `Policy.late`). The run waits
+`APPROVAL_FOREGROUND_SECS` (30 s) for a person, on rung 4 and on a deny rule's override card
+alike, while `agent.tool_approval_timeout_secs` holds its default; when the owner chose
+another value the run waits each card out. With no answer by then:
+
+- The call is refused for now with cause `approval_deferred` (SEL reason `approval_deferred`),
+  whose text says the card is open, nobody refused the call and its other steps can go on in
+  calls of their own, and the run goes on. The
+  approver keeps waiting in a task of its own, with its own window (2 h), so the card, its
+  Slack post, its crew-log pair and every surface that answers it are unchanged. The same call
+  made again meanwhile draws no second card.
+- An answer is told to the agent in its running prompt where the harness takes a steer, and at
+  the turn's end otherwise (`LateApprovals.prompt_runs`: one that comes after the prompt's
+  completion is told at the end, and ends the wait for the run's background jobs, which is
+  taken up again after that prompt: a job may wait for what the approved call does). A person's yes is kept for the call it is for
+  (`deferred_approvals.agents_call_key`), the held limits or the rule its card named, and the
+  run's authority then (`owner_grants` mark, `_deny_follows_chat_mode`, and how often a
+  caller without that authority steered it, `LateApprovals.note_redirected`): the same call made
+  again walks the whole ladder first and takes the yes in place of a card, once, within
+  `LATE_ANSWER_TTL_SECS` (1 h) of the click. A yes to a deny rule counts only while that rule
+  may still be overridden (`child_deny_override.offered_key`). A call can meet more than one
+  card: the yeses it had by then wait on the open one (`_Card.earlier`), come back with a yes to
+  it, each with its own hour, and end with a no or an expiry. A yes a mode gave by being turned on, or one
+  for the session on another card, is not kept: it answers the call made again itself. A call approved by any other route closes its card and
+  drops its yes.
+- The call made again after a late approval is the turn its first ask was counted as
+  (`LateApprovals.counted`, once for each approved card, by the call's first request: KAS
+  asks for a command and then for its folder), so a run at its `max_turns` still
+  makes it. A repeat while the card is open, and one after a no, count as any other call.
+- A run keeps at most `LATE_ANSWERS_MAX` cards, yeses and answers to tell, and the yeses of
+  an open call until its result. A run that is full waits a new card out.
+- A turn that ended well is followed by the open cards (`turn_support.late_answer`, after the
+  Stop hooks and the run's background jobs): the run waits there with `_awaiting_approval` set,
+  and each answer, a no and an expiry included, is its next prompt. A yes told in the turn and
+  not used is told once more. A run over its credit budget waits for none. The agent that
+  started the run gets its result after that wait, so it still waits for the last card, for up
+  to that card's window. The ended prompt's usage row is written before the wait,
+  and before the wait for background jobs while a card is open. A gateway restart
+  drops the open cards: a run that is resumed asks again (`subagent_restart_resume.py`), and
+  one that is not reports to its parent as any run a restart cut.
+- A Stop, a reap, a deadline or any other end of the execution closes the run's open cards and
+  forgets its yeses (`_run_impl`); a Slack card then reads "Closed", without buttons, and
+  the dashboard's is retired as expired: nobody's no is recorded.
+
+A call that cannot be told from another (a native child's, one whose arguments the harness did
+not state whole, one that acts on a screen Crew cannot name, a Claude shell command:
+`deferred_approvals.agents_call_key`) keeps the whole wait.
+Pinned by `test_late_approvals.py`.
 
 **The mode the run follows.** Beside that ladder, `Policy.mode`
 (`answering_mode.of_run`) reads on each request the mode of what the run's spawn
@@ -3885,7 +3936,7 @@ The verdict and its evidence are recorded in the reaper's log line but are delib
 
 The slow-command record (`record_slow_command`, `subagent_persistence_tombstones.py`) is append-only and deliberately NOT a tombstone: a tombstone marks an agent dead and is consumed by orphan-reconciliation / TTL cleanup, whereas a stalled subagent is still running. Fields: `id`, `flagged` (ts), `last_tool` (redacted), `tool_count`, `turns`, `idle_secs`, `elapsed_secs`, `parent_session`, `session_sharing`.
 
-`_awaiting_approval` is set around **both** human approval awaits — the mid-run tool approval in the `EVENT_PERMISSION_REQUEST` branch (reset in `finally`, which also refreshes `last_activity`) and the pre-execution spawn gate in `_spawn_with_approval` (also reset in `finally`) — so a slow approval never looks stalled. The two are told apart by `_exec_started`: it is set for the mid-run prompt and `None` at the spawn gate, which is what lets the reaper name the right cause (see Reaper Loop).
+`_awaiting_approval` is set around **both** human approval awaits — the mid-run tool approval in the `EVENT_PERMISSION_REQUEST` branch (reset in `finally`, which also refreshes `last_activity`) and the pre-execution spawn gate in `_spawn_with_approval` (also reset in `finally`) — so a slow approval never looks stalled. It is cleared when the run goes on without the answer and set again while the run waits for its open cards at a turn's end. The two are told apart by `_exec_started`: it is set for the mid-run prompt and `None` at the spawn gate, which is what lets the reaper name the right cause (see Reaper Loop).
 
 A run blocked in its own `spawn_sub_agents` wave is not flagged either while a child it started (`parent_session_key` equal to the run's own session key, `conversation_key` or `subagent:<id>`) is running and not itself stalled (`OrphanStallMonitor._waits_on_moving_children`, keyed on the in-flight call's trusted tool name as `taskq_child_registered` is): the children stream on their own sessions, so the parent's silence is their work. Once no child is moving, idle time decides again from a fresh two-sweep suspicion.
 
@@ -7007,14 +7058,27 @@ passes the link check and `O_NOFOLLOW`, and a blocking open with no writer
 would park the sweep or a spawn's adopt forever; non-blocking, the open returns
 and the `fstat` regular-file check rejects it.
 
-A quarantined tree keeps the work, not what tools rebuild: each sweep strips
+A quarantined tree keeps the work, not what tools rebuild: the sweep strips
 its regenerable subtrees (`agent_scratch._strip_regenerable`). Those are the
 names in `_REGENERABLE_DIRNAMES`, venvs, top-level pytest basetemps, native
 build output (`agent_scratch_build_output`) and tool caches
 (`agent_scratch_tool_caches`: npm's `_cacache` holding `content-v2` or
 `index-v5`, `node-compile-cache`, and a directory whose `CACHEDIR.TAG` starts
 with the convention's signature). The tag is the only file read, without
-following a link and only the signature's bytes. Each move into the quarantine
+following a link and only the signature's bytes. The sweep does not walk a
+young tree again on every pass (`agent_scratch._strip_unless_unchanged`): it
+walks one in full at least once per `_STRIP_RECHECK_SECONDS` (24 hours), and
+also on the first sweep after its top folder changes (an entry added, removed
+or renamed there, or its times set), after a walk that removed something or
+could not list a folder or read or remove an entry, after a walk that began within
+`_STRIP_MARK_SETTLE_SECONDS` (2 seconds) of a change to its top folder, and
+after a gateway start, since the mark of a complete walk (its top folder's
+device, inode, mtime and ctime, read before the walk) is kept only in memory.
+A change below the top folder moves none of the times the mark holds, so it
+waits for the next full walk. Nothing works in the quarantine, so a
+re-walk of an unchanged tree removes nothing, and it was most of the sweep's
+`lstat` cost. Marks of trees that left the quarantine are dropped each pass.
+Each move into the quarantine
 and each expiry delete logs a WARNING, the gateway's default level, because
 the line is the user's only notice of the delete date.
 

@@ -22,6 +22,7 @@ from kiro_crew.deny_guidance import (
     resolve_credential_tool_hint,
 )
 from kiro_crew.deny_notice import DENY_CAUSE_HOOK_BLOCK, host_reject_kwargs
+from kiro_crew.messaging.dispatch import is_shared_session_key
 from kiro_crew.slack.turn_requester import end_goal_checkin
 from kiro_crew.tool_row_prefix import tool_row
 
@@ -89,6 +90,15 @@ def _redacted_hook_name(pre_hook_results: Any) -> str:
     name = _redact_display_text(_pre_tool_block_hook_name(pre_hook_results))
     name = " ".join("".join(ch if ch.isprintable() else " " for ch in name).split())
     return name if len(name) <= _HOOK_NAME_MAX else name[: _HOOK_NAME_MAX - 1] + "…"
+
+
+#: What the model is told of a PreToolUse hook's refusal in a session others read, in place of
+#: the hook's name and words: a later reply could repeat those to them.
+_WITHHELD_HOOK_NAME = "name withheld"
+_WITHHELD_HOOK_REASON = (
+    "the hook's reason is kept out of this chat, because other people read it. The owner "
+    "finds it in the dashboard's activity feed or the gateway log"
+)
 
 
 #: Upper bound on any in-band steer-notice write. The notice is best-effort,
@@ -311,6 +321,8 @@ async def _reject_hook_blocked(
     # both that row and the audit.
     title, reason = _redacted_hook_block(event, pre_hook_results)
     hook_name = _redacted_hook_name(pre_hook_results)
+    if is_shared_session_key(session_key):
+        reason, hook_name = _WITHHELD_HOOK_REASON, _WITHHELD_HOOK_NAME
     # Audit FIRST, before any wire I/O for this decision: the steer and the
     # rejection both await the ACP pipe, and a backend that stops reading stdin
     # blocks those awaits until the turn deadline cancels this coroutine — an
@@ -474,6 +486,8 @@ async def _reject_hook_error(
         error=_safe_error,
         metadata=metadata,
     )
+    if is_shared_session_key(session_key):
+        _safe_error = _WITHHELD_HOOK_REASON
     # BEFORE reject_tool, for the same in-flight-turn reason as the sibling paths.
     reject_kwargs = host_reject_kwargs(event, _safe_error, cause=DENY_CAUSE_HOOK_ERROR)
     if refusal_notices is not None:
