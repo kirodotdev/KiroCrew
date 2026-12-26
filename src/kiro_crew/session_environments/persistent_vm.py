@@ -432,8 +432,8 @@ class PersistentVmEnvironments:
         return row, record
 
     async def guest_gone(self, session_key: str, name: str) -> bool:
-        """Whether the session's VM ``name`` is gone for good: the session's row no
-        longer names it, or the account that created it no longer finds it.
+        """Whether the session's VM ``name`` is gone for good: the session's row
+        names another VM or none, or the account that created it does not find it.
 
         Read-only. A machine found under the name is not "gone", whatever its id: the
         next start refuses another machine there (``check_identity``). A miss under
