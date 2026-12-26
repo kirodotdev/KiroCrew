@@ -20,9 +20,10 @@ Instance fields written: ``_active_run_id``, ``_active_tool_calls``,
 ``_tool_call_tool_name``, ``_tool_call_unclassified``, ``_tool_dispatched``, ``_turn_done``,
 ``last_prompt_stats``, ``prompt_unanswered``.
 
-Instance fields read: ``_agent_accepts_image``, ``_batch_window``,
+Instance fields read: ``_agent_accepts_image``, ``_batch_window``, ``_buffer``,
 ``_copilot_ambiguous_mcp_calls``, ``_copilot_unmatched_titles``, ``_engine_fallback``,
-``_last_activity``, ``_liveness_oracle``, ``_model``, ``_permission_gate_events``, ``_pid``,
+``_last_activity``, ``_liveness_oracle``, ``_mimocode_repeats``, ``_model``,
+``_permission_gate_events``, ``_pid``,
 ``_process``, ``_registered_session``, ``_resolved_model_id``, ``_retryable_stderr_line``,
 ``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
 ``_session_key``, ``_steer_turn``, ``_turn_clock``, ``_turn_lock``.
@@ -430,6 +431,14 @@ async def _prompt_loop(
                 none_is_silence=True,
                 agent_turn_id=req_id if req_id == _AGENT_STARTED_REQUEST_ID else None,
             )
+            if self.backend == ACP_BACKEND_MIMOCODE:
+                # MiMo Code's second report of a finished call goes no further.
+                read, msg = msg, self._mimocode_repeats.deliver(msg, self._buffer)
+                if msg is None and read is not None:
+                    consecutive_empty = 0
+                    last_data_ts = platform_compat.awake_now()
+                    parked_at_data = parked_total
+                    continue
             if msg is None:
                 consecutive_empty += 1
                 if consecutive_empty >= _MAX_CONSECUTIVE_EMPTY and not self._is_process_alive():
@@ -703,6 +712,8 @@ async def _prompt_loop(
             finally:
                 parked_total += max(0.0, platform_compat.awake_now() - _parked_since)
     finally:
+        if self.backend == ACP_BACKEND_MIMOCODE:
+            self._mimocode_repeats.held = None
         self._turn_lock.release()
         # Nothing reads a steer's answer once this loop is gone, so the turn
         # stops taking steers on every exit.
