@@ -20,6 +20,7 @@ import asyncio
 import os
 import signal
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
@@ -360,6 +361,11 @@ class TestFindOrphanGatewaydCandidates:
 
 
 class TestKillOrphanGatewayd:
+    @pytest.fixture(autouse=True)
+    def _stable_start_token(self) -> Iterator[None]:
+        with patch("kiro_crew.session_pid._pid_start_token", return_value="tok"):
+            yield
+
     def test_term_grace_covers_the_daemon_shutdown_budget(self) -> None:
         """The escalation grace must never truncate gatewayd's own graceful
         shutdown: an inverted pair (grace < drain budget) would SIGKILL a
@@ -390,7 +396,7 @@ class TestKillOrphanGatewayd:
             patch("kiro_crew.session_pid.os.kill", side_effect=fake_kill),
             patch("kiro_crew.session_pid.os.killpg") as killpg,
         ):
-            assert sp._kill_orphan_gatewayd(900, cmdline) == 1
+            assert sp._kill_orphan_gatewayd(900, cmdline, "tok") == 1
         assert (900, signal.SIGTERM) in sent
         killpg.assert_not_called()
 
@@ -414,7 +420,7 @@ class TestKillOrphanGatewayd:
             patch("kiro_crew.session_pid.sys") as mock_sys,
         ):
             mock_sys.platform = "linux"
-            assert sp._kill_orphan_gatewayd(901, cmdline) == 1
+            assert sp._kill_orphan_gatewayd(901, cmdline, "tok") == 1
         killpg.assert_called_once_with(901, signal.SIGKILL)
 
     @_POSIX_ONLY
@@ -447,7 +453,7 @@ class TestKillOrphanGatewayd:
             patch("kiro_crew.session_pid.sys") as mock_sys,
         ):
             mock_sys.platform = "linux"
-            assert sp._kill_orphan_gatewayd(902, cmdline) == 1
+            assert sp._kill_orphan_gatewayd(902, cmdline, "tok") == 1
         killpg.assert_not_called()
         kills = [e for e in audit.recent() if e["operation"] == "orphan_mcp_sweep"]
         assert [e["resources"] for e in kills] == ["pid=902 pgid=902 method=sigterm"]

@@ -19,9 +19,12 @@ predicate that guards them is POSIX group semantics.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+import pytest
 
 import kiro_crew.session_pid as sp
 
@@ -32,6 +35,11 @@ def _gatewayd_cmdline(sock) -> bytes:  # type: ignore[no-untyped-def]
 
 class TestGatewaydKillRoutesThroughShim:
     """_kill_orphan_gatewayd signals the pid via kill_pid, probes via pid_exists."""
+
+    @pytest.fixture(autouse=True)
+    def _stable_start_token(self) -> Iterator[None]:
+        with patch("kiro_crew.session_pid._pid_start_token", return_value="tok"):
+            yield
 
     def test_term_is_sent_through_kill_pid(self) -> None:
         sent: list[tuple[int, int]] = []
@@ -46,7 +54,7 @@ class TestGatewaydKillRoutesThroughShim:
             # delivered, then the probe reports it gone.
             patch.object(sp.platform_compat, "pid_exists", return_value=False),
         ):
-            assert sp._kill_orphan_gatewayd(900, _gatewayd_cmdline("gone.sock")) == 1
+            assert sp._kill_orphan_gatewayd(900, _gatewayd_cmdline("gone.sock"), "tok") == 1
         assert (900, sp.platform_compat.SIGTERM) in sent
 
     def test_escalation_sigkill_goes_through_kill_pid(self) -> None:
@@ -74,7 +82,7 @@ class TestGatewaydKillRoutesThroughShim:
                 patch.object(sp.os, "getpgrp", create=True, return_value=1000),
             ):
                 mock_sys.platform = "linux"
-                assert sp._kill_orphan_gatewayd(pid, _gatewayd_cmdline("gone.sock")) == 1
+                assert sp._kill_orphan_gatewayd(pid, _gatewayd_cmdline("gone.sock"), "tok") == 1
         assert (901, sp.platform_compat.SIGKILL) in sent
         assert (903, sp.platform_compat.SIGKILL) in sent
 
@@ -86,7 +94,7 @@ class TestGatewaydKillRoutesThroughShim:
             patch.object(sp.platform_compat, "kill_pid", return_value=True),
             patch("kiro_crew.session_pid.os.kill") as raw_kill,
         ):
-            assert sp._kill_orphan_gatewayd(902, _gatewayd_cmdline("gone.sock")) == 1
+            assert sp._kill_orphan_gatewayd(902, _gatewayd_cmdline("gone.sock"), "tok") == 1
         pe.assert_called_once_with(902)
         raw_kill.assert_not_called()
 

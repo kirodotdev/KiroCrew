@@ -40,7 +40,11 @@ logger = logging.getLogger("kiro_crew.session_pid")
 _GATEWAYD_TERM_GRACE_SECONDS = float(TOTAL_SHUTDOWN_BUDGET_SECS)
 
 
-def _kill_orphan_gatewayd(pid: int, cmdline: bytes) -> int:
+def _start_token_holds(pid: int, token: str | None) -> bool:
+    return token is not None and _pid_start_token(pid) == token
+
+
+def _kill_orphan_gatewayd(pid: int, cmdline: bytes, root_token: str | None) -> int:
     """SIGTERM an unreachable gatewayd; escalate to killpg SIGKILL if wedged.
 
     TERM first so the daemon's graceful stop path drains and reaps its own
@@ -48,8 +52,12 @@ def _kill_orphan_gatewayd(pid: int, cmdline: bytes) -> int:
     :data:`_GATEWAYD_TERM_GRACE_SECONDS`, its identity is re-verified (PID
     recycling) and the whole group is SIGKILLed — the daemon is its own
     group leader (``start_new_session=True``), so ``killpg`` cannot reach
-    any foreign process.
+    any foreign process. Neither signal is sent unless *pid* still holds
+    *root_token*, the start token the sweep captured first.
     """
+    if not _start_token_holds(pid, root_token):
+        logger.debug("Orphan gatewayd sweep: skipping pid=%d, start identity changed", pid)
+        return 0
     try:
         platform_compat.kill_pid(pid, platform_compat.SIGTERM)
     except ProcessLookupError:
@@ -74,6 +82,9 @@ def _kill_orphan_gatewayd(pid: int, cmdline: bytes) -> int:
                 _sel_orphan_kill(pid, pid, cmdline, "sigterm")
                 return 1
         pgid = os.getpgid(pid)
+        if not _start_token_holds(pid, root_token):
+            _sel_orphan_kill(pid, pid, cmdline, "sigterm")
+            return 1
         if pgid == pid and pgid != os.getpgrp() and pgid > 1:
             os.killpg(pgid, signal.SIGKILL)
         else:

@@ -7415,8 +7415,10 @@ provably unreachable regardless of who launched it.
   kill is TERM-first (`_kill_orphan_gatewayd`) so the daemon drains its own
   pooled backends, escalating to `killpg` SIGKILL only after the daemon's full
   `TOTAL_SHUTDOWN_BUDGET_SECS` (shared with the supervisor's SIGTERM→SIGKILL
-  grace, so a correctly-draining daemon is never killed mid-drain), with a
-  cmdline re-verify guarding PID recycling. Same-uid + reparented-to-init
+  grace, so a correctly-draining daemon is never killed mid-drain). PID
+  recycling is guarded by the start token the sweep captured first, checked
+  before the TERM and again before the escalation, and by a cmdline
+  re-verify. Same-uid + reparented-to-init
   candidacy, the age floor, and the kill budget all still apply.
 
 ### session_pid sidecar contract (`session_pid_sig.py`)
