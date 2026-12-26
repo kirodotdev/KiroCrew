@@ -141,7 +141,8 @@ def spec_dropped_servers(agent: str | None, spec: Any) -> tuple[PrunedServer, ..
             sanitize_sink_text(alias, MCP_REPORT_NAME_CAP),
             sanitize_sink_text(
                 "command not found (install it, or fix the command on the MCP Servers "
-                f"page): {command}",
+                f"page): {command}; restart Kiro Crew if you installed it after the "
+                "gateway started",
                 MCP_REPORT_ERROR_CAP,
             ),
         )
