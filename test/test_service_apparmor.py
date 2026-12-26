@@ -24,6 +24,8 @@ from service_helpers import (  # noqa: F401 -- fixtures are found by name
     durable_dir_fixture,
 )
 
+from kiro_crew.platform.tree_liveness import TREE_MARKER
+
 
 class TestAppArmorGate:
     """The profile must install ONLY where that mechanism is the one in play.
@@ -1276,6 +1278,7 @@ class TestAUnitFromTheInstallerVenvFollowsUpdates:
         if linked == "update-tree":
             target = layout.versioned_tree("0.14.0")
             self._trees._launcher(target / "bin" / "kirocrew")
+            (target / TREE_MARKER).write_text(f"{layout.legacy}\n", encoding="utf-8")
         layout.stable_link.symlink_to(target)
 
         assert self._exec_start(monkeypatch, launcher) == self._started(

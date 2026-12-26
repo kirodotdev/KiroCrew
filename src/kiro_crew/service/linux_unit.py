@@ -279,21 +279,26 @@ def _unit_program(bin_path: str, uid: int | None) -> str:
     a symlink to a tree of the layout that holds the launcher, and when the
     userns profile will be attached but cannot follow the link
     (:func:`apparmor.service_attachment` keeps the exact path): the program the
-    unit starts and the profile's attach point never part. *uid* is the service
+    unit starts and the profile's attach point never part. Under ``sudo -H`` it is
+    also kept on every host when :func:`kiro_crew.service.common.profile_follows_link`
+    says the link is not to be followed. *uid* is the service
     account's; without it no profile is attached (``install_apparmor_profile``).
     """
-    from kiro_crew.platform import wheel_engine
     from kiro_crew.service import apparmor
+    from kiro_crew.service.common import (
+        _service_account_layout,
+        profile_follows_link,
+        service_venv_layout,
+    )
 
     if os.environ.get("KIROCREW_SERVICE_BIN", "").strip():
         return bin_path
-    layout = wheel_engine.managed_venv_layout()
+    layout = service_venv_layout()
     through = layout.stable_link / "bin" / "kirocrew"
     try:
         if (
             os.path.realpath(bin_path) != os.path.realpath(layout.legacy / "bin" / "kirocrew")
-            or not layout.stable_link.is_symlink()
-            or not layout.is_managed_tree(layout.stable_link)
+            or not layout.stable_link_is_ours()
             or not through.is_file()
         ):
             return bin_path
@@ -303,6 +308,8 @@ def _unit_program(bin_path: str, uid: int | None) -> str:
         resolved, _problem = apparmor.validate_exec_path(bin_path, expected_uid=uid)
         if resolved is not None and apparmor.service_attachment(resolved, uid) == str(resolved):
             return bin_path
+    if not profile_follows_link(str(through), bin_path, _service_account_layout()):
+        return bin_path
     return str(through)
 
 
@@ -350,7 +357,8 @@ def render_unit(
     # boot and on every restart, and auto-opening a browser there is wrong. It is
     # simply less visible on a headless Linux box than on a desktop.
     uid = _current_uid(user) if user else None
-    program = _unit_program(service_exec_path(bin_path), uid)
+    launcher = service_exec_path(bin_path)
+    program = _unit_program(launcher, uid)
     exec_start = f"{_sd_quote(program)} gateway --no-open" + (" --headless" if headless else "")
     env_lines = f"Environment={_sd_quote(f'USER={user}')}\n" + "".join(
         f"Environment={_sd_quote(f'{key}={value}')}\n"
@@ -372,7 +380,8 @@ def render_unit(
     # System unit only: a user unit already runs in its login's context. Without
     # it the gateway runs as system_u and labels every cache it writes under the
     # user's home system_u (see selinux.installer_context).
-    selinux_context = None if user_scope else selinux.installer_context(bin_path)
+    context_of = bin_path if program == launcher else program  # the link's launcher, if named
+    selinux_context = None if user_scope else selinux.installer_context(context_of)
     selinux_line = f"SELinuxContext={selinux_context}\n" if selinux_context else ""
     return (
         "[Unit]\n"

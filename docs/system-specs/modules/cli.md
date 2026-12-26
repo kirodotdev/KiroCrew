@@ -4093,10 +4093,10 @@ pins the contract.
     an in-app update installed a version no service start runs, and one line
     names the loaded path, the linked tree and the remedy: the linked tree's own
     `crew-venv-current/bin/kirocrew service install`, its path shell-quoted,
-    which writes the unit through the link. It is printed without sudo: a
-    root `HOME` resolves another data home, and the re-render would then name
-    the versioned tree. For the per-user unit the remedy is to point
-    `ExecStart=` at that path in the reported `FragmentPath`, quoted the way
+    which writes the unit through the link. It is printed without sudo,
+    which drops an operator's `KIROCREW_HOME` and `KIROCREW_VENV`, and the
+    re-render would then not know the install's layout. For the per-user unit
+    the remedy is to point `ExecStart=` at that path in the reported `FragmentPath`, quoted the way
     systemd reads it (`%` doubled), and `systemctl --user daemon-reload`. A
     link that names the installer's venv itself (no update yet) makes no claim.
     The same `ExecStart` read also names a program inside a Toolbox
@@ -4355,7 +4355,20 @@ pins the contract.
 
 Persisted service launch paths follow the managed-venv stable link: the shared
 `service.common.kirocrew_bin` resolver rewrites every automatic answer through
-`tree_liveness.through_stable_link`. The explicit `KIROCREW_SERVICE_BIN` override
+`tree_liveness.through_stable_link`. The layout it reads is the service account's
+(`service.common.service_venv_layout`): under `sudo -H kirocrew service install` the
+process has root's `HOME`, so when `SUDO_USER` names another account,
+`KIROCREW_VENV` is not set and the process does not run from a tree of its own
+layout, the layout is the one beside the data home the service will use
+(`service.common._service_data_home`). That is the `KIROCREW_HOME` baked into the
+unit, with `~` or `~/...` read from that account's home; when it is unset, or leads
+to a system directory and the service ignores it, it is the account's default data
+home. A stable name is written only when it is a symlink to the installer's venv
+itself or to a sibling with an exact versioned name that holds an update's ownership
+marker, so another install's own venv beside this one, or a tree queued for deletion,
+is never started (`ManagedVenvLayout.stable_link_is_ours`).
+The unit's `ExecStart`, the service `PATH`, the AppArmor attachment and the status
+check all read that one layout. The explicit `KIROCREW_SERVICE_BIN` override
 remains operator-owned and is only made absolute. Without it the resolver names
 the console script beside the running interpreter — the install performing the
 `service install` — before it consults PATH, because `~/.local/bin/kirocrew` is
@@ -4395,7 +4408,20 @@ the installer's fixed `crew-venv` launcher through `crew-venv-current` itself
 `KIROCREW_SERVICE_BIN`, when the stable name is not a symlink to a tree of the
 layout holding the launcher, and when the userns AppArmor profile will be
 attached but cannot also cover the update trees ([security](security.md), "The
-service attachment follows updates"). The SELinux context keeps the resolver's own path. On macOS, gateway start also rewrites a plain launcher that still execs a
+service attachment follows updates"). Under `sudo -H` the resolver asks the same
+question for an update's launcher: when the profile would not cover every tree the
+link can lead to, the installer's `crew-venv` included even when it does not exist
+yet, or refuses the one it leads to now, it returns the running launcher, for the unit and the profile
+alike, and the profile keeps that launcher's exact path (`service.common.profile_follows_link`). An
+unattended update then waits for a new `service install`, unless the link already led to a newer
+version when the service was installed. A refused launcher behind the link is not named on a host that
+needs no profile either, unless the running one is refused too; one the service account cannot run, by
+the mode bits of the script, its interpreter and every folder on the way, or that a third account owns
+part of the way to, is never named. A `PATH` entry in a version's
+folder and the status line's remedy follow the same answer. `install` asks SELinux about the launcher
+the unit starts as well as the resolver's own path. The SELinux context keeps the
+resolver's own path, unless the unit names the installer's launcher through the link: then it is asked
+about that one. On macOS, gateway start also rewrites a plain launcher that still execs a
 Toolbox version folder to the Toolbox launcher; a Dev Fleet cutover, a hand-edited
 launcher and a target outside a version folder are left alone. This repoint runs on
 the desktop bundle's interpreter too, which is what a Toolbox install on macOS

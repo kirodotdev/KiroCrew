@@ -45,6 +45,26 @@ class ManagedVenvLayout:
         check_release_version(version)
         return self.stable_link.with_name(f"{self.legacy.name}-{version}")
 
+    def stable_link_is_ours(self) -> bool:
+        """Is the stable name a symlink to the installer's venv itself, or to a
+        sibling with an exact versioned name that an update engine marked?
+
+        What a PERSISTED launch path needs before it names the link:
+        :meth:`is_managed_tree` also accepts another install beside this one that
+        shares the name prefix, and a tombstone's name is not a versioned one. The
+        marker counts by its presence and is not read: it spells the data home of
+        the process that built the tree, which may reach the same directory by
+        another path. A dangling or looping link is "no".
+        """
+        target = _realpath(self.stable_link)
+        parent = _realpath(self.stable_link.parent)
+        # Resolved once: a name that leads to itself is a real directory or a loop.
+        if target is None or parent is None or target == parent / self.stable_link.name:
+            return False
+        if target == _realpath(self.legacy):
+            return True
+        return target.parent == parent and _is_marked_version(self, target)
+
     def is_managed_tree(self, path: Path) -> bool:
         """Is *path* inside one of this layout's trees (legacy or versioned)?"""
         try:
@@ -65,7 +85,7 @@ class ManagedVenvLayout:
             legacy_resolved = self.legacy.resolve()
             if resolved == legacy_resolved or resolved.is_relative_to(legacy_resolved):
                 return True
-        except OSError:
+        except (OSError, RuntimeError):  # RuntimeError: a symlink loop, up to Python 3.12
             pass
         # A tree created after this snapshot: matched by naming convention in
         # the same parent — but POSITIVELY identified, never by prefix alone.
@@ -327,7 +347,7 @@ def runs_through_stable_link(path: str | None = None) -> bool:
     return False
 
 
-def stable_launch_path(path: str) -> str:
+def stable_launch_path(path: str, layout: ManagedVenvLayout | None = None) -> str:
     """*path* rewritten through the stable link when it lies in a versioned tree.
 
     For a value that is PERSISTED and later executed outside the writing
@@ -338,26 +358,25 @@ def stable_launch_path(path: str) -> str:
     ``crew-venv-current/`` it follows every promotion. That holds whichever
     tree the link targets now: a path in an older tree is rewritten too, since
     that tree is the one a later prune removes. Returned unchanged when *path*
-    is not inside an engine-built tree of this layout, or when the link is
-    dangling or its tree has no file at the same relative path.
+    is not inside an engine-built tree of this layout, or when the link is not
+    this layout's own (:meth:`ManagedVenvLayout.stable_link_is_ours`) or its tree
+    has no file at the same relative path. *layout* is this process's own by default.
     """
     if not IS_POSIX or not path:
         return path
-    layout = managed_venv_layout()
+    if layout is None:
+        layout = managed_venv_layout()
     try:
         resolved = Path(os.path.realpath(path))
         parent = Path(os.path.realpath(layout.legacy.parent))
         rel = resolved.relative_to(parent)
     except (OSError, ValueError):
         return path
-    if len(rel.parts) < 2 or not _is_owned_tree(layout, parent / rel.parts[0]):
+    if len(rel.parts) < 2 or not _is_marked_version(layout, parent / rel.parts[0]):
         return path
     through = layout.stable_link.joinpath(*rel.parts[1:])
-    try:
-        if os.path.exists(through):
-            return str(through)
-    except OSError:
-        pass
+    if layout.stable_link_is_ours() and os.path.exists(through):
+        return str(through)
     return path
 
 
@@ -400,6 +419,17 @@ def _is_stable_target(layout: ManagedVenvLayout, tree: Path) -> bool:
     """Is *tree* what the stable link resolves to? The one form of this check."""
     target, real = _realpath(layout.stable_link), _realpath(tree)
     return target is not None and real is not None and target == real
+
+
+def _is_marked_version(layout: ManagedVenvLayout, tree: Path) -> bool:
+    """Has *tree*, a sibling of this layout, an exact versioned name and an engine's marker?
+
+    For naming a launch path only. Deleting a tree asks :func:`_is_owned_tree`, which
+    also compares the marker's text.
+    """
+    return _versioned_name(layout).fullmatch(tree.name) is not None and os.path.lexists(
+        tree / TREE_MARKER
+    )
 
 
 def _is_owned_tree(layout: ManagedVenvLayout, tree: Path) -> bool:
