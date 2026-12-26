@@ -1020,6 +1020,48 @@ module. For `kiro_agents_dir` and `kiro_sessions_dir`, redirect through
 `config.paths._agents_dir_override` / `_sessions_dir_override`, which every
 binding reads inside the function body.
 
+#### A patch on a gate's source reaches modules imported under it
+
+The owner gates have the same hazard and no install to catch it. MEASURED:
+`test/test_crewmate_import_route.py` replaces
+`kiro_crew.dashboard.handlers._shared.require_owner_dashboard_request` with a
+stand-in, and its card press is the first code on the worker to import
+`kiro_crew.dashboard.handlers.agent_capabilities`. That module's body runs
+`from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request`
+while the patch is live, so it keeps the stand-in after the undo. A later test on the
+same xdist worker, `test_mate_capabilities_field_types.py::test_the_page_answer_names_the_field`,
+got the stand-in's `{"code": "owner_only"}` 403 where the real gate lets the request
+reach the 409 it checks. Linux shards put the two files on different workers, so only
+`Backend Tests (macOS) (8)` went red, on four pull requests with four different bases
+(#59087, #60014, #60015, #60043). The new test was green alone and in its own file: the
+fault is the ORDER, not the platform.
+
+Why this class appears: a test that patches a source module looks local, but its
+reach is every module whose body runs for the first time inside it. A handler that
+imports lazily (to keep the dashboard's start fast) moves that first run into
+whichever test calls it first, and file sharding decides which test that is.
+
+The fix (#60121): the rootdir floor (`test/conftest_floor_facades.py`) imports every
+`src/kiro_crew` module with a top-level `from ... import` of an owner gate once per
+worker, before any test runs. The list is found by parsing the source
+(`owner_gate_binding_module_names`), so a new binder is covered on the commit that adds
+it. To keep it from coming back:
+
+- Patch an owner gate on the module that reads it when the test means one handler, or
+  drive the real gate with an owner request.
+- A test that patches a NEW gate on its source adds that gate's name to
+  `OWNER_GATE_NAMES`, so the floor preimports the modules that bind it, and adds the
+  real gate to `_REAL` in `test/test_owner_gate_preimport_floor.py`, which asserts the
+  two sets are equal.
+- Never narrow the floor's preimport to "the modules I know about"; a lazily imported
+  handler is exactly the one a hand list forgets.
+- Suspect this leak when an owner request passes alone but gets `owner_only` in a
+  shard: look for an earlier test on the same worker that patches the gate's source.
+  A non-owner request that gets `owner_only` is the gate working.
+
+Item 30 of the AUTOSDE rule `tests-are-deterministic` flags the shapes that bring it
+back.
+
 The opposite mistake is a patch WIDER than the caller under test. A patch on a
 module global is seen by every thread in the process, so a stub with a side effect
 also fires for a background worker that calls the same function. MEASURED: a resume
