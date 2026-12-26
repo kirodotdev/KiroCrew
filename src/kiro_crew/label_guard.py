@@ -39,7 +39,8 @@ NAMING_PROMPT_OPENING = "You are a session naming agent."
 
 #: Punctuation an LLM wraps a title in, or ends it with, trimmed by both
 #: session-title cleaners (the dashboard title and the channel conversation
-#: name). The full-width and CJK quote forms matter because titles are
+#: name) and by the session summary, each through ``keep_paired_marks`` below,
+#: which puts back a CJK mark whose partner is inside. The full-width and CJK quote forms matter because titles are
 #: generated in the UI language: a zh/ja reply wraps in 「」 or “” and ends
 #: with 。, none of which an ASCII-only strip removes, so the title would be
 #: stored still quoted and a quoted SKIP would not read as the verdict.
@@ -466,3 +467,78 @@ def is_small_talk(text: str) -> bool:
                 return False
             words = words[1:]
     return found
+
+
+_PAIRED_MARKS = {"《": "》", "「": "」", "『": "』"}
+_PAIRED_CLOSERS = {closer: opener for opener, closer in _PAIRED_MARKS.items()}
+
+
+def keep_paired_marks(line: str, title: str) -> str:
+    """*title* (*line* with its wrap marks trimmed) with each trimmed mark whose partner is inside put back.
+
+    Trimming ``TITLE_WRAP_CHARS`` from both ends takes each mark on its own, so it
+    also took one half of a 《》, 「」 or 『』 pair the label holds as part of its
+    name: "《三体》读后感" and "《三体》与《球状闪电》" name a work, they are not
+    wrapped in one. A pair that wraps the whole label is still trimmed
+    ("《三体》" -> "三体"). Curly and ASCII quotes keep the plain trim
+    (test_label_apology_refusal.py). Every cleaner that trims the set puts the
+    marks back through here: the dashboard title, the channel conversation name
+    and the session summary.
+    """
+    if not title:
+        return title
+    lo = line.find(title)
+    hi = lo + len(title)
+    # Widen [lo, hi) over each trimmed mark, innermost first, while its partner
+    # is inside: an outer mark's partner may be one just put back. A stop or quote
+    # trimmed between them comes back with the mark ("映画『君の名は。』").
+    while True:
+        i = lo - 1
+        while i >= 0 and _unpaired_trim(line[i]):
+            i -= 1
+        if i < 0 or line[i] not in _PAIRED_MARKS or not lo <= _partner(line, i) < hi:
+            break
+        lo = i
+    while True:
+        j = hi
+        while j < len(line) and _unpaired_trim(line[j]):
+            j += 1
+        if j == len(line) or line[j] not in _PAIRED_CLOSERS or not lo <= _partner(line, j) < hi:
+            break
+        hi = j + 1
+    return line[lo:hi]
+
+
+def without_outer_marks(label: str) -> str:
+    """*label* as the refusal and verdict checks read it, without the marks at its ends.
+
+    :func:`keep_paired_marks` can put an opening mark back at the start of the label.
+    A check of how the label begins would then miss it: "「I cannot access that link」
+    -- no browser" begins with "I cannot".
+    """
+    return label.strip(TITLE_WRAP_CHARS + " \t\r")
+
+
+def _unpaired_trim(char: str) -> bool:
+    """Whether the trim takes *char* and it has no partner to look for."""
+    if char in _PAIRED_MARKS or char in _PAIRED_CLOSERS:
+        return False
+    return char.isspace() or char in TITLE_WRAP_CHARS
+
+
+def _partner(line: str, at: int) -> int:
+    """Index of the mark that pairs with the paired mark at *at*, by nesting depth; -1 if none."""
+    mark = line[at]
+    if mark in _PAIRED_MARKS:
+        partner, indexes = _PAIRED_MARKS[mark], range(at + 1, len(line))
+    else:
+        partner, indexes = _PAIRED_CLOSERS[mark], range(at - 1, -1, -1)
+    depth = 0
+    for k in indexes:
+        if line[k] == mark:
+            depth += 1
+        elif line[k] == partner:
+            if depth == 0:
+                return k
+            depth -= 1
+    return -1

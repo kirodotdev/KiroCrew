@@ -89,7 +89,9 @@ from kiro_crew.label_guard import (
     ends_like_sentence,
     is_small_talk,
     is_verdict_reply,
+    keep_paired_marks,
     looks_like_prose,
+    without_outer_marks,
 )
 from kiro_crew.llm_helpers import BackgroundAdmissionRefused, _steer_host_deny, background_turn
 from kiro_crew.loop_lock import LoopBoundLock
@@ -347,7 +349,8 @@ def clean_title(raw: str) -> str:
     first, so a reply that opens with a blank line still keeps its title),
     trims quoting, trailing punctuation and a carriage return (the ASCII,
     curly and CJK forms the dashboard title trims, so a zh/ja reply's 「」 and
-    。 come off), drops angle brackets (they open a link in Slack's mrkdwn and a tag in Telegram's
+    。 come off, while a 《》, 「」 or 『』 mark whose partner sits inside the
+    name stays, as in the dashboard title: "《三体》读后感"), drops angle brackets (they open a link in Slack's mrkdwn and a tag in Telegram's
     HTML, and a title is rendered as-is on both), then redacts and caps. Returns
     ``""`` for an empty reply or the SKIP verdict, which the caller treats as
     "not nameable yet" rather than as a failure.
@@ -360,7 +363,12 @@ def clean_title(raw: str) -> str:
     passed, so a refusal stored here renames a conversation other people see.
     """
     first_line = raw.lstrip().split("\n")[0]
-    title = first_line.strip(TITLE_WRAP_CHARS + " \t\r")
+    stripped = first_line.strip(TITLE_WRAP_CHARS + " \t\r")
+    # The verdict is read on the trimmed form: a restored opening mark
+    # ("「SKIP：...」") would hide the verdict word at its start.
+    if not stripped or is_verdict_reply(stripped, (TITLE_SKIP_VERDICT,)):
+        return ""
+    title = keep_paired_marks(first_line, stripped)
     title = title.replace("<", "").replace(">", "")
     if not title or is_verdict_reply(title, (TITLE_SKIP_VERDICT,)):
         return ""
@@ -370,7 +378,7 @@ def clean_title(raw: str) -> str:
     title, _ = redact_exfiltration_urls(title)
     title, _ = redact_credentials(title)
     if ends_as_sentence or looks_like_prose(
-        title, max_unspaced_chars=TITLE_PROSE_MAX_UNSPACED_CHARS
+        without_outer_marks(title), max_unspaced_chars=TITLE_PROSE_MAX_UNSPACED_CHARS
     ):
         # Gate-side log line: the context-aware, non-raising redactor, so a
         # host with a companion loaded is not scanned with the baseline pass.

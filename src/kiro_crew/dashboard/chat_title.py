@@ -44,7 +44,6 @@ from kiro_crew.dashboard.title_audit import (  # noqa: F401 - read by chat_title
     record_manual_rename,
     record_rename_route_access,
 )
-from kiro_crew.dashboard.title_paired_marks import keep_paired_marks
 from kiro_crew.execution_context import canonical_memory_mode, stricter_memory_mode
 from kiro_crew.history import HUMAN_TURN_META_KEY, is_incognito_transcript
 from kiro_crew.history_schema import is_retracted_steer_row
@@ -54,8 +53,10 @@ from kiro_crew.label_guard import (
     ends_like_sentence,
     is_small_talk,
     is_verdict_reply,
+    keep_paired_marks,
     looks_like_prose,
     unspaced_script_chars,
+    without_outer_marks,
 )
 from kiro_crew.llm_helpers import BackgroundAdmissionRefused, run_bg_oneliner
 from kiro_crew.members import DM_SLOT_MODE
@@ -823,7 +824,7 @@ def _clean_title(s: str) -> str:
     title rather than reducing to the blank line.
 
     A CJK mark the trim took goes back when the mark it pairs with sits inside
-    the title (``title_paired_marks``): "《三体》读后感" keeps both marks, while
+    the title (``label_guard.keep_paired_marks``): "《三体》读后感" keeps both marks, while
     a pair wrapping the whole title is still trimmed.
     """
     line = s.strip().split("\n", 1)[0].strip()
@@ -908,14 +909,20 @@ def _validate_title_reply(text: str, *, control_words: tuple[str, ...] = ("SKIP"
     told apart from a real title that opens with the word.
     """
     title = _clean_title(text)
-    if not title or _is_verdict_reply(title, control_words):
+    # The verdict is also read without the CJK marks ``_clean_title`` keeps: a
+    # restored opening mark ("「SKIP：...」") would hide the verdict word.
+    if (
+        not title
+        or _is_verdict_reply(title, control_words)
+        or _is_verdict_reply(without_outer_marks(title), control_words)
+    ):
         return ""
     # ``_clean_title`` strips a final period, so the end-of-sentence shape is
     # read from the reply's first line before that strip.
     ends_as_sentence = ends_like_sentence(text.strip().split("\n", 1)[0])
     title, _ = redact_exfiltration_urls(title)
     title, _ = redact_credentials(title)
-    if ends_as_sentence or _looks_like_prose(title):
+    if ends_as_sentence or _looks_like_prose(without_outer_marks(title)):
         # The model answered/refused instead of naming (a pasted URL is the
         # common trigger). Treat it as SKIP so the caller uses the fallback
         # title rather than persisting a sentence as the session name.
