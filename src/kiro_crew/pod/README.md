@@ -384,10 +384,13 @@ that pod and still answers in every mode, as it does today.
 code, to `<pod home>/pod-sign-in`, owner-only. `pod status --json` and every
 `pod ls --json` row report them as `sign_in` and `sign_in_problem` (`null` when none). An `api_key` boot with no key
 saved records `host`, because that is what it applied. A pod booted before this record
-existed, or never booted, reports `null`. The file goes with the home at `pod down`. It is
-the boot's own account of what it handed the pod: with the preview off, the lend answers
-only a pod whose record says `host_login`, so a pod whose record is missing or could not
-be written does not borrow by the owner's consent alone. The boot writes the record and
+existed, or never booted, reports `null`. The file goes with the home at `pod down`. The
+lend does not read it, because code in the pod can rewrite it: the boot writes the same
+mode to `run/pod-sign-in-<name>` in the host's data home, which the pod's sandbox masks,
+with the pid and start identity of the process it `exec`s. With the preview off, the lend
+answers only the running gateway that record names with `host_login`, so a pod whose
+record is missing, could not be written or names another process does not borrow by the
+owner's consent alone. The boot writes the records and
 the two settings only after its last refusal: a boot that refuses (an engine root that
 does not resolve, or a check of it that times out) leaves both as the last boot that went
 on wrote them.

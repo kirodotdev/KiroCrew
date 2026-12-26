@@ -440,6 +440,16 @@ class TestBoot:
         assert "agent" not in json.loads((c.home_dir("x") / "config.json").read_text())
         assert pod_sign_in.applied_mode(c.home_dir("x")) == "host"
 
+    def test_the_boot_records_its_mode_in_the_host_home_for_the_exec_d_process(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """The record the lend reads: in the host's data home, bound to this process,
+        which the boot replaces with the gateway (#57207)."""
+        home = _host_home(tmp_path, mode="host")
+        self._boot(tmp_path, monkeypatch, {"HOST_HOME": str(home)})
+        assert pod_sign_in.booted_mode(home, "x", os.getpid()) == "host"
+        assert pod_sign_in.booted_mode(home, "x", os.getpid() + 1) is None
+
     @pytest.mark.parametrize("leave", ["mode", "key"])
     def test_a_boot_after_api_key_puts_the_keys_settings_back(
         self, tmp_path, monkeypatch, leave
