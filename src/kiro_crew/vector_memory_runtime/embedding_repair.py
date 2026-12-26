@@ -564,9 +564,10 @@ def backfill_missing_embeddings(
             continue
         # L2-normalize to match write_episodic(): the FAISS IndexFlatIP scores
         # inner product, which only equals cosine similarity on unit vectors.
-        norm = float(vm.np.linalg.norm(arr))
+        # The norm in float64, as write_episodic() and unit_vector take it.
+        norm = float(vm.np.linalg.norm(arr.astype(vm.np.float64)))
         if norm > 0:
-            arr = arr / norm
+            arr = (arr / norm).astype(vm.np.float32)
         blob = arr.tobytes()
         # As write_episodic(): a vector the readers' rule reads as none stays NULL, so the
         # row stays a candidate instead of reading as embedded for good. DEBUG, not

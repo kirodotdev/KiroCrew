@@ -297,9 +297,11 @@ def write_episodic_outcome(
     if embedding is not None:
         if _HAS_NUMPY:
             vec = np.array(embedding, dtype=np.float32)
-            norm = np.linalg.norm(vec)
+            # The norm in float64, as unit_vector takes it: a float32 norm of a
+            # value near 1e20 overflows and would divide the vector to zeros.
+            norm = float(np.linalg.norm(vec.astype(np.float64)))
             if norm > 0:
-                vec = vec / norm
+                vec = (vec / norm).astype(np.float32)
             embedding_blob = vec.tobytes()
         else:
             # Normalize without numpy
