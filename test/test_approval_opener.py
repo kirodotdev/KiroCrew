@@ -829,3 +829,33 @@ def test_a_teammates_turn_passes_its_answer_on_as_theirs() -> None:
     marks.stamp(entry)
     assert entry["_directive_teammate_origin"] == ("ssm:x",)
     assert marks.as_the_crews().run_kwargs()["_directive_teammate_origin"] == ()
+
+
+def test_a_late_answer_turn_rests_on_everyone_the_asking_turn_ran() -> None:
+    """Teammates whose words the asking turn ran (``turn_sender.of_turn``) ride to the
+    turn that passes its answer on, started now or queued, so that turn follows the
+    chat's mode only while they are all admitted; the crew's marks keep them."""
+    from kiro_crew.shared_crew.turn_sender import RESTS_ON_KEY
+
+    slot = SimpleNamespace(
+        _turn_teammate_sent=True, _turn_teammate_who=("ssm:a",), _turn_contributors=("ssm:b",)
+    )
+    turn = SimpleNamespace(
+        slot=slot,
+        _directive_user_origin=True,
+        _directive_owner_origin=False,
+        _directive_teammate_origin=("ssm:a",),
+        _directive_channel_origin=False,
+        _directive_source_channels=(),
+        _vouched_sender="",
+        _card_origin=False,
+        _crew_log_actor="user",
+    )
+    marks = approval_opener.marks_of(
+        turn, "made-up/abc", asker=Principal.system("cron"), reply_only=False
+    )
+    assert set(marks.run_kwargs()["_directive_rests_on"]) == {"ssm:a", "ssm:b"}
+    entry: dict[str, Any] = {}
+    marks.stamp(entry)
+    assert set(entry[RESTS_ON_KEY]) == {"ssm:a", "ssm:b"}
+    assert set(marks.as_the_crews().run_kwargs()["_directive_rests_on"]) == {"ssm:a", "ssm:b"}

@@ -148,6 +148,10 @@ class OpenerMarks:
     #: The Shared Crew teammates whose turn in a session it was: their turn rights go on,
     #: as the owner's do, while they are admitted (``turn_sender.still_admitted``).
     teammate: tuple[str, ...] = ()
+    #: Every teammate whose words the asking turn ran (``turn_sender.of_turn``): the further
+    #: turn rests on them too, so it follows the chat's mode only while they are admitted.
+    #: Only ever withholds, so the crew's marks keep it.
+    rests_on: tuple[str, ...] = ()
     channel: bool = False
     source_channels: tuple[str, ...] = ()
     sender: str = ""
@@ -177,6 +181,7 @@ class OpenerMarks:
             "_directive_user_origin": self.user,
             "_directive_owner_origin": self.owner,
             "_directive_teammate_origin": self.teammate,
+            "_directive_rests_on": self.rests_on,
             "_directive_channel_origin": self.channel,
             "_directive_source_channels": self.source_channels,
             "_live_sender_key": self.sender,
@@ -212,6 +217,10 @@ class OpenerMarks:
         entry["_directive_user_origin"] = self.user
         entry["_directive_owner_origin"] = self.owner
         entry["_directive_teammate_origin"] = self.teammate
+        if self.rests_on:
+            from kiro_crew.shared_crew.turn_sender import RESTS_ON_KEY
+
+            entry[RESTS_ON_KEY] = self.rests_on
         entry["_directive_channel_origin"] = self.channel
         if self.source_channels:
             entry[SOURCE_CHANNELS_KEY] = self.source_channels
@@ -228,6 +237,7 @@ def marks_of(turn: Any, key: str, *, asker: Principal, reply_only: bool) -> Open
     """
     # circular: both import through the dashboard state.
     from kiro_crew.shared_crew.attribution import author_stamp
+    from kiro_crew.shared_crew.turn_sender import of_turn
 
     opener = opener_in(key)
     if not opener:
@@ -237,6 +247,7 @@ def marks_of(turn: Any, key: str, *, asker: Principal, reply_only: bool) -> Open
         user=turn._directive_user_origin is True,
         owner=turn._directive_owner_origin is True,
         teammate=tuple(getattr(turn, "_directive_teammate_origin", ()) or ()),
+        rests_on=of_turn(getattr(turn, "slot", None)),
         channel=turn._directive_channel_origin is True,
         source_channels=tuple(turn._directive_source_channels),
         sender=turn._vouched_sender,
