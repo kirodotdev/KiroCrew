@@ -1367,6 +1367,7 @@ def test_a_rotation_during_the_document_scan_hides_no_document(tmp_path, monkeyp
 def test_the_archive_file_change_cache_charges_what_it_keeps():
     """An entry's weight covers the memory its rows hold, short paths included."""
     import json
+    import sys
     import tracemalloc
 
     from kiro_crew.history_projection_reads import _file_change_row, _segment_file_changes
@@ -1381,14 +1382,23 @@ def test_the_archive_file_change_cache_charges_what_it_keeps():
         ).encode()
         for n in range(50)
     ]
-    tracemalloc.start()
+    here = sys._getframe()
+    # Deep enough tracebacks to reach this frame from any block the parse allocates.
+    tracemalloc.start(64)
     try:
-        before = tracemalloc.get_traced_memory()[0]
+        line = here.f_lineno + 1
         rows = [_file_change_row(raw) for raw in raws]
-        kept = tracemalloc.get_traced_memory()[0] - before
+        snapshot = tracemalloc.take_snapshot()
     finally:
         tracemalloc.stop()
+    # Only the blocks allocated under the line above count: another thread's
+    # allocations in the same window are not memory the rows hold.
+    own = snapshot.filter_traces(
+        [tracemalloc.Filter(True, here.f_code.co_filename, line, all_frames=True)]
+    )
+    kept = sum(stat.size for stat in own.statistics("filename"))
     assert all(rows)
+    assert kept >= sys.getsizeof(rows)
     assert _segment_file_changes._weigh(((1, 1), rows)) >= kept
 
 
