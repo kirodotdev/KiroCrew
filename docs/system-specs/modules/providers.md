@@ -1328,6 +1328,42 @@ Settings card stores a Sprites token through a masked field straight into the
 vault (`POST /api/secrets`) and never deletes vault entries; a failed vault
 listing renders `ErrorNotice` with a Retry that preserves drafts.
 
+A sprite or boxd machine can vanish while its session runs. When a
+workspace connection fails or starts redialling, and again on each further
+failed redial (`RemoteLink`'s `on_redial`), the relay reports it
+(`RemoteWorkerLaunch.report_trouble`); a relay that has started closing reports
+nothing. A link whose lease ran out without a "gone" answer, or a connection
+that failed before its link existed (its worker did not start), starts a watch
+(`report_lost`) that asks again on a backoff (30 s, doubling to 300 s) while
+that relay is still the launch's, for at most 30 minutes, so a gateway that was
+offline or a machine whose deletion shows late is still found gone. Each relay
+gets its own watch: a replacement's loss starts one even while the replaced
+relay's watch is still waiting. The launch
+asks its provider, one
+question at a time, whether the machine is gone for good
+(`PersistentVmEnvironments.guest_gone`: the session's row no longer names it,
+or the credential that created it no longer finds it). A machine found under the
+name is not "gone", whatever its id; the next start refuses another machine there.
+A lookup that fails, or a miss under another account, is not "gone", and an
+answer that arrives after the launch's relay closed is dropped. Gone, it
+acts once: `session_environment.retire_session_on_lost_workspace` ends the
+relay's live links and closes it (`RemoteWorkerLaunch.abandon_relay`), so the
+turn in flight fails its tool calls at once instead of after the link's lease,
+then resets the session through the gateway's
+`SessionManager.reset_after_turns` (registered at boot) with `provider=` the
+provider that lost the machine: only a session still holding that provider is
+reset, a busy one when its turn ends, and that deferred reset is declined in
+the pop's lock hold when a provider was adopted in place meanwhile. The retire
+also records the loss on that provider, and a session still starting is
+refused when it registers (`session_environment.refuse_if_workspace_lost`,
+checked in `get_or_create`'s registration lock hold): its start fails with
+`SessionEnvironmentUnavailable` and its runtime is stopped. Another provider
+under the key is not affected. A reset that finds no session yet is asked
+again every second for up to 120 s while the runtime that lost the machine runs. Its next message starts a fresh runtime. A deleted machine is
+replaced there (`created`), and the conversation resumes and says the workspace
+is new; another machine under the name is refused there, as at any start
+(`check_identity`), and never touched.
+
 ### Dashboard views
 
 Views that read the gateway's project switch on `useSlotRemoteEnvironment`:

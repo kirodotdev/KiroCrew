@@ -144,32 +144,57 @@ def _turn_holds(session: Any) -> bool:
     return not getattr(session, "lifecycle_lease", False)
 
 
-async def _reset_after_turn(lifecycle: SessionLifecycleService, key: str, session: Any) -> None:
+async def _reset_after_turn(
+    lifecycle: SessionLifecycleService, key: str, session: Any, provider: Any = None
+) -> None:
     """Reset *session* under *key* once no turn holds it.
 
     Waits on the turn semaphore, then resets with ``skip_if_busy``. A turn that took
     the semaphore first declines that reset, so the loop waits for that turn too.
-    It ends once the reset lands or another path has replaced the session.
+    It ends once the reset lands or another path has replaced the session, or, with
+    *provider*, once the session holds another provider (swapped in place).
     """
     owner = lifecycle._owner
-    while owner._sessions.get(key) is session:
+
+    def replaced() -> bool:
+        return provider is not None and session.provider is not provider
+
+    while owner._sessions.get(key) is session and not replaced():
         async with session.semaphore:
             pass
-        if owner._sessions.get(key) is not session:
+        if owner._sessions.get(key) is not session or replaced():
             return
         try:
-            if await owner.reset(key, expect_session=session, skip_if_busy=True):
+            # ``refuse_if`` is read in the pop's own lock hold, so a provider swapped
+            # in after the check above still declines the reset.
+            if await owner.reset(
+                key,
+                expect_session=session,
+                skip_if_busy=True,
+                refuse_if=replaced if provider is not None else None,
+            ):
                 return
         except Exception:
             lifecycle._deps.logger.debug("Deferred reset of session %s failed", key, exc_info=True)
             return
 
 
-def _defer_reset(lifecycle: SessionLifecycleService, key: str, session: Any) -> None:
-    """Reset *session* under *key* once no turn holds it, unless that is already pending."""
+def _defer_reset(
+    lifecycle: SessionLifecycleService, key: str, session: Any, provider: Any = None
+) -> None:
+    """Reset *session* under *key* once no turn holds it, unless that is already pending.
+
+    With *provider*, only while the session still holds it. A pending reset of the
+    same session covers this one when it is unrestricted or restricted to the same
+    provider; otherwise this one starts beside it and the newest is the one recorded."""
     owner = lifecycle._owner
     pending = owner._deferred_resets.get(key)
-    if pending is not None and pending[0] is session and not pending[1].done():
+    if (
+        pending is not None
+        and pending[0] is session
+        and not pending[1].done()
+        and (pending[2] is None or pending[2] is provider)
+    ):
         return
 
     def forget_deferred_reset(done: asyncio.Task[Any], key: str) -> None:
@@ -177,15 +202,20 @@ def _defer_reset(lifecycle: SessionLifecycleService, key: str, session: Any) -> 
         if pending is not None and pending[1] is done:
             owner._deferred_resets.pop(key)
 
-    task = asyncio.create_task(_reset_after_turn(lifecycle, key, session))
-    owner._deferred_resets[key] = (session, task)
+    task = asyncio.create_task(_reset_after_turn(lifecycle, key, session, provider))
+    owner._deferred_resets[key] = (session, task, provider)
     owner._background_tasks.add(task)
     task.add_done_callback(owner._background_tasks.discard)
     task.add_done_callback(functools.partial(forget_deferred_reset, key=key))
 
 
-async def reset_after_turns(self: SessionLifecycleService, keys: Collection[str]) -> int:
+async def reset_after_turns(
+    self: SessionLifecycleService, keys: Collection[str], *, provider: Any = None
+) -> int:
     """Reset the sessions under *keys*: a busy one when its turn ends, any other at once.
+
+    With *provider*, only a session that still holds that provider is reset, so a
+    caller acting for one runtime never resets a newer session under the same key.
 
     The per-session half of ``reload_provider_factory(defer_busy=True)``, for a
     change that reaches only some sessions (an MCP server whose launch was swapped
@@ -200,11 +230,11 @@ async def reset_after_turns(self: SessionLifecycleService, keys: Collection[str]
     async with owner._lock:
         for key in keys:
             session = owner._sessions.get(key)
-            if session is None:
+            if session is None or (provider is not None and session.provider is not provider):
                 continue
             count += 1
             if _turn_holds(session):
-                _defer_reset(self, key, session)
+                _defer_reset(self, key, session, provider)
                 continue
             owner._advance_session_generation(key)
             owner._sessions.pop(key, None)

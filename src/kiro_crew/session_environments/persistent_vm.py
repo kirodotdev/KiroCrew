@@ -25,6 +25,7 @@ name with a different provider id is refused, never adopted.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -430,6 +431,23 @@ class PersistentVmEnvironments:
             row = await self._bind_live(row, record, used)
         return row, record
 
+    async def guest_gone(self, session_key: str, name: str) -> bool:
+        """Whether the session's VM ``name`` is gone for good: the session's row
+        names another VM or none, or the account that created it does not find it.
+
+        Read-only. A machine found under the name is not "gone", whatever its id: the
+        next start refuses another machine there (``check_identity``). A miss under
+        another account's credential is not "gone", and a lookup that fails raises:
+        neither proves the VM will not answer again.
+        """
+        row = await asyncio.to_thread(self.registry.get, session_key)
+        if row is None or row.name != name:
+            return True
+        record, used = await self.remote_get(self.cleanup_profile(row), name)
+        if record is not None:
+            return False
+        return not (row.credential_id and used and used != row.credential_id)
+
     # -- prepare ----------------------------------------------------------------------
     async def prepare(
         self, session_key: str, profile_id: str, *, progress_key: str | None = None
@@ -483,8 +501,12 @@ class PersistentVmEnvironments:
             raise SessionEnvironmentUnavailable(
                 f"the {self.label} machine did not answer: {exc}"
             ) from exc
+        launch = self.launch(self.binding_id(row), shell)
+        # Asked when a connection fails mid-session: a VM deleted then ends the
+        # runtime, and the next start replaces it.
+        launch.guest_gone = functools.partial(self.guest_gone, session_key, row.name)
         return PreparedRemoteSession(
-            self.launch(self.binding_id(row), shell),
+            launch,
             workdir,
             row.name,
             str(profile["id"]),

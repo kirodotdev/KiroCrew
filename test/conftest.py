@@ -604,6 +604,11 @@ from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytes
     _no_seen_slack_clicks,
     _reset_unsaved_relay_instance_ids,
 )
+
+# Per-test resets of the remote session environments' process-global state.
+from conftest_resets_remote import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_session_resetter,
+)
 from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_pending_close_scans,
     _forget_remote_crew_versions,

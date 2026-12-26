@@ -1673,6 +1673,10 @@ async def _get_or_create_impl(
             # and ``get_or_create`` allocates again once the fence has
             # lifted, so the request lands under the recorded key.
             self._refuse_if_ending(key, _reservation)
+            # Its remote machine was found gone during start(): registers nothing.
+            from kiro_crew.session_environment import refuse_if_workspace_lost
+
+            refuse_if_workspace_lost(provider)
             if app_keyed:
                 require_app_conversation(owner._session_map, key, owning_app)
             # Through the spawn door's far side: from here to the end of

@@ -1079,6 +1079,23 @@ async def _start_kiro_runtime_impl(
                 runtime.is_alive,
                 functools.partial(forget_remote_workspace, session_key, owner=runtime),
             )
+            on_guest_gone = getattr(remote.launch, "on_guest_gone", None)
+            if callable(on_guest_gone) and session_key:
+                # A machine gone for good cannot come back: retire the session.
+                # The relay abandoned is the launch's current one, so a respawn's
+                # replacement relay is the one ended.
+                from kiro_crew.session_environment import retire_session_on_lost_workspace
+
+                on_guest_gone(
+                    functools.partial(
+                        retire_session_on_lost_workspace,
+                        session_key,
+                        remote.launch.abandon_relay,
+                        self,
+                        # The current runtime, a respawn's included.
+                        lambda: runtime.is_alive(),
+                    )
+                )
 
     # Until the AcpSessionProvider is assigned to self._client, NOTHING owns the
     # spawned process, so every failure below kills the runtime before re-raising
