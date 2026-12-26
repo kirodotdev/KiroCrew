@@ -199,6 +199,30 @@ def read_cmdline(proc_root: str, pid: int) -> str:
     return raw.replace("\0", " ").strip()
 
 
+def strict_environ_value(proc_root: str, pid: int, name: str) -> str | None:
+    """The value of *name* in ``/proc/<pid>/environ``, or None.
+
+    That file holds the environment *pid* was exec'd with. Only *pid* itself can
+    rewrite it after the exec, so it says which caller handed a process its
+    variables, never what another process claims. Cleanup authority reads it, so
+    every doubt answers None: an unreadable file, no entry for *name*, two entries
+    for it, an empty value, or a value that is not ASCII.
+    """
+    try:
+        with open(f"{proc_root}/{pid}/environ", "rb") as handle:
+            raw = handle.read()
+    except OSError:
+        return None
+    prefix = f"{name}=".encode("ascii")
+    values = [entry[len(prefix) :] for entry in raw.split(b"\0") if entry.startswith(prefix)]
+    if len(values) != 1 or not values[0]:
+        return None
+    try:
+        return values[0].decode("ascii")
+    except UnicodeDecodeError:
+        return None
+
+
 def read_io_bytes(proc_root: str, pid: int) -> int | None:
     """Sum of rchar+wchar from ``/proc/<pid>/io`` (any byte movement counts)."""
     raw = _read_text(f"{proc_root}/{pid}/io")

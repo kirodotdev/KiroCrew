@@ -143,7 +143,9 @@ probe rather than claimed for the module:
   command; signal authority is narrower: an exact, post-dispatch match must be
   the direct child of an identity-pinned harness, or of that harness's
   identity-pinned engine, located from the runtime's trusted
-  ``sandbox_wrapped_by_crew`` and ``engine_is_child`` spawn facts;
+  ``sandbox_wrapped_by_crew`` and ``engine_is_child`` spawn facts, and while
+  co-tenants share the runtime its exec-time ``KIRO_SESSION_ID`` must name this
+  session (:data:`~kiro_crew.acp.liveness_cleanup.HARNESS_SESSION_ENV`);
 - the ``remote_flat`` socket scan reads only the subtree of the process that
   was launched as the in-flight tool's own MCP server, and declines when that
   process is not found exactly once (a second copy of the server is another
@@ -177,6 +179,7 @@ from typing import Any, Callable, Iterable, Protocol
 
 from kiro_crew import platform_compat
 from kiro_crew.acp.liveness_cleanup import (  # noqa: F401 - re-exported for existing importers
+    HARNESS_SESSION_ENV,
     _CleanupLineage,
     _ShellCleanupMixin,
 )
@@ -287,6 +290,7 @@ from kiro_crew.acp.liveness_proc import (  # noqa: F401 - re-exported for existi
     steady_now,
     strict_descendants,
     strict_direct_children,
+    strict_environ_value,
 )
 from kiro_crew.acp.liveness_tool_state import (  # noqa: F401 - re-exported for existing importers
     InFlightToolTracker,
@@ -342,6 +346,7 @@ class LivenessOracle(_ShellCleanupMixin):
         steady_now_fn=steady_now,
         tenancy: Callable[[], int | None] | None = None,
         cleanup_tenancy: Callable[[], int | None] | None = None,
+        cleanup_session_id: Callable[[], str | None] | None = None,
         sandbox_wrapped_by_crew: Callable[[], bool] | None = None,
         engine_is_child: Callable[[], bool] | None = None,
         server_launches: Callable[[], LaunchRoster | None] | None = None,
@@ -376,10 +381,13 @@ class LivenessOracle(_ShellCleanupMixin):
         # about tenancy keeps today's verdicts exactly; a caller whose runtime
         # CAN host a second session is the one that must pass this.
         self._tenancy = tenancy
-        # Cleanup has a stricter, separate contract: only a positive answer of
-        # one authorizes signals. Keeping this probe separate means adding shell
-        # cleanup cannot change the model-wait DEAD/UNKNOWN policy.
+        # Cleanup has a stricter, separate contract: only a positive count
+        # authorizes signals, and a count above one also needs the root to name
+        # this session (``cleanup_session_id``, this handle's ACP session id).
+        # Keeping this probe separate means adding shell cleanup cannot change the
+        # model-wait DEAD/UNKNOWN policy.
         self._cleanup_tenancy = cleanup_tenancy
+        self._cleanup_session_id = cleanup_session_id
         # Spawn-time fact owned by AcpRuntime. A true value on Linux's procfs
         # path means a namespace launcher occupies runtime_pid and its sole
         # direct child is the harness. The macOS Seatbelt wrapper execs the
@@ -446,6 +454,7 @@ class LivenessOracle(_ShellCleanupMixin):
             steady_now_fn=self._steady_now,
             tenancy=self._tenancy,
             cleanup_tenancy=self._cleanup_tenancy,
+            cleanup_session_id=self._cleanup_session_id,
             sandbox_wrapped_by_crew=self._sandbox_wrapped_by_crew,
             engine_is_child=self._engine_is_child,
             server_launches=self._server_launches,
@@ -1029,16 +1038,20 @@ class LivenessOracle(_ShellCleanupMixin):
         identity, then re-read the row's start instant; a PID recycled since the
         match keeps liveness tracking but gains no later cleanup authority. The
         oracle runs off the event loop, so tenancy is read again here: a session
-        that joined during the tree walk latches the call.
+        that joined during the tree walk marks the call shared, and a tenancy the
+        runtime cannot state latches it. On a shared call the root's environment
+        must name this session, read between the identity and that re-read so
+        both describe one process.
         """
-        self._observe_cleanup_tenancy(tool)
-        if observed.started is None or tool.shell_cleanup_disqualified:
+        if not self._observe_cleanup_tenancy(tool) or observed.started is None:
             return None
         lineage = self._capture_cleanup_lineage(runtime_pid, observed.pid)
         if lineage is None:
             return None
         start_id = platform_compat.get_process_start_id(observed.pid)
         if not self._valid_start_id(start_id):
+            return None
+        if not self._root_names_this_session(tool, observed.pid):
             return None
         if self._darwin is not None:
             current = self._darwin.row(observed.pid)
