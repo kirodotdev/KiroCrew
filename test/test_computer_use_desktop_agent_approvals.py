@@ -16,14 +16,18 @@ origin, read through the dashboard's own lookups.
 from __future__ import annotations
 
 from typing import Any, Iterator
+from unittest.mock import Mock
 
 import pytest
+from test_deferred_approvals import prompts as _prompts_fixture
 from turn_harness import (
     APPROVED,
+    Do,
     SlotSpec,
     TurnContext,
     TurnRecord,
     TurnScript,
+    Wait,
     run_turn,
 )
 
@@ -38,6 +42,8 @@ from kiro_crew.computer_use import desktop_agent
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.computer_use.desktop_agent import identity
 from kiro_crew.computer_use.desktop_agent.hold import REASON_PERSON, Hold
+
+prompts = _prompts_fixture
 
 DESKTOP = "dashboard:desk-1"
 OTHER_DESKTOP = "dashboard:desk-2"
@@ -380,3 +386,62 @@ async def test_another_chats_request_is_asked_while_a_desktop_run_is_stopped(
     [decision] = record.approval_decisions
     assert decision["decision"] == "approved"
     assert decision["by"] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turned_off", [False, True])
+async def test_a_kept_yes_is_not_used_once_computer_use_was_turned_off(
+    held: Hold, prompts: list[tuple[str, str]], turned_off: bool
+) -> None:
+    """The person turns it off while the grant that gave the yes is read for its use."""
+    from test_crew_api_owner_remote import CREDENTIAL
+    from test_deferred_approvals import _answered, _ask, _click
+
+    from kiro_crew.dashboard import crew_api_owner_remote, deferred_approvals
+
+    def works_now(_grant_id: str) -> bool:
+        if turned_off:
+            held.computer_use_off()
+        return True
+
+    grants = Mock(spec=["works_now", "stopped_in_memory", "_clock"])
+    grants.works_now.side_effect = works_now
+    grants.stopped_in_memory.return_value = False
+    grants._clock.side_effect = lambda: CREDENTIAL.expires_at - 60
+
+    def held_to(ctx: TurnContext) -> None:
+        deferred_approvals.yes_holds_while(
+            ctx.slot._approval_futures["req-1"],
+            crew_api_owner_remote.yes_holds(CREDENTIAL, grants),
+        )
+
+    def setup(ctx: TurnContext) -> None:
+        _desktop_slot(ctx, stopped=False)
+        ctx.slot._acp_client = ctx.provider
+
+    record = await run_turn(
+        TurnScript(
+            events=[
+                _ask(),
+                _AFTER,
+                Wait(60),
+                Do(held_to),
+                _click(),
+                Wait(1),
+                _ask("req-2"),
+                _DONE,
+            ],
+            setup=setup,
+            user_row=False,
+            run_kwargs={"_directive_user_origin": True, "_directive_owner_origin": True},
+        ),
+        slot=SlotSpec(key="desk-1"),
+    )
+    # A yes left unused is told in a turn of its own, which would read the grant again: that
+    # turn is recorded in *prompts* and not run, so the one read here is this turn's.
+    assert len(prompts) == int(turned_off)
+    grants.works_now.assert_called_once()
+    approved = [request_id for request_id, _at in _answered(record, "approve_tool")]
+    rejected = [request_id for request_id, _at in _answered(record, "reject_tool")]
+    assert approved == ([] if turned_off else ["req-2"])
+    assert ("req-2" in rejected) is turned_off

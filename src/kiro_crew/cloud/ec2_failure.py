@@ -143,6 +143,11 @@ def deploy_error(
             plain = refusal
         elif capacity_zones:
             plain = capacity_refusal(tier, capacity_zones, explicit_subnet=explicit_subnet)
+    # The card's action is picked from all of them, whichever one the error names.
+    denials = [err, *(f["reason"] for f in failures if f["resource"] != "WaitCondition")]
+    if extra_managed_policy_arns:
+        # The second launcher policy grants a host policy's attach, not the one the card copies.
+        denials = [d for d in denials if "iam:AttachRolePolicy" not in d]
     cause = f"{plain} — {raw}" if plain else raw
     return aws.AWSError(
         f"cloudformation deploy failed: {cause}{detail}",
@@ -152,4 +157,5 @@ def deploy_error(
         stderr=err,
         summary=f"cloudformation deploy failed: {plain}" if plain else "",
         detail=f"{raw}{detail}" if plain else "",
+        denials=denials,
     )

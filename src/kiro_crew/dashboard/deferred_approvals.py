@@ -120,33 +120,49 @@ class LateAnswer:
     dropped: bool = False
 
     #: Asked when the yes is used (:func:`yes_holds_while`). ``None``: it holds till its hour.
-    holds: Callable[[], bool] | None = None
+    holds: YesHolds | None = None
+
+
+@dataclass(frozen=True)
+class YesHolds:
+    """What a yes depends on until it is used, asked twice then."""
+
+    #: Asked first, in a thread: it reads files, which another process may have changed.
+    on_record: Callable[[], bool]
+    #: Asked last, on the event loop: as things are now. Reads no file. Await nothing between
+    #: it and the use of the yes.
+    now: Callable[[], bool]
 
 
 #: What the yes each of these cards' futures took holds on.
-_HOLDS: "weakref.WeakKeyDictionary[Any, Callable[[], bool]]" = weakref.WeakKeyDictionary()
+_HOLDS: "weakref.WeakKeyDictionary[Any, YesHolds]" = weakref.WeakKeyDictionary()
 
 
-def yes_holds_while(future: Any, holds: Callable[[], bool]) -> None:
+def yes_holds_while(future: Any, holds: YesHolds) -> None:
     """Record, right before *future* takes a yes, what a later use of it depends on: a
-    credential that can be revoked between the answer and the call it approves. *holds*
-    reads files, and ``False`` leaves the yes unused."""
+    credential that can be revoked between the answer and the call it approves."""
     _HOLDS[future] = holds
 
 
-def holds_of(future: Any) -> Callable[[], bool] | None:
+def holds_of(future: Any) -> YesHolds | None:
     return _HOLDS.get(future)
 
 
-async def still_holds(holds: Callable[[], bool] | None) -> bool:
-    """Whether a kept yes may still be used; ``False`` also when that cannot be read."""
+async def still_holds(holds: YesHolds | None) -> bool:
+    """Whether the record lets a kept yes be used; ``False`` also when it cannot be read.
+    Whoever uses the yes then asks :func:`holds_now`, with no await between."""
     if holds is None:
         return True
     try:
-        return await asyncio.to_thread(holds)
+        return await asyncio.to_thread(holds.on_record)
     except Exception:
         logger.warning("A kept approval could not be checked, so it is not used", exc_info=True)
         return False
+
+
+def holds_now(holds: YesHolds | None) -> bool:
+    """Whether a kept yes may be used right now. Reads no file."""
+    return holds is None or holds.now()
 
 
 async def drop_lapsed_answer(slot: Any, key: str) -> None:
@@ -280,9 +296,12 @@ def answer_text(
         return (
             f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
             f"{said}\n{named}\n\n"
-            "It has not run. If you have not made it again since, make the same call now, "
-            "with exactly the same arguments, then finish the work that waited for it. If "
-            "it already ran, do not run it again."
+            "The waiting call itself did not run. Do one of three things. If nothing it does "
+            "is left to do, do not run it again. If you already did one of its steps in "
+            "another call and that step must not run twice, make one call for only the steps "
+            "that are left. In every other case make the same call now, with exactly the same "
+            "arguments: a changed call can need a new approval. Then finish the work that "
+            "waited for it."
         )
     if expired:
         return (
@@ -554,13 +573,14 @@ def late_answer_waits(slot: Any, key: str, answer: LateAnswer) -> bool:
 
 
 def take_late_answer(slot: Any, key: str) -> LateAnswer | None:
-    """The approval kept for the call *key* names, removed; ``None`` when no person's is in time."""
+    """The approval kept for the call *key* names, removed; ``None`` when no person's is in
+    time, or what it holds on is gone (:func:`holds_now`). Await nothing before using it."""
     answer = slot._late_answers.get(key) if key else None
     if answer is None or not answer.allowed:
         return None
     del slot._late_answers[key]
     in_time = platform_compat.deadline_now() < answer.expires_at
-    return answer if in_time and not answer.by_mode else None
+    return answer if in_time and not answer.by_mode and holds_now(answer.holds) else None
 
 
 def note_call_approved(slot: Any, event: Any, opener: str | None = "") -> None:

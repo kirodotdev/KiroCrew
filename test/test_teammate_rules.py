@@ -65,6 +65,7 @@ REFUSED = {
     "webhooks.switch": ("PUT", "/api/webhooks/switch"),
     "security_policy.write": ("PATCH", "/api/security/denied-commands/scope"),
     "config_pending.resolve": ("POST", "/api/security/config-pending/config.json/apply"),
+    "bots_missing.resolve": ("POST", "/api/security/bots-missing/put-back"),
     "computer_use.write": ("PUT", "/api/computer-use/config"),
     "data_sharing.consent": ("PUT", "/api/decisions/consent"),
     "project_code.trust": ("POST", "/api/skills/-/trust"),

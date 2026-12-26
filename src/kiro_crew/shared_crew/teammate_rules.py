@@ -204,6 +204,7 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
     ),
     # A held edit can carry any key, the ones above included.
     OwnerRule("config_pending.resolve", Reason.SECURITY, ("/api/security/config-pending/**",)),
+    OwnerRule("bots_missing.resolve", Reason.SECURITY, ("/api/security/bots-missing/**",)),
     OwnerRule(
         "config.security",
         Reason.SECURITY,

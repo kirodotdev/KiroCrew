@@ -8,8 +8,9 @@ What is pinned, each against a real ``git`` in ``tmp_path``:
   ``GIT_NO_LAZY_FETCH`` still runs no remote's ``uploadpack`` from a read;
 * the fill's fetch downloads no ``fetch.bundleURI`` feed the checkout configures;
 * a git too old to read ``GIT_NO_LAZY_FETCH`` still finds the versions a thin pack lacks;
-* a probe reply cut by its output cap, or a probe out of time, never counts a version
-  absent that it did not check;
+* a probe reply cut by its output cap, a probe out of time, or one that exits early for
+  any reason but that older git's refusal, never counts a version absent that it did not
+  check, and the note names and sizes the versions found absent apart from the rest;
 * a fill that times out is a note, and the bundle goes whole;
 * a listing over its cap is refused, never read as complete;
 * a long stderr never stalls a call, and its newest 8 KiB come back;
@@ -280,6 +281,49 @@ def test_a_probe_reply_cut_by_its_cap_resumes_at_the_version_it_did_not_answer(
     assert hb.missing_bases(str(work), [base], head, hb.time.monotonic() + hb.BUILD_SECS) == []
 
 
+_ONE, _TWO = "1" * 40, "2" * 40
+
+
+def _probe_replying(monkeypatch: pytest.MonkeyPatch, reply: tuple[int, bytes, bytes]) -> list:
+    """Make every probe call answer *reply*; the list returned collects each call's stdin."""
+    asked: list = []
+
+    def _git(checkout: str, *args: str, **kwargs: Any) -> Any:
+        asked.append(kwargs["stdin"])
+        assert len(asked) == 1, "the probe asked again after a reply that settles nothing"
+        return reply
+
+    monkeypatch.setattr(hb, "_git", _git)
+    return asked
+
+
+def test_a_probe_reply_cut_before_its_first_whole_line_asks_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(hb, "_LISTING_BYTES", 10)
+    _probe_replying(monkeypatch, (0, b"x" * 11, b""))
+    sizes, unchecked = hb._present_sizes("/x", [_ONE, _TWO], hb.time.monotonic() + 60)
+    assert (sizes, unchecked) == ({}, {_ONE, _TWO})
+
+
+def test_a_probe_that_exits_early_for_another_reason_counts_nothing_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a refusal naming the unanswered version settles it as absent."""
+    _probe_replying(monkeypatch, (128, f"{_ONE} 5\n".encode(), b"fatal: out of memory"))
+    sizes, unchecked = hb._present_sizes("/x", [_ONE, _TWO], hb.time.monotonic() + 60)
+    assert (sizes, unchecked) == ({_ONE: 5}, {_TWO})
+
+
+def test_the_note_sizes_and_names_only_the_versions_found_absent() -> None:
+    absent = hb.MissingBase(_ONE, "found.txt", 1 << 20)
+    unchecked = hb.MissingBase(_TWO, "unchecked.txt", 50 << 20, checked=False)
+    note = hb._whole_note([absent, unchecked], "cmd", 1)
+    assert "about 1.0 MiB (51.0 MiB counting the 1 that could not be checked)" in note
+    assert "found.txt" in note and "unchecked.txt" not in note
+    assert "against (such as found.txt), and 1 more could not be checked." in note
+
+
 @pytest.fixture()
 def two_files(tmp_path: Path, unsandboxed: None) -> tuple[Path, Path, str, str]:
     """A partial clone whose ``head`` changes ``f.txt`` and ``g.txt`` on top of ``base``."""
@@ -345,7 +389,7 @@ def test_a_probe_out_of_time_counts_no_version_it_did_not_check_as_absent(
     monkeypatch.setattr(hb, "time", real_time)
     monkeypatch.setattr(hb, "_git", real_git)
     note = hb._whole_note(missing, "cmd", 1)
-    assert "lacks 1 earlier file version(s)" in note and "1 more were not checked in time" in note
+    assert "lacks 1 earlier file version(s)" in note and "1 more could not be checked" in note
     unchecked_note = hb._whole_note([missing[1]], "cmd", 1)
     assert "makes the next one thin" not in unchecked_note
     assert "the next bundle checks them again" in unchecked_note
