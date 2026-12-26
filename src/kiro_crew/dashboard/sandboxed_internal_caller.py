@@ -207,7 +207,11 @@ async def chat_target_refusal(
     from kiro_crew.dashboard.session_control_parts.caller_access import (
         _caller_is_ownership_fenced,
         caller_slot_key,
+        load_code_channel_lineage,
     )
+
+    # The fence reads the code-channel store's loaded snapshot: loaded before it.
+    await load_code_channel_lineage()
 
     caller_key = caller_slot_key(state, session)
     fenced = bool(caller_key) and await asyncio.to_thread(

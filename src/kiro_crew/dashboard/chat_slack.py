@@ -617,7 +617,7 @@ def _anchor_link_error(exc: Exception) -> SlackLinkError:
 
 
 def _require_linked_session(slot: Any, session_key: str) -> None:
-    """Raise 409 ``session_changed`` when *slot* no longer runs on *session_key*."""
+    """Raise 409 ``session_changed`` when *slot* runs on a session other than *session_key*."""
     if effective_session_key(slot) != session_key:
         raise SlackLinkError(409, "session_changed", "the session changed while linking")
 

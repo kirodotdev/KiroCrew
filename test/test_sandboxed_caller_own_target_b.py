@@ -542,14 +542,14 @@ async def test_deny_a_mint_the_session_map_bound_to_a_channel_conversation(tmp_p
     assert sic.minted_channel_refusal(req, plain, BOB) is None
 
 
-# ── Review round on 69b532d598cf ──
+# ── Late refusals, the cold audit log and the admission order ──
 
 
 @pytest.mark.parametrize("header,code", [(BOB, "owner_only"), ("", "session_required")])
 async def test_a_denied_link_audits_off_the_loop_when_the_log_is_cold(
     tmp_path, monkeypatch, header, code
 ) -> None:
-    """A cold audit log starts on a worker, never on the gateway loop (R1-3)."""
+    """A cold audit log starts on a worker, never on the gateway loop."""
     import threading
 
     state = _make_state(tmp_path)
@@ -566,8 +566,9 @@ async def test_a_denied_link_audits_off_the_loop_when_the_log_is_cold(
 async def test_peer_admission_prewarms_the_config_last_before_the_gate(
     tmp_path, monkeypatch, _gate
 ) -> None:
-    """A config saved during the fence read is read by the prewarm, off the loop,
-    not by ``authorize_target`` on it (R1-4)."""
+    """The code-channel store is loaded before the fence reads it, and a config saved
+    during the fence read is read by the prewarm, off the loop, not by
+    ``authorize_target`` on it."""
     from kiro_crew.dashboard import session_control as sc
 
     order: list[str] = []
@@ -578,10 +579,13 @@ async def test_peer_admission_prewarms_the_config_last_before_the_gate(
     monkeypatch.setattr(
         sc, "prewarm_enabled_check", AsyncMock(side_effect=lambda: order.append("prewarm"))
     )
+    monkeypatch.setattr(
+        sc, "load_code_channel_lineage", AsyncMock(side_effect=lambda: order.append("lineage"))
+    )
     state = _make_state(tmp_path)
     state.get_or_create_slot("s1")
     await sic.chat_target_refusal(_req(header=BOB, state=state), "s1", BOB)
-    assert _gate.calls and order == ["fence", "prewarm"]
+    assert _gate.calls and order == ["lineage", "fence", "prewarm"]
 
 
 def _sic_rows(monkeypatch) -> list[tuple]:
@@ -597,7 +601,7 @@ def _sic_rows(monkeypatch) -> list[tuple]:
 
 
 async def test_a_slack_link_refused_on_a_late_rebind_is_audited(tmp_path, monkeypatch) -> None:
-    """The ``session_changed`` 409 after admission leaves a denied row (R1-6)."""
+    """The ``session_changed`` 409 after admission leaves a denied row."""
     from kiro_crew.dashboard import chat_slack
 
     rows = _sic_rows(monkeypatch)
@@ -617,7 +621,7 @@ async def test_a_slack_link_refused_on_a_late_rebind_is_audited(tmp_path, monkey
 
 
 async def test_a_mirror_link_refused_on_a_late_rebind_is_audited(tmp_path, monkeypatch) -> None:
-    """The mirror route's own ``session_changed`` 409 leaves a denied row (R1-6)."""
+    """The mirror route's own ``session_changed`` 409 leaves a denied row."""
     from chat_mirror_helpers import _fake_transport, _prep
 
     from kiro_crew.dashboard import chat_mirror
