@@ -256,6 +256,8 @@ export type {
   WebhookContextEntry,
   WebhookRunRecord,
   WebhooksView,
+  WebhookTarget,
+  WebhookTargetKind,
   WebhookTokenCreated,
   WebhookTestResult,
 } from './client/hooks'

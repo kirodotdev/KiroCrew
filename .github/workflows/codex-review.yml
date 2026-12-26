@@ -478,6 +478,52 @@ jobs:
           fi
           echo "Prefetched $(wc -c < "$PATCH") bytes of diff for review."
 
+      # What this lane remembers between pushes, and so what this run reads: the whole
+      # diff on a first review, only what the author changed on a later one, nothing on
+      # a rebase. review_rounds.py decides; the scripts and prompts come from the BASE
+      # commit, and a base without them gets one pass over the whole diff, as before.
+      # See docs/ci/ci-and-reviews.md, "Review rounds".
+      - name: Plan the review round
+        id: round
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository
+          && (
+          github.actor != 'dependabot[bot]'
+          )
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RANGE: ${{ steps.merge_base.outputs.tree }}..HEAD
+          HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -uo pipefail
+          round="$RUNNER_TEMP/review-round"
+          rm -rf "$round"
+          mkdir "$round"
+          if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- .github/scripts/review-round.sh)"; then
+            echo "::error::Could not read the base commit's tree ($BASE_SHA) for the review-round scripts; failing closed."
+            exit 1
+          elif [ -z "$listed" ]; then
+            echo "::warning::.github/scripts/review-round.sh is absent on the base commit ($BASE_SHA); this run reads the whole diff in one pass and remembers nothing."
+            exit 0
+          fi
+          for f in scripts/review-round.sh scripts/review_rounds.py scripts/gpt-discovery.sh \
+            scripts/review-merge-base.sh review-prompts/gpt-first-review.md \
+            review-prompts/gpt-re-review.md review-prompts/gpt-review-lenses.md; do
+            git show "$BASE_SHA:.github/$f" > "$round/${f##*/}" \
+              || { echo "::error::Could not read .github/$f from the base commit ($BASE_SHA); failing closed."; exit 1; }
+          done
+          git show "$BASE_SHA:scripts/scope_redact.py" > "$round/scope_redact.py" \
+            || { echo "::error::Could not read scripts/scope_redact.py from the base commit ($BASE_SHA); failing closed."; exit 1; }
+          printf '%s\n\n%s\n' "$TITLE" "$BODY" > "$round/intent.txt"
+          . "$round/review-round.sh"
+          round_plan "$round" gpt "<!-- codex-ai-review -->" "$round/intent.txt"
+
       - name: Write review prompt
         if: >-
           github.event.pull_request.head.repo.full_name == github.repository
@@ -848,6 +894,7 @@ jobs:
           github.event.pull_request.head.repo.full_name == github.repository
           && (
           github.actor != 'dependabot[bot]' && steps.human_override.outputs.active != 'true'
+          && steps.round.outputs.mode != 'carry'
           )
         env:
           AWS_REGION: us-east-1
@@ -876,6 +923,7 @@ jobs:
           github.event.pull_request.head.repo.full_name == github.repository
           && (
           github.actor != 'dependabot[bot]' && steps.human_override.outputs.active != 'true'
+          && steps.round.outputs.mode != 'carry'
           )
         env:
           AWS_REGION: us-east-1
@@ -883,6 +931,7 @@ jobs:
           # away dies on a named timeout instead of mid-call on an expired
           # token, which reads as a model failure and buries the real cause.
           PASS_WALL: 55m
+          ROUND_WIDE: ${{ steps.round.outputs.wide }}
           # The provider's own refusal line, verbatim from the CLI's error
           # output including its line-leading "ERROR: " prefix. A refusal and
           # a crash both arrive as rc != 0 or an empty pass file, but they
@@ -920,6 +969,11 @@ jobs:
           rm -f codex-failed-passes
           : > codex-failed-passes
           rm -f "$RUNNER_TEMP/codex-refused-passes"
+          round="$RUNNER_TEMP/review-round"
+          if [ -f "$round/plan.json" ]; then
+            python3 -I "$round/review_rounds.py" prompt --lane gpt --out "$round" \
+              --delta "$round/delta.diff" >> /tmp/codex-prompt.md
+          fi
           PROMPT=$(printf '%s\n\n%s\n' "$(cat /tmp/codex-prompt.md)" \
             "DISCOVERY PASS: inspect the full current diff and report every candidate that meets the BLOCK BAR. This is candidate generation, not the final verdict.")
 
@@ -938,11 +992,19 @@ jobs:
           # only the captured output can tell a refusal from a crash.
           # gpt_call removes codex-pass-1.md first and retries once on the
           # fallback model after a capacity or throttling error.
-          gpt_call "pass 1" codex-pass-1.md "$RUNNER_TEMP/codex-pass-1-log.txt" "$PASS_WALL" \
-            "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec \
-            --sandbox read-only \
-            --output-last-message "codex-pass-1.md" \
-            "$PROMPT" || rc=$?
+          # A review of much new code runs eight passes with different lenses, because
+          # one pass finds only part of the defects; see gpt-discovery.sh.
+          if [ "$ROUND_WIDE" = "true" ]; then
+            . "$round/gpt-discovery.sh"
+            gpt_discover "$round" codex-pass-1.md "$RUNNER_TEMP/codex-pass-1-log.txt" /tmp/codex-prompt.md \
+              "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec --sandbox read-only || rc=$?
+          else
+            gpt_call "pass 1" codex-pass-1.md "$RUNNER_TEMP/codex-pass-1-log.txt" "$PASS_WALL" \
+              "$RUNNER_TEMP/review-cli/node_modules/.bin/codex" exec \
+              --sandbox read-only \
+              --output-last-message "codex-pass-1.md" \
+              "$PROMPT" || rc=$?
+          fi
           if [ "$rc" -ne 0 ] || [ ! -s codex-pass-1.md ]; then
             # Anchored + tail-scoped on purpose: the provider emits the
             # refusal line at column 0 as the stream's final act, while an
@@ -981,6 +1043,7 @@ jobs:
           github.event.pull_request.head.repo.full_name == github.repository
           && (
           github.actor != 'dependabot[bot]' && steps.human_override.outputs.active != 'true'
+          && steps.round.outputs.mode != 'carry'
           )
         env:
           AWS_REGION: us-east-1
@@ -1092,6 +1155,19 @@ jobs:
             fi
           else
             cp codex-pass-2.md codex-review-output.md
+            # On a later round a new item on code the author did not change moves to the
+            # comment's Later list; the script decides, not the model. That list is
+            # published, so the text is scrubbed first. When either step fails, every
+            # item keeps blocking and this run is not remembered.
+            round="$RUNNER_TEMP/review-round"
+            if [ -f "$round/plan.json" ]; then
+              if ! python3 -I "$round/scope_redact.py" --mode text codex-review-output.md \
+                || ! python3 -I "$round/review_rounds.py" classify --lane gpt \
+                  --review codex-review-output.md --out "$round"; then
+                echo "::warning::The items could not be scrubbed and sorted; every one keeps blocking."
+                rm -f "$round/plan.json" "$round/moved.json"
+              fi
+            fi
             # A BLOCK states a trigger and an observable wrong outcome, or it is
             # a PASS. The marker is dropped HERE, before anything reads the
             # verdict, so adjudication, the gate, the comment and the local loop
@@ -1137,6 +1213,22 @@ jobs:
           else
             echo "blocking=false" >> "$GITHUB_OUTPUT"
           fi
+
+      # The author changed nothing since a review that left nothing open: the verdict
+      # stands for this head too, and a script says so instead of a model.
+      - name: Carry the earlier verdict over (nothing new to read)
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository
+          && (
+          steps.round.outputs.mode == 'carry'
+          )
+        env:
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          rm -f codex-review-output.md
+          python3 -I "$RUNNER_TEMP/review-round/review_rounds.py" carry --lane gpt \
+            --head "$HEAD" --out "$RUNNER_TEMP/review-round" > codex-review-output.md
 
       # The outbound scrub is `scripts/scope_redact.py`, staged from the BASE
       # commit. A redactor taken from the change under review could
@@ -1393,6 +1485,7 @@ jobs:
             #     a-test-size-is-not-checked-against-the-real-host,
             #     a-file-size-limit-is-linux-only,
             #     a-many-git-test-stubs-the-hook-scan,
+            #     a-later-review-round-only-shrinks-the-list,
             #     an-agent-record-quotes-the-persons-permission, and the
             #     website UI rules other than frontend-security --
             #     availability/hygiene classes with bounded harm.
@@ -1646,6 +1739,7 @@ jobs:
           vline='^(UPHOLD|DOWNGRADE) F[0-9]+ [^[:space:]]+ reason=('"$REASONS"')$'
 
           decision="uphold"
+          downgraded=""
           if [ ! -s .review-prompts-gpt/gpt-block-adjudication.md ]; then
             # The contract loads from the base ref only (no checkout fallback).
             # When base lacks it -- the PR that introduces the contract -- the
@@ -1707,6 +1801,9 @@ jobs:
                 decision="cleared"
                 note="Adjudication downgraded all $total blocking finding(s): the remedy each one requires is disproportionate to the harm it prevents."
               fi
+              # Only a ruling that adds up settles an item for the next round.
+              [ "$actual_uph" -ne "$uph" ] \
+                || downgraded="$(sed -nE 's/^DOWNGRADE (F[0-9]+) .*/\1/p' "$parse" | tr '\n' ' ')"
             fi
           fi
           # ── FENCED ANNOTATIONS (for a human to read; never touch `decision`) ─
@@ -1741,6 +1838,7 @@ jobs:
           fi
           {
             echo "decision=$decision"
+            echo "downgraded=${downgraded% }"
             echo "note=$note"
           } >> "$GITHUB_OUTPUT"
           echo "adjudication decision=$decision -- $note"
@@ -1771,6 +1869,7 @@ jobs:
           REFUSED: ${{ steps.gpt_pass2.outputs.refused }}
           ADJ_DECISION: ${{ steps.adj.outputs.decision }}
           ADJ_NOTE: ${{ steps.adj.outputs.note }}
+          ADJ_DOWNGRADED: ${{ steps.adj.outputs.downgraded }}
         run: |
           MARKER="<!-- codex-ai-review -->"
           kind="incomplete"
@@ -1820,8 +1919,25 @@ jobs:
               sentence="GPT 6.2 completed its review of \`$HEAD\` and found no blocking issues."
             fi
           fi
+          # This lane's memory for the next push, one line under the marker. Without it
+          # the next push is reviewed as a first one, so a failure here only warns.
+          round="${RUNNER_TEMP:-/tmp}/review-round"
+          state=""
+          if [ -f "$round/review_rounds.py" ]; then
+            outcome="none"
+            case "$kind" in
+              blocked) outcome="blocked" ;;
+              clear) outcome="clear"; [ "${ADJ_DECISION:-}" != "cleared" ] || outcome="cleared" ;;
+            esac
+            [ "${HUMAN_OVERRIDE:-}" != "true" ] || outcome="override"
+            state="$(python3 -I "$round/review_rounds.py" record --lane gpt --marker "$MARKER" \
+              --head "$HEAD" --comments "$round/comments.json" --review codex-review-output.md \
+              --out "$round" --outcome "$outcome" --cleared "${ADJ_DOWNGRADED:-}")" \
+              || echo "::warning::The lane's memory could not be written; the next push gets a first review."
+          fi
           {
             echo "$MARKER"
+            [ -z "$state" ] || echo "$state"
             echo "## GPT 6.2 Review — $verdict"
             echo ""
             echo "$sentence"
@@ -1895,6 +2011,7 @@ jobs:
               echo
               echo "Replace \`<class>\` with the class that records what you did. These findings are real, so for an accepted risk use \`owner-decision\` (link the decision comment in the reason) or \`deferred #<N>\` (a tracked follow-up issue); \`false-positive\` only if you verified the finding is wrong. Not \`not-applicable\`: that class files the override as a rule mismatch in the audit."
             fi
+            [ -z "$state" ] || python3 -I "$round/review_rounds.py" footer --lane gpt --out "$round" <<< "$state" || true
             echo
             echo "False positive or not applicable? A repository writer can comment:"
             echo "\`/ai-review override gpt $HEAD false-positive: <reason, 20 to 500 characters>\`"

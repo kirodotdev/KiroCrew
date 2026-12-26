@@ -24,6 +24,7 @@ from kiro_crew.dashboard.background_tasks import (
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
 from kiro_crew.dashboard.chat_utils import RecoveryProvenance, has_recovery_provenance
 from kiro_crew.dashboard.deny_override import note_turn_opener, opener_is_outside
+from kiro_crew.dashboard.external_turns import turn_saves_nothing
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
@@ -380,17 +381,24 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # the depth-1 re-entry runs inside the same turn and must keep a narrowing
         # the turn already took.
         slot._turn_channel_narrowed = False
+        slot._turn_out_of_memory = turn._saves_nothing = turn_saves_nothing(turn)
         slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
+        slot._turn_steered = False
         # One of a Bot's own check-ins, from this turn's own dispatch
         # (``mate_welcome.dispatch_hidden_turn``), never from the slot.
         slot._turn_goal_checkin = turn._goal_checkin is True
         bind_turn_slot(slot)
         slot._turn_channel_origin = bool(_directive_channel_origin)
         slot._turn_user_sent = bool(_directive_user_origin) and not _directive_channel_origin
-        # A retry or continuation the runner queued carries user origin but is
-        # not a new message; a cron's turn is never counted, whatever it carries.
-        if slot._turn_user_sent and not _synthetic_recovery_turn and _turn_actor != "cron":
+        # A retry or continuation the runner queued, or a late approval passed on,
+        # carries user origin but is not a new message; a cron's turn is never
+        # counted, whatever it carries.
+        if (
+            slot._turn_user_sent
+            and not (_synthetic_recovery_turn or turn._approval_opener)
+            and _turn_actor != "cron"
+        ):
             Stats().inc_message_admitted()
         # The owner mark comes from THIS turn's own call (`_directive_owner_origin`,
         # passed by a dashboard handler or the queue drain), never from the slot: a
@@ -399,6 +407,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # with it, and whatever the previous turn left in `_turn_owner_sent` is
         # overwritten here. Adopted only for a turn the person sent.
         slot._turn_owner_sent = turn._directive_owner_origin is True and slot._turn_user_sent
+        slot._running_turn = turn
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
@@ -439,6 +448,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         from kiro_crew.autonudge import release_approval_hold_for
 
         release_approval_hold_for(slot.key, why="a new turn started in the session", arm=False)
+    else:
+        # The outermost frame asked whether the sender is the creator, and handed it on.
+        turn._vouched_sender = turn._live_sender_key
     # Dispatch appends the triggering row before entering this runner. Freeze
     # that row now, before await points, prompt expansion or new deliveries.
     _current_replay_message = _current_message

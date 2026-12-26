@@ -22,7 +22,7 @@ import { safeHttpUrl } from '../../lib/safeUrl'
 import { isGatewayConnected, sendErrorToChat, subscribeGatewayConnected } from '../../utils/errorReport'
 import { buildNotificationPrompt, isCutCronResult, wholeCronResult } from './notificationHandoff.prompt'
 import { useLoadedInstalledApps } from '../../hooks/panelTabRegistry'
-import { hiddenChatAppPage, memberThreadPage } from './chatPlace'
+import { hiddenChatAppPage, memberThreadPage, noteResumeTarget } from './chatPlace'
 
 import { i18nT } from '../../i18n/t'
 import { crewApiAppOf } from './crewApiNote'
@@ -278,7 +278,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
              renders, so a resume that failed OR landed on a surface the chat
              page cannot display is EXPLAINED there. Staying put would leave the
              button looking dead, which is the defect this touches (#5925). */
-          <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(async () => { if (memberPage) { navigate(memberPage); return } try { await dispatch(resumeFromHistory({ key: n.history_key ?? n.slot!, title: n.title })).unwrap() } catch (e) { logError('Resume failed', e) } navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.resume_chat')}</button>
+          <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(async () => { if (memberPage) { navigate(memberPage); return } try { await dispatch(resumeFromHistory(noteResumeTarget(n.slot!, n))).unwrap() } catch (e) { logError('Resume failed', e) } navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.resume_chat')}</button>
         )}
         {!directSlot && !n.slot && relatedSlot && (
           <button className="px-3 py-1.5 rounded-md bg-accent text-accent-fg text-[13px] font-medium cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => leave(() => { dispatch(switchSlot({ key: relatedSlot.key, announceOnMissing: true, gesture: true })); navigate('/chat') })}><MessageSquare className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.go_to_chat')}</button>

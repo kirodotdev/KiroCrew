@@ -236,6 +236,7 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
           <ErrorNotice
             message={i18nT('components.welcomeView.suggestions_failed_to_load')}
             report={reportForError(error)}
+            read
             variant="inline"
             askAgent
             className="mb-3"

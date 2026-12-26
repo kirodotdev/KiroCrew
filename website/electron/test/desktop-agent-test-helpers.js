@@ -104,6 +104,7 @@ function fakeBrowserWindowClass() {
       this.options = options;
       this.calls = [];
       this.visible = false;
+      this.focused = false;
       this.destroyed = false;
       this.handlers = new Map();
       this.bounds = { x: options.x, y: options.y, width: options.width, height: options.height };
@@ -139,7 +140,18 @@ function fakeBrowserWindowClass() {
       if (!was) this.emit("show");
     }
     show() { this.record("show"); this.visible = true; }
-    focus() { this.record("focus"); }
+    // As macOS does, a window that takes the keys says so within the call.
+    focus() {
+      this.record("focus");
+      const had = this.focused;
+      this.focused = true;
+      if (!had) this.keys(true);
+    }
+    /** The keys come by a click, or go. *tells*: which say so, both unless given. */
+    keys(on, tells = [this.webContents, this]) {
+      this.focused = on;
+      for (const from of tells) from.emit(on ? "focus" : "blur");
+    }
     // As Electron does, a window that hides emits `hide`.
     hide() {
       this.record("hide");
@@ -439,6 +451,7 @@ function harness({
     openInApp,
     refreshTrayMenu: () => { trayRebuilds += 1; },
     trayFace: createTrayFace({ getTray: () => menuBar.tray, nativeImage: images, dir: "/virtual/electron", platform }),
+    hasTray: () => menuBar.tray !== null,
     openAskApp,
     hasAskApp,
     frontApp: () => {

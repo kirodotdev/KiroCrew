@@ -117,6 +117,21 @@ async def test_the_tool_is_held_by_its_trusted_identity(fake_aws, shape):
     assert state.call_arguments(event) == ARGS
 
 
+@pytest.mark.parametrize(
+    ("tool", "expected"),
+    [(ACCESS_TOOL, ARGS), ("resource_status", None)],
+    ids=["this-tool", "another-tool"],
+)
+def test_a_resource_v2_envelope_is_unwrapped_only_for_the_access_tool(tool, expected):
+    event = event_from_wire("kas")
+    event.raw_tool_params = {
+        "tool_id": f"tool::{ACCESS_SERVER}::{tool}",
+        "arguments": {"task": TASK},
+    }
+
+    assert state.call_arguments(event) == expected
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shape", sorted(WIRE_SHAPES))
 async def test_a_title_or_payload_that_only_names_the_tool_is_not_the_tool(fake_aws, shape):
@@ -731,7 +746,8 @@ def test_the_handler_refuses_a_session_it_cannot_verify_and_posts_nothing(monkey
     [
         {"ok": False, "reason": access.NO_APPROVAL, "code": "no_approval"},
         {"error": "caller session is not attested"},
-        {"transport_error": True, "error": "gateway unreachable"},
+        # Refused at connect: nothing reached the gateway, so this is a definite no.
+        {"error": "Kiro Crew gateway not reachable on 127.0.0.1:1"},
         "not a mapping",
         {"ok": True},
     ],
@@ -745,6 +761,32 @@ def test_the_handler_turns_every_other_answer_into_no_access(monkeypatch, answer
     assert "AWS_CONFIG_FILE" not in out
     # A chat's note leaves what hides the owner's AWS files to this reply.
     assert out.endswith(EXPLAINED)
+
+
+def test_a_lost_reply_is_an_unknown_outcome_and_not_a_refusal(monkeypatch):
+    """The gateway answers only after the gate's yes, so a lost reply may hide a confirm."""
+    lost = {"error": "timed out", "transport_error": True}
+    tool_mod, posted = _tool(monkeypatch, session=(SESSION, ""), answer=lost)
+
+    out = tool_mod.aws_access(ACCESS_TOOL, {"profile": "work", "task": TASK})
+
+    assert len(posted) == 1
+    assert out.startswith("Error: timed out. The outcome is unknown: this is not a refusal."), out
+    assert "No AWS access" not in out and EXPLAINED not in out
+    assert "Wait about a minute, then call aws_access once more" in out
+
+
+@pytest.mark.asyncio
+async def test_a_call_again_after_a_lost_reply_to_a_given_yes_raises_no_second_card(
+    fake_aws, tmp_path
+):
+    """What the lost-reply answer tells the agent to do asks nobody a second time."""
+    # The person's yes and the gateway's confirm happened; only the reply was lost.
+    await _first_chat_confirmed(tmp_path)
+    again = event_from_wire(call_id="call-again")
+
+    assert await person_ask.needs_person(again) == ""
+    assert await person_ask.held_phrases(again) == []
 
 
 @pytest.mark.parametrize("code", ["bad_arguments", "identity_changed"])

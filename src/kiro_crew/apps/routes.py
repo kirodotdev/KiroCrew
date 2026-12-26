@@ -63,6 +63,7 @@ from kiro_crew.apps.dependency_ledger import (
     classify_and_clean_for_uninstall,
     classify_for_uninstall,
     declared_capability_keys,
+    release_dependencies,
 )
 from kiro_crew.apps.dev_mode import dev_mode_granted_root, is_dev_mode_cached
 from kiro_crew.apps.event_bus import build_broadcast_fn
@@ -116,12 +117,9 @@ from kiro_crew.apps.proxy_auth import (
     PRINCIPAL_APP_TOKEN,
     PRINCIPAL_NONE,
     PRINCIPAL_OWNER_SESSION,
-    PROXY_NONCE_HEADER,
     PROXY_PRINCIPAL_HEADER,
-    PROXY_V2_HEADER,
-    new_proxy_nonce,
     sign_proxy_principal_claim,
-    sign_proxy_request_v2,
+    signed_proxy_headers,
 )
 from kiro_crew.apps.registry import (
     _ART_IMAGE_EXTENSIONS,
@@ -446,6 +444,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _OPEN_COMMAND_DESKTOP_ENV_KEYS,
         MAX_AGENT_TOOLS_REVOKE,
         _announce_app_state,
+        _announce_app_state_to,
         _app_state_last_seq,
         _end_turned_off_app_views,
         _next_app_state_seq,

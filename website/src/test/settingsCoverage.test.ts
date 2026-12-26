@@ -117,7 +117,6 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'SttRetentionNote.tsx': "read-only \"Is my audio kept?\" line under SttSettings' provider picker; an info tip and a docs link, zero controls",
   'ThemeDroppedRulesNotice.tsx': 'informational notice, zero controls',
   'TranslucentPanelsPreview.tsx': 'aria-hidden illustration under the Translucent panels switch (registry id display.translucent-panels, on DisplayPanel); it holds no control of its own',
-  'WebhooksPanel.tsx': 'status summary card; the real controls live on the /webhooks page',
 }
 
 describe('settings coverage gate — PANEL_TAB_MAP completeness', () => {
@@ -456,6 +455,12 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'the invite form (emails, reusable, alias, picture) and the Tailscale API key ' +
       'field are inputs to one-shot actions, not persistent settings: nothing here ' +
       'writes a config path, so there is no row for settings search to find',
+  },
+  'WebhooksPanel.tsx': {
+    counts: { Toggle: 1 },
+    reason:
+      'the per-connection on/off switch rendered once per saved connection, a field of that ' +
+      'connection\'s record, not a global setting',
   },
   'WhatsAppPanel.tsx': {
     counts: { SimpleSelect: 1 },

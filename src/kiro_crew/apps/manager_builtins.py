@@ -590,6 +590,7 @@ def register_builtin_apps() -> int:
     are skipped with a warning log — they do not affect other apps.  So is an
     app whose lock or record file cannot be opened (``OSError``): it is skipped
     with an error log naming the file, and the remaining apps still register.
+    An ``installed.json`` that is JSON but not an object is skipped the same way.
 
     The ``defaultEnabled`` field (default: True) controls the initial enabled
     state for newly registered apps.  Existing apps preserve their user-set
@@ -974,6 +975,16 @@ def register_builtin_apps() -> int:
                     invalidate_app_secret_cache(name)
                 except Exception:
                     pass  # routes module may not be importable during bootstrap
+        except InstalledRecordShapeError as exc:
+            # JSON, but not an object: skipped as the branch below skips. Nothing has
+            # been written yet, so the record stays on disk as it is.
+            logger.error(
+                "Skipping built-in app %r: its %s is damaged (%s); fix or remove it, then restart",
+                name,
+                INSTALLED_META_FILENAME,
+                exc,
+            )
+            continue
         except OSError as exc:
             # One app's lock or record file that cannot be opened must not stop the
             # gateway (or the other apps): the lock stays fail-closed for this app only.

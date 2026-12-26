@@ -87,6 +87,7 @@ def register_external_app(
     agent_tools_consent: list[str] | tuple[str, ...] = (),
     tools: Any = None,
     hosts_consent: list[str] | tuple[str, ...] = (),
+    owner_actions_consent: list[str] | tuple[str, ...] = (),
 ) -> AppResult:
     """Register a self-managed app with Kiro Crew's app system.
 
@@ -124,6 +125,9 @@ def register_external_app(
         hosts_consent: The ``hosts`` entries that card listed
             (``hosts_grant.card_hosts_consent``). A fresh registration approves
             ``permissions.hosts`` only when they are exactly what its manifest declares.
+        owner_actions_consent: The ``ownerActions`` entries that card listed
+            (``owner_actions_manifest.card_consent``). A fresh registration approves
+            only those its manifest declares.
 
     Returns:
         AppResult indicating success or failure.
@@ -336,6 +340,23 @@ def register_external_app(
         return AppResult(
             ok=False, name=name, error=f"could not read the approved permissions of {name!r}: {exc}"
         )
+    if admission_manifest is not None:
+        # The same wide-entry rule an install applies, to entries this registration adds:
+        # a re-registration keeps what the sealed approval record already holds (never
+        # the app-writable app.json), and one still awaiting its first manifest has none.
+        # It reuses the store reads above, so no extra blocking read is added.
+        from kiro_crew.apps.manifest import api_entry_errors  # noqa: PLC0415
+
+        sealed = prior_grants if prior_grants_text != _AWAITING_MANIFEST_TEXT else {}
+        if existing and sealed is None:
+            # A record that never stored a set approves what its manifest declares.
+            sealed = {"api": list(prior_manifest.permissions.api) if prior_manifest else []}
+        recorded_api = set((sealed or {}).get("api") or [])
+        added_api = [e for e in admission_manifest.permissions.api if e not in recorded_api]
+        if api_errors := api_entry_errors(name, added_api):
+            return AppResult(
+                ok=False, name=name, error=f"invalid manifest: {'; '.join(api_errors)}"
+            )
     prior_owner_disabled = protected_app_state.owner_disabled(name)
     approved_grants: dict[str, list[str]] | None
     if not manifest_data:
@@ -374,6 +395,11 @@ def register_external_app(
 
         approved_grants[HOSTS] = approved_on_install(
             _declared_grant_entries(new_permissions), hosts_consent
+        )
+        from kiro_crew.apps import owner_actions_manifest as owner_actions  # noqa: PLC0415
+
+        approved_grants[owner_actions.GRANT_FAMILY] = owner_actions.approved_kinds_on_install(
+            _declared_grant_entries(new_permissions), owner_actions_consent
         )
     if tools is None:
         # Deferred: ``app_agent_tools`` reads the manager facade, which imports this module.

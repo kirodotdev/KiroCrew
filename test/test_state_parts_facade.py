@@ -234,8 +234,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, prompt: 'str', run_chat_coro: 'Callable[[DashboardState, "
-        "_ChatSlot, str], Coroutine[Any, Any, None]]', state: "
+        "(self, prompt: 'str', run_chat_coro: 'Callable[..., "
+        "Coroutine[Any, Any, None]]', state: "
         "'DashboardState', *, extra_meta: 'dict[str, Any] | None' = None, "
         "relay_meta: 'dict[str, Any] | None' = None, author: 'dict[str, Any] | None' = None, "
         "gateway_prompt_kind: 'str' = '', at_head: 'bool' = False, "
@@ -512,6 +512,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_disk_tab_files": ("value", "{}"),
     "_disk_older_rebases": ("value", "0"),
     "_rotation_owed": ("value", "False"),
+    "_rotation_retry_at": ("value", "0.0"),
     "_disk_older_generation": ("value", "0"),
     "_disk_tail_ts": ("value", "None"),
     "_disk_window_len": ("value", "0"),
@@ -763,7 +764,9 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_session_approvals": ("value", "set()"),
     "_turn_admission_reserved": ("value", "False"),
     "_turn_channel_narrowed": ("value", "False"),
+    "_turn_out_of_memory": ("value", "False"),
     "_turn_foreign_steered": ("value", "False"),
+    "_turn_steered": ("value", "False"),
     "_turn_mode_opener": ("value", "False"),
     "_others_wrote": ("value", "False"),
     "_wake_foreign_wrote": ("value", "False"),
@@ -778,6 +781,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_turn_in_flight_generation": ("value", "0"),
     "_turn_in_flight_prompt": ("value", "None"),
     "_restored_turn_marker": ("value", "None"),
+    "_running_turn": ("value", "None"),
     "_run_started_at": ("value", "None"),
     "_run_started_turns": ("value", "-1"),
     "_run_automation_started": ("value", "True"),

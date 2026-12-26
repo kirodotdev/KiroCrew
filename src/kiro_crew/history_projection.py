@@ -122,6 +122,37 @@ def _split_transcript_head(data: bytes) -> tuple[list[str], bool]:
     return lines, False
 
 
+def _head_and_undecodable_rows(data: bytes) -> tuple[str, bytes] | None:
+    """``(line 0 as text, the raw bytes after it)`` when those bytes are not UTF-8.
+
+    A metadata-line write changes no row, so for such a file it rebuilds line 0
+    from this text and appends the rows' bytes unchanged: every byte, ``\r\n``
+    ends included, stays as it was. Only when line 0 is a whole metadata record
+    that ends at its ``\n``: a line 0 that is not UTF-8 or not JSON, a message row
+    (a legacy file), or one a bare ``\r`` joins to the next row gives ``None``, as
+    does a file whose rows decode, and the caller takes its usual text path.
+    """
+    head, newline, rest = data.partition(b"\n")
+    try:
+        rest.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    else:
+        return None
+    try:
+        first = (head + newline).decode("utf-8")
+        record = json.loads(first)
+    except ValueError:
+        return None
+    if "\r" in first.rstrip("\r\n") or not isinstance(record, dict):
+        return None
+    if record.get("_type") != "metadata":
+        return None
+    # Re-serialized, so a U+2028 inside one of its strings is escaped and the
+    # caller's splitlines() cannot cut the record in two.
+    return json.dumps(record) + "\n", rest
+
+
 def _split_transcript_bytes(data: bytes) -> list[str]:
     """``read_text().splitlines(keepends=True)``, except for a damaged FIRST line.
 
@@ -724,8 +755,16 @@ class SessionMetadataProjection:
             return streamed
         # An undecodable first line comes back as a blank placeholder, so the
         # corrupt-line rewrite below can replace it (see _split_transcript_bytes).
-        text = "".join(_split_transcript_bytes(path.read_bytes())) if path.exists() else None
-        content = self._metadata_replacement(key, text, fields)
+        data = path.read_bytes() if path.exists() else None
+        split = _head_and_undecodable_rows(data) if data is not None else None
+        if split is not None:
+            # Rows that are not UTF-8: only line 0 is rebuilt, their bytes stay.
+            new_head = self._metadata_replacement(key, split[0], fields)
+            content = None if new_head is None else new_head + split[1]
+        else:
+            text = "".join(_split_transcript_bytes(data)) if data is not None else None
+            content = self._metadata_replacement(key, text, fields)
+        del data, split
         if content is None:
             return False
         if not durable:
@@ -823,7 +862,14 @@ class SessionMetadataProjection:
             if not path.exists():
                 return
             previous_mtime = _history_facade()._safe_mtime(path)
-            lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            # Rows that are not UTF-8 are carried through as bytes, as every
+            # metadata-line write carries them (_head_and_undecodable_rows).
+            split = _head_and_undecodable_rows(path.read_bytes())
+            rows = b""
+            if split is not None:
+                lines, rows = [split[0]], split[1]
+            else:
+                lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
             if not lines:
                 return
             try:
@@ -852,7 +898,7 @@ class SessionMetadataProjection:
             lines[0] = json.dumps(metadata) + "\n"
             # Synced: the replacement carries every row, not just the cleared flag.
             # Bytes, so no newline translation turns the LF ends into CRLF on Windows.
-            rewrite_transcript(path, "".join(lines).encode("utf-8"))
+            rewrite_transcript(path, "".join(lines).encode("utf-8") + rows)
             _history_facade()._restore_mtime(path, previous_mtime)
             # Invalidate before releasing the lock so no preserved-mtime fill
             # can publish the pre-clear metadata under the current generation.

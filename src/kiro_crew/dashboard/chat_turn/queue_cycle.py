@@ -11,9 +11,11 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew.dashboard.agent_folders import announce_moved as announce_moved_agent_folders
 from kiro_crew.dashboard.chat_utils import SYNTHESIS_HELD, SYNTHESIS_UNKNOWN, TURN_END_WIRE_CLS
+from kiro_crew.dashboard.external_turns import after_unsaved_turn
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE, SUBAGENT_SYNTHESIS_PROMPT
 from kiro_crew.dashboard.turn_end_event import announce_turn_end
+from kiro_crew.external_message_contract import with_out_of_memory
 from kiro_crew.messaging.driver import strip_steering_markers
 
 if TYPE_CHECKING:
@@ -158,11 +160,14 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
         # resurfaced attributed to the USER. `inject` is the role every other
         # runner-authored continuation already uses, which is exactly what
         # SUBAGENT_SYNTHESIS_PREFIX's own docstring promises.
-        slot.append(
+        # It sums up what the batch reported, so it is kept out of memory when that was.
+        meta: dict[str, Any] = {"injectKind": "synthesis"}
+        unsaved = after_unsaved_turn(slot.messages)
+        row = slot.append(
             "inject",
             SUBAGENT_SYNTHESIS_PROMPT,
             "msg msg-inject",
-            meta={"injectKind": "synthesis"},
+            meta=with_out_of_memory(meta) if unsaved else meta,
         )
         state.push_slots_update()
         synthesis_task = spawn_guarded_turn(
@@ -181,6 +186,7 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
                 SUBAGENT_SYNTHESIS_PROMPT,
                 _synthetic_payload=True,
                 _turn_actor="subagent",
+                _current_message=row if unsaved else None,
             ),
         )
         try:
@@ -962,8 +968,10 @@ async def _end_turn_tail(
         # with the turn; the next turn's provenance is its own opener's.
         # Outermost frame only: the depth-1 re-entry's exit is not the turn's end.
         slot._turn_channel_narrowed = False
+        slot._turn_out_of_memory = False
         slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
+        slot._turn_steered = False
         slot._turn_channel_origin = False
         slot._turn_user_sent = False
         slot._turn_row = None
@@ -973,6 +981,7 @@ async def _end_turn_tail(
     # authority left lying on the slot. Clearing at a nested exit that was not
     # the turn's end costs only a refusal, the direction that cannot be wrong.
     slot._turn_owner_sent = False
+    slot._running_turn = None
     # The check-in mark lets a self-apply list skip a card, so it goes the same way.
     slot._turn_goal_checkin = False
     slot._turn_mode_opener = False

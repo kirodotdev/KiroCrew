@@ -1213,6 +1213,8 @@ def _build_session_config(session_data: dict) -> SessionConfig:
         autocompact_pct=section.read(
             "autocompact_pct", _safe_float, lo=AUTOCOMPACT_PCT_MIN, hi=AUTOCOMPACT_PCT_MAX
         ),
+        # Only a real bool counts: anything else reads as the declared default (on).
+        background_compaction=section.read("background_compaction", _safe_bool),
         context_cap=bool(section.get("context_cap")),
         # Opt-in and costs model calls, so only a real ``true`` turns it on:
         # a hand-edited "false" or 0 reads as the declared ``False``.

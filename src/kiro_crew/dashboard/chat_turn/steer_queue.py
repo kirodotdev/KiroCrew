@@ -38,6 +38,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     SUBAGENT_HEALTH_META,
     SUBAGENT_HEALTH_PROMPT_KIND,
     TEXT_INJECTED_META_KEY,
+    WEBHOOK_MESSAGE_KIND,
     WIRE_AUTOMATION_META_KEY,
 )
 from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, another_persons
@@ -724,6 +725,8 @@ _QUEUE_KIND_ACTORS: dict[str, str] = {
     SUBAGENT_COMPLETION_KIND: "subagent",
     MCP_APP_MESSAGE_KIND: "app",
     RESOURCE_WAKE_KIND: "resource",
+    # Work an outside program started, as a resource wake is.
+    WEBHOOK_MESSAGE_KIND: "resource",
     # A re-routed automation or person-only refusal is the runtime talking, so
     # the turn it rides is attributed to the autonudge actor, never the person.
     AUTOMATION_NOTICE_KIND: "autonudge",

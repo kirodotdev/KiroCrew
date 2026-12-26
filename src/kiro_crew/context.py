@@ -1851,6 +1851,9 @@ class ContextBuilder:
             self._decisions_loop = None
         self.memory_mode_for_session: Callable[[str], Awaitable[str]] | None = None
         self.live_memory_mode_for_session: Callable[[str], str | None] | None = None
+        # The mode for what the session's running turn starts: stricter than the
+        # session's own while a message from outside is what opened that turn.
+        self.child_memory_mode_for_session: Callable[[str], str | None] | None = None
         self._session_memory_modes: dict[str, str] = {}
         # Installed by the dashboard: a channel turn's build reads the sub-agent
         # notices queued on its conversation's tab through it, and hands the call

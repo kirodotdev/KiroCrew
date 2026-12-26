@@ -51,6 +51,9 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_MCP_INSTALL,
     KIND_MCP_SERVER,
     KIND_MCP_TOGGLE,
+    KIND_OWNER_ACTION,
+    KIND_OWNER_ACTION_GRANT,
+    KIND_OWNER_ACTION_REVOKE,
     KIND_PROJECT_MCP_SERVER,
     KIND_SCHEDULE_CREATE,
     KIND_SCHEDULE_UPDATE,
@@ -938,6 +941,10 @@ def build_preview(
         from kiro_crew.change_card_project_mcp import build_preview as _project_mcp_preview
 
         _project_mcp_preview(p, snapshot, out)
+    elif kind in (KIND_OWNER_ACTION, KIND_OWNER_ACTION_GRANT, KIND_OWNER_ACTION_REVOKE):
+        from kiro_crew import change_card_owner_kinds
+
+        change_card_owner_kinds.build_preview(kind, p, snapshot, out)
     elif kind == _memory_kind.KIND_CREWMATE_MEMORY:
         _memory_kind.build_preview(p, snapshot, out, str(context.get("label") or p["member"]))
     elif kind == _memory_send_kind.KIND_MEMORY_SEND:
@@ -1308,6 +1315,9 @@ def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
         KIND_MCP_ADD_CUSTOM,
         KIND_MCP_SERVER,
         KIND_PROJECT_MCP_SERVER,
+        KIND_OWNER_ACTION,
+        KIND_OWNER_ACTION_GRANT,
+        KIND_OWNER_ACTION_REVOKE,
         KIND_CONNECTION_CONNECT,
         KIND_TRUST_APP,
         KIND_SCHEDULE_UPDATE,

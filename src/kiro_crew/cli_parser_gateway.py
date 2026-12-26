@@ -830,6 +830,16 @@ env var overrides it.
         action="store_true",
         help="Record the stored values as intentional and stop reporting them",
     )
+    cfg_restore = cfg_sub.add_parser(
+        "restore",
+        help="List the kept earlier versions of config.json and put one back",
+    )
+    cfg_restore.add_argument(
+        "id",
+        nargs="?",
+        help="The version to put back (default: list them and ask)",
+    )
+    cfg_restore.add_argument("--all", action="store_true", help="List more than the newest 20")
     cfg_pending = cfg_sub.add_parser(
         "pending",
         help="Apply or discard a settings file changed outside Kiro Crew (no dashboard needed)",

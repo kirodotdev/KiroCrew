@@ -359,7 +359,7 @@ class TestSecretHandOver:
         mine, theirs = socket.socketpair()
         code = (
             "import ctypes, os, sys\n"
-            "from kirocrew_channel_slack.owner import host_secret\n"
+            "from kirocrew_channel_kit.owner import host_secret\n"
             "secret = host_secret()\n"
             "dumpable = ctypes.CDLL(None).prctl(3, 0, 0, 0, 0)\n"
             "told = os.environ.get('CHANNEL_PROOF_FD')\n"
@@ -390,7 +390,7 @@ class TestSecretHandOver:
     def test_a_server_with_no_descriptor_keeps_no_secret(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from kirocrew_channel_slack import owner
+        from kirocrew_channel_kit import owner
 
         monkeypatch.delenv(owner.PROOF_FD_ENV, raising=False)
         assert owner.host_secret() == b""

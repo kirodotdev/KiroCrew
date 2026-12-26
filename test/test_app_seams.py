@@ -413,6 +413,29 @@ class TestAnAdoptedTreeWhoseWheelCopyIsGone:
         assert seams.provider("fixture_seam") is adopted
         assert adopted.answer() == "from the adopted tree"
 
+    @pytest.mark.parametrize("excluded", [False, True])
+    def test_an_app_adopted_after_the_one_time_load_registers_too(self, adopted_tree, excluded):
+        from kiro_crew.apps import module_loader
+
+        adopted_tree["trusted"] = False
+        assert seams.provider("fixture_seam") is None
+        adopted_tree["trusted"] = True
+        if excluded:
+            adopted_tree["governance"] = "app 'fixture-app' is not allowed by the apps scope"
+        assert seams.provider("fixture_seam") is None, "the load runs once"
+        seams.load_adopted_app("fixture-app")
+        adopted = seams.provider("fixture_seam")
+        assert (adopted is None) is excluded
+        if not excluded:
+            seams.register("fixture_seam", "fixture-app", object())
+            module_loader.unload_app_modules("fixture-app")
+            assert seams.provider("fixture_seam") is adopted
+
+    def test_an_app_adopted_before_the_one_time_load_is_left_to_it(self, adopted_tree):
+        seams.load_adopted_app("fixture-app")
+        assert adopted_tree["asked"] == []
+        assert seams.provider("fixture_seam") is not None
+
     @pytest.mark.parametrize("why", ["untrusted", "denied"])
     def test_a_record_without_pin_trust_is_never_loaded(self, adopted_tree, why):
         from kiro_crew.apps import adopted_seams

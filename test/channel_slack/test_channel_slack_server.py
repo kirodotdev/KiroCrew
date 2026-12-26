@@ -21,9 +21,10 @@ import pytest
 from conftest_opt_in import make_escaping_link
 from slack_sdk.web import WebClient
 
+from kirocrew_channel_kit import files as kit_files
+from kirocrew_channel_kit.guard import AUDIENCE_HARNESS, AUDIENCE_MODEL, Keys
+from kirocrew_channel_kit.inbox import PAGE, Inbox
 from kirocrew_channel_slack import files as slack_files
-from kirocrew_channel_slack.guard import AUDIENCE_HARNESS, AUDIENCE_MODEL, Keys
-from kirocrew_channel_slack.inbox import PAGE, Inbox
 from kirocrew_channel_slack.server import SlackApi, _vet_base, read_env_file
 from kirocrew_channel_slack.socket_feed import SocketFeed, interactive_updates, message_update
 
@@ -74,7 +75,7 @@ def test_a_post_is_sent_with_link_unfurls_off() -> None:
 def test_every_conversation_question_carries_the_admitted_workspace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from kirocrew_channel_slack.posture import PostureGate
+    from kirocrew_channel_kit.posture import PostureGate
 
     asked: list[dict[str, str]] = []
     gate = PostureGate({"argv": ["gate"], "env": {}})
@@ -188,7 +189,7 @@ def test_the_wildcard_never_hears_the_bot_s_own_post(tmp_path: Path) -> None:
 def test_a_flood_from_unheard_senders_does_not_evict_a_held_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kirocrew_channel_slack import inbox as inbox_mod
+    from kirocrew_channel_kit import inbox as inbox_mod
 
     monkeypatch.setattr(inbox_mod, "MAX_PENDING", 2)
     pages = [[_update(1)] + [_update(n, "mallory") for n in range(2, 12)]]
@@ -608,10 +609,10 @@ def test_download_paths_stay_inside_the_bot_work_dir(tmp_path: Path) -> None:
     (outside / "secret.py").write_text("no")
     # A junction on Windows: a file symlink there needs a privilege a developer lacks.
     escape = make_escaping_link(folder, outside)
-    assert slack_files.inside(folder, "ok.txt") == (folder / "ok.txt").resolve()
+    assert kit_files.inside(folder, "ok.txt") == (folder / "ok.txt").resolve()
     for bad in ("../secret", str(tmp_path / "secret"), escape, "/etc/passwd"):
         with pytest.raises(slack_files.FileError):
-            slack_files.inside(folder, bad)
+            kit_files.inside(folder, bad)
     assert slack_files.safe_name("../../.bashrc") == "bashrc"
 
 
@@ -649,7 +650,7 @@ def test_a_torn_journal_tail_is_cut_before_the_next_append(tmp_path: Path) -> No
 
 @pytest.mark.skipif(os.name != "posix", reason="dir_fd is POSIX only")
 def test_downloads_pin_their_folder_on_posix() -> None:
-    assert slack_files._DIR_FD
+    assert kit_files._DIR_FD
 
 
 @pytest.mark.skipif(os.name != "posix", reason="O_NOFOLLOW is POSIX only")
@@ -678,7 +679,7 @@ def test_state_writes_never_follow_a_planted_link(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(os.name != "posix", reason="O_NOFOLLOW is POSIX only")
 def test_a_planted_journal_link_is_never_cut(tmp_path: Path) -> None:
-    from kirocrew_channel_slack import owner
+    from kirocrew_channel_kit import owner
     from kirocrew_channel_slack.socket_feed import _cut_torn_tail
 
     target = tmp_path / "security_policy.json"
@@ -748,7 +749,7 @@ def test_a_backfill_cut_short_takes_nothing_so_no_gap_is_skipped(
 
 
 def test_no_posture_gate_refuses_the_account() -> None:
-    from kirocrew_channel_slack.posture import PostureGate
+    from kirocrew_channel_kit.posture import PostureGate
 
     assert PostureGate(None).permits({"allowed_team_ids": "T1"}) is False
     assert PostureGate(None).conversation("C1") is False
@@ -757,7 +758,7 @@ def test_no_posture_gate_refuses_the_account() -> None:
 def test_a_conversation_the_policy_refuses_is_refused_before_the_tool_runs() -> None:
     from types import SimpleNamespace
 
-    from kirocrew_channel_slack.guard import Guard, Posting
+    from kirocrew_channel_kit.guard import Guard, Posting
 
     async def only_c1(conversation: str) -> bool:
         return conversation == "C1"
@@ -803,7 +804,7 @@ def test_a_backfill_takes_the_oldest_message_first(
 def test_the_server_refuses_a_bot_kiro_crew_has_not_let_post_and_scrubs_its_text() -> None:
     from types import SimpleNamespace
 
-    from kirocrew_channel_slack.guard import Guard, Posting
+    from kirocrew_channel_kit.guard import Guard, Posting
 
     keys = Keys({"act": "momo"}, {"ev": "momo"})
     posting = Posting(lambda text: text.replace("SECRET", "[redacted]"))
@@ -831,7 +832,7 @@ def test_the_server_refuses_a_bot_kiro_crew_has_not_let_post_and_scrubs_its_text
 def test_kiro_crew_s_own_card_tools_also_pass_the_conversation_gate() -> None:
     from types import SimpleNamespace
 
-    from kirocrew_channel_slack.guard import Guard, Posting
+    from kirocrew_channel_kit.guard import Guard, Posting
 
     async def only_c1(conversation: str) -> bool:
         return conversation == "C1"
@@ -874,7 +875,7 @@ def test_a_live_arrival_after_the_hello_does_not_move_the_backfill_mark(tmp_path
 
 
 def test_a_second_server_on_one_state_dir_does_not_start(tmp_path: Path) -> None:
-    from kirocrew_channel_slack.owner import hold_state_dir
+    from kirocrew_channel_kit.owner import hold_state_dir
 
     first = hold_state_dir(tmp_path / "state")
     try:
@@ -1970,7 +1971,7 @@ def test_a_thread_backfill_skips_the_parent_its_mark_already_covers(tmp_path: Pa
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows parent watch")
 def test_a_windows_server_whose_parent_is_gone_exits(monkeypatch: pytest.MonkeyPatch) -> None:
-    from kirocrew_channel_slack import owner
+    from kirocrew_channel_kit import owner
 
     exits: list[int] = []
     monkeypatch.setattr(owner.os, "_exit", lambda code: exits.append(code))
@@ -1980,7 +1981,7 @@ def test_a_windows_server_whose_parent_is_gone_exits(monkeypatch: pytest.MonkeyP
 
 @pytest.mark.skipif(os.name != "posix", reason="the parent watch is POSIX only")
 def test_a_server_whose_host_is_already_gone_exits(monkeypatch: pytest.MonkeyPatch) -> None:
-    from kirocrew_channel_slack import owner
+    from kirocrew_channel_kit import owner
 
     exits: list[int] = []
     monkeypatch.setattr(owner.os, "_exit", lambda code: exits.append(code))

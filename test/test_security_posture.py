@@ -1244,6 +1244,10 @@ class TestRedactionSinkRegistry:
             # redacted_for_app (apps/app_redaction.py) is redact_via_context under
             # always_scan, the same pass in the caller's thread.
             "redacted_for_app(",
+            # hosts_sdk._redacted (apps/hosts_sdk.py), which the host seams call as
+            # `hs._redacted`, is redacted_for_app and then the account-id mask
+            # (launch_failure_log.masked_for_app), empty when the pass cannot run.
+            "hs._redacted(",
             # _redact_obj (dashboard/handlers/workflows.py) runs redact_exfiltration_urls
             # THEN redact_credentials on every string, dict keys included; the
             # Kiro Workflows routes import it rather than defining their own pair.

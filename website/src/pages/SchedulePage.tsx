@@ -23,7 +23,9 @@ import { crewDisplayName, type KiroCrewAgent } from '../components/AgentSelector
 import CrewAvatar from '../components/CrewAvatar'
 import SimpleSelect from '../components/SimpleSelect'
 import InfoTip from '../components/InfoTip'
+import PageIntro from '../components/PageIntro'
 import type { CronJob } from '../types'
+import { usePageIntro } from '../hooks/usePageIntro'
 import { useAgents } from '../hooks/useAgents'
 import { useCronActions } from '../hooks/useCronActions'
 import { useScrollEdges } from '../hooks/useScrollEdges'
@@ -34,6 +36,7 @@ import { SaveCreateLabel, scheduleMinutes } from '../utils/cronUtils'
 import { fmtListSchedule } from '../cards/scheduleText'
 import { runWaitingUntil } from '../utils/cronRunWait'
 import { isAutoPaused } from '../appRunState'
+import { isPausedOneShot } from '../utils/cronOneShot'
 import { useSortableTable } from '../hooks/useSortableTable'
 import { SortableTableHead } from '../components/SortableHeader'
 import ExecutionsView from '../components/ExecutionsView'
@@ -50,7 +53,7 @@ import ScheduleHostSignInHeld from './ScheduleHostSignInHeld'
 import { useIsMobile } from '../hooks/useIsMobile'
 import ScheduleBotSections, { crewmateForJob, crewmateLabel } from './ScheduleBotSections'
 import { JobRunText } from './SchedulePageJobRunText'
-import { JobWhenCell, jobStatePill } from './ScheduleJobWhen'
+import { JobWhenCell, PausedOneShotNote, jobStatePill } from './ScheduleJobWhen'
 import CronRowActions from '../components/CronRowActions'
 import { useConfirm } from '../components/ConfirmDialog'
 import AddJobSplitButton from '../components/AddJobSplitButton'
@@ -309,6 +312,7 @@ export function EmptyFolderChip({ folder, onRename, onDelete, error }: { folder:
 
 export default function SchedulePage() {
   const [jobs, setJobs] = useState<CronJob[]>([])
+  const intro = usePageIntro('schedule')
   // A held job's note sits in its Next Run cell, or on a phone (that column off
   // screen) on its own row under the job.
   const isMobile = useIsMobile()
@@ -778,7 +782,8 @@ export default function SchedulePage() {
             />
           }
         />
-        <div className={`flex-1 overflow-y-auto px-3 sm:px-6 min-h-0 ${showEmptyState ? 'pb-2' : 'pb-8'}`}>
+        <div ref={intro.contentRef} tabIndex={intro.focusable ? -1 : undefined} className={`flex-1 overflow-y-auto px-3 sm:px-6 min-h-0 ${intro.focusable ? 'outline-none' : ''} ${showEmptyState ? 'pb-2' : 'pb-8'} ${showEmptyState && intro.shown ? 'sm:flex sm:flex-col' : ''}`}>
+          {intro.shown && <PageIntro onClose={intro.close} onTurnOff={intro.turnOff} />}
           {/* Read failures that used to be silent on the list page: a failed
               agent roster was only forwarded into the job dialog, and a failed
               folder or default-agent fetch fell back to a flat list / the
@@ -833,7 +838,8 @@ export default function SchedulePage() {
           ) : loading ? (
             <div className="flex items-center justify-center py-20"><Skeleton className="h-6 w-32 rounded" /></div>
           ) : jobs.length === 0 && !creating ? (
-            <div className="flex flex-col sm:h-full min-h-0">
+            // Under a page guide this shrinks to the room left, never below its content.
+            <div className="flex flex-col sm:h-full">
               {cronFolders.length > 0 && (
                 <div className="mb-4">
                   {cronFolders.map(f => (
@@ -1199,8 +1205,8 @@ export default function SchedulePage() {
                       <code className="truncate min-w-0 text-[12px] text-muted">{j.script || j.command}</code>
                     </span>
                   : <CollapsibleMessage message={j.safeMessage} />}</TableCell>
-                <JobWhenCell job={j} pillInRow={isMobile} onOpenLog={() => openDetail(j, 'logs')}>{!isMobile && !(j.script || j.command) && <ScheduleHostSignInHeld job={j} onChanged={load} />}</JobWhenCell>
-                {/* Run (Cancel while it runs, Resume once it paused itself after failing) plus the overflow menu, which holds Delete.
+                <JobWhenCell job={j} pillInRow={isMobile} onOpenLog={() => openDetail(j, 'logs')}>{!isMobile && <PausedOneShotNote job={j} />}{!isMobile && !(j.script || j.command) && <ScheduleHostSignInHeld job={j} onChanged={load} />}</JobWhenCell>
+                {/* Run (Cancel while it runs, Resume once it paused itself after failing, unless it is a one-shot) plus the overflow menu, which holds Delete.
                     Anything wider than this is what pushed the column off
                     screen; see CronRowActions.
                     Pinned like the header cell above, on an OPAQUE `bg-card`.
@@ -1222,8 +1228,8 @@ export default function SchedulePage() {
                   <div className="flex items-center justify-end gap-1.5">
                     {j.is_running
                       ? <span title={runWaitingUntil(j) !== null ? i18nT('pages.schedulePage.cancel_waiting_run') : i18nT('pages.schedulePage.cancel_running_execution')}><Btn danger onClick={() => { if (!cancelling.has(j.id)) cancelRun(j.id) }} aria-disabled={cancelling.has(j.id) || undefined} aria-busy={cancelling.has(j.id) || undefined} className="relative aria-disabled:cursor-progress">{cancelling.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={cancelling.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.cancel')}</span></Btn></span>
-                      : isAutoPaused(j) ? <span><Btn onClick={() => void toggleEnabled(j.id, true)} data-testid="schedule-row-resume">{i18nT('pages.schedulePage.resume')}</Btn></span>
-                      : <span title={j.enabled ? i18nT('pages.schedulePage.run_now_2') : i18nT('pages.schedulePage.resume_to_run')}><Btn onClick={() => { if (!running.has(j.id)) runNow(j.id) }} disabled={!j.enabled} aria-disabled={running.has(j.id) || undefined} aria-busy={running.has(j.id) || undefined} className="relative aria-disabled:cursor-progress" {...uiLocation('schedule.row-run')}>{running.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={running.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.run')}</span></Btn></span>}
+                      : isAutoPaused(j) && !isPausedOneShot(j) ? <span><Btn onClick={() => void toggleEnabled(j.id, true)} data-testid="schedule-row-resume">{i18nT('pages.schedulePage.resume')}</Btn></span>
+                      : <span title={j.enabled || isPausedOneShot(j) ? i18nT('pages.schedulePage.run_now_2') : i18nT('pages.schedulePage.resume_to_run')}><Btn onClick={() => { if (!running.has(j.id)) runNow(j.id) }} disabled={!j.enabled && !isPausedOneShot(j)} aria-disabled={running.has(j.id) || undefined} aria-busy={running.has(j.id) || undefined} className="relative aria-disabled:cursor-progress" {...uiLocation('schedule.row-run')}>{running.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={running.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.run')}</span></Btn></span>}
                     <CronRowActions
                       job={j}
                       folders={cronFolders}
@@ -1242,7 +1248,7 @@ export default function SchedulePage() {
                   </div>
                 </TableCell>
               </TableRow>
-              {isMobile && <ScheduleHostSignInHeld job={j} onChanged={load} colSpan={SCHEDULE_COLUMNS} pill={jobStatePill(j)} />}
+              {isMobile && <ScheduleHostSignInHeld job={j} onChanged={load} colSpan={SCHEDULE_COLUMNS} pill={jobStatePill(j) && <>{jobStatePill(j)}<PausedOneShotNote job={j} /></>} />}
               {/* Own full-width row, sticky and wrapping at the scroller's width (100cqw of the @container above). askAgent: job is persisted. */}
               {actionError?.id === j.id && (
                 <TableRow>

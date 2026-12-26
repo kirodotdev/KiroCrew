@@ -127,7 +127,7 @@ export default function CrewApprovalCards({ root, compact = false, tree = 'crew'
           newest read failed this says so, and the cards still show the exact
           tool input, so the person can decide. Nothing to lose on hand-off: the
           requests are on the server and the draft is saved per chat. */}
-      {failed && <ErrorNotice variant="inline" message={i18nT('commandCenter.workers_error')} askAgent testId="crew-approval-workers-error" />}
+      {failed && <ErrorNotice variant="inline" message={i18nT('commandCenter.workers_error')} read askAgent testId="crew-approval-workers-error" />}
       {/* Held offline like the chat's approval cards: Approve, Reject and
           Trust write to the gateway, so they are refused until it is back. */}
       {requests.map(r => <OfflineInert key={requestKey(r.worker, r.approval)}><CrewApprovalCard root={root} request={r} compact={compact} tree={tree} /></OfflineInert>)}

@@ -831,7 +831,11 @@ def _announce_app_state(request: web.Request, name: str, *, enabled: bool) -> No
     so a tab takes any ``seq`` from a gateway that restarted (a pid can repeat, and
     the clock can restart lower). Best effort: the change has committed.
     """
-    state = request.app.get("state")
+    _announce_app_state_to(request.app.get("state"), name, enabled=enabled)
+
+
+def _announce_app_state_to(state: Any, name: str, *, enabled: bool) -> None:
+    """:func:`_announce_app_state` for a caller that holds the gateway state."""
     broadcast = getattr(state, "broadcast_ws", None) if state is not None else None
     if broadcast is None:
         return

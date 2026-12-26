@@ -48,7 +48,7 @@ import logging
 import math
 import os
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
 
@@ -125,6 +125,39 @@ _DAEMON_CONTROL_FRAME_TYPES = frozenset({"keepalive", "pong", "queued"})
 #: declare ``resources.subscribe`` (RFC §4.9.3 ``not_subscribable``).
 PAUSED_NOT_SUBSCRIBABLE = "not_subscribable"
 
+#: ``initialize`` result ``capabilities.experimental`` key a server sets when each
+#: ``notifications/resources/updated`` it sends carries, under
+#: :data:`UPDATE_TEXT_META_KEY`, the finished message for what is new since its
+#: previous update. Only from such a server does the holder read that text. Its
+#: reconnect gap is still reported, as for any server.
+DELTA_TEXT_CAPABILITY = "kirofiles.comment-delta"
+#: The ``params._meta`` key of an update's message text (:data:`DELTA_TEXT_CAPABILITY`).
+UPDATE_TEXT_META_KEY = "kirocrew/text"
+#: The most update texts, and text characters, one hold keeps for one URI (the
+#: holder's pending subscribe, the service's unsaved one). Past either the rest
+#: are dropped and a gap is reported for the URI instead.
+MAX_HELD_UPDATES = 20
+MAX_HELD_TEXT_CHARS = 64_000
+
+
+def hold_text(texts: list[str], text: str) -> bool:
+    """Append *text* to *texts* if both bounds still hold; False when it was dropped."""
+    if len(texts) >= MAX_HELD_UPDATES or sum(map(len, texts)) + len(text) > MAX_HELD_TEXT_CHARS:
+        return False
+    texts.append(text)
+    return True
+
+
+@dataclass
+class _Held:
+    """Updates that arrived for one URI while its subscribe was answered."""
+
+    texts: list[str] = field(default_factory=list)
+    #: How many texts were dropped past the bounds of :func:`hold_text`.
+    dropped: int = 0
+    #: An update without text came too (it asks for a read of the resource).
+    bare: bool = False
+
 
 class HolderPaused(Exception):
     """The holder cannot keep its subscriptions up; the message is the reason.
@@ -153,7 +186,9 @@ class HolderNotLive(Exception):
 class HolderListener(Protocol):
     """Where a holder reports events and requests durable state transitions."""
 
-    def on_update(self, uri: str) -> None: ...
+    def on_update(self, uri: str, text: str = "") -> None:
+        """One update for *uri*; *text* is its message text, empty when it has none."""
+        ...
 
     def on_gap(self, uris: list[str]) -> None: ...
 
@@ -348,7 +383,12 @@ class ResourceHolder:
         # in the same socket write. The pump can read both before subscribe()
         # resumes, so pending URIs hold one update until the verdict is applied.
         self._pending_uris: set[str] = set()
-        self._held_updates: set[str] = set()
+        #: Each held update's text, in arrival order (empty for one with none):
+        #: a text is only what is new since the previous one, so none is dropped.
+        self._held_updates: dict[str, _Held] = {}
+        #: Whether the server on the current connection declared
+        #: :data:`DELTA_TEXT_CAPABILITY`; read again on every ``initialize``.
+        self._delivers_text = False
         # A holder built from stored subscriptions has already missed whatever
         # happened while nobody held them, so its first connection is a gap.
         self._gap_pending = resumed
@@ -412,29 +452,29 @@ class ResourceHolder:
         try:
             reply = await self._request(conn, "resources/subscribe", {"uri": uri})
             if "error" in reply:
-                self._held_updates.discard(uri)
+                self._held_updates.pop(uri, None)
             elif "result" in reply:
                 if uri not in self._uris:
                     self._uris.append(uri)
-                if uri in self._held_updates:
-                    self._held_updates.discard(uri)
-                    self._listener.on_update(uri)
+                held = self._held_updates.pop(uri, None)
+                if held is not None:
+                    self._replay_held(uri, held)
             else:
-                self._held_updates.discard(uri)
+                self._held_updates.pop(uri, None)
                 self._end_session(conn, "subscribe reply had no result")
                 raise ConnectionError("resource subscribe reply did not contain a result")
             return reply
         except asyncio.CancelledError:
-            self._held_updates.discard(uri)
+            self._held_updates.pop(uri, None)
             if uri not in self._uris:
                 self._end_session(conn, "subscribe request was cancelled")
             raise
         except asyncio.TimeoutError:
-            self._held_updates.discard(uri)
+            self._held_updates.pop(uri, None)
             self._end_session(conn, "subscribe request timed out")
             raise
         except BaseException:
-            self._held_updates.discard(uri)
+            self._held_updates.pop(uri, None)
             raise
         finally:
             self._pending_uris.discard(uri)
@@ -604,7 +644,8 @@ class ResourceHolder:
         finally:
             self._live.clear()
             self._conn = None
-            self._held_updates.difference_update(self._pending_uris)
+            for pending_uri in self._pending_uris:
+                self._held_updates.pop(pending_uri, None)
             self._pending_uris.clear()
             child_tasks = [task for task in (pinger, pump) if task is not None]
             for child_task in child_tasks:
@@ -649,6 +690,10 @@ class ResourceHolder:
                 f"{self.spec.server!r} does not declare resources.subscribe",
                 PAUSED_NOT_SUBSCRIBABLE,
             )
+        experimental = capabilities.get("experimental") if isinstance(capabilities, dict) else None
+        self._delivers_text = isinstance(experimental, dict) and isinstance(
+            experimental.get(DELTA_TEXT_CAPABILITY), dict
+        )
         await _send_line(conn.writer, {"jsonrpc": "2.0", "method": "notifications/initialized"})
 
     async def _resubscribe(self, conn: _Connection) -> None:
@@ -731,6 +776,35 @@ class ResourceHolder:
                 continue
             await self._dispatch(conn, msg)
 
+    def _update_text(self, params: dict[str, Any]) -> str:
+        """The update's message text, from a :data:`DELTA_TEXT_CAPABILITY` server only."""
+        if not self._delivers_text:
+            return ""
+        meta = params.get("_meta")
+        text = meta.get(UPDATE_TEXT_META_KEY) if isinstance(meta, dict) else None
+        # Blank text says nothing: the update counts as a bare one (read the resource).
+        return text if isinstance(text, str) and text.strip() else ""
+
+    def _replay_held(self, uri: str, held: _Held) -> None:
+        """Report the updates held while *uri*'s subscribe was answered.
+
+        Every text in order, each its own update; with none, one update, as before.
+        Texts dropped past the bounds of :func:`hold_text` are reported as a gap.
+        """
+        if held.bare or not held.texts:
+            self._listener.on_update(uri)
+        for text in held.texts:
+            self._listener.on_update(uri, text)
+        if held.dropped:
+            logger.warning(
+                "resource holder for %s on %r dropped %d update text(s) held past the "
+                "bound during a subscribe; reporting a gap",
+                _log_safe_identifier(self.spec.session_key),
+                _log_safe_identifier(self.spec.server),
+                held.dropped,
+            )
+            self._listener.on_gap([uri])
+
     async def _dispatch(self, conn: _Connection, msg: dict[str, Any]) -> None:
         msg_id = msg.get("id")
         method = msg.get("method")
@@ -742,11 +816,19 @@ class ResourceHolder:
         if method == "notifications/resources/updated":
             params = msg.get("params")
             uri = params.get("uri") if isinstance(params, dict) else None
-            if isinstance(uri, str):
+            if isinstance(params, dict) and isinstance(uri, str):
+                text = self._update_text(params)
                 if uri in self._uris:
-                    self._listener.on_update(uri)
+                    if text:
+                        self._listener.on_update(uri, text)
+                    else:
+                        self._listener.on_update(uri)
                 elif uri in self._pending_uris:
-                    self._held_updates.add(uri)
+                    held = self._held_updates.setdefault(uri, _Held())
+                    if not text:
+                        held.bare = True
+                    elif not hold_text(held.texts, text):
+                        held.dropped += 1
             return
         if method == "ping" and msg_id is not None:
             # MCP requires an empty result for a ping, whoever sends it.
