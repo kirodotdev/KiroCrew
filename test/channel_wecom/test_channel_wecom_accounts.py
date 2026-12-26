@@ -10,7 +10,6 @@ included. And the client is healthy only once WeCom accepts the subscribe.
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -77,29 +76,19 @@ async def _one_dm(fake: FakeWeCom, mcp: Any, msgid: str, file: bool = False) -> 
     raise AssertionError(f"{msgid} never reached the inbox")
 
 
-def test_a_new_bot_id_starts_empty_and_a_new_secret_keeps_the_inbox(tmp_path: Path) -> None:
-    state = tmp_path / "servers" / "wecom-momo"
+def test_a_new_secret_keeps_the_inbox_and_files_live_in_memory_only(tmp_path: Path) -> None:
+    # One entry is one WeCom bot id (``bot_channels.entry_name``): another bot id is
+    # another entry, with its own state folder, so only the Secret changes here.
+    state = tmp_path / "servers" / "wecom-momo-1a2b3c4d"
 
     async def main() -> None:
         fake = FakeWeCom()
-        fake.accept.add(("aib-2", SECRET))
+        fake.accept.add((BOT_ID, "rotated"))
         await fake.start()
         try:
             first = wecom_server.create_server(_env(state, fake.url))
             async with first.settings.lifespan(first):
-                old = await _one_dm(fake, first, "m1", file=True)
-            # Another WeCom bot on the same entry: none of the first one's messages or files.
-            other = wecom_server.create_server(_env(state, fake.url, bot_id="aib-2"))
-            async with other.settings.lifespan(other):
-                assert await _pending(other) == []
-                with pytest.raises(ToolError):
-                    await _tool(
-                        other, "download_file", MODEL, file_id=wecom_server.file_id("m1", 0)
-                    )
-                new = await _one_dm(fake, other, "m2")
-                # Its ids go on above the first bot's, so the host's cursor hides none.
-                assert int(new["cursor"]) > int(old["cursor"])
-            # The first bot again, with a new Secret: everything it had is still there.
+                await _one_dm(fake, first, "m1", file=True)
             again = wecom_server.create_server(_env(state, fake.url, secret="rotated"))
             async with again.settings.lifespan(again):
                 assert [e["data"]["message_id"] for e in await _pending(again)] == ["m1"]
@@ -136,34 +125,6 @@ def test_the_server_hears_wecom_s_answer_and_the_built_in_health_is_main_s() -> 
             await async_wait_until(lambda: answers == [True])
         finally:
             await client.close()
-            await fake.stop()
-
-    anyio.run(main)
-
-
-def test_switching_back_to_a_bot_shows_what_it_still_had(tmp_path: Path) -> None:
-    # The host's cursor is the entry's: after another bot's ids moved it on, the
-    # first bot's undelivered message gets an id above it instead of being acked unseen.
-    state = tmp_path / "servers" / "wecom-momo"
-
-    async def main() -> None:
-        fake = FakeWeCom()
-        fake.accept.add(("aib-2", SECRET))
-        await fake.start()
-        try:
-            first = wecom_server.create_server(_env(state, fake.url))
-            async with first.settings.lifespan(first):
-                await _one_dm(fake, first, "m1")
-            other = wecom_server.create_server(_env(state, fake.url, bot_id="aib-2"))
-            async with other.settings.lifespan(other):
-                b = await _one_dm(fake, other, "m2")
-                # The host took B's message: its cursor is now past it.
-                await _tool(other, "events_poll", HARNESS, cursor=b["cursor"], timeoutMs=0)
-            back = wecom_server.create_server(_env(state, fake.url))
-            async with back.settings.lifespan(back):
-                page = await _tool(back, "events_poll", HARNESS, cursor=b["cursor"], timeoutMs=0)
-                assert [e["data"]["message_id"] for e in page["events"]] == ["m1"]
-        finally:
             await fake.stop()
 
     anyio.run(main)
@@ -266,16 +227,14 @@ def test_a_long_message_id_gives_a_file_handle_that_downloads(tmp_path: Path) ->
     anyio.run(main)
 
 
-def test_an_unreadable_inbox_holds_the_queue_until_it_can_be_read(
+def test_an_unreadable_inbox_holds_the_start_and_is_never_written_over(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The host's cursor is the entry's: ids must start above every inbox this entry
-    # kept. One that exists but cannot be read is not taken for zero; the server waits.
     monkeypatch.setattr(wecom_server, "INBOX_RETRY_S", 0.05)  # flake-ok: polled below
     state = tmp_path / "servers" / "wecom-momo"
-    other = wecom_server.account_dir(state, "aib-old") / "inbox.json"
-    other.parent.mkdir(parents=True)
-    other.write_text("{not json", encoding="utf-8")
+    inbox = state / "inbox.json"
+    inbox.parent.mkdir(parents=True)
+    inbox.write_text("{not json", encoding="utf-8")
     status_path = state / wecom_server.STATUS_FILE
 
     def status() -> str:
@@ -293,64 +252,28 @@ def test_an_unreadable_inbox_holds_the_queue_until_it_can_be_read(
                 await async_wait_until(
                     lambda: status() == wecom_server.INBOX_UNREADABLE, off_loop=True
                 )
-                # Not signed in while the floor is unknown: nothing is taken in.
-                assert fake.subscribes == 0
-                other.write_text(json.dumps({"fetched": 50}), encoding="utf-8")
+                # Not signed in, nothing shown or written while it cannot be read.
+                assert fake.subscribes == 0 and await _pending(mcp) == []
+                assert inbox.read_text(encoding="utf-8") == "{not json"
+                inbox.write_text(json.dumps({"fetched": 50}), encoding="utf-8")
                 event = await _one_dm(fake, mcp, "m1")
+                # Numbered above what the inbox saved: the host's cursor hides none.
                 assert int(event["cursor"]) > 50
-                assert status() != wecom_server.INBOX_UNREADABLE
         finally:
             await fake.stop()
 
     anyio.run(main)
 
 
-@pytest.mark.parametrize("damage", ["current", "no_fetched", "unlistable"])
-def test_every_way_an_inbox_cannot_be_read_holds_the_start(
-    damage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(wecom_server, "INBOX_RETRY_S", 0.05)  # flake-ok: polled below
+def test_the_refused_ids_outlive_a_restart_less_any_listed_now(tmp_path: Path) -> None:
+    # An Add restarts the server: the other refused senders stay on the row.
     state = tmp_path / "servers" / "wecom-momo"
-    mine = wecom_server.account_dir(state, BOT_ID) / "inbox.json"
-    old = wecom_server.account_dir(state, "aib-old") / "inbox.json"
-    for path in (mine, old):
-        path.parent.mkdir(parents=True)
-    if damage == "current":
-        mine.write_text("{not json", encoding="utf-8")
-    elif damage == "no_fetched":
-        old.write_text(json.dumps({"acked": {"momo": 50}, "pending": []}), encoding="utf-8")
-    else:
-        real = os.scandir
-
-        def scandir(path: Any) -> Any:
-            if isinstance(path, (str, os.PathLike)) and Path(path).name == "bots":
-                raise PermissionError(13, "denied")
-            return real(path)
-
-        monkeypatch.setattr(wecom_server.os, "scandir", scandir)
-
-    async def main() -> None:
-        fake = FakeWeCom()
-        await fake.start()
-        try:
-            mcp = wecom_server.create_server(_env(state, fake.url))
-            async with mcp.settings.lifespan(mcp):
-                path = state / wecom_server.STATUS_FILE
-
-                def status() -> str:
-                    try:
-                        return str(json.loads(path.read_text(encoding="utf-8"))["state"])
-                    except (OSError, ValueError, KeyError):
-                        return ""
-
-                await async_wait_until(
-                    lambda: status() == wecom_server.INBOX_UNREADABLE, off_loop=True
-                )
-                assert fake.subscribes == 0
-            # The unread file is left as it was: nothing was written over it.
-            if damage == "current":
-                assert mine.read_text(encoding="utf-8") == "{not json"
-        finally:
-            await fake.stop()
-
-    anyio.run(main)
+    state.mkdir(parents=True)
+    rows = [{"id": "bob", "at": 10.0}, {"id": "alice", "at": 11.0}, {"id": "bad id", "at": 1}]
+    (state / wecom_server.STATUS_FILE).write_text(
+        json.dumps({"state": "taken_over", "refused_senders": rows}), encoding="utf-8"
+    )
+    wecom_server.create_server(_env(state, "ws://127.0.0.1:1"))
+    raw = json.loads((state / wecom_server.STATUS_FILE).read_text(encoding="utf-8"))
+    # A start clears the takeover; alice is listed now, so she is left out.
+    assert raw["state"] == "" and raw["refused_senders"] == [{"id": "bob", "at": 10.0}]

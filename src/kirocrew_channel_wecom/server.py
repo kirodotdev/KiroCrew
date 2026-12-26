@@ -29,12 +29,11 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 import re
 import sys
 import time
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -88,7 +87,7 @@ CREDENTIALS_REJECTED = "credentials_rejected"
 UNREACHABLE = "unreachable"
 #: Until WeCom answers the first subscribe of this start.
 CONNECTING = "connecting"
-#: An inbox this entry kept cannot be read, so no id is handed out yet.
+#: The saved inbox cannot be read, so no id is handed out yet.
 INBOX_UNREADABLE = "inbox_unreadable"
 #: How long the server waits before it reads an unreadable inbox again.
 INBOX_RETRY_S = 5.0
@@ -132,46 +131,30 @@ def file_id(msgid: str, n: int) -> str:
     return hashlib.sha256(f"{msgid}\0{n}".encode("utf-8")).hexdigest()[:24]
 
 
-def account_dir(state_dir: Path, bot_id: str) -> Path:
-    """The folder WeCom bot *bot_id* keeps its inbox in, under the entry's *state_dir*:
-    a new bot id starts empty, a new Secret for the same id keeps it."""
-    return state_dir / "bots" / hashlib.sha256(bot_id.encode("utf-8")).hexdigest()[:16]
-
-
 class InboxUnreadable(Exception):
-    """An inbox of this entry exists and its highest id cannot be read."""
+    """This connection's saved inbox exists and cannot be read."""
 
 
-def _highest_id(state_dir: Path, skip: Path | None = None) -> int:
-    """The highest event id any bot id of this entry handed out (but *skip*'s): ids
-    keep rising across bot ids, so the host's cursor, which is the entry's, hides none.
-
-    Raises :class:`InboxUnreadable` for an inbox that exists and cannot be read: taken
-    for zero, it would let new ids start below the host's cursor, which skips them. A
-    missing file is no inbox."""
-    best = 0
+def _kept_refused(state_dir: Path | None, named: Callable[[str], bool]) -> list[dict[str, Any]]:
+    """The refused senders an earlier run of this entry wrote, less any *named* now and
+    any that is not an id of WeCom's shape with a time."""
+    if state_dir is None:
+        return []
     try:
-        # Not ``glob``: it hides a folder it cannot list, which reads as no inbox.
-        folders = [entry.path for entry in os.scandir(state_dir / "bots") if entry.is_dir()]
-    except FileNotFoundError:
-        return 0
-    except OSError as exc:
-        raise InboxUnreadable("bots") from exc
-    for folder in folders:
-        path = Path(folder) / "inbox.json"
-        if skip is not None and path.parent == skip:
-            continue
-        try:
-            fetched = json.loads(path.read_text(encoding="utf-8"))["fetched"]
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            raise InboxUnreadable(path.parent.name) from exc
-        # A saved inbox always holds its highest id; without one it is not read as 0.
-        if isinstance(fetched, bool) or not isinstance(fetched, int) or fetched < 0:
-            raise InboxUnreadable(path.parent.name)
-        best = max(best, fetched)
-    return best
+        raw = json.loads((state_dir / STATUS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    rows = raw.get("refused_senders") if isinstance(raw, dict) else None
+    return [
+        {"id": r["id"], "at": float(r["at"])}
+        for r in (rows if isinstance(rows, list) else [])
+        if isinstance(r, dict)
+        and isinstance(r.get("id"), str)
+        and _USER_ID.fullmatch(r["id"])
+        and not named(r["id"])
+        and isinstance(r.get("at"), (int, float))
+        and not isinstance(r.get("at"), bool)
+    ][-REFUSED_SHOWN:]
 
 
 def _write_status(
@@ -295,17 +278,19 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     state_dir = Path(env["CHANNEL_STATE_DIR"]) if env.get("CHANNEL_STATE_DIR") else None
     if state_dir:
         state_dir.mkdir(parents=True, exist_ok=True)
-    # A fresh start is the person's answer to a takeover: the mark is cleared. A
+    # A fresh start is the person's answer to a takeover: the mark is cleared. The
+    # refused senders stay (an Add restarts the server), less any listed now. A
     # failure here is retried by the first state the server shows.
+    kept_refused = _kept_refused(state_dir, named)
     try:
-        _write_status(state_dir, "")
+        _write_status(state_dir, "", kept_refused)
     except OSError as exc:
         log("status_write_failed", reason=type(exc).__name__)
     file_dirs = kit_files.work_dirs(env.get("CHANNEL_WORK_DIRS", ""))
     file_gate = kit_files.file_gate(env.get("CHANNEL_FILE_GATE", ""))
     file_max = int(env.get("CHANNEL_FILE_MAX_BYTES") or kit_files.DEFAULT_MAX_BYTES)
-    # What this connection keeps belongs to its WeCom bot id, not to the entry's name.
-    account = account_dir(state_dir, bot_id) if state_dir else None
+    # One entry per WeCom bot id (``bot_channels.server_name``): its state folder, so
+    # its inbox, and the host's cursor are that bot id's own.
     # This process's own memory, never the disk: an allowed sender's files are
     # fetched into it as each message arrives (WeCom's link lives about 5 minutes).
     store = media_store.MemoryStore(file_max)
@@ -316,41 +301,35 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         env.get("CHANNEL_ACCOUNT", "default"),
         queue.fetch,
         allow,
-        account / "inbox.json" if account else None,
+        state_dir / "inbox.json" if state_dir else None,
         frozenset(),
         log,
         conversations=(
             json_env(env, "CHANNEL_CONVERSATIONS") if "CHANNEL_CONVERSATIONS" in env else None
         ),
-        # Held and unread until ``set_floor`` reads it and every other inbox.
+        # Held and unread until ``read_inbox`` reads it: a file that exists and cannot
+        # be read is never taken for an empty inbox, nor written over.
         held=True,
         defer_load=True,
     )
 
-    def set_floor() -> None:
-        """Read this bot id's inbox, then number from above every id this entry's
-        inboxes handed out. Raises :class:`InboxUnreadable` while one cannot be read
-        (``start_when_ready``); nothing is shown, acked or written before."""
+    def read_inbox() -> None:
+        """Read the saved inbox and number from above it. Raises :class:`InboxUnreadable`
+        while it cannot be read (``start_when_ready``); nothing is shown or acked before."""
         try:
             inbox.load()
         except (OSError, ValueError, TypeError, AttributeError) as exc:
-            raise InboxUnreadable("current") from exc
-        if state_dir is not None and account is not None:
-            # Back on a bot id after another one's ids moved the host's cursor on: what
-            # this one still holds gets ids above them, so it is read, never acked unseen.
-            inbox.lift_above(_highest_id(state_dir, skip=account))
-        # Ids keep rising across a restart and across bot ids: the queue starts after
-        # what any of this entry's inboxes saved.
-        queue.next_id = max(inbox.fetched, _highest_id(state_dir) if state_dir else 0) + 1
+            raise InboxUnreadable("inbox") from exc
+        queue.next_id = inbox.fetched + 1
 
-    #: Whether every inbox's highest id was read, so ids are handed out from above it.
-    ready = {"floor": False}
+    #: Whether the saved inbox was read, so ids are handed out from above it.
+    ready = {"inbox": False}
     try:
-        set_floor()
-        ready["floor"] = True
+        read_inbox()
+        ready["inbox"] = True
         inbox.admit(True)
     except InboxUnreadable:
-        pass  # held: nothing is shown or acked until the floor is known (``start_when_ready``)
+        pass  # held: nothing is shown or acked until it is read (``start_when_ready``)
 
     #: One message at a time per chat, in arrival order: the client starts each
     #: callback as its own task, and a file's fetch must not let a later message of
@@ -462,7 +441,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     #: The state status.json holds now, and the pending "cannot reach" mark.
     shown = {"state": ""}
     #: The last refused senders status.json names, oldest first: ``{"id", "at"}``.
-    refused: list[dict[str, Any]] = []
+    refused: list[dict[str, Any]] = kept_refused
     unreachable_mark: list[asyncio.TimerHandle] = []
 
     #: A status write that failed and waits for its retry (``persist``).
@@ -556,15 +535,15 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             store.expire()
 
     async def start_when_ready(tg: Any) -> None:
-        """Sign in and run the inbox once every inbox's highest id is read: until then
-        nothing is taken in, and the Bots page says why. Tried again, never skipped."""
-        while not ready["floor"]:
+        """Sign in and run the inbox once the saved inbox is read: until then nothing is
+        taken in, and the Bots page says why. Tried again, never skipped."""
+        while not ready["inbox"]:
             try:
-                await anyio.to_thread.run_sync(set_floor)
-                ready["floor"] = True
+                await anyio.to_thread.run_sync(read_inbox)
+                ready["inbox"] = True
                 inbox.admit(True)
-            except InboxUnreadable as exc:
-                log("inbox_unreadable", account=str(exc))
+            except InboxUnreadable:
+                log("inbox_unreadable")
                 if shown["state"] != INBOX_UNREADABLE:
                     show(INBOX_UNREADABLE)
                 await anyio.sleep(INBOX_RETRY_S)

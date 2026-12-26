@@ -207,7 +207,8 @@ def test_the_save_asks_under_the_config_lock_against_the_entries_as_they_are() -
 
     taken = _entry("wecom", WECOM_BOT_ID="aib-1")
     mutate = _mutate_entry(
-        "wecom-momo",
+        "wecom",
+        "momo",
         lambda current: _entry("wecom", WECOM_BOT_ID="aib-1"),
         KiroCrewConfig(),
         creating=True,
@@ -408,3 +409,40 @@ def test_the_bots_page_reads_connecting_and_an_unreadable_inbox(
         {"wecom-momo": raw}, "Momo", "momo", tmp_path, applied, listening=lambda name: True
     )
     assert row[flag] is True and row["credentials_rejected"] is False
+
+
+def test_another_bot_id_is_another_entry_and_coming_back_finds_the_old_one() -> None:
+    from kiro_crew.config.loader_config import KiroCrewConfig
+    from kiro_crew.dashboard.handlers.bot_channels import _mutate_entry
+
+    def save(data: dict[str, Any], bot_id: str, creating: bool) -> dict[str, Any]:
+        def build(current: object) -> dict[str, Any]:
+            raw = _entry("wecom", WECOM_BOT_ID=f"secret://{bot_id}")
+            if isinstance(current, dict):
+                raw["bots"] = current["bots"]  # an edit keeps the senders
+            return raw
+
+        mutate = _mutate_entry(
+            "wecom", "momo", build, KiroCrewConfig(), creating=creating, wecom_bot_id=bot_id
+        )
+        return mutate(data)
+
+    x, y = bot_channels.entry_name("wecom", "momo", "aib-x"), bot_channels.entry_name(
+        "wecom", "momo", "aib-y"
+    )
+    assert x != y and x.startswith("wecom-momo-") and bot_channels.is_own_entry(x, "wecom", "momo")
+    data = save({}, "aib-x", creating=True)
+    assert list(data["channel_servers"]["servers"]) == [x]
+    data["channel_servers"]["servers"][x]["bots"]["momo"]["allow_senders"] = ["bob"]
+    # A new Bot ID replaces the entry with a new one: its own state folder and cursor.
+    data = save(data, "aib-y", creating=False)
+    assert list(data["channel_servers"]["servers"]) == [y]
+    assert data["channel_servers"]["servers"][y]["bots"]["momo"]["allow_senders"] == ["bob"]
+    # Back on X: the name, and so the state folder and cursor, are X's own again.
+    data = save(data, "aib-x", creating=False)
+    assert list(data["channel_servers"]["servers"]) == [x]
+    # Removing finds the entry whatever its Bot ID.
+    gone = _mutate_entry("wecom", "momo", None, KiroCrewConfig(), creating=False)(data)
+    assert gone["channel_servers"]["servers"] == {}
+    # Slack keeps one name per Bot.
+    assert bot_channels.entry_name("slack", "momo") == "slack-momo"

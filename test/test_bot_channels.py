@@ -790,7 +790,10 @@ class TestRoute:
                 body = await put.json()
         assert put.status == 409, body
         assert body["code"] == "same_bot_twice"
-        assert users.call_args.args[1:] == ("aib-1", "wecom-momo")
+        assert users.call_args.args[1:] == (
+            "aib-1",
+            bot_channels.entry_name("wecom", MOMO, "aib-1"),
+        )
         # Refused before a token or an entry is written.
         assert _Vault.store == {} and not config_path().exists()
 

@@ -38,6 +38,7 @@ adds them. Pure functions: the route
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import re
@@ -167,6 +168,43 @@ def server_name(kind: str, slug: str) -> str:
     if not valid_name(name) or not valid_name(slug):
         raise ChannelRequestError("bot_name_too_long", "this Bot's name is too long for a channel")
     return name
+
+
+#: How many hex characters of its Bot ID's sha256 a WeCom entry's name ends with.
+BOT_ID_TAG_CHARS = 8
+
+
+def entry_name(kind: str, slug: str, bot_id: str = "") -> str:
+    """The entry name for Bot *slug* on *kind*. A WeCom entry's ends with a short hash
+    of its Bot ID: another Bot ID is another entry, with its own state folder, inbox
+    and host cursor, and coming back to a Bot ID finds its own again."""
+    base = server_name(kind, slug)
+    if not bot_id:
+        return base
+    tag = hashlib.sha256(bot_id.encode("utf-8")).hexdigest()[:BOT_ID_TAG_CHARS]
+    name = f"{base}-{tag}"
+    if not valid_name(name):
+        raise ChannelRequestError("bot_name_too_long", "this Bot's name is too long for a channel")
+    return name
+
+
+def is_own_entry(name: str, kind: str, slug: str) -> bool:
+    """Whether *name* is an entry name :func:`entry_name` gives Bot *slug* on *kind*."""
+    base = _safe_server(kind, slug)
+    if not base or name == base:
+        return bool(base)
+    return name.startswith(f"{base}-") and bool(
+        re.fullmatch(f"[0-9a-f]{{{BOT_ID_TAG_CHARS}}}", name[len(base) + 1 :])
+    )
+
+
+def own_entry(servers: dict[str, Any], kind: str, slug: str) -> str:
+    """The name of the entry this page wrote for Bot *slug* on *kind*, "" for none."""
+    for name, raw in sorted(servers.items()):
+        if isinstance(raw, dict) and raw.get("managed_by") == MANAGED_BY:
+            if is_own_entry(name, kind, slug) and raw.get("channel_type", kind) == kind:
+                return name
+    return ""
 
 
 def vault_prefix(server: str) -> str:
@@ -571,7 +609,7 @@ def connections_for(
             ct = CHANNEL_TYPES.get(kind)
             raw_env = raw.get("env")
             env: dict[str, Any] = raw_env if isinstance(raw_env, dict) else {}
-            managed = raw.get("managed_by") == MANAGED_BY and name == _safe_server(kind, slug)
+            managed = raw.get("managed_by") == MANAGED_BY and is_own_entry(name, kind, slug)
             spec = parse_server(name, raw)
             raw_senders = b.get("allow_senders")
             senders: list[Any] = raw_senders if isinstance(raw_senders, list) else []

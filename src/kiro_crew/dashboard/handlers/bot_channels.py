@@ -225,14 +225,18 @@ async def api_bot_channels_get(request: web.Request) -> web.Response:
 
 
 def _mutate_entry(
-    server: str,
+    kind: str,
+    slug: str,
     build: Callable[[object], dict[str, Any]] | None,
     cfg: KiroCrewConfig,
     *,
     creating: bool,
     wecom_bot_id: str = "",
 ):
-    """The ``update_config_locked`` mutation that sets (*build*) or drops *server*.
+    """The ``update_config_locked`` mutation that sets (*build*) or drops Bot *slug*'s
+    *kind* entry, found under the lock (``bot_channels.own_entry``). A typed WeCom
+    Bot ID names the entry (``bot_channels.entry_name``): another one replaces the old
+    entry with a new one, which starts from its own state.
 
     *build* gets the entry being edited (``None`` on a create) and returns the new
     one, so a kept token's reference is read under the config lock. Refuses
@@ -248,7 +252,17 @@ def _mutate_entry(
         servers = section.get("servers")
         if not isinstance(servers, dict):
             servers = {}
-        current = servers.get(server)
+        old = bot_channels.own_entry(servers, kind, slug)
+        server = (
+            bot_channels.entry_name(kind, slug, wecom_bot_id)
+            if wecom_bot_id
+            else old or bot_channels.server_name(kind, slug)
+        )
+        # The entry as this save finds it: the old one when the Bot ID changes, which
+        # goes; a hand-written entry under the name this save writes is refused below.
+        current = servers.get(old) if old else servers.get(server)
+        if old and old != server and server in servers:
+            current = servers[server]
         if current is not None and (
             not isinstance(current, dict) or current.get("managed_by") != bot_channels.MANAGED_BY
         ):
@@ -258,13 +272,15 @@ def _mutate_entry(
         if build is None:
             if current is None:
                 raise bot_channels.ChannelRequestError("not_found", "no such connection")
-            servers.pop(server)
+            servers.pop(old or server)
         else:
             if creating != (current is None):
                 raise bot_channels.ChannelRequestError(
                     "exists" if creating else "not_found",
                     "this Bot already has this connection" if creating else "no such connection",
                 )
+            if old and old != server:
+                servers.pop(old)
             servers[server] = build(current)
             if wecom_bot_id:
                 from kiro_crew.channel_host.app_previews import SAME_BOT_TWICE, wecom_bot_user
@@ -392,6 +408,8 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
     relay = kind == "slack" and _slack_relay(cfg)
     try:
         parsed = bot_channels.parse_request(kind, body, creating=creating, relay=relay)
+        # Vault names stay on the Bot's base name: the entry's own name is found under
+        # the config lock, and a new Bot ID gives it another.
         server = bot_channels.server_name(kind, slug)
     except bot_channels.ChannelRequestError as exc:
         return _refuse(exc.code, str(exc))
@@ -425,7 +443,7 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
         )
 
     failed = await _write_config(
-        _mutate_entry(server, build, cfg, creating=creating, wecom_bot_id=typed_bot_id)
+        _mutate_entry(kind, slug, build, cfg, creating=creating, wecom_bot_id=typed_bot_id)
     )
     if failed is not None:
         await _drop_unpublished(vault, set(fresh.values()))
@@ -454,10 +472,10 @@ async def api_bot_channel_delete(request: web.Request) -> web.Response:
     kind = request.match_info["kind"]
     try:
         bot_channels.channel_type(kind)
-        server = bot_channels.server_name(kind, slug)
+        bot_channels.server_name(kind, slug)  # a Bot name too long for any entry
     except bot_channels.ChannelRequestError as exc:
         return _refuse(exc.code, str(exc))
-    failed = await _write_config(_mutate_entry(server, None, cfg, creating=False))
+    failed = await _write_config(_mutate_entry(kind, slug, None, cfg, creating=False))
     if failed is not None:
         return failed
     logger.info("bot channels: removed %s for Bot slug %s", kind, slug)

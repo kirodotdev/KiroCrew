@@ -114,7 +114,7 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
 - **Takeover.** WeCom keeps one connection per bot; a new one gets the bot and the
   old one is told `disconnected_event`. The client then stops for good and the
   server writes `status.json` (`{"state": "taken_over"}`) in its state folder; the
-  Bots page row says so and offers its restart button. A start clears it, then reads `connecting` until WeCom answers the first subscribe (the row says "Connecting to WeCom."). Before it signs in, the server reads the highest id of every inbox this entry kept (`_highest_id`): its own inbox is read then too (`Inbox(defer_load=True)`, `Inbox.load`, nothing written over an unread file), the `bots/` folder is listed with `os.scandir` so a folder it cannot list is an error, and an inbox without a whole-number `fetched` counts as unreadable; one that exists and cannot be read holds the start (`inbox_unreadable`, the inbox held so nothing is shown or acked, `Inbox.ack` does nothing while held) and is read again every `INBOX_RETRY_S` (5 s); a missing file is no inbox. The file is always written whole (`replace_with_retry`), never deleted: on Windows a delete or a rename fails while the Bots page reads it, and a failed write is tried again after `STATUS_RETRY_S` (1 s), so the page never keeps a state the server left. Nothing
+  Bots page row says so and offers its restart button. A start clears it, then reads `connecting` until WeCom answers the first subscribe (the row says "Connecting to WeCom."). Before it signs in, the server reads its saved inbox (`Inbox(defer_load=True)`, `Inbox.load`): one that exists and cannot be read holds the start (`inbox_unreadable`, the inbox held so nothing is shown, acked or written over, `Inbox.ack` does nothing while held) and is read again every `INBOX_RETRY_S` (5 s); a missing file is no inbox. A start keeps the refused senders an earlier run wrote, less any listed now. The file is always written whole (`replace_with_retry`), never deleted: on Windows a delete or a rename fails while the Bots page reads it, and a failed write is tried again after `STATUS_RETRY_S` (1 s), so the page never keeps a state the server left. Nothing
   reconnects in a loop. A Bot ID or Secret WeCom refuses writes
   `credentials_rejected` the same way, so the row does not read "Connected". A
   reconnect that keeps failing for `UNREACHABLE_AFTER_S` (60 s) writes
@@ -137,15 +137,17 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   references read; an entry with no `channel_type` counts by its name) is refused
   under the config lock, against the entries as they are then, 409
   `same_bot_twice`; the tokens it stored are dropped again.
-- **State per bot id.** What a connection keeps belongs to its WeCom bot id, not to
-  its entry name: the inbox sits in `<state>/bots/<sha256 of the bot id, 16 hex>/`
-  (`server.account_dir`). A new bot id starts empty; a new Secret for the same id
-  keeps it. Event ids keep rising across the entry's bot-id
-  folders (`_highest_id`), so the host's cursor, which is the entry's, hides none;
-  back on a bot id, what it still holds gets ids above the others' (`Inbox.lift_above`),
-  so it is read, never acked unseen. shortcut: a DM the host had delivered but not
-  acked when the bot id changed is delivered once more after switching back; a
-  cursor per bot id in the host would end that.
+- **One entry per bot id.** A WeCom entry's name ends with 8 hex of its Bot ID's
+  sha256 (`bot_channels.entry_name`, `wecom-<Bot>-<hash>`), so its state folder, inbox
+  and the host's cursor, all named by the entry, are that bot id's own. A save that
+  types another Bot ID replaces the Bot's entry with a new one (`_mutate_entry`
+  finds the old one by `own_entry`, keeps its senders and Secret, and drops it); a
+  save that keeps the Bot ID keeps the name, so a new Secret keeps the inbox. Coming
+  back to a Bot ID finds its old folder and cursor again. Vault names stay on the
+  Bot's base name, and the facade alias stays `wecom`. shortcut: a left-over folder
+  of an earlier Bot ID stays on disk, as a removed entry's does; a sweep of folders
+  no entry names would end that. A hand-written entry that changes its Bot ID under
+  one name keeps the old cursor: give it a new name.
   The server itself refuses to start an entry with more than one Bot: one Bot's named
   sender would reach the other through its `*`.
 - **Approvals.** On the dashboard card only; WeCom gets no card.
