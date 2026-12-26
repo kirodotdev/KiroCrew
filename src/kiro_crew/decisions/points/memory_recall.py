@@ -388,8 +388,9 @@ async def keep_decision(
     memory says nothing about another, and a subset encoded as one string could
     not be checked against a domain.
 
-    *deadline* is a ``time.monotonic()`` reading checked BEFORE the call: a call
-    started past it is one whose answer the caller does not wait for.
+    *deadline* is a ``time.monotonic()`` reading checked BEFORE the call, and the
+    time left before it is the call's ``max_wait_s``: a call started past it is
+    one whose answer the caller does not wait for.
 
     *still_watched* is read on the line before ``core.decide`` because that call
     IS the egress of the owner's remembered notes. Earlier checks only save work;

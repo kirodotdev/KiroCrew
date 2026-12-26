@@ -323,8 +323,8 @@ async def select_skills(
     request is trimmed as needed to fit the call's wait
     (:func:`prompt_budget.fit_prompt`).
 
-    *deadline* is a ``time.monotonic()`` reading the call must start inside. It
-    is checked BEFORE the call rather than raced against: a call started past the
+    *deadline* is a ``time.monotonic()`` reading the call must start inside, and
+    the time left before it is the call's ``max_wait_s``: a call started past the
     deadline is one whose answer the caller has already stopped waiting for.
 
     *trace* is filled with what the caller needs for the outcome row (the turn
