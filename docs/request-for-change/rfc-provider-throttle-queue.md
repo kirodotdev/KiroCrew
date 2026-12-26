@@ -6,7 +6,7 @@ created: 2026-11-03
 last-audited: 2026-12-01
 audited-at: a9b3d785de
 doc-pr: null
-implementation-prs: [45234]
+implementation-prs: [55824]
 tracking-issues: []
 supersedes: []
 superseded-by: []
@@ -27,13 +27,22 @@ superseded-by: []
   request limit gets one account-wide gate of its own, with its own key. §4.6
   departs from the 2026-11-05 narrowing in one way: it holds every Kiro prompt,
   sub-agents and crons included. Its key ships off by default, as asked at
-  review on 2026-12-16. A maintainer
-  accepts §4.6 by approving this document's PR, and its merge records that
-  acceptance. The review up to 2026-12-15 is on
+  review on 2026-12-16. bolichen97 accepted §4.6 on 2026-12-19 by approving
+  [#53768](https://github.com/kirodotdev/KiroCrew/pull/53768). The review up
+  to 2026-12-15 is on
   [#29430](https://github.com/kirodotdev/KiroCrew/pull/29430), which closed
   when its author lost write access. The implementation PR for §4.6 is
-  [#45234](https://github.com/kirodotdev/KiroCrew/pull/45234). The §4.6 claims
-  were checked at `a9b3d785de` (main) and at `aea9757563` on that PR.
+  [#55824](https://github.com/kirodotdev/KiroCrew/pull/55824). It replaced
+  [#45234](https://github.com/kirodotdev/KiroCrew/pull/45234) for the same
+  reason. The §4.6 claims were checked at `a9b3d785de` (main) and at
+  `1bdfbe2046` on #55824.
+- Amended on 2026-12-22 in
+  [#56773](https://github.com/kirodotdev/KiroCrew/pull/56773), which asks
+  bolichen97 to approve the change. As accepted, §4.6 item 3 let a stated
+  retry-after that ends later lengthen the gate's cool-down. #55824 reads no
+  retry-after for that cool-down, so item 3 now says the gate does not read
+  one. A sub-agent's `retry_at` still takes a stated retry-after that ends
+  later (item 8).
 - Extends [rfc-overload-resilience.md](rfc-overload-resilience.md) §14.4 (the
   dependency coordinator) to dashboard chat turns. It does not edit that
   document.
@@ -483,11 +492,15 @@ off and fewer turns end on the throttle row.
    harness. Until Kiro throttles, the gate only counts the prompts in flight and
    holds nothing. `slack/gateway_runtime/service_boot.py` installs the gate after
    `KIROCREW_READY`.
-2. Report. The transport reports each per-user throttle frame to the gate
-   (`note_user_rate_limit`).
+2. Report. The transport reports each per-user throttle frame from a Kiro
+   backend to the gate (`pace_user_rate_limit`, which calls the gate's
+   `note_throttle`). It also sets `AcpError.user_rate_limit_gated` on that
+   error, and items 7 and 8 read that mark. The same frame from another backend
+   sets `AcpError.user_rate_limit`, as on main, but not the gated mark. Its turn
+   keeps the retries and scope of its own backend.
 3. Cool-down. A throttle opens one cool-down for every session in the gateway.
    It is 30 s at first and doubles for each throttled window in a row, to
-   120 s, with equal jitter. A stated retry-after that ends later wins. No
+   120 s, with equal jitter. The gate does not read a stated retry-after. No
    prompt starts until the cool-down ends. A throttle inside an open cool-down
    came from a prompt that was already in flight, so it does not cut the cap
    again.
@@ -508,11 +521,11 @@ off and fewer turns end on the throttle row.
    Kiro throttled before its first token keeps re-sending through the gate for
    up to `agent.request_limit_wait_secs`. Then it ends on the throttle row with
    Resume. A throttle after the first token keeps today's single continue.
-8. Sub-agents. A per-user throttle takes one dependency scope,
-   `provider:kiro-user`, whatever model it names (`scope_for` in
+8. Sub-agents. A per-user throttle from a Kiro backend takes one dependency
+   scope, `provider:kiro-user`, whatever model it names (`scope_for` in
    `taskq/adapters/acp_provider.py`). Its `retry_at` is never earlier than the
    end of the gate's cool-down, so a parked sub-agent wakes when the gate admits
-   again. Time that a sub-agent waits at the gate does not count toward its
+   again. A retry-after stated in the frame text that ends later still wins. Time that a sub-agent waits at the gate does not count toward its
    start clock.
 9. Stop. Stop ends a prompt's wait at once, and nothing goes to Kiro
    (`providers/acp_turns.py`, `acp/session_provider.py`).
@@ -722,9 +735,9 @@ concurrent dashboard chat sessions, the evidence must show these results:
 
 The evidence goes on the implementation PR.
 
-The per-user gate of §4.6 has evidence of its own on its implementation PR,
-[#45234](https://github.com/kirodotdev/KiroCrew/pull/45234). An isolated
-gateway ran the fake ACP backend with a shared request limit of 3 requests a
+The per-user gate of §4.6 has evidence of its own. This run is from an earlier
+head of [#45234](https://github.com/kirodotdev/KiroCrew/pull/45234) on
+2026-11-30. An isolated gateway ran the fake ACP backend with a shared request limit of 3 requests a
 second and a burst of 6. 4 owner sends, 10 agent-origin deliveries and 4 crons
 started together, and each turn made 10 model calls 1 s apart.
 
@@ -736,6 +749,11 @@ started together, and each turn made 10 model calls 1 s apart.
 All turns ended in 66 s with the gate off and in 147 s with it on. With the gate
 on, each prompt that failed went again through the gate, so no chat turn and no
 cron ended on the throttle.
+
+The same run on [#55824](https://github.com/kirodotdev/KiroCrew/pull/55824)
+throttled 190 of 369 requests with the gate off and 54 of 267 with it on. It
+ended in 66 s and 165 s. With the gate on, no chat turn and no cron ended on the
+throttle.
 
 ## 10. Alternatives considered
 
