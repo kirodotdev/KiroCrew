@@ -34,6 +34,7 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from real_data_home import refuse_real_home
 
 from kiro_crew.artifact_store import dashboard_package as dp
 from kiro_crew.artifacts import ArtifactStore
@@ -114,10 +115,14 @@ class MadeBot:
 def create_bot(name: str, *, crewmate_file: bool = True) -> MadeBot:
     """Create Bot *name* on the current home as ``kirocrew agent create`` does."""
     from kiro_crew import mate_config
+    from kiro_crew.config.paths import mate_agents_dir
     from kiro_crew.member_workspace import AUTO_WORKSPACE, provision_member_workspace
     from kiro_crew.members import member_slug
     from kiro_crew.memory_stores import persist_member_config, provision_member_memory
 
+    # This saves the config and, with crewmate_file, writes the Bot's crewmate file.
+    refuse_real_home()
+    refuse_real_home(mate_agents_dir())
     cfg = KiroCrewConfig.load()
     cfg.agents[name] = KiroCrewAgentConfig(kiro_agent=name, workspace=AUTO_WORKSPACE)
     provision_member_memory(cfg, name)
@@ -161,7 +166,10 @@ def boot_first_crewmate() -> MadeBot:
     from kiro_crew.mate_config_migration import migrate_existing_crewmates
     from kiro_crew.members import member_slug
 
+    # The boot below saves the config and writes crewmate files.
+    refuse_real_home()
     mates = mate_agents_dir()
+    refuse_real_home(mates)
     mates.mkdir(parents=True, exist_ok=True)
     (mates / MATE_WORKER_AGENT_FILENAME).write_text(json.dumps(WORKER_BASE), encoding="utf-8")
     create_first_crewmate_once()
