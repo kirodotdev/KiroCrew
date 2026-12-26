@@ -359,8 +359,9 @@ def _is_gone(state: Any, chat: Conversation, late: float) -> bool:
         return False
     # A Slack thread may be saved under its older name.
     names = transcript_lock_stems(chat.history)
-    found = [log.get_metadata_status(name)[0].get("created_at") for name in names]
-    if chat.born in found:
+    read = [log.get_metadata_status(name) for name in names]
+    found = [meta.get("created_at") for meta, _ in read]
+    if chat.born in found or not all(readable for _, readable in read):
         return False
     return any(found) or (late >= _GONE_SECS and all(_was_deleted(state, name) for name in names))
 

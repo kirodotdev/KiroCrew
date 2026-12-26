@@ -565,7 +565,15 @@ async def test_a_closed_slack_thread_saved_under_its_older_name_keeps_its_wake(
     born = log.get_metadata_status("1785370133.085469")[0]["created_at"]
     who = wakes.Conversation("slack_1785370133.085469", "slack_1785370133.085469", born)
     assert not wakes._is_gone(night.state, who, 2 * wakes._GONE_SECS)
-    assert wakes._is_gone(night.state, who._replace(born="2026-01-01"), 0)
+    other = who._replace(born="2026-01-01")
+    assert wakes._is_gone(night.state, other, 0)
+    # It may be the one under the newer name, that cannot be read at the moment.
+    real = log.get_metadata_status
+    with night.patch.context() as patch:
+        patch.setattr(
+            log, "get_metadata_status", lambda k: ({}, False) if k == who.history else real(k)
+        )
+        assert not wakes._is_gone(night.state, other, 2 * wakes._GONE_SECS)
     log._path("1785370133.085469").unlink()
     assert wakes._is_gone(night.state, who, 2 * wakes._GONE_SECS)
     assert not wakes._is_gone(night.state, who, 0)
