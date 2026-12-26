@@ -61,6 +61,23 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
             status=409,
         )
     _user_origin = queue_entry_is_user_origin(_entry)
+    # A webhook message the webhook inbox keeps is recorded as dropped there first, so a
+    # restart cannot run it again (``channel_servers.webhook_inbox``; off, a no-op).
+    from sys import modules as _loaded
+
+    from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY as _INBOX_ID
+
+    _inbox = _loaded.get("kiro_crew.dashboard.webhook_inbox")
+    _inbox_id = ((_entry or {}).get("meta") or {}).get(_INBOX_ID)
+    if _inbox is not None and isinstance(_inbox_id, str) and _inbox_id:
+        if not await _inbox.drop_card(slot.key, _inbox_id):
+            return web.json_response(
+                {
+                    "error": "the message could not be cancelled just now; try again",
+                    "code": "queue_cancel_not_saved",
+                },
+                status=503,
+            )
     content = slot.queue_remove_by_id(queue_id)
     if content is None:
         return web.json_response({"error": "queue item not found"}, status=404)
