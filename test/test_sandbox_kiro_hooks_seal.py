@@ -392,6 +392,243 @@ def test_two_spellings_are_one_folder_only_as_the_disk_says(
 
 
 @_POSIX_ONLY
+def test_a_share_that_does_not_answer_is_refused_within_the_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The two lookups run in the resolver child under the gate's deadline, so a wedged
+    share costs that child, not the check: the gateway never looks it up itself, the
+    comparison is refused rather than answered, and no thread is left behind."""
+    import threading
+
+    from kiro_crew.config import paths as config_paths
+
+    monkeypatch.setattr(security_paths, "_path_resolve_degraded", {})
+    monkeypatch.setattr(security_paths, "_path_resolve_load_probes", {})
+    monkeypatch.setattr(security_paths, "_path_resolve_thread_waits", {})
+    share = tmp_path / "Share"
+    share.mkdir()
+    real_stat = os.stat
+    looked_up_here: list[str] = []
+
+    def wedged_stat(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if os.fspath(path).startswith(str(share)):
+            looked_up_here.append(os.fspath(path))  # a hung share, looked up in the gateway
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", wedged_stat)
+    syscall = min(security_paths._FS_BLOCKING_SYSCALLS or {6})
+    deadlines: list[float | None] = []
+
+    class _WedgedChild:
+        def call_op(self, op: int, payload: bytes, timeout: float | None = None) -> bytes:
+            deadlines.append(timeout)  # the child stays in stat until this deadline kills it
+            raise SubprocessPoolTimeout("stub child wedged", child_syscall=str(syscall).encode())
+
+    monkeypatch.setattr(security_paths, "path_resolve_executor", lambda: _WedgedChild())
+    threads_before = set(threading.enumerate())
+
+    with pytest.raises(security_paths.PathResolutionStalled):
+        config_paths._same_folder(str(share), str(tmp_path / "share"))
+
+    assert looked_up_here == []
+    budget = security_paths._PATH_RESOLVE_TIMEOUT_SECS
+    ceiling = budget + min(
+        budget * security_paths._PATH_RESOLVE_GRACE_FACTOR,
+        security_paths._PATH_RESOLVE_GRACE_MAX_SECS,
+    )
+    assert len(deadlines) == 1 and deadlines[0] is not None and 0 < deadlines[0] <= ceiling
+    assert set(threading.enumerate()) <= threads_before
+
+
+@_POSIX_ONLY
+def test_a_refused_folder_comparison_keeps_the_hooks_folder_fenced(
+    hooks_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hooks folder spelled like KIRO_HOME but for case is still fenced when the
+    resolver pool is too busy to compare the two: the write is refused, never let through."""
+    from kiro_crew import executors, subprocess_pool
+
+    monkeypatch.setattr(security_paths, "_path_resolve_degraded", {})
+    monkeypatch.setattr(security_paths, "_path_resolve_load_probes", {})
+    monkeypatch.setattr(security_paths, "_path_resolve_thread_waits", {})
+    (hooks_home / "kirohome").mkdir()
+    configured = hooks_home / "KiroHome"
+    configured.mkdir(exist_ok=True)  # one folder on a case-insensitive volume
+    monkeypatch.setenv("KIRO_HOME", str(hooks_home / "kirohome"))
+    _configure_hooks_dir(str(configured))
+    real = executors.path_resolve_executor()
+    same_folder_op = getattr(subprocess_pool, "OP_SAME_FOLDER", None)
+
+    class _BusyForComparisons:
+        def call_op(self, op: int, payload: bytes, timeout: float | None = None) -> bytes:
+            if op == same_folder_op:
+                raise TimeoutError("every resolver child is leased")
+            return real.call_op(op, payload, timeout)
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(real, name)
+
+    monkeypatch.setattr(security_paths, "path_resolve_executor", lambda: _BusyForComparisons())
+    security._home_targets_cache.clear()
+    try:
+        refused = is_sensitive_write_path(str(configured / "guard.json"))
+    finally:
+        security._home_targets_cache.clear()
+
+    assert refused
+
+
+@_POSIX_ONLY
+def test_a_hooks_setting_whose_comparison_is_refused_is_rejected(
+    hooks_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.agent_materialization import kiro_hooks
+
+    def refused(first: str, second: str) -> bool:
+        raise security_paths.PathResolutionStalled(first, first)
+
+    monkeypatch.setattr(security_paths, "_same_folder_on_disk", refused)
+    (hooks_home / "kirohome").mkdir()
+    configured = hooks_home / "KiroHome"
+    monkeypatch.setenv("KIRO_HOME", str(hooks_home / "kirohome"))
+
+    resolved, failure = kiro_hooks._kiro_hooks_dir_path_rules(configured)
+
+    assert resolved == configured.resolve()
+    assert failure == "it could not be checked in time"
+
+
+@_POSIX_ONLY
+def test_a_file_whose_comparison_is_refused_is_still_no_hooks_folder(
+    hooks_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused comparison skips no other rule, so the seal never takes a plain file."""
+    from kiro_crew.agent_materialization import kiro_hooks
+
+    def refused(first: str, second: str) -> bool:
+        raise security_paths.PathResolutionStalled(first, first)
+
+    monkeypatch.setattr(security_paths, "_same_folder_on_disk", refused)
+    configured = hooks_home / "KiroHome.json"
+    configured.write_text("{}")
+    monkeypatch.setenv("KIRO_HOME", str(hooks_home / "kirohome.json"))
+
+    _, failure = kiro_hooks._kiro_hooks_dir_path_rules(configured)
+
+    assert failure == "it is not a folder"
+    assert agent.kiro_hooks_dir_within_path_rules(configured) is None
+
+
+@_POSIX_ONLY
+def test_a_hooks_folder_whose_comparison_stalled_is_not_looked_up_again(
+    hooks_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stalled comparison may mean a hung share, so no rule stats the folder after it."""
+    from kiro_crew.agent_materialization import kiro_hooks
+
+    configured = hooks_home / "KiroHome"
+    configured.mkdir()
+    stalled: list[bool] = []
+    looked_up_after: list[str] = []
+    real_stat = os.stat
+
+    def refused(first: str, second: str) -> bool:
+        stalled.append(True)
+        raise security_paths.PathResolutionStalled(first, first)
+
+    def watching_stat(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if stalled and os.fspath(path).startswith(str(configured)):
+            looked_up_after.append(os.fspath(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(security_paths, "_same_folder_on_disk", refused)
+    monkeypatch.setenv("KIRO_HOME", str(hooks_home / "kirohome"))
+    monkeypatch.setattr(os, "stat", watching_stat)
+
+    _, failure = kiro_hooks._kiro_hooks_dir_path_rules(configured)
+
+    assert failure == "it could not be checked in time"
+    assert looked_up_after == []
+
+
+@_POSIX_ONLY
+def test_a_resolver_child_that_dies_on_a_comparison_is_recorded_as_a_child_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.config import paths as config_paths
+    from kiro_crew.subprocess_pool import SubprocessPoolUnavailable
+
+    monkeypatch.setattr(security_paths, "_path_resolve_degraded", {})
+    monkeypatch.setattr(security_paths, "_path_resolve_load_probes", {})
+    monkeypatch.setattr(security_paths, "_path_resolve_thread_waits", {})
+    monkeypatch.setattr(security_paths, "_child_fault_streak", 0)
+
+    class _DyingChild:
+        def call_op(self, op: int, payload: bytes, timeout: float | None = None) -> bytes:
+            raise SubprocessPoolUnavailable("stub child exited")
+
+    monkeypatch.setattr(security_paths, "path_resolve_executor", lambda: _DyingChild())
+
+    with pytest.raises(security_paths.PathResolutionStalled) as stalled:
+        config_paths._same_folder(str(tmp_path / "Share"), str(tmp_path / "share"))
+
+    assert stalled.value.cause == security_paths.StallCause.CHILD_FAULT
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])
+def test_a_spawn_whose_hooks_comparison_is_refused_still_seals_the_configured_folder(
+    hooks_home: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    """The reader rejects a setting it could not compare in time, but the seal fails closed."""
+
+    def refused(first: str, second: str) -> bool:
+        raise security_paths.PathResolutionStalled(first, first)
+
+    monkeypatch.setattr(security_paths, "_same_folder_on_disk", refused)
+    (hooks_home / ".kiro" / "hooks").mkdir()
+    (hooks_home / "kirohome").mkdir()
+    configured = hooks_home / "KiroHome"
+    configured.mkdir(exist_ok=True)  # one folder on a case-insensitive volume
+    monkeypatch.setenv("KIRO_HOME", str(hooks_home / "kirohome"))
+    _configure_hooks_dir(str(configured))
+    security._home_targets_cache.clear()
+    try:
+        assert agent.resolved_kiro_hooks_dir() == hooks_home / ".kiro" / "hooks"  # fell back
+        request = SandboxRequest(tier="standard", backend=backend)
+        plan = plan_confinement(request, sandbox._live_plan_host(request))
+    finally:
+        security._home_targets_cache.clear()
+    assert str(configured) in plan.readonly
+
+
+@_POSIX_ONLY
+def test_a_folder_made_between_the_two_lookups_is_compared_not_read_as_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.security import _child_realpath
+
+    folder = tmp_path / "Work"
+    folder.mkdir()
+    other_spelling = tmp_path / "Work-link"
+    real_stat = os.stat
+    made = []
+
+    def stat_then_make(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        try:
+            return real_stat(path, *args, **kwargs)
+        finally:
+            if os.fspath(path) == str(other_spelling) and not made:
+                other_spelling.symlink_to(folder)  # it now names the same folder
+                made.append(True)
+
+    monkeypatch.setattr(os, "stat", stat_then_make)
+
+    assert _child_realpath.same_folder(str(other_spelling), str(folder)) is True
+    assert made
+
+
+@_POSIX_ONLY
 def test_an_absent_configured_hooks_directory_is_created_for_the_seal(hooks_home: Path) -> None:
     (hooks_home / ".kiro" / "hooks").mkdir()
     (hooks_home / "my").mkdir()
