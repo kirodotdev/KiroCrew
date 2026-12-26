@@ -468,7 +468,7 @@ def test_the_rebuilds_secret_withhold_is_not_an_owner_off(toggle_home):
 
 
 def test_the_rebuilds_missing_program_mute_is_not_an_owner_off(toggle_home):
-    """#58282: a kept entry whose program is gone does not switch the name off."""
+    """A kept entry whose program is gone does not switch the name off."""
     from kiro_crew.mcp_provenance import MISSING_KEY
 
     # Its folder argument would hold the name per chat, were it read as a launch.

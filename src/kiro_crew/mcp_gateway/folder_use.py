@@ -389,13 +389,11 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
         if not isinstance(servers, dict):
             return
         for name, entry in servers.items():
-            if not isinstance(entry, dict):
+            # The rebuild's missing-program mute: nothing launches it, so it neither
+            # nominates, vetoes nor re-keys a share; its program's return lifts it.
+            if not isinstance(entry, dict) or is_missing_mute(entry):
                 continue
             if not binding:
-                # The rebuild's missing-program mute: nothing launches it, so it
-                # neither nominates nor vetoes a share; its program's return lifts it.
-                if is_missing_mute(entry):
-                    continue
                 if secret_reference_keys(entry.get("env")):
                     facts.vault.add(mcp_server_alias(name))
                     if mate:
