@@ -279,6 +279,42 @@ def _prune_orphaned_stages(db_path: Path, out_dir: Path, *, now: float | None = 
                 sidecar.unlink(missing_ok=True)
             except OSError:
                 logger.debug("removing an orphaned backup sidecar failed", exc_info=True)
+    # Sweep orphaned restore-<hex>.db stages left by interrupted restore_from_backup runs.
+    # Never touch the stage named by an active pending-restore journal (or any stage if the
+    # journal exists but cannot be parsed).
+    pending_path = out_dir / _V1_PENDING
+    active_restore_stage: str | None = None
+    skip_restore_sweep = False
+    if pending_path.exists():
+        try:
+            journal = json.loads(pending_path.read_text(encoding="utf-8"))
+            stage_name = journal.get("stage") if isinstance(journal, dict) else None
+            if isinstance(stage_name, str) and stage_name:
+                active_restore_stage = stage_name
+            else:
+                skip_restore_sweep = True
+        except (OSError, ValueError):
+            skip_restore_sweep = True
+    if not skip_restore_sweep:
+        for stage in out_dir.glob("restore-*.db"):
+            if stage.name == active_restore_stage:
+                continue
+            try:
+                if stage.stat().st_mtime >= cutoff:
+                    continue
+                for suffix in _STAGE_SIDECARS + ("",):
+                    Path(f"{stage}{suffix}").unlink(missing_ok=True)
+            except OSError:
+                logger.debug("removing a stale restore stage failed", exc_info=True)
+        for suffix in _STAGE_SIDECARS:
+            for sidecar in out_dir.glob(f"restore-*.db{suffix}"):
+                base = Path(str(sidecar)[: -len(suffix)])
+                if base.name == active_restore_stage or base.exists():
+                    continue
+                try:
+                    sidecar.unlink(missing_ok=True)
+                except OSError:
+                    logger.debug("removing an orphaned restore sidecar failed", exc_info=True)
 
 
 def list_backups(db_path: Path, *, stamped_only: bool = False) -> list[Path]:
