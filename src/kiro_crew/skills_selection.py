@@ -26,7 +26,7 @@ from kiro_crew.deploy import _SKILLS_DIR as _DEPLOY_SKILLS_DIR
 from kiro_crew.frontmatter import user_only
 from kiro_crew.project_scope import project_scope_satisfied
 from kiro_crew.sel import sel
-from kiro_crew.skills_builtin_provenance import _PROVENANCE_MARKER
+from kiro_crew.skills_builtin_provenance import _APP_SKILL_COPY_MARKER, _PROVENANCE_MARKER
 from kiro_crew.skills_discovery import (
     _BUILTIN_SKILLS_DIR,
     _iter_skill_files,
@@ -339,7 +339,8 @@ def _is_user_authored(self, s: dict) -> bool:
     Shipped means a packaged built-in (by key, or by the provenance marker
     the builtin sync writes into every copy it installs — which also covers
     a retired built-in still on disk), a skill an app registered (its file
-    resolves into a provider root), or an edition-contributed root. Anything
+    resolves into a provider root, or its folder carries the copy marker a data
+    home without links gets), or an edition-contributed root. Anything
     else — a skill the user created in the skills dir, a ``skills.extra_paths``
     root, a trusted project's ``.kiro/skills``, an agent's ``skill://``
     mapping — is the user's.
@@ -369,8 +370,11 @@ def _is_user_authored(self, s: dict) -> bool:
     if str(s["key"]) in _packaged_skill_names():
         return False
     path = str(s["path"])
-    if os.path.lexists(os.path.join(os.path.dirname(path), _PROVENANCE_MARKER)):
+    folder = os.path.dirname(path)
+    if os.path.lexists(os.path.join(folder, _PROVENANCE_MARKER)):
         return False
+    if os.path.lexists(os.path.join(folder, _APP_SKILL_COPY_MARKER)):
+        return False  # an app skill copied in where the data home holds no links
     fingerprint = str(s.get("fingerprint") or "")
     token = (path, fingerprint)
     shipped = self._shipped_root_memo.get(token) if fingerprint else None

@@ -184,10 +184,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.apps.bridges_skills import (  # noqa: F401
         _APP_SKILL_LINKS,
         _APP_SKILL_LINKS_LOCK,
+        _NO_LINK_ERRNOS,
         _RESERVED_SKILL_DIRS,
+        _copy_app_skill,
+        _copy_folder_entries,
         _deregister_skills,
+        _drop_stale_copy,
         _holds_exactly,
+        _is_app_skill_copy,
         _register_skills,
+        _reraise,
         _write_app_skill_links,
         reconcile_app_skills,
     )
@@ -206,6 +212,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import asyncio  # noqa: F401
+    import errno  # noqa: F401
     import hashlib  # noqa: F401
     import inspect  # noqa: F401
     import json  # noqa: F401
@@ -361,6 +368,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.session_map import (  # noqa: F401
         SUPPRESS_REPLAY_FLAG,
         SessionMap,
+    )
+    from kiro_crew.skills_builtin_provenance import (  # noqa: F401
+        _APP_SKILL_COPY_MARKER,
     )
     from kiro_crew.user_json import (  # noqa: F401
         loads_mcp_config,

@@ -10,6 +10,7 @@ as ``kiro_crew.apps.bridges.<name>``, and a patch there reaches this module too
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -18,7 +19,7 @@ import stat
 import threading
 from pathlib import Path
 
-from kiro_crew import platform_compat, skill_live_loaders
+from kiro_crew import pinned_fs, platform_compat, skill_live_loaders
 from kiro_crew.apps.bridges_sources import (
     _namespace,
     _registration_denied,
@@ -34,6 +35,7 @@ from kiro_crew.apps.manifest import (
 )
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.sel import sel
+from kiro_crew.skills_builtin_provenance import _APP_SKILL_COPY_MARKER
 
 logger = logging.getLogger("kiro_crew.apps.bridges")
 
@@ -47,6 +49,181 @@ _RESERVED_SKILL_DIRS = {"auto"}
 #: Names the owning app of every app-skill link (see ``_write_app_skill_links``).
 _APP_SKILL_LINKS = ".app-skill-links.json"
 _APP_SKILL_LINKS_LOCK = threading.Lock()
+
+#: A symlink refused with one of these means the filesystem holds no links at all
+#: (Linux answers EPERM on FAT and exFAT), so the skill is copied instead. Any other
+#: error (EACCES, ENOSPC, ...) still leaves the skill out.
+_NO_LINK_ERRNOS = frozenset(
+    code
+    for code in (
+        errno.EPERM,
+        errno.ENOSYS,
+        getattr(errno, "ENOTSUP", None),
+        getattr(errno, "EOPNOTSUPP", None),
+    )
+    if code is not None
+)
+
+
+def _is_app_skill_copy(path: Path) -> bool:
+    """Whether *path* is a skill folder ``_copy_app_skill`` made (a real folder, marked).
+
+    The folder is opened with ``O_NOFOLLOW`` and the marker looked up relative to
+    that descriptor, so a link at *path*, or one swapped in mid-check, is never
+    followed and answers False. Windows never makes a copy, so it answers False.
+    """
+    if os.name == "nt":
+        return False
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return False
+    try:
+        os.stat(_APP_SKILL_COPY_MARKER, dir_fd=fd, follow_symlinks=False)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _copy_app_skill(source: Path, dest: Path, within: str) -> None:
+    """Copy the skill folder *source* to the new folder *dest*, for a skills root with no links.
+
+    POSIX only: Windows falls back to a junction and never gets here. The marker is
+    written first, so a copy cut short by a crash is still recognised and replaced.
+    The walk never follows a link: ``os.fwalk`` holds each source folder open and
+    descends only into a folder that is the one it listed, and each file is opened
+    relative to that descriptor with ``O_NOFOLLOW``. A link, a non-regular file and a
+    hard link the installed RECORD does not vouch for are left out, so the copy
+    holds only bytes that are the app's own; a ``SKILL.md`` left out so, in any
+    folder, fails the copy. The source folder, once open, must really be inside *within* (the
+    screened app root), so a folder swapped for a link after the path screen copies
+    nothing. The destination is written relative to descriptors the same way.
+    No mode or time is copied: FAT refuses a chmod it cannot express, so only the
+    owner's execute bit is carried, in the mode ``os.open`` creates the file with.
+    Raises ``OSError``; the caller removes what was made.
+
+    shortcut: the copy is not size-capped, as app skills are small; add a cap if an
+    app ever ships a large skill tree.
+    """
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    os.mkdir(dest, 0o700)
+    dest_fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY | nofollow)
+    try:
+        os.close(
+            os.open(
+                _APP_SKILL_COPY_MARKER,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow,
+                0o600,
+                dir_fd=dest_fd,
+            )
+        )
+        walked = False
+        # onerror re-raises: a folder the walk cannot open fails the copy instead of
+        # leaving a skill that looks whole with part of it missing.
+        for dirpath, dirnames, filenames, src_fd in os.fwalk(
+            source, follow_symlinks=False, onerror=_reraise
+        ):
+            rel = os.path.relpath(dirpath, source)
+            if rel == ".":
+                walked = True
+                real = pinned_fs.fd_real_path(src_fd)
+                if real is None or not Path(real).is_relative_to(within):
+                    raise OSError(errno.EXDEV, "the skill folder is no longer inside the app")
+                out_fd = dest_fd
+            else:
+                # Opened on arrival and closed when its files are done, so a wide
+                # tree holds one destination descriptor besides the root's.
+                out_fd = os.open(rel, os.O_RDONLY | os.O_DIRECTORY | nofollow, dir_fd=dest_fd)
+            try:
+                _copy_folder_entries(src_fd, out_fd, dirnames, filenames, nofollow)
+                if "SKILL.md" in filenames:
+                    try:
+                        os.stat("SKILL.md", dir_fd=out_fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        # Left out above (a link, or a hard link no RECORD vouches
+                        # for): fail rather than register a skill that is not there.
+                        where = "SKILL.md" if rel == "." else f"{rel}/SKILL.md"
+                        raise OSError(
+                            errno.EPERM, f"{where} is a link or an unverified hard link"
+                        ) from None
+            finally:
+                if out_fd != dest_fd:
+                    os.close(out_fd)
+        if not walked:
+            # fwalk yields nothing for a top that is a link.
+            raise OSError(errno.ENOENT, "the skill folder could not be opened")
+    finally:
+        os.close(dest_fd)
+
+
+def _reraise(exc: OSError) -> None:
+    raise exc
+
+
+def _copy_folder_entries(
+    src_fd: int, out_fd: int, dirnames: list[str], filenames: list[str], nofollow: int
+) -> None:
+    """Make one source folder's subfolders and copy its files, for ``_copy_app_skill``.
+
+    *dirnames* is pruned in place to the real folders, so ``os.fwalk`` never opens
+    a link.
+    """
+    kept: list[str] = []
+    for name in dirnames:
+        if not stat.S_ISDIR(os.stat(name, dir_fd=src_fd, follow_symlinks=False).st_mode):
+            continue  # a link to a folder: left out, never followed
+        os.mkdir(name, 0o700, dir_fd=out_fd)
+        kept.append(name)
+    dirnames[:] = kept
+    for name in filenames:
+        if name == _APP_SKILL_COPY_MARKER:
+            continue
+        if not stat.S_ISREG(os.stat(name, dir_fd=src_fd, follow_symlinks=False).st_mode):
+            continue  # a link, socket, FIFO or device: left out, never opened
+        try:
+            fd = os.open(name, os.O_RDONLY | nofollow | os.O_NONBLOCK, dir_fd=src_fd)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                continue  # a link: left out
+            raise
+        with os.fdopen(fd, "rb") as src:
+            info = os.fstat(src.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            data: bytes | None = None
+            if info.st_nlink != 1:
+                # A hard link is copied only when its bytes are the ones the
+                # installed package's RECORD lists for it (uv hard-links a wheel's
+                # files); any other is left out.
+                from kiro_crew.skills_discovery import _recorded_bytes_match
+
+                data = src.read()
+                real = pinned_fs.fd_real_path(src.fileno())
+                if real is None or not _recorded_bytes_match(real, data):
+                    continue
+            mode = 0o700 if info.st_mode & stat.S_IXUSR else 0o600
+            out = os.open(
+                name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, mode, dir_fd=out_fd
+            )
+            with os.fdopen(out, "wb") as dst:
+                if data is None:
+                    shutil.copyfileobj(src, dst)
+                else:
+                    dst.write(data)
+
+
+def _drop_stale_copy(app_skills_dir: Path, skill_path: Path) -> None:
+    """Remove the marked copy of a declared skill whose source is gone or refused.
+
+    A link to a missing source serves nothing, but a copy would keep serving the old
+    files, so it goes once registration has judged the source.
+    """
+    stale = app_skills_dir / skill_path.name
+    if _is_app_skill_copy(stale):
+        shutil.rmtree(stale)
 
 
 def _register_skills(
@@ -112,14 +289,17 @@ def _register_skills(
                 "App %s: skill path is refused by the path screen: %s", app_name, skill_path
             )
             skipped(skill_path_str, "the path is refused by the path screen")
+            _drop_stale_copy(app_skills_dir, skill_path)
             continue
         if contained is Containment.OUTSIDE:
             logger.warning("App %s: skill path escapes app root: %s", app_name, skill_path)
             skipped(skill_path_str, "the path is outside the app")
+            _drop_stale_copy(app_skills_dir, skill_path)
             continue
         if not skill_path.is_dir():
             logger.warning("App %s: skill directory not found: %s", app_name, skill_path)
             skipped(skill_path_str, "directory not found")
+            _drop_stale_copy(app_skills_dir, skill_path)
             continue
 
         skill_name = skill_path.name
@@ -155,6 +335,30 @@ def _register_skills(
             # os.symlink there raises WinError 1314 and would silently drop every
             # app skill for the ordinary user).
             platform_compat.symlink_or_junction(str(skill_path), str(link_path))
+        except OSError as exc:
+            if exc.errno not in _NO_LINK_ERRNOS or not isinstance(screened_root, str):
+                logger.warning("Failed to link skill %s: %s", skill_name, exc)
+                skipped(skill_path_str, f"the link failed ({exc.strerror or type(exc).__name__})")
+                continue
+            # The filesystem holds no links (FAT or exFAT on Linux): copy the skill
+            # in. Every registration (enable, update, each start) replaces the copy.
+            # No flat entry: a second copy is a second skill to the catalog.
+            try:
+                _copy_app_skill(skill_path, link_path, screened_root)
+            except OSError as copy_exc:
+                shutil.rmtree(link_path, ignore_errors=True)
+                logger.warning("Failed to copy skill %s: %s", skill_name, copy_exc)
+                skipped(
+                    skill_path_str,
+                    "the data home cannot hold links and the copy failed "
+                    f"({copy_exc.strerror or type(copy_exc).__name__})",
+                )
+                continue
+            namespaced = _namespace(app_name, skill_name)
+            registered.append(namespaced)
+            logger.info("Registered skill as a copy: %s <- %s", namespaced, skill_path)
+            continue
+        try:
             if flat_link is not None:
                 platform_compat.symlink_or_junction(str(skill_path), str(flat_link))
             namespaced = _namespace(app_name, skill_name)
@@ -191,8 +395,9 @@ def _register_skills(
 def _deregister_skills(app_name: str) -> int:
     """Remove the app's skill symlinks from ~/.kiro/crew/skills/.
 
-    Removes **only what registration created** — the symlinks, and the directory
-    itself once it holds nothing else. It must NOT ``rmtree`` unconditionally: when a
+    Removes **only what registration created** — the symlinks, the marked copies
+    made where the filesystem holds no links, and the directory itself once it
+    holds nothing else. It must NOT ``rmtree`` unconditionally: when a
     PACKAGED builtin skill shares the app's name, ``skills/<app_name>/`` is that
     skill's real directory, not an app-owned link farm. Blowing it away deletes a
     shipped skill and every SOP under it, leaving the app's cron prompts pointing at
@@ -209,9 +414,13 @@ def _deregister_skills(app_name: str) -> int:
         removed_skills = [
             item.name
             for item in app_skills_dir.iterdir()
-            if platform_compat.is_link_or_junction(item)
+            if platform_compat.is_link_or_junction(item) or _is_app_skill_copy(item)
         ]
         for item in app_skills_dir.iterdir():
+            if _is_app_skill_copy(item):
+                # A copy registration made where links are refused (FAT, exFAT).
+                shutil.rmtree(item)
+                continue
             # Symlink on POSIX, directory junction on non-admin Windows.
             if platform_compat.is_link_or_junction(item):
                 if item.name in _RESERVED_SKILL_DIRS:
@@ -360,6 +569,9 @@ def reconcile_app_skills(app_name: str) -> list[str]:
                     entry.name,
                     app_name,
                 )
+            elif entry.name not in manifest_skill_names and _is_app_skill_copy(entry):
+                shutil.rmtree(entry)
+                logger.info("Reconcile: removed stale skill copy %s/%s", app_name, entry.name)
         _write_app_skill_links()
 
     return registered
@@ -393,6 +605,8 @@ def _write_app_skill_links() -> None:
                         if platform_compat.is_link_or_junction(link):
                             owners[f"{top.name}/{link.name}"] = top.name
                             owner_of_target[os.path.realpath(link)] = top.name
+                        elif _is_app_skill_copy(link):
+                            owners[f"{top.name}/{link.name}"] = top.name
             for name, target in flat_targets.items():
                 if target in owner_of_target:
                     owners[name] = owner_of_target[target]
