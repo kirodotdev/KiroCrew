@@ -162,6 +162,11 @@ def test_unit_active_state(systemctl):
     assert c.unit_active_state("a.scope", runner=run) == "inactive"
     assert c.unit_active_state("bad name.scope", runner=run) is None
     assert c.unit_active_state("a.service", runner=run) is None
+    # No user bus: systemctl exits 1 with nothing on stdout, which is no answer.
+    no_bus = FakeRunner({("--user", "is-active", "a.scope"): (1, "")})
+    assert c.unit_active_state("a.scope", runner=no_bus) is None
+    gone = FakeRunner({("--user", "is-active", "a.scope"): (3, "failed\n")})
+    assert c.unit_active_state("a.scope", runner=gone) == "failed"
     run.raises = OSError("x")
     assert c.unit_active_state("a.scope", runner=run) is None
 
@@ -448,7 +453,7 @@ def _ref(unit: str) -> RuntimeOwnershipRef:
         ("deactivating", Liveness.ALIVE),
         ("inactive", Liveness.STOPPED),
         ("failed", Liveness.STOPPED),
-        ("", Liveness.STOPPED),
+        ("", Liveness.UNKNOWN),
         ("maintenance", Liveness.UNKNOWN),
         (None, Liveness.UNKNOWN),
     ],

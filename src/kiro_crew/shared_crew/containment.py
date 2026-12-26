@@ -278,6 +278,22 @@ def _run(cmd: list[str]) -> "subprocess.CompletedProcess[str]":
     )
 
 
+#: The states ``systemctl is-active`` prints for a unit (systemctl(1)).
+_ACTIVE_STATE_WORDS = frozenset(
+    {
+        "active",
+        "reloading",
+        "inactive",
+        "failed",
+        "activating",
+        "deactivating",
+        "maintenance",
+        "refreshing",
+        "unknown",
+    }
+)
+
+
 def unit_active_state(unit: str, *, runner: Runner = _run) -> str | None:
     """``systemctl --user is-active <unit>``'s answer, or None when it cannot be asked.
 
@@ -295,7 +311,12 @@ def unit_active_state(unit: str, *, runner: Runner = _run) -> str | None:
         proc = runner([systemctl, "--user", "is-active", unit])
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return (proc.stdout or "").strip()
+    state = (proc.stdout or "").strip()
+    # A stopped unit exits non-zero with its state word (3 and "inactive"); a call
+    # that could not ask (no user bus) exits non-zero with no state word.
+    if proc.returncode != 0 and state not in _ACTIVE_STATE_WORDS:
+        return None
+    return state
 
 
 _UNIT_NAME_RE = re.compile(r"\A[A-Za-z0-9_.:-]{1,200}\.(scope|slice)\Z")
