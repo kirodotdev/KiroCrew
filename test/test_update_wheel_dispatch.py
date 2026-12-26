@@ -17,6 +17,12 @@ import pytest
 
 from kiro_crew.frontend import FrontendBuildResult
 
+#: A Windows venv interpreter, and the stop and start steps the plain-pip
+#: refusal names for it: PowerShell-quoted, through ``-m kiro_crew``.
+_WIN_PYTHON = "C:/Users/O'Brien/venv/Scripts/python.exe"
+_WIN_STOP = "& 'C:/Users/O''Brien/venv/Scripts/python.exe' -m kiro_crew stop --keeps-grants"
+_WIN_START = "& 'C:/Users/O''Brien/venv/Scripts/python.exe' -m kiro_crew gateway"
+
 
 def _init_repo(path) -> None:
     """Make *path* the top level of a real git working tree.
@@ -380,7 +386,9 @@ class TestUpdateWheelCli:
         assert calls[0][0][0] == "sh"
         assert calls[0][0][1] == "-c"
 
-    def _drive_non_managed_pip(self, monkeypatch, tmp_path, platform: str, cdn_base: str = ""):
+    def _drive_non_managed_pip(
+        self, monkeypatch, tmp_path, platform: str, cdn_base: str = "", command: str = ""
+    ):
         """Run ``_update_wheel`` for a newer version on a plain-pip install.
 
         Simulates the shape the issue is about: not the managed venv, not pipx —
@@ -423,6 +431,14 @@ class TestUpdateWheelCli:
             raise WheelUpdateError("no CDN in test")
 
         monkeypatch.setattr("kiro_crew.platform.wheel_engine.fetch_verified_manifest", _no_manifest)
+        if command:
+            # A resolved signed wheel: hand the refusal a runnable command.
+            from kiro_crew.platform.update_layout import PipUpgradeHint
+
+            monkeypatch.setattr(
+                "kiro_crew.platform.update_layout.non_managed_pip_upgrade_command",
+                lambda channel=None: PipUpgradeHint(command=command, note=""),
+            )
 
         manifest = self._make_manifest("0.2.0")
 
@@ -467,6 +483,7 @@ class TestUpdateWheelCli:
         assert "-U kirocrew" not in out
         assert "/simple/" not in out
         assert "kirocrew restart" in out
+        assert "-m kiro_crew stop" not in out
         # It must not have printed the installer-run banner or a success line.
         assert "Running installer" not in out
         assert "updated to 0.2.0" not in out.lower()
@@ -478,15 +495,50 @@ class TestUpdateWheelCli:
         uninformative exit 1 the installer path produced. Windows plain-pip
         hosts often lack a trusted openssl, so this is the common path — and it
         must still refuse the name-based form."""
+        monkeypatch.setattr("sys.executable", _WIN_PYTHON)
         exc = self._drive_non_managed_pip(monkeypatch, tmp_path, "win32")
         assert exc.value.code == 1
         out = capsys.readouterr().out
         assert "https://download.crew.kiro.dev/cli/stable/" in out
         assert "--extra-index-url" not in out
         assert "-U kirocrew" not in out
-        assert "kirocrew restart" in out
         # The old Windows message was "not supported on Windows" with no next step.
         assert "not supported on Windows" not in out
+        # Windows cannot replace a running kirocrew.exe, so the stop comes first,
+        # and the start afterwards is the person's own launch command: a restart
+        # after a stop cannot read the stopped gateway's --headless or --port.
+        # Both name this install's interpreter, so a shell with no bare
+        # `kirocrew` can run them.
+        assert out.index(_WIN_STOP) < out.index(_WIN_START)
+        assert out.index("--port") < out.index(_WIN_STOP)
+        assert "--headless" in out
+        assert "kirocrew restart" not in out
+
+    @pytest.mark.parametrize("platform", ["win32", "linux"])
+    def test_a_runnable_hint_says_to_stop_first_only_on_windows(
+        self, monkeypatch, tmp_path, capsys, platform
+    ) -> None:
+        """RED-THEN-GREEN. With a runnable upgrade command, Windows says to
+        stop the gateway before it, since an install into the running
+        environment fails with "Access is denied" on kirocrew.exe, and to start
+        it again with the person's own launch command, which keeps --headless.
+        Elsewhere a running gateway does not block the install, so no stop line
+        and the restart keeps the live gateway's mode."""
+        monkeypatch.setattr("sys.executable", _WIN_PYTHON)
+        exc = self._drive_non_managed_pip(
+            monkeypatch, tmp_path, platform, command='uv pip install --python py "w#sha256=x"'
+        )
+        assert exc.value.code == 1
+        out = capsys.readouterr().out
+        upgrade_at = out.index('uv pip install --python py "w#sha256=x"')
+        if platform == "win32":
+            assert out.index(_WIN_STOP) < upgrade_at < out.index(_WIN_START)
+            assert out.index("--port") < out.index(_WIN_STOP)
+            assert "--headless" in out
+            assert "kirocrew restart" not in out
+        else:
+            assert "-m kiro_crew stop" not in out
+            assert upgrade_at < out.index("kirocrew restart")
 
     def test_non_managed_pip_refusal_redacts_cdn_userinfo_from_the_print(
         self, monkeypatch, tmp_path, capsys
