@@ -331,6 +331,26 @@ def test_xdg_data_home_is_honoured(isolated_home, tmp_path, monkeypatch):
     assert str(d) in env_mod.node_bin_dirs()
 
 
+@pytest.mark.parametrize("kind", ["relative", "splitting"])
+def test_an_unusable_xdg_data_home_leaves_mise_at_its_default(
+    isolated_home, tmp_path, monkeypatch, kind
+):
+    """A relative value must not put a cwd-relative mise dir on the Node PATH
+    (``find_node_tool`` returned a path that moved with the cwd); a PATH-splitting
+    one must not either. Both read as unset, as in :func:`_xdg_data_dir`."""
+    monkeypatch.chdir(tmp_path)
+    default = env_mod.mise_data_dirs(str(isolated_home))
+    value = "relative/share" if kind == "relative" else f"{tmp_path / 'a'}{os.pathsep}b"
+    monkeypatch.setenv("XDG_DATA_HOME", value)
+    if kind == "relative":
+        _fake_node_bin(Path(value) / "mise" / "installs" / "node" / "9.9.9" / "bin")
+
+    assert env_mod.mise_data_dirs(str(isolated_home)) == default
+    assert all(os.path.isabs(d) for d in env_mod.node_bin_dirs())
+    found = env_mod.find_node_tool("node", base_path="")
+    assert found is None or os.path.isabs(found)
+
+
 # --- PATH composition ---
 def test_node_augmented_path_prepends(isolated_home):
     """Prepended, not appended: a distro's node 18 must not shadow a managed 22."""

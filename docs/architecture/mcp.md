@@ -344,7 +344,9 @@ running interpreter's bin) and is not portable to another machine.
 **Which Node a bare `npx` reaches.** `env.augmented_path` lists every
 per-version manager dir (nvm, mise, asdf, fnm), newest first, and does not
 check that any of them loads. fnm's is looked for under `XDG_DATA_HOME` when that
-is one absolute dir, then under `~/.local/share` and fnm's other defaults. On
+is one absolute dir, then under `~/.local/share` and fnm's other defaults. mise's
+is looked for under `XDG_DATA_HOME` on the same terms, and only there when it is
+set; a relative value is ignored, as the XDG spec requires. On
 Amazon Linux 2 the official Node 18+ builds need a newer glibc than the host
 has, so nvm's newest `node` fails, and an `npx` server, whose
 `#!/usr/bin/env node` resolves against the same PATH, never starts.

@@ -368,8 +368,11 @@ _NODE_BIN_DIR_ENV = "KIROCREW_NODE_BIN_DIR"
 def mise_data_dirs(home: str, pinned_home: str | None = None) -> tuple[str, ...]:
     """mise's data dirs, in search order, honouring ``MISE_DATA_DIR`` then ``XDG_DATA_HOME``.
 
-    Either one names the only dir. Without both it is ``~/.local/share/mise``; on
-    Windows ``%LOCALAPPDATA%\\mise``, then ``~/.local/share/mise``, which mise used
+    Either one names the only dir, except that a relative or PATH-splitting
+    ``XDG_DATA_HOME`` is ignored (:func:`_validated_bin_dir`), as the XDG spec
+    requires: taken as given it would put a cwd-relative dir on the Node PATH.
+    Without either it is ``~/.local/share/mise``; on Windows
+    ``%LOCALAPPDATA%\\mise``, then ``~/.local/share/mise``, which mise used
     there until 2024. ``%LOCALAPPDATA%`` comes from :func:`env_node_windows.roots`:
     any *pinned_home* uses that home's ``AppData\\Local``, as does a value holding
     ``os.pathsep`` or NUL, which would split a PATH entry.
@@ -377,7 +380,7 @@ def mise_data_dirs(home: str, pinned_home: str | None = None) -> tuple[str, ...]
     explicit = os.environ.get("MISE_DATA_DIR")
     if explicit:
         return (explicit,)
-    xdg = os.environ.get("XDG_DATA_HOME")
+    xdg = _validated_bin_dir(os.environ.get("XDG_DATA_HOME", ""))
     base = xdg if xdg else os.path.join(home, ".local", "share")
     if xdg or not platform_compat.IS_WINDOWS:
         return (os.path.join(base, "mise"),)
