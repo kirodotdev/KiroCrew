@@ -540,7 +540,7 @@ async def test_a_start_with_too_many_chats_reads_the_rest_when_a_place_is_free(
         await night.wakes.set(who, "go on", night.now + 600, follows=True)
     await night.wakes.stop()
     night.patch.setattr(wakes, "CHATS_MAX", 1)
-    night.patch.setattr(wakes, "_LOOK_SECS", 0.01)
+    night.patch.setattr(wakes, "_LOOK_SECS", 0)
     night.run()
     await async_wait_until(lambda: len(night.wakes._tasks) == 1 and night.wakes._ready.is_set())
     (first,) = night.wakes._tasks
