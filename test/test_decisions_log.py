@@ -74,6 +74,30 @@ class TestRowShape:
         row = _row(answers={"verdict": Answer("verdict", "DUP", 0.9, 0.8)})
         assert row["answers"] == {"verdict": {"value": "DUP", "p": 0.9, "confidence": 0.8}}
 
+    def test_a_full_distribution_is_written_as_numbers_in_option_order(self):
+        answer = Answer("tier", "medium", 0.7, None, (0.2, 0.7, 0.1))
+        row = _row(answers={"tier": answer})
+        assert row["answers"]["tier"]["probs"] == [0.2, 0.7, 0.1]
+
+    @pytest.mark.parametrize(
+        "vector",
+        [
+            None,
+            (),
+            (0.5, float("nan")),
+            (0.5, 1.5),
+            (0.8, 0.8),
+            (0.3, 0.3),
+            tuple([0.005] * 100),
+            (0.5, True),
+            (0.5, "0.5"),
+            tuple([0.01] * (log_mod.MAX_LOGGED_PROBABILITIES + 1)),
+        ],
+    )
+    def test_a_missing_or_malformed_distribution_writes_no_probs(self, vector):
+        row = _row(answers={"tier": Answer("tier", "medium", 0.7, None, vector)})
+        assert row["answers"]["tier"] == {"value": "medium", "p": 0.7, "confidence": None}
+
     def test_no_answers_is_null_not_an_empty_object(self):
         assert _row()["answers"] is None
         assert _row(answers={})["answers"] is None

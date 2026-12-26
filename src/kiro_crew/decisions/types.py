@@ -143,6 +143,7 @@ class Answer:
     value: object
     p: float
     confidence: float | None = None
+    probabilities: tuple[float, ...] | None = None
 
 
 Answers = dict[str, Answer]
