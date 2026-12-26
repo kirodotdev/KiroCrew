@@ -452,6 +452,39 @@ class WebexDispatcher:
                 )
                 return
             if cmd == "new":
+                # Clearing the queue is part of "fresh", as on Teams: otherwise the
+                # old turn's drain replays it into the new generation. Only the
+                # sender's own entries on this route go, from any thread: a unified
+                # DM key also holds other people's DMs and other channels' entries,
+                # and in a space the other members' lines stay, as on main.
+                cleared_owners: dict[str, _QueuedPlace] = {}
+
+                def _on_this_route(kwargs: dict) -> bool:
+                    place = _queued_place(kwargs)
+                    # _route_of reads only room_type, person_email and room_id,
+                    # which a queued place carries under the same names.
+                    if (
+                        place is None
+                        or _route_of(cast("WebexInbound", place)) != route
+                        or place.person_email != inbound.person_email
+                    ):
+                        return False
+                    owner = owner_token(
+                        _CHANNEL, (place.person_email, place.room_id, place.parent_id)
+                    )
+                    cleared_owners.setdefault(owner, place)
+                    return True
+
+                async with self._queue.lock:
+                    self.sessions.clear_queue(session_key, _on_this_route)
+                    for owner, place in cleared_owners.items():
+                        # Each owner's lines arrived at its own place, so its finish
+                        # writes through that place: a bubble opened in another
+                        # thread than /new's is still finished, not left "Queued".
+                        envelope = _reply_envelope(inbound, place, person_origin=False)
+                        await self._queue.finish_cancelled_locked(
+                            session_key, self._receipt_surface(envelope), owner
+                        )
                 self._conv.bump_gen(route)
                 saved = await reserve_new_generation(
                     self.sessions,
