@@ -662,6 +662,42 @@ class TestRunScriptHook:
         assert env["KIROCREW_HOOK_EVENT"] == HOOK_EVENT_USER_PROMPT_SUBMIT
         assert env["KIROCREW_HOOK_CONTEXT"] == "prompt text"
 
+    def test_subprocess_env_keeps_windows_system_folders_and_account_name(self, monkeypatch):
+        # Windows hands Python these names in upper case. pwsh 7 needs
+        # PROGRAMFILES to expand the ``%ProgramFiles%`` entry of PSModulePath.
+        from kiro_crew.hooks import _hook_subprocess_env
+
+        kept = {
+            "PROGRAMFILES": r"C:\Program Files",
+            "PROGRAMDATA": r"C:\ProgramData",
+            "WINDIR": r"C:\WINDOWS",
+            "USERNAME": "hookuser",
+        }
+        for name, value in kept.items():
+            monkeypatch.setenv(name, value)
+        dropped = {
+            "AWS_SECRET_ACCESS_KEY": _SECRET,
+            "GITHUB_TOKEN": "ghp_" + "x" * 36,
+            "OPENAI_API_KEY": "sk-" + "y" * 40,
+            "DATABASE_URL": "postgres://u:pa55word@db.example.com/app",
+            "USERDOMAIN_PASSWORD": "hunter2",
+        }
+        for name, value in dropped.items():
+            monkeypatch.setenv(name, value)
+        hook = ScriptHook(
+            id="env-win",
+            name="env-win",
+            event=HOOK_EVENT_USER_PROMPT_SUBMIT,
+            command="echo ok",
+        )
+
+        env = _hook_subprocess_env(hook, "")
+
+        for name, value in kept.items():
+            assert env.get(name) == value, name
+        for name in dropped:
+            assert name not in env, name
+
     def test_subprocess_env_caps_context_on_all_events(self):
         from kiro_crew.hooks import _hook_subprocess_env
 

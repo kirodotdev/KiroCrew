@@ -1381,6 +1381,14 @@ _HOOK_BASE_ENV_KEYS: frozenset[str] = frozenset(
         "PATHEXT",
         "COMSPEC",
         "SYSTEMROOT",
+        # Windows system folders and the account name, none a credential.
+        # pwsh 7 expands the ``%ProgramFiles%`` entry of the machine
+        # PSModulePath from PROGRAMFILES; without it that module folder is
+        # lost. Windows reports these names in upper case.
+        "PROGRAMFILES",
+        "PROGRAMDATA",
+        "WINDIR",
+        "USERNAME",
         # Home / user profile — a hook command that reads or writes under ``~``.
         "HOME",
         "HOMEDRIVE",
