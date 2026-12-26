@@ -490,22 +490,40 @@ def keep_paired_marks(line: str, title: str) -> str:
     lo = line.find(title)
     hi = lo + len(title)
     # Widen [lo, hi) over each trimmed mark, innermost first, while its partner
-    # is inside: an outer mark's partner may be one just put back.
+    # is inside: an outer mark's partner may be one just put back. A stop or quote
+    # trimmed between them comes back with the mark ("映画『君の名は。』").
     while True:
         i = lo - 1
-        while i >= 0 and line[i].isspace():
+        while i >= 0 and _unpaired_trim(line[i]):
             i -= 1
         if i < 0 or line[i] not in _PAIRED_MARKS or not lo <= _partner(line, i) < hi:
             break
         lo = i
     while True:
         j = hi
-        while j < len(line) and line[j].isspace():
+        while j < len(line) and _unpaired_trim(line[j]):
             j += 1
         if j == len(line) or line[j] not in _PAIRED_CLOSERS or not lo <= _partner(line, j) < hi:
             break
         hi = j + 1
     return line[lo:hi]
+
+
+def without_outer_marks(label: str) -> str:
+    """*label* as the refusal and verdict checks read it, without the marks at its ends.
+
+    :func:`keep_paired_marks` can put an opening mark back at the start of the label.
+    A check of how the label begins would then miss it: "「I cannot access that link」
+    -- no browser" begins with "I cannot".
+    """
+    return label.strip(TITLE_WRAP_CHARS + " \t\r")
+
+
+def _unpaired_trim(char: str) -> bool:
+    """Whether the trim takes *char* and it has no partner to look for."""
+    if char in _PAIRED_MARKS or char in _PAIRED_CLOSERS:
+        return False
+    return char.isspace() or char in TITLE_WRAP_CHARS
 
 
 def _partner(line: str, at: int) -> int:

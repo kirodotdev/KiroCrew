@@ -91,6 +91,7 @@ from kiro_crew.label_guard import (
     is_verdict_reply,
     keep_paired_marks,
     looks_like_prose,
+    without_outer_marks,
 )
 from kiro_crew.llm_helpers import BackgroundAdmissionRefused, _steer_host_deny, background_turn
 from kiro_crew.loop_lock import LoopBoundLock
@@ -377,7 +378,7 @@ def clean_title(raw: str) -> str:
     title, _ = redact_exfiltration_urls(title)
     title, _ = redact_credentials(title)
     if ends_as_sentence or looks_like_prose(
-        title, max_unspaced_chars=TITLE_PROSE_MAX_UNSPACED_CHARS
+        without_outer_marks(title), max_unspaced_chars=TITLE_PROSE_MAX_UNSPACED_CHARS
     ):
         # Gate-side log line: the context-aware, non-raising redactor, so a
         # host with a companion loaded is not scanned with the baseline pass.

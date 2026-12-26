@@ -56,6 +56,7 @@ from kiro_crew.label_guard import (
     keep_paired_marks,
     looks_like_prose,
     unspaced_script_chars,
+    without_outer_marks,
 )
 from kiro_crew.llm_helpers import BackgroundAdmissionRefused, run_bg_oneliner
 from kiro_crew.members import DM_SLOT_MODE
@@ -913,7 +914,7 @@ def _validate_title_reply(text: str, *, control_words: tuple[str, ...] = ("SKIP"
     if (
         not title
         or _is_verdict_reply(title, control_words)
-        or _is_verdict_reply(title.strip(TITLE_WRAP_CHARS), control_words)
+        or _is_verdict_reply(without_outer_marks(title), control_words)
     ):
         return ""
     # ``_clean_title`` strips a final period, so the end-of-sentence shape is
@@ -921,7 +922,7 @@ def _validate_title_reply(text: str, *, control_words: tuple[str, ...] = ("SKIP"
     ends_as_sentence = ends_like_sentence(text.strip().split("\n", 1)[0])
     title, _ = redact_exfiltration_urls(title)
     title, _ = redact_credentials(title)
-    if ends_as_sentence or _looks_like_prose(title):
+    if ends_as_sentence or _looks_like_prose(without_outer_marks(title)):
         # The model answered/refused instead of naming (a pasted URL is the
         # common trigger). Treat it as SKIP so the caller uses the fallback
         # title rather than persisting a sentence as the session name.

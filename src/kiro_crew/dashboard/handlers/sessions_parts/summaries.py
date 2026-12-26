@@ -35,6 +35,7 @@ from kiro_crew.label_guard import (
     is_verdict_reply,
     keep_paired_marks,
     looks_like_prose,
+    without_outer_marks,
 )
 from kiro_crew.llm_helpers import run_bg_oneliner
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -226,8 +227,9 @@ async def _summarize_one(state: DashboardState, key: str, *, owner_app: str = ""
         return ""
     summary, _ = redact_exfiltration_urls(summary)
     summary, _ = redact_credentials(summary)
-    if _summary_is_narrated_refusal(summary) or looks_like_prose(
-        summary,
+    bare = without_outer_marks(summary)
+    if _summary_is_narrated_refusal(bare) or looks_like_prose(
+        bare,
         max_words=_SUMMARIZE_PROSE_MAX_WORDS,
         max_unspaced_chars=_SUMMARIZE_PROSE_MAX_UNSPACED_CHARS,
         openers=_SUMMARIZE_PROSE_OPENERS,

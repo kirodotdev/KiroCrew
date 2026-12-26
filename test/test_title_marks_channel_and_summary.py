@@ -30,6 +30,8 @@ KEPT = [
     ("《三体》与《球状闪电》", "《三体》与《球状闪电》"),
     ("「《三体》读后感」", "《三体》读后感"),
     ("“《三体》读后感”", "《三体》读后感"),
+    ("映画『君の名は。』", "映画『君の名は。』"),
+    ('《"三体"》读后感', '《"三体"》读后感'),
 ]
 
 # What both already did and keep doing: a pair that wraps the whole reply comes
@@ -93,4 +95,27 @@ def test_a_wrapped_verdict_is_not_a_dashboard_title(reply):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reply", VERDICTS)
 async def test_a_wrapped_verdict_is_not_a_summary(tmp_path, monkeypatch, reply):
+    assert await _summarize(tmp_path, monkeypatch, reply) == ("", None)
+
+
+# A refusal that opens inside a mark pair: the kept opening mark must not hide it.
+REFUSALS = [
+    "「I cannot access that link」 — no browser available",
+    "《I'm sorry, but I cannot》 open the page",
+]
+
+
+@pytest.mark.parametrize("reply", REFUSALS)
+def test_a_refusal_that_opens_with_a_mark_is_not_a_channel_name(reply):
+    assert clean_title(reply) == ""
+
+
+@pytest.mark.parametrize("reply", REFUSALS)
+def test_a_refusal_that_opens_with_a_mark_is_not_a_dashboard_title(reply):
+    assert chat_title._validate_title_reply(reply) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", REFUSALS)
+async def test_a_refusal_that_opens_with_a_mark_is_not_a_summary(tmp_path, monkeypatch, reply):
     assert await _summarize(tmp_path, monkeypatch, reply) == ("", None)
