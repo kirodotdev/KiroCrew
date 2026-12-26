@@ -78,7 +78,7 @@ class Pull:
         self.git("init", "-q", "-b", "main")
         self.git("remote", "add", "origin", str(self.repo))
         self.base = self.commit({"base.txt": "base\n"})
-        self.files = {"a.py": _lines(20)}
+        self.files: dict[str, str | bytes] = {"a.py": _lines(20)}
 
     def bash(self, script: str, **env: str) -> str:
         # The host's `python3` may be a version-manager shim that answers in one project only.
@@ -110,9 +110,10 @@ class Pull:
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 
-    def commit(self, files: dict[str, str]) -> str:
+    def commit(self, files: dict[str, str | bytes]) -> str:
         for name, text in files.items():
-            (self.repo / name).write_text(text, encoding="utf-8")
+            raw = text.encode() if isinstance(text, str) else text
+            (self.repo / name).write_bytes(raw)
         self.git("add", "-A")
         self.git("commit", "-q", "--allow-empty", "-m", "c")
         return self.git("rev-parse", "HEAD")
@@ -212,6 +213,19 @@ class TestAPassStays:
         pull.plan(b=_lines(160))
         pull.save("PASS")
         assert pull.plan(b=_lines(80), c=_lines(80, "new")) == "first"
+
+    def test_a_changed_binary_file_ends_it(self, pull: Pull) -> None:
+        """A patch shows no line of one, so its size says nothing about the change."""
+        pull.files["logo.png"] = b"\0" * 5000
+        assert pull.plan() == "first"
+        pull.save("PASS")
+        assert pull.plan(a=_lines(20) + "a fix\n") == "carry", "the same image"
+        pull.files["logo.png"] = b"\1" * 5000
+        assert pull.plan() == "first"
+
+    def test_a_text_that_quotes_a_binary_change_keeps_it(self, pull: Pull) -> None:
+        quoted = "Binary files a/x and b/x differ\n"
+        assert pull.plan(b=f"{quoted}after a carriage return\r{quoted}") == "carry"
 
     def test_a_block_is_never_carried(self, pull: Pull) -> None:
         pull.plan(b=_lines(200))
