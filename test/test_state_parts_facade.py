@@ -182,8 +182,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, role: 'str', content: 'str', cls: 'str' = '', ts: 'str' = '', *, "
         "broadcast: 'bool' = True, broadcast_user: 'bool' = False, meta: 'dict | None' = "
-        "None, mint_mid: 'bool' = True, note_participant: 'bool' = True) -> "
-        "'dict[str, Any]'",
+        "None, mint_mid: 'bool' = True, note_participant: 'bool' = True, "
+        "retires_questions: 'bool' = True) -> 'dict[str, Any]'",
     ),
     "append_pending_context": (
         "function",
@@ -670,6 +670,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_row_redacted_memo": ("value", "None"),
     "_row_summary_memo": ("value", "None"),
     "_saved_created_by": ("value", "''"),
+    "_sandboxed_opener": ("value", "''"),
     "_unconfirmed_creator": ("value", "''"),
     "_session_not_found_retry_used": ("value", "False"),
     "_session_notice_marks": ("value", "[]"),

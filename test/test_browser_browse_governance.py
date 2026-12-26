@@ -210,7 +210,9 @@ async def test_a_helper_under_a_deny_stops_the_engine_and_refuses(tmp_path, ceil
 
 
 def _internal(path: str, body: dict[str, Any]) -> Any:
-    req = make_mocked_request("POST", path)
+    # The browser tool sends its body key as the X-Session-Key header too.
+    key = body.get("session_key")
+    req = make_mocked_request("POST", path, headers={"X-Session-Key": key} if key else {})
     req["internal_auth"] = True
     req._read_bytes = json.dumps(body).encode()
     return req

@@ -866,6 +866,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # classification; the split adds no egress path.
         "dashboard/chat_api/agent_switch.py",
         "dashboard/chat_api/chat_send.py",
+        # ``chat_send``'s sandboxed send steps, split out for the file-line cap: the
+        # agent-origin redaction moved verbatim, under the same classification.
+        "dashboard/sandboxed_chat_send.py",
         "dashboard/chat_api/followup_card.py",
         "dashboard/chat_api/pending_context.py",
         "dashboard/chat_api/resume.py",

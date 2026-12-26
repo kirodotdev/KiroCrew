@@ -318,6 +318,9 @@ def init_session_fields(self: _ChatSlot) -> None:
     #: person's own tab, a fork, a restore. Read by
     #: ``DashboardState.creator_slot_count`` for ``MAX_SLOTS_PER_CREATOR``.
     self._created_by = ""
+    #: The attested session of a sandboxed agent that opened this chat through
+    #: ``POST /api/chat`` (``sandboxed_internal_caller.note_opened``), else "".
+    self._sandboxed_opener = ""
     #: Shared Crew creator attribution (``shared_crew.attribution``): ``None``
     #: until stamped or read back, then write-once. Persisted by the
     #: metadata codec's ``attribution`` row.

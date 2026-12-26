@@ -163,6 +163,7 @@ class _ChatSlot:
         "_last_stop_reason",
         "_billed_usage",
         "_created_by",
+        "_sandboxed_opener",
         "_attribution",
         "_participants",
         "_participants_dropped",
@@ -564,6 +565,7 @@ class _ChatSlot:
     _last_stop_reason: str
     _billed_usage: TurnUsage | None
     _created_by: str
+    _sandboxed_opener: str
     _attribution: Any
     _participants: list[dict[str, Any]]
     _participants_dropped: dict[str, Any]

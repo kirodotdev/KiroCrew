@@ -207,6 +207,7 @@ from kiro_crew.dashboard.messaging_api.proactive_send import (  # noqa: F401
     _SOURCE_NAME_MAX,
     _audit_send_message,
     _deliver_send_message_fallback,
+    _drop_foreign_caller_session,
     _post_send_message_to_slack,
     _proactive_source_line,
     _published_blocks_refusal,
