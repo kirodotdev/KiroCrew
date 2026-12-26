@@ -357,7 +357,10 @@ def write_governed_spec(
         govern_spec(config, agent_filename=path.name, source=source, kas_policy=kas_policy)
         if before_write is not None:
             before_write(config)
-        agent_mod._atomic_json_write(path, config)
+        from kiro_crew import host_import_ledger
+
+        with host_import_ledger.spec_imports(path, config):
+            agent_mod._atomic_json_write(path, config)
 
 
 def _seed_kas_permissions(config: dict[str, Any]) -> None:

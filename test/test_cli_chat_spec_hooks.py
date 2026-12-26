@@ -158,7 +158,9 @@ class TestCliChatSpecObserverHooks:
     def runs(self, monkeypatch) -> list[tuple[str, str]]:
         """``(command, context)`` of every hook run; each prints ``out-<command>``."""
         seen: list[tuple[str, str]] = []
-        monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+        monkeypatch.setattr(
+            hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="": None
+        )
 
         async def run(hook, context="", hook_event=None, **_kw):
             seen.append((hook.command, str(context)))

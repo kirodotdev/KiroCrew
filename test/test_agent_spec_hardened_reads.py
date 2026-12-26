@@ -1455,6 +1455,7 @@ _EXPECTED_STRICT_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/agent_materialization/conductor_agents.py": [
         ("conductor_spec_regeneration", "unknown"),
     ],
+    "kiro_crew/host_import_ledger.py": [("host_hook_seed", "unknown")],
     # The pre-spawn repairs of the knowledge, guest and lite specs compare Crew's own
     # spec against its template; a link at the name is screened before it is followed.
     # Each repair names its own operation.

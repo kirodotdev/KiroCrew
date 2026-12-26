@@ -94,6 +94,7 @@ from kiro_crew.sandbox import (
     refused_by_config_save,
     wrap_argv,
 )
+from kiro_crew.sandbox_wrap import held_unsealed_note
 from kiro_crew.security import redact
 
 #: The most of a script's timeout a local MCP call leaves unused, and the share of
@@ -611,13 +612,14 @@ def run_script_sandboxed(
         # own directory is carved back out as a private read-write window.
         cron_scratch = _allocate_cron_scratch(job_id)
         seen = published_config_files()
-        sandboxed_argv, sandbox_cleanup = wrap_argv(
-            argv,
-            mode=sandbox_mode,
-            extra_hidden_dirs=hidden,
-            seal_hidden_dirs=True,
-            extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
-        )
+        with held_unsealed_note() as at_launch:
+            sandboxed_argv, sandbox_cleanup = wrap_argv(
+                argv,
+                mode=sandbox_mode,
+                extra_hidden_dirs=hidden,
+                seal_hidden_dirs=True,
+                extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
+            )
         if stdin_payload is not None and sandboxed_argv == argv:
             # On a host with no OS sandbox backend, the unsandboxed-exec
             # opt-in makes wrap_argv hand back the argv UNMODIFIED — the
@@ -725,6 +727,7 @@ def run_script_sandboxed(
                 creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
                 | platform_compat.CREATE_SUSPENDED,
                 abort_retry=lambda: _spawn_cancelled(job_id),
+                unsealed=at_launch,
                 # A granted child runs under -I, which ignores PYTHONUTF8. Text
                 # mode reads it in the locale's encoding outside UTF-8 mode and
                 # as UTF-8 in it. Windows has no OS sandbox backend to hold a
@@ -758,6 +761,7 @@ def run_script_sandboxed(
             # stopped while it ran on and mutated state.
             _kill_proc_group(proc)
             _drain_after_kill(proc, job_id)
+            at_launch.finished()
             # Reaped before its owner was recorded: the marker still names this
             # gateway, so the sweep would keep the dir. Nothing uses it now.
             cron_scratch_used = False
@@ -795,6 +799,7 @@ def run_script_sandboxed(
             exited_at = time.monotonic()
             stdout, stderr = _script_text(raw_stdout), _script_text(raw_stderr)
         finally:
+            at_launch.finished()
             cancelled = _unregister_proc(job_id, proc)
         if cancelled:
             return {"status": "cancelled", "error": "Cancelled by user"}
@@ -1346,11 +1351,12 @@ def run_command_sandboxed(
         argv = _command_argv(shell, command)
         cron_scratch = _allocate_cron_scratch(job_id)
         seen = published_config_files()
-        sandboxed_argv, sandbox_cleanup = wrap_argv(
-            argv,
-            mode="cc",
-            extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
-        )
+        with held_unsealed_note() as at_launch:
+            sandboxed_argv, sandbox_cleanup = wrap_argv(
+                argv,
+                mode="cc",
+                extra_private_dirs=(str(cron_scratch),) if cron_scratch is not None else (),
+            )
         sandboxed_argv = cgroup_scope_argv(sandboxed_argv)  # cgroup DoS ceiling
         clean_env = _clean_cron_env()
         _overlay_job_env(clean_env, job_env, granted=False, job_id=job_id)
@@ -1381,6 +1387,7 @@ def run_command_sandboxed(
                 pass_fds=refused_fds,
                 start_new_session=True,
                 abort_retry=lambda: _spawn_cancelled(job_id),
+                unsealed=at_launch,
                 # Locale decoding, on purpose: an arbitrary command writes in
                 # the host's encoding, and forcing UTF-8 with errors="replace"
                 # would turn every other byte into U+FFFD before delivery.
@@ -1408,6 +1415,7 @@ def run_command_sandboxed(
             # happened.
             _kill_proc_group(proc)
             _drain_after_kill(proc, job_id)
+            at_launch.finished()
             cron_scratch_used = False  # owner never recorded; see the script path
             # As in the post-communicate cancellation below, a cancelled command
             # cron reports the child's returncode (the signal), not -1.
@@ -1437,6 +1445,7 @@ def run_command_sandboxed(
                     }
                 output, stderr_out = exited
         finally:
+            at_launch.finished()
             if job_id:
                 cancelled = _unregister_proc(job_id, proc)
         if cancelled:
