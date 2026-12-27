@@ -25,6 +25,10 @@ def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> InstancesRegist
     reg = InstancesRegistry(tmp_path / "instances.json")
     monkeypatch.setattr(cli, "_registry", lambda: reg)
     monkeypatch.setattr(cli, "_feature_enabled", lambda: True)
+    # No gateway runs in a test; the lock-peer check has its own tests.
+    from kiro_crew.instances import registry_lock_peer
+
+    monkeypatch.setattr(registry_lock_peer, "gateways_without_lock", lambda: [])
     return reg
 
 
@@ -318,25 +322,89 @@ def test_two_processes_adding_at_once_keep_every_crew(tmp_path: Path) -> None:
 
 
 def test_a_reader_does_not_wait_on_another_process_holding_the_file_lock(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A mutation waiting for the file lock holds no thread lock, so readers go on."""
     from kiro_crew import platform_compat
+    from kiro_crew.instances import registry as regmod
 
     reg = InstancesRegistry(tmp_path / "instances.json")
     reg.add(name="Box", ssh_host="box")
     fd = platform_compat.open_create_or_existing(tmp_path / "instances.json.lock", os.O_RDWR, 0o600)
+    real_file_lock = platform_compat.file_lock
+    reached = threading.Event()
     done = threading.Event()
+
+    def _signalling_file_lock(*args, **kwargs):
+        # The writer is at the acquire: from here it can only wait for our hold.
+        reached.set()
+        return real_file_lock(*args, **kwargs)
+
     try:
-        with platform_compat.file_lock(fd, exclusive=True, required=True):
+        with real_file_lock(fd, exclusive=True, required=True):
             # Stands in for another process: flock counts this descriptor as a rival.
+            monkeypatch.setattr(regmod.platform_compat, "file_lock", _signalling_file_lock)
             writer = threading.Thread(
                 target=lambda: (reg.add(name="Late", ssh_host="box"), done.set()), daemon=True
             )
             writer.start()
-            assert not done.wait(0.5)
+            assert reached.wait(30)
             assert [i.name for i in reg.list()] == ["Box"]
-        assert done.wait(10)
+            assert not done.is_set()
+        writer.join(30)
+        assert done.is_set()
     finally:
         os.close(fd)
     assert {i.name for i in reg.list()} == {"Box", "Late"}
+
+
+class TestLockPeer:
+    """The CLI writes only when every live gateway takes the registry file lock."""
+
+    @pytest.fixture
+    def run_dir(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        from kiro_crew.instances import registry_lock_peer
+
+        monkeypatch.setattr(registry_lock_peer, "config_dir", lambda: tmp_path)
+        d = tmp_path / "run"
+        d.mkdir()
+        return d
+
+    def _gateway(self, run_dir: Path, port: int, token: str) -> None:
+        (run_dir / f"gateway-{port}.pid").write_text(f"{os.getpid()}\n")
+        (run_dir / f"gateway-{port}.start").write_text(f"{token}\n")
+
+    def test_a_live_gateway_without_a_record_is_named(self, run_dir, monkeypatch) -> None:
+        from kiro_crew.instances import registry_lock_peer, run_marker
+
+        token = run_marker.pid_start_token(os.getpid())
+        self._gateway(run_dir, 5476, token)
+        assert registry_lock_peer.gateways_without_lock() == [os.getpid()]
+        registry_lock_peer.write_record(5476)
+        assert registry_lock_peer.gateways_without_lock() == []
+
+    def test_a_dead_gateway_is_ignored(self, run_dir) -> None:
+        from kiro_crew.instances import registry_lock_peer
+
+        self._gateway(run_dir, 5476, "not-this-process")
+        assert registry_lock_peer.gateways_without_lock() == []
+
+    def test_a_record_from_another_process_does_not_vouch(self, run_dir) -> None:
+        from kiro_crew.instances import registry_lock_peer, run_marker
+
+        self._gateway(run_dir, 5476, run_marker.pid_start_token(os.getpid()))
+        (run_dir / "gateway-5476.registry-lock").write_text(f"{os.getpid()} older-start\n")
+        assert registry_lock_peer.gateways_without_lock() == [os.getpid()]
+
+    def test_add_and_update_refuse_while_one_runs(
+        self, registry, audits, monkeypatch, capsys
+    ) -> None:
+        from kiro_crew.instances import registry_lock_peer
+
+        registry.add(name="Box", ssh_host="box")
+        monkeypatch.setattr(registry_lock_peer, "gateways_without_lock", lambda: [4242])
+        assert _run("add", "--name", "Lab", "--ssh-host", "lab") == 1
+        assert _run("update", "box", "--name", "Renamed") == 1
+        assert "pid 4242" in capsys.readouterr().err
+        assert [i.name for i in registry.list()] == ["Box"]
+        assert [a[0] for a in audits] == ["denied", "denied"]

@@ -110,6 +110,11 @@ def _write_instance_credentials(
     Blocking fs I/O; the caller offloads this whole function.
     """
     run_marker.write_identity_record(int(port))
+    # Tells a CLI registry writer this gateway takes the registry file lock;
+    # best-effort, it never raises.
+    from kiro_crew.instances import registry_lock_peer
+
+    registry_lock_peer.write_record(int(port))
     _write_secret_file(run_marker.secret_path(int(port)), secret)
     # One sidecar per address this generation actually bound. The SET of them is
     # what a client reads to answer "does this gateway hold every family the host

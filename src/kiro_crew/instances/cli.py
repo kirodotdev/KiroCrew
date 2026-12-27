@@ -17,7 +17,8 @@ gateway's tunnel manager to do that, so those edits and removal stay in the pane
 
 Writes take the registry's cross-process file lock (``instances.json.lock``),
 the one the gateway's own writes take, so an add here and a gateway write in the
-same instant both land. Reads are strict: a registry file that cannot be read is
+same instant both land. A gateway still running code from before that lock does
+not take it, so a write is refused while one runs (``registry_lock_peer``). Reads are strict: a registry file that cannot be read is
 an error, never an empty list. Pasted values are trimmed, as the panel trims
 them. Each add and update leaves a SEL ``remote_crew`` event. Human-readable output passes every stored
 value through ``safe_terminal_line``; ``--json`` output is the JSON document alone
@@ -121,6 +122,27 @@ def _mints_a_token(inst: Any) -> bool:
     from kiro_crew.instances.registry import is_headless_provisioner
 
     return inst.connection_method != "fargate" and not is_headless_provisioner(inst.provisioner_id)
+
+
+def _refuse_if_a_gateway_lacks_the_lock(action: str, resources: str) -> None:
+    """Stop a write a running gateway could overwrite.
+
+    A gateway started before the registry file lock existed writes the registry
+    without it, so a write here could be lost to its next hint write.
+    """
+    from kiro_crew.instances.registry_lock_peer import gateways_without_lock
+
+    stale = gateways_without_lock()
+    if not stale:
+        return
+    pids = ", ".join(str(pid) for pid in stale)
+    message = (
+        f"the running gateway (pid {pids}) does not take the registry's shared lock, "
+        "so a change here could be lost; restart the gateway and run "
+        f"this {action} again"
+    )
+    _audit("denied", resources, error=message)
+    _fail(message)
 
 
 def _row(inst: Any) -> dict[str, Any]:
@@ -231,6 +253,7 @@ def _add(args: argparse.Namespace) -> int:
         value = getattr(args, flag)
         if value is not None:
             kwargs[flag] = value.strip()
+    _refuse_if_a_gateway_lacks_the_lock("add", f"add name={args.name}")
     try:
         inst = _registry().add(**kwargs)
     except (InstancesError, OSError) as exc:
@@ -269,6 +292,7 @@ def _update(args: argparse.Namespace) -> int:
             "turn API, so no token uses a lifetime",
             code=2,
         )
+    _refuse_if_a_gateway_lacks_the_lock("update", f"update id={args.id}")
     try:
         inst = registry.update(args.id, **changes)
     except (InstancesError, OSError) as exc:
