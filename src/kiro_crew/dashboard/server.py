@@ -478,7 +478,6 @@ from kiro_crew.dashboard.token_auth import (  # noqa: F401
     is_csrf_exempt,
     is_pane_relay_bypass,
     redact_capability_in_path,
-    register_app_window_paths,
     token_auth_middleware,
     token_embed_parent_port,
     warm_auth_singletons,

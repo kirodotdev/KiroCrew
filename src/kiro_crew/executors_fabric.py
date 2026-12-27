@@ -3,6 +3,16 @@ pools, the CPU lane's thread gate on the loop's default executor, and the embed
 admission that takes a background place first and keeps a waiter queued across
 windows while the pool still serves.
 
+The widths, which ``executors`` holds (``_FABRIC_EMBED_WORKERS``,
+``_EMBED_ADMISSION_WIDTH``): the embed and recall pools have eight threads at least, and
+half the CPUs up to 32, because every workflow step builds its prompt there, and at eight
+a run's steps queued for a build (a test host, 32 CPUs: 2.1 steps/s at eight, 2.45 at
+sixteen, on the same eight engines). Each admission lets six memory (turn-context) or
+recall builds run at once, below the pool: the builds are Python-paced file and database
+reads that hand the interpreter lock back and forth, so 16 at once added no throughput and
+took the lock from the event loop (2000 chats on a 32-core host: 105 of 130 threads busy,
+the loop silent 22-25 s at a time until the stall watchdog ended the gateway).
+
 Fabric-only: imported only from the switch-on branches of ``executors``. With the
 runtime fabric off main's pools and admissions run (``asyncio.Semaphore``, one
 ``wait_for`` per acquire).
@@ -11,14 +21,16 @@ runtime fabric off main's pools and admissions run (``asyncio.Semaphore``, one
 from __future__ import annotations
 
 import asyncio
+import atexit
 import functools
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Deque, TypeVar
 from weakref import WeakKeyDictionary
 
-from kiro_crew import cpu_lane
+from kiro_crew import cpu_lane, executors
 from kiro_crew.embed_admission_wait import Admission, _log_timeout, acquire
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.enqueue_only_pool_fabric import GatedEnqueueOnlyThreadPoolExecutor
 from kiro_crew.executors import (
     _ADMISSION_BUSY,
@@ -39,6 +51,27 @@ def configure_default_executor_on() -> None:
         max_workers=None, thread_name_prefix="mc-default", gate=cpu_lane.THREAD_GATE
     )
     loop.set_default_executor(pool)
+
+
+def liveness_pool() -> ThreadPoolExecutor:
+    """Return the pool the liveness oracle's consults run on, creating it on first use.
+
+    Threads are named ``mc-liveness``, as many as ``subprocess_executor`` has. Its own
+    pool, because the consults grow with the sessions that have a tool in flight and each
+    walks a shared runtime's tree: on that pool they held all eight workers for half an
+    hour (1 conductor and 1000 workers), and every claim, spawn and teardown queued behind
+    them. The consults keep that capacity, and nothing else shares it.
+    ``executors.shutdown_maintenance_executor`` ends it with the others.
+    """
+    if executors._liveness_pool is None:
+        with executors._lock:
+            if executors._liveness_pool is None:
+                executors._liveness_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=executors._MAX_SUBPROCESS_WORKERS,
+                    thread_name_prefix=executors.LIVENESS_THREAD_PREFIX,
+                )
+                atexit.register(executors.shutdown_maintenance_executor)
+    return executors._liveness_pool
 
 
 #: How long a background build waits for its slot before one of them goes ahead of the
@@ -82,6 +115,18 @@ class PriorityAdmission(cpu_lane.PriorityCountingSemaphore, Admission):
             return super()._serving_order()
         self._passed = people[-1]
         return self._bg, self._fg
+
+
+def new_loop_admission(
+    loop: asyncio.AbstractEventLoop, admission_key: str, workers: int
+) -> PriorityAdmission:
+    """``executors._loop_admission``'s new admission with the switch on. It counts its
+    releases, so a waiter can tell a busy pool that is still serving from one that is stuck
+    (:func:`acquire_embed_admission_on`), and serves a person's turn build before background
+    ones (``cpu_lane.PRIORITY``)."""
+    admission = PriorityAdmission(workers)
+    setattr(loop, admission_key, admission)
+    return admission
 
 
 class AdmissionSlot(_AdmissionSlot):

@@ -84,14 +84,16 @@ async def release_lease(runtime: Any, lease: str | None) -> None:
             await runtime.kill(expected=True, reason="person background task (last holder)")
 
 
-async def _apply_background_model(handle: Any, agent: str, config: Any) -> None:
+async def _apply_background_model(
+    handle: Any, agent: str, config: Any, model: str | None = None
+) -> None:
     """Put the session on *agent*'s model as the ``_bg`` runtime's start selects it.
 
     The process runs the owning chat's agent, so without this the task would run, and be
     billed, on whatever that process gives a new session rather than the
     background role's model (``agent.role_models.background``), read from *config*, the
-    session manager's own. A pin that cannot be read or sent leaves the session as it
-    is; it never fails the task.
+    session manager's own; a *model* the caller names comes first. A pin that cannot be
+    read or sent leaves the session as it is; it never fails the task.
     """
     from kiro_crew.acp.session_handle_model_selection import apply_configured_model
     from kiro_crew.agent_sdk.capabilities import capabilities_for
@@ -102,7 +104,7 @@ async def _apply_background_model(handle: Any, agent: str, config: Any) -> None:
         pin = await asyncio.to_thread(
             config.acp_effective_model,
             agent,
-            None,
+            model,
             namespace=capabilities_for(ACP_BACKEND_KAS).model_id_namespace,
         )
         await apply_configured_model(handle, pin, backend=ACP_BACKEND_KAS)
@@ -119,12 +121,13 @@ async def open_person_background(
     background_backend: str | None,
     config: Any,
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    model: str | None = None,
 ) -> PersonBackgroundSession | None:
     """A fresh tool-free session on the KAS process *owner_session_key* is on, or None.
 
     *background_backend* is the one main runs this turn on, read by the caller from
     its session manager (``_background_spawn_backend``); only KAS joins. *config* is
-    that manager's config, which the session's model is read from.
+    that manager's config, which the session's model is read from when *model* names none.
     """
     if not owner_session_key:
         return None
@@ -133,7 +136,12 @@ async def open_person_background(
         return None
     if background_backend == ACP_BACKEND_KAS:
         return await _open_on_owner_process(
-            owner_session_key, principal, agent=agent, config=config, start_priority=start_priority
+            owner_session_key,
+            principal,
+            agent=agent,
+            config=config,
+            start_priority=start_priority,
+            model=model,
         )
     return None  # main's ``_bg`` path runs it where the background backend says
 
@@ -145,6 +153,7 @@ async def _open_on_owner_process(
     agent: str,
     config: Any,
     start_priority: StartPriority,
+    model: str | None,
 ) -> PersonBackgroundSession | None:
     def accept(key: Hashable, runtime: Any) -> bool:
         scope = getattr(key, "trust_scope", None)
@@ -186,7 +195,7 @@ async def _open_on_owner_process(
         await release_lease(runtime, placed.lease)
         raise
     try:
-        await _apply_background_model(handle, agent, config)
+        await _apply_background_model(handle, agent, config, model)
     except BaseException:
         with contextlib.suppress(Exception):
             await handle.destroy()

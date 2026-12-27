@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -57,8 +58,17 @@ class _State:
             "questions": questions,
             "future": future,
             "reason": None,
+            "deadline": time.monotonic() + 30 * 60,
         }
         return self.clients
+
+    def resolve_question(self, ask_id: str, answers: Any, *, reason: str) -> bool:
+        ask = self._agent_asks[ask_id]
+        if ask["future"].done():
+            return False
+        ask["reason"] = reason
+        ask["future"].set_result(answers)
+        return True
 
     def answer(self, ask_id: str, label: str | None) -> None:
         ask = self._agent_asks[ask_id]
@@ -311,6 +321,45 @@ async def test_a_retried_call_gets_its_open_card_back_and_one_allow_runs_it_once
     assert (await _run(state, _CDP, approval=first["ask_id"]))["ok"] is True
     again = await _run(state, _CDP, approval=retry["ask_id"])
     assert again["code"] == "approval_mismatch" and _raw(sup) == ["cdp"]
+
+
+@pytest.mark.asyncio
+async def test_a_retry_near_the_cards_deadline_gets_a_fresh_card_not_the_expiring_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _State()
+    first = await _run(state, _CDP)
+    expiring = state._agent_asks[first["ask_id"]]
+    expiring["deadline"] = time.monotonic() + 10
+    retried_at = time.monotonic()
+    retry = await _run(state, _CDP)
+    assert retry["code"] == "needs_approval" and retry["ask_id"] != first["ask_id"]
+    assert expiring["future"].done() and expiring["reason"] == "expired"
+    fresh = state._agent_asks[retry["ask_id"]]
+    assert fresh["deadline"] >= retried_at + 30 * 60
+    state.answer(retry["ask_id"], card.ALLOW)
+    assert (await _run(state, _CDP, approval=retry["ask_id"]))["ok"] is True
+    assert _raw(sup) == ["cdp"]
+
+
+@pytest.mark.asyncio
+async def test_a_retry_near_the_deadline_keeps_the_old_card_when_no_fresh_one_can_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _State()
+    first = await _run(state, _CDP)
+    expiring = state._agent_asks[first["ask_id"]]
+    expiring["deadline"] = time.monotonic() + 10
+    state.clients = 0
+    retry = await _run(state, _CDP)
+    assert retry == first and not expiring["future"].done()
+    assert len(state._agent_asks) == 1
 
 
 @pytest.mark.asyncio

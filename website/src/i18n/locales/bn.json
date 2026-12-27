@@ -846,7 +846,7 @@
         "watchlist": "নজর তালিকা"
       },
       "clear": {
-        "cancel": "বাতিল করুন"
+        "cancel": "বাতিল করো"
       },
       "color": {
         "belly": "পেট",
@@ -871,9 +871,10 @@
         "tummy_paws": "পেট / প্যাড"
       },
       "deleteHistory": {
-        "confirm": "মুছুন",
+        "confirm": "মুছে ফেলো",
         "desc": "এটি সমস্ত কথোপকথনের ইতিহাস স্থায়ীভাবে মুছে ফেলে এবং একটি নতুন সেশন শুরু করে। এটি ফেরানো যায় না।",
-        "title": "চ্যাট ইতিহাস মুছবেন?"
+        "failed": "চ্যাট ইতিহাস মোছা যায়নি। আবার চেষ্টা করো।",
+        "title": "চ্যাট ইতিহাস মুছবে?"
       },
       "editor": {
         "author": "লেখক",
@@ -1041,10 +1042,13 @@
         "minutes": "{{count}} মিনিট আগে"
       },
       "reset": {
-        "cancel": "বাতিল করুন",
-        "confirm": "রিসেট করুন",
+        "cancel": "বাতিল করো",
+        "confirm": "রিসেট করো",
         "desc": "সম্পূর্ণ রিসেট: কথোপকথন, কার্যকলাপ লগ, স্ক্রিনশট এবং সমস্ত শেখা পছন্দ মুছে দেয়। “{{name}}” সম্পূর্ণ নতুনভাবে শুরু করে।",
-        "title": "“{{name}}” রিসেট করবেন?"
+        "failed": "“{{name}}” রিসেট করা যায়নি। চ্যাট মোছা হয়নি। আবার চেষ্টা করো।",
+        "history_kept": "বাকি সব মুছে ফেলা হয়েছে, কিন্তু চ্যাট মোছা হয়নি। চ্যাটও মুছতে “রিসেট করো” চাপো।",
+        "owner_only": "শুধু এই Crew-এর মালিক “{{name}}” রিসেট করতে পারেন।",
+        "title": "“{{name}}” রিসেট করবে?"
       },
       "settingsPanel": {
         "about": "সম্পর্কে",
@@ -8399,6 +8403,16 @@
       "stop_failed_named": "{{name}} থামানো যায়নি",
       "stop_unknown_named": "{{name}} হয়তো এখনও চলছে। আবার থামাও চাপো।",
       "stop_unconfirmed": "থামানো হচ্ছে… এখনও নিশ্চিত হয়নি"
+    },
+    "offlineReading": {
+      "answer_when_back": "আবার অনলাইনে এলে উত্তর দাও",
+      "offline_showing_loaded": "অফলাইন – যা লোড হয়েছে তা দেখানো হচ্ছে",
+      "showing_loaded_draft_kept": "যা লোড হয়েছে তা দেখানো হচ্ছে – তোমার খসড়া রাখা আছে",
+      "back_online": "আবার অনলাইন",
+      "tunnel_down": "সংযোগ বিচ্ছিন্ন",
+      "reconnect": "আবার সংযোগ করো",
+      "hide_card": "লুকাও",
+      "show_card": "সংযোগের অবস্থা দেখাও"
     }
   },
   "hooks": {
@@ -22146,7 +22160,29 @@
       "send_to_instances": "ইনস্ট্যান্সে পাঠানো",
       "star_artifacts": "আর্টিফ্যাক্ট তারা দেওয়া বা সরানো",
       "submit_comments": "মন্তব্য জমা দেওয়া",
-      "switch_sessions": "সেশন পরিবর্তন"
+      "switch_sessions": "সেশন পরিবর্তন",
+      "switch_versions": "উত্তরের সংস্করণ পরিবর্তন",
+      "delete_sessions": "সেশন মুছে ফেলা",
+      "restart_gateway": "গেটওয়ে রিস্টার্ট করা",
+      "answer_approvals": "অনুমোদনের উত্তর দেওয়া",
+      "add_files": "ফাইল যোগ",
+      "change_approval_modes": "অনুমোদন মোড পরিবর্তন",
+      "change_conductor_mode": "conductor মোড পরিবর্তন",
+      "edit_messages": "বার্তা সম্পাদনা",
+      "filter_sessions": "সেশন সাজানো ও ফিল্টার",
+      "fork_sessions": "চ্যাট ফর্ক",
+      "list_older_sessions": "পুরোনো সেশনের তালিকা দেখা",
+      "pop_out_sessions": "সেশন আলাদা উইন্ডোতে খোলা",
+      "regenerate_replies": "উত্তর আবার তৈরি",
+      "search_sessions": "সেশন খোঁজা",
+      "set_goals": "লক্ষ্য ঠিক",
+      "stop_or_steer_replies": "উত্তর থামানো বা দিক বদল",
+      "switch_agents": "এজেন্ট বদল",
+      "switch_models": "মডেল বদল",
+      "switch_projects": "প্রজেক্ট বদল",
+      "use_session_menus": "সেশন মেনু ব্যবহার",
+      "use_voice": "ভয়েস ইনপুট ব্যবহার",
+      "sign_in": "সাইন ইন"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "ডেস্কটপ অ্যাপে রিমোট ক্রু-এর ভেতরে পপ-আউট উইন্ডো কাজ করে না। এই ক্রু-তে এখানেই কাজ করতে থাকো।",

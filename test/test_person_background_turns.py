@@ -86,11 +86,18 @@ async def test_a_spec_not_read_tool_less_keeps_the_shared_session(monkeypatch, a
 
 
 @pytest.mark.asyncio
-async def test_a_tool_less_background_agent_opens_the_owners_person_session(monkeypatch) -> None:
+@pytest.mark.parametrize(("agent", "model"), [(BACKGROUND_AGENT, "background-model"), (None, None)])
+async def test_a_tool_less_background_agent_opens_the_owners_person_session(
+    monkeypatch, agent, model
+) -> None:
+    """A caller that names the agent gets the model main's own start names for it."""
     _verdict(monkeypatch, True)
+    monkeypatch.setattr(pbt, "background_session_model", lambda: "background-model")
     opener = AsyncMock(return_value="person")
-    assert await _for_turn(agent=BACKGROUND_AGENT, open_person=opener) == "person"
-    opener.assert_awaited_once_with("dashboard:chat-1", StartPriority.BACKGROUND, "kas", "cfg")
+    assert await _for_turn(agent=agent, open_person=opener) == "person"
+    opener.assert_awaited_once_with(
+        "dashboard:chat-1", StartPriority.BACKGROUND, "kas", "cfg", model
+    )
 
 
 @pytest.mark.asyncio

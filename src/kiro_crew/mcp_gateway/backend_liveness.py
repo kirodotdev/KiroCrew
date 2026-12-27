@@ -33,6 +33,7 @@ from kiro_crew.mcp_gateway import resolve_once as _resolve_once
 from kiro_crew.mcp_gateway.backend_leases import _RESOURCES_SUBSCRIBE_METHOD
 from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_mcp_apps import _APPS_STUB_SENTINEL
+from kiro_crew.mcp_gateway.backend_stubs import _EVENTS_STREAM_METHOD
 from kiro_crew.mcp_gateway.backend_wire import (
     _STDERR_TAIL_LINES,
     BackendGone,
@@ -115,6 +116,8 @@ def _is_heartbeat_id(msg_id: Any) -> bool:
 #: The newer MCP protocol's change stream: a client keeps this one request open
 #: for its whole session, so neither its age nor its abandonment is tool work.
 _LISTEN_METHOD = "subscriptions/listen"
+#: The requests that are streams, not work: never aged, waited for or recycled on.
+_STREAM_METHODS = frozenset({_LISTEN_METHOD, _EVENTS_STREAM_METHOD})
 
 #: Requests a departing stub may abandon without the backend being recycled:
 #: a ping and the read-only listings run no tool work, so there is nothing a
@@ -133,7 +136,7 @@ _RECYCLE_EXEMPT_METHODS = frozenset(
         "resources/list",
         "resources/templates/list",
         "server/discover",
-        _LISTEN_METHOD,
+        *_STREAM_METHODS,
     }
 )
 
@@ -443,7 +446,7 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
         # skipped the same way: it is the stream a client keeps for its
         # whole session, not work that can get stuck.
         oldest_any_age = max(oldest_any_age, age)
-        if pending.cancelled or pending.method == _LISTEN_METHOD:
+        if pending.cancelled or pending.method in _STREAM_METHODS:
             continue
         if age > oldest_age:
             oldest_age = age

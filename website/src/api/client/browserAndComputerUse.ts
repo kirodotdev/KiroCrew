@@ -299,8 +299,8 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     // and answers its slot; the panel then sends the words through the chat
     // send every composer uses. Its 409 is an answer, not a failure.
     getDesktopAgentState: () => get('/api/computer-use/desktop-agent').then(j) as Promise<DesktopAgentState>,
-    summonDesktopAgent: () =>
-      post('/api/computer-use/desktop-agent/summon', {}).then(j) as Promise<{ front_app: { name: string; bundle_id: string } | null }>,
+    summonDesktopAgent: (fresh = false) =>
+      post('/api/computer-use/desktop-agent/summon', { new: fresh }).then(j) as Promise<{ front_app: { name: string; bundle_id: string } | null }>,
     /** `sendId`: the id typed or spoken words go out under next, so only that message can be a
      *  fast run. Left out for words the person did not say, such as a card's answer. */
     askDesktopAgent: async (fresh: boolean, sendId?: string): Promise<DesktopAgentAskResult> => {

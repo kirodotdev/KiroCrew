@@ -22,6 +22,7 @@ from kiro_crew.llm_helpers import (
     _billing_stats,
     _close_cut_turn,
     _provider_label,
+    background_session_model,
     provider_last_turn_usage,
     record_interaction_event,
     usage_has_billing,
@@ -40,14 +41,15 @@ async def person_background_for_turn(
     memory_store: str,
     spawn_backend: str | None,
     sessions: Any,
-    open_person: Callable[[str, StartPriority, str | None, Any], Awaitable[Any]],
+    open_person: Callable[[str, StartPriority, str | None, Any, str | None], Awaitable[Any]],
 ) -> Any:
     """The owner's person session for a background-agent turn, or None.
 
     Only for the background agent, and only once its authored spec reads tool-less
     (the same pre-spawn read ``background_turn`` takes; any other answer leaves the
     repair and refusal to that path). A member store must still be a private V2
-    store, as the dedicated consolidation session requires.
+    store, as the dedicated consolidation session requires. A caller that names the
+    background agent gets the model main's own start names for it.
     """
     from kiro_crew.session import BACKGROUND_AGENT  # circular import
 
@@ -66,7 +68,10 @@ async def person_background_for_turn(
     )
     if verdict is not True:
         return None
-    return await open_person(owner_session_key, StartPriority.BACKGROUND, spawn_backend, sessions)
+    model = await asyncio.to_thread(background_session_model) if agent is not None else None
+    return await open_person(
+        owner_session_key, StartPriority.BACKGROUND, spawn_backend, sessions, model
+    )
 
 
 async def _apply_background_effort(handle: Any, sessions: Any, agent: str) -> None:

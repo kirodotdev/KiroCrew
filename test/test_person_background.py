@@ -214,7 +214,7 @@ def test_a_one_liner_for_a_chat_never_touches_the_bg_runtime(monkeypatch):
     handle.prompt = prompt
     opened: list[str] = []
 
-    async def fake_open(owner, start_priority, background_backend, config):
+    async def fake_open(owner, start_priority, background_backend, config, model=None):
         opened.append(owner)
         return handle
 
@@ -238,7 +238,7 @@ def test_a_consolidation_for_a_chat_runs_in_a_session_destroyed_after(monkeypatc
         destroy=AsyncMock(),
     )
 
-    async def fake_open(owner, start_priority, background_backend, config):
+    async def fake_open(owner, start_priority, background_backend, config, model=None):
         return person
 
     monkeypatch.setattr(bt, "_open_person_background", fake_open)
@@ -284,7 +284,7 @@ def test_a_consolidation_whose_spec_is_not_confirmed_after_start_uses_the_bg_ses
         destroy=AsyncMock(),
     )
 
-    async def fake_open(owner, start_priority, background_backend, config):
+    async def fake_open(owner, start_priority, background_backend, config, model=None):
         return person
 
     seen: list[tuple[str, bool]] = []
@@ -340,7 +340,7 @@ def test_a_repair_landing_during_the_after_start_read_leaves_the_person_session_
         destroy=AsyncMock(),
     )
 
-    async def fake_open(owner, start_priority, background_backend, config):
+    async def fake_open(owner, start_priority, background_backend, config, model=None):
         return person
 
     monkeypatch.setitem(bt._lite_rewrites, "begun", bt._lite_rewrites["begun"])
@@ -445,7 +445,7 @@ def test_a_consolidation_on_a_chat_s_process_runs_the_real_kas_check(monkeypatch
         destroy=AsyncMock(),
     )
 
-    async def fake_open(owner, start_priority, background_backend, config):
+    async def fake_open(owner, start_priority, background_backend, config, model=None):
         return person
 
     monkeypatch.setattr(bt, "_open_person_background", fake_open)
@@ -668,6 +668,22 @@ def test_the_task_s_model_is_resolved_off_the_gateway_loop(monkeypatch):
     monkeypatch.setattr(session_handle_model_selection, "apply_configured_model", apply)
     asyncio.run(pb._apply_background_model(object(), "kirocrew-lite", _Config()))
     assert applied == ["pin"] and read_on != [threading.get_ident()]
+
+
+@pytest.mark.parametrize(
+    ("named", "applied_model"), [("auto", ""), ("model-named", "model-named"), (None, "model-chat")]
+)
+def test_the_model_a_caller_names_comes_before_the_default_model(monkeypatch, named, applied_model):
+    """Background Model Auto must not run on the Default Model of the person's chats."""
+    from kiro_crew.acp import session_handle_model_selection
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    config = KiroCrewConfig()
+    config.agent.model = "model-chat"
+    apply = AsyncMock()
+    monkeypatch.setattr(session_handle_model_selection, "apply_configured_model", apply)
+    asyncio.run(pb._apply_background_model(object(), "kirocrew-lite", config, named))
+    assert apply.await_args.args[1] == applied_model
 
 
 @pytest.mark.parametrize("closing", [False, True])

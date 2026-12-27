@@ -4375,7 +4375,32 @@ are reconciled (`dashboard/server_runtime/config_watch.py` `_apply_default_model
 The `agent.role_models.background` applier raises on a failed or unwritten rebuild,
 a shared-home refusal (`wrote=False`) included, so the watcher keeps it stale and
 retries it, the same contract as the `agent.model` applier above, without a
-dashboard notification (`_apply_background_model`).
+dashboard notification (`_apply_background_model`). After a rebuild that wrote, it
+resets the open `_bg` and `_consolidate` sessions, which keep the model they
+started on across conversations, through `SessionManager.reset_after_turns`: an
+idle one at once, one a turn holds when that turn ends, so no running turn is cut.
+An idle one leaves the registry before its shutdown starts, so that shutdown runs as a
+task the manager owns and finishes even when the watcher's bound cancels the applier.
+A job that claims the session between that turn's end and the deferred reset still
+runs on the old model. An `agent.env` change resets the same two sessions the same way
+(`SessionManager._on_config_change`), since a process reads its environment only at
+spawn, and so does a change of `templates.kirocrew-lite.model`, the pin these sessions
+start on when it is set. The reset misses a start still in flight, so `background_turn`
+also keeps the model it named for each `_consolidate` session it started, with that
+session's generation (`_lite_start_models`). Once the session has started, that job
+compares it with the model it reads (`background_session_model`), for a save that lands
+during the start: that one job runs on the old model and the session is reset as it
+ends. The next job on that session compares it again before it takes the session, and
+first asks to reset a session started on another model, a reset that waits for a turn
+holding the session, as above. Every claim of the session moves its
+generation, so the record serves those two checks only; a job cancelled during the first
+one leaves it to the second. `_bg` is started by the shared start path (`_ensure_background`), which does not
+take that model, so it has no such check: a `_bg` start in flight during a save of
+either model leaves `_bg` on the old one until its next reset. A start of either
+session in flight during an `agent.env` change keeps the environment it spawned with
+until the next reset. With the runtime fabric on, "`_consolidate`" here is every
+consolidation lane (`consolidation_gate.keys()`), and a job done in a session of its own on
+its chat's engine (`acp/person_background.py`) takes the model it reads at its start.
 A failed heartbeat spec install is held like a conductor spec, so the hourly maintenance
 wake (`retry_held_conductor_specs`) re-runs the rebuild until the heartbeat spec carries
 the new model.

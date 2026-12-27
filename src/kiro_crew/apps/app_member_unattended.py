@@ -146,10 +146,14 @@ class MemberUnattended:
         return _WITHDRAWN
 
     def _credential_stopped(self) -> bool:
-        """Whether a remote credential was paused or revoked since the turn was asked for."""
-        from kiro_crew.dashboard import remote_credential_stops
+        """Whether a remote credential was paused or revoked since the turn was asked for, or
+        the owner's revoke of a grant is still on its way, which may be one's."""
+        from kiro_crew.dashboard import local_authorization_revoke_asked, remote_credential_stops
 
-        return remote_credential_stops.count() != self._remote_mark
+        return (
+            local_authorization_revoke_asked.unsettled()
+            or remote_credential_stops.count() != self._remote_mark
+        )
 
     def answered(self, sent: bool) -> bool:
         """The transport answered the approval. One it *sent* is over: a turn that ends

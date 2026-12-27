@@ -422,7 +422,12 @@ def _grant_stream_open(stream: str) -> bool | None:
     if stream == OWNER_STREAM:
         return True
     try:
-        return bool(local_authorization.gateway_local_authorization().works_now(stream))
+        grants = local_authorization.gateway_local_authorization()
+        if grants.revoke_asked(stream):
+            # Not stored yet: after a restart the grant may work again, so what is not
+            # written to it now is a loss, not an end.
+            return None
+        return bool(grants.works_now(stream))
     except Exception:  # noqa: BLE001 - an unreadable record requires resync, not silence
         # shortcut: if an unreadable record is revoked, the loss marker stays until
         # InstanceLog.remove_ended sweeps at startup; upgrade if reads fail in practice.

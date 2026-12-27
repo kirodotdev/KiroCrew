@@ -960,6 +960,7 @@ class TestPostKillDrainTimeoutHardening:
             "status": "error",
             "output": "Error: Command timed out after 30s",
             "exit_code": -1,
+            "timed_out": True,
         }
         mock_proc.stdout.close.assert_called_once()
         mock_proc.stderr.close.assert_called_once()

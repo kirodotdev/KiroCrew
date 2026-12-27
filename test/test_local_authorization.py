@@ -552,7 +552,9 @@ def test_owner_mutation_requires_durable_audit(store, clock, audit, tmp_path, ac
         else:
             store.decide(request_id, action == "approve", caller=SUBJECT)
     assert path.read_bytes() == before
-    assert store.verify(tokens["access_token"]) is not None
+    # A revoke the owner was told failed still refuses the grant, until they ask again.
+    refused = store.verify(tokens["access_token"]) is None
+    assert refused is (action == "revoke")
 
 
 def test_requests_and_grants_store_the_namespace_and_only_digests(store, clock, tmp_path):

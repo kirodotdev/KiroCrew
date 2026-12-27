@@ -906,6 +906,9 @@ class TestBackgroundTurnRefusesATooledLiteSpec:
         def get_provider(self, _key: str) -> Any:
             return self.provider
 
+        def session_generation(self, _key: str) -> int:
+            return 0
+
         async def reset(self, key: str, **_kw: Any) -> None:
             self.calls.append("reset")
             self.reset_keys.append(key)

@@ -60,7 +60,10 @@ pin selection, but it reads `linked_session_key` while holding the transcript
 lock because that field may be the only exact cron owner key. Unreadable metadata
 therefore returns `409 cron_ownership_unknown` with the row intact; the operator
 must release any candidate jobs, repair the metadata, and retry. A readable exact
-delete leaves every other session untouched.
+delete leaves every other session untouched. When the transcript is still there
+afterwards (its lock stayed held, or a file that leaves with it could not be removed) the
+answer is `409 session_files_not_removed`; `200 {"ok": false}` means there was no
+transcript to delete.
 
 ### Composition and source ownership
 
@@ -1975,8 +1978,11 @@ no longer destroy older turns.
   steady 5s flush is O(window), not O(file size).
 - **Live window**: all of `slot.messages` (small, bounded by the 10000-message
   cap). A save whose file, metadata line and saved rows are unchanged since its own
-  last committed write appends only the new rows (`transcript_merge.appendable_tail`);
-  every other save **re-serializes it in full**. Re-serializing the whole
+  last committed write appends only the new rows (`transcript_merge.appendable_tail`).
+  Only rows a save writes are compared (`dashboard/row_digests.py`): the pieces of a
+  streaming reply and a turn's `done` come and go without a line in the file, and a
+  trim at the cap moves the count of file lines. Every other save
+  **re-serializes it in full**. Re-serializing the whole
   window is what makes in-place edits (stop-event resolution `stopping→stopped`,
   file-change chips, mcp_oauth banner completion) and any reordering done by
   `_flush_segment` (which moves a trailing `stop_event` to land AFTER the

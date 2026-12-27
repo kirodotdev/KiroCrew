@@ -266,6 +266,7 @@
       "deleteHistory": {
         "confirm": "Delete",
         "desc": "This permanently deletes all conversation history and starts a new session. Cannot be undone.",
+        "failed": "Could not delete the chat history. Try again.",
         "title": "Delete chat history?"
       },
       "editor": {
@@ -437,6 +438,9 @@
         "cancel": "Cancel",
         "confirm": "Reset",
         "desc": "Full reset: clears conversation, activity log, screenshots, and all learned preferences. “{{name}}” starts completely fresh.",
+        "failed": "Could not reset “{{name}}”. The chat was not deleted. Try again.",
+        "history_kept": "Everything else was cleared, but the chat was not deleted. Press “Reset” to delete the chat too.",
+        "owner_only": "Only the owner of this Crew can reset “{{name}}”.",
         "title": "Reset “{{name}}”?"
       },
       "settingsPanel": {

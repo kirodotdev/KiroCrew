@@ -231,8 +231,16 @@ async def handle_list_apps(request: web.Request) -> web.Response:
             if health.get("issues"):
                 health["issues"] = [_redact_warning(i) for i in health["issues"]]
             app["hooks"] = {"health_status": health}
+    from kiro_crew.apps.desktop_manifest import (
+        WINDOW_LEVEL_PARAM,
+        announced_window_level,
+        leave_out_newer_desktop,
+    )
     from kiro_crew.dashboard.conditional_get import conditional_json_response
 
+    # A desktop shell older than a row's window declaration refuses it whole.
+    level = announced_window_level(request.query.getall(WINDOW_LEVEL_PARAM, []))
+    leave_out_newer_desktop(apps, level)
     # The dashboard re-reads this list on every load, tab return and reconnect, and
     # each row carries its app's whole manifest: an unchanged list answers 304.
     return await conditional_json_response(request, json.dumps(apps).encode())

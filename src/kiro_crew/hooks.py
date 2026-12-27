@@ -318,9 +318,9 @@ from kiro_crew.pinned_fs import fd_real_path as _fd_real_path  # noqa: F401
 from kiro_crew.platform import current_context, redact_via_context  # noqa: F401
 from kiro_crew.platform.governance import (  # noqa: F401  (read by hook_runtime owners)
     CU_CLASS_OBSERVE,
+    CU_MCP_SERVER,
     _every_operation_names_a_path,
     computer_use_action_classes,
-    computer_use_action_from_title,
     mcp_title_to_ref,
 )
 
