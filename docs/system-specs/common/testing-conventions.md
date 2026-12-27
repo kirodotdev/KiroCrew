@@ -1166,6 +1166,32 @@ while Linux and `main`'s own push runs stayed green. Give such a test paths
 under `tmp_path`, and point every module constant the check reads
 (`_AWS_PKG_PLUGIN_PREFIX`) at `tmp_path` too.
 
+### An exact list built per platform runs every branch
+
+Some lists differ by platform in the product: the tools a chat is given, the
+steps of a plan, the arguments of a command. A test that asserts the exact list
+and reads the platform from the host checks one branch per host. Linux CI checks
+the Linux branch only.
+
+MEASURED: `mcp_tools.given_domains()` gives two screen tools on a Mac only.
+Three tests in `test/test_mcp_tools_desktop_sessions.py` still expected the
+three session tools. Linux CI was green, and the three tests failed on every
+macOS run (fixed in #59951).
+
+Set the platform value in the test, once for each branch that gives a different
+list, so every host checks every branch:
+
+```python
+@pytest.fixture(params=[True, False], ids=["macos", "not-macos"])
+def given_here(request, monkeypatch):
+    monkeypatch.setattr(platform_compat, "IS_MACOS", request.param)
+    return [name for domain in given_domains() for name in GIVEN_DOMAINS[domain]]
+```
+
+- Patch the value where the product reads it (see "Patch the defining module,
+  not a re-export"). A module that copied the flag at import keeps its own value.
+- When Windows or Linux also changes the list, set those values too.
+
 ### A status test pins the cached runtime result it does not test
 
 Some health fields read a cached probe of the host, not the test's own setup.
@@ -5942,6 +5968,8 @@ pid-scoped `kill()` runs only when the tree kill was skipped or failed.
 - When a test reads `returncode 255` with that warning in its captured log, look for
   the second reaper. A retry or a wider `assert rc in (...)` hides a lost exit status
   in product code.
+
+AutoSDE rule: `one-reaper-for-an-asyncio-child` in `AUTOSDE.yaml`.
 
 ### Proving a determinism fix
 
