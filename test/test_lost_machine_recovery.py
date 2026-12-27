@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 
 def sync(fn):
@@ -260,7 +260,7 @@ async def test_a_replacement_relay_gets_its_own_watch_while_the_old_one_sleeps(m
     from kiro_crew.coder import remote_worker
     from kiro_crew.coder.remote_worker import RemoteWorkerLaunch
 
-    monkeypatch.setattr(remote_worker, "_LOST_RECHECK_FIRST_SECONDS", 3600)
+    monkeypatch.setattr(remote_worker, "_LOST_RECHECK_FIRST_SECONDS", FALLBACK_TIMEOUT_SECS)
     answers = [False, True]
     calls: list[str] = []
 
