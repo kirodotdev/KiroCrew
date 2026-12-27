@@ -99,7 +99,7 @@ async def _get(client, path: str = LIST, **params: str) -> tuple[int, dict[str, 
 
 async def _lines_written(state: Any) -> None:
     """Every queued question line was written: each reads its chat's row when it is."""
-    await async_wait_until(lambda: index.gateway_question_index(state).queued == 0)
+    await async_wait_until(lambda: index.gateway_question_index(state).lines.queued == 0)
 
 
 async def _listed(client, **params: str) -> list[dict[str, Any]]:

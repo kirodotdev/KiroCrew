@@ -2440,7 +2440,7 @@ The desktop app reads the same record (`loopbackNameUncovered` in
 cannot be read, a `localhost` origin on that port is not the app's own gateway:
 `ownsLocalListener` answers false, the host-capability IPC gate's port-owner probe
 answers `foreign` without asking the pid probe, and no `mc_token_<port>` cookie is
-borrowed or delivered for it (`mochi-session-token.js`, checked at every send, so a
+borrowed or delivered for it (`gateway-session-token.js`, checked at every send, so a
 cookie cached before the port became shared stays home). The pid-based
 `classifyPortOwner` is not the judge here: it sees listeners by port number, not by
 address, so it cannot tell a holder of the other loopback family from one on a LAN

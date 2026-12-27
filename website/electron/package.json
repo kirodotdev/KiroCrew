@@ -295,7 +295,7 @@
       "minimize-to-tray.js",
       "pet-content-protection.js",
       "wsl-detection.js",
-      "mochi-session-token.js",
+      "gateway-session-token.js",
       "link-token-age.js",
       "idle-ticks.js",
       "app-local-files.js",

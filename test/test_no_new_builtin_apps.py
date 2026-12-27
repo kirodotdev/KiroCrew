@@ -17,6 +17,8 @@ from pathlib import PurePosixPath
 import pytest
 import source_corpus
 
+import kiro_crew.apps.builtins as builtins_pkg
+
 #: Per-app directories that still ship, keyed by the directory that holds them.
 SHIPPED_APP_DIRS: dict[str, frozenset[str]] = {
     "src/kiro_crew/apps/builtins": frozenset({"workflows"}),
@@ -99,6 +101,11 @@ def test_per_app_directories_are_the_closed_set(parent, repo_files):
 def test_app_manifests_are_the_closed_set(repo_files):
     actual = _manifests(repo_files)
     assert actual == SHIPPED_MANIFESTS, _diff_message("app.json", actual, SHIPPED_MANIFESTS)
+
+
+def test_no_list_of_packages_that_run_in_the_gateway_comes_back():
+    """Core imports no built-in's code into the gateway process, so it names none to import."""
+    assert not hasattr(builtins_pkg, "BUILTIN_NAMES")
 
 
 def test_the_scan_sees_a_planted_app_directory_and_manifest():
