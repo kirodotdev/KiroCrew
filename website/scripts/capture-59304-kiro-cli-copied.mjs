@@ -73,6 +73,7 @@ async function main() {
       if (path === '/api/kas-bundle') {
         await json(route, {
           chat_needs_sign_in: !signedIn,
+          kas_needs_sign_in: !signedIn,
           kiro_cli_sign_in_copied: signedIn,
           kiro_cli_sign_in_copied_company: company,
           sign_in_moves_to_engine: false,
