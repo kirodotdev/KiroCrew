@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Computer Use desktop agent
 
-**Status:** Accepted 2026-12-15 by maintainer bolichen97 in [the sign-off on #53400](https://github.com/kirodotdev/KiroCrew/pull/53400#issuecomment-7732583864). Phase 1 (the panel, Plan mode, voice and the safety controls) is on main from [#53569](https://github.com/kirodotdev/KiroCrew/pull/53569); Phases 2 to 4 (Realtime and Auto, starting while speaking, the keyboard tap) are not built. The current-state claims below were read at `origin/main` 334954e14c.
+**Status:** Accepted 2026-12-15 by maintainer bolichen97 in [the sign-off on #53400](https://github.com/kirodotdev/KiroCrew/pull/53400#issuecomment-7732583864). Phase 1 (the panel, Plan mode, voice and the safety controls) is on main from [#53569](https://github.com/kirodotdev/KiroCrew/pull/53569); Of Phase 2, a first cut is built: a fast run inside the chat turn the ask starts, with no planner ("As built" in section 8). The mode chip, the planner, named keys and scrolling, and Phases 3 and 4 (starting while speaking, the keyboard tap) are not built. The current-state claims below were read at `origin/main` 334954e14c.
 
 ## Summary
 
@@ -260,6 +260,17 @@ The check is lock-free, never raises, and answers "desktop" whenever it cannot t
 5. The panel never changes the session's trust or approval mode. It never infers approval from stored state, matching the stance of `api_computer_use_invoke`, which records `approval_recorded=False`.
 
 ### 8. Realtime mode
+
+**As built (first cut).** [`computer-use.md`, "Fast runs"](../system-specs/modules/computer-use.md#fast-runs) owns the behaviour. It differs from the design below in these points:
+
+- **No planner (8.2).** One decision request says whether the request fits, and code cuts the text to type out of it; the request itself is the goal. A model turn before the loop would cost more than the loop: on a recorded real Mac the model took about 17 s of a 29 s run, and the calls took 2 s.
+- **Inside the chat turn (8.1, 9).** The loop runs in the turn the person's words start, before an agent session is claimed. So a hand-over is the same turn going on, and the panel needs no new frame. There is no mode setting and no chip: the consent switch turns fast runs on, and they always behave as Auto.
+- **A smaller move set (8.3).** Press, type and wait, and starting the app. No named keys, no set-value and no scroll yet.
+- **Hard to undo (8.5).** Stricter: anything but a clear "it can be undone" stops the run before the move, a missing answer hands it to the agent, and code refuses closed lists of acts and apps first. A request that names such an act does not start a run: it goes to the agent as before, where every gate and permission card applies. "Needs you" is for a move that a run meets on its way.
+- **No resume (9).** A pause, or the person taking the app back, ends the run and hands it to the agent, which the same pause holds. The design let the loop wait and read again.
+- **Scope (8.4, 13).** `desktop_app_text`, not `desktop_text`. That name was taken in the meantime for what is heard near the Mac, and a yes to one category never covers another.
+- **`dispatch_structured`** wraps `dispatch_tool` rather than splitting `_dispatch`. The rows are collected where the tree becomes text.
+- **The shortcut (8.1 item 5)** is not checked: the gateway cannot see the registration, and the panel that is the only way to ask shows Stop.
 
 #### 8.1 Where it starts
 
@@ -548,7 +559,7 @@ Exit criteria, on a real Mac, with a data home of its own and every grant clicke
 7. The pointer position is unchanged unless the model named a pointer-moving method.
 8. A shortcut press without a mic grant shows the step and raises no prompt.
 
-**Phase 2: Realtime and Auto.** Contents: `dispatch_structured` (executor RFC section 3.5), the point `computer.task`, the scope `desktop_text`, the planner, the loop, the records and the Decisions card row.
+**Phase 2: Realtime and Auto.** Partly built (section 8, "As built"). Contents: `dispatch_structured` (executor RFC section 3.5), the point `computer.task`, the scope `desktop_text`, the planner, the loop, the records and the Decisions card row.
 
 Exit criteria:
 1. "In Calculator, 12 plus 30" shows 42, with the front app unchanged and the pointer unmoved.
